@@ -226,7 +226,7 @@ export async function importProblemArchive(opts: {
   balloonColor: string;
   balloonLabel: string;
   sourceLabel?: string;
-}): Promise<{ ok: true; status: 200; message: string } | { ok: false; status: 400 | 502; error: string }> {
+}): Promise<{ ok: true; status: 200; message: string } | { ok: false; status: 400 | 422 | 502; error: string }> {
   const { slug, contestId, domjudgeContestId, userId, rawBytes, letter, balloonColor, balloonLabel, sourceLabel } =
     opts;
 
@@ -291,7 +291,7 @@ export async function importProblemArchive(opts: {
     if (err instanceof DomjudgeApiError) {
       return {
         ok: false,
-        status: 502,
+        status: err.status >= 400 && err.status < 500 ? 422 : 502,
         error: formatDomjudgeError(err, partial),
       };
     }

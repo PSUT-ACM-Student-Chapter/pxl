@@ -278,12 +278,13 @@ export async function POST(
       );
     } catch (err) {
       console.error("[icpc] polygon persist failed:", err);
+      const status = err instanceof DomjudgeApiError && err.status >= 400 && err.status < 500 ? 422 : 502;
       return NextResponse.json(
         {
           ok: false,
           error: describeUpstreamFailure(err, "Downloaded from Polygon, but failed to save or sync to DOMjudge"),
         },
-        { status: 502, headers: NO_STORE },
+        { status, headers: NO_STORE },
       );
     }
   }

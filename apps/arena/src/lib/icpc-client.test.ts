@@ -205,6 +205,7 @@ describe("DomjudgeClient", () => {
     });
     assert.match(yaml, /^id: psut-winter-2026$/m);
     assert.match(yaml, /^name: "PSUT \\"Winter\\": 2026 Injected: true"$/m);
+    assert.match(yaml, /^start_time: "2026-12-11T09:00:00\+00:00"$/m);
     assert.match(yaml, /^duration: 5:00:00$/m);
     assert.match(yaml, /^scoreboard_freeze_duration: 1:00:00$/m);
     assert.match(yaml, /^penalty_time: 20$/m);
