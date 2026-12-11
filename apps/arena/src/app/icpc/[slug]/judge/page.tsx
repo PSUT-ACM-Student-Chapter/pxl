@@ -61,7 +61,7 @@ export default async function IcpcJudgePage({
       : "Server integration is not configured yet. Contact a contest admin.";
   } else if (!djContestId) {
     domjudgeError = canManage
-      ? "This contest is not linked to a DOMjudge contest yet. Link or create one in Admin Studio → Settings & Adjustments."
+      ? "This contest is not linked to a DOMjudge contest yet. Link or create one in Admin Studio → Overview."
       : "This contest is not linked to a DOMjudge contest yet. Ask a contest admin to link it.";
   } else {
     let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -145,7 +145,7 @@ export default async function IcpcJudgePage({
         error: err instanceof Error ? { name: err.name, message: err.message, cause: err.cause } : String(err),
       });
       const linkHint = canManage
-        ? "Check the linked DOMjudge Contest ID in Admin Studio → Settings & Adjustments."
+        ? "Check the linked DOMjudge Contest ID in Admin Studio → Overview."
         : "Ask a contest admin to check the DOMjudge link.";
       if (err instanceof RangeError) {
         domjudgeError = `Linked contest ID "${djContestId}" is invalid. ${linkHint}`;
