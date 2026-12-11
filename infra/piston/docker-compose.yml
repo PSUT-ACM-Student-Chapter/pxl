@@ -3,18 +3,19 @@
 # (do NOT attach a public domain). Arena connects via IDE_RUNNER_URL=http://piston:2000
 # (or http://pxl-piston:2000 if custom network aliases are preserved).
 #
-# Note: Piston needs `privileged: true` and `cgroup: host` on a cgroup v2 Linux host
-# (`stat -fc %T /sys/fs/cgroup/` == `cgroup2fs`, no `systemd.unified_cgroup_hierarchy=0`)
-# so its internal `isolate` sandbox can create per-job Linux namespaces/cgroups with no
-# network access. Keep this container strictly internal with zero app secrets or database
-# credentials mounted.
+# Note: Piston needs `privileged: true` and `cgroup: private` (do NOT use `cgroup: host`)
+# on a pure cgroup v2 Linux host (`stat -fc %T /sys/fs/cgroup/` == `cgroup2fs`, no
+# `systemd.unified_cgroup_hierarchy=0`). Its entrypoint runs `mkdir isolate/` inside
+# `/sys/fs/cgroup`, so `cgroup: host` creates `/sys/fs/cgroup/isolate/` on the host and
+# crash-loops on every restart with `mkdir: cannot create directory 'isolate/': File exists`.
+# Keep this container strictly internal with zero app secrets or database credentials mounted.
 
 services:
   piston:
     image: ghcr.io/engineer-man/piston:latest
     restart: unless-stopped
     privileged: true
-    cgroup: host
+    cgroup: private
     cpus: "2.0"
     mem_limit: 2g
     pids_limit: 256
