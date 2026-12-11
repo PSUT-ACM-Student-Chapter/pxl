@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import {
   analyzeTimeLimitImpact,
   buildContestYaml,
+  describeDomjudgeConfigError,
   DomjudgeApiError,
   DomjudgeClient,
   encodeSegment,
   evaluateModelSolutions,
   formatDurationHms,
+  getMissingDomjudgeEnvVars,
   IcpcFanoutCache,
 } from "./icpc-client";
 
@@ -239,3 +241,35 @@ describe("DomjudgeClient", () => {
     assert.match(capturedYaml, /id: psut-winter-2026/);
   });
 });
+
+describe("DOMjudge config diagnostics", () => {
+  it("reports only the missing runtime env vars", () => {
+    const prev = {
+      url: process.env.DOMJUDGE_API_URL,
+      user: process.env.DOMJUDGE_API_USER,
+      pass: process.env.DOMJUDGE_API_PASS,
+    };
+    try {
+      delete process.env.DOMJUDGE_API_URL;
+      process.env.DOMJUDGE_API_USER = "admin";
+      process.env.DOMJUDGE_API_PASS = "   ";
+
+      assert.deepEqual(getMissingDomjudgeEnvVars(), ["DOMJUDGE_API_URL", "DOMJUDGE_API_PASS"]);
+      const msg = describeDomjudgeConfigError();
+      assert.match(msg, /DOMJUDGE_API_URL, DOMJUDGE_API_PASS/);
+      assert.doesNotMatch(msg, /DOMJUDGE_API_USER/);
+
+      process.env.DOMJUDGE_API_URL = "http://domserver/api/v4";
+      process.env.DOMJUDGE_API_PASS = "secret";
+      assert.deepEqual(getMissingDomjudgeEnvVars(), []);
+    } finally {
+      if (prev.url === undefined) delete process.env.DOMJUDGE_API_URL;
+      else process.env.DOMJUDGE_API_URL = prev.url;
+      if (prev.user === undefined) delete process.env.DOMJUDGE_API_USER;
+      else process.env.DOMJUDGE_API_USER = prev.user;
+      if (prev.pass === undefined) delete process.env.DOMJUDGE_API_PASS;
+      else process.env.DOMJUDGE_API_PASS = prev.pass;
+    }
+  });
+});
+
