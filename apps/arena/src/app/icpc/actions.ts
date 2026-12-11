@@ -147,7 +147,7 @@ export async function createDomjudgeContestAction(
     return { ok: false, error: "Permission denied." };
   }
   if (contest.domjudgeContestId) {
-    return { ok: false, error: `Already linked to DOMjudge contest "${contest.domjudgeContestId}". Clear it in Settings first to create a new one.` };
+    return { ok: false, error: `Already linked to DOMjudge contest "${contest.domjudgeContestId}". Clear it in Overview first to create a new one.` };
   }
 
   const dj = getDomjudgeClient();

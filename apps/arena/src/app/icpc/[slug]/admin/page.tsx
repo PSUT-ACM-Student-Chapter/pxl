@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
-import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { countJudgehosts } from "@/lib/icpc-health";
 import { dateTimeFmt } from "@/components/format";
 import { allQuestions, type FormSchema } from "@/lib/form-schema";
@@ -35,6 +35,7 @@ async function loadDomjudgeHealth(
   contestStatus: "draft" | "scheduled" | "running" | "ended" | "archived",
 ) {
   const dj = getDomjudgeClient();
+  const djContestId = domjudgeContestId?.trim() || null;
   const base = {
     configured: Boolean(dj),
     ok: false,
@@ -46,24 +47,28 @@ async function loadDomjudgeHealth(
     queueTracked: false,
     telemetryError: false,
     pressure: "ok" as "ok" | "tight" | "critical",
+    contestLinkStatus: (djContestId ? "error" : "unlinked") as "unlinked" | "ok" | "not_found" | "error",
   };
   if (!dj) return base;
-  const trackQueue = Boolean(domjudgeContestId && contestStatus === "running");
+  const trackQueue = Boolean(djContestId && contestStatus === "running");
   let timerId: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timerId = setTimeout(() => reject(new Error("timeout")), 3_000);
   });
+  timeout.catch(() => {});
 
   let pingRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.ping>>>;
   let hostsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getJudgehosts>>>;
+  let contestRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getContestCached>> | null>;
   let subsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listSubmissionsCached>>>;
   let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
   try {
-    [pingRes, hostsRes, subsRes, judgRes] = await Promise.allSettled([
+    [pingRes, hostsRes, contestRes, subsRes, judgRes] = await Promise.allSettled([
       dj.ping(3_000),
       dj.getJudgehosts(3_000),
-      trackQueue ? Promise.race([dj.listSubmissionsCached(domjudgeContestId!, 4_000), timeout]) : Promise.resolve([]),
-      trackQueue ? Promise.race([dj.listJudgementsCached(domjudgeContestId!, 4_000), timeout]) : Promise.resolve([]),
+      djContestId ? dj.getContestCached(djContestId, 10_000, 3_000) : Promise.resolve(null),
+      trackQueue ? Promise.race([dj.listSubmissionsCached(djContestId!, 4_000), timeout]) : Promise.resolve([]),
+      trackQueue ? Promise.race([dj.listJudgementsCached(djContestId!, 4_000), timeout]) : Promise.resolve([]),
     ]);
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);
@@ -73,6 +78,15 @@ async function loadDomjudgeHealth(
     return { ...base, pressure: contestStatus === "running" || contestStatus === "scheduled" ? ("critical" as const) : ("ok" as const) };
   }
 
+  const contestLinkStatus: "unlinked" | "ok" | "not_found" | "error" = !djContestId
+    ? "unlinked"
+    : contestRes.status === "fulfilled"
+      ? "ok"
+      : contestRes.reason instanceof RangeError ||
+          (contestRes.reason instanceof DomjudgeApiError && contestRes.reason.status === 404)
+        ? "not_found"
+        : "error";
+
   const hostsError = hostsRes.status !== "fulfilled";
   const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
   const nowMs = Date.now();
@@ -80,7 +94,10 @@ async function loadDomjudgeHealth(
 
   let pendingSubmissions = 0;
   let oldestPendingSec = 0;
-  const queueError = trackQueue && (subsRes.status !== "fulfilled" || judgRes.status !== "fulfilled");
+  const queueError =
+    trackQueue &&
+    contestLinkStatus === "ok" &&
+    (subsRes.status !== "fulfilled" || judgRes.status !== "fulfilled");
   if (trackQueue && subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
     const latest = latestJudgementsBySubmission(judgRes.value);
     for (const s of subsRes.value) {
@@ -119,6 +136,7 @@ async function loadDomjudgeHealth(
     queueTracked: trackQueue && !queueError,
     telemetryError,
     pressure,
+    contestLinkStatus,
   };
 }
 
@@ -159,7 +177,7 @@ export default async function IcpcAdminStudioPage({
         freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
         announcements: contest.announcements ?? [],
         projectorKey: contest.projectorKey ?? null,
-        domjudgeContestId: contest.domjudgeContestId,
+        domjudgeContestId: contest.domjudgeContestId?.trim() || null,
         balloonRules: contest.balloonRules,
         startsAtIso: contest.startsAt.toISOString(),
         endsAtIso: contest.endsAt.toISOString(),

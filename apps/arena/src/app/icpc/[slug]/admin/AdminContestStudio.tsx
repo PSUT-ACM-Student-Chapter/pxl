@@ -100,6 +100,7 @@ type DomjudgeStatus = {
   queueTracked: boolean;
   telemetryError: boolean;
   pressure: "ok" | "tight" | "critical";
+  contestLinkStatus: "unlinked" | "ok" | "not_found" | "error";
 };
 
 export function AdminContestStudio({
@@ -954,19 +955,22 @@ export function AdminContestStudio({
                 <input
                   value={djContestId}
                   onChange={(e) => setDjContestId(e.target.value)}
-                  placeholder="e.g. psut26 (or click Create in DOMjudge)"
+                  placeholder="Existing DOMjudge ID (or leave blank & click + Create)"
                   className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
                 />
                 <button
                   type="button"
                   disabled={pending}
-                  onClick={() =>
-                    runAction(() =>
-                      updateIcpcContestSettingsAction(contest.slug, {
-                        domjudgeContestId: djContestId.trim() || null,
-                      }),
-                    )
-                  }
+                  onClick={() => {
+                    const trimmed = djContestId.trim();
+                    runAction(async () => {
+                      const res = await updateIcpcContestSettingsAction(contest.slug, {
+                        domjudgeContestId: trimmed || null,
+                      });
+                      if (res.ok) setDjContestId(trimmed);
+                      return res;
+                    });
+                  }}
                   className="btn btn-primary text-xs"
                 >
                   SAVE ID
@@ -983,6 +987,27 @@ export function AdminContestStudio({
                   </button>
                 )}
               </div>
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "not_found" && (
+                <div className="border-2 border-signal bg-signal/10 px-3 py-2 font-term text-sm text-signal">
+                  <strong>Contest &ldquo;{contest.domjudgeContestId}&rdquo; does not exist in DOMjudge (or is invalid).</strong>{" "}
+                  Clear the ID and click <strong>SAVE ID</strong>, then click <strong>+ CREATE IN DOMJUDGE</strong> — or enter an existing DOMjudge Contest ID.
+                </div>
+              )}
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "ok" && (
+                <p className="font-term text-xs text-acm-dark">
+                  ✓ Verified in DOMjudge (<span className="font-mono">{contest.domjudgeContestId}</span>).
+                </p>
+              )}
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "error" && (
+                <p className="font-term text-xs text-amber">
+                  Could not verify contest <span className="font-mono">{contest.domjudgeContestId}</span> in DOMjudge right now.
+                </p>
+              )}
+              {!contest.domjudgeContestId && (
+                <p className="font-term text-xs text-ink/70">
+                  Not linked to DOMjudge yet. Click <strong>+ CREATE IN DOMJUDGE</strong> to create one automatically, or paste an existing DOMjudge Contest ID.
+                </p>
+              )}
               {!contest.domjudgeContestId && confirmCreateDj && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-acm bg-acm/10 px-3 py-2">
                   <p className="font-term text-sm text-ink">

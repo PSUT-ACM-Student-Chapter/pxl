@@ -486,8 +486,12 @@ export class DomjudgeClient {
     return this.request<ClicsContest[]>("/contests");
   }
 
-  async getContest(contestId: string): Promise<ClicsContest> {
-    return this.request<ClicsContest>(`/contests/${encodeSegment(contestId)}`);
+  async getContest(contestId: string, timeoutMs?: number): Promise<ClicsContest> {
+    return this.request<ClicsContest>(`/contests/${encodeSegment(contestId)}`, { timeoutMs });
+  }
+
+  async getContestCached(contestId: string, ttlMs = 10_000, timeoutMs = 3_000): Promise<ClicsContest> {
+    return this.cache.getOrLoad(`c:${contestId}:meta`, ttlMs, () => this.getContest(contestId, timeoutMs));
   }
 
   /**
