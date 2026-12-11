@@ -1,6 +1,7 @@
 # Self-hosted DOMjudge (ICPC Contest Judge) for PXL Arena.
 # Deploy as a Docker Compose resource inside Coolify on the internal `coolify` network.
-# Arena connects to `domserver` internally via DOMJUDGE_API_URL=http://pxl-domserver/api/v4.
+# Arena connects to `domserver` internally via DOMJUDGE_API_URL=http://domserver/api/v4
+# (or http://pxl-domserver/api/v4 if custom network aliases are preserved).
 #
 # Pulls official prebuilt pinned DOMjudge images directly (zero VPS builds).
 #
