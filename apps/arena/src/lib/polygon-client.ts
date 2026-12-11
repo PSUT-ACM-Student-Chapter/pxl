@@ -81,19 +81,60 @@ export function pickLatestReadyLinuxPackage(packages: readonly PolygonPackageInf
   return readyLinux[0];
 }
 
+const RETRYABLE_HTTP_STATUS = new Set([502, 503, 504]);
+const TRANSIENT_NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EPIPE",
+  "EAI_AGAIN",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function isTransientNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === "AbortError" || err.name === "TimeoutError") return false;
+  const code = (err as Error & { cause?: { code?: string }; code?: string }).cause?.code ??
+    (err as Error & { code?: string }).code;
+  return Boolean(code && TRANSIENT_NETWORK_CODES.has(code));
+}
+
+async function fetchWithTransientRetry(
+  url: string,
+  initFactory: () => RequestInit,
+  retryDelayMs = 1_500,
+): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(url, initFactory());
+      if (RETRYABLE_HTTP_STATUS.has(res.status) && attempt < 1) {
+        await res.body?.cancel().catch(() => {});
+        await new Promise((r) => setTimeout(r, retryDelayMs));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if (attempt < 1 && isTransientNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, retryDelayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 async function callPolygonJson<T>(
   methodName: string,
   params: Record<string, string | number>,
   creds: PolygonCreds,
   timeoutMs = 20_000,
 ): Promise<T> {
-  const body = signPolygonParams(methodName, params, creds);
-  const res = await fetch(`${POLYGON_API_BASE}/${methodName}`, {
+  const res = await fetchWithTransientRetry(`${POLYGON_API_BASE}/${methodName}`, () => ({
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
+    body: signPolygonParams(methodName, params, creds),
     signal: AbortSignal.timeout(timeoutMs),
-  });
+  }));
 
   const data = (await res.json().catch(() => null)) as
     | { status: "OK"; result: T }
@@ -138,17 +179,12 @@ export async function downloadPolygonLinuxPackage(
   creds: PolygonCreds,
   timeoutMs = 120_000,
 ): Promise<Uint8Array> {
-  const body = signPolygonParams(
-    "problem.package",
-    { problemId, packageId, type: "linux" },
-    creds,
-  );
-  const res = await fetch(`${POLYGON_API_BASE}/problem.package`, {
+  const res = await fetchWithTransientRetry(`${POLYGON_API_BASE}/problem.package`, () => ({
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
+    body: signPolygonParams("problem.package", { problemId, packageId, type: "linux" }, creds),
     signal: AbortSignal.timeout(timeoutMs),
-  });
+  }));
 
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -205,5 +241,10 @@ export async function downloadPolygonLinuxPackage(
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks, total);
+  if (chunks.length === 1) {
+    return chunks[0];
+  }
+  const merged = Buffer.concat(chunks, total);
+  chunks.length = 0;
+  return merged;
 }

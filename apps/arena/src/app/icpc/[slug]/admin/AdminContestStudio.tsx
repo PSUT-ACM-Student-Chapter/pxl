@@ -336,9 +336,13 @@ export function AdminContestStudio({
             );
           } else {
             errCount++;
+            const fallback =
+              res.status === 502 || res.status === 504
+                ? `HTTP ${res.status} (server/gateway timeout or restart — try again)`
+                : `HTTP ${res.status}`;
             setUploadLog((prev) =>
               prev.map((x) =>
-                x.id === logId ? { ...x, status: "err", detail: data?.error ?? `HTTP ${res.status}` } : x,
+                x.id === logId ? { ...x, status: "err", detail: data?.error ?? fallback } : x,
               ),
             );
           }

@@ -3,8 +3,8 @@ import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcProblemSolutions } from "@/db";
 import { saveProblemPackageFiles } from "@/lib/icpc";
-import { getDomjudgeClient } from "@/lib/icpc-client";
-import { parsePolygonContestOrProblemZip, type ParsedProblemPackage } from "@/lib/icpc-package";
+import { DomjudgeApiError, getDomjudgeClient } from "@/lib/icpc-client";
+import { parsePolygonContestOrProblemZip, patchCdpZip, type ParsedProblemPackage } from "@/lib/icpc-package";
 
 export const VALID_PROBLEM_LETTER_RE = /^[A-Z][A-Z0-9]?$/;
 
@@ -61,6 +61,48 @@ export function isSameOriginPost(request: Request): boolean {
 }
 
 /**
+ * Compute a DOMjudge-safe `externalid` basename (`<contestId>-<letter>` on create,
+ * or sanitized `existingDomjudgeProblemId` on update so DOMjudge's externalid match check passes).
+ */
+export function domjudgeProblemExternalId(
+  domjudgeContestId: string,
+  letter: string,
+  existingDomjudgeProblemId?: string | null,
+): string {
+  const existingClean = existingDomjudgeProblemId?.replace(/[^a-zA-Z0-9-_]/g, "") ?? "";
+  if (existingClean) return existingClean;
+  const safeContest = domjudgeContestId.replace(/[^a-zA-Z0-9-_]/g, "") || "c";
+  const safeLetter = letter.replace(/[^a-zA-Z0-9-_]/g, "") || "A";
+  return `${safeContest}-${safeLetter}`;
+}
+
+/**
+ * Format a `DomjudgeApiError` safely for UI display without leaking raw HTML or 5xx stack traces.
+ */
+export function formatDomjudgeError(err: DomjudgeApiError, contextSuffix = ""): string {
+  if (err.status >= 500) {
+    return `DOMjudge returned HTTP ${err.status} while uploading the problem${contextSuffix}.`;
+  }
+  let detail = "";
+  const trimmed = err.body.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { message?: unknown };
+      if (typeof parsed.message === "string") {
+        detail = parsed.message.replace(/\s+/g, " ").trim().slice(0, 180);
+      }
+    } catch {
+      // ignore non-JSON body
+    }
+  } else if (trimmed && !trimmed.startsWith("<")) {
+    detail = trimmed.replace(/\s+/g, " ").slice(0, 180);
+  }
+  return detail
+    ? `DOMjudge rejected the package (HTTP ${err.status})${contextSuffix}: ${detail}`
+    : `DOMjudge returned HTTP ${err.status} while uploading the problem${contextSuffix}.`;
+}
+
+/**
  * Upserts a normalized problem package into DOMjudge, Postgres, and local package cache.
  * Preserves `domjudgeProblemId` on updates and increments `statementVersion` when a PDF is present.
  */
@@ -72,8 +114,10 @@ export async function persistIcpcProblem(opts: {
   balloonColor: string;
   balloonLabel: string;
   parsed: ParsedProblemPackage;
+  /** True when `parsed.cdpZip` was already built with `shortName: letter` and `balloonColor`. */
+  cdpNormalized?: boolean;
 }): Promise<{ problemId: string; updated: boolean }> {
-  const { contestId, domjudgeContestId, userId, letter, balloonColor, balloonLabel, parsed } = opts;
+  const { contestId, domjudgeContestId, userId, letter, balloonColor, balloonLabel, parsed, cdpNormalized } = opts;
 
   const [existing] = await db
     .select()
@@ -82,11 +126,21 @@ export async function persistIcpcProblem(opts: {
     .limit(1);
 
   let domjudgeProblemId = existing?.domjudgeProblemId ?? null;
+  const effectiveColor = parsed.balloonColor || existing?.balloonColor || balloonColor;
+  const normalizedCdpZip =
+    cdpNormalized && effectiveColor === parsed.balloonColor
+      ? parsed.cdpZip
+      : patchCdpZip(parsed.cdpZip, {
+          shortName: letter,
+          balloonColor: effectiveColor,
+        }).cdpZip;
+
   const dj = getDomjudgeClient();
   if (dj && domjudgeContestId) {
-    const uploaded = await dj.uploadProblemZip(domjudgeContestId, parsed.cdpZip, {
+    const externalId = domjudgeProblemExternalId(domjudgeContestId, letter, domjudgeProblemId);
+    const uploaded = await dj.uploadProblemZip(domjudgeContestId, normalizedCdpZip, {
       problemId: domjudgeProblemId ?? undefined,
-      filename: `${letter}.zip`,
+      filename: `${externalId}.zip`,
     });
     domjudgeProblemId = uploaded.problem_id;
   }
@@ -100,7 +154,7 @@ export async function persistIcpcProblem(opts: {
         .set({
           title: parsed.title,
           domjudgeProblemId,
-          balloonColor: parsed.balloonColor || existing.balloonColor || balloonColor,
+          balloonColor: effectiveColor,
           balloonLabel: existing.balloonLabel || balloonLabel,
           timeLimitMs: parsed.timeLimitMs,
           memoryLimitMb: parsed.memoryLimitMb,
@@ -117,7 +171,7 @@ export async function persistIcpcProblem(opts: {
           domjudgeProblemId,
           letter,
           title: parsed.title,
-          balloonColor: parsed.balloonColor || balloonColor,
+          balloonColor: effectiveColor,
           balloonLabel,
           timeLimitMs: parsed.timeLimitMs,
           memoryLimitMb: parsed.memoryLimitMb,
@@ -145,7 +199,7 @@ export async function persistIcpcProblem(opts: {
   });
 
   const saved = await saveProblemPackageFiles(contestId, problemId, {
-    cdpZip: parsed.cdpZip,
+    cdpZip: normalizedCdpZip,
     statementPdf: parsed.statementPdf,
   });
   await db
@@ -178,7 +232,10 @@ export async function importProblemArchive(opts: {
 
   let bundle;
   try {
-    bundle = parsePolygonContestOrProblemZip(rawBytes, `Problem ${letter}`);
+    bundle = parsePolygonContestOrProblemZip(rawBytes, `Problem ${letter}`, {
+      shortName: letter,
+      balloonColor,
+    });
   } catch (err) {
     return {
       ok: false,
@@ -220,6 +277,7 @@ export async function importProblemArchive(opts: {
       balloonColor,
       balloonLabel,
       parsed,
+      cdpNormalized: true,
     });
     imported.push(letter);
     return {
@@ -230,6 +288,13 @@ export async function importProblemArchive(opts: {
   } catch (err) {
     console.error("[icpc] problem archive persistence failed:", err);
     const partial = imported.length > 0 ? ` (already imported: ${imported.join(", ")})` : "";
+    if (err instanceof DomjudgeApiError) {
+      return {
+        ok: false,
+        status: 502,
+        error: formatDomjudgeError(err, partial),
+      };
+    }
     return {
       ok: false,
       status: 502,

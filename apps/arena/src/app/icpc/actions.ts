@@ -37,6 +37,7 @@ import {
 } from "@/lib/icpc-client";
 import { policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
+import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
 import {
   assignLabSeats,
   extractTeamsFromFormResponses,
@@ -558,6 +559,7 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
         timeLimitMs,
         memoryLimitMb,
         balloonColor,
+        shortName: problem.letter,
         statementPdf: newPdfBytes,
         ...(testName ? { upsertTest: { bucket: testBucket, name: testName, input: testInput, output: testOutput } } : {}),
       });
@@ -566,9 +568,14 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
       // Upload to DOMjudge BEFORE mutating local disk/DB so a DOMjudge rejection leaves state consistent.
       const dj = getDomjudgeClient();
       if (dj && contest.domjudgeContestId) {
+        const externalId = domjudgeProblemExternalId(
+          contest.domjudgeContestId,
+          problem.letter,
+          problem.domjudgeProblemId,
+        );
         const uploaded = await dj.uploadProblemZip(contest.domjudgeContestId, patched.cdpZip, {
           problemId: problem.domjudgeProblemId ?? undefined,
-          filename: `${problem.letter}.zip`,
+          filename: `${externalId}.zip`,
         });
         if (uploaded.problem_id) nextDomjudgeProblemId = uploaded.problem_id;
       }
