@@ -656,7 +656,7 @@ export function IcpcCockpit({
             ICPC · {countdown}
           </span>
           {state.contest.isFrozen && (
-            <span className="border border-sky/60 bg-sky/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky">
+            <span className="border border-glow/60 bg-glow/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-glow">
               FROZEN
             </span>
           )}
@@ -957,8 +957,8 @@ export function IcpcCockpit({
           <div
             className={
               stmtDock === "modal"
-                ? "flex h-[88vh] w-[min(960px,94vw)] flex-col border-[3px] border-line bg-paper text-ink shadow-hard"
-                : `fixed right-0 top-12 bottom-0 z-40 flex flex-col border-l-[3px] border-line bg-paper text-ink shadow-hard ${
+                ? "flex h-[88vh] w-[min(960px,94vw)] flex-col border-[3px] border-line bg-panel text-ink shadow-hard"
+                : `fixed right-0 top-12 bottom-0 z-40 flex flex-col border-l-[3px] border-line bg-panel text-ink shadow-hard ${
                     stmtWide ? "w-[min(780px,62vw)]" : "w-[min(560px,44vw)]"
                   } max-w-[96vw]`
             }
@@ -1127,14 +1127,14 @@ export function IcpcCockpit({
                         </h3>
                         <div className="space-y-3">
                           {activeProblem.samples.map((s) => (
-                            <div key={s.name} className="border-2 border-line/50 bg-panel p-2.5 space-y-2">
+                            <div key={s.name} className="border-2 border-line/50 bg-surface p-2.5 space-y-2">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-mono text-xs font-bold">Sample {s.name}</span>
                                 <div className="flex gap-1.5">
                                   <button
                                     type="button"
                                     onClick={() => onLoadSample(s.input, s.output, false)}
-                                    className="border border-line/60 bg-paper px-2 py-0.5 font-mono text-[11px] hover:border-acm"
+                                    className="border border-line/60 bg-panel px-2 py-0.5 font-mono text-[11px] hover:border-acm"
                                   >
                                     Load I/O
                                   </button>
@@ -1150,11 +1150,11 @@ export function IcpcCockpit({
                               <div className="grid gap-2 sm:grid-cols-2 font-mono text-xs">
                                 <div>
                                   <p className="mb-0.5 text-[10px] uppercase text-ink/60">Input</p>
-                                  <pre className="max-h-36 overflow-auto border border-line/30 bg-paper p-2">{s.input}</pre>
+                                  <pre className="max-h-36 overflow-auto border border-line/30 bg-panel p-2">{s.input}</pre>
                                 </div>
                                 <div>
                                   <p className="mb-0.5 text-[10px] uppercase text-ink/60">Output</p>
-                                  <pre className="max-h-36 overflow-auto border border-line/30 bg-paper p-2">{s.output}</pre>
+                                  <pre className="max-h-36 overflow-auto border border-line/30 bg-panel p-2">{s.output}</pre>
                                 </div>
                               </div>
                             </div>
@@ -1214,7 +1214,7 @@ export function IcpcCockpit({
 
       {/* Collapsible Top Cockpit Drawer (samples, submissions, clarifications, scoreboard, or statement when docked top) */}
       {drawer && (drawer !== "statement" || stmtDock === "drawer") && (
-        <div className="max-h-[48vh] overflow-y-auto border-t-2 border-line bg-paper p-3 text-sm">
+        <div className="max-h-[48vh] overflow-y-auto border-t-2 border-line bg-panel p-3 text-sm">
           {/* STATEMENT VIEWER (TOP DRAWER DOCK) */}
           {drawer === "statement" && (
             !activeProblem ? (
@@ -1232,14 +1232,14 @@ export function IcpcCockpit({
                       <button
                         type="button"
                         onClick={() => setStmtFormatPref("reader")}
-                        className={`px-2 py-0.5 ${effectiveStmtFormat === "reader" ? "bg-acm text-white" : "bg-panel"}`}
+                        className={`px-2 py-0.5 ${effectiveStmtFormat === "reader" ? "bg-acm text-white" : "bg-surface"}`}
                       >
                         READER
                       </button>
                       <button
                         type="button"
                         onClick={() => setStmtFormatPref("pdf")}
-                        className={`border-l border-line px-2 py-0.5 ${effectiveStmtFormat === "pdf" ? "bg-acm text-white" : "bg-panel"}`}
+                        className={`border-l border-line px-2 py-0.5 ${effectiveStmtFormat === "pdf" ? "bg-acm text-white" : "bg-surface"}`}
                       >
                         PDF
                       </button>
@@ -1248,14 +1248,14 @@ export function IcpcCockpit({
                   <button
                     type="button"
                     onClick={() => setStmtDock("side")}
-                    className="border border-line/60 bg-panel px-2 py-0.5 font-mono text-[11px] hover:border-acm"
+                    className="border border-line/60 bg-surface px-2 py-0.5 font-mono text-[11px] hover:border-acm"
                   >
                     ◫ Dock Side
                   </button>
                   <button
                     type="button"
                     onClick={() => setStmtDock("modal")}
-                    className="border border-line/60 bg-panel px-2 py-0.5 font-mono text-[11px] hover:border-acm"
+                    className="border border-line/60 bg-surface px-2 py-0.5 font-mono text-[11px] hover:border-acm"
                   >
                     ⛶ Expand
                   </button>
@@ -1312,14 +1312,14 @@ export function IcpcCockpit({
               ) : (
                 <div className="grid gap-3 md:grid-cols-2">
                   {activeProblem.samples.map((s) => (
-                    <div key={s.name} className="border-2 border-line/50 bg-panel p-2.5 space-y-2">
+                    <div key={s.name} className="border-2 border-line/50 bg-surface p-2.5 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-xs font-bold">Sample {s.name}</span>
                         <div className="flex gap-1.5">
                           <button
                             type="button"
                             onClick={() => onLoadSample(s.input, s.output, false)}
-                            className="border border-line/60 bg-paper px-2 py-0.5 font-mono text-[11px] hover:border-acm"
+                            className="border border-line/60 bg-panel px-2 py-0.5 font-mono text-[11px] hover:border-acm"
                           >
                             Load into I/O
                           </button>
@@ -1333,8 +1333,8 @@ export function IcpcCockpit({
                         </div>
                       </div>
                       <div className="grid gap-2 sm:grid-cols-2 font-mono text-[11px]">
-                        <pre className="max-h-24 overflow-auto border border-line/30 bg-paper p-1.5">{s.input}</pre>
-                        <pre className="max-h-24 overflow-auto border border-line/30 bg-paper p-1.5">{s.output}</pre>
+                        <pre className="max-h-24 overflow-auto border border-line/30 bg-panel p-1.5">{s.input}</pre>
+                        <pre className="max-h-24 overflow-auto border border-line/30 bg-panel p-1.5">{s.output}</pre>
                       </div>
                     </div>
                   ))}
@@ -1402,7 +1402,7 @@ export function IcpcCockpit({
                   aria-label="Clarification topic"
                   value={clarGeneral || !activeProblem ? "general" : "problem"}
                   onChange={(e) => setClarGeneral(e.target.value === "general")}
-                  className="border-2 border-line bg-panel px-2 py-1.5 font-mono text-xs"
+                  className="border-2 border-line bg-surface px-2 py-1.5 font-mono text-xs"
                 >
                   {activeProblem && <option value="problem">Problem {activeProblem.letter}</option>}
                   <option value="general">General</option>
@@ -1411,7 +1411,7 @@ export function IcpcCockpit({
                   value={clarText}
                   onChange={(e) => setClarText(e.target.value)}
                   placeholder={`Ask judges about ${clarGeneral || !activeProblem ? "General Contest" : `Problem ${activeProblem.letter}`}…`}
-                  className="min-w-48 flex-1 border-2 border-line bg-panel px-2.5 py-1.5 font-mono text-xs"
+                  className="min-w-48 flex-1 border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
                 />
                 <button
                   type="submit"
@@ -1436,7 +1436,7 @@ export function IcpcCockpit({
                           ? "border-amber bg-amber/10"
                           : c.fromJudge
                             ? "border-acm bg-acm/10"
-                            : "border-line/40 bg-panel"
+                            : "border-line/40 bg-surface"
                       }`}
                     >
                       <div className="flex justify-between text-[11px] text-ink/60">

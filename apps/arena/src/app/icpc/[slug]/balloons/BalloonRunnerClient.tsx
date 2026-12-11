@@ -152,7 +152,7 @@ export function BalloonRunnerClient({
         >
           <h2 className="font-pixel text-xs text-title">ISSUE MANUAL BALLOON / SPECIAL PRIZE</h2>
           <div className="grid gap-3 sm:grid-cols-2">
-            <select name="teamId" required className="border-2 border-line bg-paper px-3 py-2 font-term text-base">
+            <select name="teamId" required className="border-2 border-line bg-surface px-3 py-2 font-term text-base">
               <option value="">Select Team…</option>
               {teams.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -160,7 +160,7 @@ export function BalloonRunnerClient({
                 </option>
               ))}
             </select>
-            <select name="problemId" className="border-2 border-line bg-paper px-3 py-2 font-term text-base">
+            <select name="problemId" className="border-2 border-line bg-surface px-3 py-2 font-term text-base">
               <option value="">Standalone Prize (no problem)</option>
               {problems.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -175,22 +175,22 @@ export function BalloonRunnerClient({
               max={20}
               defaultValue={1}
               placeholder="Balloon count"
-              className="border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+              className="border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
             />
             <input
               name="prizeLabel"
               placeholder="Badge (e.g. Special Prize, Replacement)"
-              className="border-2 border-line bg-paper px-3 py-2 font-term text-base"
+              className="border-2 border-line bg-surface px-3 py-2 font-term text-base"
             />
             <input
               name="extraItems"
               placeholder="Extra items (e.g. Star Foil Balloon, Trophy)"
-              className="border-2 border-line bg-paper px-3 py-2 font-term text-base sm:col-span-2"
+              className="border-2 border-line bg-surface px-3 py-2 font-term text-base sm:col-span-2"
             />
             <input
               name="runnerNote"
               placeholder="Note for runner (optional)"
-              className="border-2 border-line bg-paper px-3 py-2 font-term text-base sm:col-span-2"
+              className="border-2 border-line bg-surface px-3 py-2 font-term text-base sm:col-span-2"
             />
           </div>
           <div className="flex justify-end gap-2">
@@ -247,7 +247,7 @@ export function BalloonRunnerClient({
             className={`border-2 py-3 font-mono text-xs font-bold sm:text-sm ${
               tab === id
                 ? "border-line bg-acm text-white shadow-hard"
-                : "border-line/40 bg-panel text-ink hover:bg-paper"
+                : "border-line/40 bg-panel text-ink hover:bg-surface"
             }`}
           >
             {label}
@@ -321,7 +321,7 @@ export function BalloonRunnerClient({
                 </div>
 
                 {(b.extraItems || b.runnerNote) && (
-                  <div className="border border-line/40 bg-paper px-3 py-2 font-term text-sm space-y-0.5">
+                  <div className="border border-line/40 bg-surface px-3 py-2 font-term text-sm space-y-0.5">
                     {b.extraItems && (
                       <p>
                         <strong>Extra Items:</strong> {b.extraItems}
@@ -396,9 +396,9 @@ export function BalloonRunnerClient({
                       min={1}
                       max={20}
                       defaultValue={b.balloonCount}
-                      className="border border-line bg-paper px-2.5 py-1.5 font-mono text-xs"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
                     />
-                    <select name="status" defaultValue={b.status} className="border border-line bg-paper px-2.5 py-1.5 font-mono text-xs">
+                    <select name="status" defaultValue={b.status} className="border border-line bg-surface px-2.5 py-1.5 font-mono text-xs">
                       <option value="unclaimed">unclaimed</option>
                       <option value="claimed">claimed</option>
                       <option value="delivered">delivered</option>
@@ -407,19 +407,19 @@ export function BalloonRunnerClient({
                       name="prizeLabel"
                       defaultValue={b.prizeLabel ?? ""}
                       placeholder="Prize badge label"
-                      className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
                     />
                     <input
                       name="extraItems"
                       defaultValue={b.extraItems ?? ""}
                       placeholder="Extra items"
-                      className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
                     />
                     <input
                       name="runnerNote"
                       defaultValue={b.runnerNote ?? ""}
                       placeholder="Runner note"
-                      className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm sm:col-span-2"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm sm:col-span-2"
                     />
                     <button type="submit" disabled={pending} className="btn btn-primary text-xs sm:col-span-2">
                       SAVE OVERRIDE

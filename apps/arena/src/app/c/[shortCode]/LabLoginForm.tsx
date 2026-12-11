@@ -31,7 +31,7 @@ export function LabLoginForm({
             autoFocus
             required
             placeholder="e.g. bit-wizards or team01"
-            className="w-full border-2 border-line bg-paper px-4 py-3 font-mono text-lg text-ink outline-none focus:border-acm"
+            className="w-full border-2 border-line bg-surface px-4 py-3 font-mono text-lg text-ink outline-none focus:border-acm"
           />
         </div>
 
@@ -55,7 +55,7 @@ export function LabLoginForm({
             autoComplete="current-password"
             required
             placeholder="XXXX-XXXX"
-            className="w-full border-2 border-line bg-paper px-4 py-3 font-mono text-lg tracking-widest uppercase text-ink outline-none focus:border-acm"
+            className="w-full border-2 border-line bg-surface px-4 py-3 font-mono text-lg tracking-widest uppercase text-ink outline-none focus:border-acm"
           />
         </div>
 
