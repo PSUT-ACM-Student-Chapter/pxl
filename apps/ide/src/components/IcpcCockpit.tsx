@@ -19,10 +19,16 @@ import {
 import {
   detectNewJudgeClarifications,
   detectVerdictTransitions,
+  flashDocumentTitle,
+  formatAlertTabTitle,
   isPendingVerdict,
   launchBalloonConfetti,
+  mergeAlertToasts,
+  pickPrimaryAlertEvent,
   playVerdictChime,
   sendBrowserNotification,
+  toastDurationMs,
+  triggerVisualAlertFlash,
   type VerdictToastEvent,
 } from "@/lib/icpc-alerts";
 import type { Language } from "@/lib/ide";
@@ -61,6 +67,9 @@ export function IcpcCockpit({
   const knownSolvedRef = useRef<Set<string>>(new Set());
   const seenClarIdsRef = useRef<Set<string> | null>(null);
   const confettiCleanupRef = useRef<(() => void) | null>(null);
+  const visualFlashCleanupRef = useRef<(() => void) | null>(null);
+  const titleFlashCleanupRef = useRef<(() => void) | null>(null);
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const hasPendingRef = useRef(false);
   const contestEndedRef = useRef(false);
   const clarsOpenRef = useRef(false);
@@ -68,7 +77,7 @@ export function IcpcCockpit({
     clarsOpenRef.current = drawer === "clarifications";
   }, [drawer]);
 
-  // Live Verdict Toasts, Sound Chime & Desktop Notification state (SSR-safe defaults, hydrated in effect)
+  // Live Verdict Toasts, Visual Fallback, Sound Chime & Desktop Notification state (SSR-safe defaults, hydrated in effect)
   const [toasts, setToasts] = useState<VerdictToastEvent[]>([]);
   const [unreadClars, setUnreadClars] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -76,6 +85,7 @@ export function IcpcCockpit({
   const soundEnabledRef = useRef(true);
 
   useEffect(() => {
+    const timers = toastTimersRef.current;
     const t = setTimeout(() => {
       try {
         const pref = localStorage.getItem(SOUND_PREF_KEY) !== "0";
@@ -92,36 +102,79 @@ export function IcpcCockpit({
       clearTimeout(t);
       confettiCleanupRef.current?.();
       confettiCleanupRef.current = null;
+      visualFlashCleanupRef.current?.();
+      visualFlashCleanupRef.current = null;
+      titleFlashCleanupRef.current?.();
+      titleFlashCleanupRef.current = null;
+      for (const id of timers.values()) clearTimeout(id);
+      timers.clear();
     };
   }, []);
 
-  const pushEvents = useCallback((events: VerdictToastEvent[]) => {
-    if (events.length === 0) return;
-    setToasts((prev) => {
-      const ids = new Set(events.map((e) => e.id));
-      return [...events, ...prev.filter((t) => !ids.has(t.id))].slice(0, 4);
-    });
-
-    const firstAc = events.find((e) => e.isFirstAc);
-    if (firstAc) {
-      confettiCleanupRef.current?.();
-      confettiCleanupRef.current = launchBalloonConfetti(firstAc.balloonColor);
+  const dismissToast = useCallback((id: string) => {
+    const t = toastTimersRef.current.get(id);
+    if (t !== undefined) {
+      clearTimeout(t);
+      toastTimersRef.current.delete(id);
     }
-    if (soundEnabledRef.current) {
-      const chimeKind = events.some((e) => e.kind === "ac")
-        ? "ac"
-        : events.some((e) => e.kind === "clar")
-          ? "clar"
-          : "wrong";
-      playVerdictChime(chimeKind);
-    }
-    for (const ev of events) {
-      sendBrowserNotification(ev.title, ev.body, ev.id);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== ev.id));
-      }, 7_500);
-    }
+    setToasts((prev) => prev.filter((x) => x.id !== id));
   }, []);
+
+  const pushEvents = useCallback(
+    (events: VerdictToastEvent[]) => {
+      if (events.length === 0) return;
+      const retainedIds = new Set<string>();
+      setToasts((prev) => {
+        const { next, evictedIds } = mergeAlertToasts(prev, events, 5);
+        for (const id of evictedIds) {
+          const t = toastTimersRef.current.get(id);
+          if (t !== undefined) {
+            clearTimeout(t);
+            toastTimersRef.current.delete(id);
+          }
+        }
+        for (const t of next) retainedIds.add(t.id);
+        return next;
+      });
+
+      const primary = pickPrimaryAlertEvent(events);
+      if (primary) {
+        visualFlashCleanupRef.current?.();
+        visualFlashCleanupRef.current = triggerVisualAlertFlash(primary.kind, primary.balloonColor);
+
+        titleFlashCleanupRef.current?.();
+        titleFlashCleanupRef.current = flashDocumentTitle(formatAlertTabTitle(primary));
+
+        if (soundEnabledRef.current) {
+          playVerdictChime(primary.kind, { isFirstAc: primary.isFirstAc });
+        }
+      }
+
+      const firstAc = events.find((e) => e.isFirstAc);
+      if (firstAc) {
+        confettiCleanupRef.current?.();
+        confettiCleanupRef.current = launchBalloonConfetti(firstAc.balloonColor);
+      }
+
+      for (const ev of events) {
+        sendBrowserNotification(ev.title, ev.body, ev.id);
+        const existing = toastTimersRef.current.get(ev.id);
+        if (existing !== undefined) {
+          clearTimeout(existing);
+          toastTimersRef.current.delete(ev.id);
+        }
+        const dur = toastDurationMs(ev);
+        if (dur !== null && (retainedIds.size === 0 || retainedIds.has(ev.id))) {
+          const tid = setTimeout(() => {
+            toastTimersRef.current.delete(ev.id);
+            setToasts((prev) => prev.filter((t) => t.id !== ev.id));
+          }, dur);
+          toastTimersRef.current.set(ev.id, tid);
+        }
+      }
+    },
+    [],
+  );
 
   // Statement PDF blob cache (revoked cleanly on change/unmount)
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
@@ -569,7 +622,7 @@ export function IcpcCockpit({
                 drawer === id
                   ? "border-phosphor bg-phosphor text-navy"
                   : id === "clarifications" && unreadClars > 0
-                    ? "border-amber bg-amber/25 text-amber"
+                    ? "border-amber bg-amber/25 text-amber animate-pulse"
                     : "border-paper/35 text-paper hover:border-paper"
               }`}
             >
@@ -583,13 +636,18 @@ export function IcpcCockpit({
               const next = !soundEnabled;
               soundEnabledRef.current = next;
               setSoundEnabled(next);
+              if (next) playVerdictChime("test");
               try {
                 localStorage.setItem(SOUND_PREF_KEY, next ? "1" : "0");
               } catch {
                 // ignore
               }
             }}
-            title={soundEnabled ? "Mute verdict chimes" : "Enable verdict chimes"}
+            title={
+              soundEnabled
+                ? "Mute sound chimes (visual alerts stay on)"
+                : "Enable sound chimes (visual alerts always on)"
+            }
             className="h-7 border border-paper/30 px-1.5 font-mono text-[11px] text-paper/80 hover:text-paper"
           >
             {soundEnabled ? "🔊" : "🔇"}
@@ -674,44 +732,100 @@ export function IcpcCockpit({
         </div>
       )}
 
-      {/* Floating Live Verdict & Clarification Toasts */}
+      {/* Floating Live Verdict & Clarification Toasts (primary visual alert for silent PCs) */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed right-4 top-14 z-50 flex w-80 max-w-[92vw] flex-col gap-2 pointer-events-none"
+          className="fixed right-4 top-14 z-50 flex w-96 max-w-[94vw] flex-col gap-2.5 pointer-events-none"
         >
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              className={`pointer-events-auto border-2 px-3.5 py-2.5 shadow-hard transition ${
-                t.kind === "ac"
-                  ? "border-phosphor bg-console text-paper"
-                  : t.kind === "clar"
-                    ? "border-amber bg-console text-paper"
-                    : "border-signal bg-console text-paper"
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {t.balloonColor && (
-                    <span
-                      className="inline-block h-3 w-3 shrink-0 rounded-full border border-white/60"
-                      style={{ backgroundColor: t.balloonColor }}
-                    />
-                  )}
-                  <p className="font-mono text-xs font-bold">{t.title}</p>
+          {toasts.map((t) => {
+            const dur = toastDurationMs(t);
+            const isClar = t.kind === "clar";
+            const openClarsFromToast = () => {
+              setUnreadClars(0);
+              setDrawer("clarifications");
+              dismissToast(t.id);
+            };
+            const badgeCls =
+              t.kind === "ac"
+                ? "bg-phosphor text-navy"
+                : isClar
+                  ? "bg-amber text-navy"
+                  : "bg-signal text-white";
+            const barCls =
+              t.kind === "ac" ? "bg-phosphor" : isClar ? "bg-amber" : "bg-signal";
+            return (
+              <div
+                key={t.id}
+                role={t.kind === "ac" ? "status" : "alert"}
+                tabIndex={isClar ? 0 : undefined}
+                onClick={isClar ? openClarsFromToast : undefined}
+                onKeyDown={
+                  isClar
+                    ? (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openClarsFromToast();
+                        }
+                      }
+                    : undefined
+                }
+                style={
+                  t.kind === "ac" && t.balloonColor
+                    ? { borderLeftColor: t.balloonColor }
+                    : undefined
+                }
+                className={`icpc-toast-in pointer-events-auto relative overflow-hidden border-2 border-l-[6px] bg-console px-3.5 py-3 text-paper shadow-hard ${
+                  t.kind === "ac"
+                    ? "border-phosphor"
+                    : isClar
+                      ? "border-amber cursor-pointer hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-amber"
+                      : "border-signal"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${badgeCls}`}>
+                      {t.kind === "ac" ? (t.isFirstAc ? "FIRST AC" : "ACCEPTED") : isClar ? "JUDGE ALERT" : "VERDICT"}
+                    </span>
+                    {t.balloonColor && (
+                      <span
+                        className="inline-block h-3 w-3 shrink-0 rounded-full border border-white/60"
+                        style={{ backgroundColor: t.balloonColor }}
+                      />
+                    )}
+                    <p className="font-mono text-xs font-bold leading-snug">{t.title}</p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss alert"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dismissToast(t.id);
+                    }}
+                    className="shrink-0 px-1 font-mono text-xs text-paper/65 hover:text-paper"
+                  >
+                    ✕
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                  className="font-mono text-[11px] text-paper/60 hover:text-paper"
-                >
-                  ✕
-                </button>
+                <p className="mt-1.5 font-mono text-xs text-paper/90 leading-snug">{t.body}</p>
+                {isClar && (
+                  <p className="mt-1.5 font-mono text-[10px] font-semibold text-amber">
+                    {drawer === "clarifications"
+                      ? "Stays until dismissed"
+                      : "Click to open clarifications · stays until dismissed"}
+                  </p>
+                )}
+                {dur !== null && (
+                  <div
+                    aria-hidden="true"
+                    className={`icpc-toast-bar absolute bottom-0 left-0 right-0 h-1 ${barCls}`}
+                    style={{ animationDuration: `${dur}ms` }}
+                  />
+                )}
               </div>
-              <p className="mt-1 font-mono text-[11px] text-paper/80">{t.body}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

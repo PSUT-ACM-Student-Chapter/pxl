@@ -12,8 +12,27 @@ export type VerdictToastEvent = {
   isFirstAc?: boolean;
 };
 
-const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 let sharedAudioCtx: AudioContext | null = null;
+let latestChimeSeq = 0;
+let activeTitleFlashCleanup: (() => void) | null = null;
+
+/** Converts a validated #RGB/#RGBA/#RRGGBB/#RRGGBBAA hex color to an rgba() string for wide browser support. */
+export function hexToRgba(hex: string, alpha: number, fallback = "#22C55E"): string {
+  const valid = HEX_COLOR_RE.test(hex) ? hex.slice(1) : fallback.slice(1);
+  const full =
+    valid.length === 3 || valid.length === 4
+      ? valid
+          .slice(0, 3)
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : valid.slice(0, 6);
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 export function isPendingVerdict(verdict: string | null | undefined): boolean {
   if (!verdict) return true;
@@ -86,8 +105,53 @@ export function detectNewJudgeClarifications(
   return events;
 }
 
-/** Synthesizes a subtle Web Audio chime using a single shared AudioContext. */
-export function playVerdictChime(kind: "ac" | "wrong" | "clar"): void {
+/**
+ * Merges incoming toast alerts while preserving sticky judge clarifications ahead of
+ * auto-dismissing verdict toasts when capping to `max`. Returns retained list + evicted IDs.
+ */
+export function mergeAlertToasts(
+  prev: readonly VerdictToastEvent[],
+  incoming: readonly VerdictToastEvent[],
+  max = 5,
+): { next: VerdictToastEvent[]; evictedIds: string[] } {
+  const incomingIds = new Set(incoming.map((e) => e.id));
+  const combined = [...incoming, ...prev.filter((t) => !incomingIds.has(t.id))];
+  if (combined.length <= max) return { next: combined, evictedIds: [] };
+
+  const sticky = combined.filter((t) => t.kind === "clar");
+  const timed = combined.filter((t) => t.kind !== "clar");
+  const kept = [...sticky, ...timed].slice(0, max);
+  const keptIds = new Set(kept.map((t) => t.id));
+  const evictedIds = combined.filter((t) => !keptIds.has(t.id)).map((t) => t.id);
+  return { next: kept, evictedIds };
+}
+
+/** Picks the highest-priority event from a poll batch for screen flash, tab title, and audio chime. */
+export function pickPrimaryAlertEvent(events: readonly VerdictToastEvent[]): VerdictToastEvent | null {
+  if (events.length === 0) return null;
+  return (
+    events.find((e) => e.isFirstAc) ??
+    events.find((e) => e.kind === "clar") ??
+    events.find((e) => e.kind === "ac") ??
+    events[0]
+  );
+}
+
+/** Auto-dismiss duration in ms, or null for sticky alerts (judge broadcasts/replies stay until dismissed). */
+export function toastDurationMs(ev: Pick<VerdictToastEvent, "kind" | "isFirstAc">): number | null {
+  if (ev.kind === "clar") return null;
+  if (ev.kind === "ac") return ev.isFirstAc ? 12_000 : 9_000;
+  return 10_000;
+}
+
+/** Formats a concise browser tab title string for silent-PC tab-flashing alerts. */
+export function formatAlertTabTitle(ev: Pick<VerdictToastEvent, "kind" | "title">): string {
+  const raw = ev.kind === "wrong" ? `✖ ${ev.title}` : ev.title;
+  return raw.length > 48 ? `${raw.slice(0, 47)}…` : raw;
+}
+
+/** Synthesizes a clear Web Audio chime using a single shared AudioContext (drops stale queued resumes). */
+export function playVerdictChime(kind: "ac" | "wrong" | "clar" | "test", opts?: { isFirstAc?: boolean }): void {
   if (typeof window === "undefined") return;
   try {
     if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
@@ -97,36 +161,163 @@ export function playVerdictChime(kind: "ac" | "wrong" | "clar"): void {
       sharedAudioCtx = new AudioCtx();
     }
     const ctx = sharedAudioCtx;
-    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
-    const now = ctx.currentTime;
+    const seq = ++latestChimeSeq;
+    const requestedAt = Date.now();
 
-    const playTone = (freq: number, startOffset: number, dur: number, vol = 0.08) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = kind === "wrong" ? "triangle" : "sine";
-      osc.frequency.setValueAtTime(freq, now + startOffset);
-      gain.gain.setValueAtTime(0.001, now + startOffset);
-      gain.gain.exponentialRampToValueAtTime(vol, now + startOffset + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + startOffset);
-      osc.stop(now + startOffset + dur + 0.02);
+    const schedule = () => {
+      if (ctx.state !== "running") return;
+      if (seq !== latestChimeSeq || Date.now() - requestedAt > 1_500) return;
+      const now = ctx.currentTime;
+
+      const playTone = (
+        freq: number,
+        startOffset: number,
+        dur: number,
+        vol = 0.16,
+        type: OscillatorType = kind === "wrong" ? "triangle" : "sine",
+      ) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        gain.gain.setValueAtTime(0.001, now + startOffset);
+        gain.gain.exponentialRampToValueAtTime(vol, now + startOffset + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + startOffset);
+        osc.stop(now + startOffset + dur + 0.025);
+      };
+
+      if (kind === "test") {
+        playTone(659.25, 0, 0.12, 0.12); // soft single E5 confirmation ping
+      } else if (kind === "ac") {
+        if (opts?.isFirstAc) {
+          playTone(523.25, 0, 0.14, 0.18); // C5
+          playTone(659.25, 0.1, 0.14, 0.18); // E5
+          playTone(783.99, 0.2, 0.16, 0.18); // G5
+          playTone(1046.5, 0.31, 0.34, 0.2); // C6
+          playTone(523.25, 0.31, 0.34, 0.08); // warm octave root
+        } else {
+          playTone(523.25, 0, 0.13, 0.15); // C5
+          playTone(659.25, 0.09, 0.13, 0.15); // E5
+          playTone(783.99, 0.18, 0.24, 0.16); // G5
+        }
+      } else if (kind === "clar") {
+        // Distinct double-bell chime so judge messages stand out from verdicts
+        playTone(783.99, 0, 0.11, 0.15); // G5
+        playTone(987.77, 0.1, 0.15, 0.16); // B5
+        playTone(783.99, 0.28, 0.11, 0.14); // G5
+        playTone(987.77, 0.38, 0.22, 0.16); // B5
+      } else {
+        // Crisp 2-note descending alert (noticeable without being harsh)
+        playTone(329.63, 0, 0.14, 0.14, "triangle"); // E4
+        playTone(261.63, 0.13, 0.24, 0.14, "triangle"); // C4
+      }
     };
 
-    if (kind === "ac") {
-      playTone(523.25, 0, 0.14); // C5
-      playTone(659.25, 0.1, 0.14); // E5
-      playTone(783.99, 0.2, 0.26); // G5
-    } else if (kind === "clar") {
-      playTone(698.46, 0, 0.12, 0.07);
-      playTone(880.0, 0.14, 0.18, 0.07);
+    if (ctx.state === "suspended") {
+      void ctx.resume().then(schedule).catch(() => {});
     } else {
-      playTone(311.13, 0, 0.2, 0.06);
+      schedule();
     }
   } catch {
     // Autoplay blocked or AudioContext unavailable
   }
+}
+
+/**
+ * Non-blocking full-viewport edge glow flash so teams on silent PCs immediately
+ * notice verdicts and judge broadcasts in their peripheral vision. Returns cleanup fn.
+ */
+export function triggerVisualAlertFlash(kind: "ac" | "wrong" | "clar", accentColor?: string): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined" || !document.body) return () => {};
+
+  const color =
+    kind === "ac"
+      ? accentColor && HEX_COLOR_RE.test(accentColor)
+        ? accentColor
+        : "#22C55E"
+      : kind === "clar"
+        ? "#F59E0B"
+        : "#EF4444";
+
+  const glow = hexToRgba(color, 0.45);
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const isDouble = kind === "ac" || kind === "clar";
+  const durationMs = reduced ? 900 : isDouble ? 1550 : 1050;
+
+  const overlay = document.createElement("div");
+  overlay.setAttribute("aria-hidden", "true");
+  overlay.className = reduced ? "" : isDouble ? "icpc-edge-flash-double" : "icpc-edge-flash";
+  overlay.style.cssText =
+    `position:fixed;inset:0;pointer-events:none;z-index:9998;` +
+    `box-shadow:inset 0 0 0 ${reduced ? "4px" : "6px"} ${color},inset 0 0 ${reduced ? "18px" : "46px"} ${glow};`;
+  document.body.appendChild(overlay);
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(timer);
+    overlay.remove();
+  };
+  const timer = setTimeout(cleanup, durationMs);
+  return cleanup;
+}
+
+/**
+ * Alternates document.title with an alert banner so teams on another tab/window
+ * notice verdicts and judge messages even without sound. Returns cleanup fn.
+ */
+export function flashDocumentTitle(alertText: string): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+
+  // Cancel any prior active flash first so originalTitle is never captured as an old alert string.
+  activeTitleFlashCleanup?.();
+
+  const originalTitle = document.title;
+  const away = document.hidden || !document.hasFocus();
+  const maxMs = away ? 25_000 : 5_400;
+
+  let showingAlert = true;
+  let cleaned = false;
+  document.title = alertText;
+
+  const onReturn = () => {
+    if (!document.hidden) cleanup();
+  };
+
+  const intervalId = setInterval(() => {
+    if (cleaned) return;
+    showingAlert = !showingAlert;
+    document.title = showingAlert ? alertText : originalTitle;
+  }, 900);
+
+  const timeoutId = setTimeout(() => cleanup(), maxMs);
+
+  function cleanup() {
+    if (cleaned) return;
+    cleaned = true;
+    if (activeTitleFlashCleanup === cleanup) activeTitleFlashCleanup = null;
+    clearInterval(intervalId);
+    clearTimeout(timeoutId);
+    if (away) {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+    }
+    if (document.title === alertText) {
+      document.title = originalTitle;
+    }
+  }
+
+  activeTitleFlashCleanup = cleanup;
+  if (away) {
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+  }
+
+  return cleanup;
 }
 
 /** Sends a native browser OS notification when the tab is hidden or unfocused. */

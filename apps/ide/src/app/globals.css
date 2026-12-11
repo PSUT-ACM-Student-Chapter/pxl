@@ -825,3 +825,47 @@ summary.chip::-webkit-details-marker {
   --code-meta: #cb4b16;
   --code-def: #93a1a1;
 }
+
+/* ───────────────────────── ICPC visual alerts (silent-PC fallback) ───────────────────────── */
+@keyframes icpc-edge-flash {
+  0% { opacity: 0; }
+  18% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes icpc-edge-flash-double {
+  0% { opacity: 0; }
+  14% { opacity: 1; }
+  38% { opacity: 0.18; }
+  58% { opacity: 0.95; }
+  100% { opacity: 0; }
+}
+@keyframes icpc-toast-in {
+  0% { opacity: 0; transform: translateX(18px) scale(0.97); }
+  100% { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes icpc-toast-bar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.icpc-edge-flash {
+  animation: icpc-edge-flash 1s ease-out forwards;
+}
+.icpc-edge-flash-double {
+  animation: icpc-edge-flash-double 1.5s ease-out forwards;
+}
+.icpc-toast-in {
+  animation: icpc-toast-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.05) both;
+}
+.icpc-toast-bar {
+  transform-origin: left center;
+  animation: icpc-toast-bar linear forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .icpc-edge-flash,
+  .icpc-edge-flash-double,
+  .icpc-toast-in,
+  .icpc-toast-bar {
+    animation: none !important;
+  }
+}
+
