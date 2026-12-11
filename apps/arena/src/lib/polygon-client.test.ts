@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { pickLatestReadyLinuxPackage, signPolygonParams } from "./polygon-client";
+import { downloadPolygonLinuxPackage, pickLatestReadyLinuxPackage, signPolygonParams } from "./polygon-client";
 
 describe("polygon-client", () => {
   it("computes deterministic SHA-512 apiSig with lexicographically sorted params", () => {
@@ -41,5 +41,28 @@ describe("polygon-client", () => {
       ]),
       null,
     );
+  });
+
+  it("retries once when Polygon package download returns a transient HTTP 502", async () => {
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response("Bad Gateway", { status: 502, headers: { "content-type": "text/plain" } });
+      }
+      return new Response(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), {
+        status: 200,
+        headers: { "content-type": "application/zip" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const bytes = await downloadPolygonLinuxPackage(123, 456, { apiKey: "k", apiSecret: "s" });
+      assert.equal(calls, 2);
+      assert.deepEqual(Array.from(bytes), [0x50, 0x4b, 0x05, 0x06]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

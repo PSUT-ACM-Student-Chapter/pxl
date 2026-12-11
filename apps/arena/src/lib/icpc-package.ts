@@ -8,10 +8,42 @@ import type { IcpcProblemSample } from "@/db/schema";
 const MAX_ZIP_ENTRIES = 8000;
 const MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024; // 512 MB guard against zip bombs
 
-export type ZipEntry = {
-  path: string;
-  data: Uint8Array;
+export type RawZipPayload = {
+  method: 0 | 8;
+  crc: number;
+  uncompSize: number;
+  compData: Uint8Array;
 };
+
+export type ZipEntry =
+  | {
+      path: string;
+      data: Uint8Array;
+      executable?: boolean;
+    }
+  | {
+      path: string;
+      raw: RawZipPayload;
+      executable?: boolean;
+    };
+
+type IndexedZipEntry = {
+  path: string;
+  method: 0 | 8;
+  crc: number;
+  compSize: number;
+  uncompSize: number;
+  executable: boolean;
+  compData: Uint8Array;
+};
+
+type InflateBudget = {
+  remainingBytes: number;
+};
+
+function createInflateBudget(): InflateBudget {
+  return { remainingBytes: MAX_UNCOMPRESSED_BYTES };
+}
 
 export type ParsedModelSolution = {
   name: string;
@@ -66,8 +98,11 @@ export function normalizeZipPath(raw: string): string {
   return parts.join("/");
 }
 
-/** Read a ZIP archive (Store method 0 or Deflate method 8) with strict bounds & zip-bomb guards. */
-export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
+/**
+ * Index a ZIP archive's Central Directory without decompressing any file payloads.
+ * Enforces entry count, path-traversal, ZIP64, and total declared uncompressed size guards.
+ */
+function indexZipEntries(bytes: Uint8Array): Map<string, IndexedZipEntry> {
   const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // Locate End of Central Directory (EOCD) signature 0x06054b50 verifying exact comment length.
   let eocdOffset = -1;
@@ -87,6 +122,9 @@ export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
 
   const totalEntries = buf.readUInt16LE(eocdOffset + 10);
   const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  if (totalEntries === 0xffff || cdOffset === 0xffffffff) {
+    throw new Error("ZIP64 archives are not supported");
+  }
   if (totalEntries > MAX_ZIP_ENTRIES) {
     throw new Error(`ZIP archive exceeds maximum entry limit (${MAX_ZIP_ENTRIES})`);
   }
@@ -94,20 +132,28 @@ export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
     throw new Error("Corrupted ZIP archive: central directory offset out of bounds");
   }
 
-  const map = new Map<string, Uint8Array>();
+  const map = new Map<string, IndexedZipEntry>();
   let pos = cdOffset;
-  let totalUncompressed = 0;
+  let totalDeclaredUncompressed = 0;
+  const maxMb = Math.round(MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
 
   for (let i = 0; i < totalEntries; i++) {
     if (pos + 46 > buf.length || buf.readUInt32LE(pos) !== 0x02014b50) {
       throw new Error("Corrupted ZIP central directory");
     }
+    const flags = buf.readUInt16LE(pos + 8);
     const method = buf.readUInt16LE(pos + 10);
+    const crc = buf.readUInt32LE(pos + 16);
     const compSize = buf.readUInt32LE(pos + 20);
+    const uncompSize = buf.readUInt32LE(pos + 24);
     const nameLen = buf.readUInt16LE(pos + 28);
     const extraLen = buf.readUInt16LE(pos + 30);
     const commentLen = buf.readUInt16LE(pos + 32);
+    const externalAttrs = buf.readUInt32LE(pos + 38);
     const localHeaderOffset = buf.readUInt32LE(pos + 42);
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
+      throw new Error("ZIP64 entries are not supported");
+    }
     if (pos + 46 + nameLen + extraLen + commentLen > buf.length) {
       throw new Error("Corrupted ZIP central directory entry bounds");
     }
@@ -117,6 +163,15 @@ export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
     if (rawName.endsWith("/")) continue;
     const path = normalizeZipPath(rawName);
 
+    if ((flags & 0x01) !== 0) {
+      throw new Error(`Encrypted ZIP entries are not supported (${path})`);
+    }
+    if (method !== 0 && method !== 8) {
+      throw new Error(`Unsupported ZIP compression method ${method} on ${path}`);
+    }
+    if (method === 0 && compSize !== uncompSize) {
+      throw new Error(`Corrupted stored entry size for ${path}`);
+    }
     if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
       throw new Error(`Corrupted local file header for ${path}`);
     }
@@ -127,37 +182,61 @@ export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
       throw new Error(`Corrupted compressed data bounds for ${path}`);
     }
 
-    const maxMb = Math.round(MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
-    const remaining = MAX_UNCOMPRESSED_BYTES - totalUncompressed;
-    if (remaining <= 0) {
+    totalDeclaredUncompressed += uncompSize;
+    if (totalDeclaredUncompressed > MAX_UNCOMPRESSED_BYTES) {
       throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
     }
 
-    const compSlice = buf.subarray(dataStart, dataStart + compSize);
-    let data: Uint8Array;
-    if (method === 0) {
-      if (compSlice.byteLength > remaining) {
-        throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
-      }
-      data = new Uint8Array(compSlice);
-    } else if (method === 8) {
-      try {
-        data = new Uint8Array(inflateRawSync(compSlice, { maxOutputLength: remaining }));
-      } catch {
-        throw new Error(`Failed to inflate ${path} (corrupted or exceeds ${maxMb}MB limit)`);
-      }
-    } else {
-      throw new Error(`Unsupported ZIP compression method ${method} on ${path}`);
-    }
-
-    totalUncompressed += data.byteLength;
-    map.set(path, data);
+    map.set(path, {
+      path,
+      method,
+      crc,
+      compSize,
+      uncompSize,
+      executable: ((externalAttrs >>> 16) & 0o111) !== 0,
+      compData: buf.subarray(dataStart, dataStart + compSize),
+    });
   }
 
   return map;
 }
 
-/** Build a standard ZIP archive from in-memory entries (Deflate method 8). */
+function inflateIndexedEntry(entry: IndexedZipEntry, budget: InflateBudget): Uint8Array {
+  const maxMb = Math.round(MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
+  if (budget.remainingBytes <= 0) {
+    throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
+  }
+  let data: Uint8Array;
+  if (entry.method === 0) {
+    if (entry.compData.byteLength > budget.remainingBytes) {
+      throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
+    }
+    data = entry.compData;
+  } else {
+    try {
+      data = inflateRawSync(entry.compData, { maxOutputLength: budget.remainingBytes });
+    } catch {
+      throw new Error(`Failed to inflate ${entry.path} (corrupted or exceeds ${maxMb}MB limit)`);
+    }
+  }
+  budget.remainingBytes -= data.byteLength;
+  return data;
+}
+
+/** Read a ZIP archive (Store method 0 or Deflate method 8) with strict bounds & zip-bomb guards. */
+export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
+  const indexed = indexZipEntries(bytes);
+  const map = new Map<string, Uint8Array>();
+  const budget = createInflateBudget();
+
+  for (const [path, entry] of indexed) {
+    map.set(path, inflateIndexedEntry(entry, budget));
+  }
+
+  return map;
+}
+
+/** Build a standard ZIP archive from in-memory entries (Deflate method 8 or raw pass-through). */
 export function buildZip(entries: Map<string, Uint8Array> | readonly ZipEntry[]): Uint8Array {
   const list: ZipEntry[] =
     entries instanceof Map
@@ -171,18 +250,36 @@ export function buildZip(entries: Map<string, Uint8Array> | readonly ZipEntry[])
   for (const entry of list) {
     const safePath = normalizeZipPath(entry.path);
     const nameBuf = Buffer.from(safePath, "utf8");
-    const rawBuf = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
-    const compBuf = deflateRawSync(rawBuf);
-    const crc = crc32(rawBuf);
+    let method: 0 | 8;
+    let crc: number;
+    let uncompSize: number;
+    let compBuf: Buffer;
+
+    if ("raw" in entry) {
+      method = entry.raw.method;
+      crc = entry.raw.crc;
+      uncompSize = entry.raw.uncompSize;
+      compBuf = Buffer.from(
+        entry.raw.compData.buffer,
+        entry.raw.compData.byteOffset,
+        entry.raw.compData.byteLength,
+      );
+    } else {
+      method = 8;
+      const rawBuf = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
+      compBuf = deflateRawSync(rawBuf);
+      crc = crc32(rawBuf);
+      uncompSize = rawBuf.length;
+    }
 
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6);
-    local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(method, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(compBuf.length, 18);
-    local.writeUInt32LE(rawBuf.length, 22);
+    local.writeUInt32LE(uncompSize, 22);
     local.writeUInt16LE(nameBuf.length, 26);
     local.writeUInt16LE(0, 28);
 
@@ -190,14 +287,16 @@ export function buildZip(entries: Map<string, Uint8Array> | readonly ZipEntry[])
 
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE((3 << 8) | 20, 4); // Unix + ZIP 2.0
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x0800, 8);
-    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(method, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(compBuf.length, 20);
-    central.writeUInt32LE(rawBuf.length, 24);
+    central.writeUInt32LE(uncompSize, 24);
     central.writeUInt16LE(nameBuf.length, 28);
+    const unixMode = entry.executable ? 0o100755 : 0o100644;
+    central.writeUInt32LE((unixMode << 16) >>> 0, 38);
     central.writeUInt32LE(offset, 42);
 
     centralParts.push(central, nameBuf);
@@ -212,7 +311,7 @@ export function buildZip(entries: Map<string, Uint8Array> | readonly ZipEntry[])
   eocd.writeUInt32LE(cdSize, 12);
   eocd.writeUInt32LE(offset, 16);
 
-  return new Uint8Array(Buffer.concat([...localParts, ...centralParts, eocd]));
+  return Buffer.concat([...localParts, ...centralParts, eocd]);
 }
 
 function textOf(data: Uint8Array | undefined): string {
@@ -244,54 +343,101 @@ function mapPolygonTagToVerdict(tag: string): "AC" | "TLE" | "WA" | "MLE" | "RTE
   const t = tag.toLowerCase();
   if (t.includes("time-limit") || t.includes("tle")) return "TLE";
   if (t.includes("memory-limit") || t.includes("mle")) return "MLE";
-  if (t.includes("wrong-answer") || t.includes("wa")) return "WA";
+  if (
+    t.includes("wrong-answer") ||
+    t.includes("wa") ||
+    t.includes("rejected") ||
+    t.includes("failed") ||
+    t.includes("incorrect") ||
+    t.includes("presentation-error")
+  ) {
+    return "WA";
+  }
   if (t.includes("runtime-error") || t.includes("rte")) return "RTE";
   return "AC";
 }
 
-function stripSingleRootFolder(entries: Map<string, Uint8Array>): Map<string, Uint8Array> {
+function stripSingleRootFolder<T>(entries: Map<string, T>): Map<string, T> {
   const keys = Array.from(entries.keys());
   if (keys.length === 0) return entries;
   const firstRoot = keys[0].split("/")[0];
   if (!firstRoot || !keys.every((k) => k.startsWith(`${firstRoot}/`))) {
     return entries;
   }
-  const stripped = new Map<string, Uint8Array>();
+  const stripped = new Map<string, T>();
   for (const [k, v] of entries) {
     stripped.set(k.slice(firstRoot.length + 1), v);
   }
   return stripped;
 }
 
-function buildDomjudgeIni(opts: { title: string; timeLimitMs: number; balloonColor?: string }): string {
-  const safeTitle = opts.title.replace(/['\r\n]+/g, " ").trim() || "Problem";
-  const lines = [
-    `name='${safeTitle}'`,
-    `timelimit='${(opts.timeLimitMs / 1000).toFixed(3).replace(/\.?0+$/, "")}'`,
-  ];
+function toRawPayload(entry: IndexedZipEntry): RawZipPayload {
+  return {
+    method: entry.method,
+    crc: entry.crc,
+    uncompSize: entry.uncompSize,
+    compData: entry.compData,
+  };
+}
+
+/**
+ * Format a value safely for PHP's `parse_ini_string()` inside double quotes.
+ * Strips `"`, `\`, and newlines because PHP's INI scanner does not unescape `\\`
+ * (a trailing `\` would escape the closing quote and trigger a syntax error).
+ */
+function escapeIniValue(raw: string): string {
+  return raw.replace(/[\r\n"\\]+/g, " ").trim();
+}
+
+function buildDomjudgeIni(opts: {
+  title: string;
+  timeLimitMs: number;
+  balloonColor?: string;
+  shortName?: string;
+}): string {
+  const safeTitle = escapeIniValue(opts.title) || "Problem";
+  const tl = (opts.timeLimitMs / 1000).toFixed(3).replace(/\.?0+$/, "");
+  const lines = [`name="${safeTitle}"`, `timelimit="${tl}"`];
+  if (opts.shortName) {
+    const safeShort = escapeIniValue(opts.shortName);
+    if (safeShort) lines.push(`short-name="${safeShort}"`);
+  }
   if (opts.balloonColor) {
-    const safeColor = opts.balloonColor.replace(/['\r\n]+/g, "").trim();
-    if (safeColor) lines.push(`color='${safeColor}'`);
+    const safeColor = escapeIniValue(opts.balloonColor);
+    if (safeColor) lines.push(`color="${safeColor}"`);
   }
   return `${lines.join("\n")}\n`;
 }
 
-function buildProblemYaml(opts: { title: string; memoryLimitMb: number; customValidation?: boolean }): string {
+function buildProblemYaml(opts: {
+  title: string;
+  memoryLimitMb: number;
+  customValidation?: boolean;
+  validatorFlags?: string;
+}): string {
   const lines = [
     `name: ${JSON.stringify(opts.title)}`,
     ...(opts.customValidation ? ["validation: custom"] : []),
+    ...(opts.validatorFlags ? [`validator_flags: ${opts.validatorFlags}`] : []),
     "limits:",
     `  memory: ${Math.max(16, Math.round(opts.memoryLimitMb))}`,
   ];
   return `${lines.join("\n")}\n`;
 }
 
-function parseCdpMetadata(entries: Map<string, Uint8Array>, fallbackTitle = "Untitled Problem") {
-  const yaml = textOf(entries.get("problem.yaml"));
-  const ini = textOf(entries.get("domjudge-problem.ini"));
+function parseCdpMetadata(
+  entries: Map<string, IndexedZipEntry>,
+  budget: InflateBudget,
+  fallbackTitle = "Untitled Problem",
+) {
+  const yamlEntry = entries.get("problem.yaml");
+  const iniEntry = entries.get("domjudge-problem.ini");
+  const yaml = yamlEntry ? textOf(inflateIndexedEntry(yamlEntry, budget)) : "";
+  const ini = iniEntry ? textOf(inflateIndexedEntry(iniEntry, budget)) : "";
 
-  const yamlName = yaml.match(/^name:\s*['"]?(.+?)['"]?\s*$/m)?.[1]?.trim();
-  const iniName = ini.match(/^name\s*=\s*['"]?(.+?)['"]?\s*$/m)?.[1]?.trim();
+  const unquote = (raw: string | undefined) => raw?.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+  const yamlName = unquote(yaml.match(/^name:\s*(.+?)\s*$/m)?.[1]);
+  const iniName = unquote(ini.match(/^name\s*=\s*(.+?)\s*$/m)?.[1]);
   const title = iniName || yamlName || fallbackTitle;
 
   const iniTl = ini.match(/^timelimit\s*=\s*['"]?([\d.]+)['"]?\s*$/m)?.[1];
@@ -300,22 +446,28 @@ function parseCdpMetadata(entries: Map<string, Uint8Array>, fallbackTitle = "Unt
   const yamlMem = yaml.match(/^\s*memory:\s*(\d+)/m)?.[1];
   const memoryLimitMb = yamlMem ? Math.max(16, Number.parseInt(yamlMem, 10)) : 256;
 
-  const balloonColor = ini.match(/^color\s*=\s*['"]?([^'"\n]+)['"]?\s*$/m)?.[1]?.trim();
+  const balloonColor = unquote(ini.match(/^color\s*=\s*(.+?)\s*$/m)?.[1]);
+  const shortName = unquote(ini.match(/^short-name\s*=\s*(.+?)\s*$/m)?.[1]);
   const customValidation = /^validation:\s*custom/m.test(yaml);
+  const validatorFlags = yaml.match(/^validator_flags:\s*(.+?)\s*$/m)?.[1]?.trim();
 
-  return { title, timeLimitMs, memoryLimitMb, balloonColor, customValidation };
+  return { title, timeLimitMs, memoryLimitMb, balloonColor, shortName, customValidation, validatorFlags };
 }
 
-function extractCdpSamples(entries: Map<string, Uint8Array>): IcpcProblemSample[] {
+function extractCdpSamplesFromIndexed(
+  entries: Map<string, IndexedZipEntry>,
+  budget: InflateBudget,
+): IcpcProblemSample[] {
   const ins = new Map<string, string>();
   const outs = new Map<string, string>();
-  for (const [path, data] of entries) {
+  for (const [path, entry] of entries) {
     const m = path.match(/^data\/sample\/(.+)\.(in|ans|out)$/i);
     if (!m) continue;
     const base = m[1];
     const ext = m[2].toLowerCase();
-    if (ext === "in") ins.set(base, textOf(data));
-    else outs.set(base, textOf(data));
+    const content = textOf(inflateIndexedEntry(entry, budget));
+    if (ext === "in") ins.set(base, content);
+    else outs.set(base, content);
   }
   return Array.from(ins.keys())
     .sort()
@@ -326,9 +478,12 @@ function extractCdpSamples(entries: Map<string, Uint8Array>): IcpcProblemSample[
     }));
 }
 
-function extractCdpSolutions(entries: Map<string, Uint8Array>): ParsedModelSolution[] {
+function extractCdpSolutionsFromIndexed(
+  entries: Map<string, IndexedZipEntry>,
+  budget: InflateBudget,
+): ParsedModelSolution[] {
   const out: ParsedModelSolution[] = [];
-  for (const [path, data] of entries) {
+  for (const [path, entry] of entries) {
     const m = path.match(/^submissions\/(accepted|time_limit_exceeded|wrong_answer|run_time_error)\/([^/]+)$/);
     if (!m) continue;
     const lang = detectLanguage(m[2]);
@@ -342,21 +497,33 @@ function extractCdpSolutions(entries: Map<string, Uint8Array>): ParsedModelSolut
     out.push({
       name: m[2],
       language: lang,
-      sourceCode: textOf(data),
+      sourceCode: textOf(inflateIndexedEntry(entry, budget)),
       expectedVerdict: verdictMap[m[1]] ?? "AC",
     });
   }
   return out;
 }
 
+export type ParseProblemOptions = {
+  shortName?: string;
+  balloonColor?: string;
+};
+
 /**
  * Parse either a native ICPC/Kattis/DOMjudge CDP `.zip` OR a Codeforces Polygon Linux `.zip`.
- * Polygon zips are automatically converted into a valid DOMjudge CDP `.zip`.
+ * Polygon zips are automatically converted into a valid DOMjudge CDP `.zip` while passing
+ * already-compressed testcases and PDFs straight through without inflate/re-deflate overhead.
  */
-function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle = "Untitled Problem"): ParsedProblemPackage {
+function parseNormalizedEntries(
+  entries: Map<string, IndexedZipEntry>,
+  budget: InflateBudget,
+  fallbackTitle = "Untitled Problem",
+  opts?: ParseProblemOptions,
+): ParsedProblemPackage {
   // --- Branch A: Codeforces Polygon Linux Package (`problem.xml`) ---
-  if (entries.has("problem.xml")) {
-    const xml = textOf(entries.get("problem.xml"));
+  const problemXmlEntry = entries.get("problem.xml");
+  if (problemXmlEntry) {
+    const xml = textOf(inflateIndexedEntry(problemXmlEntry, budget));
     const titleMatch = xml.match(/<name[^>]*language="english"[^>]*value="([^"]+)"/i) ?? xml.match(/<name[^>]*value="([^"]+)"/i);
     const tlMatch = xml.match(/<time-limit>(\d+)<\/time-limit>/i);
     const mlMatch = xml.match(/<memory-limit>(\d+)<\/memory-limit>/i);
@@ -398,25 +565,56 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
     const floatFlag = floatToleranceByChecker[checkerName];
     const hasCustomChecker = entries.has("check.cpp") && !stdDefaultCheckers.has(checkerName) && !floatFlag;
 
-    const cdpEntries = new Map<string, Uint8Array>();
-    const yamlBase = buildProblemYaml({ title, memoryLimitMb, customValidation: hasCustomChecker });
-    const yamlFull = floatFlag ? `${yamlBase}validator_flags: ${floatFlag}\n` : yamlBase;
-    cdpEntries.set("problem.yaml", bytesOf(yamlFull));
-    cdpEntries.set("domjudge-problem.ini", bytesOf(buildDomjudgeIni({ title, timeLimitMs })));
+    const cdpList: ZipEntry[] = [];
+    const yamlFull = buildProblemYaml({
+      title,
+      memoryLimitMb,
+      customValidation: hasCustomChecker,
+      validatorFlags: floatFlag,
+    });
+    cdpList.push({ path: "problem.yaml", data: bytesOf(yamlFull) });
+    cdpList.push({
+      path: "domjudge-problem.ini",
+      data: bytesOf(
+        buildDomjudgeIni({
+          title,
+          timeLimitMs,
+          shortName: opts?.shortName,
+          balloonColor: opts?.balloonColor,
+        }),
+      ),
+    });
 
-    // Copy tests into data/sample or data/secret
+    // Compute zero-padding width from highest test number so 100+ tests sort lexically in DOMjudge.
+    let maxTestNum = 0;
+    for (const path of entries.keys()) {
+      const m = path.match(/^tests\/(\d+)(\.a)?$/);
+      if (m) maxTestNum = Math.max(maxTestNum, Number.parseInt(m[1], 10));
+    }
+    const padWidth = Math.max(2, String(maxTestNum).length);
+
+    // Copy tests into data/sample or data/secret via zero-recompression pass-through.
+    // Only sample tests are inflated so we can extract preview samples for the UI.
     let testInputsFound = 0;
     let testAnswersFound = 0;
-    for (const [path, data] of entries) {
+    const sampleIns = new Map<string, string>();
+    const sampleOuts = new Map<string, string>();
+    for (const [path, entry] of entries) {
       const testMatch = path.match(/^tests\/(\d+)(\.a)?$/);
       if (!testMatch) continue;
       const num = Number.parseInt(testMatch[1], 10);
       const isAns = Boolean(testMatch[2]);
       if (isAns) testAnswersFound++;
       else testInputsFound++;
-      const bucket = sampleIndices.has(num) ? "sample" : "secret";
-      const padded = String(num).padStart(2, "0");
-      cdpEntries.set(`data/${bucket}/${padded}.${isAns ? "ans" : "in"}`, data);
+      const isSample = sampleIndices.has(num);
+      const bucket = isSample ? "sample" : "secret";
+      const padded = String(num).padStart(padWidth, "0");
+      cdpList.push({ path: `data/${bucket}/${padded}.${isAns ? "ans" : "in"}`, raw: toRawPayload(entry) });
+      if (isSample) {
+        const content = textOf(inflateIndexedEntry(entry, budget));
+        if (isAns) sampleOuts.set(padded, content);
+        else sampleIns.set(padded, content);
+      }
     }
 
     if (testTags.length > 0 && (testInputsFound === 0 || testAnswersFound === 0)) {
@@ -425,39 +623,57 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
       );
     }
 
+    const samples: IcpcProblemSample[] = Array.from(sampleIns.keys())
+      .sort()
+      .map((name) => ({
+        name,
+        input: sampleIns.get(name) ?? "",
+        output: sampleOuts.get(name) ?? "",
+      }));
+
     // Statement PDF (prefer English PDF)
-    let statementPdf: Uint8Array | null = null;
-    for (const [path, data] of entries) {
+    let statementEntry: IndexedZipEntry | null = null;
+    for (const [path, entry] of entries) {
       if (/^statements\/\.pdf\/english\/.*\.pdf$/i.test(path) || /^statements\/english\/.*\.pdf$/i.test(path)) {
-        statementPdf = data;
+        statementEntry = entry;
         break;
       }
     }
-    if (!statementPdf) {
-      for (const [path, data] of entries) {
+    if (!statementEntry) {
+      for (const [path, entry] of entries) {
         if (path.toLowerCase().endsWith(".pdf")) {
-          statementPdf = data;
+          statementEntry = entry;
           break;
         }
       }
     }
-    if (statementPdf) {
-      cdpEntries.set("problem_statement/problem.en.pdf", statementPdf);
+    let statementPdf: Uint8Array | null = null;
+    if (statementEntry) {
+      statementPdf = inflateIndexedEntry(statementEntry, budget);
+      cdpList.push({ path: "problem_statement/problem.pdf", raw: toRawPayload(statementEntry) });
     }
 
     // Custom testlib.h checker: wrap with DOMjudge build + run adapter (stdin -> temp file, exit 0->42 / non-zero->43)
     if (hasCustomChecker) {
-      cdpEntries.set("output_validators/checker/checker.cpp", entries.get("check.cpp")!);
-      if (entries.has("files/testlib.h")) {
-        cdpEntries.set("output_validators/checker/testlib.h", entries.get("files/testlib.h")!);
+      cdpList.push({
+        path: "output_validators/checker/checker.cpp",
+        raw: toRawPayload(entries.get("check.cpp")!),
+      });
+      const testlibEntry = entries.get("files/testlib.h");
+      if (testlibEntry) {
+        cdpList.push({
+          path: "output_validators/checker/testlib.h",
+          raw: toRawPayload(testlibEntry),
+        });
       }
-      cdpEntries.set(
-        "output_validators/checker/build",
-        bytesOf("#!/bin/sh\nset -e\ng++ -O2 -std=c++17 -I. checker.cpp -o checker_bin\n"),
-      );
-      cdpEntries.set(
-        "output_validators/checker/run",
-        bytesOf(
+      cdpList.push({
+        path: "output_validators/checker/build",
+        data: bytesOf("#!/bin/sh\nset -e\ng++ -O2 -std=c++17 -I. checker.cpp -o checker_bin\n"),
+        executable: true,
+      });
+      cdpList.push({
+        path: "output_validators/checker/run",
+        data: bytesOf(
           [
             "#!/bin/sh",
             'INPUT="$1"',
@@ -475,24 +691,26 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
             "",
           ].join("\n"),
         ),
-      );
+        executable: true,
+      });
     }
 
     // Model / jury solutions (bounded within each <solution>...</solution> tag)
     const modelSolutions: ParsedModelSolution[] = [];
+    const seenSubmissionPaths = new Set<string>();
     const solRegex = /<solution[^>]*tag="([^"]+)"[^>]*>(?:(?!<\/solution>)[\s\S])*?<source[^>]*path="([^"]+)"/gi;
     let m: RegExpExecArray | null;
     while ((m = solRegex.exec(xml)) !== null) {
       const verdict = mapPolygonTagToVerdict(m[1]);
       const solPath = m[2].replace(/^\.\//, "");
-      const solBytes = entries.get(solPath);
+      const solEntry = entries.get(solPath);
       const lang = detectLanguage(solPath);
-      if (!solBytes || !lang) continue;
+      if (!solEntry || !lang) continue;
       const filename = solPath.split("/").pop() ?? solPath;
       modelSolutions.push({
         name: filename,
         language: lang,
-        sourceCode: textOf(solBytes),
+        sourceCode: textOf(inflateIndexedEntry(solEntry, budget)),
         expectedVerdict: verdict,
       });
       const dir =
@@ -503,7 +721,12 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
             : verdict === "WA"
               ? "wrong_answer"
               : "run_time_error";
-      cdpEntries.set(`submissions/${dir}/${filename}`, solBytes);
+      let targetPath = `submissions/${dir}/${filename}`;
+      if (seenSubmissionPaths.has(targetPath)) {
+        targetPath = `submissions/${dir}/${seenSubmissionPaths.size}_${filename}`;
+      }
+      seenSubmissionPaths.add(targetPath);
+      cdpList.push({ path: targetPath, raw: toRawPayload(solEntry) });
     }
 
     return {
@@ -511,22 +734,43 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
       title,
       timeLimitMs,
       memoryLimitMb,
-      samples: extractCdpSamples(cdpEntries),
+      balloonColor: opts?.balloonColor,
+      samples,
       statementPdf,
       modelSolutions,
-      cdpZip: buildZip(cdpEntries),
+      cdpZip: buildZip(cdpList),
     };
   }
 
   // --- Branch B: Native ICPC / Kattis / DOMjudge CDP ---
-  const meta = parseCdpMetadata(entries, fallbackTitle);
+  const meta = parseCdpMetadata(entries, budget, fallbackTitle);
 
   let statementPdf: Uint8Array | null = null;
-  for (const [path, data] of entries) {
+  for (const [path, entry] of entries) {
     if (/^problem_statement\/.*\.pdf$/i.test(path) || path.toLowerCase() === "problem.pdf") {
-      statementPdf = data;
+      statementPdf = inflateIndexedEntry(entry, budget);
       break;
     }
+  }
+
+  const cdpList: ZipEntry[] = [];
+  const rewriteIni = Boolean(opts?.shortName || opts?.balloonColor);
+  for (const [path, entry] of entries) {
+    if (rewriteIni && path === "domjudge-problem.ini") continue;
+    cdpList.push({ path, raw: toRawPayload(entry), executable: entry.executable });
+  }
+  if (rewriteIni) {
+    cdpList.push({
+      path: "domjudge-problem.ini",
+      data: bytesOf(
+        buildDomjudgeIni({
+          title: meta.title,
+          timeLimitMs: meta.timeLimitMs,
+          shortName: opts?.shortName ?? meta.shortName,
+          balloonColor: meta.balloonColor || opts?.balloonColor,
+        }),
+      ),
+    });
   }
 
   return {
@@ -534,11 +778,11 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
     title: meta.title,
     timeLimitMs: meta.timeLimitMs,
     memoryLimitMb: meta.memoryLimitMb,
-    balloonColor: meta.balloonColor,
-    samples: extractCdpSamples(entries),
+    balloonColor: meta.balloonColor || opts?.balloonColor,
+    samples: extractCdpSamplesFromIndexed(entries, budget),
     statementPdf,
-    modelSolutions: extractCdpSolutions(entries),
-    cdpZip: buildZip(entries),
+    modelSolutions: extractCdpSolutionsFromIndexed(entries, budget),
+    cdpZip: buildZip(cdpList),
   };
 }
 
@@ -546,17 +790,21 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
  * Parse either a native ICPC/Kattis/DOMjudge CDP `.zip` OR a Codeforces Polygon Linux `.zip`.
  * Polygon zips are automatically converted into a valid DOMjudge CDP `.zip`.
  */
-export function parseAndNormalizeProblemZip(zipBytes: Uint8Array, fallbackTitle = "Untitled Problem"): ParsedProblemPackage {
-  const entries = stripSingleRootFolder(readZipEntries(zipBytes));
-  return parseNormalizedEntries(entries, fallbackTitle);
+export function parseAndNormalizeProblemZip(
+  zipBytes: Uint8Array,
+  fallbackTitle = "Untitled Problem",
+  opts?: ParseProblemOptions,
+): ParsedProblemPackage {
+  const entries = stripSingleRootFolder(indexZipEntries(zipBytes));
+  return parseNormalizedEntries(entries, createInflateBudget(), fallbackTitle, opts);
 }
 
 export type ParsedUploadBundle =
   | { kind: "single"; problem: ParsedProblemPackage }
   | { kind: "contest"; problems: Array<{ letter: string; pkg: ParsedProblemPackage }> };
 
-function extractSubEntries(entries: Map<string, Uint8Array>, prefix: string): Map<string, Uint8Array> {
-  const out = new Map<string, Uint8Array>();
+function extractSubEntries<T>(entries: Map<string, T>, prefix: string): Map<string, T> {
+  const out = new Map<string, T>();
   for (const [k, v] of entries) {
     if (k.startsWith(prefix)) {
       out.set(k.slice(prefix.length), v);
@@ -572,13 +820,16 @@ function extractSubEntries(entries: Map<string, Uint8Array>, prefix: string): Ma
 export function parsePolygonContestOrProblemZip(
   zipBytes: Uint8Array,
   fallbackTitle = "Untitled Problem",
+  opts?: ParseProblemOptions,
 ): ParsedUploadBundle {
-  const entries = stripSingleRootFolder(readZipEntries(zipBytes));
-  if (!entries.has("contest.xml")) {
-    return { kind: "single", problem: parseNormalizedEntries(entries, fallbackTitle) };
+  const entries = stripSingleRootFolder(indexZipEntries(zipBytes));
+  const budget = createInflateBudget();
+  const contestXmlEntry = entries.get("contest.xml");
+  if (!contestXmlEntry) {
+    return { kind: "single", problem: parseNormalizedEntries(entries, budget, fallbackTitle, opts) };
   }
 
-  const contestXml = textOf(entries.get("contest.xml"));
+  const contestXml = textOf(inflateIndexedEntry(contestXmlEntry, budget));
   const problemTags = contestXml.match(/<problem(?=\s|\/?>)[^>]*>/gi) ?? [];
 
   // Index available problem folders (`problems/<name>/problem.xml`) and nested zips (`problems/<name>.zip`)
@@ -605,15 +856,23 @@ export function parsePolygonContestOrProblemZip(
       const folderPrefix = folderByKey.get(key);
       if (folderPrefix) {
         const sub = extractSubEntries(entries, folderPrefix);
-        parsedProblems.push({ letter, pkg: parseNormalizedEntries(sub, `Problem ${letter}`) });
+        parsedProblems.push({
+          letter,
+          pkg: parseNormalizedEntries(sub, budget, `Problem ${letter}`, { shortName: letter }),
+        });
         usedLetters.add(letter);
         return true;
       }
       const zipPath = zipByKey.get(key);
       if (zipPath) {
-        const nestedBytes = entries.get(zipPath);
-        if (nestedBytes) {
-          parsedProblems.push({ letter, pkg: parseAndNormalizeProblemZip(nestedBytes, `Problem ${letter}`) });
+        const nestedEntry = entries.get(zipPath);
+        if (nestedEntry) {
+          const nestedBytes = inflateIndexedEntry(nestedEntry, budget);
+          const nestedEntries = stripSingleRootFolder(indexZipEntries(nestedBytes));
+          parsedProblems.push({
+            letter,
+            pkg: parseNormalizedEntries(nestedEntries, budget, `Problem ${letter}`, { shortName: letter }),
+          });
           usedLetters.add(letter);
           return true;
         }
@@ -666,33 +925,48 @@ export type CdpPatch = {
   timeLimitMs?: number;
   memoryLimitMb?: number;
   balloonColor?: string;
+  shortName?: string;
   statementPdf?: Uint8Array;
   upsertTest?: { bucket: "sample" | "secret"; name: string; input: string; output: string };
 };
 
 /**
- * Surgically patch a cached DOMjudge CDP `.zip` in a single decompress/recompress pass.
+ * Surgically patch a cached DOMjudge CDP `.zip` without decompressing untouched secret tests.
+ * Preserves executable bits, untouched `problem.yaml` directives (e.g. `validator_flags`),
+ * and replaces any legacy statement PDF paths cleanly.
  */
 export function patchCdpZip(
   existingZipBytes: Uint8Array,
   patch: CdpPatch,
 ): { cdpZip: Uint8Array; samples: IcpcProblemSample[] } {
-  const entries = stripSingleRootFolder(readZipEntries(existingZipBytes));
-  const meta = parseCdpMetadata(entries);
+  const entries = stripSingleRootFolder(indexZipEntries(existingZipBytes));
+  const budget = createInflateBudget();
+  const meta = parseCdpMetadata(entries, budget);
 
   const title = patch.title ?? meta.title;
   const timeLimitMs = patch.timeLimitMs ?? meta.timeLimitMs;
   const memoryLimitMb = patch.memoryLimitMb ?? meta.memoryLimitMb;
   const balloonColor = patch.balloonColor ?? meta.balloonColor;
+  const shortName = patch.shortName ?? meta.shortName;
 
-  entries.set("domjudge-problem.ini", bytesOf(buildDomjudgeIni({ title, timeLimitMs, balloonColor })));
-  entries.set(
-    "problem.yaml",
-    bytesOf(buildProblemYaml({ title, memoryLimitMb, customValidation: meta.customValidation })),
-  );
+  const overrides = new Map<string, Uint8Array>();
+  overrides.set("domjudge-problem.ini", bytesOf(buildDomjudgeIni({ title, timeLimitMs, balloonColor, shortName })));
+  if (patch.title !== undefined || patch.memoryLimitMb !== undefined || !entries.has("problem.yaml")) {
+    overrides.set(
+      "problem.yaml",
+      bytesOf(
+        buildProblemYaml({
+          title,
+          memoryLimitMb,
+          customValidation: meta.customValidation,
+          validatorFlags: meta.validatorFlags,
+        }),
+      ),
+    );
+  }
 
   if (patch.statementPdf) {
-    entries.set("problem_statement/problem.en.pdf", patch.statementPdf);
+    overrides.set("problem_statement/problem.pdf", patch.statementPdf);
   }
 
   if (patch.upsertTest) {
@@ -700,12 +974,51 @@ export function patchCdpZip(
     if (!safeName || safeName === "." || safeName === "..") {
       throw new RangeError("Invalid test name");
     }
-    entries.set(`data/${patch.upsertTest.bucket}/${safeName}.in`, bytesOf(patch.upsertTest.input));
-    entries.set(`data/${patch.upsertTest.bucket}/${safeName}.ans`, bytesOf(patch.upsertTest.output));
+    overrides.set(`data/${patch.upsertTest.bucket}/${safeName}.in`, bytesOf(patch.upsertTest.input));
+    overrides.set(`data/${patch.upsertTest.bucket}/${safeName}.ans`, bytesOf(patch.upsertTest.output));
   }
 
+  const outList: ZipEntry[] = [];
+  for (const [path, entry] of entries) {
+    if (overrides.has(path)) continue;
+    // Remove legacy statement PDF paths (e.g. problem.en.pdf) when replacing the statement PDF.
+    if (patch.statementPdf && (/^problem_statement\/.*\.pdf$/i.test(path) || path.toLowerCase() === "problem.pdf")) {
+      continue;
+    }
+    outList.push({ path, raw: toRawPayload(entry), executable: entry.executable });
+  }
+  for (const [path, data] of overrides) {
+    outList.push({ path, data });
+  }
+
+  // Recompute samples from untouched sample entries + any overridden sample entries.
+  const sampleIns = new Map<string, string>();
+  const sampleOuts = new Map<string, string>();
+  for (const [path, entry] of entries) {
+    if (overrides.has(path)) continue;
+    const m = path.match(/^data\/sample\/(.+)\.(in|ans|out)$/i);
+    if (!m) continue;
+    const content = textOf(inflateIndexedEntry(entry, budget));
+    if (m[2].toLowerCase() === "in") sampleIns.set(m[1], content);
+    else sampleOuts.set(m[1], content);
+  }
+  for (const [path, data] of overrides) {
+    const m = path.match(/^data\/sample\/(.+)\.(in|ans|out)$/i);
+    if (!m) continue;
+    const content = textOf(data);
+    if (m[2].toLowerCase() === "in") sampleIns.set(m[1], content);
+    else sampleOuts.set(m[1], content);
+  }
+  const samples: IcpcProblemSample[] = Array.from(sampleIns.keys())
+    .sort()
+    .map((name) => ({
+      name,
+      input: sampleIns.get(name) ?? "",
+      output: sampleOuts.get(name) ?? "",
+    }));
+
   return {
-    cdpZip: buildZip(entries),
-    samples: extractCdpSamples(entries),
+    cdpZip: buildZip(outList),
+    samples,
   };
 }

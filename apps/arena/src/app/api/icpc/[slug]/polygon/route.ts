@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { DomjudgeApiError } from "@/lib/icpc-client";
 import {
   DEFAULT_BALLOON_PALETTE,
+  formatDomjudgeError,
   isSameOriginPost,
   persistIcpcProblem,
   VALID_PROBLEM_LETTER_RE,
@@ -24,7 +26,33 @@ import {
 //   - action: "pull" -> downloads one problem's Linux package directly on the VPS, converts to CDP,
 //                       and creates or updates it in Arena + DOMjudge.
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 300;
+
 const NO_STORE = { "Cache-Control": "no-store" };
+
+function polygonErrorStatus(err: PolygonApiError): number {
+  if (err.status >= 500) return 502;
+  if (err.status === 413) return 413;
+  return 400;
+}
+
+function describeUpstreamFailure(err: unknown, fallback: string): string {
+  if (err instanceof DomjudgeApiError) {
+    return formatDomjudgeError(err);
+  }
+  if (err instanceof Error) {
+    if (err.name === "AbortError" || err.name === "TimeoutError") {
+      return `${fallback} (timed out).`;
+    }
+    const code = (err as Error & { cause?: { code?: string }; code?: string }).cause?.code ??
+      (err as Error & { code?: string }).code;
+    if (code) {
+      return `${fallback} (${code}).`;
+    }
+  }
+  return fallback;
+}
 
 function resolveCreds(body: { apiKey?: string; apiSecret?: string }, allowServerEnv: boolean): PolygonCreds | null {
   const userKey = body.apiKey?.trim() || "";
@@ -159,11 +187,11 @@ export async function POST(
       return NextResponse.json({ ok: true, problems: detailed }, { headers: NO_STORE });
     } catch (err) {
       if (err instanceof PolygonApiError) {
-        return NextResponse.json({ ok: false, error: err.message }, { status: 400, headers: NO_STORE });
+        return NextResponse.json({ ok: false, error: err.message }, { status: polygonErrorStatus(err), headers: NO_STORE });
       }
       console.error("[icpc] polygon list failed:", err);
       return NextResponse.json(
-        { ok: false, error: "Could not reach polygon.codeforces.com." },
+        { ok: false, error: describeUpstreamFailure(err, "Could not reach polygon.codeforces.com") },
         { status: 502, headers: NO_STORE },
       );
     }
@@ -191,34 +219,43 @@ export async function POST(
       );
     }
 
-    let zipBytes: Uint8Array;
+    let zipBytes: Uint8Array | null;
     try {
       zipBytes = await downloadPolygonLinuxPackage(polygonProblemId, packageId, creds);
     } catch (err) {
       if (err instanceof PolygonApiError) {
-        return NextResponse.json({ ok: false, error: err.message }, { status: 400, headers: NO_STORE });
+        return NextResponse.json({ ok: false, error: err.message }, { status: polygonErrorStatus(err), headers: NO_STORE });
       }
       console.error("[icpc] polygon download failed:", err);
       return NextResponse.json(
-        { ok: false, error: "Could not download package from polygon.codeforces.com." },
+        {
+          ok: false,
+          error: describeUpstreamFailure(err, "Could not download package from polygon.codeforces.com"),
+        },
         { status: 502, headers: NO_STORE },
       );
     }
 
+    const [color, label] =
+      DEFAULT_BALLOON_PALETTE[Math.abs(paletteIndex) % DEFAULT_BALLOON_PALETTE.length];
+
     let parsed;
     try {
-      parsed = parseAndNormalizeProblemZip(zipBytes, `Problem ${letter}`);
+      parsed = parseAndNormalizeProblemZip(zipBytes, `Problem ${letter}`, {
+        shortName: letter,
+        balloonColor: color,
+      });
     } catch (err) {
       return NextResponse.json(
         { ok: false, error: err instanceof Error ? err.message : "Failed to parse Polygon Linux package." },
         { status: 400, headers: NO_STORE },
       );
+    } finally {
+      // Allow GC to reclaim the downloaded Polygon archive before uploading CDP ZIP to DOMjudge.
+      zipBytes = null;
     }
 
     try {
-      const [color, label] =
-        DEFAULT_BALLOON_PALETTE[Math.abs(paletteIndex) % DEFAULT_BALLOON_PALETTE.length];
-
       const { updated } = await persistIcpcProblem({
         contestId: contest.id,
         domjudgeContestId: contest.domjudgeContestId,
@@ -227,6 +264,7 @@ export async function POST(
         balloonColor: color,
         balloonLabel: label,
         parsed,
+        cdpNormalized: true,
       });
 
       revalidatePath(`/icpc/${slug}/admin`);
@@ -241,7 +279,10 @@ export async function POST(
     } catch (err) {
       console.error("[icpc] polygon persist failed:", err);
       return NextResponse.json(
-        { ok: false, error: "Downloaded from Polygon, but failed to save or sync to DOMjudge." },
+        {
+          ok: false,
+          error: describeUpstreamFailure(err, "Downloaded from Polygon, but failed to save or sync to DOMjudge"),
+        },
         { status: 502, headers: NO_STORE },
       );
     }
