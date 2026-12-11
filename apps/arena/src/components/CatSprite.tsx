@@ -1,7 +1,7 @@
 import { CATS, type CatId, type CatOutfit, type CatPose } from "@/lib/cats";
 
 // Chibi pixel-art sprites for PXL's three cat best friends: Luna (orange),
-// Whiskers (gray), and Socks (black with white paws). Drawn on an 18×16 grid
+// Whiskers (white), and Socks (black with white paws). Drawn on an 18×16 grid
 // with 2×2 sparkling eyes, rosy blush cheeks, and merged per-color SVG paths.
 
 const SIT_GRID = [

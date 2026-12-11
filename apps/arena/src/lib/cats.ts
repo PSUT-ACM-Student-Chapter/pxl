@@ -1,4 +1,4 @@
-// PXL's three cat best friends: Luna (orange cat), Whiskers (gray kitty), and
+// PXL's three cat best friends: Luna (orange cat), Whiskers (white kitty), and
 // Socks (black cat with white paws). Pure data, tips/praises/jokes selection,
 // and funny opt-out prompts shared by the roaming companion and Settings/Help cards.
 
@@ -121,18 +121,18 @@ export const CATS: Record<CatId, CatProfile> = {
   whiskers: {
     id: "whiskers",
     name: "Whiskers",
-    tagline: "Gray kitty · Shortcuts & tricks",
-    description: "Curious silver-gray scholar. Always peeking at your shortcuts, training tracks, and upsolves.",
-    accent: "#667085",
+    tagline: "White kitty · Shortcuts & tricks",
+    description: "Fluffy snowy-white scholar. Always peeking at your shortcuts, training tracks, and upsolves.",
+    accent: "#4b7bec",
     palette: {
       outline: "#13162b",
-      fur: "#a9b3c4",
-      shade: "#6f7a90",
-      belly: "#edf1f7",
-      paws: "#edf1f7",
+      fur: "#ffffff",
+      shade: "#d5dfed",
+      belly: "#f3f6fb",
+      paws: "#f3f6fb",
       inner: "#ffa6bc",
       blush: "#ff94b0",
-      eyes: "#b57400",
+      eyes: "#2a8cd4",
       shine: "#ffffff",
     },
   },

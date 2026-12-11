@@ -1,4 +1,4 @@
-// PXL's three cat best friends in PXL IDE: Luna (orange cat), Whiskers (gray
+// PXL's three cat best friends in PXL IDE: Luna (orange cat), Whiskers (white
 // kitty), and Socks (black cat with white paws). Pure data, IDE tips/praises/jokes,
 // playful toy & two-cat playdate scenes, sidebar-nook vs. editor-walk placement,
 // and funny opt-out prompts.
@@ -122,17 +122,17 @@ export const CATS: Record<CatId, CatProfile> = {
   whiskers: {
     id: "whiskers",
     name: "Whiskers",
-    tagline: "Gray kitty · IDE shortcuts",
-    accent: "#667085",
+    tagline: "White kitty · IDE shortcuts",
+    accent: "#4b7bec",
     palette: {
       outline: "#13162b",
-      fur: "#a9b3c4",
-      shade: "#6f7a90",
-      belly: "#edf1f7",
-      paws: "#edf1f7",
+      fur: "#ffffff",
+      shade: "#d5dfed",
+      belly: "#f3f6fb",
+      paws: "#f3f6fb",
       inner: "#ffa6bc",
       blush: "#ff94b0",
-      eyes: "#b57400",
+      eyes: "#2a8cd4",
       shine: "#ffffff",
     },
   },
