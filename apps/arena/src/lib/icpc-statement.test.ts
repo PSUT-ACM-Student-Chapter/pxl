@@ -82,4 +82,17 @@ Edges are undirected.
     assert.ok(html.includes("A &amp; B"));
     assert.ok(html.includes("a -- b \\\\ c~d"));
   });
+
+  it("strips nested and unclosed HTML comments completely", () => {
+    const clean = sanitizeStatementHtml(
+      `<p>Safe</p><!--<!-- nested -->--><!<!---->-- split --><p>End</p><!-- unclosed trailing`,
+    );
+    assert.ok(!clean.includes("<!--"));
+    assert.ok(!clean.includes("-->"));
+    assert.ok(!clean.includes("nested"));
+    assert.ok(!clean.includes("split"));
+    assert.ok(!clean.includes("unclosed"));
+    assert.ok(clean.includes("<p>Safe</p>"));
+    assert.ok(clean.includes("<p>End</p>"));
+  });
 });

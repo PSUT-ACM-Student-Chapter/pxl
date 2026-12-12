@@ -553,17 +553,16 @@ export function sanitizeStatementHtml(rawHtml: string, images?: Record<string, s
   const bodyMatch = rawHtml.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
   let input = bodyMatch ? bodyMatch[1] : rawHtml;
 
-  // Strip raw-text / executable elements together with their inner content (loop handles nesting)
+  // Strip raw-text / executable elements and HTML comments until fixed point
+  // so nested/reconstructed sequences (e.g. `<!--<!--x-->-->`, `<scr<script>ipt>`) cannot survive.
   const dropWithBody = /<(script|style|iframe|object|embed|svg|math|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi;
-  let prev = "";
-  let guard = 0;
-  while (prev !== input && guard < 10) {
+  const htmlComment = /<!--[\s\S]*?-->/g;
+  let prev: string;
+  do {
     prev = input;
-    guard++;
-    input = input.replace(dropWithBody, "");
-  }
-  // Remove HTML comments
-  input = input.replace(/<!--[\s\S]*?-->/g, "");
+    input = input.replace(dropWithBody, "").replace(htmlComment, "");
+  } while (input !== prev);
+  input = input.replace(/<!--[\s\S]*/g, "").replace(/-->/g, "");
 
   // Strict allowlist tag tokenizer: emit ONLY safe tags with zero event handlers or unsafe URLs
   const out = input.replace(/<\/?([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>/g, (full, rawTag: string, rawAttrs: string) => {
