@@ -4,6 +4,7 @@ import { db, userRoles, users } from "@/db";
 import {
   buildCloudflareAccessGroupPayload,
   type CloudflareAccessGroupShape,
+  formatCloudflareError,
   STRICT_EMAIL_RE,
 } from "./judge-auth";
 import { getKv, setKv, tryLock, unlock } from "./kv";
@@ -42,7 +43,7 @@ function cloudflareConfig(): { accountId: string; targetId: string; kind: "polic
   const accountId = process.env.CF_ACCOUNT_ID?.trim();
   const policyId = process.env.CF_ACCESS_POLICY_ID?.trim();
   const groupId = process.env.CF_ACCESS_GROUP_ID?.trim();
-  const apiToken = process.env.CF_API_TOKEN?.trim();
+  const apiToken = process.env.CF_API_TOKEN?.trim().replace(/^Bearer\s+/i, "").trim();
   if (!accountId || !apiToken) return null;
   if (policyId) return { accountId, targetId: policyId, kind: "policy", apiToken };
   if (groupId) return { accountId, targetId: groupId, kind: "group", apiToken };
@@ -284,10 +285,10 @@ async function runCloudflareSyncOnce(force: boolean): Promise<
     const getJson = (await getRes.json().catch(() => ({}))) as {
       success?: boolean;
       result?: CloudflareAccessGroupShape;
-      errors?: { message?: string }[];
+      errors?: { code?: number; message?: string }[];
     };
     if (!getRes.ok || !getJson.success) {
-      const msg = getJson.errors?.[0]?.message || `Cloudflare GET failed (${getRes.status})`;
+      const msg = formatCloudflareError("GET", cfg.kind, getRes.status, getJson.errors);
       await saveSyncStatus({ ok: false, syncedAt, count: emails.length, emails, error: msg });
       return { ok: false, configured: true, error: msg };
     }
@@ -304,10 +305,10 @@ async function runCloudflareSyncOnce(force: boolean): Promise<
     });
     const putJson = (await putRes.json().catch(() => ({}))) as {
       success?: boolean;
-      errors?: { message?: string }[];
+      errors?: { code?: number; message?: string }[];
     };
     if (!putRes.ok || !putJson.success) {
-      const msg = putJson.errors?.[0]?.message || `Cloudflare PUT failed (${putRes.status})`;
+      const msg = formatCloudflareError("PUT", cfg.kind, putRes.status, putJson.errors);
       await saveSyncStatus({ ok: false, syncedAt, count: emails.length, emails, error: msg });
       return { ok: false, configured: true, error: msg };
     }

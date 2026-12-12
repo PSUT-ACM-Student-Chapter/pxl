@@ -15,7 +15,6 @@ import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
 import { Growth } from "./sections/Growth";
 import { Ide } from "./sections/Ide";
-import { Judge } from "./sections/Judge";
 import { Links } from "./sections/Links";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
@@ -38,10 +37,13 @@ export const maxDuration = 300;
 export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   const me = await requireUser();
   const [policy, sp, openFeedback] = await Promise.all([currentPolicy(), searchParams, newFeedbackCount()]);
+  const str = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
+  if (str(sp.section) === "judge") {
+    const err = str(sp.err);
+    redirect(err ? `/icpc?tab=domjudge&err=${encodeURIComponent(err)}` : "/icpc?tab=domjudge");
+  }
   const allowedSet = new Set(allowedAdminSections(policy));
   if (allowedSet.size === 0) redirect("/");
-
-  const str = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
   const allowed = (id: string) => allowedSet.has(id);
   const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((s) => allowed(s.id)) })).filter((g) => g.items.length);
   const sections = groups.flatMap((g) => g.items);
@@ -149,8 +151,6 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             ) : (
               <Notifications />
             )
-          ) : section === "judge" ? (
-            <Judge canManagePolicy={policy.can("policy.manage")} err={str(sp.err) || undefined} />
           ) : section === "system" ? (
             tab === "ide" ? (
               <Ide />

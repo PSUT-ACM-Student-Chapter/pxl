@@ -234,4 +234,5 @@ export async function syncJudgeCloudflareAction() {
     res.ok ? `synced ${res.count} email${res.count === 1 ? "" : "s"}` : `failed: ${res.error}`,
   );
   revalidatePath("/admin");
+  revalidatePath("/icpc");
 }

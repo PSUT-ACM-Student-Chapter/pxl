@@ -4,6 +4,8 @@ import {
   buildClearJudgeSessionCookie,
   buildJudgeSessionCookie,
   consumeHandoffNonce,
+  diagnoseForwardAuthFailure,
+  extractForwardAuthSecrets,
   isHtmlNavigationRequest,
   JUDGE_CALLBACK_PATH,
   JUDGE_SESSION_COOKIE,
@@ -37,8 +39,9 @@ function loginRedirectUrl(arenaOrigin: string | null, domjudgeOrigin: string, sa
 
 export async function GET(request: Request) {
   const reqUrl = new URL(request.url);
-  const providedSecret = request.headers.get("x-judge-forwardauth-secret") ?? reqUrl.searchParams.get("secret");
-  if (!verifyForwardAuthSecret(providedSecret)) {
+  const candidates = extractForwardAuthSecrets(reqUrl, request.headers.get("x-judge-forwardauth-secret"));
+  if (!candidates.some((secret) => verifyForwardAuthSecret(secret))) {
+    console.warn("[judge-auth/verify] 403 Forbidden:", diagnoseForwardAuthFailure(candidates));
     return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE });
   }
 

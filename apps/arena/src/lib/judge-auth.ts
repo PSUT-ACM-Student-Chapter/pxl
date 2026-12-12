@@ -79,6 +79,48 @@ export function verifyForwardAuthSecret(
   return safeEqual(provided.trim(), expected);
 }
 
+/**
+ * Extract candidate ForwardAuth secrets from the request header and query string.
+ * Includes a raw query-param parse (without `+` -> space conversion) so base64
+ * secrets interpolated into Traefik `forwardauth.address` labels still verify.
+ */
+export function extractForwardAuthSecrets(reqUrl: URL, headerSecret: string | null): string[] {
+  const candidates: string[] = [];
+  const push = (v: string | null | undefined) => {
+    const trimmed = v?.trim();
+    if (trimmed && !candidates.includes(trimmed)) candidates.push(trimmed);
+  };
+  push(headerSecret);
+  push(reqUrl.searchParams.get("secret"));
+
+  const rawQuery = reqUrl.search.startsWith("?") ? reqUrl.search.slice(1) : "";
+  if (rawQuery) {
+    for (const pair of rawQuery.split("&")) {
+      if (!pair.startsWith("secret=")) continue;
+      const rawVal = pair.slice("secret=".length);
+      push(rawVal);
+      try {
+        push(decodeURIComponent(rawVal));
+      } catch {
+        // Ignore malformed percent-encoding; raw value was already added.
+      }
+      break;
+    }
+  }
+  return candidates;
+}
+
+/** Safe, secret-free diagnostic reason when ForwardAuth secret verification fails. */
+export function diagnoseForwardAuthFailure(
+  candidates: readonly string[],
+  configuredOverride?: string | null,
+): "server_secret_missing_or_short" | "request_secret_missing" | "secret_mismatch" {
+  const expected = (configuredOverride ?? process.env.JUDGE_FORWARDAUTH_SECRET ?? "").trim();
+  if (!expected || expected.length < 16) return "server_secret_missing_or_short";
+  if (candidates.length === 0) return "request_secret_missing";
+  return "secret_mismatch";
+}
+
 /** Sanitize a relative redirect target on the DOMjudge host (blocks open redirects & callback loops). */
 export function sanitizeJudgeNext(raw: string | null | undefined, fallback = "/jury"): string {
   if (!raw) return fallback;
@@ -259,4 +301,26 @@ export function buildCloudflareAccessGroupPayload(
     ...(existing.require ? { require: existing.require } : {}),
     ...(kind === "group" && typeof existing.is_default === "boolean" ? { is_default: existing.is_default } : {}),
   };
+}
+
+/** Format an actionable Cloudflare Access API error (highlighting token permission/scope on 401/403/10000). */
+export function formatCloudflareError(
+  method: "GET" | "PUT",
+  kind: "policy" | "group",
+  status: number,
+  errors?: { code?: number; message?: string }[],
+): string {
+  const first = errors?.[0];
+  const detail = first?.message
+    ? `${first.message}${typeof first.code === "number" ? ` (${first.code})` : ""}`
+    : `HTTP ${status}`;
+  const resource = kind === "policy" ? "policy" : "group";
+  if (status === 401 || status === 403 || first?.code === 10000) {
+    const perm =
+      kind === "policy"
+        ? "Account → Access: Apps and Policies → Edit"
+        : "Account → Access: Organizations, Identity Providers, and Groups → Edit";
+    return `Cloudflare ${method} ${resource} (${status}): ${detail}. Check CF_API_TOKEN (${perm}, scoped to CF_ACCOUNT_ID).`;
+  }
+  return `Cloudflare ${method} ${resource} (${status}): ${detail}`;
 }

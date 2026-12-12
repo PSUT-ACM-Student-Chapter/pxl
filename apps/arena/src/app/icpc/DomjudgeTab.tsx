@@ -1,12 +1,12 @@
 import Link from "next/link";
+import { syncJudgeCloudflareAction } from "@/app/admin/policy-actions";
 import { dateTimeFmt } from "@/components/format";
 import { Window } from "@/components/Window";
 import { getLastCloudflareSync, isCloudflareAccessConfigured, listAuthorizedJudgeUsers } from "@/lib/judge-access";
 import { resolveArenaUrl, resolveDomjudgeUrl } from "@/lib/judge-auth";
-import { syncJudgeCloudflareAction } from "../policy-actions";
 
 /** DOMjudge Jury portal launchpad, Defense-in-Depth status (Cloudflare Access + Traefik ForwardAuth), and authorized accounts. */
-export async function Judge({ canManagePolicy, err }: { canManagePolicy: boolean; err?: string }) {
+export async function DomjudgeTab({ canManagePolicy, err }: { canManagePolicy: boolean; err?: string }) {
   const domjudgeUrl = resolveDomjudgeUrl();
   const arenaUrl = resolveArenaUrl();
   const forwardAuthSecretSet = (process.env.JUDGE_FORWARDAUTH_SECRET?.trim().length ?? 0) >= 16;
