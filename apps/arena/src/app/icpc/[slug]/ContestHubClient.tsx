@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { IcpcAnnouncement } from "@/db/schema";
+import { groupTeamClarifications } from "@/lib/icpc-clarifications";
 import {
   detectHubJudgeClarifications,
   detectHubVerdictTransitions,
@@ -85,14 +87,7 @@ type ScoreboardRow = {
   }>;
 };
 
-type ClarRow = {
-  id: string;
-  fromJudge: boolean;
-  isBroadcast: boolean;
-  problemLetter: string | null;
-  text: string;
-  contestTime: string;
-};
+type ClarRow = HubClarification;
 
 const HUB_SOUND_KEY = "pxl-arena:icpc-sound";
 
@@ -100,15 +95,25 @@ export function ContestHubClient({
   slug,
   idePolicy,
   contestStatus,
+  initialFrozen = false,
+  initialAnnouncements = [],
+  isStaff = false,
   canSubmit,
-  problems,
+  problems: initialProblems,
 }: {
   slug: string;
   idePolicy: "strict_ide" | "open_ide";
   contestStatus: string;
+  initialFrozen?: boolean;
+  initialAnnouncements?: IcpcAnnouncement[];
+  isStaff?: boolean;
   canSubmit: boolean;
   problems: HubProblem[];
 }) {
+  const [liveStatus, setLiveStatus] = useState(contestStatus);
+  const [liveFrozen, setLiveFrozen] = useState(initialFrozen);
+  const [liveAnnouncements, setLiveAnnouncements] = useState<IcpcAnnouncement[]>(initialAnnouncements);
+  const [problems, setProblems] = useState<HubProblem[]>(initialProblems);
   const [tab, setTab] = useState<"problems" | "submissions" | "scoreboard" | "clarifications" | "submit">("problems");
   const [board, setBoard] = useState<{
     isFrozen: boolean;
@@ -272,25 +277,59 @@ export function ContestHubClient({
         const d = (await res.json()) as {
           ok?: boolean;
           serverNowMs?: number;
-          contest?: { status?: string; startsAt?: string; endsAt?: string };
-          problems?: Array<{ id: string; letter: string }>;
+          contest?: {
+            status?: string;
+            isFrozen?: boolean;
+            announcements?: IcpcAnnouncement[];
+            startsAt?: string;
+            endsAt?: string;
+          };
+          problems?: Array<{
+            id: string;
+            letter: string;
+            title: string;
+            balloonColor: string;
+            balloonLabel: string;
+            timeLimitMs: number;
+            memoryLimitMb: number;
+            samples?: unknown[];
+            hasStatementPdf?: boolean;
+          }>;
           problemVerdicts?: Record<string, string>;
           submissions?: HubSubmission[];
         };
         if (cancelled || seq !== pollSeqRef.current || !d?.ok) return;
 
-        if (d.problemVerdicts && Array.isArray(d.problems)) {
-          const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
-          for (const [pid, v] of Object.entries(d.problemVerdicts)) {
-            if (v === "AC") {
-              const letter = letterById.get(pid);
-              if (letter) knownSolvedRef.current.add(letter);
-            }
-          }
+        if (d.contest?.status) setLiveStatus(d.contest.status);
+        if (typeof d.contest?.isFrozen === "boolean") setLiveFrozen(d.contest.isFrozen);
+        if (Array.isArray(d.contest?.announcements)) setLiveAnnouncements(d.contest.announcements);
+        if (Array.isArray(d.problems)) {
+          setProblems(
+            d.problems.map((p) => ({
+              id: p.id,
+              letter: p.letter,
+              title: p.title,
+              balloonColor: p.balloonColor,
+              balloonLabel: p.balloonLabel,
+              timeLimitMs: p.timeLimitMs,
+              memoryLimitMb: p.memoryLimitMb,
+              sampleCount: Array.isArray(p.samples) ? p.samples.length : 0,
+              hasStatementPdf: Boolean(p.hasStatementPdf),
+            })),
+          );
         }
 
         const nextSubs: HubSubmission[] = Array.isArray(d.submissions) ? d.submissions : [];
         if (knownVerdictsRef.current === null) {
+          if (d.problemVerdicts && Array.isArray(d.problems)) {
+            const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+            for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+              if (v === "AC") {
+                const letter = letterById.get(pid);
+                if (letter) knownSolvedRef.current.add(letter);
+              }
+            }
+          }
           const seed = new Map<string, string>();
           for (const s of nextSubs) {
             seed.set(s.id, s.verdict);
@@ -307,6 +346,15 @@ export function ContestHubClient({
           for (const s of nextSubs) {
             knownVerdictsRef.current.set(s.id, s.verdict);
             if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+          }
+          if (d.problemVerdicts && Array.isArray(d.problems)) {
+            const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+            for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+              if (v === "AC") {
+                const letter = letterById.get(pid);
+                if (letter) knownSolvedRef.current.add(letter);
+              }
+            }
           }
           pushAlertEvents(events);
         }
@@ -330,31 +378,34 @@ export function ContestHubClient({
       }
     };
 
-    const schedule = (delayMs: number) => {
-      if (cancelled || authStopped) return;
+    const seqRef = pollSeqRef;
+    let loopGen = 0;
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || authStopped || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
         await loadState();
-        if (cancelled || authStopped) return;
+        if (cancelled || authStopped || gen !== loopGen) return;
         if (contestEndedRef.current && !hasPendingRef.current) return;
         const nextDelay = document.hidden
           ? (hasPendingRef.current ? 10_000 : 25_000)
           : (hasPendingRef.current ? 4_000 : 10_000);
-        schedule(nextDelay);
+        schedule(nextDelay, gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled && !authStopped) {
-        if (timerId !== undefined) clearTimeout(timerId);
-        schedule(0);
+        schedule(0, ++loopGen);
       }
     };
 
-    schedule(0);
+    schedule(0, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
-      pollSeqRef.current++;
+      loopGen++;
+      seqRef.current++;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };
@@ -513,8 +564,78 @@ export function ContestHubClient({
     }
   }
 
+  const clarThreads = useMemo(() => groupTeamClarifications(clars), [clars]);
+  const liveContestStarted = liveStatus === "running" || liveStatus === "ended" || liveStatus === "archived";
+  const liveStatementsOpen = isStaff || liveContestStarted;
+
+  if (!liveStatementsOpen) {
+    return (
+      <div className="space-y-4">
+        {liveAnnouncements.length > 0 && (
+          <div className="space-y-2">
+            {liveAnnouncements.map((a) => (
+              <div
+                key={a.id}
+                className={`border-2 px-4 py-2.5 font-term text-base ${
+                  a.severity === "urgent"
+                    ? "border-signal bg-signal/10 text-signal"
+                    : a.severity === "warning"
+                      ? "border-amber bg-amber/15 text-ink"
+                      : "border-acm bg-acm/10 text-ink"
+                }`}
+              >
+                <span className="mr-2 font-mono text-xs font-bold uppercase">
+                  {a.severity === "urgent" ? "🚨 URGENT" : a.severity === "warning" ? "⚠ NOTICE" : "📢 ANNOUNCEMENT"}
+                </span>
+                <span>{a.text}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="border-2 border-line bg-panel p-8 text-center space-y-3">
+          <div className="flex justify-center">
+            {clockBounds && (
+              <ContestCountdown
+                startsAtMs={clockBounds.startsAtMs}
+                endsAtMs={clockBounds.endsAtMs}
+                offsetMsRef={clockOffsetRef}
+              />
+            )}
+          </div>
+          <p className="font-pixel text-sm text-title">CONTEST HAS NOT STARTED YET</p>
+          <p className="font-term text-base text-ink/70">
+            Problem statements and sample test cases will unlock automatically here the moment the contest begins — no refresh needed.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
+      {/* Live Pinned Announcements */}
+      {liveAnnouncements.length > 0 && (
+        <div className="space-y-2">
+          {liveAnnouncements.map((a) => (
+            <div
+              key={a.id}
+              className={`border-2 px-4 py-2.5 font-term text-base ${
+                a.severity === "urgent"
+                  ? "border-signal bg-signal/10 text-signal"
+                  : a.severity === "warning"
+                    ? "border-amber bg-amber/15 text-ink"
+                    : "border-acm bg-acm/10 text-ink"
+              }`}
+            >
+              <span className="mr-2 font-mono text-xs font-bold uppercase">
+                {a.severity === "urgent" ? "🚨 URGENT" : a.severity === "warning" ? "⚠ NOTICE" : "📢 ANNOUNCEMENT"}
+              </span>
+              <span>{a.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Floating Live Verdict & Clarification Toasts (primary visual alert for silent PCs) */}
       {toasts.length > 0 && (
         <div
@@ -619,9 +740,9 @@ export function ContestHubClient({
             [
               ["problems", `Problems (${problems.length})`],
               ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
-              ["scoreboard", "Scoreboard"],
-              ["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : "Clarifications"],
-              ...(idePolicy === "open_ide" && canSubmit && contestStatus === "running"
+              ["scoreboard", liveFrozen ? "Scoreboard (Frozen)" : "Scoreboard"],
+              ["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : `Clarifications (${clarThreads.length})`],
+              ...(idePolicy === "open_ide" && canSubmit && liveStatus === "running"
                 ? ([["submit", "Submit Code (Open IDE)"]] as const)
                 : []),
             ] as const
@@ -861,7 +982,7 @@ export function ContestHubClient({
       {tab === "clarifications" && (
         <div className="border-2 border-line bg-panel p-5 space-y-4">
           {clarError && <p className="font-mono text-xs text-signal">{clarError}</p>}
-          {canSubmit && contestStatus === "running" && (
+          {canSubmit && liveStatus === "running" && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -899,26 +1020,57 @@ export function ContestHubClient({
               {clarStatus && <p className="font-mono text-xs text-ink/70">{clarStatus}</p>}
             </form>
           )}
-          {clars.length === 0 ? (
+          {clarThreads.length === 0 ? (
             <p className="font-term text-base text-ink/70">No clarifications or judge broadcasts yet.</p>
           ) : (
-            <div className="space-y-2">
-              {clars.map((c) => (
+            <div className="space-y-3">
+              {clarThreads.map((t) => (
                 <div
-                  key={c.id}
-                  className={`border-2 p-3 font-term text-base ${
-                    c.isBroadcast
-                      ? "border-amber bg-amber/10"
-                      : c.fromJudge
-                        ? "border-acm bg-acm/10"
+                  key={t.id}
+                  className={`border-2 p-3.5 font-term text-base space-y-2.5 ${
+                    t.kind === "broadcast"
+                      ? t.isBroadcast
+                        ? "border-amber bg-amber/10"
+                        : "border-acm bg-acm/10"
+                      : t.replies.length > 0
+                        ? "border-acm bg-surface"
                         : "border-line/40 bg-surface"
                   }`}
                 >
-                  <p className="font-mono text-xs text-ink/60">
-                    {c.isBroadcast ? "📢 JUDGE BROADCAST" : c.fromJudge ? "JUDGE REPLY" : "YOUR QUESTION"}
-                    {c.problemLetter ? ` · Problem ${c.problemLetter}` : ""} · {c.contestTime}
-                  </p>
-                  <p className="mt-1 whitespace-pre-wrap">{c.text}</p>
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-ink/65">
+                      <span>
+                        {t.kind === "broadcast"
+                          ? t.isBroadcast
+                            ? "📢 JUDGE BROADCAST"
+                            : "💬 JUDGE REPLY"
+                          : "YOUR QUESTION"}
+                        {t.problemLetter ? ` · Problem ${t.problemLetter}` : ""}
+                      </span>
+                      <span>{t.contestTime}</span>
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap">{t.text}</p>
+                  </div>
+
+                  {t.kind === "question" && t.replies.length === 0 && (
+                    <p className="font-mono text-[11px] text-ink/55">⏳ Waiting for judge answer…</p>
+                  )}
+
+                  {t.replies.length > 0 && (
+                    <div className="space-y-2 border-l-4 border-acm bg-acm/10 pl-3 py-2 pr-2.5">
+                      {t.replies.map((r) => (
+                        <div key={r.id}>
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-acm-dark">
+                            <span className="font-bold">
+                              {r.isBroadcast ? "📢 JUDGE ANSWER (BROADCAST)" : "💬 JUDGE ANSWER"}
+                            </span>
+                            <span>{r.contestTime}</span>
+                          </div>
+                          <p className="mt-0.5 whitespace-pre-wrap">{r.text}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

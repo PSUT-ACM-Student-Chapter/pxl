@@ -5,6 +5,7 @@ import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
+import { notifyIcpcJudgesNewClarification } from "@/lib/icpc-staff-notify";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -135,13 +136,18 @@ export async function POST(
   }
 
   let djProbId: string | null = null;
+  let probLetter: string | null = null;
   if (parsed.data.problemId) {
     const [prob] = await db
-      .select({ domjudgeProblemId: icpcProblems.domjudgeProblemId })
+      .select({
+        domjudgeProblemId: icpcProblems.domjudgeProblemId,
+        letter: icpcProblems.letter,
+      })
       .from(icpcProblems)
       .where(and(eq(icpcProblems.id, parsed.data.problemId), eq(icpcProblems.contestId, contest.id)))
       .limit(1);
     djProbId = prob?.domjudgeProblemId ?? null;
+    probLetter = prob?.letter ?? null;
   }
 
   try {
@@ -151,6 +157,17 @@ export async function POST(
       problem_id: djProbId,
       from_team_id: actor.isStaff ? null : actor.domjudgeTeamId,
     });
+    if (!actor.isStaff) {
+      void notifyIcpcJudgesNewClarification({
+        contestId: contest.id,
+        slug: contest.slug,
+        contestTitle: contest.title,
+        clarificationId: created.id,
+        teamName: actor.teamName ?? `Team ${actor.domjudgeTeamId}`,
+        problemLetter: probLetter,
+        text: parsed.data.text,
+      });
+    }
     return reply({ ok: true, id: created.id });
   } catch (err) {
     lastClarByTeam.delete(cooldownKey);

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getBalloonQueuePageData, syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
+import { vapidPublicKey } from "@/lib/web-push";
 import { BalloonRunnerClient } from "./BalloonRunnerClient";
 
 export const metadata: Metadata = { title: "Balloon Runner Queue · PXL Arena" };
@@ -33,7 +34,8 @@ export default async function IcpcBalloonsPage({
       currentUserId={user.id}
       canManage={canManage}
       canAdminStudio={canAdminStudio}
-      balloons={data.balloons}
+      pushPublicKey={vapidPublicKey()}
+      initialBalloons={data.balloons}
       teams={canManage ? data.teams : []}
       problems={canManage ? data.problems : []}
     />

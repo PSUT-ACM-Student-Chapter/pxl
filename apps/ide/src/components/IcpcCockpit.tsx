@@ -7,6 +7,7 @@ import {
   fetchIcpcState,
   fetchIcpcStatementBlobUrl,
   formatCountdownMs,
+  groupIcpcClarifications,
   postIcpcClarification,
   problemVerdictMap,
   saveIcpcSession,
@@ -209,18 +210,17 @@ export function IcpcCockpit({
     setSessionExpired(false);
     const next = res.state;
 
-    // Seed solved letters from authoritative full problemVerdicts map (handles >50 submissions)
     const letterByProbId = new Map(next.problems.map((p) => [p.id, p.letter]));
-    if (next.problemVerdicts) {
-      for (const [pid, v] of Object.entries(next.problemVerdicts)) {
-        if (v === "AC") {
-          const letter = letterByProbId.get(pid);
-          if (letter) knownSolvedRef.current.add(letter);
-        }
-      }
-    }
 
     if (knownVerdictsRef.current === null) {
+      if (next.problemVerdicts) {
+        for (const [pid, v] of Object.entries(next.problemVerdicts)) {
+          if (v === "AC") {
+            const letter = letterByProbId.get(pid);
+            if (letter) knownSolvedRef.current.add(letter);
+          }
+        }
+      }
       const seed = new Map<string, string>();
       for (const s of next.submissions) {
         seed.set(s.id, s.verdict);
@@ -238,6 +238,14 @@ export function IcpcCockpit({
       for (const s of next.submissions) {
         knownVerdictsRef.current.set(s.id, s.verdict);
         if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+      }
+      if (next.problemVerdicts) {
+        for (const [pid, v] of Object.entries(next.problemVerdicts)) {
+          if (v === "AC") {
+            const letter = letterByProbId.get(pid);
+            if (letter) knownSolvedRef.current.add(letter);
+          }
+        }
       }
       pushEvents(events);
     }
@@ -258,34 +266,37 @@ export function IcpcCockpit({
   // Adaptive recursive-timeout polling: 3s while judging, 8s active, 15s background (so OS notifications fire!)
   useEffect(() => {
     if (sessionExpired) return;
+    const seqRef = pollSeqRef;
     let cancelled = false;
+    let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
 
-    const schedule = (delayMs: number) => {
-      if (cancelled) return;
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
         await pollState();
-        if (cancelled) return;
+        if (cancelled || gen !== loopGen) return;
         if (contestEndedRef.current && !hasPendingRef.current) return;
         const nextDelay = document.hidden
           ? (hasPendingRef.current ? 10_000 : 20_000)
           : (hasPendingRef.current ? 3_000 : 8_000);
-        schedule(nextDelay);
+        schedule(nextDelay, gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
-        if (timerId !== undefined) clearTimeout(timerId);
-        schedule(0);
+        schedule(0, ++loopGen);
       }
     };
 
-    schedule(0);
+    schedule(0, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
-      pollSeqRef.current++;
+      loopGen++;
+      seqRef.current++;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };
@@ -1015,25 +1026,53 @@ export function IcpcCockpit({
                 <p className="font-mono text-xs text-ink/70">No clarifications or judge broadcasts yet.</p>
               ) : (
                 <div className="space-y-2">
-                  {clarifications.map((c) => (
+                  {groupIcpcClarifications(clarifications).map((t) => (
                     <div
-                      key={c.id}
-                      className={`border-2 p-2 font-mono text-xs ${
-                        c.isBroadcast
-                          ? "border-amber bg-amber/10"
-                          : c.fromJudge
-                            ? "border-acm bg-acm/10"
+                      key={t.id}
+                      className={`border-2 p-2.5 font-mono text-xs space-y-2 ${
+                        t.kind === "broadcast"
+                          ? t.isBroadcast
+                            ? "border-amber bg-amber/10"
+                            : "border-acm bg-acm/10"
+                          : t.replies.length > 0
+                            ? "border-acm bg-surface"
                             : "border-line/40 bg-surface"
                       }`}
                     >
-                      <div className="flex justify-between text-[11px] text-ink/60">
-                        <span>
-                          {c.isBroadcast ? "📢 JUDGE BROADCAST" : c.fromJudge ? "JUDGE REPLY" : "YOUR QUESTION"}
-                          {c.problemLetter ? ` · Problem ${c.problemLetter}` : ""}
-                        </span>
-                        <span>{c.contestTime}</span>
+                      <div>
+                        <div className="flex justify-between text-[11px] text-ink/65">
+                          <span>
+                            {t.kind === "broadcast"
+                              ? t.isBroadcast
+                                ? "📢 JUDGE BROADCAST"
+                                : "💬 JUDGE REPLY"
+                              : "YOUR QUESTION"}
+                            {t.problemLetter ? ` · Problem ${t.problemLetter}` : ""}
+                          </span>
+                          <span>{t.contestTime}</span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap">{t.text}</p>
                       </div>
-                      <p className="mt-1 whitespace-pre-wrap">{c.text}</p>
+
+                      {t.kind === "question" && t.replies.length === 0 && (
+                        <p className="text-[10px] text-ink/55">⏳ Waiting for judge answer…</p>
+                      )}
+
+                      {t.replies.length > 0 && (
+                        <div className="space-y-1.5 border-l-4 border-acm bg-acm/10 pl-2.5 py-1.5 pr-2">
+                          {t.replies.map((r) => (
+                            <div key={r.id}>
+                              <div className="flex justify-between text-[10px] text-acm-dark">
+                                <span className="font-bold">
+                                  {r.isBroadcast ? "📢 JUDGE ANSWER (BROADCAST)" : "💬 JUDGE ANSWER"}
+                                </span>
+                                <span>{r.contestTime}</span>
+                              </div>
+                              <p className="mt-0.5 whitespace-pre-wrap">{r.text}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

@@ -1,0 +1,43 @@
+import { currentUser } from "@/lib/auth";
+import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { loadJudgeConsoleData } from "@/lib/icpc-judge";
+
+export async function GET(
+  _request: Request,
+  context: { params: Promise<{ slug: string }> },
+) {
+  const { slug } = await context.params;
+  const user = await currentUser();
+  if (!user) {
+    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) {
+    return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const [canJudge, canManage] = await Promise.all([
+    hasIcpcPermission(user, "icpc.judge", contest.id),
+    hasIcpcPermission(user, "icpc.manage", contest.id),
+  ]);
+  if (!canJudge) {
+    return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const data = await loadJudgeConsoleData(contest, { canManage });
+  return Response.json(
+    {
+      ok: true,
+      serverNowMs: Date.now(),
+      contest: {
+        status: contest.status,
+        isFrozen: contest.isFrozen,
+        startsAt: contest.startsAt.toISOString(),
+        endsAt: contest.endsAt.toISOString(),
+      },
+      ...data,
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}

@@ -6,6 +6,7 @@ import Link from "next/link";
 import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
+import { AdminLiveBar } from "./AdminLiveBar";
 import {
   createDomjudgeContestAction,
   createWalkInTeamAction,
@@ -136,6 +137,7 @@ export function AdminContestStudio({
   canGlobalManage,
   canOpenDomjudge = false,
   canManageJudgePolicy = false,
+  pushPublicKey = null,
 }: {
   contest: StudioContest;
   problems: StudioProblem[];
@@ -147,6 +149,7 @@ export function AdminContestStudio({
   canGlobalManage: boolean;
   canOpenDomjudge?: boolean;
   canManageJudgePolicy?: boolean;
+  pushPublicKey?: string | null;
 }) {
   const [tab, setTab] = useState<StudioTab>("overview");
   const { mode: flowMode, setMode: setFlowMode, manualChecks, toggleManualCheck } = useStudioFlowPrefs(contest.id);
@@ -888,6 +891,15 @@ export function AdminContestStudio({
           </Link>
         </div>
       </div>
+
+      <AdminLiveBar
+        slug={contest.slug}
+        initialBalloonUnclaimed={balloonSummary.unclaimed}
+        initialActiveJudgehosts={domjudge.activeJudgehosts}
+        initialTotalJudgehosts={domjudge.totalJudgehosts}
+        initialPendingSubmissions={domjudge.pendingSubmissions}
+        pushPublicKey={pushPublicKey}
+      />
 
       {/* Resource & Judgehost Pressure Alert Banner */}
       {domjudge.configured && domjudge.pressure !== "ok" && (

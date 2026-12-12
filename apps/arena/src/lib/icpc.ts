@@ -4,9 +4,10 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { cookies } from "next/headers";
-import { and, asc, count, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
 import {
   db,
+  formEngagements,
   formResponses,
   forms,
   icpcBalloons,
@@ -486,6 +487,16 @@ export async function loadFormResponsesForImport(formId: string) {
     })
     .from(formResponses)
     .innerJoin(forms, eq(formResponses.formId, forms.id))
-    .where(and(eq(formResponses.formId, formId), isNull(forms.deletedAt)))
+    .leftJoin(
+      formEngagements,
+      and(eq(formEngagements.formId, formResponses.formId), eq(formEngagements.userId, formResponses.userId)),
+    )
+    .where(
+      and(
+        eq(formResponses.formId, formId),
+        isNull(forms.deletedAt),
+        or(isNull(formEngagements.stage), ne(formEngagements.stage, "deleted")),
+      ),
+    )
     .orderBy(asc(formResponses.submittedAt));
 }

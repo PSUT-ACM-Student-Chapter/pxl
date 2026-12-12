@@ -2,10 +2,11 @@
 
 import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   db,
+  forms,
   icpcContests,
   icpcProblems,
   icpcProblemSolutions,
@@ -1287,6 +1288,15 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
   }
 
   try {
+    const [activeForm] = await db
+      .select({ id: forms.id })
+      .from(forms)
+      .where(and(eq(forms.id, formId), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!activeForm) {
+      return { ok: false, error: "Selected form was deleted or not found." };
+    }
+
     const [responses, existing] = await Promise.all([
       loadFormResponsesForImport(formId),
       db.select({ sourceResponseId: icpcTeams.sourceResponseId }).from(icpcTeams).where(eq(icpcTeams.contestId, contest.id)),
@@ -1299,14 +1309,14 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
       already,
     );
     if (drafts.length === 0) {
-      return { ok: true, message: "No new teams to import from this form." };
+      return { ok: true, message: "No new active form responses to import." };
     }
 
     const { createdCount } = await insertTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
     await db.update(icpcContests).set({ sourceFormId: formId, updatedAt: new Date() }).where(eq(icpcContests.id, contest.id));
     revalidatePath(`/icpc/${slug}/admin`);
     revalidatePath(`/icpc/${slug}/print`);
-    return { ok: true, message: `Imported ${createdCount} new team(s) from form.` };
+    return { ok: true, message: `Imported ${createdCount} new team(s) from active form responses.` };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Form import failed." };
   }
