@@ -96,19 +96,8 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(featOn(v, "duels") ? [{ href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming }] : []),
     ...(featOn(v, "tournaments") ? [{ href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" }] : []),
     ...(featOn(v, "minidiv") ? [{ href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" }] : []),
-    ...(v.features?.icpc === true || v.icpcStaff
+    ...(v.features?.icpc === true && !v.icpcStaff
       ? [{ href: "/icpc", label: "ICPC Contests", hint: "hosted ICPC team contests, PXL IDE cockpit, judging & balloons" }]
-      : []),
-    ...(v.contestModeManager
-      ? [
-          {
-            href: "/contest-mode",
-            label: (v.activeContestModes ?? 0) > 0 ? "● IDE Contest Mode" : "IDE Contest Mode",
-            hint: "proctor PXL IDE sessions, lock uploads & review audits",
-            dot: (v.activeContestModes ?? 0) > 0,
-            badge: v.activeContestModes || undefined,
-          },
-        ]
       : []),
   ];
 
@@ -126,13 +115,16 @@ export function navGroups(v: Viewer): NavGroup[] {
       ? [{ href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" }]
       : []),
     ...(v.signedIn && featOn(v, "todo") ? [{ href: "/todo", label: "To-do list", hint: "your study list: blocks per exam, tasks, notes and links" }] : []),
+    ...(v.signedIn ? [{ href: "/trash", label: "Trash", hint: "recover deleted to-dos, forms, training, HIIT, coach & IDE items" }] : []),
   ];
 
   const groups: NavGroup[] = [
     ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
     ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training", "/coach"], items: learnItems }] : []),
-    ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/icpc", "/contest-mode"], items: competeItems }] : []),
-    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/wrapped"], items: communityItems }] : []),
+    ...(competeItems.length
+      ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", ...(v.features?.icpc === true && !v.icpcStaff ? ["/icpc"] : [])], items: competeItems }]
+      : []),
+    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/trash", "/wrapped"], items: communityItems }] : []),
   ];
   return groups;
 }
@@ -158,23 +150,51 @@ function coachItems(v: Viewer): NavItem[] {
   ];
 }
 
-/** The account menu (signed in only). */
-export function accountItems(v: Viewer): NavItem[] {
-  if (!v.signedIn) return [];
-  const unread = v.unreadNotifications ?? 0;
-  return [
-    ...(v.handle ? [{ href: `/u/${v.handle}`, label: "Your profile", hint: v.handle }] : [{ href: "/me", label: "Link your handle", hint: "to get on the scoreboards" }]),
-    ...(featOn(v, "notifications")
-      ? [{ href: "/notifications", label: "Notifications", hint: unread ? `${unread} unread` : "your inbox and updates", badge: unread }]
-      : []),
-    { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key" },
-    { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
-    { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
-    ...(v.formsManager && featOn(v, "forms") ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
-    ...(v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "contest studio, judging & balloon queues" }] : []),
-    ...(v.contestModeManager ? [{ href: "/contest-mode", label: "IDE Contest Mode", hint: "start proctoring & view audits", badge: v.activeContestModes || undefined }] : []),
-    ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
+export type AccountSections = {
+  /** Profile header link (or "Link your handle" if unlinked). */
+  profile: NavItem;
+  /** Personal account & support shortcuts. */
+  personal: NavItem[];
+  /** Committee / staff tools (empty for regular members). */
+  committee: NavItem[];
+};
+
+/** The account menu grouped into profile, personal, and committee sections (signed in only). */
+export function accountSections(v: Viewer): AccountSections | null {
+  if (!v.signedIn) return null;
+  const profile: NavItem = v.handle
+    ? { href: `/u/${v.handle}`, label: "Your profile", hint: v.handle, icon: "☺" }
+    : { href: "/me", label: "Link your handle", hint: "to get on the scoreboards", icon: "🔗", match: "never" };
+  const personal: NavItem[] = [
+    { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key", icon: "⚙", match: "exact" },
+    { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies, icon: "?" },
+    { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour", icon: "🗺" },
   ];
+  const committee: NavItem[] = [
+    ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel, icon: "🛡" }] : []),
+    ...(v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "contest studio, judging & balloons", icon: "🎈" }] : []),
+    ...(v.contestModeManager
+      ? [
+          {
+            href: "/contest-mode",
+            label: "IDE Contest Mode",
+            hint: "proctor sessions & view audits",
+            badge: v.activeContestModes || undefined,
+            icon: "🔒",
+          },
+        ]
+      : []),
+    ...(v.formsManager && featOn(v, "forms")
+      ? [{ href: "/forms/new", label: "Create a form", hint: "registration, contest or membership", icon: "📝" }]
+      : []),
+  ];
+  return { profile, personal, committee };
+}
+
+/** The account menu as a flat list (signed in only). */
+export function accountItems(v: Viewer): NavItem[] {
+  const s = accountSections(v);
+  return s ? [s.profile, ...s.personal, ...s.committee] : [];
 }
 
 /** Every page and tab the viewer can open, for the command palette (menu items first). */
@@ -185,9 +205,13 @@ export function searchEntries(v: Viewer): SearchEntry[] {
   const menu = [...navGroups(v).flatMap((g) => g.items), ...accountItems(v)]
     .filter((i) => !i.external)
     .map((i) => ({ href: i.href, label: i.label, hint: i.hint ?? "" }));
+  const unread = v.unreadNotifications ?? 0;
   const list: SearchEntry[] = [
     { href: "/", label: "Home", hint: "today in the arena" },
     ...menu,
+    ...(v.signedIn && featOn(v, "notifications")
+      ? [{ href: "/notifications", label: "Notifications", hint: unread ? `${unread} unread · your inbox and updates` : "your inbox and updates" }]
+      : []),
     ...(v.signedIn ? [] : [{ href: "/login", label: "Log in", hint: "sign in with your university Google account" }]),
     ...(v.handle && featOn(v, "shop") ? [{ href: "/shop", label: "Shop", hint: "spend GIT GUD points on looks" }] : []),
     ...(featOn(v, "leaderboard") ? [{ href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" }] : []),

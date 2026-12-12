@@ -1,17 +1,30 @@
 "use client";
 
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { restoreReviewsTrashAction } from "@/app/admin/trash-actions";
+import type { ReviewsTrashKind } from "@/lib/trash";
 
 export type UndoToastInput = {
   message: string;
   undoLabel?: string;
+  trashHref?: string;
   durationMs?: number;
-  onUndo: () => Promise<void> | void;
+  onUndo?: () => Promise<void> | void;
 };
 
 type ToastItem = UndoToastInput & { id: number };
 type Listener = (toast: ToastItem | null) => void;
 
+type CookieUndoPayload = {
+  message: string;
+  kind?: ReviewsTrashKind;
+  id?: string;
+  ts: number;
+};
+
+const COOKIE_NAME = "pxl_reviews_undo";
 const listeners = new Set<Listener>();
 let nextId = 1;
 let currentToast: ToastItem | null = null;
@@ -30,12 +43,50 @@ export function dismissUndoToast() {
   emit(null);
 }
 
+function consumeUndoCookie(): CookieUndoPayload | null {
+  if (typeof document === "undefined") return null;
+  if (!document.cookie.includes(`${COOKIE_NAME}=`)) return null;
+  const parts = document.cookie.split("; ");
+  const entry = parts.find((p) => p.startsWith(`${COOKIE_NAME}=`));
+  if (!entry) return null;
+  document.cookie = `${COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax`;
+  try {
+    const raw = decodeURIComponent(entry.slice(COOKIE_NAME.length + 1));
+    const parsed = JSON.parse(raw) as Partial<CookieUndoPayload>;
+    if (typeof parsed.message === "string" && parsed.message.trim() && typeof parsed.ts === "number") {
+      return {
+        message: parsed.message,
+        ...(typeof parsed.kind === "string" && typeof parsed.id === "string" && parsed.id
+          ? { kind: parsed.kind as ReviewsTrashKind, id: parsed.id }
+          : {}),
+        ts: parsed.ts,
+      };
+    }
+  } catch {
+    // Ignore malformed cookies.
+  }
+  return null;
+}
+
+function isNextRedirectError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "digest" in err &&
+    typeof (err as { digest?: unknown }).digest === "string" &&
+    (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
+  );
+}
+
 /** Mounted once in the root layout to render floating Undo toasts. */
 export function UndoToastHost() {
+  const pathname = usePathname();
+  const router = useRouter();
   const [toast, setToast] = useState<ToastItem | null>(null);
   const [status, setStatus] = useState<"idle" | "undoing" | "done" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seenTsRef = useRef<number>(0);
 
   useEffect(() => {
     const onChange: Listener = (next) => {
@@ -56,20 +107,41 @@ export function UndoToastHost() {
     };
   }, []);
 
-function isNextRedirectError(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "digest" in err &&
-    typeof (err as { digest?: unknown }).digest === "string" &&
-    (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
-  );
-}
+  useEffect(() => {
+    const checkCookie = () => {
+      const payload = consumeUndoCookie();
+      if (!payload || payload.ts <= seenTsRef.current) return;
+      seenTsRef.current = payload.ts;
+      const undoKind = payload.kind;
+      const undoId = payload.id;
+      const isTrainerArea = pathname?.startsWith("/trainer");
+      showUndoToast({
+        message: payload.message,
+        ...(undoKind && undoId
+          ? {
+              trashHref: isTrainerArea ? "/trainer" : "/admin/trash",
+              onUndo: async () => {
+                const res = await restoreReviewsTrashAction(undoKind, undoId);
+                if (!res.ok) throw new Error(res.message || "Could not restore.");
+                router.refresh();
+              },
+            }
+          : { durationMs: 5000 }),
+      });
+    };
+    checkCookie();
+    const interval = setInterval(checkCookie, 1000);
+    window.addEventListener("focus", checkCookie);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", checkCookie);
+    };
+  }, [pathname, router]);
 
   if (!toast) return null;
 
   async function handleUndo() {
-    if (!toast || status === "undoing") return;
+    if (!toast?.onUndo || status === "undoing") return;
     const activeId = toast.id;
     if (timerRef.current) clearTimeout(timerRef.current);
     setStatus("undoing");
@@ -99,24 +171,33 @@ function isNextRedirectError(err: unknown): boolean {
     <div
       role="status"
       aria-live="polite"
-      className="fixed right-4 bottom-4 z-50 flex max-w-md items-center gap-3 border-[3px] border-ink bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-ink)]"
+      className="fixed right-4 bottom-5 z-50 flex max-w-md items-center gap-3 border-2 border-line bg-console px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
     >
-      <span className="min-w-0 flex-1 font-sans">
+      <span className="min-w-0 flex-1">
         {status === "done"
           ? "Reverted."
           : status === "error"
-            ? errorMsg ?? "Could not undo."
+            ? (errorMsg ?? "Could not undo.")
             : toast.message}
       </span>
-      {status !== "done" && (
+      {status !== "done" && toast.onUndo && (
         <button
           type="button"
           onClick={handleUndo}
           disabled={status === "undoing"}
-          className="shrink-0 border-2 border-ink bg-phosphor px-2.5 py-1 font-pixel text-[8px] text-ink hover:bg-amber disabled:opacity-60"
+          className="shrink-0 border-2 border-line bg-phosphor px-2.5 py-1 font-pixel text-[8px] text-console hover:bg-amber disabled:opacity-60"
         >
           {status === "undoing" ? "UNDOING…" : (toast.undoLabel ?? "UNDO")}
         </button>
+      )}
+      {status === "idle" && toast.trashHref && (
+        <Link
+          href={toast.trashHref}
+          onClick={dismissUndoToast}
+          className="shrink-0 text-xs underline decoration-paper/50 hover:text-amber"
+        >
+          Trash
+        </Link>
       )}
       <button
         type="button"
@@ -132,7 +213,7 @@ function isNextRedirectError(err: unknown): boolean {
 
 /**
  * Wraps a server-action form and triggers a floating Undo toast after it completes.
- * Works directly inside Server Components by passing bound or FormData server actions.
+ * Works directly inside Server Components by passing FormData server actions.
  */
 export function UndoForm({
   action,

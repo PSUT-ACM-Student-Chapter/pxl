@@ -7,6 +7,7 @@ import { guardFeatureWrite } from "@/lib/policy";
 import { addTask, createBlock, deleteBlock, deleteTask, moveTask, setBlockArchived, setSort, setTaskArchived, setTaskStatus, updateBlock, updateTask } from "@/lib/todo";
 import { LIMITS, oneLine, parseEstimate, parseLinks, PRIORITIES, TASK_STATUSES } from "@/lib/todo-rules";
 import { ammanDateTime } from "@/lib/track-input";
+import { setArenaUndoToast } from "@/lib/undo-toast";
 
 // Server actions for /todo. Each checks the member and the `todo` feature;
 // lib/todo.ts then limits every change to the member's own list.
@@ -135,8 +136,13 @@ export async function tidyAction(form: FormData) {
   if ("error" in who || !p.success) return;
   const { task, block, archived } = p.data;
   if (p.data.delete) {
-    if (task) await deleteTask(who, task);
-    else if (block) await deleteBlock(who, block);
+    if (task) {
+      const removed = await deleteTask(who, task);
+      if (removed) await setArenaUndoToast({ message: `Moved task "${removed.title}" to Trash (kept for 30 days).`, kind: "todo_task", id: task });
+    } else if (block) {
+      const removed = await deleteBlock(who, block);
+      if (removed) await setArenaUndoToast({ message: `Moved block "${removed.name}" to Trash (kept for 30 days).`, kind: "todo_block", id: block });
+    }
   } else if (archived) {
     if (task) await setTaskArchived(who, task, archived === "1");
     else if (block) await setBlockArchived(who, block, archived === "1");

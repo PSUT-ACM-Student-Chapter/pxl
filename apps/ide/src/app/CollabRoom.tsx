@@ -7,47 +7,53 @@ import { RoomGate, RoomPanelModal } from "@/components/CollabModals";
 import type { Jump } from "@/components/Editor";
 import { ThemeMenu } from "@/components/FileMenu";
 import { OutputDiff } from "@/components/OutputDiff";
+import { syncTrashedRoomToCloud } from "@/lib/cloud-sync";
 import { CollabClient, type CollabState } from "@/lib/collab-client";
 import {
   addFileToDoc,
   canEdit,
+  emptyDocTrash,
   getFileYText,
   getOrCreateRoomToken,
   getSavedDisplayName,
   isStaff,
+  purgeTrashedFileInDoc,
   readDocFiles,
-  removeFileFromDoc,
+  readDocTrash,
+  restoreTrashedFileInDoc,
   roomTokenKey,
   saveDisplayName,
   setFileRunningInDoc,
   setFileRunResultInDoc,
+  trashFileInDoc,
   updateFileInDoc,
   type ArenaProfile,
   type CollabFile,
+  type CollabTrashedFile,
   type PeerPresence,
   type RoomInfo,
 } from "@/lib/collab-doc";
+import {
+  readSessionArenaTarget,
+  resolveArenaEndpoints,
+  resolveInitialArenaTarget,
+  storageKeysForTarget,
+  writeSessionArenaTarget,
+  type ArenaEndpoints,
+  type WorkspaceStorageKeys,
+} from "@/lib/arena-target";
 import { randomId } from "@/lib/contest-mode";
 import { downloadName, LANGUAGES, LIMITS, type Language, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
+import { appendTrashItemToLocalStorage, TRASH_TTL_DAYS, type TrashedRoomItem } from "@/lib/workspace";
 
 const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
   ssr: false,
   loading: () => <div className="h-full min-h-[420px] border-2 border-line bg-[var(--code-bg)]" />,
 });
 
-const RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
-const ARENA_ORIGIN = (() => {
-  try {
-    return new URL(RUN_URL).origin;
-  } catch {
-    return "https://arena.psutacm.com";
-  }
-})();
-const ARENA_ME_URL = `${ARENA_ORIGIN}/api/ide/me`;
-const STORE = "pxl-ide:files";
-const ACTIVE = "pxl-ide:active";
+const DEFAULT_RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
 const MAX_FILES = 30;
 const MAX_UPLOAD_BYTES = 512_000;
 
@@ -82,18 +88,22 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   const [collabClient, setCollabClient] = useState<CollabClient | null>(null);
   const [collabState, setCollabState] = useState<CollabState | null>(null);
   const [collabFiles, setCollabFiles] = useState<CollabFile[]>([]);
+  const [collabTrash, setCollabTrash] = useState<CollabTrashedFile[]>([]);
   const [activeId, setActiveId] = useState<string>("__loading__");
   const [previewRoom, setPreviewRoom] = useState<RoomInfo | null>(null);
   const [needsNamePrompt, setNeedsNamePrompt] = useState(false);
   const [showRoomPanel, setShowRoomPanel] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
   const [savedName, setSavedName] = useState("");
   const [arenaName, setArenaName] = useState<string | null>(null);
   const [arenaProfile, setArenaProfile] = useState<ArenaProfile | null>(null);
   const arenaProfileRef = useRef<ArenaProfile | null>(null);
+  const endpointsRef = useRef<ArenaEndpoints>(resolveArenaEndpoints("default", DEFAULT_RUN_URL));
+  const storageKeysRef = useRef<WorkspaceStorageKeys>(storageKeysForTarget("default"));
 
   const [running, setRunning] = useState(false);
   const [jump, setJump] = useState<Jump | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<{ text: string; undoId?: string } | null>(null);
   const [showExpected, setShowExpected] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -113,8 +123,13 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   // Silently fetch Arena profile to pre-fill display name & attach handle/profile link.
   useEffect(() => {
     const t = setTimeout(() => {
+      const target = resolveInitialArenaTarget(window.location.search, window.location.hash, readSessionArenaTarget());
+      writeSessionArenaTarget(target);
+      const endpoints = resolveArenaEndpoints(target, DEFAULT_RUN_URL);
+      endpointsRef.current = endpoints;
+      storageKeysRef.current = storageKeysForTarget(target);
       setSavedName(getSavedDisplayName());
-      fetch(ARENA_ME_URL, { credentials: "include" })
+      fetch(`${endpoints.arenaOrigin}/api/ide/me`, { credentials: "include" })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { name?: unknown; handle?: unknown; kind?: unknown; profileUrl?: unknown } | null) => {
           if (typeof d?.name === "string" && d.name.trim()) setArenaName(d.name.trim().slice(0, 32));
@@ -152,22 +167,28 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         setActiveId((prev) => (list.some((f) => f.id === prev) ? prev : list[0].id));
       }
     };
+    const syncTrash = () => {
+      setCollabTrash(readDocTrash(client.doc));
+    };
 
     const yOrder = client.doc.getArray("fileOrder");
     const yFiles = client.doc.getMap("files");
+    const yTrash = client.doc.getMap("trash");
     const onOrderChange = () => syncFiles();
     const onFilesChange = (events: { target: unknown }[]) => {
       if (events.some((ev) => ev.target === yFiles || (ev.target && typeof (ev.target as { get?: unknown }).get === "function"))) {
         syncFiles();
       }
     };
+    const onTrashChange = () => syncTrash();
 
     const unsub = client.subscribe((st) => {
       setCollabState(st);
-      if (st.phase === "connected" && st.errorMessage) setNote(st.errorMessage);
+      if (st.phase === "connected" && st.errorMessage) setNote({ text: st.errorMessage });
     });
     yOrder.observe(onOrderChange);
     yFiles.observeDeep(onFilesChange);
+    yTrash.observe(onTrashChange);
 
     const t = setTimeout(async () => {
       if (cancelled) return;
@@ -196,10 +217,12 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       unsub();
       yOrder.unobserve(onOrderChange);
       yFiles.unobserveDeep(onFilesChange);
+      yTrash.unobserve(onTrashChange);
       client.destroy();
       collabRef.current = null;
       setCollabClient(null);
       setCollabFiles([]);
+      setCollabTrash([]);
       setPreviewRoom(null);
     };
   }, [roomId]);
@@ -211,7 +234,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
   useEffect(() => {
     if (!note) return;
-    const t = setTimeout(() => setNote(null), 4000);
+    const t = setTimeout(() => setNote(null), note.undoId ? 7000 : 4000);
     return () => clearTimeout(t);
   }, [note]);
 
@@ -225,7 +248,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
   const addFile = () => {
     if (isViewer || !collabRef.current) return;
-    if (collabFiles.length >= MAX_FILES) return setNote(`That's ${MAX_FILES} files: remove one first.`);
+    if (collabFiles.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: remove one first.` });
     const id = newId();
     const name = `file${collabFiles.length + 1}`;
     addFileToDoc(collabRef.current.doc, { id, name, language: file.language, code: TEMPLATES[file.language] });
@@ -240,7 +263,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     if (isViewer) return;
     const parsed = parseFileName(renameDraft);
     if (!parsed.ok) {
-      setNote(`Unsupported extension ".${parsed.ext}". Use .cpp, .java, or .py.`);
+      setNote({ text: `Unsupported extension ".${parsed.ext}". Use .cpp, .java, or .py.` });
       return;
     }
     const nextName = parsed.base.slice(0, 40) || "untitled";
@@ -253,16 +276,16 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
   const importLocalFile = async (picked: globalThis.File) => {
     if (isViewer || !collabRef.current) return;
-    if (collabFiles.length >= MAX_FILES) return setNote(`That's ${MAX_FILES} files: remove one first.`);
-    if (picked.size > MAX_UPLOAD_BYTES) return setNote("File is too large (max 500 KB).");
+    if (collabFiles.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: remove one first.` });
+    if (picked.size > MAX_UPLOAD_BYTES) return setNote({ text: "File is too large (max 500 KB)." });
     const parsed = parseFileName(picked.name, { requireFile: true });
-    if (!parsed.ok) return setNote(`Unsupported file type ".${parsed.ext}".`);
+    if (!parsed.ok) return setNote({ text: `Unsupported file type ".${parsed.ext}".` });
     const code = (await picked.text()).slice(0, LIMITS.codeChars);
     const id = newId();
     const language = parsed.language ?? file.language;
     addFileToDoc(collabRef.current.doc, { id, name: parsed.base.slice(0, 40) || "uploaded", language, code });
     setActiveId(id);
-    setNote(`Uploaded "${picked.name}".`);
+    setNote({ text: `Uploaded "${picked.name}".` });
   };
 
   const removeFile = (target: CollabFile) => {
@@ -276,8 +299,32 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     } else if (target.id === file.id) {
       setActiveId(rest[0].id);
     }
-    removeFileFromDoc(doc, target.id);
+    const trashed = trashFileInDoc(doc, target.id, collabState?.myName || savedName || undefined);
     setPendingDelete(null);
+    if (trashed) {
+      setNote({ text: `Moved "${target.name || "untitled"}" to Room Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
+    }
+  };
+
+  const restoreRoomTrash = (trashId: string) => {
+    if (isViewer || !collabRef.current) return;
+    const restoredId = restoreTrashedFileInDoc(collabRef.current.doc, trashId, MAX_FILES);
+    if (!restoredId) {
+      setNote({ text: collabFiles.length >= MAX_FILES ? `That's ${MAX_FILES} files: delete one first.` : "Could not restore file." });
+      return;
+    }
+    setActiveId(restoredId);
+    setNote({ text: "Restored file from Room Trash." });
+  };
+
+  const purgeRoomTrash = (trashId: string) => {
+    if (isViewer || !collabRef.current) return;
+    purgeTrashedFileInDoc(collabRef.current.doc, trashId);
+  };
+
+  const emptyRoomTrash = () => {
+    if (isViewer || !collabRef.current) return;
+    emptyDocTrash(collabRef.current.doc);
   };
 
   const run = useCallback(async () => {
@@ -313,7 +360,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           return;
         }
       }
-      const res = await fetch(RUN_URL, {
+      const res = await fetch(endpointsRef.current.runUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ language: file.language, code: liveCode, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
@@ -332,9 +379,9 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     const url = `${window.location.origin}/r/${roomId}`;
     try {
       await navigator.clipboard.writeText(url);
-      setNote("Live workspace link copied to clipboard.");
+      setNote({ text: "Live workspace link copied to clipboard." });
     } catch {
-      setNote(`Copy this link: ${url}`);
+      setNote({ text: `Copy this link: ${url}` });
     }
   }, [roomId]);
 
@@ -352,7 +399,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     const liveFiles = collabRef.current ? readDocFiles(collabRef.current.doc) : collabFiles;
     if (!liveFiles.length) return;
     try {
-      const existing = JSON.parse(localStorage.getItem(STORE) ?? "[]") as unknown[];
+      const keys = storageKeysRef.current;
+      const existing = JSON.parse(localStorage.getItem(keys.files) ?? "[]") as unknown[];
       const safeExisting = Array.isArray(existing) ? existing : [];
       const copies = liveFiles.map((f) => ({
         id: newId(),
@@ -362,12 +410,49 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         input: f.input,
         expected: f.expected,
       }));
-      localStorage.setItem(STORE, JSON.stringify([...safeExisting, ...copies].slice(-MAX_FILES)));
-      localStorage.setItem(ACTIVE, copies[0].id);
-      setNote(`Saved ${copies.length} file${copies.length === 1 ? "" : "s"} to your local IDE.`);
+      localStorage.setItem(keys.files, JSON.stringify([...safeExisting, ...copies].slice(-MAX_FILES)));
+      localStorage.setItem(keys.active, copies[0].id);
+      try {
+        const rawTabs = JSON.parse(localStorage.getItem(keys.openTabs) ?? "[]") as unknown;
+        const prevTabs = Array.isArray(rawTabs) ? rawTabs.filter((x): x is string => typeof x === "string") : [];
+        const nextTabs = [...new Set([...prevTabs, ...copies.map((c) => c.id)])];
+        localStorage.setItem(keys.openTabs, JSON.stringify(nextTabs));
+      } catch {}
+      setNote({ text: `Saved ${copies.length} file${copies.length === 1 ? "" : "s"} to your local IDE.` });
     } catch {
-      setNote("Could not save to browser storage.");
+      setNote({ text: "Could not save to browser storage." });
     }
+  };
+
+  const deleteRoomWithTrashBackup = async () => {
+    const liveFiles = collabRef.current ? readDocFiles(collabRef.current.doc) : collabFiles;
+    const roomTitle = collabState?.room?.title || "Shared Workspace";
+    const snapshot: TrashedRoomItem = {
+      kind: "room",
+      id: `room-${roomId}`,
+      title: roomTitle,
+      files: liveFiles.map((f) => ({
+        id: f.id,
+        name: f.name,
+        language: f.language,
+        code: f.code,
+        input: f.input,
+        expected: f.expected,
+      })),
+      deletedAt: Date.now(),
+    };
+    appendTrashItemToLocalStorage(snapshot);
+    try {
+      const token = localStorage.getItem(storageKeysRef.current.arenaToken);
+      if (token) {
+        await Promise.race([
+          syncTrashedRoomToCloud(endpointsRef.current.arenaOrigin, token, snapshot),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
+    } catch {}
+    setShowRoomPanel(false);
+    collabRef.current?.deleteRoom();
   };
 
   const leaveRoom = () => router.push("/");
@@ -544,21 +629,94 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
       {note && (
         <div role="status" className="fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]">
-          <span className="min-w-0 flex-1 break-words">{note}</span>
+          <span className="min-w-0 flex-1 break-words">{note.text}</span>
+          {note.undoId && !isViewer && (
+            <button
+              type="button"
+              onClick={() => {
+                const id = note.undoId;
+                setNote(null);
+                if (id) restoreRoomTrash(id);
+              }}
+              className="shrink-0 border border-phosphor bg-phosphor px-2 py-0.5 font-mono text-xs font-bold text-navy hover:brightness-105"
+            >
+              Undo
+            </button>
+          )}
           <button type="button" onClick={() => setNote(null)} className="shrink-0 px-1 text-base leading-none text-paper/70 hover:text-paper" aria-label="Dismiss">×</button>
         </div>
       )}
 
+      {showTrash && (
+        <div role="dialog" aria-modal="true" aria-label="Room Trash" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setShowTrash(false)}>
+          <div className="max-h-[80dvh] w-full max-w-md overflow-y-auto border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between gap-2 border-b-2 border-line/30 pb-2">
+              <h2 className="font-pixel text-[10px] tracking-widest">ROOM TRASH ({collabTrash.length})</h2>
+              <div className="flex items-center gap-3 font-mono text-xs">
+                {!isViewer && collabTrash.length > 0 && (
+                  <button type="button" onClick={emptyRoomTrash} className="text-signal hover:underline">
+                    empty trash
+                  </button>
+                )}
+                <button type="button" onClick={() => setShowTrash(false)} className="font-semibold hover:underline">
+                  close
+                </button>
+              </div>
+            </div>
+            <p className="pt-2 text-xs text-ink/70">
+              Deleted room files are kept for {TRASH_TTL_DAYS} days and synced to everyone in this room.
+            </p>
+            {collabTrash.length === 0 ? (
+              <p className="py-6 text-center font-mono text-sm text-ink/70">Room trash is empty.</p>
+            ) : (
+              <ul className="divide-y divide-line/20 pt-2">
+                {collabTrash.map((t) => (
+                  <li key={t.id} className="flex items-center gap-2 py-2 font-mono text-sm">
+                    <span className="shrink-0 bg-acm/15 px-1.5 py-0.5 text-[10px] font-bold text-acm">{langShort(t.language)}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{t.name || "untitled"}</span>
+                      {t.deletedBy && <span className="block truncate text-[11px] text-ink/60">removed by {t.deletedBy}</span>}
+                    </span>
+                    {!isViewer && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => restoreRoomTrash(t.id)}
+                          className="border-2 border-line bg-surface px-2 py-0.5 text-xs hover:bg-acm hover:text-white"
+                        >
+                          restore
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => purgeRoomTrash(t.id)}
+                          className="px-1 text-xs text-signal hover:underline"
+                          aria-label={`Delete ${t.name || "untitled"} forever`}
+                        >
+                          ✕
+                        </button>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
       {pendingDelete && (
-        <div role="dialog" aria-modal="true" aria-label="Remove file" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setPendingDelete(null)}>
+        <div role="dialog" aria-modal="true" aria-label="Move file to room trash" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setPendingDelete(null)}>
           <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
-            <h2 className="font-pixel text-[10px] tracking-widest text-title">REMOVE FILE?</h2>
+            <h2 className="font-pixel text-[10px] tracking-widest text-title">MOVE TO TRASH?</h2>
             <p className="mt-3 text-sm">
-              Remove <strong className="font-mono">&ldquo;{pendingDelete.name || "untitled"}&rdquo;</strong> for everyone in this workspace?
+              Move <strong className="font-mono">&ldquo;{pendingDelete.name || "untitled"}&rdquo;</strong> to Room Trash for everyone in this workspace?
+            </p>
+            <p className="mt-1.5 text-xs text-ink/75">
+              Any editor can restore it anytime from <strong>Trash</strong> at the bottom of the Explorer.
             </p>
             <div className="mt-4 flex justify-end gap-2 font-mono text-xs">
               <button type="button" onClick={() => setPendingDelete(null)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">Cancel</button>
-              <button type="button" autoFocus onClick={() => removeFile(pendingDelete)} className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110">Remove file</button>
+              <button type="button" autoFocus onClick={() => removeFile(pendingDelete)} className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110">Move to trash</button>
             </div>
           </div>
         </div>
@@ -638,6 +796,19 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
                   );
                 })}
               </ul>
+              <div className="flex items-center justify-end border-t-2 border-line/30 px-2.5 py-2 font-mono text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowTrash(true)}
+                  className="inline-flex items-center gap-1.5 border border-line/40 bg-surface px-2 py-1 text-ink/85 hover:border-acm hover:text-acm"
+                  aria-label={`Open room trash (${collabTrash.length} deleted file${collabTrash.length === 1 ? "" : "s"})`}
+                  title="View deleted files in this room"
+                >
+                  <span>🗑</span>
+                  <span>Trash</span>
+                  {collabTrash.length > 0 && <span className="bg-acm px-1 text-[10px] font-bold text-white">{collabTrash.length}</span>}
+                </button>
+              </div>
             </aside>
             <div role="separator" aria-orientation="vertical" onPointerDown={startExplorerResize} className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm md:block" />
           </>
@@ -670,6 +841,16 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
             {!isViewer && (
               <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
             )}
+            <button
+              type="button"
+              onClick={() => setShowTrash(true)}
+              className="ml-auto inline-flex shrink-0 items-center gap-1 px-2.5 py-1.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
+              aria-label={`Open room trash (${collabTrash.length} deleted file${collabTrash.length === 1 ? "" : "s"})`}
+              title="View deleted files in this room"
+            >
+              <span>🗑</span>
+              {collabTrash.length > 0 && <span className="bg-acm px-1 text-[10px] font-bold text-white">{collabTrash.length}</span>}
+            </button>
           </div>
           <div className="ph-no-capture ph-mask min-h-0 flex-1">
             <Editor
@@ -788,10 +969,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           onSetRole={(hash, role) => collabRef.current?.setRole(hash, role)}
           onKick={(hash) => collabRef.current?.kick(hash)}
           onUpdateSettings={(patch) => collabRef.current?.updateSettings(patch)}
-          onDeleteRoom={() => {
-            setShowRoomPanel(false);
-            collabRef.current?.deleteRoom();
-          }}
+          onDeleteRoom={deleteRoomWithTrashBackup}
           onSaveLocalCopy={saveLocalCopy}
           onLeave={leaveRoom}
         />

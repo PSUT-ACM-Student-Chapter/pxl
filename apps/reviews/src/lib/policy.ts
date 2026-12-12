@@ -37,7 +37,7 @@ const POLICY_TAG = "policy";
 const loadGlobalPolicySnapshot = cached(
   async (): Promise<PolicySnapshot> => {
     const [roleRows, featureRows] = await Promise.all([
-      db.select().from(roles).orderBy(desc(roles.priority), asc(roles.name)),
+      db.select().from(roles).where(isNull(roles.deletedAt)).orderBy(desc(roles.priority), asc(roles.name)),
       db.select().from(featurePolicies),
     ]);
 
@@ -189,7 +189,7 @@ export async function checkPublicFeature(key: ReviewsFeatureKey): Promise<Featur
 
 export async function rolesWithUsage() {
   const [roleRows, counts] = await Promise.all([
-    db.select().from(roles).orderBy(desc(roles.priority), asc(roles.name)),
+    db.select().from(roles).where(isNull(roles.deletedAt)).orderBy(desc(roles.priority), asc(roles.name)),
     db.select({ slug: adminRoles.roleSlug, n: count() }).from(adminRoles).groupBy(adminRoles.roleSlug),
   ]);
   const countMap = new Map(counts.map((c) => [c.slug, c.n]));
@@ -218,7 +218,7 @@ export async function actorOverridesList() {
   const [rows, adminList, trainerList] = await Promise.all([
     db.select().from(featureActorOverrides).orderBy(asc(featureActorOverrides.featureKey)),
     db.select({ id: admins.id, name: admins.name, email: admins.email }).from(admins),
-    db.select({ id: trainers.id, name: trainers.name, email: trainers.email }).from(trainers),
+    db.select({ id: trainers.id, name: trainers.name, email: trainers.email }).from(trainers).where(isNull(trainers.deletedAt)),
   ]);
   const adminMap = new Map(adminList.map((a) => [a.id, a]));
   const trainerMap = new Map(trainerList.map((t) => [t.id, t]));
@@ -258,6 +258,7 @@ export async function upsertRole(input: {
         color: input.color,
         priority: input.priority,
         capabilities: caps,
+        deletedAt: null,
         updatedAt: new Date(),
       })
       .where(eq(roles.slug, input.slug));
@@ -276,13 +277,13 @@ export async function upsertRole(input: {
   invalidatePolicyCache();
 }
 
-export async function deleteCustomRole(slug: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const [existing] = await db.select().from(roles).where(eq(roles.slug, slug));
+export async function deleteCustomRole(slug: string): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+  const [existing] = await db.select().from(roles).where(and(eq(roles.slug, slug), isNull(roles.deletedAt)));
   if (!existing) return { ok: false, error: "Role not found." };
   if (existing.isSystem || existing.isSuper) return { ok: false, error: "Built-in roles cannot be deleted." };
-  await db.delete(roles).where(eq(roles.slug, slug));
+  await db.update(roles).set({ deletedAt: new Date(), updatedAt: new Date() }).where(eq(roles.slug, slug));
   invalidatePolicyCache();
-  return { ok: true };
+  return { ok: true, name: existing.name };
 }
 
 /**
@@ -293,7 +294,7 @@ export async function setAdminRoles(
   targetAdminId: string,
   nextSlugs: string[],
 ): Promise<{ ok: true; added: string[]; removed: string[] } | { ok: false; error: string }> {
-  const validRoles = await db.select({ slug: roles.slug, isSuper: roles.isSuper }).from(roles);
+  const validRoles = await db.select({ slug: roles.slug, isSuper: roles.isSuper }).from(roles).where(isNull(roles.deletedAt));
   const validSet = new Set(validRoles.map((r) => r.slug));
   const superSlugs = validRoles.filter((r) => r.isSuper).map((r) => r.slug);
   const superSet = new Set(superSlugs);

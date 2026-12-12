@@ -3,7 +3,7 @@
 // Lecture management shared by the admin panel and the trainer portal.
 // Every action re-checks access: Server Actions are reachable by direct POST.
 
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
@@ -16,6 +16,7 @@ import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
 import { isUniqueViolation } from "@/lib/db-errors";
 import { liveCodeBatch, type LiveCodeSlot } from "@/lib/live-code";
+import { setUndoToast } from "@/lib/undo-toast";
 
 /** When a lecture created (or reopened) now stops accepting reviews. */
 const reviewDeadline = () => new Date(Date.now() + REVIEW_WINDOW_MINUTES * 60 * 1000);
@@ -104,7 +105,10 @@ export async function setAttendance(_prev: AttendanceState, formData: FormData):
   const attendance = parsed.data;
   // The count is also the review cap, so it can't be set below the reviews
   // already received (that would only be useful for blocking honest reviews).
-  const [{ n }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(reviews)
+    .where(and(eq(reviews.lectureId, lecture.id), isNull(reviews.deletedAt)));
   if (attendance < n) return { error: `This lecture already has ${n} reviews, so attendance can't be lower than ${n}.` };
   await db.update(lectures).set({ attendance }).where(eq(lectures.id, lecture.id));
   if (attendance !== lecture.attendance) {
@@ -130,14 +134,21 @@ export async function getLiveCodeBatch(portal: Portal, lectureId: string): Promi
 export async function deleteLecture(formData: FormData) {
   const portal = parsePortal(formData.get("portal"));
   const lecture = await requireLectureScope(portal, String(formData.get("id")));
-  const [{ n: reviewCount }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
+  const [{ n: reviewCount }] = await db
+    .select({ n: count() })
+    .from(reviews)
+    .where(and(eq(reviews.lectureId, lecture.id), isNull(reviews.deletedAt)));
   // Trainers can only remove lectures nobody has reviewed — otherwise a bad
   // lecture's feedback could be wiped. Admins can delete anything.
   if (portal === "trainer" && reviewCount > 0) throw new Error("Lectures with reviews can only be deleted by an admin.");
-  // Reviews go with it (ON DELETE CASCADE).
-  await db.delete(lectures).where(eq(lectures.id, lecture.id));
-  await audit(lecture.actor, "lecture.delete", { type: "lecture", id: lecture.id, label: lecture.title, trainerId: lecture.trainerId }, {
-    reviewsDeleted: reviewCount,
+  await db.update(lectures).set({ deletedAt: new Date(), isOpen: false }).where(eq(lectures.id, lecture.id));
+  await audit(lecture.actor, "lecture.trash", { type: "lecture", id: lecture.id, label: lecture.title, trainerId: lecture.trainerId }, {
+    reviewsIncluded: reviewCount,
+  });
+  await setUndoToast({
+    message: `Moved lecture "${lecture.title}" to Trash (kept for 30 days).`,
+    kind: "lecture",
+    id: lecture.id,
   });
   bustTag("archive");
   redirect(portal === "admin" ? `/admin/trainers/${lecture.trainerId}` : "/trainer");

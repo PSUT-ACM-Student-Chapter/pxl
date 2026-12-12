@@ -790,7 +790,7 @@ export async function notifyDailyDrops() {
       })
       .from(hiitDays)
       .innerJoin(hiitEditions, eq(hiitEditions.id, hiitDays.editionId))
-      .where(and(eq(hiitEditions.status, "active"), eq(hiitDays.day, today))),
+      .where(and(eq(hiitEditions.status, "active"), isNull(hiitEditions.deletedAt), isNull(hiitDays.deletedAt), eq(hiitDays.day, today))),
   ]);
 
   if (!todaysDaily.length && !todaysHiit.length) return;

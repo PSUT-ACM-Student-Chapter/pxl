@@ -1,10 +1,11 @@
 "use server";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
 import { db, trackItems, trackLectureDone, trackProblemChecks, trackProblems, tracks, trackStudents, trackTemplates } from "@/db";
+import { isCatId } from "@/lib/cats";
 import { logAdmin } from "@/lib/admin";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
@@ -14,6 +15,7 @@ import { readNotifyOverrides } from "@/lib/notify-rules";
 import { recordTestReaction } from "@/lib/test-accounts";
 import { semesterFor } from "@/lib/semesters";
 import { refreshMember } from "@/lib/sync";
+import { setArenaUndoToast } from "@/lib/undo-toast";
 import {
   ammanDateTime,
   handleList,
@@ -67,6 +69,7 @@ const itemSchema = z.object({
   position: z.string().max(10),
   links: z.string().max(6000),
   liveCodeUrl: z.string().trim().max(500),
+  lectureCat: z.string().trim().max(24).optional().default(""),
   reviewUrl: z.string().trim().max(500),
   when: z.string().max(20),
   pinned: z.boolean(),
@@ -91,6 +94,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     position: form.get("position") ?? "",
     links: form.get("links") ?? "",
     liveCodeUrl: form.get("liveCodeUrl") ?? "",
+    lectureCat: form.get("lectureCat") ?? "",
     reviewUrl: form.get("reviewUrl") ?? "",
     when: form.get("when") ?? "",
     pinned: form.get("pinned") === "on",
@@ -113,6 +117,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
   if (d.liveCodeUrl && !liveCodeUrl) return { error: "Live code link must be a valid http(s) URL." };
   const reviewUrl = d.reviewUrl ? safeUrl(d.reviewUrl) : null;
   if (d.reviewUrl && !reviewUrl) return { error: "Review link must be a valid http(s) URL." };
+  const lectureCat = d.kind === "lecture" && isCatId(d.lectureCat) ? d.lectureCat : null;
 
   const posNum = d.position.trim() ? Number(d.position.trim()) : null;
   const position = posNum !== null && Number.isInteger(posNum) && posNum >= 1 && posNum <= 999 ? posNum : null;
@@ -136,6 +141,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     evergreen: d.kind === "resource" ? d.evergreen : false,
     lectureId,
     liveCodeUrl: d.kind === "lecture" ? liveCodeUrl : null,
+    lectureCat,
     reviewUrl: d.kind === "lecture" ? reviewUrl : null,
     links: links.links,
     happensAt,
@@ -361,8 +367,13 @@ export async function deleteItem(form: FormData) {
       return;
     }
   }
-  await db.delete(trackItems).where(eq(trackItems.id, item.id));
-  if (!isTestUser(ctx.user)) await logAdmin(ctx.user, "training.delete", ctx.track.slug, item.title);
+  await db.update(trackItems).set({ deletedAt: new Date(), updatedAt: new Date() }).where(eq(trackItems.id, item.id));
+  if (!isTestUser(ctx.user)) await logAdmin(ctx.user, "training.trash", ctx.track.slug, item.title);
+  await setArenaUndoToast({
+    message: `Moved "${item.title}" to Trash (kept for 30 days).`,
+    kind: "track_item",
+    id: item.id,
+  });
   refresh(ctx.track.slug, item.id);
 }
 
@@ -527,7 +538,7 @@ export async function cloneFromSemester(_prev: TrainingState, form: FormData): P
   const sourceLectures = await db
     .select()
     .from(trackItems)
-    .where(and(eq(trackItems.trackSlug, ctx.track.slug), eq(trackItems.semesterId, fromId.data), eq(trackItems.kind, "lecture")))
+    .where(and(eq(trackItems.trackSlug, ctx.track.slug), eq(trackItems.semesterId, fromId.data), eq(trackItems.kind, "lecture"), isNull(trackItems.deletedAt)))
     .orderBy(asc(trackItems.position), asc(sql`coalesce(${trackItems.happensAt}, ${trackItems.createdAt})`));
   if (!sourceLectures.length) return { error: "No lectures found in that semester." };
 
@@ -555,6 +566,7 @@ export async function cloneFromSemester(_prev: TrainingState, form: FormData): P
         topics: src.topics,
         prepNotes: src.prepNotes,
         liveCodeUrl: src.liveCodeUrl,
+        lectureCat: src.lectureCat,
         links: src.links,
         happensAt: null,
         announcedAt: null,
@@ -714,7 +726,7 @@ export async function moveItem(form: FormData) {
   const siblings = await db
     .select()
     .from(trackItems)
-    .where(and(eq(trackItems.trackSlug, ctx.track.slug), eq(trackItems.semesterId, ctx.semester.id), eq(trackItems.kind, target.kind)));
+    .where(and(eq(trackItems.trackSlug, ctx.track.slug), eq(trackItems.semesterId, ctx.semester.id), eq(trackItems.kind, target.kind), isNull(trackItems.deletedAt)));
 
   const ordered = target.kind === "resource" ? sortResources(siblings, "manual") : sortLectures(siblings, "manual");
   const idx = ordered.findIndex((x) => x.id === target.id);
@@ -908,14 +920,19 @@ export async function deleteTrackTemplate(input: {
   const id = uuid.safeParse(input.templateId);
   if (!id.success) return { ok: false, error: "Invalid template." };
 
-  const [tpl] = await db.select().from(trackTemplates).where(eq(trackTemplates.id, id.data));
+  const [tpl] = await db.select().from(trackTemplates).where(and(eq(trackTemplates.id, id.data), isNull(trackTemplates.deletedAt)));
   if (!tpl) return { ok: false, error: "Template not found." };
   if (!ctx.user.isAdmin && tpl.createdBy !== ctx.user.id) {
     return { ok: false, error: "Only the creator or an admin can delete this template." };
   }
 
-  await db.delete(trackTemplates).where(eq(trackTemplates.id, tpl.id));
-  await logAdmin(ctx.user, "training.template.delete", ctx.track.slug, tpl.name);
+  await db.update(trackTemplates).set({ deletedAt: new Date(), updatedAt: new Date() }).where(and(eq(trackTemplates.id, tpl.id), isNull(trackTemplates.deletedAt)));
+  await logAdmin(ctx.user, "training.template.trash", ctx.track.slug, tpl.name);
+  await setArenaUndoToast({
+    message: `Moved template "${tpl.name}" to Trash (kept for 30 days).`,
+    kind: "track_template",
+    id: tpl.id,
+  });
   refresh(ctx.track.slug);
   return { ok: true };
 }
@@ -937,7 +954,7 @@ export async function updateTrackTemplate(input: {
   const id = uuid.safeParse(input.templateId);
   if (!id.success) return { ok: false, error: "Invalid template." };
 
-  const [tpl] = await db.select().from(trackTemplates).where(eq(trackTemplates.id, id.data));
+  const [tpl] = await db.select().from(trackTemplates).where(and(eq(trackTemplates.id, id.data), isNull(trackTemplates.deletedAt)));
   if (!tpl) return { ok: false, error: "Template not found." };
   if (!ctx.user.isAdmin && tpl.createdBy !== ctx.user.id) {
     return { ok: false, error: "Only the creator or an admin can edit this template." };

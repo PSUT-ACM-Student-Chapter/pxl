@@ -58,4 +58,16 @@ describe("Arena cat companions", () => {
     assert.equal(pickThemeReaction("socks", "dark", () => 0).outfit, "bowtie");
     assert.equal(pickThemeReaction("whiskers", "system", () => 0).outfit, "bowtie");
   });
+
+  it("gives every cat path-relevant tips on Settings (/me) and Notifications (/notifications)", () => {
+    for (const id of CAT_IDS) {
+      const settingsTip = pickArenaCatTip(id, "/me", undefined, () => 0.1);
+      assert.equal(settingsTip.cat, id);
+      assert.ok(settingsTip.paths?.includes("/me"), `expected /me tip for ${id}`);
+
+      const notifTip = pickArenaCatTip(id, "/notifications", undefined, () => 0.1);
+      assert.equal(notifTip.cat, id);
+      assert.ok(notifTip.paths?.includes("/notifications"), `expected /notifications tip for ${id}`);
+    }
+  });
 });

@@ -1,7 +1,7 @@
 import type { TourContext } from "./tours";
 
 /** Surfaces where PXL Tips & Tricks can appear. */
-export type TipSurface = "home" | "post-problem" | "post-form";
+export type TipSurface = "home" | "post-problem" | "post-form" | "settings" | "notifications";
 
 export type TipBadge = "PRO TIP" | "SETUP" | "STUDENT" | "COACH" | "TRAINER" | "MANAGER" | "ADMIN";
 
@@ -38,7 +38,7 @@ export const ARENA_TIPS: ArenaTip[] = [
     badge: "SETUP",
     title: "Connect Discord for instant DMs",
     text: "Link your Discord account so PXL can DM you for 1v1 duels, new training sheets, coaching reminders, and tournament matches.",
-    surfaces: ["home", "post-problem", "post-form"],
+    surfaces: ["home", "post-problem", "post-form", "settings", "notifications"],
     href: "/me#discord",
     hrefLabel: "CONNECT DISCORD ▶",
     when: (ctx) => ctx.member && !ctx.hasDiscord,
@@ -52,6 +52,39 @@ export const ARENA_TIPS: ArenaTip[] = [
     surfaces: ["home", "post-problem", "post-form"],
     href: "/notifications",
     hrefLabel: "NOTIFICATIONS ▶",
+    when: (ctx) => ctx.signedIn,
+  },
+  {
+    id: "settings-push-and-inbox",
+    icon: "📱",
+    badge: "PRO TIP",
+    title: "Turn on push & jump to your Inbox anytime",
+    text: "Enable browser or phone push under Notifications below so duels and reminders reach you even when the tab is closed — and hit INBOX above to read all alerts.",
+    surfaces: ["settings"],
+    href: "/notifications",
+    hrefLabel: "OPEN INBOX ▶",
+    when: (ctx) => ctx.signedIn,
+  },
+  {
+    id: "notifications-push-guide",
+    icon: "📱",
+    badge: "PRO TIP",
+    title: "Get alerts even when the browser is closed",
+    text: "Tap Enable Push above to receive instant phone & desktop alerts. On iPhone/iPad, use Share → Add to Home Screen first, then open Arena from there.",
+    surfaces: ["notifications"],
+    href: "/me#notifications",
+    hrefLabel: "ALERT SETTINGS ▶",
+    when: (ctx) => ctx.signedIn,
+  },
+  {
+    id: "notifications-mute-tracks",
+    icon: "🔕",
+    badge: "PRO TIP",
+    title: "Mute noisy categories or training tracks",
+    text: "Too many pings? Open Settings to toggle individual topics, mute specific training tracks, or switch between Simple and Advanced channel controls.",
+    surfaces: ["notifications"],
+    href: "/me#notifications",
+    hrefLabel: "CUSTOMIZE ▶",
     when: (ctx) => ctx.signedIn,
   },
   {
@@ -127,7 +160,7 @@ export const ARENA_TIPS: ArenaTip[] = [
     badge: "PRO TIP",
     title: "Never miss a round with calendar sync",
     text: "Subscribe once to the Arena calendar feed so your phone reminds you 1h and 10m before Codeforces, AtCoder, and PSUT Mini Divs.",
-    surfaces: ["home", "post-problem", "post-form"],
+    surfaces: ["home", "post-problem", "post-form", "notifications"],
     href: "/contests",
     hrefLabel: "CONTESTS ▶",
   },
