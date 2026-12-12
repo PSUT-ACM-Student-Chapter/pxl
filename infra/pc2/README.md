@@ -6,7 +6,8 @@ Standalone **PC² v9.10.0** deployment with zero Arena integration, designed to 
 
 - **`pc2-server`** — Headless PC² server (`--nogui`), internal RMI only (`50002`), persistent `pc2-data` volume for contest profiles and logs.
 - **`pc2-wti`** — Official PC² Web Team Interface (`8080`). Students submit code, view runs/clarifications, and see the scoreboard in a normal browser over HTTPS (`443`).
-- **`pc2-admin`** — Headless Xvfb + Fluxbox + `noVNC` (`6080`) running `pc2admin` (and `pc2judge` GUI via right-click menu). Manage the contest from any browser over HTTPS (`443`).
+- **`pc2-admin`** — Headless Xvfb + Fluxbox + `noVNC` (`6080`) running `pc2admin` (and `pc2judge` GUI via right-click menu), with `autocutsel` clipboard sync and `unzip`. Manage the contest from any browser over HTTPS (`443`).
+- **`pc2-files`** — Lightweight browser drag-and-drop file manager (`filebrowser/filebrowser:v2` on `8080`, protected by `PC2_ADMIN_BASIC_AUTH`) sharing the persistent `pc2-files` volume mounted at `/home/pc2/files` inside `pc2-admin`.
 - **`pc2-judge`** — Headless auto-judge (`pc2aj`) with `gcc`, `g++`, `python3`, and OpenJDK 17 (`javac`/`java`), running as a non-root read-only container with bounded `tmpfs` (`/work` 512 MB, `/tmp` 256 MB), `cap_drop: [ALL]`, and strict CPU/RAM/PID caps on its own `pc2-judge-net`.
 
 > **Security scope:** `pc2-judge` executes student submissions inside the container without PC²'s `cgroups` `pc2sandbox.sh`. Use this backup stack for **proctored/trusted lab contests**, not untrusted public internet contests. On Coolify, also verify in the rendered compose that `pc2-judge` is not attached to a public/predefined network.
@@ -15,22 +16,23 @@ Standalone **PC² v9.10.0** deployment with zero Arena integration, designed to 
 
 ## 1. Deploy on Coolify (VPS)
 
-1. **Create a separate Coolify project** (e.g. `pc2-backup`) and add a **Docker Compose** resource pointing to `infra/pc2/docker-compose.yml` in this repo (turn **Auto Deploy OFF**).
-2. **Keep "Connect to Predefined Network" OFF.**
-   This keeps the entire PC² stack isolated from `pxl-postgres`, `pxl-piston`, and `arena-prod`.
+1. **Create a separate Coolify project** (e.g. `pc2-backup`) and add a **Git-based** resource with Build Pack **`Docker Compose`**, Base Directory `/infra/pc2`, Compose Location `/docker-compose.yml` (turn **Auto Deploy OFF**).
+2. **Keep "Connect to Predefined Network" OFF**, and **uncheck "Escape special characters in labels"** (under the Docker Compose box so `${PC2_ADMIN_BASIC_AUTH}` is substituted cleanly).
 3. **Set Environment Variables** in Coolify (see [`.env.example`](.env.example)):
    - `PC2_CONTEST_PASSWORD` — strong password for the contest profile.
    - `WTI_PUBLIC_URL` — `https://pc2.psutacm.com` (no trailing slash).
    - `VNC_PASSWORD` — 8-character VNC password (standard VNC auth truncates passwords to 8 chars).
-   - `PC2_ADMIN_BASIC_AUTH` — **required** Traefik Basic Auth hash for `pc2-admin` only. Generate with `htpasswd -nbB admin 'your-strong-password'` (or `docker run --rm httpd:2.4-alpine htpasswd -nbB admin 'your-strong-password'`) and check **Is Literal** in Coolify so `$2y$05$...` is not expanded.
+   - `PC2_ADMIN_BASIC_AUTH` — **required** Traefik Basic Auth hash for `pc2-admin` and `pc2-files`. Generate with `docker run --rm httpd:2.4-alpine htpasswd -nbs admin 'your-strong-password'` (`{SHA}` avoids `$` escaping issues).
    - `WTI_SCOREBOARD_ACCOUNT` / `WTI_SCOREBOARD_PASSWORD` — optional (default `scoreboard2` / `scoreboard2`).
    - `PC2_JUDGE_LOGIN` / `PC2_JUDGE_PASSWORD` — optional (default `judge1` / `judge1`).
 4. **Assign Domains in Coolify:**
    - `pc2-wti` → `https://pc2.psutacm.com:8080`
    - `pc2-admin` → `https://pc2-admin.psutacm.com:6080`
+   - `pc2-files` → `https://pc2-files.psutacm.com:8080`
    - Leave `pc2-server` and `pc2-judge` with **no** public domain.
-5. Click **Deploy**.
-   *(Tip: **Stop** this Coolify resource between contests so the 4 JVM containers don't hold ~1–2 GB of idle RAM on the shared VPS.)*
+5. **Cloudflare note:** Use **Grey cloud (DNS-only)** `A` records pointing to your VPS IP (avoids Cloudflare's 100s WebSocket timeout), OR if using Orange cloud, exclude `pc2.psutacm.com`, `pc2-admin.psutacm.com`, and `pc2-files.psutacm.com` from any `HTTP/1.1` bot-challenge WAF rule (WebSocket upgrades always use HTTP/1.1).
+6. Click **Deploy**.
+   *(Tip: **Stop** this Coolify resource between contests so the containers don't hold ~1–2 GB of idle RAM on the shared VPS.)*
 
 ---
 

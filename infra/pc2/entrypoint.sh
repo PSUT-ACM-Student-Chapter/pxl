@@ -129,6 +129,8 @@ EOF
     done
 
     fluxbox &
+    autocutsel -fork
+    autocutsel -selection PRIMARY -fork
 
     (umask 077 && x11vnc -storepasswd "$VNC_PASSWORD" /tmp/vncpass >/dev/null)
     x11vnc -display :1 -rfbauth /tmp/vncpass -listen 127.0.0.1 -rfbport 5900 -forever -shared -noxdamage &

@@ -78,6 +78,8 @@ RUN apt-get update \
         novnc \
         websockify \
         xterm \
+        autocutsel \
+        unzip \
         fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && printf '<!DOCTYPE html><html><head><meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=true&resize=scale"></head><body></body></html>\n' \
@@ -88,7 +90,7 @@ COPY entrypoint.sh /usr/local/bin/pc2-entrypoint
 
 RUN chmod +x /usr/local/bin/pc2-entrypoint \
     && useradd -u 1000 -m -s /bin/bash pc2 \
-    && mkdir -p /home/pc2/.fluxbox \
+    && mkdir -p /home/pc2/.fluxbox /home/pc2/files \
     && printf '[begin] (PC2 Admin)\n  [exec] (PC2 Admin) {cd /home/pc2 && java -Djdk.crypto.KeyAgreement.legacyKDF=true -Djava.rmi.server.hostname=pc2-admin -Xms64M -Xmx512M -cp "/opt/pc2/lib/*" edu.csus.ecs.pc2.Starter}\n  [exec] (PC2 Judge GUI) {cd /home/pc2 && java -Djdk.crypto.KeyAgreement.legacyKDF=true -Djava.rmi.server.hostname=pc2-admin -Xms64M -Xmx512M -cp "/opt/pc2/lib/*" edu.csus.ecs.pc2.Starter}\n  [exec] (Terminal) {xterm}\n[end]\n' \
       > /home/pc2/.fluxbox/menu \
     && chown -R pc2:pc2 /home/pc2

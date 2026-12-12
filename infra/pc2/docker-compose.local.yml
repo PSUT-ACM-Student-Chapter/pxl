@@ -18,5 +18,12 @@ services:
       - pc2-web-net
       - pc2-lan
 
+  pc2-files:
+    ports:
+      - "8081:8080"
+    networks:
+      - pc2-web-net
+      - pc2-lan
+
 networks:
   pc2-lan: {}
