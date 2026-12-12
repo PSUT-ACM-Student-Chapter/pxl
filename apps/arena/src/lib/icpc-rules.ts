@@ -3,6 +3,7 @@
 
 import { randomInt } from "node:crypto";
 import type { IcpcBalloonRules } from "@/db/schema";
+import { extractStudentIdFromEmail } from "./form-schema";
 
 const PASSCODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // excludes 0/O/1/I/l
 
@@ -132,6 +133,13 @@ export function assignLabSeats(
   return result;
 }
 
+export type ImportedTeamMemberDraft = {
+  displayName: string;
+  email: string | null;
+  studentId?: string | null;
+  userId?: string | null;
+};
+
 export type ImportedTeamDraft = {
   sourceResponseId?: string;
   name: string;
@@ -139,7 +147,7 @@ export type ImportedTeamDraft = {
   category: "official" | "unofficial" | "guest";
   lab?: string | null;
   seat?: string | null;
-  members: Array<{ displayName: string; email: string | null }>;
+  members: ImportedTeamMemberDraft[];
 };
 
 export type FormImportMapping = {
@@ -148,6 +156,23 @@ export type FormImportMapping = {
   categoryFieldId?: string;
   memberNameFieldIds?: string[];
   memberEmailFieldIds?: string[];
+  memberStudentIdFieldIds?: string[];
+};
+
+export type FormImportFieldHint = {
+  id: string;
+  label: string;
+  type?: string;
+  prefill?: string;
+};
+
+export type SuggestedFormImportMapping = {
+  teamNameFieldId: string;
+  affiliationFieldId: string;
+  categoryFieldId: string;
+  memberNameFieldIds: [string, string, string];
+  memberStudentIdFieldIds: [string, string, string];
+  memberEmailFieldIds: [string, string, string];
 };
 
 function answerToString(val: unknown): string {
@@ -157,6 +182,12 @@ function answerToString(val: unknown): string {
   return "";
 }
 
+/** Normalize a typed student ID answer to 7–10 digits, or null when invalid/empty. */
+export function normalizeStudentId(raw: unknown): string | null {
+  const digits = answerToString(raw).replace(/\s+/g, "");
+  return /^\d{7,10}$/.test(digits) ? digits : null;
+}
+
 function normalizeCategory(raw: string): "official" | "unofficial" | "guest" {
   const lower = raw.toLowerCase();
   if (lower.includes("guest") || lower.includes("external")) return "guest";
@@ -164,10 +195,72 @@ function normalizeCategory(raw: string): "official" | "unofficial" | "guest" {
   return "official";
 }
 
+/** Auto-detect likely Team Name and Member 1–3 Name / Student ID / Email fields from a form schema. */
+export function suggestFormImportMapping(fields: ReadonlyArray<FormImportFieldHint>): SuggestedFormImportMapping {
+  const result: SuggestedFormImportMapping = {
+    teamNameFieldId: "",
+    affiliationFieldId: "",
+    categoryFieldId: "",
+    memberNameFieldIds: ["", "", ""],
+    memberStudentIdFieldIds: ["", "", ""],
+    memberEmailFieldIds: ["", "", ""],
+  };
+
+  const assignSlot = (slots: [string, string, string], preferredIdx: number | null, fieldId: string) => {
+    if (preferredIdx !== null && preferredIdx >= 0 && preferredIdx < 3) {
+      if (!slots[preferredIdx]) slots[preferredIdx] = fieldId;
+      return;
+    }
+    const open = slots.findIndex((s) => !s);
+    if (open !== -1) slots[open] = fieldId;
+  };
+
+  const detectSlotIndex = (label: string, prefill?: string): number | null => {
+    if (prefill === "full_name" || prefill === "student_id" || prefill === "email") return 0;
+    const lower = label.toLowerCase();
+    if (/\b(?:member|teammate|player|participant)\s*#?\s*3\b|\b3rd\b/.test(lower)) return 2;
+    if (/\b(?:member|teammate|player|participant)\s*#?\s*2\b|\b2nd\b/.test(lower)) return 1;
+    if (/\b(?:member|teammate|player|participant)\s*#?\s*1\b|\b1st\b|\byour\b/.test(lower)) return 0;
+    return null;
+  };
+
+  for (const f of fields) {
+    const lower = f.label.toLowerCase();
+    if (!result.teamNameFieldId && /\bteam\s*name\b/.test(lower)) {
+      result.teamNameFieldId = f.id;
+      continue;
+    }
+
+    const slot = detectSlotIndex(f.label, f.prefill);
+    if (f.prefill === "student_id" || /\b(?:student\s*id|university\s*id|uni\s*id|academic\s*id|sid)\b/.test(lower)) {
+      assignSlot(result.memberStudentIdFieldIds, slot, f.id);
+      continue;
+    }
+    if (f.type === "email" || f.prefill === "email" || /\bemail\b/.test(lower)) {
+      assignSlot(result.memberEmailFieldIds, slot, f.id);
+      continue;
+    }
+    if (!result.affiliationFieldId && /\b(?:affiliation|university|institution|school)\b/.test(lower)) {
+      result.affiliationFieldId = f.id;
+      continue;
+    }
+    if (!result.categoryFieldId && /\b(?:category|division|track|official)\b/.test(lower)) {
+      result.categoryFieldId = f.id;
+      continue;
+    }
+    if (f.prefill === "full_name" || /\b(?:full\s*name|student\s*name|your\s*name|name)\b/.test(lower)) {
+      assignSlot(result.memberNameFieldIds, slot, f.id);
+    }
+  }
+
+  return result;
+}
+
 /** Extract structured team drafts from Arena `form_responses` rows, skipping already-imported responses. */
 export function extractTeamsFromFormResponses(
   responses: ReadonlyArray<{
     id: string;
+    userId?: string | null;
     respondentName: string | null;
     respondentEmail: string | null;
     answers: Record<string, unknown>;
@@ -191,22 +284,69 @@ export function extractTeamsFromFormResponses(
 
     const nameFields = mapping.memberNameFieldIds ?? [];
     const emailFields = mapping.memberEmailFieldIds ?? [];
-    const memberCount = Math.max(nameFields.length, emailFields.length);
-    const members: Array<{ displayName: string; email: string | null }> = [];
+    const sidFields = mapping.memberStudentIdFieldIds ?? [];
+    const memberCount = Math.max(nameFields.length, emailFields.length, sidFields.length);
+    const members: ImportedTeamMemberDraft[] = [];
+    let slot0Populated = false;
 
     for (let i = 0; i < memberCount; i++) {
       const displayName = nameFields[i] ? answerToString(r.answers[nameFields[i]]) : "";
       const email = emailFields[i] ? answerToString(r.answers[emailFields[i]]).toLowerCase() || null : null;
-      if (displayName || email) {
-        members.push({ displayName: displayName || email || `Member ${i + 1}`, email });
+      const studentId =
+        (sidFields[i] ? normalizeStudentId(r.answers[sidFields[i]]) : null) ??
+        extractStudentIdFromEmail(email);
+      if (displayName || email || studentId) {
+        if (i === 0) slot0Populated = true;
+        members.push({
+          displayName: displayName || email || studentId || `Member ${i + 1}`,
+          email,
+          studentId,
+          userId: null,
+        });
       }
     }
 
-    // Fallback to respondent identity if no member fields were mapped/filled.
-    if (members.length === 0 && (r.respondentName || r.respondentEmail)) {
+    const respondentEmail = r.respondentEmail?.trim().toLowerCase() || null;
+    const respondentSid = extractStudentIdFromEmail(respondentEmail);
+    const respondentUserId = r.userId ?? null;
+
+    if (respondentUserId || respondentEmail) {
+      // 1. Prefer matching an already-extracted member by email or Student ID.
+      const matchedMember = members.find(
+        (m) =>
+          (respondentEmail && m.email === respondentEmail) ||
+          (respondentSid && m.studentId === respondentSid),
+      );
+      if (matchedMember) {
+        if (!matchedMember.userId && respondentUserId) matchedMember.userId = respondentUserId;
+        if (!matchedMember.email && respondentEmail) matchedMember.email = respondentEmail;
+        if (!matchedMember.studentId && respondentSid) matchedMember.studentId = respondentSid;
+      } else if (!slot0Populated) {
+        // 2. Slot 1 was unmapped/blank (e.g. only Team Name or only Teammates 2 & 3 mapped):
+        //    prepend the signed-in submitter as Member 1.
+        members.unshift({
+          displayName: r.respondentName?.trim() || r.respondentEmail?.trim() || teamName,
+          email: respondentEmail,
+          studentId: respondentSid,
+          userId: respondentUserId,
+        });
+      } else {
+        // 3. Slot 1 was populated without an email or Student ID (name-only): attach submitter's Arena account.
+        //    Never overwrite Slot 1 if it already has an email or Student ID that did not match the submitter
+        //    (e.g. a coach/organizer proxy submitting on behalf of another student).
+        const first = members[0];
+        if (!first.userId && !first.email && !first.studentId) {
+          if (respondentUserId) first.userId = respondentUserId;
+          if (respondentEmail) first.email = respondentEmail;
+          if (respondentSid) first.studentId = respondentSid;
+        }
+      }
+    } else if (members.length === 0 && r.respondentName?.trim()) {
       members.push({
-        displayName: r.respondentName?.trim() || r.respondentEmail?.trim() || teamName,
-        email: r.respondentEmail?.trim().toLowerCase() || null,
+        displayName: r.respondentName.trim(),
+        email: null,
+        studentId: null,
+        userId: null,
       });
     }
 

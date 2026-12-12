@@ -147,6 +147,14 @@ type FormOption = {
   title: string;
   category: string;
   fields: Array<{ id: string; label: string }>;
+  suggestedMapping?: {
+    teamNameFieldId: string;
+    affiliationFieldId: string;
+    categoryFieldId: string;
+    memberNameFieldIds: [string, string, string];
+    memberStudentIdFieldIds: [string, string, string];
+    memberEmailFieldIds: [string, string, string];
+  };
 };
 
 type DomjudgeStatus = {
@@ -3130,59 +3138,107 @@ export function AdminContestStudio({
                   </select>
 
                   {selectedForm && (
-                    <div key={selectedForm.id} className="grid gap-2 sm:grid-cols-2">
-                      <select name="teamNameFieldId" required className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
-                        <option value="">Team Name field…</option>
-                        {selectedForm.fields.map((fl) => (
-                          <option key={fl.id} value={fl.id}>
-                            {fl.label}
-                          </option>
+                    <div key={selectedForm.id} className="space-y-2.5">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <select
+                          name="teamNameFieldId"
+                          required
+                          defaultValue={selectedForm.suggestedMapping?.teamNameFieldId ?? ""}
+                          className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                        >
+                          <option value="">Team Name field…</option>
+                          {selectedForm.fields.map((fl) => (
+                            <option key={fl.id} value={fl.id}>
+                              {fl.label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          name="affiliationFieldId"
+                          defaultValue={selectedForm.suggestedMapping?.affiliationFieldId ?? ""}
+                          className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                        >
+                          <option value="">Affiliation field (optional)</option>
+                          {selectedForm.fields.map((fl) => (
+                            <option key={fl.id} value={fl.id}>
+                              {fl.label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          name="categoryFieldId"
+                          defaultValue={selectedForm.suggestedMapping?.categoryFieldId ?? ""}
+                          className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm sm:col-span-2"
+                        >
+                          <option value="">Category field (optional)</option>
+                          {selectedForm.fields.map((fl) => (
+                            <option key={fl.id} value={fl.id}>
+                              {fl.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {([0, 1, 2] as const).map((idx) => (
+                          <div key={idx} className="contents">
+                            <select
+                              name={`member${idx + 1}NameFieldId`}
+                              defaultValue={selectedForm.suggestedMapping?.memberNameFieldIds[idx] ?? ""}
+                              className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                            >
+                              <option value="">Member {idx + 1} Name (optional)</option>
+                              {selectedForm.fields.map((fl) => (
+                                <option key={fl.id} value={fl.id}>
+                                  {fl.label}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              name={`member${idx + 1}StudentIdFieldId`}
+                              defaultValue={selectedForm.suggestedMapping?.memberStudentIdFieldIds[idx] ?? ""}
+                              className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                            >
+                              <option value="">Member {idx + 1} Student ID (optional)</option>
+                              {selectedForm.fields.map((fl) => (
+                                <option key={fl.id} value={fl.id}>
+                                  {fl.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         ))}
-                      </select>
-                      <select name="affiliationFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
-                        <option value="">Affiliation field (optional)</option>
-                        {selectedForm.fields.map((fl) => (
-                          <option key={fl.id} value={fl.id}>
-                            {fl.label}
-                          </option>
-                        ))}
-                      </select>
-                      <select name="categoryFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
-                        <option value="">Category field (optional)</option>
-                        {selectedForm.fields.map((fl) => (
-                          <option key={fl.id} value={fl.id}>
-                            {fl.label}
-                          </option>
-                        ))}
-                      </select>
-                      <select name="member1EmailFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
-                        <option value="">Member 1 Email (optional)</option>
-                        {selectedForm.fields.map((fl) => (
-                          <option key={fl.id} value={fl.id}>
-                            {fl.label}
-                          </option>
-                        ))}
-                      </select>
-                      <select name="member2EmailFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
-                        <option value="">Member 2 Email (optional)</option>
-                        {selectedForm.fields.map((fl) => (
-                          <option key={fl.id} value={fl.id}>
-                            {fl.label}
-                          </option>
-                        ))}
-                      </select>
-                      <select name="member3EmailFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
-                        <option value="">Member 3 Email (optional)</option>
-                        {selectedForm.fields.map((fl) => (
-                          <option key={fl.id} value={fl.id}>
-                            {fl.label}
-                          </option>
-                        ))}
-                      </select>
+                      </div>
+
+                      <details
+                        open={selectedForm.suggestedMapping?.memberEmailFieldIds.some(Boolean) || undefined}
+                        className="border border-line/40 bg-surface/50 px-2.5 py-2"
+                      >
+                        <summary className="cursor-pointer font-term text-xs uppercase text-ink/75">
+                          Member Email fields (optional — only needed if your form collects emails)
+                        </summary>
+                        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                          {([0, 1, 2] as const).map((idx) => (
+                            <select
+                              key={idx}
+                              name={`member${idx + 1}EmailFieldId`}
+                              defaultValue={selectedForm.suggestedMapping?.memberEmailFieldIds[idx] ?? ""}
+                              className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                            >
+                              <option value="">Member {idx + 1} Email</option>
+                              {selectedForm.fields.map((fl) => (
+                                <option key={fl.id} value={fl.id}>
+                                  {fl.label}
+                                </option>
+                              ))}
+                            </select>
+                          ))}
+                        </div>
+                      </details>
                     </div>
                   )}
                   <p className="font-term text-xs text-ink/65">
-                    Member emails are optional — only needed for 1-click Arena account login. Every team automatically gets a desk username &amp; passcode, and DOMjudge sync does not require emails.
+                    The form submitter&apos;s Arena account is linked automatically. Map Student IDs (or Emails) for teammates so all 3 members can use 1-click Arena Lab Login — even if a teammate signs into Arena for the first time on contest day. Every team also gets a desk username &amp; passcode.
                   </p>
 
                   <div className="grid gap-2 sm:grid-cols-2">

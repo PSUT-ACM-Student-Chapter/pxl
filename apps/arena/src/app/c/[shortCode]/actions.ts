@@ -3,10 +3,11 @@
 import { and, eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { db, icpcTeamMembers, icpcTeams } from "@/db";
+import { db, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import {
   clearIcpcTeamSessionCookie,
+  findOrLinkIcpcTeamForUser,
   getIcpcContestByShortCode,
   setIcpcTeamSessionCookie,
   verifyPasscode,
@@ -102,18 +103,12 @@ export async function teammateArenaLoginAction(shortCode: string): Promise<LabLo
     redirect(`/login?next=${encodeURIComponent(`/c/${contest.shortCode}`)}`);
   }
 
-  const [membership] = await db
-    .select({ teamId: icpcTeams.id })
-    .from(icpcTeamMembers)
-    .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-    .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeamMembers.userId, user.id)))
-    .limit(1);
-
-  if (!membership) {
+  const team = await findOrLinkIcpcTeamForUser(contest.id, user);
+  if (!team) {
     return { error: "Your Arena account is not linked to a team in this contest. Use your desk username & passcode instead." };
   }
 
-  await setIcpcTeamSessionCookie(contest.id, membership.teamId);
+  await setIcpcTeamSessionCookie(contest.id, team.id);
   redirect(`/icpc/${contest.slug}`);
 }
 

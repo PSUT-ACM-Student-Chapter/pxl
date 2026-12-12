@@ -4,7 +4,7 @@ import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { cookies } from "next/headers";
-import { and, asc, count, desc, eq, gt, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   db,
   formEngagements,
@@ -22,12 +22,17 @@ import {
 import type { User } from "./auth";
 import { bustTag, cached } from "./cache";
 import { decrypt, encrypt, hmac, safeEqual } from "./crypto";
+import { extractStudentIdFromEmail } from "./form-schema";
 import { policyForUser } from "./policy";
 import type { ArenaCapability } from "./policy-catalog";
 import { normalizePasscodeInput, resolveIcpcContestStatus } from "./icpc-rules";
 import { extractStatementFromZip } from "./icpc-package";
 import { sanitizeIcpcProblemStatement, type IcpcProblemStatement } from "./icpc-statement";
-import { endContestSessionForTarget, ensureIcpcContestModeSession } from "./ide-contest";
+import {
+  endContestSessionForTarget,
+  enrollIcpcTeamUsersInContestMode,
+  ensureIcpcContestModeSession,
+} from "./ide-contest";
 import { normalizeIdeRestrictions } from "./ide-contest-rules";
 
 const scryptAsync = promisify(scryptCb);
@@ -679,6 +684,7 @@ export async function loadFormResponsesForImport(formId: string) {
   return db
     .select({
       id: formResponses.id,
+      userId: formResponses.userId,
       respondentName: formResponses.respondentName,
       respondentEmail: formResponses.respondentEmail,
       answers: formResponses.answers,
@@ -697,4 +703,121 @@ export async function loadFormResponsesForImport(formId: string) {
       ),
     )
     .orderBy(asc(formResponses.submittedAt));
+}
+
+/**
+ * Find the ICPC team a signed-in Arena user belongs to in a contest.
+ * If they weren't linked at import time (e.g. a teammate who signed into Arena on contest day),
+ * match their verified PSUT Student ID or email against unlinked `icpc_team_members` rows
+ * and atomically link `userId` so lab login and IDE Contest Mode work immediately.
+ */
+export async function findOrLinkIcpcTeamForUser(
+  contestId: string,
+  user: Pick<User, "id" | "email">,
+): Promise<{ id: string; name: string; domjudgeTeamId: string | null; lab: string | null; seat: string | null } | null> {
+  const selectTeam = {
+    id: icpcTeams.id,
+    name: icpcTeams.name,
+    domjudgeTeamId: icpcTeams.domjudgeTeamId,
+    lab: icpcTeams.lab,
+    seat: icpcTeams.seat,
+  };
+
+  const [direct] = await db
+    .select(selectTeam)
+    .from(icpcTeamMembers)
+    .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+    .where(and(eq(icpcTeams.contestId, contestId), eq(icpcTeamMembers.userId, user.id)))
+    .orderBy(asc(icpcTeams.createdAt), asc(icpcTeamMembers.id))
+    .limit(1);
+  if (direct) return direct;
+
+  const lowerEmail = user.email?.trim().toLowerCase() || null;
+  const studentId = extractStudentIdFromEmail(lowerEmail);
+  if (!studentId && !lowerEmail) return null;
+
+  const selectCandidate = {
+    memberId: icpcTeamMembers.id,
+    memberEmail: icpcTeamMembers.email,
+    teamId: icpcTeams.id,
+    name: icpcTeams.name,
+    domjudgeTeamId: icpcTeams.domjudgeTeamId,
+    lab: icpcTeams.lab,
+    seat: icpcTeams.seat,
+  };
+
+  // Query by indexed studentId first so Postgres uses icpc_team_members_student_id_idx;
+  // only fall back to lower(email) when no Student ID match exists.
+  let candidate:
+    | {
+        memberId: string;
+        memberEmail: string | null;
+        teamId: string;
+        name: string;
+        domjudgeTeamId: string | null;
+        lab: string | null;
+        seat: string | null;
+      }
+    | undefined;
+
+  if (studentId) {
+    [candidate] = await db
+      .select(selectCandidate)
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeams.contestId, contestId), isNull(icpcTeamMembers.userId), eq(icpcTeamMembers.studentId, studentId)))
+      .orderBy(asc(icpcTeams.createdAt), asc(icpcTeamMembers.id))
+      .limit(1);
+  }
+  if (!candidate && lowerEmail) {
+    [candidate] = await db
+      .select(selectCandidate)
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeams.contestId, contestId), isNull(icpcTeamMembers.userId), sql`lower(${icpcTeamMembers.email}) = ${lowerEmail}`))
+      .orderBy(asc(icpcTeams.createdAt), asc(icpcTeamMembers.id))
+      .limit(1);
+  }
+  if (!candidate) return null;
+
+  // Atomically claim the unlinked member row only if this user isn't already linked to any team in this contest.
+  const [claimed] = await db
+    .update(icpcTeamMembers)
+    .set({
+      userId: user.id,
+      email: candidate.memberEmail ?? lowerEmail,
+    })
+    .where(
+      and(
+        eq(icpcTeamMembers.id, candidate.memberId),
+        isNull(icpcTeamMembers.userId),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${icpcTeamMembers} m2
+          INNER JOIN ${icpcTeams} t2 ON t2.id = m2.team_id
+          WHERE t2.contest_id = ${contestId}::uuid AND m2.user_id = ${user.id}::uuid
+        )`,
+      ),
+    )
+    .returning({ id: icpcTeamMembers.id });
+
+  if (claimed) {
+    await enrollIcpcTeamUsersInContestMode(contestId, undefined, [user.id]).catch(() => {});
+    return {
+      id: candidate.teamId,
+      name: candidate.name,
+      domjudgeTeamId: candidate.domjudgeTeamId,
+      lab: candidate.lab,
+      seat: candidate.seat,
+    };
+  }
+
+  // Concurrent request may have linked the same user; re-check direct membership once.
+  const [rechecked] = await db
+    .select(selectTeam)
+    .from(icpcTeamMembers)
+    .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+    .where(and(eq(icpcTeams.contestId, contestId), eq(icpcTeamMembers.userId, user.id)))
+    .orderBy(asc(icpcTeams.createdAt), asc(icpcTeamMembers.id))
+    .limit(1);
+  return rechecked ?? null;
 }

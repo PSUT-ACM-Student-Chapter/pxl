@@ -2515,10 +2515,14 @@ export const icpcTeamMembers = pgTable(
     userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
     displayName: text("display_name").notNull(),
     email: text("email"),
+    studentId: text("student_id"),
   },
   (t) => [
     index("icpc_team_members_team_idx").on(t.teamId),
     index("icpc_team_members_user_idx").on(t.userId),
+    index("icpc_team_members_student_id_idx")
+      .on(t.studentId)
+      .where(sql`${t.studentId} IS NOT NULL`),
   ],
 );
 

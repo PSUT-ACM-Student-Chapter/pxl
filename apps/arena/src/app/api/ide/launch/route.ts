@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
-import { db, icpcTeamMembers, icpcTeams } from "@/db";
+import { db, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { isDevSite } from "@/lib/env";
 import {
+  findOrLinkIcpcTeamForUser,
   getCurrentIcpcTeamSession,
   getIcpcContestBySlug,
   hasAnyIcpcPermission,
@@ -106,13 +107,8 @@ export async function GET(request: Request) {
         // IDE user token preserves BOTH staff privileges and any linked test-team membership.
         icpcToken = mintIdeToken(user);
       } else {
-        const [m] = await db
-          .select({ teamId: icpcTeams.id })
-          .from(icpcTeamMembers)
-          .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-          .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeamMembers.userId, user.id)))
-          .limit(1);
-        if (m) icpcToken = mintTeamSessionToken(contest.id, m.teamId);
+        const team = await findOrLinkIcpcTeamForUser(contest.id, user);
+        if (team) icpcToken = mintTeamSessionToken(contest.id, team.id);
       }
 
       if (icpcToken) {

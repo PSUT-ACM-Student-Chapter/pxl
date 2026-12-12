@@ -18,18 +18,32 @@ import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
 import { policyForUser } from "@/lib/policy";
 import { vapidPublicKey } from "@/lib/web-push";
+import { suggestFormImportMapping, type FormImportFieldHint } from "@/lib/icpc-rules";
 import { AdminContestStudio } from "./AdminContestStudio";
 
 export const metadata: Metadata = { title: "ICPC Contest Studio · PXL Arena" };
 
-function extractFormFields(schema: unknown): Array<{ id: string; label: string }> {
+function extractFormFields(schema: unknown): FormImportFieldHint[] {
   if (!schema || typeof schema !== "object") return [];
   const obj = schema as { sections?: unknown; fields?: unknown };
   if (Array.isArray(obj.sections)) {
-    return allQuestions(schema as FormSchema).map((q) => ({
-      id: q.id,
-      label: q.label || q.id,
-    }));
+    const typed = schema as FormSchema;
+    const blockTitles = new Map<string, string>();
+    for (const sec of typed.sections) {
+      for (const blk of sec.blocks ?? []) {
+        if (blk.title?.trim()) blockTitles.set(blk.id, blk.title.trim());
+      }
+    }
+    return allQuestions(typed).map((q) => {
+      const baseLabel = q.label || q.id;
+      const blockTitle = q.blockId ? blockTitles.get(q.blockId) : undefined;
+      return {
+        id: q.id,
+        label: blockTitle ? `${blockTitle} · ${baseLabel}` : baseLabel,
+        type: q.type,
+        prefill: q.prefill,
+      };
+    });
   }
   if (Array.isArray(obj.fields)) {
     return obj.fields
@@ -339,12 +353,16 @@ export default async function IcpcAdminStudioPage({
       }))}
       serverNowMs={serverNowMs}
       balloonSummary={data.balloonSummary}
-      availableForms={data.availableForms.map((f) => ({
-        id: f.id,
-        title: f.title,
-        category: f.category,
-        fields: extractFormFields(f.schema),
-      }))}
+      availableForms={data.availableForms.map((f) => {
+        const fields = extractFormFields(f.schema);
+        return {
+          id: f.id,
+          title: f.title,
+          category: f.category,
+          fields: fields.map(({ id, label }) => ({ id, label })),
+          suggestedMapping: suggestFormImportMapping(fields),
+        };
+      })}
       domjudge={domjudge}
       initialExportPolicy={exportPolicy}
       canGlobalManage={canGlobalManage}
