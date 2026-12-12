@@ -159,6 +159,21 @@ test("parseWorkspacePayload sanitizes file timers and trash entries", () => {
   assert.deepEqual(res.data.trash[0].timer, { ms: 5000, since: null });
 });
 
+test("createWorkspaceRateLimiter enforces per-key window limits and recovers after window expires", async () => {
+  const { createWorkspaceRateLimiter } = await import("./ide-workspace");
+  const check = createWorkspaceRateLimiter(10);
+  const t0 = 1_700_000_000_000;
+  assert.equal(check("u1", 2, 60_000, t0).allowed, true);
+  assert.equal(check("u1", 2, 60_000, t0 + 1000).allowed, true);
+  const blocked = check("u1", 2, 60_000, t0 + 2000);
+  assert.equal(blocked.allowed, false);
+  if (!blocked.allowed) assert.equal(blocked.retryAfterSeconds, 58);
+  // Different key is unaffected.
+  assert.equal(check("u2", 2, 60_000, t0 + 2000).allowed, true);
+  // After window passes, key is allowed again.
+  assert.equal(check("u1", 2, 60_000, t0 + 60_001).allowed, true);
+});
+
 test("normalizeFolderPath strips leading/trailing slashes and dot-only segments", () => {
   assert.equal(normalizeFolderPath("/a//b/"), "a/b");
   assert.equal(normalizeFolderPath("..."), undefined);

@@ -2,13 +2,20 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { codeFiles, db, ideWorkspaces, users } from "@/db";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
-import { IDE_WORKSPACE_LIMITS, mergeLegacyArenaData, parseWorkspacePayload } from "@/lib/ide-workspace";
+import {
+  createWorkspaceRateLimiter,
+  IDE_WORKSPACE_LIMITS,
+  mergeLegacyArenaData,
+  parseWorkspacePayload,
+} from "@/lib/ide-workspace";
 import { getKv, setKv } from "@/lib/kv";
 
 // GET / PUT /api/ide/workspace
 // Cross-device cloud sync for signed-in PXL Arena members on ide.psutacm.com.
 // Authenticated via the verified HMAC bearer token minted by /api/ide/launch.
 // Anonymous IDE visitors never call this endpoint and keep 100% localStorage.
+
+const checkRateLimit = createWorkspaceRateLimiter();
 
 export function OPTIONS(request: Request) {
   return ideOptionsResponse(request, "GET, PUT, OPTIONS");
@@ -17,17 +24,42 @@ export function OPTIONS(request: Request) {
 export async function GET(request: Request) {
   const origin = request.headers.get("origin");
   const headers = { ...ideCorsHeaders(origin, "GET, PUT, OPTIONS"), "Cache-Control": "no-store" };
-  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers });
+  const reply = (data: unknown, status = 200, extra?: Record<string, string>) =>
+    Response.json(data, { status, headers: extra ? { ...headers, ...extra } : headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
   const user = await verifyIdeToken(extractBearerToken(request));
   if (!user) return reply({ ok: false, error: "Unauthorized." }, 401);
 
+  const rl = checkRateLimit(`get:${user.id}`, IDE_WORKSPACE_LIMITS.maxGetsPerMinute);
+  if (!rl.allowed) {
+    return reply(
+      { ok: false, error: "Too many sync requests. Please wait a few seconds." },
+      429,
+      { "Retry-After": String(rl.retryAfterSeconds) },
+    );
+  }
+
+  const legacyKey = `ide:legacy-imported:${user.id}`;
+  const sinceParam = new URL(request.url).searchParams.get("sinceVersion");
+  const sinceVersion = sinceParam && /^\d+$/.test(sinceParam) ? Number(sinceParam) : undefined;
+
+  // Fast path: for periodic/focus polls when the client already has the latest version,
+  // avoid reading or serializing jsonb columns from Postgres.
+  if (sinceVersion !== undefined) {
+    const [[verRow], alreadyImported] = await Promise.all([
+      db.select({ version: ideWorkspaces.version }).from(ideWorkspaces).where(eq(ideWorkspaces.userId, user.id)),
+      getKv(legacyKey),
+    ]);
+    if (alreadyImported && verRow && verRow.version === sinceVersion) {
+      return reply({ ok: true, unchanged: true, version: verRow.version });
+    }
+  }
+
   let [row] = await db.select().from(ideWorkspaces).where(eq(ideWorkspaces.userId, user.id));
   let legacyImported = 0;
 
   // One-time migration of legacy built-in Arena IDE files (`code_files`) and templates (`users.ide_templates`).
-  const legacyKey = `ide:legacy-imported:${user.id}`;
   const alreadyImported = await getKv(legacyKey);
   if (!alreadyImported) {
     const [legacyRows, [userRow]] = await Promise.all([
@@ -124,11 +156,26 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   const origin = request.headers.get("origin");
   const headers = { ...ideCorsHeaders(origin, "GET, PUT, OPTIONS"), "Cache-Control": "no-store" };
-  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers });
+  const reply = (data: unknown, status = 200, extra?: Record<string, string>) =>
+    Response.json(data, { status, headers: extra ? { ...headers, ...extra } : headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
   const user = await verifyIdeToken(extractBearerToken(request));
   if (!user) return reply({ ok: false, error: "Unauthorized." }, 401);
+
+  const rl = checkRateLimit(`put:${user.id}`, IDE_WORKSPACE_LIMITS.maxPutsPerMinute);
+  if (!rl.allowed) {
+    return reply(
+      { ok: false, error: "Syncing too frequently. Please wait a few seconds." },
+      429,
+      { "Retry-After": String(rl.retryAfterSeconds) },
+    );
+  }
+
+  const contentLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > IDE_WORKSPACE_LIMITS.maxTotalBytes + 4096) {
+    return reply({ ok: false, error: "Workspace exceeds the 1.5 MB cloud sync limit." }, 413);
+  }
 
   let body: unknown;
   try {

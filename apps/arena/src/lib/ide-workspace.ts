@@ -12,6 +12,8 @@ export const IDE_WORKSPACE_LIMITS = {
   maxIoChars: 16_000,
   maxNameChars: 64,
   maxTotalBytes: 1_536_000,
+  maxGetsPerMinute: 20,
+  maxPutsPerMinute: 15,
 } as const;
 
 export const LEGACY_ARCHIVE_FOLDER = "Arena Archive";
@@ -358,5 +360,49 @@ export function mergeLegacyArenaData(
     templates,
     importedFilesCount,
     importedTemplatesCount,
+  };
+}
+
+/**
+ * Lightweight bounded in-memory sliding-window rate limiter per user+method.
+ * Prevents sync spam / abusive polling without touching Postgres.
+ */
+export function createWorkspaceRateLimiter(maxEntries = 2_000) {
+  const buckets = new Map<string, number[]>();
+
+  return function check(
+    key: string,
+    limit: number,
+    windowMs = 60_000,
+    now = Date.now(),
+  ): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+    const cutoff = now - windowMs;
+    const prev = buckets.get(key);
+    const active = prev ? prev.filter((t) => t > cutoff) : [];
+
+    if (active.length >= limit) {
+      buckets.set(key, active);
+      const retryAfterSeconds = Math.max(1, Math.ceil((active[0] + windowMs - now) / 1000));
+      return { allowed: false, retryAfterSeconds };
+    }
+
+    active.push(now);
+    buckets.set(key, active);
+
+    // Keep memory bounded under high cardinality by evicting expired/oldest buckets.
+    if (buckets.size > maxEntries) {
+      for (const [k, times] of buckets) {
+        if (times.length === 0 || times[times.length - 1] <= cutoff) {
+          buckets.delete(k);
+        }
+        if (buckets.size <= maxEntries) break;
+      }
+      if (buckets.size > maxEntries) {
+        const firstKey = buckets.keys().next().value;
+        if (firstKey !== undefined) buckets.delete(firstKey);
+      }
+    }
+
+    return { allowed: true };
   };
 }

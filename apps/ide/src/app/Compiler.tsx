@@ -366,29 +366,70 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const token = arenaTokenRef.current;
       if (!token || !arenaUser) return;
       if (syncInFlightRef.current) return;
-      if (skipIfRecentMs > 0 && Date.now() - lastSyncAtRef.current < skipIfRecentMs) return;
+
+      const nowMs = Date.now();
+      const curFp = workspaceFingerprint(
+        latestWorkspaceRef.current.files,
+        latestWorkspaceRef.current.folders,
+        latestWorkspaceRef.current.templates,
+        latestWorkspaceRef.current.trash,
+      );
+      const hasLocalEdits = curFp !== lastSyncedFpRef.current;
+      const elapsed = nowMs - lastSyncAtRef.current;
+
+      if (announce) {
+        // Prevent spam-clicking "Sync now" or holding Ctrl/⌘+S from hitting the server repeatedly.
+        if (!hasLocalEdits && elapsed < 10_000) {
+          setNote({ text: "Already synced." });
+          return;
+        }
+        if (elapsed < 3_000) return;
+      } else if (skipIfRecentMs > 0 && elapsed < skipIfRecentMs) {
+        return;
+      }
 
       syncInFlightRef.current = true;
       if (announce) setSyncStatus("loading");
       try {
-        const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+        const baseUrl = workspaceEndpointUrl(ARENA_ORIGIN);
+        const url = cloudVersionRef.current !== undefined ? `${baseUrl}?sinceVersion=${cloudVersionRef.current}` : baseUrl;
+        const res = await fetch(url, {
           headers: { authorization: `Bearer ${token}` },
         });
+        if (res.status === 429) {
+          if (announce) setNote({ text: "Synced recently — please wait a few seconds before syncing again." });
+          setSyncStatus(hasLocalEdits ? "offline" : "synced");
+          return;
+        }
         if (!res.ok) {
           setSyncStatus("offline");
           if (announce) setNote({ text: "Cloud sync failed — changes are still saved locally." });
           return;
         }
-        const data = (await res.json()) as { ok?: boolean; workspace?: CloudWorkspaceData | null; legacyImported?: number };
+        const data = (await res.json()) as {
+          ok?: boolean;
+          unchanged?: boolean;
+          version?: number;
+          workspace?: CloudWorkspaceData | null;
+          legacyImported?: number;
+        };
+
+        if (data.unchanged) {
+          if (hasLocalEdits) {
+            await pushCloudWorkspace(token, latestWorkspaceRef.current);
+          } else {
+            const doneAt = Date.now();
+            lastSyncAtRef.current = doneAt;
+            setLastSyncedAt(doneAt);
+            setSyncStatus("synced");
+          }
+          if (announce) setNote({ text: "Workspace synced with your Arena account." });
+          return;
+        }
+
         const cloud = data.workspace ?? null;
         cloudVersionRef.current = cloud?.version;
         const merged = mergeWorkspaces(latestWorkspaceRef.current, cloud);
-        const curFp = workspaceFingerprint(
-          latestWorkspaceRef.current.files,
-          latestWorkspaceRef.current.folders,
-          latestWorkspaceRef.current.templates,
-          latestWorkspaceRef.current.trash,
-        );
         const mergedFp = workspaceFingerprint(merged.files, merged.folders, merged.templates, merged.trash);
 
         if (mergedFp !== curFp) {
@@ -422,9 +463,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             trash: merged.trash,
           });
         } else {
-          const now = Date.now();
-          lastSyncAtRef.current = now;
-          setLastSyncedAt(now);
+          const doneAt = Date.now();
+          lastSyncAtRef.current = doneAt;
+          setLastSyncedAt(doneAt);
           setSyncStatus("synced");
         }
 
@@ -514,7 +555,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
   }, [ready, arenaUser, arenaToken, pushCloudWorkspace]);
 
-  // Periodic background sync (every 60s when visible), plus sync on tab focus and network reconnect.
+  // Periodic background sync (every 2 min when visible), plus sync on tab focus and network reconnect.
   useEffect(() => {
     if (!ready || !arenaUser || !arenaToken) return;
     const onVisible = () => {
@@ -527,9 +568,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void syncNow({ skipIfRecentMs: 45_000 });
+        void syncNow({ skipIfRecentMs: 90_000 });
       }
-    }, 60_000);
+    }, 120_000);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onOnline);
     return () => {
