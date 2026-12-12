@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useMemo, useState, useTransition } from "react";
 import {
+  buildFormedTeamBody,
+  buildFormedTeamTitle,
   buildNudgeBody,
   buildNudgeTitle,
   cfRatingBadge,
@@ -10,11 +12,13 @@ import {
   formatActivityLabel,
   formHasTeamStructure,
   MATCH_STRATEGIES,
+  nextDefaultTeamName,
   pairKey,
   partyHeadcount,
   rankRecommendations,
   suggestConnectionGroups,
   type FormNudgeRecommendedSnapshot,
+  type FormTeamMemberSnapshot,
   type MatchStrategy,
   type NudgeCandidate,
   type NudgeMode,
@@ -27,7 +31,7 @@ import {
   type FormSchema,
   type TeamSeeker,
 } from "@/lib/form-schema";
-import { sendFormNudgeAction } from "../actions";
+import { dissolveFormTeamAction, formTeamFromConnectAction, sendFormNudgeAction } from "../actions";
 
 export type SerializedFormNudge = {
   id: string;
@@ -44,6 +48,18 @@ export type SerializedFormNudge = {
   channels: string[];
   senderName: string | null;
   senderHandle: string | null;
+  createdLabel: string;
+};
+
+export type SerializedFormTeam = {
+  id: string;
+  name: string;
+  note: string | null;
+  source: NudgeSource;
+  membersSnapshot: FormTeamMemberSnapshot[];
+  shareEmail: boolean;
+  creatorName: string | null;
+  creatorHandle: string | null;
   createdLabel: string;
 };
 
@@ -104,6 +120,7 @@ export function ConnectNudgePanel({
   directory,
   publicResponseCount,
   nudges,
+  formedTeams = [],
   teamSeekers = [],
   hasTeamStructure = false,
   discordInviteUrl,
@@ -119,6 +136,7 @@ export function ConnectNudgePanel({
   directory: NudgeCandidate[];
   publicResponseCount: number;
   nudges: SerializedFormNudge[];
+  formedTeams?: SerializedFormTeam[];
   teamSeekers?: TeamSeeker[];
   hasTeamStructure?: boolean;
   discordInviteUrl: string | null;
@@ -150,6 +168,8 @@ export function ConnectNudgePanel({
   const [manualOnlyUnnudged, setManualOnlyUnnudged] = useState(false);
 
   // Composer state
+  const [actionKind, setActionKind] = useState<"nudge" | "form_team">("nudge");
+  const [teamName, setTeamName] = useState("");
   const [composer, setComposer] = useState<ComposerState>(EMPTY_COMPOSER);
   const [customNote, setCustomNote] = useState("");
   const [shareEmail, setShareEmail] = useState(true);
@@ -158,6 +178,7 @@ export function ConnectNudgePanel({
   const [previewTab, setPreviewTab] = useState<"message" | "email">("message");
   const [previewRecipientIdx, setPreviewRecipientIdx] = useState(0);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [dissolvingTeamId, setDissolvingTeamId] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   // Fast lookup map of all known candidates (respondents take precedence since they carry form answers)
@@ -350,7 +371,7 @@ export function ConnectNudgePanel({
 
   // Stats for top overview strip
   const connectedRespondentCount = useMemo(
-    () => respondents.filter((r) => r.nudgeCount > 0).length,
+    () => respondents.filter((r) => r.nudgeCount > 0 || Boolean(r.assignedTeamName)).length,
     [respondents],
   );
   const connectedPct =
@@ -359,10 +380,15 @@ export function ConnectNudgePanel({
   const manualNudgeCount = nudges.length - autoNudgeCount;
 
   // Helpers to populate composer
-  function loadSuggestedGroup(members: NudgeCandidate[], reasons: string[]) {
+  function loadSuggestedGroup(
+    members: NudgeCandidate[],
+    reasons: string[],
+    targetAction?: "nudge" | "form_team",
+  ) {
     const capped = members.slice(0, maxConnections);
     const reasonsByUserId: Record<string, string[]> = {};
     for (const m of capped) reasonsByUserId[m.userId] = reasons;
+    if (targetAction) setActionKind(targetAction);
     setComposer({
       mode: "mutual",
       source: "auto",
@@ -374,7 +400,16 @@ export function ConnectNudgePanel({
     setFeedback(null);
   }
 
+  function switchActionKind(next: "nudge" | "form_team") {
+    setActionKind(next);
+    if (next === "form_team" && composer.mode !== "mutual") {
+      switchComposerMode("mutual");
+    }
+    setFeedback(null);
+  }
+
   function addRecommendedForFocused(target: NudgeCandidate, match: NudgeCandidate, reasons: string[]) {
+    setActionKind("nudge");
     setComposer((prev) => {
       const isSameTarget = prev.mode === "one_way" && prev.recipientIds[0] === target.userId;
       const nextRecs = isSameTarget
@@ -455,9 +490,10 @@ export function ConnectNudgePanel({
 
   function setOneWayRecipient(userId: string) {
     const rec = candidateById.get(userId);
-    if (hasTeamForm && rec && (rec.lookingForTeammates === false || rec.teamStatus === "full")) {
+    if (Boolean(rec?.assignedTeamName) || (hasTeamForm && rec && (rec.lookingForTeammates === false || rec.teamStatus === "full"))) {
       return;
     }
+    setActionKind("nudge");
     const recSize = rec ? partyHeadcount(rec) : 1;
     setComposer((prev) => ({
       mode: "one_way",
@@ -479,6 +515,7 @@ export function ConnectNudgePanel({
   }
 
   function switchComposerMode(nextMode: NudgeMode) {
+    if (nextMode === "one_way") setActionKind("nudge");
     setComposer((prev) => {
       if (prev.mode === nextMode) return prev;
       if (nextMode === "mutual") {
@@ -542,9 +579,13 @@ export function ConnectNudgePanel({
             partyHeadcount(selectedRecipients[0]) + partyHeadcount(peer) <= maxConnections,
         )));
 
+  const isFormTeam = actionKind === "form_team";
+  const resolvedTeamNamePreview =
+    teamName.trim() || nextDefaultTeamName(formedTeams.map((t) => t.name));
+
   const canSend =
     (!hasTeamForm || maxConnections >= 2) &&
-    (composer.mode === "mutual"
+    (isFormTeam || composer.mode === "mutual"
       ? selectedRecipients.length >= 2 && selectedHeadcount <= maxConnections
       : oneWayValid);
 
@@ -553,7 +594,7 @@ export function ConnectNudgePanel({
   const previewRecipient = selectedRecipients[safePreviewIdx] ?? null;
 
   const previewPeers = useMemo(() => {
-    if (composer.mode === "mutual") {
+    if (isFormTeam || composer.mode === "mutual") {
       if (!previewRecipient) return [];
       return selectedRecipients
         .filter((c) => c.userId !== previewRecipient.userId)
@@ -562,10 +603,63 @@ export function ConnectNudgePanel({
     return selectedRecommended.map((c) =>
       candidateToSnapshot(c, shareEmail, composer.reasonsByUserId[c.userId]),
     );
-  }, [composer.mode, composer.reasonsByUserId, previewRecipient, selectedRecipients, selectedRecommended, shareEmail]);
+  }, [isFormTeam, composer.mode, composer.reasonsByUserId, previewRecipient, selectedRecipients, selectedRecommended, shareEmail]);
 
-  const previewTitle = buildNudgeTitle(formTitle, composer.mode);
+  const previewTeamTeammates = useMemo<FormTeamMemberSnapshot[]>(() => {
+    if (!isFormTeam || !previewRecipient) return [];
+    const seenSids = new Set(selectedRecipients.map((c) => c.studentId?.trim().toLowerCase()).filter(Boolean));
+    const seenHandles = new Set(selectedRecipients.map((c) => c.handle?.trim().toLowerCase()).filter(Boolean));
+    const list: FormTeamMemberSnapshot[] = [];
+    for (const c of selectedRecipients) {
+      if (c.userId !== previewRecipient.userId) {
+        list.push({
+          userId: c.userId,
+          name: c.name,
+          studentId: c.studentId ?? null,
+          handle: c.handle,
+          rating: c.rating,
+          batch: c.batch,
+          tracks: c.tracks,
+          email: shareEmail ? c.email : null,
+        });
+      }
+      const seeker = seekerByUserId.get(c.userId);
+      if (seeker?.teammate) {
+        const tmSid = seeker.teammate.studentId?.trim().toLowerCase();
+        const tmHandle = seeker.teammate.handle?.trim().toLowerCase();
+        if ((tmSid && seenSids.has(tmSid)) || (tmHandle && seenHandles.has(tmHandle))) continue;
+        if (tmSid) seenSids.add(tmSid);
+        if (tmHandle) seenHandles.add(tmHandle);
+        list.push({
+          userId: null,
+          name: seeker.teammate.name,
+          studentId: seeker.teammate.studentId ?? null,
+          handle: seeker.teammate.handle ?? null,
+          rating: seeker.teammate.rating ?? null,
+          batch: null,
+          tracks: [],
+          email: shareEmail ? seeker.teammate.email : null,
+        });
+      }
+    }
+    return list;
+  }, [isFormTeam, previewRecipient, selectedRecipients, seekerByUserId, shareEmail]);
+
+  const previewTitle = isFormTeam
+    ? buildFormedTeamTitle(formTitle, resolvedTeamNamePreview)
+    : buildNudgeTitle(formTitle, composer.mode);
   const previewBody = useMemo(() => {
+    if (isFormTeam) {
+      if (!previewTeamTeammates.length) return "";
+      return buildFormedTeamBody({
+        formTitle,
+        teamName: resolvedTeamNamePreview,
+        teammates: previewTeamTeammates,
+        recipientName: previewRecipient?.name ?? null,
+        customNote,
+        shareEmail,
+      });
+    }
     if (!previewPeers.length) return "";
     return buildNudgeBody({
       formTitle,
@@ -576,12 +670,53 @@ export function ConnectNudgePanel({
       shareEmail,
       discordInviteUrl,
     });
-  }, [formTitle, composer.mode, previewPeers, previewRecipient, customNote, shareEmail, discordInviteUrl]);
+  }, [
+    isFormTeam,
+    formTitle,
+    resolvedTeamNamePreview,
+    previewTeamTeammates,
+    composer.mode,
+    previewPeers,
+    previewRecipient,
+    customNote,
+    shareEmail,
+    discordInviteUrl,
+  ]);
 
   function handleSend() {
     if (!canSend || isPending) return;
     setFeedback(null);
     startTransition(async () => {
+      if (isFormTeam) {
+        const res = await formTeamFromConnectAction({
+          formId,
+          source: composer.source,
+          memberUserIds: composer.recipientIds,
+          teamName: teamName.trim() || undefined,
+          customNote: customNote.trim() || undefined,
+          shareEmail,
+        });
+
+        if (!res.ok) {
+          setFeedback({ kind: "err", text: res.error });
+          return;
+        }
+
+        const parts = [
+          `${res.delivered.inApp} In-App`,
+          `${res.delivered.email} Email${res.delivered.email === 1 ? "" : "s"}`,
+          `${res.delivered.discord} Discord DM${res.delivered.discord === 1 ? "" : "s"}`,
+        ];
+        setFeedback({
+          kind: "ok",
+          text: `Team "${res.teamName}" formed & locked (${res.memberCount} members)! Notified ${res.notifiedCount} (${parts.join(" · ")}).`,
+        });
+        setComposer(EMPTY_COMPOSER);
+        setTeamName("");
+        setCustomNote("");
+        return;
+      }
+
       const res = await sendFormNudgeAction({
         formId,
         mode: composer.mode,
@@ -611,6 +746,33 @@ export function ConnectNudgePanel({
       });
       setComposer(EMPTY_COMPOSER);
       setCustomNote("");
+    });
+  }
+
+  function handleDissolveTeam(team: SerializedFormTeam) {
+    if (readOnly || dissolvingTeamId) return;
+    const confirmed = window.confirm(
+      `Dissolve "${team.name}"? Its ${team.membersSnapshot.length} members will be unlocked and returned to Team Finder / Connect.`,
+    );
+    if (!confirmed) return;
+    setDissolvingTeamId(team.id);
+    setFeedback(null);
+    startTransition(async () => {
+      try {
+        const res = await dissolveFormTeamAction(formId, team.id);
+        if (!res.ok) {
+          setFeedback({ kind: "err", text: res.error });
+          return;
+        }
+        setFeedback({
+          kind: "ok",
+          text: `Dissolved team "${team.name}". Members are now unlocked.`,
+        });
+      } catch {
+        setFeedback({ kind: "err", text: "Failed to dissolve team. Please try again." });
+      } finally {
+        setDissolvingTeamId(null);
+      }
     });
   }
 
@@ -662,10 +824,13 @@ export function ConnectNudgePanel({
         </div>
 
         <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
-          <p className="font-pixel text-[8px] text-ink/70">NUDGES SENT</p>
-          <p className="mt-1.5 font-pixel text-lg text-title">{nudges.length}</p>
+          <p className="font-pixel text-[8px] text-ink/70">TEAMS &amp; NUDGES</p>
+          <p className="mt-1.5 font-pixel text-lg text-title">
+            {formedTeams.length}
+            <span className="ml-1 text-xs text-ink/60">locked</span>
+          </p>
           <p className="mt-1 text-xs text-ink/75">
-            {autoNudgeCount} website-suggested · {manualNudgeCount} manual
+            {nudges.length} nudge{nudges.length === 1 ? "" : "s"} ({autoNudgeCount} auto · {manualNudgeCount} manual)
           </p>
         </div>
       </div>
@@ -964,18 +1129,34 @@ export function ConnectNudgePanel({
                                 ))}
                               </div>
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  loadSuggestedGroup(
-                                    group.members,
-                                    group.reasons.map((r) => r.label),
-                                  )
-                                }
-                                className="btn !px-3 !py-1.5 !text-[8px]"
-                              >
-                                {isLoaded ? "✔ LOADED IN COMPOSER" : "⚡ CONNECT & NUDGE →"}
-                              </button>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    loadSuggestedGroup(
+                                      group.members,
+                                      group.reasons.map((r) => r.label),
+                                      "form_team",
+                                    )
+                                  }
+                                  className="btn !px-3 !py-1.5 !text-[8px]"
+                                >
+                                  {isLoaded && isFormTeam ? "✔ READY TO LOCK" : "🔒 FORM TEAM"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    loadSuggestedGroup(
+                                      group.members,
+                                      group.reasons.map((r) => r.label),
+                                      "nudge",
+                                    )
+                                  }
+                                  className="chip !min-h-7 text-xs"
+                                >
+                                  {isLoaded && !isFormTeam ? "✔ IN NUDGE" : "⚡ NUDGE"}
+                                </button>
+                              </div>
                             </div>
 
                             <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -1183,7 +1364,9 @@ export function ConnectNudgePanel({
                   {manualCandidates.map((c) => {
                     const isRecipient = composer.recipientIds.includes(c.userId);
                     const isRecommended = composer.recommendedIds.includes(c.userId);
-                    const isFullOnTeamForm = hasTeamForm && (c.lookingForTeammates === false || c.teamStatus === "full");
+                    const isFullOnTeamForm =
+                      Boolean(c.assignedTeamName) ||
+                      (hasTeamForm && (c.lookingForTeammates === false || c.teamStatus === "full"));
                     const mutualAtCap =
                       !isRecipient && (isFullOnTeamForm || selectedHeadcount + partyHeadcount(c) > maxConnections);
                     const oneWayAtCap =
@@ -1264,19 +1447,20 @@ export function ConnectNudgePanel({
           )}
         </div>
 
-        {/* RIGHT COLUMN: Sticky Nudge Composer & Live Preview */}
+        {/* RIGHT COLUMN: Sticky Nudge / Form Team Composer & Live Preview */}
         <div className="space-y-4 lg:sticky lg:top-4 lg:col-span-5">
           <div className="window">
             <div className="window-bar justify-between">
               <div className="flex items-center gap-2">
-                <span aria-hidden>⚡</span>
-                <span>NUDGE COMPOSER</span>
+                <span aria-hidden>{isFormTeam ? "🔒" : "⚡"}</span>
+                <span>{isFormTeam ? "FORM & LOCK TEAM" : "NUDGE COMPOSER"}</span>
               </div>
               {(selectedRecipients.length > 0 || selectedRecommended.length > 0) && (
                 <button
                   type="button"
                   onClick={() => {
                     setComposer(EMPTY_COMPOSER);
+                    setTeamName("");
                     setFeedback(null);
                   }}
                   className="font-pixel text-[7px] underline opacity-85 hover:opacity-100"
@@ -1287,10 +1471,64 @@ export function ConnectNudgePanel({
             </div>
 
             <div className="space-y-4 p-4">
+              {/* Action Switcher: Soft Nudge vs Form & Lock Team */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => switchActionKind("form_team")}
+                  aria-pressed={isFormTeam}
+                  className={`cursor-pointer border-2 border-line px-2.5 py-2 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                    isFormTeam ? "bg-navy text-paper" : "bg-panel text-ink hover:bg-sky/35"
+                  }`}
+                >
+                  🔒 FORM &amp; LOCK TEAM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchActionKind("nudge")}
+                  aria-pressed={!isFormTeam}
+                  className={`cursor-pointer border-2 border-line px-2.5 py-2 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                    !isFormTeam ? "bg-acm text-white" : "bg-panel text-ink hover:bg-sky/35"
+                  }`}
+                >
+                  ⚡ SOFT NUDGE
+                </button>
+              </div>
+
+              {isFormTeam && (
+                <div className="space-y-2.5 border-2 border-acm/60 bg-sky/15 p-3 text-xs">
+                  <p className="text-[11px] text-ink/90">
+                    <strong className="text-title">Official Team Assignment:</strong> Locks these members into one
+                    team (prevents deleting their response &amp; removes them from Team Finder; students can still edit
+                    their response). Automatically sends <strong>In-App + Email + Discord DM</strong> to everyone,
+                    including pair teammates.
+                  </p>
+                  <div className="space-y-1">
+                    <label htmlFor="formed-team-name" className="block font-pixel text-[7px] text-ink/75">
+                      TEAM NAME (OPTIONAL)
+                    </label>
+                    <input
+                      id="formed-team-name"
+                      type="text"
+                      maxLength={80}
+                      disabled={readOnly}
+                      value={teamName}
+                      onChange={(e) => setTeamName(e.target.value)}
+                      placeholder={`Leave blank for "${resolvedTeamNamePreview}"`}
+                      className="field text-xs disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Mode & Source badges */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="bg-navy px-2 py-0.5 font-pixel text-[7px] text-paper">
-                  {composer.mode === "mutual" ? "MUTUAL CONNECTION" : "ONE-WAY RECOMMENDATION"}
+                  {isFormTeam
+                    ? "OFFICIAL LOCKED TEAM"
+                    : composer.mode === "mutual"
+                      ? "MUTUAL CONNECTION"
+                      : "ONE-WAY RECOMMENDATION"}
                 </span>
                 <span
                   className={`px-2 py-0.5 font-pixel text-[7px] ${
@@ -1310,25 +1548,29 @@ export function ConnectNudgePanel({
               </div>
 
               {/* Selected People Summary */}
-              {composer.mode === "mutual" ? (
+              {isFormTeam || composer.mode === "mutual" ? (
                 <div className="space-y-2">
                   <p className="font-pixel text-[8px] text-ink/70">
-                    PEOPLE TO CONNECT ({hasTeamForm ? selectedHeadcount : selectedRecipients.length}/{maxConnections}
+                    {isFormTeam ? "TEAM MEMBERS" : "PEOPLE TO CONNECT"} (
+                    {hasTeamForm ? selectedHeadcount : selectedRecipients.length}/{maxConnections}
                     {hasTeamForm ? " PEOPLE" : ""})
                   </p>
                   {selectedRecipients.length === 0 ? (
                     <ol className="space-y-1.5 border-2 border-dashed border-ink/25 bg-panel/40 p-3 text-xs text-ink/75">
                       <li>
-                        <strong className="text-title">1.</strong> Click <strong>⚡ CONNECT &amp; NUDGE</strong> on a
-                        website suggestion, or pick 2–{maxConnections} people in <strong>Manual Connect</strong>.
+                        <strong className="text-title">1.</strong> Click{" "}
+                        <strong>{isFormTeam ? "🔒 FORM TEAM" : "⚡ NUDGE"}</strong> on a website suggestion, or pick
+                        2–{maxConnections} people in <strong>Manual Connect</strong>.
                       </li>
                       <li>
-                        <strong className="text-title">2.</strong> Preview each member&apos;s personalized message
-                        below (with teammate Student IDs &amp; emails).
+                        <strong className="text-title">2.</strong> Preview each member&apos;s personalized notification
+                        &amp; email below.
                       </li>
                       <li>
-                        <strong className="text-title">3.</strong> Toggle <strong>Force Email</strong> if needed &amp;
-                        click Send!
+                        <strong className="text-title">3.</strong>{" "}
+                        {isFormTeam
+                          ? "Optionally name the team, then click Form Team & Notify All!"
+                          : "Toggle Force Email if needed & click Send!"}
                       </li>
                     </ol>
                   ) : (
@@ -1478,7 +1720,7 @@ export function ConnectNudgePanel({
                   </span>
                 </label>
 
-                {canForceEmail && (
+                {!isFormTeam && canForceEmail && (
                   <label
                     className={`flex cursor-pointer items-start gap-2 border-2 p-2.5 transition-colors ${
                       forceEmail ? "border-acm bg-sky/25" : "border-ink/15 bg-panel/45 hover:border-line"
@@ -1507,22 +1749,26 @@ export function ConnectNudgePanel({
                 {selectedRecipients.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
                     <span className="border border-ink/20 bg-surface px-1.5 py-0.5 font-medium text-ink/85">
-                      🔔 {selectedRecipients.length} In-App
+                      🔔 {selectedRecipients.length}
+                      {isFormTeam && selectedHeadcount > selectedRecipients.length ? "+" : ""} In-App
                     </span>
                     <span className="border border-ink/20 bg-surface px-1.5 py-0.5 font-medium text-ink/85">
-                      💬 {selectedRecipients.filter((r) => r.hasDiscord).length} Discord DM
+                      💬 {selectedRecipients.filter((r) => r.hasDiscord).length}
+                      {isFormTeam && selectedHeadcount > selectedRecipients.length ? "+" : ""} Discord DM
                     </span>
                     <span
                       className={`border px-1.5 py-0.5 font-medium ${
-                        canForceEmail && forceEmail
+                        isFormTeam || (canForceEmail && forceEmail)
                           ? "border-acm bg-sky/35 text-title"
                           : "border-ink/20 bg-surface text-ink/85"
                       }`}
                     >
                       ✉{" "}
-                      {canForceEmail && forceEmail
-                        ? `${selectedRecipients.filter((r) => Boolean(r.email)).length} Email (forced)`
-                        : `${selectedRecipients.filter((r) => !r.hasDiscord && Boolean(r.email)).length} Backup Email`}
+                      {isFormTeam
+                        ? `${selectedRecipients.filter((r) => Boolean(r.email)).length}${selectedHeadcount > selectedRecipients.length ? "+" : ""} Email (always sent)`
+                        : canForceEmail && forceEmail
+                          ? `${selectedRecipients.filter((r) => Boolean(r.email)).length} Email (forced)`
+                          : `${selectedRecipients.filter((r) => !r.hasDiscord && Boolean(r.email)).length} Backup Email`}
                     </span>
                   </div>
                 )}
@@ -1570,7 +1816,7 @@ export function ConnectNudgePanel({
                   </div>
 
                   {/* Per-Recipient Selector Tabs (shows each person gets a unique personalized notification) */}
-                  {showPreview && composer.mode === "mutual" && selectedRecipients.length > 1 && (
+                  {showPreview && (isFormTeam || composer.mode === "mutual") && selectedRecipients.length > 1 && (
                     <div className="mt-2.5 space-y-1 border-t border-ink/15 pt-2">
                       <p className="text-[10px] font-medium text-ink/70">
                         Each member receives their own personalized notification:
@@ -1600,8 +1846,9 @@ export function ConnectNudgePanel({
                       <p className="font-semibold text-title">{previewTitle}</p>
                       <p className="whitespace-pre-line text-ink/90">{previewBody}</p>
                       <p className="pt-1 text-[11px] text-ink/60">
-                        Delivered via In-App + Discord DM{canForceEmail && forceEmail ? " + Forced Email" : " (or Email backup)"} and
-                        saved on their form receipt.
+                        {isFormTeam
+                          ? "Delivered via In-App + Email + Discord DM (if linked) and locked on their form page."
+                          : `Delivered via In-App + Discord DM${canForceEmail && forceEmail ? " + Forced Email" : " (or Email backup)"} and saved on their form receipt.`}
                       </p>
                     </div>
                   )}
@@ -1658,15 +1905,111 @@ export function ConnectNudgePanel({
                 {readOnly
                   ? "🔒 READ-ONLY BY POLICY"
                   : isPending
-                    ? "SENDING NUDGE…"
-                    : composer.mode === "mutual"
-                      ? `⚡ SEND MUTUAL NUDGE (${selectedRecipients.length})`
-                      : `⚡ SEND NUDGE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`}
+                    ? isFormTeam
+                      ? "FORMING TEAM & NOTIFYING…"
+                      : "SENDING NUDGE…"
+                    : isFormTeam
+                      ? `🔒 FORM TEAM & NOTIFY ALL (${hasTeamForm ? selectedHeadcount : selectedRecipients.length})`
+                      : composer.mode === "mutual"
+                        ? `⚡ SEND MUTUAL NUDGE (${selectedRecipients.length})`
+                        : `⚡ SEND NUDGE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`}
               </button>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Official Committee-Formed & Locked Teams */}
+      {(formedTeams.length > 0 || hasTeamForm) && (
+        <div className="window">
+          <div className="window-bar justify-between">
+            <div className="flex items-center gap-2">
+              <span aria-hidden>🔒</span>
+              <span>FORMED &amp; LOCKED TEAMS ({formedTeams.length})</span>
+            </div>
+            <span className="text-[11px] opacity-80">Locked on students&apos; receipts &amp; included in CSV export</span>
+          </div>
+
+          <div className="p-4">
+            {formedTeams.length === 0 ? (
+              <p className="py-4 text-center text-xs text-ink/70">
+                No official teams formed yet. Switch the composer to <strong>🔒 FORM &amp; LOCK TEAM</strong> (or click{" "}
+                <strong>🔒 FORM TEAM</strong> on a suggested group) to assign a team and automatically notify members
+                via Email + Notification.
+              </p>
+            ) : (
+              <ul className="divide-y divide-ink/15">
+                {formedTeams.map((team) => (
+                  <li key={team.id} className="space-y-2 py-3 first:pt-0 last:pb-0 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="bg-navy px-1.5 py-0.5 font-pixel text-[7px] text-paper">LOCKED</span>
+                        <span
+                          className={`px-1.5 py-0.5 font-pixel text-[7px] uppercase ${
+                            team.source === "auto"
+                              ? "bg-phosphor text-ink"
+                              : team.source === "mixed"
+                                ? "bg-amber text-ink"
+                                : "bg-sky text-ink"
+                          }`}
+                        >
+                          {team.source === "auto" ? "✨ WEBSITE" : team.source === "mixed" ? "✨ MIXED" : "🤝 MANUAL"}
+                        </span>
+                        <span className="font-semibold text-title">{team.name}</span>
+                        <span className="text-ink/60">({team.membersSnapshot.length} members)</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink/65">
+                        <span>
+                          {team.createdLabel}
+                          {team.creatorHandle || team.creatorName
+                            ? ` · by ${team.creatorHandle ?? team.creatorName}`
+                            : ""}
+                        </span>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            disabled={dissolvingTeamId === team.id || isPending}
+                            onClick={() => handleDissolveTeam(team)}
+                            className="cursor-pointer border border-signal/60 bg-surface px-2 py-0.5 font-pixel text-[7px] text-signal hover:bg-signal/15 disabled:opacity-40"
+                          >
+                            {dissolvingTeamId === team.id ? "UNLOCKING…" : "🔓 DISSOLVE"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {team.membersSnapshot.map((m, idx) => (
+                        <span
+                          key={m.userId ?? `${m.name}-${idx}`}
+                          className="border border-ink/20 bg-surface px-2 py-0.5 font-medium"
+                        >
+                          {m.handle ? (
+                            <Link href={`/u/${m.handle}`} className="hover:text-acm">
+                              {m.name} (@{m.handle})
+                            </Link>
+                          ) : (
+                            m.name
+                          )}
+                          {m.studentId ? ` · ID ${m.studentId}` : ""}
+                          {m.rating != null ? ` · CF ${m.rating}` : ""}
+                        </span>
+                      ))}
+                    </div>
+
+                    {team.note && (
+                      <p className="border-l-2 border-acm bg-panel/45 px-2 py-1 text-[11px] text-ink/80">
+                        Note: {team.note}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Sent Nudges History */}
       <div className="window">
@@ -1820,10 +2163,16 @@ function PersonDataCard({
             </span>
           )}
           {person.handle && <span className="text-ink/70">@{person.handle}</span>}
-          {person.teamStatus === "full" && (
-            <span className="bg-console px-1.5 py-0.5 font-pixel text-[7px] text-paper">
-              FULL TEAM
+          {person.assignedTeamName ? (
+            <span className="bg-navy px-1.5 py-0.5 font-pixel text-[7px] text-paper">
+              🔒 {person.assignedTeamName}
             </span>
+          ) : (
+            person.teamStatus === "full" && (
+              <span className="bg-console px-1.5 py-0.5 font-pixel text-[7px] text-paper">
+                FULL TEAM
+              </span>
+            )
           )}
           {person.teamStatus === "need_1" && (
             <span className="bg-acm px-1.5 py-0.5 font-pixel text-[7px] text-white">

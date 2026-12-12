@@ -504,6 +504,28 @@ test("resolveTeamPolicy supports pairs or trios allowed while disallowing solo",
   assert.equal(policy.summary, "Pairs (2) or Trios (3) allowed · Solo not allowed");
 });
 
+test("buildResponsesExport includes Assigned Team columns only when formed teams exist", () => {
+  const qs = [{ id: "q1", type: "short_text" as const, label: "Name", required: true }];
+  const withoutTeams = buildResponsesExport(qs, [
+    { submittedAt: "2026-12-12T10:00:00.000Z", accountHandle: "zaid", accountName: "Zaid", accountEmail: "z@psut.edu.jo", answers: { q1: "Zaid" } },
+  ]);
+  assert.ok(!withoutTeams.includes("Assigned Team"));
+
+  const withTeams = buildResponsesExport(qs, [
+    {
+      submittedAt: "2026-12-12T10:00:00.000Z",
+      accountHandle: "zaid",
+      accountName: "Zaid",
+      accountEmail: "z@psut.edu.jo",
+      answers: { q1: "Zaid" },
+      assignedTeam: "Team Alpha",
+      assignedTeammates: "Sara (20240222), Omar (20240333)",
+    },
+  ]);
+  assert.ok(withTeams.includes('"Assigned Team","Assigned Teammates"'));
+  assert.ok(withTeams.includes('"Team Alpha","Sara (20240222), Omar (20240333)"'));
+});
+
 test("isValidEmailAddress validates trimmed email strings", () => {
   assert.equal(isValidEmailAddress("student@std.psut.edu.jo"), true);
   assert.equal(isValidEmailAddress("  Guest@Example.COM  "), true);
