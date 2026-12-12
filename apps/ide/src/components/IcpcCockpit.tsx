@@ -367,6 +367,8 @@ export function IcpcCockpit({
     });
   }, [arenaOrigin, creds, pushEvents, onRestrictionsChange]);
 
+  const kickPollRef = useRef<((delayMs?: number) => void) | null>(null);
+
   // Adaptive recursive-timeout polling: 3s while judging, 8s active, 15s background (so OS notifications fire!)
   useEffect(() => {
     if (sessionExpired) return;
@@ -389,6 +391,10 @@ export function IcpcCockpit({
       }, delayMs);
     };
 
+    kickPollRef.current = (delayMs = 1_500) => {
+      if (!cancelled) schedule(delayMs, ++loopGen);
+    };
+
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
         schedule(0, ++loopGen);
@@ -401,6 +407,7 @@ export function IcpcCockpit({
       cancelled = true;
       loopGen++;
       seqRef.current++;
+      kickPollRef.current = null;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };
@@ -740,12 +747,13 @@ export function IcpcCockpit({
   const strictLocked =
     state.contest.idePolicy === "strict_ide" && state.contest.status === "running" && !state.actor.isStaff;
 
+  const upsolvingActive = Boolean(state.contest.upsolving?.active);
   const canSubmitNow = Boolean(
     activeProblem &&
       currentLanguage &&
       currentCode !== null &&
       state.actor.teamId &&
-      (state.contest.status === "running" || state.actor.isStaff),
+      (state.contest.status === "running" || upsolvingActive || state.actor.isStaff),
   );
 
   const endMs = new Date(state.contest.endsAt).getTime();
@@ -845,7 +853,7 @@ export function IcpcCockpit({
           language: currentLanguage.toUpperCase(),
           text: `Submitted Problem ${activeProblem.letter} (${currentLanguage.toUpperCase()}) — judging…`,
         });
-        void pollState();
+        kickPollRef.current?.(1_500);
       } else {
         if (res.retryAfterSec && res.retryAfterSec > 0) {
           setCooldownUntilMs(Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000);
@@ -890,6 +898,21 @@ export function IcpcCockpit({
             <span className="border border-glow/60 bg-glow/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-glow">
               FROZEN
             </span>
+          )}
+          {upsolvingActive && (
+            <span className="border border-phosphor/70 bg-phosphor/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-phosphor">
+              🎓 UPSOLVING
+            </span>
+          )}
+          {upsolvingActive && state.contest.upsolving?.codeforcesUrl && (
+            <a
+              href={state.contest.upsolving.codeforcesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="border border-paper/40 px-1.5 py-0.5 font-mono text-[10px] font-bold text-paper hover:border-paper"
+            >
+              CF ↗
+            </a>
           )}
           <span className="font-mono text-xs font-semibold truncate max-w-44" title={state.contest.title}>
             {state.actor.teamName ?? state.contest.title}
@@ -1048,10 +1071,15 @@ export function IcpcCockpit({
 
           <button
             type="button"
-            disabled={!canSubmitNow || printing || printCooldownRemSec > 0}
+            disabled={
+              !canSubmitNow ||
+              (state.contest.status !== "running" && !state.actor.isStaff) ||
+              printing ||
+              printCooldownRemSec > 0
+            }
             onClick={() => void handlePrintCode()}
             title={
-              !canSubmitNow
+              !canSubmitNow || (state.contest.status !== "running" && !state.actor.isStaff)
                 ? "Code printing is available while the contest is running with a linked team"
                 : "Send current editor code to the lab runner print queue (PC² style)"
             }
@@ -1066,7 +1094,9 @@ export function IcpcCockpit({
 
           {(() => {
             const activeIsAc = Boolean(activeProblem && verdicts.get(activeProblem.id) === "AC");
-            const blockedByAc = Boolean(activeIsAc && state.contest.blockPostAcSubmissions && !state.actor.isStaff);
+            const blockedByAc = Boolean(
+              activeIsAc && state.contest.blockPostAcSubmissions && !state.actor.isStaff && !upsolvingActive,
+            );
             return (
               <button
                 type="button"
@@ -1257,7 +1287,7 @@ export function IcpcCockpit({
       {confirmResubmit &&
         activeProblem &&
         verdicts.get(activeProblem.id) === "AC" &&
-        !(state.contest.blockPostAcSubmissions && !state.actor.isStaff) && (
+        !(state.contest.blockPostAcSubmissions && !state.actor.isStaff && !upsolvingActive) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber bg-amber/20 px-3 py-1.5 font-mono text-xs text-ink">
           <span>
             ⚠ <strong>Problem {activeProblem.letter} is already ACCEPTED!</strong> Re-submitting won&apos;t revoke your AC or add penalty. Submit anyway?

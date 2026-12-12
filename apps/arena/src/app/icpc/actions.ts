@@ -43,6 +43,8 @@ import {
 import { policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
+import { upsolvingPolicyKvKey, validateUpsolvingPolicy } from "@/lib/icpc-upsolving";
+import { setKv } from "@/lib/kv";
 import { saveIcpcExportPolicy } from "@/lib/icpc-export-access";
 import { normalizeEmailList, type IcpcExportPolicy } from "@/lib/icpc-export-formats";
 import {
@@ -1741,4 +1743,33 @@ export async function deleteIcpcTeamAction(slug: string, teamId: string): Promis
     ? " (DOMjudge's API does not expose team deletion, so existing DOMjudge records remain archived.)"
     : "";
   return { ok: true, message: `Deleted team "${deleted[0].name}" from Arena.${djNote}` };
+}
+
+export async function updateIcpcUpsolvingPolicyAction(
+  slug: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const enabled = formData.get("upsolvingEnabled") === "on" || formData.get("upsolvingEnabled") === "true";
+  const codeforcesUrl = String(formData.get("upsolvingCodeforcesUrl") ?? "");
+  const note = String(formData.get("upsolvingNote") ?? "");
+
+  const validated = validateUpsolvingPolicy({ enabled, codeforcesUrl, note });
+  if (!validated.ok) return { ok: false, error: validated.error };
+
+  await setKv(upsolvingPolicyKvKey(contest.id), JSON.stringify(validated.policy));
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  return {
+    ok: true,
+    message: validated.policy.enabled
+      ? "Post-contest upsolving mode saved (problems stay open for practice after contest end)."
+      : "Post-contest upsolving settings saved (disabled).",
+  };
 }

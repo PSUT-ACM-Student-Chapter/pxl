@@ -6,8 +6,10 @@ import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-clie
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { areIcpcStatementsOpen, resolveEffectiveVerdict } from "@/lib/icpc-rules";
+import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+import { getKv } from "@/lib/kv";
 
 const lastSubmitByTeam = new Map<string, number>();
 
@@ -62,10 +64,15 @@ export async function POST(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Sign in to submit." }, 401);
 
-  if (
-    !actor.isStaff &&
-    (contest.status !== "running" || !areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt))
-  ) {
+  const isRunningWindow =
+    contest.status === "running" && areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
+  let upsolvingActive = false;
+  if (!isRunningWindow && (contest.status === "ended" || contest.status === "archived")) {
+    const policy = parseUpsolvingPolicy(await getKv(upsolvingPolicyKvKey(contest.id)));
+    upsolvingActive = isUpsolvingActive(contest.status, policy);
+  }
+
+  if (!actor.isStaff && !isRunningWindow && !upsolvingActive) {
     return reply({ ok: false, error: "Submissions are only accepted while the contest is running." }, 403);
   }
   if (!actor.domjudgeTeamId) {
@@ -134,7 +141,7 @@ export async function POST(
     return reply({ ok: false, error: "Judge backend is not connected." }, 503);
   }
 
-  if (contest.blockPostAcSubmissions && !actor.isStaff) {
+  if (contest.blockPostAcSubmissions && !actor.isStaff && !upsolvingActive) {
     try {
       const allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
       const teamProbSubIds = allSubs
@@ -193,6 +200,7 @@ export async function POST(
     return reply({
       ok: true,
       cooldownSec,
+      upsolving: upsolvingActive,
       submission: {
         id: sub.id,
         problemId: problem.id,
@@ -207,6 +215,14 @@ export async function POST(
   } catch (err) {
     rollbackCooldown();
     console.error("[icpc] submitSolution failed:", err);
-    return reply({ ok: false, error: "Judge rejected the submission. Please try again." }, 502);
+    return reply(
+      {
+        ok: false,
+        error: upsolvingActive
+          ? "Judge backend rejected the upsolving submission. Ask an organizer to ensure DOMjudge's practice window is open or use the Codeforces upsolving link."
+          : "Judge rejected the submission. Please try again.",
+      },
+      502,
+    );
   }
 }

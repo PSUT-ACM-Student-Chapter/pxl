@@ -1,8 +1,55 @@
 import "server-only";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db, icpcStaff, users } from "@/db";
+import { api as discordApi, COLOR, discordConfigured, getDiscordConfig, SITE } from "./discord";
 import { formatDeskLabel, type DomjudgeOpsAlert } from "./icpc-ops-alerts";
+import { tryLock } from "./kv";
 import { notifyMany } from "./notify";
+
+const DISCORD_SNOWFLAKE_RE = /^\d{15,22}$/;
+
+async function postIcpcOpsDiscordAlert(input: {
+  contestId: string;
+  slug: string;
+  contestTitle: string;
+  alerts: readonly DomjudgeOpsAlert[];
+  cooldownMs: number;
+}): Promise<void> {
+  if (!discordConfigured() || input.alerts.length === 0) return;
+  try {
+    const envChannel = process.env.DISCORD_OPS_CHANNEL_ID?.trim();
+    const channelId = envChannel || (await getDiscordConfig()).opsChannelId?.trim();
+    if (!channelId || !DISCORD_SNOWFLAKE_RE.test(channelId)) return;
+
+    const primary = input.alerts[0];
+    const acquired = await tryLock(`icpc:dj-discord:${input.contestId}:${primary.code}`, input.cooldownMs);
+    if (!acquired) return;
+
+    const extra = input.alerts
+      .slice(1, 4)
+      .map((a) => `• **${a.title}** — ${a.detail}`)
+      .join("\n");
+    const adminUrl = `${SITE}/icpc/${encodeURIComponent(input.slug)}/admin`;
+
+    await discordApi(`/channels/${channelId}/messages`, {
+      method: "POST",
+      body: {
+        allowed_mentions: { parse: [] },
+        embeds: [
+          {
+            title: `🚨 ICPC Ops Alert — ${primary.title}`,
+            description: `${primary.detail}${extra ? `\n\n${extra}` : ""}\n\n[Open Admin Studio](${adminUrl})`,
+            color: COLOR.signal,
+            footer: { text: `Contest: ${input.contestTitle}` },
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      },
+    });
+  } catch (err) {
+    console.error("[icpc] postIcpcOpsDiscordAlert failed:", err instanceof Error ? err.message : err);
+  }
+}
 
 /**
  * Resolve all active Arena user IDs who should receive live staff alerts for an ICPC contest:
@@ -84,9 +131,9 @@ const DJ_ALERT_COOLDOWN_MS = 5 * 60_000;
 const lastDjAlertByKey = new Map<string, number>();
 
 /**
- * Push + in-app alert to contest admins & judges when DOMjudge enters a critical state
+ * Push + in-app + throttled Discord ops alert to contest admins & judges when DOMjudge enters a critical state
  * (unreachable, 0 active judgehosts, submissions stuck >= 60s, or queue >= 20).
- * Uses an in-memory per-code 5-minute cooldown before touching the DB plus DB dedupeKey
+ * Uses an in-memory per-code 5-minute cooldown before touching the DB/Discord plus DB dedupeKey
  * so frequent live polls never spam staff or hammer Postgres during an incident.
  */
 export async function notifyIcpcStaffDomjudgeAlert(input: {
@@ -115,6 +162,15 @@ export async function notifyIcpcStaffDomjudgeAlert(input: {
       if (now - ts >= DJ_ALERT_COOLDOWN_MS) lastDjAlertByKey.delete(k);
     }
   }
+
+  // Fire throttled Discord ops alert in parallel with staff push/in-app notifications
+  void postIcpcOpsDiscordAlert({
+    contestId: input.contestId,
+    slug: input.slug,
+    contestTitle: input.contestTitle,
+    alerts: freshCritical,
+    cooldownMs: DJ_ALERT_COOLDOWN_MS,
+  });
 
   try {
     const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge"]);

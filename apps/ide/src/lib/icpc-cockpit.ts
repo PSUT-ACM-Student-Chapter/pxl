@@ -63,6 +63,12 @@ export type IcpcContestState = {
     idePolicy: "strict_ide" | "open_ide";
     ideRestrictions?: Partial<IdeContestRestrictions>;
     judgingMode?: "auto" | "auto_manual";
+    upsolving?: {
+      active: boolean;
+      enabled: boolean;
+      codeforcesUrl: string | null;
+      note: string | null;
+    };
     blockPostAcSubmissions?: boolean;
     submissionCooldownSec?: number;
     announcements?: IcpcAnnouncementItem[];

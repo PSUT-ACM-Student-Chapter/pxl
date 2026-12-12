@@ -10,6 +10,8 @@ import { allQuestions, type FormSchema } from "@/lib/form-schema";
 import { findSessionForTarget } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
+import { parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
+import { getKv } from "@/lib/kv";
 import { policyForUser } from "@/lib/policy";
 import { vapidPublicKey } from "@/lib/web-push";
 import { AdminContestStudio } from "./AdminContestStudio";
@@ -209,16 +211,19 @@ export default async function IcpcAdminStudioPage({
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
   ]);
-  const [data, domjudge, exportPolicy, linkedContestMode] = await Promise.all([
+  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving] = await Promise.all([
     getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
     loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
     getIcpcExportPolicy(contest.id),
     findSessionForTarget({ icpcContestId: contest.id }),
+    getKv(upsolvingPolicyKvKey(contest.id)),
   ]);
+  const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
   const serverNowMs = currentServerMs();
 
   return (
     <AdminContestStudio
+      upsolvingPolicy={upsolvingPolicy}
       contest={{
         id: contest.id,
         slug: contest.slug,
