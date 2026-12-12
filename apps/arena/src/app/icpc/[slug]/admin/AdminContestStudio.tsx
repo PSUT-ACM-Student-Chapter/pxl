@@ -23,6 +23,7 @@ import {
   registerSingleTeamAction,
   removeIcpcAnnouncementAction,
   resyncIcpcProblemAction,
+  runAllModelSolutionsAction,
   runModelSolutionsAction,
   saveModelSolutionAction,
   setJudgehostEnabledAction,
@@ -41,7 +42,7 @@ import {
   type IcpcExportPolicy,
 } from "@/lib/icpc-export-formats";
 import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
-import { evaluateStudioFlow, type StudioTab } from "@/lib/icpc-studio-flow";
+import { evaluateStudioFlow, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
 import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
@@ -307,6 +308,7 @@ export function AdminContestStudio({
   } | null>(null);
   const [pending, start] = useTransition();
   const [healthChecking, setHealthChecking] = useState(false);
+  const [runningAllModels, setRunningAllModels] = useState(false);
   const [liveHealth, setLiveHealth] = useState<{
     status: "ok" | "degraded" | "down";
     summary: string;
@@ -615,8 +617,19 @@ export function AdminContestStudio({
           router.refresh();
         }
       }
-      if (errCount === 0) {
-        notify({ ok: true, message: `Synced ${okCount} problem(s) directly from Polygon.` });
+      const verifyOutcome = okCount > 0 ? await autoVerifyModelsAfterImport() : null;
+      if (errCount === 0 && (!verifyOutcome || verifyOutcome.ok)) {
+        notify({
+          ok: true,
+          message: verifyOutcome?.detail
+            ? `Synced ${okCount} problem(s) from Polygon · ${verifyOutcome.detail}`
+            : `Synced ${okCount} problem(s) directly from Polygon.`,
+        });
+      } else if (errCount === 0 && verifyOutcome && !verifyOutcome.ok) {
+        notify({
+          ok: false,
+          error: `Synced ${okCount} problem(s) from Polygon, but verification flagged issues: ${verifyOutcome.detail}`,
+        });
       } else {
         notify({ ok: false, error: `Synced ${okCount}/${targets.length} problem(s). Check the log below.` });
       }
@@ -681,6 +694,70 @@ export function AdminContestStudio({
         );
       }
     });
+  }
+
+  async function handleRunAllModels() {
+    if (runningAllModels) return;
+    setRunningAllModels(true);
+    try {
+      const res = await runAllModelSolutionsAction(contest.slug);
+      notify(res);
+    } catch (err) {
+      notify({
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not run model solutions on DOMjudge.",
+      });
+    } finally {
+      setRunningAllModels(false);
+      router.refresh();
+    }
+  }
+
+  async function autoVerifyModelsAfterImport(): Promise<{ ok: boolean; detail: string } | null> {
+    if (!contest.domjudgeContestId || !domjudge.ok) return null;
+    const logId = "verify:models";
+    setUploadLog((prev) => [
+      ...prev.filter((x) => x.id !== logId),
+      {
+        id: logId,
+        label: "DOMjudge Model Solutions",
+        status: "uploading",
+        detail: "Running attached model solutions on DOMjudge…",
+      },
+    ]);
+    setRunningAllModels(true);
+    try {
+      const res = await runAllModelSolutionsAction(contest.slug);
+      if (res.ok) {
+        const detail = res.message ?? "All model solutions verified.";
+        setUploadLog((prev) =>
+          prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail } : x)),
+        );
+        return { ok: true, detail };
+      }
+      if (res.error === "No model solutions attached to any problem yet.") {
+        setUploadLog((prev) =>
+          prev.map((x) =>
+            x.id === logId ? { ...x, status: "ok", detail: "No model solutions attached to verify." } : x,
+          ),
+        );
+        return { ok: true, detail: "" };
+      }
+      const detail = res.error ?? "Model solution verification reported issues.";
+      setUploadLog((prev) =>
+        prev.map((x) => (x.id === logId ? { ...x, status: "err", detail } : x)),
+      );
+      return { ok: false, detail };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "Could not run model solutions on DOMjudge.";
+      setUploadLog((prev) =>
+        prev.map((x) => (x.id === logId ? { ...x, status: "err", detail } : x)),
+      );
+      return { ok: false, detail };
+    } finally {
+      setRunningAllModels(false);
+      router.refresh();
+    }
   }
 
   async function handleUploadBatch() {
@@ -955,8 +1032,19 @@ export function AdminContestStudio({
       // Keep only files that failed so retrying does not duplicate already-imported problems.
       setUploadFiles((prev) => prev.filter((f) => failedSourceFiles.has(f)));
 
-      if (errCount === 0) {
-        notify({ ok: true, message: `Imported ${okCount} problem(s) successfully.` });
+      const verifyOutcome = okCount > 0 ? await autoVerifyModelsAfterImport() : null;
+      if (errCount === 0 && (!verifyOutcome || verifyOutcome.ok)) {
+        notify({
+          ok: true,
+          message: verifyOutcome?.detail
+            ? `Imported ${okCount} problem(s) & synced to DOMjudge · ${verifyOutcome.detail}`
+            : `Imported ${okCount} problem(s) successfully.`,
+        });
+      } else if (errCount === 0 && verifyOutcome && !verifyOutcome.ok) {
+        notify({
+          ok: false,
+          error: `Imported ${okCount} problem(s), but model solution check flagged issues: ${verifyOutcome.detail}`,
+        });
       } else {
         notify({
           ok: false,
@@ -1162,8 +1250,10 @@ export function AdminContestStudio({
         manualChecks={manualChecks}
         onToggleManualCheck={toggleManualCheck}
         healthChecking={healthChecking}
+        runningModels={runningAllModels || pending || runningModelProblemId !== null}
         onJump={jumpToStudioSection}
         onRunHealth={() => void runHealthCheck()}
+        onRunAllModels={() => void handleRunAllModels()}
       />
 
       {/* Floating toast notification (fixed so errors/feedback are always visible regardless of scroll) */}
@@ -2480,15 +2570,21 @@ export function AdminContestStudio({
 
             <button
               type="button"
-              disabled={importBusy || uploadFiles.length === 0}
+              disabled={importBusy || runningAllModels || uploadFiles.length === 0}
               onClick={() => void handleUploadBatch()}
               className="btn btn-primary"
             >
               {uploading
-                ? "SPLITTING & UPLOADING…"
+                ? runningAllModels
+                  ? "VERIFYING MODEL SOLUTIONS ON DOMJUDGE…"
+                  : "UPLOADING & SYNCING TO DOMJUDGE…"
                 : uploadFiles.length > 1
-                  ? `IMPORT ${uploadFiles.length} PACKAGES`
-                  : "IMPORT PACKAGE(S)"}
+                  ? contest.domjudgeContestId && domjudge.ok
+                    ? `IMPORT ${uploadFiles.length} PACKAGES, SYNC & VERIFY`
+                    : `IMPORT ${uploadFiles.length} PACKAGES`
+                  : contest.domjudgeContestId && domjudge.ok
+                    ? "IMPORT, SYNC TO DOMJUDGE & VERIFY"
+                    : "IMPORT PACKAGE(S)"}
             </button>
 
             {uploadLog.length > 0 && (
@@ -2523,10 +2619,66 @@ export function AdminContestStudio({
             )}
           </div>
 
+          {/* Model Solutions 1-Click Verification Bar */}
+          {(() => {
+            const summary = summarizeModelSolutions(problems);
+            if (summary.total === 0) return null;
+            const allVerified = summary.ran === summary.total && summary.mismatched === 0;
+            return (
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 ${
+                  summary.mismatched > 0
+                    ? "border-signal bg-signal/10"
+                    : allVerified
+                      ? "border-acm/60 bg-acm/10"
+                      : "border-amber bg-amber/10"
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <p className="font-pixel text-xs text-title">
+                    {summary.mismatched > 0
+                      ? `⚠ ${summary.mismatched} MODEL SOLUTION MISMATCH${summary.mismatched === 1 ? "" : "ES"}`
+                      : allVerified
+                        ? `✓ ALL ${summary.total} MODEL SOLUTIONS VERIFIED`
+                        : `MODEL SOLUTIONS: ${summary.ran}/${summary.total} TESTED ON DOMJUDGE`}
+                  </p>
+                  <p className="font-term text-sm text-ink/75">
+                    {summary.mismatched > 0
+                      ? "At least one model solution returned an unexpected verdict — expand the flagged problem(s) below or re-run after tweaking limits."
+                      : allVerified
+                        ? "Every attached model solution returned its expected verdict on DOMjudge."
+                        : summary.runnable === 0
+                          ? "Sync problems to DOMjudge first, then run all model solutions in one click."
+                          : "Run every attached model solution across all synced problems at once under the hidden jury team."}
+                  </p>
+                </div>
+                {contest.domjudgeContestId && domjudge.ok && summary.runnable > 0 && (
+                  <button
+                    type="button"
+                    disabled={runningAllModels || pending || runningModelProblemId !== null}
+                    onClick={() => void handleRunAllModels()}
+                    className="btn btn-primary text-xs"
+                  >
+                    {runningAllModels
+                      ? "RUNNING ALL ON DOMJUDGE…"
+                      : allVerified
+                        ? `↻ RE-RUN ALL (${summary.runnable})`
+                        : `▶ RUN ALL MODEL SOLUTIONS (${summary.runnable})`}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Problem Cards */}
           <div id="studio-problems-list" className="scroll-mt-6 space-y-4">
             {problems.map((p) => {
               const isOpen = editingProblemId === p.id;
+              const solTotal = p.solutions.length;
+              const solRan = p.solutions.filter((s) => s.lastVerdict !== null).length;
+              const solMismatch = p.solutions.filter(
+                (s) => s.lastVerdict !== null && s.lastVerdict !== s.expectedVerdict,
+              ).length;
               return (
                 <div key={p.id} className="border-2 border-line bg-panel p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2549,6 +2701,23 @@ export function AdminContestStudio({
                           >
                             {p.domjudgeProblemId ? "DJ SYNCED" : "NOT SYNCED"}
                           </span>
+                          {solTotal > 0 && (
+                            <span
+                              className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                solMismatch > 0
+                                  ? "border-signal bg-signal text-white"
+                                  : solRan === solTotal
+                                    ? "border-acm/60 bg-acm/10 text-acm-dark"
+                                    : "border-line/40 bg-surface text-ink/70"
+                              }`}
+                            >
+                              {solMismatch > 0
+                                ? `⚠ ${solMismatch} MISMATCH`
+                                : solRan === solTotal
+                                  ? `✓ ${solRan}/${solTotal} VERIFIED`
+                                  : `${solRan}/${solTotal} TESTED`}
+                            </span>
+                          )}
                         </div>
                         <p className="font-term text-sm text-ink/70">
                           {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.balloonLabel} ·{" "}
@@ -2571,7 +2740,7 @@ export function AdminContestStudio({
                       {contest.domjudgeContestId && domjudge.ok && (
                         <button
                           type="button"
-                          disabled={pending}
+                          disabled={pending || runningAllModels}
                           onClick={() => runAction(() => resyncIcpcProblemAction(contest.slug, p.id))}
                           className="btn btn-ghost text-xs"
                         >
@@ -2797,7 +2966,7 @@ export function AdminContestStudio({
                           {p.solutions.length > 0 && contest.domjudgeContestId && domjudge.ok && (
                             <button
                               type="button"
-                              disabled={pending || runningModelProblemId !== null || !p.domjudgeProblemId}
+                              disabled={pending || runningAllModels || runningModelProblemId !== null || !p.domjudgeProblemId}
                               title={!p.domjudgeProblemId ? "Sync problem to DOMjudge first" : undefined}
                               onClick={() => {
                                 setRunningModelProblemId(p.id);

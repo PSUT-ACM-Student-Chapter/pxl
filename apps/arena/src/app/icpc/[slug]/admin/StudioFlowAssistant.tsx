@@ -129,14 +129,18 @@ function ActionButton({
   target,
   primary,
   healthChecking,
+  runningModels,
   onJump,
   onRunHealth,
+  onRunAllModels,
 }: {
   target: FlowStepTarget;
   primary?: boolean;
   healthChecking: boolean;
+  runningModels: boolean;
   onJump: (tab: StudioTab, anchorId?: string) => void;
   onRunHealth: () => void;
+  onRunAllModels: () => void;
 }) {
   const cls = primary ? "btn btn-primary text-xs" : "btn btn-ghost text-xs";
 
@@ -166,6 +170,19 @@ function ActionButton({
     );
   }
 
+  if (target.kind === "run-models") {
+    return (
+      <button
+        type="button"
+        disabled={runningModels}
+        onClick={onRunAllModels}
+        className={cls}
+      >
+        {runningModels ? "RUNNING ON DOMJUDGE…" : target.label}
+      </button>
+    );
+  }
+
   return (
     <button
       type="button"
@@ -184,8 +201,10 @@ export function StudioFlowAssistant({
   manualChecks,
   onToggleManualCheck,
   healthChecking,
+  runningModels,
   onJump,
   onRunHealth,
+  onRunAllModels,
 }: {
   report: StudioFlowReport;
   mode: AssistantMode;
@@ -193,8 +212,10 @@ export function StudioFlowAssistant({
   manualChecks: Partial<Record<FlowManualStepKey, boolean>>;
   onToggleManualCheck: (key: FlowManualStepKey) => void;
   healthChecking: boolean;
+  runningModels: boolean;
   onJump: (tab: StudioTab, anchorId?: string) => void;
   onRunHealth: () => void;
+  onRunAllModels: () => void;
 }) {
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
 
@@ -310,8 +331,10 @@ export function StudioFlowAssistant({
                   target={report.nextStep.primaryAction}
                   primary
                   healthChecking={healthChecking}
+                  runningModels={runningModels}
                   onJump={onJump}
                   onRunHealth={onRunHealth}
+                  onRunAllModels={onRunAllModels}
                 />
                 <button
                   type="button"
@@ -454,15 +477,19 @@ export function StudioFlowAssistant({
                   target={activeStep.primaryAction}
                   primary
                   healthChecking={healthChecking}
+                  runningModels={runningModels}
                   onJump={onJump}
                   onRunHealth={onRunHealth}
+                  onRunAllModels={onRunAllModels}
                 />
                 {activeStep.secondaryAction && (
                   <ActionButton
                     target={activeStep.secondaryAction}
                     healthChecking={healthChecking}
+                    runningModels={runningModels}
                     onJump={onJump}
                     onRunHealth={onRunHealth}
+                    onRunAllModels={onRunAllModels}
                   />
                 )}
               </div>
@@ -554,15 +581,19 @@ export function StudioFlowAssistant({
                             target={step.primaryAction}
                             primary={step.status === "blocker"}
                             healthChecking={healthChecking}
+                            runningModels={runningModels}
                             onJump={onJump}
                             onRunHealth={onRunHealth}
+                            onRunAllModels={onRunAllModels}
                           />
                           {step.secondaryAction && (
                             <ActionButton
                               target={step.secondaryAction}
                               healthChecking={healthChecking}
+                              runningModels={runningModels}
                               onJump={onJump}
                               onRunHealth={onRunHealth}
+                              onRunAllModels={onRunAllModels}
                             />
                           )}
                         </div>
