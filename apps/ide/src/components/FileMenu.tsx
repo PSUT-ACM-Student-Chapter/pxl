@@ -76,6 +76,8 @@ export function FileMenu({
   uploadDisabled = false,
   onDownload,
   onOpenTemplates,
+  onOpenHistory,
+  historyCount,
   onReset,
   onDelete,
   onOpenTrash,
@@ -87,6 +89,8 @@ export function FileMenu({
   uploadDisabled?: boolean;
   onDownload: () => void;
   onOpenTemplates: () => void;
+  onOpenHistory: () => void;
+  historyCount: number;
   onReset: () => void;
   onDelete: () => void;
   onOpenTrash: () => void;
@@ -133,6 +137,10 @@ export function FileMenu({
               </svg>
               <span>Download</span>
               <span className={KBD}>Alt+D</span>
+            </button>
+            <button type="button" role="menuitem" onClick={pick(onOpenHistory)} className={ITEM} title="View and restore previous snapshots of this file">
+              <span className="w-3.5 shrink-0 text-center">⏱</span>
+              <span>File history{historyCount > 0 ? ` (${historyCount})` : ""}</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
             <button type="button" role="menuitem" onClick={pick(onReset)} className={ITEM} title="Reset this file back to your starter template">

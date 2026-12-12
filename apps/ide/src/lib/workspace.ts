@@ -3,6 +3,19 @@ import { isLanguage, LIMITS, TEMPLATES, type Language } from "./ide";
 // Flat internal file storage with virtual folder hierarchy, logical ordering,
 // open-tab tracking, and multi-template management for PXL IDE.
 
+export const MAX_REVISIONS_PER_FILE = 15;
+export const AUTO_SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000;
+
+export type IdeRevisionReason = "auto" | "run" | "template" | "reset" | "restore" | "conflict";
+
+export type IdeFileRevision = {
+  id: string;
+  at: number;
+  code: string;
+  language: Language;
+  reason?: IdeRevisionReason;
+};
+
 export type IdeFile = {
   id: string;
   name: string;
@@ -12,6 +25,10 @@ export type IdeFile = {
   expected: string;
   /** Optional virtual folder path, e.g. "dp" or "graphs/trees" (flat internally). */
   folder?: string;
+  /** Epoch ms of last edit, used for conflict resolution during cloud sync. */
+  updatedAt?: number;
+  /** Newest-first per-file code snapshots (auto, run, before template/reset/restore, sync conflicts). */
+  history?: IdeFileRevision[];
 };
 
 export type TrashedFile = IdeFile & { deletedAt: number };
@@ -201,4 +218,93 @@ export function parseStoredTemplates(raw: string | null): IdeTemplate[] {
 /** Get the starter code for a language: user's default template if set, else built-in TEMPLATES[lang]. */
 export function defaultStarterFor(templates: readonly IdeTemplate[], language: Language): string {
   return templates.find((t) => t.language === language && t.isDefault)?.code ?? TEMPLATES[language];
+}
+
+const VALID_REASONS = new Set<string>(["auto", "run", "template", "reset", "restore", "conflict"]);
+
+export function sanitizeFileHistory(raw: unknown, fallbackLang: Language): IdeFileRevision[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: IdeFileRevision[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_REVISIONS_PER_FILE) break;
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const id = typeof r.id === "string" ? r.id.trim().slice(0, 64) : "";
+    const at = typeof r.at === "number" && Number.isFinite(r.at) && r.at > 0 ? Math.floor(r.at) : 0;
+    const code = typeof r.code === "string" ? r.code.slice(0, LIMITS.codeChars) : null;
+    if (!id || !at || code === null || seen.has(id)) continue;
+    seen.add(id);
+    const language = isLanguage(r.language) ? r.language : fallbackLang;
+    const reason = typeof r.reason === "string" && VALID_REASONS.has(r.reason) ? (r.reason as IdeRevisionReason) : undefined;
+    out.push({ id, at, code, language, ...(reason ? { reason } : {}) });
+  }
+  return out.length ? out : undefined;
+}
+
+/**
+ * Snapshot a file's current code into its newest-first `history` array.
+ * Skips if code is blank or identical to the most recent snapshot.
+ */
+export function recordRevision(
+  file: IdeFile,
+  reason: IdeRevisionReason,
+  now = Date.now(),
+  id = `rev-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+): IdeFile {
+  if (!file.code.trim()) return file;
+  const prev = file.history ?? [];
+  const latest = prev[0];
+  if (latest && latest.code === file.code && latest.language === file.language) {
+    return file;
+  }
+  const entry: IdeFileRevision = {
+    id,
+    at: Math.floor(now),
+    code: file.code,
+    language: file.language,
+    reason,
+  };
+  return {
+    ...file,
+    history: [entry, ...prev].slice(0, MAX_REVISIONS_PER_FILE),
+  };
+}
+
+/** True when a file has unsaved-in-history edits and enough time has elapsed for a periodic auto-snapshot. */
+export function shouldAutoSnapshot(file: IdeFile, now = Date.now()): boolean {
+  if (!file.code.trim()) return false;
+  const latest = file.history?.[0];
+  if (!latest) {
+    return file.code.trim() !== TEMPLATES[file.language].trim();
+  }
+  if (latest.code === file.code && latest.language === file.language) return false;
+  return now - latest.at >= AUTO_SNAPSHOT_INTERVAL_MS;
+}
+
+/**
+ * Merge two revision lists (e.g. local + cloud), keeping newest-first order,
+ * deduplicating by id and collapsing consecutive identical snapshots.
+ */
+export function mergeHistories(
+  a?: readonly IdeFileRevision[],
+  b?: readonly IdeFileRevision[],
+): IdeFileRevision[] | undefined {
+  const combined = [...(a ?? []), ...(b ?? [])];
+  if (combined.length === 0) return undefined;
+
+  const byId = new Map<string, IdeFileRevision>();
+  for (const rev of combined) {
+    if (!byId.has(rev.id)) byId.set(rev.id, rev);
+  }
+  const sorted = Array.from(byId.values()).sort((x, y) => y.at - x.at);
+
+  const deduped: IdeFileRevision[] = [];
+  for (const rev of sorted) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && prev.code === rev.code && prev.language === rev.language) continue;
+    deduped.push(rev);
+    if (deduped.length >= MAX_REVISIONS_PER_FILE) break;
+  }
+  return deduped.length ? deduped : undefined;
 }
