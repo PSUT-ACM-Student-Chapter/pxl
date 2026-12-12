@@ -24,6 +24,25 @@ export function icpcDraftKey(slug: string, problemId: string, language: string):
   return `${ICPC_DRAFT_PREFIX}${slug.trim().toLowerCase()}:${problemId.trim()}:${language.trim().toLowerCase()}`;
 }
 
+export function icpcContestRootFolder(slug: string): string {
+  const clean = slug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return clean || "icpc";
+}
+
+export function icpcProblemFolderPath(slug: string, problemLetter: string): string {
+  const cleanLetter = problemLetter
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 12);
+  return `${icpcContestRootFolder(slug)}/${cleanLetter || "A"}`;
+}
+
 export function saveIcpcDraft(
   slug: string,
   problemId: string,

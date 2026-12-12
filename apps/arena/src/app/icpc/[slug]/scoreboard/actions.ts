@@ -5,12 +5,17 @@ import { revalidatePath } from "next/cache";
 import { db, icpcContests } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, invalidateIcpcCache } from "@/lib/icpc";
+import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { getDomjudgeClient } from "@/lib/icpc-client";
+import { getKv, setKv } from "@/lib/kv";
 
 export async function toggleScoreboardFreezeAction(
   slug: string,
   freeze: boolean,
-): Promise<{ ok: true; isFrozen: boolean; message: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; isFrozen: boolean; unfreezeApprovedAt: string | null; message: string }
+  | { ok: false; error: string }
+> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
@@ -18,10 +23,24 @@ export async function toggleScoreboardFreezeAction(
     return { ok: false, error: "Permission denied." };
   }
 
-  await db
-    .update(icpcContests)
-    .set({ isFrozen: freeze, updatedAt: new Date() })
-    .where(eq(icpcContests.id, contest.id));
+  const currentPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
+  const approvedAt = freeze ? null : new Date().toISOString();
+  const approvedBy = freeze ? null : user.name || user.email;
+
+  await Promise.all([
+    db
+      .update(icpcContests)
+      .set({ isFrozen: freeze, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id)),
+    setKv(
+      blindHourKvKey(contest.id),
+      JSON.stringify({
+        ...currentPolicy,
+        unfreezeApprovedAt: approvedAt,
+        unfreezeApprovedBy: approvedBy,
+      }),
+    ),
+  ]);
 
   let djNote = "";
   if (!freeze && contest.domjudgeContestId) {
@@ -42,8 +61,43 @@ export async function toggleScoreboardFreezeAction(
   return {
     ok: true,
     isFrozen: freeze,
+    unfreezeApprovedAt: approvedAt,
     message: freeze
-      ? "Blind Hour enabled — scoreboard frozen."
-      : `Scoreboard unfrozen${djNote}.`,
+      ? "Blind Hour enabled — scoreboard frozen until explicitly approved."
+      : `Unfreeze approved — scoreboard is now live${djNote}.`,
+  };
+}
+
+export async function setBlindHourApprovalSettingAction(
+  slug: string,
+  requireUnfreezeApproval: boolean,
+): Promise<
+  | { ok: true; requireUnfreezeApproval: boolean; message: string }
+  | { ok: false; error: string }
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const currentPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
+  await setKv(
+    blindHourKvKey(contest.id),
+    JSON.stringify({
+      ...currentPolicy,
+      requireUnfreezeApproval: Boolean(requireUnfreezeApproval),
+    }),
+  );
+
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  return {
+    ok: true,
+    requireUnfreezeApproval: Boolean(requireUnfreezeApproval),
+    message: requireUnfreezeApproval
+      ? "Blind Hour approval lock ON — scoreboard stays frozen until an admin approves unfreezing."
+      : "Blind Hour approval lock OFF — scoreboard auto-unfreezes when the contest ends.",
   };
 }

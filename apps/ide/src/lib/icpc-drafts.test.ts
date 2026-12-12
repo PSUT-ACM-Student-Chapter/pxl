@@ -2,7 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   clearIcpcDraft,
+  icpcContestRootFolder,
   icpcDraftKey,
+  icpcProblemFolderPath,
   loadIcpcDraft,
   MAX_ICPC_DRAFT_CHARS,
   saveIcpcDraft,
@@ -22,6 +24,12 @@ function memoryStorage() {
 }
 
 describe("icpc-drafts", () => {
+  it("builds clean per-contest and per-problem folder paths", () => {
+    assert.equal(icpcContestRootFolder("Winter 2026!"), "winter-2026");
+    assert.equal(icpcProblemFolderPath("Winter 2026!", "c"), "winter-2026/C");
+    assert.equal(icpcProblemFolderPath("///", ""), "icpc/A");
+  });
+
   it("isolates drafts by contest slug, problem ID, and language", () => {
     const store = memoryStorage();
     assert.equal(icpcDraftKey("Winter-2026", "prob-a", "CPP"), "pxl-ide:icpc-draft:winter-2026:prob-a:cpp");

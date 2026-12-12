@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { detectNewScoreboardSolves, extractRecentSolves } from "@/lib/icpc-ticker";
-import { toggleScoreboardFreezeAction } from "./actions";
+import { setBlindHourApprovalSettingAction, toggleScoreboardFreezeAction } from "./actions";
 
 type ScoreboardProblem = {
   id: string;
@@ -38,6 +38,8 @@ type ScoreboardApiResponse = {
   endsAt?: string;
   freezeMinutesBeforeEnd?: number;
   freezeStartsAt?: string | null;
+  requireUnfreezeApproval?: boolean;
+  awaitingUnfreezeApproval?: boolean;
   isFrozen?: boolean;
   problems?: ScoreboardProblem[];
   rows?: ScoreboardRow[];
@@ -60,6 +62,7 @@ export function ProjectorScoreboardClient({
   isStaffViewer = false,
   initialStatus,
   initialFrozen,
+  initialRequireUnfreezeApproval = true,
   freezeMinutesBeforeEnd = 60,
   startsAt,
   endsAt,
@@ -72,6 +75,7 @@ export function ProjectorScoreboardClient({
   isStaffViewer?: boolean;
   initialStatus: string;
   initialFrozen: boolean;
+  initialRequireUnfreezeApproval?: boolean;
   freezeMinutesBeforeEnd?: number;
   startsAt: string;
   endsAt: string;
@@ -80,6 +84,8 @@ export function ProjectorScoreboardClient({
   const [rows, setRows] = useState<ScoreboardRow[]>([]);
   const [status, setStatus] = useState(initialStatus);
   const [isFrozen, setIsFrozen] = useState(initialFrozen);
+  const [requireApproval, setRequireApproval] = useState(initialRequireUnfreezeApproval);
+  const [awaitingApproval, setAwaitingApproval] = useState(false);
   const [freezeMin, setFreezeMin] = useState(freezeMinutesBeforeEnd);
   const [previewFrozen, setPreviewFrozen] = useState(false);
   const [freezeFlash, setFreezeFlash] = useState<string | null>(null);
@@ -162,6 +168,12 @@ export function ProjectorScoreboardClient({
           if (data.status === "archived") stopped = true;
         }
         if (typeof data.isFrozen === "boolean") setIsFrozen(data.isFrozen);
+        if (typeof data.requireUnfreezeApproval === "boolean") {
+          setRequireApproval(data.requireUnfreezeApproval);
+        }
+        if (typeof data.awaitingUnfreezeApproval === "boolean") {
+          setAwaitingApproval(data.awaitingUnfreezeApproval);
+        }
         if (typeof data.freezeMinutesBeforeEnd === "number") {
           setFreezeMin(data.freezeMinutesBeforeEnd);
         }
@@ -326,32 +338,68 @@ export function ProjectorScoreboardClient({
             </button>
           )}
           {canManageFreeze && !projectorKey && (
-            <button
-              type="button"
-              disabled={freezePending}
-              onClick={() => {
-                startFreezeTransition(async () => {
-                  try {
-                    const res = await toggleScoreboardFreezeAction(slug, !isFrozen);
-                    if (res.ok) {
-                      setIsFrozen(res.isFrozen);
-                      setFreezeFlash(res.message);
-                    } else {
-                      setFreezeFlash(res.error);
+            <>
+              <button
+                type="button"
+                disabled={freezePending}
+                onClick={() => {
+                  startFreezeTransition(async () => {
+                    try {
+                      const res = await setBlindHourApprovalSettingAction(slug, !requireApproval);
+                      if (res.ok) {
+                        setRequireApproval(res.requireUnfreezeApproval);
+                        setFreezeFlash(res.message);
+                      } else {
+                        setFreezeFlash(res.error);
+                      }
+                    } catch {
+                      setFreezeFlash("Network error updating Blind Hour approval setting.");
                     }
-                  } catch {
-                    setFreezeFlash("Network error updating Blind Hour freeze state.");
-                  }
-                });
-              }}
-              className={`rounded border px-3 py-2 font-mono text-xs font-bold transition-colors disabled:opacity-45 ${
-                isFrozen
-                  ? "border-amber-400 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35"
-                  : "border-sky-400 bg-sky-500/25 text-sky-100 hover:bg-sky-500/35"
-              }`}
-            >
-              {freezePending ? "SAVING…" : isFrozen ? "☀ UNFREEZE" : "❄ FREEZE NOW"}
-            </button>
+                  });
+                }}
+                title="When ON, the scoreboard stays frozen after Blind Hour ends until an admin explicitly approves unfreezing"
+                className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors disabled:opacity-45 ${
+                  requireApproval
+                    ? "border-violet-400/70 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30"
+                    : "border-slate-600 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {requireApproval ? "🔒 UNFREEZE APPROVAL: ON" : "🔓 UNFREEZE APPROVAL: OFF"}
+              </button>
+              <button
+                type="button"
+                disabled={freezePending}
+                onClick={() => {
+                  startFreezeTransition(async () => {
+                    try {
+                      const res = await toggleScoreboardFreezeAction(slug, !isFrozen);
+                      if (res.ok) {
+                        setIsFrozen(res.isFrozen);
+                        if (!res.isFrozen) setAwaitingApproval(false);
+                        setFreezeFlash(res.message);
+                      } else {
+                        setFreezeFlash(res.error);
+                      }
+                    } catch {
+                      setFreezeFlash("Network error updating Blind Hour freeze state.");
+                    }
+                  });
+                }}
+                className={`rounded border px-3 py-2 font-mono text-xs font-bold transition-colors disabled:opacity-45 ${
+                  isFrozen
+                    ? "border-amber-400 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35"
+                    : "border-sky-400 bg-sky-500/25 text-sky-100 hover:bg-sky-500/35"
+                }`}
+              >
+                {freezePending
+                  ? "SAVING…"
+                  : isFrozen
+                    ? awaitingApproval || requireApproval
+                      ? "☀ APPROVE & UNFREEZE"
+                      : "☀ UNFREEZE"
+                    : "❄ FREEZE NOW"}
+              </button>
+            </>
           )}
           <button
             type="button"

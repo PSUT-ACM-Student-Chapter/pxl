@@ -2,11 +2,13 @@ import { asc, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { blindHourKvKey, evaluateBlindHourState, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
 import { areIcpcStatementsOpen, computeManualScoreboard, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+import { getKv } from "@/lib/kv";
 
 export function OPTIONS(request: Request) {
   return ideOptionsResponse(request, "GET, OPTIONS");
@@ -54,23 +56,27 @@ export async function GET(
 
   const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
   const nowMs = Date.now();
-  const freezeMinutes = Math.max(0, contest.freezeMinutesBeforeEnd);
-  const freezeStartsAtMs =
-    freezeMinutes > 0 ? contest.endsAt.getTime() - freezeMinutes * 60_000 : null;
-  const inBlindHourWindow =
-    contest.status === "running" &&
-    freezeStartsAtMs !== null &&
-    nowMs >= freezeStartsAtMs &&
-    nowMs < contest.endsAt.getTime();
-  const effectiveFrozen = contest.isFrozen || inBlindHourWindow;
+  const blindHourPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
+  const bh = evaluateBlindHourState({
+    contestStatus: contest.status,
+    isFrozenFlag: contest.isFrozen,
+    endsAtMs: contest.endsAt.getTime(),
+    freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+    policy: blindHourPolicy,
+    nowMs,
+  });
+  const freezeStartsAtMs = bh.freezeStartsAtMs;
+  const effectiveFrozen = bh.isEffectivelyFrozen;
 
   const meta = {
     serverNowMs: nowMs,
     status: contest.status,
     startsAt: contest.startsAt.toISOString(),
     endsAt: contest.endsAt.toISOString(),
-    freezeMinutesBeforeEnd: freezeMinutes,
+    freezeMinutesBeforeEnd: Math.max(0, contest.freezeMinutesBeforeEnd),
     freezeStartsAt: freezeStartsAtMs !== null ? new Date(freezeStartsAtMs).toISOString() : null,
+    requireUnfreezeApproval: blindHourPolicy.requireUnfreezeApproval,
+    awaitingUnfreezeApproval: bh.awaitingUnfreezeApproval,
   };
 
   if (!isStaff && !contestStarted) {

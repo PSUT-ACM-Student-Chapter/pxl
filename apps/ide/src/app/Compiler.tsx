@@ -27,6 +27,7 @@ import {
   type WorkspaceStorageKeys,
 } from "@/lib/arena-target";
 import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
+import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts";
 import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
@@ -1961,6 +1962,45 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: prevCode } : f)));
               },
             });
+          }}
+          onSyncProblemFolders={(contestSlug, letters) => {
+            if (letters.length === 0) return;
+            const root = icpcContestRootFolder(contestSlug);
+            const needed = [root, ...letters.map((l) => icpcProblemFolderPath(contestSlug, l))];
+            setFolders((prev) => {
+              const existing = new Set(prev);
+              const missing = needed.filter((p) => !existing.has(p));
+              return missing.length > 0 ? [...prev, ...missing] : prev;
+            });
+          }}
+          onOpenProblemFolder={(contestSlug, letter) => {
+            const root = icpcContestRootFolder(contestSlug);
+            const folderPath = icpcProblemFolderPath(contestSlug, letter);
+            setFolders((prev) => {
+              const next = [...prev];
+              if (!next.includes(root)) next.push(root);
+              if (!next.includes(folderPath)) next.push(folderPath);
+              return next.length === prev.length ? prev : next;
+            });
+            const existingInFolder = files.find((f) => f.folder === folderPath);
+            if (existingInFolder) {
+              setActiveId(existingInFolder.id);
+              setOpenTabs((tabs) =>
+                tabs.includes(existingInFolder.id) ? tabs : [...tabs, existingInFolder.id],
+              );
+              return;
+            }
+            if (files.length >= MAX_FILES) return;
+            const lang: Language = file?.language ?? "cpp";
+            const created = blank(
+              lang,
+              letter.trim().toUpperCase() || "solution",
+              defaultStarterFor(templates, lang),
+              folderPath,
+            );
+            setFiles((prev) => [...prev, created]);
+            setOpenTabs((tabs) => [...tabs, created.id]);
+            setActiveId(created.id);
           }}
           onLoadSample={(input, expected, runNow) => {
             if (!file) {

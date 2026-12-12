@@ -85,6 +85,8 @@ export function IcpcCockpit({
   currentFileName,
   onLoadSample,
   onRestoreCode,
+  onSyncProblemFolders,
+  onOpenProblemFolder,
   onRestrictionsChange,
   onDisconnect,
 }: {
@@ -95,6 +97,8 @@ export function IcpcCockpit({
   currentFileName: string | null;
   onLoadSample: (input: string, expected: string, runNow?: boolean) => void;
   onRestoreCode?: (code: string) => void;
+  onSyncProblemFolders?: (contestSlug: string, letters: string[]) => void;
+  onOpenProblemFolder?: (contestSlug: string, letter: string) => void;
   onRestrictionsChange?: (restrictions: Partial<IdeContestRestrictions> | null) => void;
   onDisconnect: () => void;
 }) {
@@ -603,6 +607,25 @@ export function IcpcCockpit({
     };
   }, [drawer, arenaOrigin, creds, sessionExpired]);
 
+  const syncFoldersRef = useRef(onSyncProblemFolders);
+  useEffect(() => {
+    syncFoldersRef.current = onSyncProblemFolders;
+  }, [onSyncProblemFolders]);
+
+  const syncedFolderKeyRef = useRef<string>("");
+  const problemLettersKey = state?.problems.map((p) => p.letter).join(",") ?? "";
+  useEffect(() => {
+    if (!problemLettersKey) return;
+    const key = `${creds.slug}:${problemLettersKey}`;
+    if (syncedFolderKeyRef.current === key) return;
+    syncedFolderKeyRef.current = key;
+    const letters = problemLettersKey.split(",").filter(Boolean);
+    const t = setTimeout(() => {
+      syncFoldersRef.current?.(creds.slug, letters);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [creds.slug, problemLettersKey]);
+
   // Per-problem local draft auto-save (keyed by contest + problem + language).
   // Tracks the active (slug, problemId, language) key so switching problems never clobbers
   // the newly selected problem's saved draft with the previous problem's editor buffer.
@@ -898,6 +921,7 @@ export function IcpcCockpit({
                   onClick={() => {
                     setSelectedProblemId(p.id);
                     setConfirmResubmit(false);
+                    onOpenProblemFolder?.(creds.slug, p.letter);
                   }}
                   title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}`}
                   className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-xs font-bold transition-colors ${statusRing} ${

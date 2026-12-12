@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
+import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
+import { getKv } from "@/lib/kv";
 import { ProjectorScoreboardClient } from "./ProjectorScoreboardClient";
 
 export const metadata: Metadata = { title: "Projector Scoreboard · PXL Arena" };
@@ -36,6 +38,8 @@ export default async function IcpcProjectorScoreboardPage({
     canManageFreeze = await hasAnyIcpcPermission(user, ["icpc.manage"], contest.id);
   }
 
+  const blindHourPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
+
   return (
     <ProjectorScoreboardClient
       slug={contest.slug}
@@ -46,6 +50,7 @@ export default async function IcpcProjectorScoreboardPage({
       isStaffViewer={isStaffViewer}
       initialStatus={contest.status}
       initialFrozen={contest.isFrozen}
+      initialRequireUnfreezeApproval={blindHourPolicy.requireUnfreezeApproval}
       freezeMinutesBeforeEnd={contest.freezeMinutesBeforeEnd}
       startsAt={contest.startsAt.toISOString()}
       endsAt={contest.endsAt.toISOString()}
