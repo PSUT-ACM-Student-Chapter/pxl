@@ -5,6 +5,8 @@ import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { listRealJudgehosts } from "@/lib/icpc-health";
+import { evaluateDomjudgeOpsAlerts } from "@/lib/icpc-ops-alerts";
+import { notifyIcpcStaffDomjudgeAlert } from "@/lib/icpc-staff-notify";
 
 export async function GET(
   _request: Request,
@@ -61,6 +63,7 @@ export async function GET(
   let domjudgeOk = false;
   let clarsOk = false;
   let hostsOk = false;
+  let telemetryError = false;
 
   const dj = getDomjudgeClient();
   const djContestId = contest.domjudgeContestId?.trim() || null;
@@ -79,6 +82,8 @@ export async function GET(
       const real = listRealJudgehosts(hostsRes.value, nowMs / 1000);
       activeJudgehosts = real.filter((h) => h.online).length;
       totalJudgehosts = real.length;
+    } else {
+      telemetryError = true;
     }
 
     if (clarsRes.status === "fulfilled") {
@@ -92,6 +97,8 @@ export async function GET(
           if (!claimedClarIds.has(c.id)) unclaimedClars++;
         }
       }
+    } else {
+      telemetryError = true;
     }
 
     if (subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
@@ -108,7 +115,31 @@ export async function GET(
           }
         }
       }
+    } else if (contest.status === "running") {
+      telemetryError = true;
     }
+  }
+
+  const evalRes = evaluateDomjudgeOpsAlerts({
+    configured: Boolean(dj),
+    ok: domjudgeOk,
+    hostsOk,
+    activeJudgehosts,
+    totalJudgehosts,
+    pendingSubmissions,
+    oldestPendingSec,
+    contestStatus: contest.status,
+    telemetryError,
+    domjudgeContestLinked: Boolean(djContestId),
+  });
+
+  if (evalRes.alerts.some((a) => a.severity === "critical")) {
+    void notifyIcpcStaffDomjudgeAlert({
+      contestId: contest.id,
+      slug: contest.slug,
+      contestTitle: contest.title,
+      alerts: evalRes.alerts,
+    });
   }
 
   return Response.json(
@@ -129,12 +160,16 @@ export async function GET(
       },
       teamsOnlineCount,
       domjudge: {
+        configured: Boolean(dj),
         ok: domjudgeOk,
         hostsOk,
         activeJudgehosts,
         totalJudgehosts,
         pendingSubmissions,
         oldestPendingSec,
+        telemetryError,
+        pressure: evalRes.pressure,
+        alerts: evalRes.alerts,
       },
     },
     { headers: { "Cache-Control": "no-store" } },

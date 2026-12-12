@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { DomjudgeOpsAlertsBanner } from "@/components/DomjudgeOpsAlertsBanner";
 import { PushToggle } from "@/components/PushToggle";
+import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
+import type { DomjudgeOpsAlert, DomjudgePressure } from "@/lib/icpc-ops-alerts";
 
 type AdminLiveTelemetry = {
   contest: { status: string; isFrozen: boolean };
@@ -16,6 +19,8 @@ type AdminLiveTelemetry = {
     totalJudgehosts: number;
     pendingSubmissions: number;
     oldestPendingSec: number;
+    pressure: DomjudgePressure;
+    alerts: DomjudgeOpsAlert[];
   };
 };
 
@@ -36,6 +41,8 @@ export function AdminLiveBar({
 }) {
   const [live, setLive] = useState<AdminLiveTelemetry | null>(null);
   const [showPush, setShowPush] = useState(false);
+  const seenCriticalRef = useRef<Set<string>>(new Set());
+  const flashCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,6 +64,22 @@ export function AdminLiveBar({
           const dj = d.domjudge;
           const contestState = d.contest;
           const balloons = d.balloonSummary;
+          const nextAlerts = Array.isArray(dj.alerts) ? dj.alerts : [];
+          const criticalAlerts = nextAlerts.filter((a) => a.severity === "critical");
+          const newlyCritical = criticalAlerts.filter((a) => !seenCriticalRef.current.has(a.code));
+          seenCriticalRef.current = new Set(criticalAlerts.map((a) => a.code));
+
+          if (newlyCritical.length > 0) {
+            flashCleanupRef.current?.();
+            flashCleanupRef.current = triggerHubVisualFlash("wrong");
+            playHubChime("wrong");
+            sendStaffOsNotification(
+              `🚨 DOMjudge Alert — ${newlyCritical[0].title}`,
+              newlyCritical[0].detail,
+              `icpc-dj-alert-${slug}`,
+            );
+          }
+
           setLive((prev) => ({
             contest: contestState,
             unansweredClars: d.clarsOk ? (d.unansweredClars ?? 0) : (prev?.unansweredClars ?? 0),
@@ -69,6 +92,8 @@ export function AdminLiveBar({
               totalJudgehosts: dj.hostsOk ? dj.totalJudgehosts : (prev?.domjudge.totalJudgehosts ?? initialTotalJudgehosts),
               pendingSubmissions: dj.ok ? dj.pendingSubmissions : (prev?.domjudge.pendingSubmissions ?? initialPendingSubmissions),
               oldestPendingSec: dj.ok ? dj.oldestPendingSec : (prev?.domjudge.oldestPendingSec ?? 0),
+              pressure: dj.pressure ?? "ok",
+              alerts: nextAlerts,
             },
           }));
         }
@@ -99,6 +124,8 @@ export function AdminLiveBar({
       cancelled = true;
       loopGen++;
       if (timerId !== undefined) clearTimeout(timerId);
+      flashCleanupRef.current?.();
+      flashCleanupRef.current = null;
       document.removeEventListener("visibilitychange", onVisChange);
     };
   }, [slug, initialActiveJudgehosts, initialTotalJudgehosts, initialPendingSubmissions]);
@@ -109,6 +136,9 @@ export function AdminLiveBar({
   const activeHosts = live?.domjudge.activeJudgehosts ?? initialActiveJudgehosts;
   const totalHosts = live?.domjudge.totalJudgehosts ?? initialTotalJudgehosts;
   const pendingSubs = live?.domjudge.pendingSubmissions ?? initialPendingSubmissions;
+  const oldestPendingSec = live?.domjudge.oldestPendingSec ?? 0;
+  const pressure = live?.domjudge.pressure ?? "ok";
+  const alerts = live?.domjudge.alerts ?? [];
   const teamsOnline = live?.teamsOnlineCount ?? null;
   const domjudgeDown = live !== null && !live.domjudge.ok;
 
@@ -118,12 +148,20 @@ export function AdminLiveBar({
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`border px-1.5 py-0.5 text-[10px] font-bold ${
-              domjudgeDown
-                ? "border-signal bg-signal/15 text-signal"
-                : "border-acm/60 bg-acm/10 text-acm-dark"
+              domjudgeDown || pressure === "critical"
+                ? "border-signal bg-signal/15 text-signal animate-pulse"
+                : pressure === "tight"
+                  ? "border-amber bg-amber/20 text-ink"
+                  : "border-acm/60 bg-acm/10 text-acm-dark"
             }`}
           >
-            {domjudgeDown ? "● DOMJUDGE ERROR" : "● LIVE OPS"}
+            {domjudgeDown
+              ? "● DOMJUDGE ERROR"
+              : pressure === "critical"
+                ? "● CRITICAL LOAD"
+                : pressure === "tight"
+                  ? "● HIGH LOAD"
+                  : "● LIVE OPS"}
           </span>
           <Link
             href={`/icpc/${slug}/judge`}
@@ -145,11 +183,28 @@ export function AdminLiveBar({
           >
             BALLOONS: {unclaimedBalloons} waiting
           </Link>
-          <span className="border border-line/30 bg-surface px-2 py-0.5 text-ink/80">
+          <span
+            className={`border px-2 py-0.5 ${
+              activeHosts === 0 && totalHosts > 0
+                ? "border-signal bg-signal/15 text-signal font-bold"
+                : totalHosts > 1 && activeHosts < totalHosts
+                  ? "border-amber bg-amber/15 text-ink font-bold"
+                  : "border-line/30 bg-surface text-ink/80"
+            }`}
+          >
             HOSTS: {activeHosts}/{totalHosts}
           </span>
-          <span className="border border-line/30 bg-surface px-2 py-0.5 text-ink/80">
+          <span
+            className={`border px-2 py-0.5 ${
+              pendingSubs >= 20 || oldestPendingSec >= 60
+                ? "border-signal bg-signal/15 text-signal font-bold animate-pulse"
+                : pendingSubs >= 8 || oldestPendingSec >= 20
+                  ? "border-amber bg-amber/15 text-ink font-bold"
+                  : "border-line/30 bg-surface text-ink/80"
+            }`}
+          >
             QUEUE: {pendingSubs}
+            {pendingSubs > 0 && oldestPendingSec > 0 ? ` (${oldestPendingSec}s)` : ""}
           </span>
           {teamsOnline !== null && (
             <span className="border border-line/30 bg-surface px-2 py-0.5 text-ink/80">
@@ -167,6 +222,7 @@ export function AdminLiveBar({
           </button>
         )}
       </div>
+      <DomjudgeOpsAlertsBanner alerts={alerts} />
       {showPush && pushPublicKey && <PushToggle publicKey={pushPublicKey} />}
     </div>
   );

@@ -1,6 +1,7 @@
 import "server-only";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db, icpcStaff, users } from "@/db";
+import { formatDeskLabel, type DomjudgeOpsAlert } from "./icpc-ops-alerts";
 import { notifyMany } from "./notify";
 
 /**
@@ -48,6 +49,8 @@ export async function notifyIcpcJudgesNewClarification(input: {
   contestTitle: string;
   clarificationId: string;
   teamName: string;
+  lab?: string | null;
+  seat?: string | null;
   problemLetter: string | null;
   text: string;
 }): Promise<void> {
@@ -56,11 +59,13 @@ export async function notifyIcpcJudgesNewClarification(input: {
     if (recipientIds.length === 0) return;
 
     const topic = input.problemLetter ? `Problem ${input.problemLetter}` : "General";
+    const desk = formatDeskLabel(input.lab, input.seat);
+    const teamLabel = desk ? `${input.teamName} (${desk})` : input.teamName;
     const snippet = input.text.length > 160 ? `${input.text.slice(0, 160)}…` : input.text;
 
     await notifyMany(recipientIds, {
       category: "admin_ops",
-      title: `❓ Clarification (${topic}) — ${input.teamName}`,
+      title: `❓ Clarification (${topic}) — ${teamLabel}`,
       body: `${snippet}\n[${input.contestTitle}]`,
       url: `/icpc/${encodeURIComponent(input.slug)}/judge`,
       dedupeKey: `icpc:clar:${input.contestId}:${input.clarificationId}`,
@@ -72,6 +77,47 @@ export async function notifyIcpcJudgesNewClarification(input: {
     });
   } catch (err) {
     console.error("[icpc] notifyIcpcJudgesNewClarification failed:", err);
+  }
+}
+
+/**
+ * Push + in-app alert to contest admins & judges when DOMjudge enters a critical state
+ * (unreachable, 0 active judgehosts, submissions stuck >= 60s, or queue >= 20).
+ * Deduplicated per alert code in 5-minute windows so frequent live polls never spam staff.
+ */
+export async function notifyIcpcStaffDomjudgeAlert(input: {
+  contestId: string;
+  slug: string;
+  contestTitle: string;
+  alerts: readonly DomjudgeOpsAlert[];
+}): Promise<void> {
+  const critical = input.alerts.filter((a) => a.severity === "critical");
+  if (critical.length === 0) return;
+  try {
+    const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge"]);
+    if (recipientIds.length === 0) return;
+
+    const primary = critical[0];
+    const windowBucket = Math.floor(Date.now() / (5 * 60_000));
+    const codesKey = critical
+      .map((a) => a.code)
+      .sort()
+      .join(",");
+
+    await notifyMany(recipientIds, {
+      category: "admin_ops",
+      title: `🚨 DOMjudge Alert — ${primary.title}`,
+      body: `${primary.detail}${critical.length > 1 ? ` (+${critical.length - 1} more issue(s))` : ""}\n[${input.contestTitle}]`,
+      url: `/icpc/${encodeURIComponent(input.slug)}/admin`,
+      dedupeKey: `icpc:dj-alert:${input.contestId}:${codesKey}:${windowBucket}`,
+      onlyChannels: ["in_app"],
+      critical: true,
+      skipRateLimit: true,
+      pushTag: `icpc-dj-alert-${input.slug}`,
+      pushRequireInteraction: true,
+    });
+  } catch (err) {
+    console.error("[icpc] notifyIcpcStaffDomjudgeAlert failed:", err);
   }
 }
 

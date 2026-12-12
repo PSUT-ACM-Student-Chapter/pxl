@@ -25,7 +25,7 @@ export async function GET(
     return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
-  const data = await loadJudgeConsoleData(contest, { canManage });
+  const data = await loadJudgeConsoleData(contest, { canManage, notifyCritical: true });
   return Response.json(
     {
       ok: true,
