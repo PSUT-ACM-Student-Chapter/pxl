@@ -23,6 +23,52 @@ export type IdeContestEventType = (typeof IDE_CONTEST_EVENT_TYPES)[number];
 export type IdeContestSeverity = "info" | "low" | "medium" | "high" | "critical";
 export type IdeContestVerdict = "green" | "yellow" | "red";
 
+/** Configurable PXL IDE features that admins or judges can disable during Contest Mode. */
+export type IdeContestRestrictions = {
+  disableShare: boolean;
+  disableUpload: boolean;
+  disableDownload: boolean;
+  disableTemplates: boolean;
+  disableExternalPaste: boolean;
+  disablePresent: boolean;
+};
+
+export const DEFAULT_IDE_CONTEST_RESTRICTIONS: IdeContestRestrictions = {
+  disableShare: true,
+  disableUpload: true,
+  disableDownload: false,
+  disableTemplates: false,
+  disableExternalPaste: false,
+  disablePresent: false,
+};
+
+export const IDE_RESTRICTION_OPTIONS: ReadonlyArray<{
+  key: keyof IdeContestRestrictions;
+  label: string;
+  hint: string;
+}> = [
+  { key: "disableShare", label: "Disable Share & Live Rooms", hint: "Hides Share button, Alt+S, snapshot links & multi-user rooms" },
+  { key: "disableUpload", label: "Disable File Upload", hint: "Blocks uploading local .cpp/.java/.py files and drag-and-drop" },
+  { key: "disableDownload", label: "Disable File Download", hint: "Blocks downloading source files from the IDE" },
+  { key: "disableTemplates", label: "Disable Templates", hint: "Locks custom templates tab & template save/reset" },
+  { key: "disableExternalPaste", label: "Block External Paste", hint: "Prevents pasting code copied outside PXL IDE (internal copy/paste still works)" },
+  { key: "disablePresent", label: "Disable Presentation Mode", hint: "Hides Presentation Mode button & Alt+P" },
+];
+
+export function normalizeIdeRestrictions(raw: Partial<IdeContestRestrictions> | null | undefined): IdeContestRestrictions {
+  return {
+    disableShare: typeof raw?.disableShare === "boolean" ? raw.disableShare : DEFAULT_IDE_CONTEST_RESTRICTIONS.disableShare,
+    disableUpload: typeof raw?.disableUpload === "boolean" ? raw.disableUpload : DEFAULT_IDE_CONTEST_RESTRICTIONS.disableUpload,
+    disableDownload: typeof raw?.disableDownload === "boolean" ? raw.disableDownload : DEFAULT_IDE_CONTEST_RESTRICTIONS.disableDownload,
+    disableTemplates: typeof raw?.disableTemplates === "boolean" ? raw.disableTemplates : DEFAULT_IDE_CONTEST_RESTRICTIONS.disableTemplates,
+    disableExternalPaste:
+      typeof raw?.disableExternalPaste === "boolean"
+        ? raw.disableExternalPaste
+        : DEFAULT_IDE_CONTEST_RESTRICTIONS.disableExternalPaste,
+    disablePresent: typeof raw?.disablePresent === "boolean" ? raw.disablePresent : DEFAULT_IDE_CONTEST_RESTRICTIONS.disablePresent,
+  };
+}
+
 export type IdeContestEventMeta = {
   chars?: number;
   lines?: number;

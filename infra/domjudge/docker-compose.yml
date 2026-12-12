@@ -1,0 +1,157 @@
+# Self-hosted DOMjudge (ICPC Contest Judge) for PXL Arena.
+# Deploy as a Docker Compose resource inside Coolify on the internal `coolify` network.
+# Arena connects to `domserver` internally via DOMJUDGE_API_URL=http://domserver/api/v4
+# (or http://pxl-domserver/api/v4 if custom network aliases are preserved).
+#
+# Pulls official prebuilt pinned DOMjudge images directly (zero VPS builds).
+#
+# Required environment variables in Coolify:
+#   DOMJUDGE_DB_PASSWORD        — strong random password for MariaDB user `domjudge`
+#   DOMJUDGE_DB_ROOT_PASSWORD   — strong random password for MariaDB root
+#   DOMJUDGE_JUDGEDAEMON_PASS   — password from `domserver`'s /opt/domjudge/domserver/etc/restapi.secret
+#                                 (read once after first boot, then redeploy so judgehost-1 connects)
+#   JUDGE_FORWARDAUTH_SECRET    — shared secret (16+ hex chars, same as on `arena-prod`) authenticating
+#                                 Traefik ForwardAuth calls to Arena's /api/judge-auth/verify
+
+services:
+  domjudge-db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 1g
+    command:
+      - --max-connections=300
+      - --max-allowed-packet=512M
+      - --innodb-log-file-size=256M
+      - --innodb-buffer-pool-size=512M
+    environment:
+      - MARIADB_ROOT_PASSWORD=${DOMJUDGE_DB_ROOT_PASSWORD}
+      - MARIADB_USER=domjudge
+      - MARIADB_PASSWORD=${DOMJUDGE_DB_PASSWORD}
+      - MARIADB_DATABASE=domjudge
+    volumes:
+      - domjudge-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - domjudge-internal
+
+  domserver:
+    image: domjudge/domserver:9.0.1
+    restart: unless-stopped
+    depends_on:
+      domjudge-db:
+        condition: service_healthy
+    cpus: "1.5"
+    mem_limit: 1536m
+    environment:
+      - CONTAINER_TIMEZONE=Asia/Amman
+      - MYSQL_HOST=domjudge-db
+      - MYSQL_USER=domjudge
+      - MYSQL_DATABASE=domjudge
+      - MYSQL_PASSWORD=${DOMJUDGE_DB_PASSWORD}
+      - MYSQL_ROOT_PASSWORD=${DOMJUDGE_DB_ROOT_PASSWORD}
+      - FPM_MAX_CHILDREN=40
+      - TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+    volumes:
+      - domjudge-data:/opt/domjudge/domserver/webapp/var
+    expose:
+      - "80"
+    # Self-contained Traefik route for judge.psutacm.com gated by Arena ForwardAuth.
+    # Keep Coolify's Domains box on domserver EMPTY so Coolify doesn't create a second unprotected router.
+    labels:
+      - traefik.enable=true
+      - traefik.http.middlewares.pxl-judge-https.redirectscheme.scheme=https
+      - traefik.http.routers.pxl-judge-http.entryPoints=http
+      - traefik.http.routers.pxl-judge-http.rule=Host(`judge.psutacm.com`)
+      - traefik.http.routers.pxl-judge-http.middlewares=pxl-judge-https@docker
+      - traefik.http.middlewares.pxl-judge-auth.forwardauth.address=${JUDGE_FORWARDAUTH_URL:-http://pxl-arena-prod:3000/api/judge-auth/verify}?secret=${JUDGE_FORWARDAUTH_SECRET}
+      - traefik.http.middlewares.pxl-judge-auth.forwardauth.trustForwardHeader=true
+      - traefik.http.middlewares.pxl-judge-auth.forwardauth.authResponseHeaders=X-Forwarded-User,X-Arena-User-Email,X-Arena-User-Id
+      - traefik.http.routers.pxl-judge-https.entryPoints=https
+      - traefik.http.routers.pxl-judge-https.rule=Host(`judge.psutacm.com`)
+      - traefik.http.routers.pxl-judge-https.tls=true
+      - traefik.http.routers.pxl-judge-https.tls.certresolver=letsencrypt
+      - traefik.http.routers.pxl-judge-https.middlewares=pxl-judge-auth@docker
+      - traefik.http.routers.pxl-judge-https.service=pxl-judge-svc
+      - traefik.http.services.pxl-judge-svc.loadbalancer.server.port=80
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/api/v4/version >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      domjudge-internal:
+      coolify:
+        aliases:
+          - pxl-domserver
+
+  judgehost-1:
+    image: domjudge/judgehost:9.0.1
+    restart: unless-stopped
+    privileged: true
+    cgroup: host
+    depends_on:
+      domserver:
+        condition: service_healthy
+    hostname: pxl-judgehost-1
+    # Pin CPU & memory so 2 parallel judgehosts never starve Arena, Postgres, or Piston.
+    cpus: "1.5"
+    mem_limit: 1536m
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    environment:
+      - CONTAINER_TIMEZONE=Asia/Amman
+      - DOMSERVER_BASEURL=http://domserver/
+      - JUDGEDAEMON_USERNAME=judgehost
+      - JUDGEDAEMON_PASSWORD=${DOMJUDGE_JUDGEDAEMON_PASS}
+      - DAEMON_ID=0
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "[j]udgedaemon"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - domjudge-internal
+
+  judgehost-2:
+    image: domjudge/judgehost:9.0.1
+    restart: unless-stopped
+    privileged: true
+    cgroup: host
+    depends_on:
+      domserver:
+        condition: service_healthy
+    hostname: pxl-judgehost-2
+    cpus: "1.5"
+    mem_limit: 1536m
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    environment:
+      - CONTAINER_TIMEZONE=Asia/Amman
+      - DOMSERVER_BASEURL=http://domserver/
+      - JUDGEDAEMON_USERNAME=judgehost
+      - JUDGEDAEMON_PASSWORD=${DOMJUDGE_JUDGEDAEMON_PASS}
+      - DAEMON_ID=1
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "[j]udgedaemon"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - domjudge-internal
+
+volumes:
+  domjudge-db-data:
+  domjudge-data:
+
+networks:
+  domjudge-internal:
+    driver: bridge
+  coolify:
+    external: true

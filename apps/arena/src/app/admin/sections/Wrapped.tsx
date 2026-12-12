@@ -1,6 +1,7 @@
 import { desc, eq, sql } from "drizzle-orm";
 import Link from "next/link";
 import { db, wrappedCfRoster, wrappedDiscordStats, wrappedSnapshots } from "@/db";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { Window } from "@/components/Window";
 import { dateTimeFmt } from "@/components/format";
 import { getDiscordConfig } from "@/lib/discord";
@@ -177,9 +178,15 @@ export async function Wrapped({ year: requestedYear }: { year?: number }) {
                       {r.isExtra ? " ★" : ""}
                       {r.summary ? ` (${r.summary.uniqueSolves})` : r.syncError ? " !" : " …"}
                     </span>
-                    <button type="submit" className="border-l-2 border-line px-1.5 py-0.5 text-signal hover:bg-signal hover:text-white" title="Remove">
+                    <ConfirmButton
+                      title="REMOVE ROSTER HANDLE"
+                      message={`Remove "${r.handle}" from the ${year} Wrapped Codeforces roster?`}
+                      confirmLabel="REMOVE HANDLE"
+                      buttonTitle="Remove"
+                      className="border-l-2 border-line px-1.5 py-0.5 text-signal hover:bg-signal hover:text-white"
+                    >
                       ✕
-                    </button>
+                    </ConfirmButton>
                   </form>
                 ))}
               </div>

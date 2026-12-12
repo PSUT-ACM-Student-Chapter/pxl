@@ -1,7 +1,17 @@
 import "server-only";
 import { randomInt } from "node:crypto";
 import { and, count, eq, sql } from "drizzle-orm";
-import { dailySolves, db, purchases, quests, solves, users } from "@/db";
+import { catFeedings, dailySolves, db, purchases, quests, solves, users } from "@/db";
+import { CATS, type CatId } from "./cats";
+import {
+  catTreatById,
+  catUnlockById,
+  formatOutfitChoiceLabel,
+  isCatId,
+  isValidWardrobeChoice,
+  unlockedCatsFromOwned,
+  unlockedOutfitsFromOwned,
+} from "./cat-shop";
 import { levelFor } from "./level";
 import { holidaysOn, seasonOf } from "./look-fx";
 import { dayKey, longestStreak, TIME_ZONE, weekStart } from "./scoring";
@@ -23,18 +33,38 @@ export function shopCatalog(now = new Date()) {
 }
 export type CatalogItem = ReturnType<typeof shopCatalog>[number];
 
-/** Earned (all-time GP), spent, and what's left to spend. */
+/** Earned (all-time GP), spent (shop items + cat treats), and what's left to spend. */
 export async function wallet(userId: string) {
-  const [[earned], [spent]] = await Promise.all([
+  const [[earned], [spentItems], [spentTreats]] = await Promise.all([
     db.select({ n: sql<number>`coalesce(sum(${quests.gp}), 0)::int` }).from(quests).where(and(eq(quests.userId, userId), eq(quests.status, "solved"))),
     db.select({ n: sql<number>`coalesce(sum(${purchases.price}), 0)::int` }).from(purchases).where(eq(purchases.userId, userId)),
+    db.select({ n: sql<number>`coalesce(sum(${catFeedings.price}), 0)::int` }).from(catFeedings).where(eq(catFeedings.userId, userId)),
   ]);
-  return { earned: earned.n, spent: spent.n, balance: earned.n - spent.n };
+  const spent = spentItems.n + spentTreats.n;
+  return { earned: earned.n, spent, balance: earned.n - spent };
 }
 
 export async function ownedItems(userId: string) {
   const rows = await db.select({ itemId: purchases.itemId }).from(purchases).where(eq(purchases.userId, userId));
   return new Set(rows.map((r) => r.itemId));
+}
+
+/** Per-cat feeding count and most recent feeding timestamp for the Cat Shop UI. */
+export async function catFeedingStats(userId: string): Promise<Record<string, { count: number; lastFedAt: string | null }>> {
+  const rows = await db
+    .select({
+      catId: catFeedings.catId,
+      n: count(),
+      lastFedAt: sql<string | null>`max(${catFeedings.fedAt})::text`,
+    })
+    .from(catFeedings)
+    .where(eq(catFeedings.userId, userId))
+    .groupBy(catFeedings.catId);
+  const out: Record<string, { count: number; lastFedAt: string | null }> = {};
+  for (const r of rows) {
+    out[r.catId] = { count: r.n, lastFedAt: r.lastFedAt };
+  }
+  return out;
 }
 
 /** Where a member stands on every kind of goal (for locked items and their progress bars). */
@@ -76,11 +106,12 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 /** Spendable GP inside a shop transaction (after its per-member lock), so two tabs can't spend the same points. */
 async function lockedBalance(tx: Tx, userId: string) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shop:${userId}`}))`);
-  const [[earned], [spent]] = await Promise.all([
+  const [[earned], [spentItems], [spentTreats]] = await Promise.all([
     tx.select({ n: sql<number>`coalesce(sum(${quests.gp}), 0)::int` }).from(quests).where(and(eq(quests.userId, userId), eq(quests.status, "solved"))),
     tx.select({ n: sql<number>`coalesce(sum(${purchases.price}), 0)::int` }).from(purchases).where(eq(purchases.userId, userId)),
+    tx.select({ n: sql<number>`coalesce(sum(${catFeedings.price}), 0)::int` }).from(catFeedings).where(eq(catFeedings.userId, userId)),
   ]);
-  return earned.n - spent.n;
+  return earned.n - spentItems.n - spentTreats.n;
 }
 
 /**
@@ -123,6 +154,54 @@ export async function openPackage(userId: string): Promise<{ ok: true; message: 
     await tx.insert(purchases).values({ userId, itemId: item.id, price: PACKAGE_PRICE });
     return { ok: true as const, message: `${item.name}! It's yours.`, itemId: item.id };
   });
+}
+
+/** Buy a one-time Cat Shop unlock (premium outfit, special toy, or ultra-rare 4th/5th cat). */
+export async function buyCatUnlock(userId: string, itemId: string): Promise<Result> {
+  const item = catUnlockById(itemId);
+  if (!item) return { ok: false, error: "That cat item doesn't exist." };
+  return db.transaction(async (tx) => {
+    const balance = await lockedBalance(tx, userId);
+    const [owned] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.userId, userId), eq(purchases.itemId, itemId)));
+    if (owned) return { ok: false as const, error: "You already unlocked that!" };
+    if (balance < item.price) return { ok: false as const, error: `You need ${item.price - balance} more GP. Keep solving gitguds!` };
+    await tx.insert(purchases).values({ userId, itemId: item.id, price: item.price });
+    return {
+      ok: true as const,
+      message: item.kind === "cat" ? `${item.name} joined your cat crew!` : `${item.name} unlocked for your cats!`,
+    };
+  });
+}
+
+/** Buy a treat with GP and feed it to an unlocked cat (repeatable). */
+export async function feedCat(userId: string, catId: string, treatId: string): Promise<Result> {
+  if (!isCatId(catId)) return { ok: false, error: "Unknown kitty." };
+  const treat = catTreatById(treatId);
+  if (!treat) return { ok: false, error: "That treat isn't on the menu." };
+  return db.transaction(async (tx) => {
+    const balance = await lockedBalance(tx, userId);
+    const owned = await tx.select({ itemId: purchases.itemId }).from(purchases).where(eq(purchases.userId, userId));
+    const unlocked = unlockedCatsFromOwned(owned.map((o) => o.itemId));
+    if (!unlocked.includes(catId)) return { ok: false as const, error: `Unlock ${CATS[catId].name} in the Cat Shop first!` };
+    if (balance < treat.price) return { ok: false as const, error: `You need ${treat.price - balance} more GP for ${treat.name}.` };
+    await tx.insert(catFeedings).values({ userId, catId, treatId: treat.id, price: treat.price });
+    return { ok: true as const, message: treat.reaction(CATS[catId].name) };
+  });
+}
+
+/** Assign a personal outfit (or "random" / "none") to a specific cat in the member's wardrobe. */
+export async function assignCatOutfit(userId: string, catId: CatId, choice: string): Promise<Result> {
+  if (!isCatId(catId)) return { ok: false, error: "Unknown kitty." };
+  const owned = await ownedItems(userId);
+  const unlockedCats = unlockedCatsFromOwned(owned);
+  if (!unlockedCats.includes(catId)) return { ok: false, error: `Unlock ${CATS[catId].name} first!` };
+  const unlockedOutfits = unlockedOutfitsFromOwned(owned);
+  if (!isValidWardrobeChoice(choice, unlockedOutfits)) return { ok: false, error: "Unlock that outfit in the Cat Shop first." };
+  await db
+    .update(users)
+    .set({ catWardrobe: sql`${users.catWardrobe} || ${JSON.stringify({ [catId]: choice })}::jsonb` })
+    .where(eq(users.id, userId));
+  return { ok: true, message: `${CATS[catId].name} is now set to ${formatOutfitChoiceLabel(choice)}!` };
 }
 
 /** Put on (or take off, with itemId null) something you own. */

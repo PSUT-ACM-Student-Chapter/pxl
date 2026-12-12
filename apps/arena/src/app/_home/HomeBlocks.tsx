@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
+import { ConfirmModal } from "@/components/ConfirmButton";
+import { showUndoToast } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import {
   HOME_BLOCK_META,
@@ -11,6 +13,7 @@ import {
   sameHomeOrder,
   toggleHomeBlock,
 } from "@/lib/home-blocks";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
 import { resetMyHomeLayout, saveMyHomeLayout, setGlobalHomeLayout } from "./actions";
 
 export type HomeBlockEntry = {
@@ -41,6 +44,7 @@ export function HomeBlocks({
   const [dragging, setDragging] = useState<HomeBlockId | null>(null);
   const [over, setOver] = useState<HomeBlockId | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [pending, startTransition] = useTransition();
 
   const confirmedLayoutRef = useRef<HomeLayoutConfig>(initialLayout);
@@ -77,8 +81,15 @@ export function HomeBlocks({
         confirmedLayoutRef.current = res.layout;
         confirmedCustomizedRef.current = true;
         setNotice("saved your layout.");
-      } catch {
+      } catch (err) {
         if (seq !== reqSeqRef.current) return;
+        if (isStaleDeploymentError(err)) {
+          if (tryReloadForStaleDeployment()) return;
+          setLayout(confirmedLayoutRef.current);
+          setCustomized(confirmedCustomizedRef.current);
+          setNotice("a new version is live — reload the page to continue.");
+          return;
+        }
         setLayout(confirmedLayoutRef.current);
         setCustomized(confirmedCustomizedRef.current);
         setNotice("couldn't save layout — please try again.");
@@ -103,6 +114,7 @@ export function HomeBlocks({
   }
 
   function handleReset() {
+    const prevLayout = layout;
     const seq = ++reqSeqRef.current;
     setNotice(null);
     startTransition(async () => {
@@ -119,8 +131,25 @@ export function HomeBlocks({
         setClubDefault(res.layout);
         setCustomized(false);
         setNotice("reset to the global default.");
-      } catch {
+        showUndoToast({
+          message: "Home layout reset to global default.",
+          onUndo: async () => {
+            const undoRes = await saveMyHomeLayout(prevLayout);
+            if (!undoRes.ok) throw new Error(undoRes.error);
+            confirmedLayoutRef.current = undoRes.layout;
+            confirmedCustomizedRef.current = true;
+            setLayout(undoRes.layout);
+            setCustomized(true);
+            setNotice("restored your custom layout.");
+          },
+        });
+      } catch (err) {
         if (seq !== reqSeqRef.current) return;
+        if (isStaleDeploymentError(err)) {
+          if (tryReloadForStaleDeployment()) return;
+          setNotice("a new version is live — reload the page to continue.");
+          return;
+        }
         setNotice("couldn't reset layout — please try again.");
       }
     });
@@ -144,8 +173,13 @@ export function HomeBlocks({
         setClubDefault(res.layout);
         setCustomized(false);
         setNotice("saved as the global default for everyone.");
-      } catch {
+      } catch (err) {
         if (seq !== reqSeqRef.current) return;
+        if (isStaleDeploymentError(err)) {
+          if (tryReloadForStaleDeployment()) return;
+          setNotice("a new version is live — reload the page to continue.");
+          return;
+        }
         setNotice("couldn't save global layout — please try again.");
       }
     });
@@ -159,6 +193,17 @@ export function HomeBlocks({
 
   return (
     <div className="space-y-4">
+      <ConfirmModal
+        open={confirmReset}
+        title="RESET HOME LAYOUT"
+        message="Reset your personal home block order and hidden blocks back to the global default?"
+        confirmLabel="RESET LAYOUT"
+        onCancel={() => setConfirmReset(false)}
+        onConfirm={() => {
+          setConfirmReset(false);
+          handleReset();
+        }}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-ink/65" aria-live="polite">
           {pending
@@ -176,7 +221,7 @@ export function HomeBlocks({
             </button>
           )}
           {customized && (
-            <button type="button" onClick={handleReset} disabled={pending} className="chip">
+            <button type="button" onClick={() => setConfirmReset(true)} disabled={pending} className="chip">
               ↺ RESET
             </button>
           )}

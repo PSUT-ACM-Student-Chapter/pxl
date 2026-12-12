@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
-import type { NavGroup } from "@/lib/nav";
-import { MenuEntry, type NavItem } from "./Dropdown";
+import type { AccountSections, NavGroup } from "@/lib/nav";
+import { MenuEntry } from "./Dropdown";
 import { ThemeToggle } from "./ThemeToggle";
 
 const QUICK_LINKS = [
@@ -18,16 +18,20 @@ const QUICK_LINKS = [
 
 /**
  * Phones: the bottom bar's MORE tab opens this full-height sheet with quick
- * shortcuts, every section, your account, theme toggle, and search on top.
+ * shortcuts, every section, your account, committee tools, theme toggle, and search on top.
  * Opened by the "pxl:more" event; Escape, Android's back, ✕ or picking a link closes it.
  */
 export function MoreSheet({
   groups,
   account,
+  notificationsEnabled = false,
+  unreadNotifications = 0,
   theme = "system",
 }: {
   groups: NavGroup[];
-  account: NavItem[];
+  account: AccountSections | null;
+  notificationsEnabled?: boolean;
+  unreadNotifications?: number;
   theme?: "system" | "light" | "dark";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -41,9 +45,24 @@ export function MoreSheet({
   // A link inside (or the browser) changed the page: close.
   useEffect(() => dialog.current?.close(), [pathname]);
 
-  const allowedHrefs = new Set([...groups.flatMap((g) => g.items.map((i) => i.href)), ...account.map((i) => i.href)]);
+  const accountFlat = account ? [account.profile, ...account.personal, ...account.committee] : [];
+  const allowedHrefs = new Set([
+    ...groups.flatMap((g) => g.items.map((i) => i.href)),
+    ...accountFlat.map((i) => i.href),
+    ...(notificationsEnabled ? ["/notifications"] : []),
+  ]);
   const quickLinks = QUICK_LINKS.filter((q) => allowedHrefs.has(q.href));
-  const sections = [...groups.map((g) => ({ title: `${g.icon} ${g.label}`, items: g.items })), ...(account.length ? [{ title: "☺ you", items: account }] : [])];
+  const personalWithProfile = account
+    ? [
+        account.profile,
+        ...account.personal.filter((i) => i.href !== account.profile.href),
+      ]
+    : [];
+  const sections = [
+    ...groups.map((g) => ({ title: `${g.icon} ${g.label}`, items: g.items })),
+    ...(account ? [{ title: "☺ you", items: personalWithProfile }] : []),
+    ...(account && account.committee.length > 0 ? [{ title: "🛡 committee", items: account.committee }] : []),
+  ];
   return (
     <dialog
       ref={dialog}
@@ -70,17 +89,25 @@ export function MoreSheet({
           <section aria-label="Quick access">
             <h2 className="mb-1.5 px-1 font-pixel text-[8px] tracking-widest text-ink/60 uppercase">Quick access</h2>
             <div className="grid grid-cols-3 gap-2">
-              {quickLinks.map((q) => (
-                <Link
-                  key={q.href}
-                  href={q.href}
-                  onClick={() => dialog.current?.close()}
-                  className="flex min-h-14 flex-col items-center justify-center gap-1 border-2 border-line/25 bg-surface px-2 py-2 text-center text-xs font-semibold hover:border-line"
-                >
-                  <span aria-hidden className="text-base leading-none">{q.icon}</span>
-                  <span className="truncate">{q.label}</span>
-                </Link>
-              ))}
+              {quickLinks.map((q) => {
+                const badge = q.href === "/notifications" && unreadNotifications > 0 ? unreadNotifications : 0;
+                return (
+                  <Link
+                    key={q.href}
+                    href={q.href}
+                    onClick={() => dialog.current?.close()}
+                    className="relative flex min-h-14 flex-col items-center justify-center gap-1 border-2 border-line/25 bg-surface px-2 py-2 text-center text-xs font-semibold hover:border-line"
+                  >
+                    <span aria-hidden className="text-base leading-none">{q.icon}</span>
+                    <span className="truncate">{q.label}</span>
+                    {badge > 0 && (
+                      <span className="absolute top-1 right-1 border border-line bg-signal px-1 font-sans text-[10px] leading-tight font-bold text-white">
+                        {badge > 99 ? "99+" : badge}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
             </div>
           </section>
         )}

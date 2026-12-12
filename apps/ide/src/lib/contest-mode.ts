@@ -11,15 +11,51 @@ export type ArenaUser = {
   name: string;
 };
 
+export type IdeContestRestrictions = {
+  disableShare: boolean;
+  disableUpload: boolean;
+  disableDownload: boolean;
+  disableTemplates: boolean;
+  disableExternalPaste: boolean;
+  disablePresent: boolean;
+};
+
+export const NO_IDE_RESTRICTIONS: IdeContestRestrictions = {
+  disableShare: false,
+  disableUpload: false,
+  disableDownload: false,
+  disableTemplates: false,
+  disableExternalPaste: false,
+  disablePresent: false,
+};
+
+/** Combine zero or more active restriction sets (logical OR: if any active contest locks a feature, it is locked). */
+export function mergeIdeRestrictions(
+  ...sources: Array<Partial<IdeContestRestrictions> | null | undefined>
+): IdeContestRestrictions {
+  const out: IdeContestRestrictions = { ...NO_IDE_RESTRICTIONS };
+  for (const s of sources) {
+    if (!s) continue;
+    if (s.disableShare) out.disableShare = true;
+    if (s.disableUpload) out.disableUpload = true;
+    if (s.disableDownload) out.disableDownload = true;
+    if (s.disableTemplates) out.disableTemplates = true;
+    if (s.disableExternalPaste) out.disableExternalPaste = true;
+    if (s.disablePresent) out.disablePresent = true;
+  }
+  return out;
+}
+
 export type ActiveContestSession = {
   id: string;
   title: string;
-  scope: "global" | "users" | "track" | "minidiv" | "duel" | "tournament";
+  scope: "global" | "users" | "track" | "minidiv" | "duel" | "tournament" | "icpc";
   joinCode: string;
   startsAt: string;
   endsAt: string;
   strictMode?: boolean;
   disableUpload: boolean;
+  restrictions?: Partial<IdeContestRestrictions>;
 };
 
 export type ContestSnapshotPayload = {
@@ -142,16 +178,23 @@ export function classifyPasteSource(
   return "external_paste";
 }
 
+/** Cryptographically random 12-char lowercase hex identifier (48 bits). */
+export function randomId(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export function getOrCreateClientInstanceId(): string {
   try {
     let id = localStorage.getItem(CLIENT_INSTANCE_KEY);
     if (!id) {
-      id = `ide-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+      id = `ide-${randomId()}${Date.now().toString(36)}`;
       localStorage.setItem(CLIENT_INSTANCE_KEY, id);
     }
     return id;
   } catch {
-    return `ephemeral-${Math.random().toString(36).slice(2, 10)}`;
+    return `ephemeral-${randomId()}`;
   }
 }
 

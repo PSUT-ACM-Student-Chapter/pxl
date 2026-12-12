@@ -6,7 +6,8 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
 import { allowlist, allowlistInvites, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
-import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin } from "@/lib/admin";
+import { logAdmin, saveAnnouncement, saveContestFilterAsAdmin, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin, setContestOverrideAsAdmin } from "@/lib/admin";
+import { CONTEST_KEY_RE, MAX_DURATION_HOURS_MAX, MAX_DURATION_HOURS_MIN, parsePatternsText } from "@/lib/contest-filter";
 import { generateInviteCode } from "@/lib/invites";
 import {
   botGuilds,
@@ -32,6 +33,7 @@ import { parseHomeLayout } from "@/lib/home-blocks";
 import { parseSetupOrder } from "@/lib/setup-blocks";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
+import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import { clearAutoBadges } from "@/lib/badges";
 import { endPairsOf } from "@/lib/coaching";
 import { ensureDaily } from "@/lib/daily";
@@ -173,6 +175,7 @@ export async function removeFromAllowlist(form: FormData) {
     .update(users)
     .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
     .where(and(eq(users.email, email), eq(users.isAdmin, false)));
+  clearJudgeAuthCache();
   await logAdmin(admin, "allowlist.remove", email);
   done();
 }
@@ -409,6 +412,20 @@ export async function updateMember(form: FormData) {
     }[action];
     await db.update(users).set(patch).where(eq(users.id, id));
     if (action === "ban" || action === "unban" || action === "hide" || action === "unhide") bustTag("boards");
+    if (
+      action === "ban" ||
+      action === "unban" ||
+      action === "sign-out" ||
+      action === "make-admin" ||
+      action === "remove-admin" ||
+      action === "make-developer" ||
+      action === "remove-developer" ||
+      action === "make-committee" ||
+      action === "remove-committee"
+    ) {
+      clearJudgeAuthCache();
+      if (action !== "sign-out") after(() => syncJudgeAccessBestEffort());
+    }
   }
   await logAdmin(admin, `member.${action}`, label);
   done();
@@ -452,6 +469,8 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
   // Their pairs stay in the archive, but end first so their trainees can get a new coach.
   await endPairsOf(id, admin.id);
   await db.delete(users).where(eq(users.id, id));
+  clearJudgeAuthCache();
+  after(() => syncJudgeAccessBestEffort());
   await logAdmin(admin, "member.delete", m.cfHandle ?? m.email, m.email);
   done();
   return { ok: `Deleted ${m.cfHandle ?? m.email} and all their data.` };
@@ -1188,6 +1207,7 @@ export async function deleteTrackedDiscordInviteAction(form: FormData) {
 /** 1-click Resend diagnostic: send a test email directly to the signed-in admin's email address. */
 export async function sendTestEmailAction(): Promise<AdminState> {
   const admin = await requireAdmin();
+  if (admin.testExpiresAt) return { error: "Test accounts use synthetic emails and cannot receive real emails." };
   if (!admin.email) return { error: "Your account has no email address on file." };
   const config = await getNotifyConfig();
   const res = await sendEmail({
@@ -1315,6 +1335,43 @@ export async function saveSetupOrder(_prev: AdminState, form: FormData): Promise
   revalidatePath("/me");
   done();
   return { ok: "Setup section order saved. Members now see sections in this order on /me." };
+}
+
+/** Save the contest hide rules (max duration in hours + title patterns to ignore). */
+export async function saveContestFilterAction(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const rawHours = String(form.get("maxDurationHours") ?? "").trim();
+  let maxDurationHours: number | null = null;
+  if (rawHours) {
+    const n = Number(rawHours);
+    if (!Number.isFinite(n) || n < MAX_DURATION_HOURS_MIN || n > MAX_DURATION_HOURS_MAX) {
+      return { error: `Max duration must be between ${MAX_DURATION_HOURS_MIN} and ${MAX_DURATION_HOURS_MAX} hours (or leave blank for no limit).` };
+    }
+    maxDurationHours = Math.round(n * 100) / 100;
+  }
+  const ignorePatterns = parsePatternsText(String(form.get("ignorePatterns") ?? ""));
+  const rules = { maxDurationHours, ignorePatterns };
+  const intercepted = await testIntercept(admin, "admin", "contests.filter", "Save contest filter rules", rules);
+  if (intercepted) return intercepted;
+  await saveContestFilterAsAdmin(admin, rules);
+  revalidatePath("/", "layout");
+  return { ok: "Contest filter saved." };
+}
+
+/** Override the contest filter for one specific contest (show it anyway, or remove the override). */
+export async function setContestFilterOverrideAction(form: FormData) {
+  const admin = await requireAdmin();
+  const key = z.string().regex(CONTEST_KEY_RE).parse(form.get("key"));
+  const name = z.string().trim().min(1).transform((s) => s.slice(0, 200)).parse(form.get("name"));
+  const allow = form.get("allow") === "1";
+  const action = allow ? "contests.override.allow" : "contests.override.remove";
+  if (await testIntercept(admin, "admin", action, `${allow ? "Override (show)" : "Remove override for"} ${name}`, { key, allow })) return;
+  if (allow && key.startsWith("cf:")) {
+    const cfId = Number(key.slice(3));
+    await setRoundHidden({ id: cfId, name }, false);
+  }
+  await setContestOverrideAsAdmin(admin, key, name, allow);
+  revalidatePath("/", "layout");
 }
 
 

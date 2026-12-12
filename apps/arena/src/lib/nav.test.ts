@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ADMIN_GROUPS, ADMIN_TABS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
-import { accountItems, loadsPage, matchPages, navGroups, searchEntries, type Viewer } from "./nav";
+import { accountItems, accountSections, loadsPage, matchPages, navGroups, searchEntries, type Viewer } from "./nav";
 
 const member: Viewer = {
   signedIn: true,
@@ -99,4 +99,35 @@ test("loadsPage: only same-site links to another page or query start the loading
   assert.equal(loadsPage("https://reviews.psutacm.com/", here), false);
   assert.equal(loadsPage("mailto:acm@psut.edu.jo", here), false);
   assert.equal(loadsPage("https://arena.psutacm.com/api/contests.ics?id=1", here), false);
+});
+
+test("accountSections separates personal and committee tools without duplicates", () => {
+  assert.equal(accountSections({ ...member, signedIn: false }), null);
+
+  const regular = accountSections(member)!;
+  assert.equal(regular.profile.href, "/u/tourist");
+  assert.deepEqual(
+    regular.personal.map((i) => i.href),
+    ["/me", "/trash", "/help", "#tour"],
+  );
+  assert.deepEqual(regular.committee, []);
+  const community = navGroups(member).find((g) => g.label === "community")!;
+  assert.ok(!community.items.some((i) => i.href === "/trash"), "Trash is not in the community dropdown");
+  assert.ok(!community.match.includes("/trash"), "community tab does not highlight on /trash");
+  assert.ok(hrefs(member).has("/trash"), "Trash stays searchable via command palette");
+  assert.ok(!hrefs({ ...member, signedIn: false, handle: null }).has("/trash"), "signed out: no Trash in search");
+  assert.ok(hrefs(member).has("/notifications"), "Notifications stays searchable via command palette");
+
+  const staffViewer: Viewer = { ...admin, formsManager: true, icpcStaff: true, judgeAccess: true, contestModeManager: true, activeContestModes: 2 };
+  const staff = accountSections(staffViewer)!;
+  assert.deepEqual(
+    staff.committee.map((i) => i.href),
+    ["/admin", "/icpc", "/contest-mode", "/forms/new"],
+  );
+  assert.equal(staff.committee.find((i) => i.href === "/contest-mode")?.badge, 2);
+  const compete = navGroups(staffViewer).find((g) => g.label === "compete")!;
+  assert.ok(!compete.items.some((i) => i.href === "/contest-mode"), "IDE Contest Mode is not duplicated in compete");
+  assert.ok(!compete.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in compete for staff");
+  assert.ok(hrefs(staffViewer).has("/icpc?tab=domjudge"), "DOMjudge tab is searchable for judge staff");
+  assert.ok(!hrefs(member).has("/icpc?tab=domjudge"), "regular member does not see DOMjudge tab in search");
 });

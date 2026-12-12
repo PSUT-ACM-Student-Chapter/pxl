@@ -1,6 +1,6 @@
 "use server";
 
-import { and, count, eq, gt, ne, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -15,6 +15,7 @@ import { requireCapability } from "@/lib/policy";
 import { hit, isLimited } from "@/lib/rate-limit";
 import { renameSemester, startSemester } from "@/lib/semesters";
 import { recordTestReaction, type ReviewsReactionKind } from "@/lib/test-accounts";
+import { setUndoToast } from "@/lib/undo-toast";
 
 // Invite links (new accounts and password resets) work once, for this long.
 const INVITE_DAYS = 7;
@@ -183,7 +184,7 @@ async function nameTaken(name: string, exceptId?: string) {
   const [row] = await db
     .select({ id: trainers.id })
     .from(trainers)
-    .where(and(sql`lower(${trainers.name}) = lower(${name})`, exceptId ? ne(trainers.id, exceptId) : undefined));
+    .where(and(sql`lower(${trainers.name}) = lower(${name})`, isNull(trainers.deletedAt), exceptId ? ne(trainers.id, exceptId) : undefined));
   return Boolean(row);
 }
 
@@ -213,11 +214,12 @@ export async function updateTrainer(_prev: FormState, formData: FormData): Promi
     return { ok: "[TEST MODE] Simulated saving trainer." };
   }
   if (await nameTaken(name, id)) return { error: `Another trainer is already called "${name}".` };
-  const [before] = await db.select().from(trainers).where(eq(trainers.id, id));
-  await db.update(trainers).set({ name, active }).where(eq(trainers.id, id));
+  const [before] = await db.select().from(trainers).where(and(eq(trainers.id, id), isNull(trainers.deletedAt)));
+  if (!before) return { error: "Trainer not found." };
+  await db.update(trainers).set({ name, active }).where(and(eq(trainers.id, id), isNull(trainers.deletedAt)));
   const target = { type: "trainer", id, label: name, trainerId: id };
-  if (before && before.name !== name) await audit(asActor("admin", me), "trainer.rename", target, { from: before.name, to: name });
-  if (before && before.active !== active) await audit(asActor("admin", me), active ? "trainer.activate" : "trainer.deactivate", target);
+  if (before.name !== name) await audit(asActor("admin", me), "trainer.rename", target, { from: before.name, to: name });
+  if (before.active !== active) await audit(asActor("admin", me), active ? "trainer.activate" : "trainer.deactivate", target);
   revalidatePath(`/admin/trainers/${id}`);
   return { ok: "Saved." };
 }
@@ -231,10 +233,24 @@ export async function deleteTrainer(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
   if (await interceptTestAdmin(me, "admin", "trainer.delete", `Simulated deleting trainer ${id}`, { id })) return;
-  const [{ n }] = await db.select({ n: count() }).from(lectures).where(eq(lectures.trainerId, id));
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(lectures)
+    .where(and(eq(lectures.trainerId, id), isNull(lectures.deletedAt)));
   if (n > 0) throw new Error("This trainer has lectures. Deactivate them instead of deleting.");
-  const [removed] = await db.delete(trainers).where(eq(trainers.id, id)).returning({ name: trainers.name });
-  if (removed) await audit(asActor("admin", me), "trainer.delete", { type: "trainer", id, label: removed.name, trainerId: id });
+  const [removed] = await db
+    .update(trainers)
+    .set({ deletedAt: new Date(), active: false })
+    .where(and(eq(trainers.id, id), isNull(trainers.deletedAt)))
+    .returning({ name: trainers.name });
+  if (removed) {
+    await audit(asActor("admin", me), "trainer.trash", { type: "trainer", id, label: removed.name, trainerId: id });
+    await setUndoToast({
+      message: `Moved trainer "${removed.name}" to Trash (kept for 30 days).`,
+      kind: "trainer",
+      id,
+    });
+  }
   redirect("/admin");
 }
 
@@ -248,21 +264,22 @@ export async function createInvite(_prev: InviteState, formData: FormData): Prom
     return { link: `${await baseUrl()}/invite/TEST-MODE-SIMULATED` };
   }
 
-  const [before] = await db.select().from(trainers).where(eq(trainers.id, id));
+  const [before] = await db.select().from(trainers).where(and(eq(trainers.id, id), isNull(trainers.deletedAt)));
+  if (!before) return { error: "Trainer not found." };
   const token = randomId();
   try {
     await db
       .update(trainers)
       .set({ email: email.data, inviteTokenHash: hmac(`invite:${token}`), inviteExpiresAt: inviteExpiry() })
-      .where(eq(trainers.id, id));
+      .where(and(eq(trainers.id, id), isNull(trainers.deletedAt)));
   } catch {
     // trainers.email is unique.
     return { error: "That email is already used by another trainer." };
   }
   await audit(
     asActor("admin", me),
-    before?.passwordHash ? "trainer.reset_link" : "trainer.invite",
-    { type: "trainer", id, label: before?.name, trainerId: id },
+    before.passwordHash ? "trainer.reset_link" : "trainer.invite",
+    { type: "trainer", id, label: before.name, trainerId: id },
     { email: email.data },
   );
   revalidatePath(`/admin/trainers/${id}`);
@@ -277,9 +294,10 @@ export async function revokeAccess(formData: FormData) {
   const [t] = await db
     .update(trainers)
     .set({ passwordHash: null, inviteTokenHash: null, inviteExpiresAt: null, sessionVersion: sql`${trainers.sessionVersion} + 1` })
-    .where(eq(trainers.id, id))
+    .where(and(eq(trainers.id, id), isNull(trainers.deletedAt)))
     .returning({ name: trainers.name });
-  await audit(asActor("admin", me), "trainer.revoke", { type: "trainer", id, label: t?.name, trainerId: id });
+  if (!t) return;
+  await audit(asActor("admin", me), "trainer.revoke", { type: "trainer", id, label: t.name, trainerId: id });
   revalidatePath(`/admin/trainers/${id}`);
 }
 
@@ -294,20 +312,22 @@ export async function revokeAccess(formData: FormData) {
 export async function moderateComment(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  const status = z.enum(["visible", "hidden"]).parse(formData.get("status"));
+  const status = z.enum(["visible", "hidden", "held"]).parse(formData.get("status"));
   if (await interceptTestAdmin(me, "moderation", "comment.moderate", `Simulated setting comment ${id} to ${status}`, { id, status })) return;
   const [before] = await db
     .select({ status: reviews.commentStatus, lectureId: reviews.lectureId, title: lectures.title, trainerId: lectures.trainerId })
     .from(reviews)
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
-    .where(eq(reviews.id, id));
+    .where(and(eq(reviews.id, id), isNull(reviews.deletedAt), isNull(lectures.deletedAt)));
   if (!before) return;
-  await db.update(reviews).set({ commentStatus: status }).where(eq(reviews.id, id));
-  // A held comment is approved or kept hidden; a decided one is hidden or un-hidden.
+  await db.update(reviews).set({ commentStatus: status }).where(and(eq(reviews.id, id), isNull(reviews.deletedAt)));
+  // A held comment is approved or kept hidden; a decided one is hidden, un-hidden, or returned to held on undo.
   const action =
-    before.status === "held"
-      ? status === "visible" ? "comment.approve" : "comment.keep_hidden"
-      : status === "visible" ? "comment.unhide" : "comment.hide";
+    status === "held"
+      ? "comment.rehold"
+      : before.status === "held"
+        ? status === "visible" ? "comment.approve" : "comment.keep_hidden"
+        : status === "visible" ? "comment.unhide" : "comment.hide";
   // The comment text is deliberately not copied into the log.
   await audit(asActor("admin", me), action, { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
   revalidatePath(`/admin/lectures/${before.lectureId}`);
@@ -327,18 +347,27 @@ export async function deleteReview(formData: FormData) {
     .select({ lectureId: reviews.lectureId, title: lectures.title, trainerId: lectures.trainerId })
     .from(reviews)
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
-    .where(eq(reviews.id, id));
+    .where(and(eq(reviews.id, id), isNull(reviews.deletedAt)));
   if (!before) return;
   await db.transaction(async (tx) => {
-    const deleted = await tx.delete(reviews).where(eq(reviews.id, id)).returning({ id: reviews.id });
-    if (deleted.length) {
+    const trashed = await tx
+      .update(reviews)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(reviews.id, id), isNull(reviews.deletedAt)))
+      .returning({ id: reviews.id });
+    if (trashed.length) {
       await tx
         .update(lectures)
         .set({ reviewCount: sql`greatest(0, ${lectures.reviewCount} - 1)` })
         .where(eq(lectures.id, before.lectureId));
     }
   });
-  await audit(asActor("admin", me), "review.delete", { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
+  await audit(asActor("admin", me), "review.trash", { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
+  await setUndoToast({
+    message: `Moved review on "${before.title}" to Trash (kept for 30 days).`,
+    kind: "review",
+    id,
+  });
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath(`/trainer/lectures/${before.lectureId}`);
   revalidatePath("/admin", "layout");
