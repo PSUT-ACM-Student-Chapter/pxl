@@ -5,9 +5,10 @@ import { db, handleChecks } from "@/db";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
+import { PushToggle } from "@/components/PushToggle";
 import { Pxl } from "@/components/Pxl";
 import { CatPreferenceToggle } from "@/components/CatCompanions";
-import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
+import { PostActionTip, TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getSetupOrder } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
@@ -15,26 +16,29 @@ import { batchFromStudentEmail } from "@/lib/batch";
 import { problemUrl } from "@/lib/cf";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { emailConfigured } from "@/lib/email";
-import { getNotifyConfig, getUserNotifyContext, sanitizeNotifySource } from "@/lib/notify";
+import { getNotifyConfig, getUserNotifyContext, sanitizeNotifySource, unreadNotificationCount } from "@/lib/notify";
 import { visibleCategoriesForRoles } from "@/lib/notify-rules";
 import type { SetupBlockId } from "@/lib/setup-blocks";
 import { CHECK_MINUTES } from "@/lib/verify";
+import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
 import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
 import { ApiKeyForm, ConfirmCheckForm, NotificationPrefsForm, SettingsForm, StartCheckForm } from "./forms";
 import { unlinkDiscord } from "../link/discord/actions";
 
 export default async function MePage({ searchParams }: PageProps<"/me">) {
   const [user, sp] = await Promise.all([requireUser(), searchParams]);
-  const [[check], notifyCtx, notifyGlobal, setupOrder] = await Promise.all([
+  const [[check], notifyCtx, notifyGlobal, setupOrder, unreadNotifications] = await Promise.all([
     db.select().from(handleChecks).where(eq(handleChecks.userId, user.id)),
     getUserNotifyContext(user),
     getNotifyConfig(),
     getSetupOrder(),
+    unreadNotificationCount(user.id),
   ]);
   const checkLive = check && check.expiresAt > new Date();
   const visibleCategories = visibleCategoriesForRoles(notifyCtx.roles);
   const emailReady = emailConfigured() && notifyGlobal.channels.email;
   const discordOAuthReady = discordOAuthConfigured();
+  const pushPublicKey = pushConfigured() ? vapidPublicKey() : null;
   const notifySource = sanitizeNotifySource(typeof sp.src === "string" ? sp.src : null, "me");
   const discordBanner = typeof sp.discord === "string" ? sp.discord : null;
 
@@ -152,23 +156,26 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
     notifications: (
       <div key="notifications" id="notifications" className="scroll-mt-20">
         <Window title="NOTIFICATIONS.CFG" tour="me-notifications">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-ink/80">
-              Alerts reach you in-app and via Discord DM — email ({user.email}) is only sent as a backup if Discord isn&apos;t working or linked.
-            </p>
-            <Link href="/notifications" className="chip">
-              OPEN INBOX ▶
-            </Link>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 flex-1 text-sm text-ink/80">
+                Alerts reach you in-app, via browser/phone push, and via Discord DM — email ({user.email}) is only sent as a backup if Discord isn&apos;t working or linked.
+              </p>
+              <Link href="/notifications" className="chip shrink-0">
+                🔔 OPEN INBOX{unreadNotifications > 0 ? ` (${unreadNotifications})` : ""} ▶
+              </Link>
+            </div>
+            <PushToggle publicKey={pushPublicKey} />
+            <NotificationPrefsForm
+              prefs={user.notifyPrefs ?? {}}
+              categories={visibleCategories}
+              enrolledTracks={notifyCtx.enrolledTracks}
+              hasDiscord={Boolean(user.discordId)}
+              emailReady={emailReady}
+              discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
+              source={notifySource}
+            />
           </div>
-          <NotificationPrefsForm
-            prefs={user.notifyPrefs ?? {}}
-            categories={visibleCategories}
-            enrolledTracks={notifyCtx.enrolledTracks}
-            hasDiscord={Boolean(user.discordId)}
-            emailReady={emailReady}
-            discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
-            source={notifySource}
-          />
         </Window>
       </div>
     ),
@@ -232,21 +239,30 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <div className="flex items-end gap-4">
-        <Pxl mood={user.cfHandle ? "happy" : "think"} size={72} />
-        <div>
-          <p className="font-term text-xl text-acm-dark">&gt; player 1</p>
-          <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
-          <p className="text-sm">
-            {user.email} · {user.kind}
-            {(user.isAdmin || user.isDeveloper) && (
-              <>
-                {" "}<Link href="/admin" className="chip ml-1 align-middle">ADMIN PANEL ▶</Link>
-              </>
-            )}
-          </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex items-end gap-4">
+          <Pxl mood={user.cfHandle ? "happy" : "think"} size={72} />
+          <div>
+            <p className="font-term text-xl text-acm-dark">&gt; player 1</p>
+            <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
+            <p className="text-sm">
+              {user.email} · {user.kind}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href="/notifications" className="chip">
+            🔔 INBOX{unreadNotifications > 0 ? ` (${unreadNotifications})` : ""} ▶
+          </Link>
+          {(user.isAdmin || user.isDeveloper) && (
+            <Link href="/admin" className="chip">
+              🛡 ADMIN PANEL ▶
+            </Link>
+          )}
         </div>
       </div>
+
+      <PostActionTip surface="settings" variant="inline" heading="PXL SETTINGS TIP" />
 
       {setupOrder.map((id) => sections[id])}
 
