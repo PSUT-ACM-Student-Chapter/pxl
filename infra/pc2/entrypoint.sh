@@ -56,6 +56,8 @@ EOF
       edu.csus.ecs.pc2.Starter \
       --server \
       --nogui \
+      --login "${PC2_SERVER_LOGIN:-site1}" \
+      --password "${PC2_SERVER_PASSWORD:-site1}" \
       --contestpassword "${PC2_CONTEST_PASSWORD}"
     ;;
 
