@@ -23,9 +23,16 @@ export async function syncBalloonsAction(slug: string): Promise<BalloonActionRes
     return { ok: false, error: "Permission denied." };
   }
 
-  const { added } = await syncBalloonsFromDomjudge(contest.id, { force: true });
+  const { added, heldForFreeze } = await syncBalloonsFromDomjudge(contest.id, { force: true });
   revalidatePath(`/icpc/${slug}/balloons`);
-  return { ok: true, message: added > 0 ? `Synced ${added} new balloon(s).` : "Queue is up to date." };
+  return {
+    ok: true,
+    message: heldForFreeze
+      ? "Blind Hour active — new balloons are held until the scoreboard unfreezes."
+      : added > 0
+        ? `Synced ${added} new balloon(s).`
+        : "Queue is up to date.",
+  };
 }
 
 export async function claimBalloonAction(slug: string, balloonId: string): Promise<BalloonActionResult> {

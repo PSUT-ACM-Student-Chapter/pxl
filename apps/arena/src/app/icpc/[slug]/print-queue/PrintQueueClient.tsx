@@ -223,38 +223,44 @@ export function PrintQueueClient({
     <div className="mx-auto max-w-6xl space-y-6 px-4 py-6">
       {/* Screen-only Queue Management UI */}
       <div className="space-y-5 print:hidden">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line pb-4">
-          <div>
-            <p className="font-mono text-xs uppercase tracking-wider text-ink/60">
-              {contest.title} · PC² Code Printing
-            </p>
-            <h1 className="font-pixel text-lg text-title">RUNNER PRINT QUEUE</h1>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-            <Link
-              href={`/icpc/${encodeURIComponent(contest.slug)}/seat-map`}
-              className="btn btn-ghost text-xs"
-            >
-              🗺 SEAT MAP
-            </Link>
-            <Link
-              href={`/icpc/${encodeURIComponent(contest.slug)}/balloons`}
-              className="btn btn-ghost text-xs"
-            >
-              🎈 BALLOON QUEUE
-            </Link>
-            {canAdminStudio && (
-              <Link
-                href={`/icpc/${encodeURIComponent(contest.slug)}/admin`}
-                className="btn btn-ghost text-xs"
-              >
-                ← ADMIN STUDIO
-              </Link>
-            )}
+        <header className="space-y-2 border-b-2 border-line/30 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">
+                {contest.title} · PC² Code Printing
+              </p>
+              <h1 className="font-pixel text-base text-title sm:text-lg">RUNNER PRINT QUEUE</h1>
+            </div>
             <button type="button" onClick={() => void loadQueue()} className="btn btn-ghost text-xs">
-              ↻ REFRESH
+              ↻ Refresh
             </button>
           </div>
+          <nav aria-label="Contest operations" className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink/65">
+            <Link
+              href={`/icpc/${encodeURIComponent(contest.slug)}/balloons`}
+              className="hover:text-ink hover:underline"
+            >
+              Balloon Queue
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link
+              href={`/icpc/${encodeURIComponent(contest.slug)}/seat-map`}
+              className="hover:text-ink hover:underline"
+            >
+              Seat Map
+            </Link>
+            {canAdminStudio && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Link
+                  href={`/icpc/${encodeURIComponent(contest.slug)}/admin`}
+                  className="hover:text-ink hover:underline"
+                >
+                  Admin Studio
+                </Link>
+              </>
+            )}
+          </nav>
         </header>
 
         {/* Summary KPI Strip */}

@@ -11,9 +11,7 @@ import {
   hasIcpcPermission,
   hasProblemStatement,
 } from "@/lib/icpc";
-import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
-import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
-import { getKv } from "@/lib/kv";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
 import { ContestHubClient } from "./ContestHubClient";
@@ -37,7 +35,11 @@ export default async function IcpcContestHubPage({
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
-  const [user, teamSession] = await Promise.all([currentUser(), getCurrentIcpcTeamSession()]);
+  const [user, teamSession, effective] = await Promise.all([
+    currentUser(),
+    getCurrentIcpcTeamSession(),
+    getEffectiveContestState(contest),
+  ]);
 
   const [canManage, canJudge, canBalloons, isStaff] = await Promise.all([
     hasIcpcPermission(user, "icpc.manage", contest.id),
@@ -71,7 +73,7 @@ export default async function IcpcContestHubPage({
 
   // When an admin signs in via /c/[shortCode] (team cookie) to test, respect the contestant view.
   const effectiveStaff = isStaff && !hasTeamCookie;
-  const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
+  const contestStarted = effective.statementsOpen;
   const statementsOpen = effectiveStaff || (contestStarted && Boolean(activeTeam));
 
   const problems = statementsOpen
@@ -93,33 +95,36 @@ export default async function IcpcContestHubPage({
         .orderBy(asc(icpcProblems.letter))
     : [];
 
-  const canHaveUpsolving = contest.status === "ended" || contest.status === "archived";
-  const [statementAvail, rawUpsolving] = await Promise.all([
+  const statementAvail =
     problems.length > 0
-      ? Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
-      : Promise.resolve([]),
-    canHaveUpsolving ? getKv(upsolvingPolicyKvKey(contest.id)) : Promise.resolve(null),
-  ]);
-  const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
+      ? await Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
+      : [];
   const initialUpsolving = {
-    active: isUpsolvingActive(contest.status, upsolvingPolicy),
-    codeforcesUrl: upsolvingPolicy.codeforcesUrl,
-    note: upsolvingPolicy.note,
+    active: effective.upsolvingActive,
+    codeforcesUrl: effective.upsolvingPolicy.codeforcesUrl,
+    note: effective.upsolvingPolicy.note,
   };
+  const ideLaunchHref = `/api/ide/launch?icpc=${encodeURIComponent(contest.slug)}`;
+  const showStrictIdeHero = Boolean(
+    activeTeam &&
+      !effectiveStaff &&
+      contest.idePolicy === "strict_ide" &&
+      (effective.status === "running" || initialUpsolving.active),
+  );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${HUB_STATUS_STYLE[contest.status] ?? "border-line/50 bg-surface"}`}
+              className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${HUB_STATUS_STYLE[effective.status] ?? "border-line/50 bg-surface"}`}
             >
-              {contest.status}
+              {effective.status}
             </span>
-            {contest.isFrozen && (
-              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-ink">
-                SCOREBOARD FROZEN
+            {effective.isEffectivelyFrozen && (
+              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-console">
+                ❄ SCOREBOARD FROZEN
               </span>
             )}
             {initialUpsolving.active && (
@@ -155,9 +160,9 @@ export default async function IcpcContestHubPage({
               TEAM LOGIN
             </Link>
           )}
-          {(activeTeam || effectiveStaff) && (
+          {(activeTeam || effectiveStaff) && !showStrictIdeHero && (
             <a
-              href={`/api/ide/launch?icpc=${encodeURIComponent(contest.slug)}`}
+              href={ideLaunchHref}
               target="_blank"
               rel="noreferrer"
               className="btn btn-primary text-xs"
@@ -183,10 +188,32 @@ export default async function IcpcContestHubPage({
         </div>
       </div>
 
+      {/* Focused 1-click Contest IDE Entry for strict_ide teams */}
+      {showStrictIdeHero && (
+        <section className="flex flex-wrap items-center justify-between gap-4 border-2 border-line bg-panel px-5 py-4 shadow-hard">
+          <div className="space-y-1">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-acm-dark">
+              STRICT CONTEST IDE · ALL-IN-ONE WORKSPACE
+            </p>
+            <p className="font-term text-base text-ink/85">
+              Read statements, test samples, submit solutions, and message judges directly inside PXL IDE.
+            </p>
+          </div>
+          <a
+            href={ideLaunchHref}
+            target="_blank"
+            rel="noreferrer"
+            className="border-2 border-line bg-acm px-5 py-2.5 font-mono text-sm font-bold uppercase text-white shadow-[3px_3px_0_0_var(--color-shadow)] hover:brightness-110 shrink-0"
+          >
+            ENTER CONTEST IDE ▶
+          </a>
+        </section>
+      )}
+
       {effectiveStaff && !contestStarted && (
         <div className="border-2 border-amber bg-amber/15 px-4 py-2.5 font-term text-base text-ink">
           <span className="mr-2 font-mono text-xs font-bold uppercase text-amber">STAFF PREVIEW</span>
-          Contest status is <strong className="uppercase">{contest.status}</strong> — problem statements and samples are hidden from teams until the contest is running.
+          Contest status is <strong className="uppercase">{effective.status}</strong> — problem statements and samples are hidden from teams until the contest is running.
         </div>
       )}
 
@@ -205,8 +232,8 @@ export default async function IcpcContestHubPage({
         <ContestHubClient
           slug={contest.slug}
           idePolicy={contest.idePolicy}
-          contestStatus={contest.status}
-          initialFrozen={contest.isFrozen}
+          contestStatus={effective.status}
+          initialFrozen={effective.isEffectivelyFrozen}
           initialAnnouncements={contest.announcements ?? []}
           initialUpsolving={initialUpsolving}
           isStaff={effectiveStaff}
