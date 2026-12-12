@@ -8,12 +8,27 @@ export const AUTO_SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000;
 
 export type IdeRevisionReason = "auto" | "run" | "template" | "reset" | "restore" | "conflict";
 
+export type IdeLineDelta = {
+  /** 0-based start line index in the newer (base) revision. */
+  s: number;
+  /** Number of lines to delete starting at `s` in the newer (base) revision. */
+  d: number;
+  /** Replacement lines to splice in to reconstruct this older revision. */
+  i: string[];
+};
+
 export type IdeFileRevision = {
   id: string;
   at: number;
   code: string;
   language: Language;
   reason?: IdeRevisionReason;
+  /**
+   * Optional line-level hunk delta reconstructing this revision from `history[idx - 1].code`.
+   * When present, `code` is `""` and `materializeHistory` reconstructs full text on demand.
+   * `history[0]` is always stored as a full `code` anchor without `delta`.
+   */
+  delta?: IdeLineDelta;
 };
 
 export type IdeFile = {
@@ -257,20 +272,144 @@ export function defaultStarterFor(templates: readonly IdeTemplate[], language: L
 }
 
 const VALID_REASONS = new Set<string>(["auto", "run", "template", "reset", "restore", "conflict"]);
+const DELTA_SAVINGS_RATIO = 0.75;
+
+/** Compute a minimal single-hunk line delta transforming `baseCode` into `targetCode`. */
+export function computeLineDelta(baseCode: string, targetCode: string): IdeLineDelta {
+  const baseLines = baseCode.split("\n");
+  const targetLines = targetCode.split("\n");
+  let s = 0;
+  const minLen = Math.min(baseLines.length, targetLines.length);
+  while (s < minLen && baseLines[s] === targetLines[s]) s++;
+
+  let baseEnd = baseLines.length;
+  let targetEnd = targetLines.length;
+  while (baseEnd > s && targetEnd > s && baseLines[baseEnd - 1] === targetLines[targetEnd - 1]) {
+    baseEnd--;
+    targetEnd--;
+  }
+  return {
+    s,
+    d: baseEnd - s,
+    i: targetLines.slice(s, targetEnd),
+  };
+}
+
+/** Reconstruct `targetCode` by applying `delta` to `baseCode`. */
+export function applyLineDelta(baseCode: string, delta: IdeLineDelta): string {
+  const lines = baseCode.split("\n");
+  const start = Math.max(0, Math.min(delta.s, lines.length));
+  const del = Math.max(0, Math.min(delta.d, lines.length - start));
+  return lines.slice(0, start).concat(delta.i, lines.slice(start + del)).join("\n");
+}
+
+function encodeRevisionAgainstBase(rev: IdeFileRevision, baseCode: string): IdeFileRevision {
+  if (rev.delta) return rev;
+  if (rev.code.length > 0) {
+    const delta = computeLineDelta(baseCode, rev.code);
+    if (JSON.stringify(delta).length < rev.code.length * DELTA_SAVINGS_RATIO) {
+      return {
+        id: rev.id,
+        at: rev.at,
+        code: "",
+        delta,
+        language: rev.language,
+        ...(rev.reason ? { reason: rev.reason } : {}),
+      };
+    }
+  }
+  return rev;
+}
+
+/** Reconstruct full `code` strings for every revision in a newest-first history list. */
+export function materializeHistory(history?: readonly IdeFileRevision[]): IdeFileRevision[] {
+  if (!history || history.length === 0) return [];
+  const out: IdeFileRevision[] = [];
+  let prevCode: string | null = null;
+  for (const rev of history) {
+    const code: string = rev.delta && prevCode !== null ? applyLineDelta(prevCode, rev.delta) : rev.code;
+    prevCode = code;
+    out.push({
+      id: rev.id,
+      at: rev.at,
+      code,
+      language: rev.language,
+      ...(rev.reason ? { reason: rev.reason } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Compact a newest-first history list in place: `history[0]` stays a full `code` anchor,
+ * while older revisions are stored as reverse line deltas when smaller than 75% of full code.
+ */
+export function compactHistory(history?: readonly IdeFileRevision[]): IdeFileRevision[] | undefined {
+  const full = materializeHistory(history);
+  if (full.length === 0) return undefined;
+  const out: IdeFileRevision[] = [full[0]];
+  for (let i = 1; i < full.length; i++) {
+    out.push(encodeRevisionAgainstBase(full[i], full[i - 1].code));
+  }
+  return out;
+}
+
+function sanitizeLineDelta(raw: unknown): IdeLineDelta | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const d = raw as Record<string, unknown>;
+  const s = typeof d.s === "number" && Number.isInteger(d.s) && d.s >= 0 ? d.s : -1;
+  const del = typeof d.d === "number" && Number.isInteger(d.d) && d.d >= 0 ? d.d : -1;
+  if (s < 0 || del < 0 || !Array.isArray(d.i)) return undefined;
+  const lines: string[] = [];
+  let totalChars = 0;
+  for (const line of d.i) {
+    if (typeof line !== "string") return undefined;
+    totalChars += line.length + 1;
+    if (totalChars > LIMITS.codeChars) return undefined;
+    lines.push(line);
+  }
+  return { s, d: del, i: lines };
+}
 
 export function sanitizeFileHistory(raw: unknown, fallbackLang: Language): IdeFileRevision[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const seen = new Set<string>();
   const out: IdeFileRevision[] = [];
+  let chainBroken = false;
   for (const item of raw) {
     if (out.length >= MAX_REVISIONS_PER_FILE) break;
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object") {
+      chainBroken = true;
+      continue;
+    }
     const r = item as Record<string, unknown>;
     const id = typeof r.id === "string" ? r.id.trim().slice(0, 64) : "";
     const at = typeof r.at === "number" && Number.isFinite(r.at) && r.at > 0 ? Math.floor(r.at) : 0;
+    const hasDeltaField = r.delta !== undefined;
+    const delta = sanitizeLineDelta(r.delta);
     const code = typeof r.code === "string" ? r.code.slice(0, LIMITS.codeChars) : null;
-    if (!id || !at || code === null || seen.has(id)) continue;
+    if (!id || !at || seen.has(id)) {
+      chainBroken = true;
+      continue;
+    }
+    if (hasDeltaField) {
+      // history[0] must be a full anchor and deltas require an unbroken preceding chain.
+      if (!delta || out.length === 0 || chainBroken) {
+        chainBroken = true;
+        continue;
+      }
+      seen.add(id);
+      const language = isLanguage(r.language) ? r.language : fallbackLang;
+      const reason = typeof r.reason === "string" && VALID_REASONS.has(r.reason) ? (r.reason as IdeRevisionReason) : undefined;
+      out.push({ id, at, code: "", delta, language, ...(reason ? { reason } : {}) });
+      continue;
+    }
+    if (code === null) {
+      chainBroken = true;
+      continue;
+    }
     seen.add(id);
+    chainBroken = false;
     const language = isLanguage(r.language) ? r.language : fallbackLang;
     const reason = typeof r.reason === "string" && VALID_REASONS.has(r.reason) ? (r.reason as IdeRevisionReason) : undefined;
     out.push({ id, at, code, language, ...(reason ? { reason } : {}) });
@@ -295,6 +434,7 @@ export function sanitizeFileTimer(raw: unknown): TimerState | undefined {
 
 /**
  * Snapshot a file's current code into its newest-first `history` array.
+ * Keeps `history[0]` as a full `code` anchor and delta-encodes the previous anchor against it.
  * Skips if code is blank or identical to the most recent snapshot.
  */
 export function recordRevision(
@@ -306,7 +446,7 @@ export function recordRevision(
   if (!file.code.trim()) return file;
   const prev = file.history ?? [];
   const latest = prev[0];
-  if (latest && latest.code === file.code && latest.language === file.language) {
+  if (latest && !latest.delta && latest.code === file.code && latest.language === file.language) {
     return file;
   }
   const entry: IdeFileRevision = {
@@ -316,9 +456,12 @@ export function recordRevision(
     language: file.language,
     reason,
   };
+  const nextTail = latest
+    ? [encodeRevisionAgainstBase(latest, entry.code), ...prev.slice(1)]
+    : [];
   return {
     ...file,
-    history: [entry, ...prev].slice(0, MAX_REVISIONS_PER_FILE),
+    history: [entry, ...nextTail].slice(0, MAX_REVISIONS_PER_FILE),
   };
 }
 
@@ -329,19 +472,19 @@ export function shouldAutoSnapshot(file: IdeFile, now = Date.now()): boolean {
   if (!latest) {
     return file.code.trim() !== TEMPLATES[file.language].trim();
   }
-  if (latest.code === file.code && latest.language === file.language) return false;
+  if (!latest.delta && latest.code === file.code && latest.language === file.language) return false;
   return now - latest.at >= AUTO_SNAPSHOT_INTERVAL_MS;
 }
 
 /**
  * Merge two revision lists (e.g. local + cloud), keeping newest-first order,
- * deduplicating by id and collapsing consecutive identical snapshots.
+ * deduplicating by id, collapsing consecutive identical snapshots, and re-compacting deltas.
  */
 export function mergeHistories(
   a?: readonly IdeFileRevision[],
   b?: readonly IdeFileRevision[],
 ): IdeFileRevision[] | undefined {
-  const combined = [...(a ?? []), ...(b ?? [])];
+  const combined = [...materializeHistory(a), ...materializeHistory(b)];
   if (combined.length === 0) return undefined;
 
   const byId = new Map<string, IdeFileRevision>();
@@ -357,7 +500,7 @@ export function mergeHistories(
     deduped.push(rev);
     if (deduped.length >= MAX_REVISIONS_PER_FILE) break;
   }
-  return deduped.length ? deduped : undefined;
+  return compactHistory(deduped);
 }
 
 function parseIdeFileEntry(raw: unknown): IdeFile | null {

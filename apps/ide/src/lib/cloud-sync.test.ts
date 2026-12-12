@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 import { TEMPLATES } from "./ide";
-import { isDefaultBlankWorkspace, mergeWorkspaces, pruneWorkspaceToBudget } from "./cloud-sync";
 import {
+  buildEncodedJsonBody,
+  computeWorkspacePatch,
+  indexSyncedWorkspace,
+  isDefaultBlankWorkspace,
+  mergeWorkspaces,
+  pruneWorkspaceToBudget,
+} from "./cloud-sync";
+import {
+  applyLineDelta,
   AUTO_SNAPSHOT_INTERVAL_MS,
+  compactHistory,
+  computeLineDelta,
+  materializeHistory,
   MAX_REVISIONS_PER_FILE,
   mergeHistories,
   recordRevision,
@@ -271,4 +283,154 @@ test("mergeWorkspaces syncs trash across devices and does not resurrect restored
     ["room-1", "tpl-local"],
   );
   assert.equal(merged.needsUpload, true);
+});
+
+test("computeLineDelta and applyLineDelta round-trip across edge cases", () => {
+  const cases: Array<[string, string]> = [
+    ["", ""],
+    ["", "hello\nworld"],
+    ["hello\nworld", ""],
+    ["a\nb\nc\n", "a\nb\nc"],
+    ["a\nb\nc", "a\nb\nc\n"],
+    ["line1\nline2\nline3\nline4", "line1\nchanged\nline3\nline4"],
+    ["a\na\na", "a\na"],
+    ["#include <bits/stdc++.h>\nint main() {\n  // مرحبا 🚀\n  return 0;\n}", "#include <bits/stdc++.h>\nint main() {\n  // updated 🚀\n  return 1;\n}"],
+  ];
+  for (const [base, target] of cases) {
+    const delta = computeLineDelta(base, target);
+    assert.equal(applyLineDelta(base, delta), target);
+  }
+});
+
+test("recordRevision stores history[0] as full anchor, delta-encodes older revisions, and survives tail pruning", () => {
+  const baseLines = Array.from({ length: 40 }, (_, i) => `int x${i} = ${i};`);
+  let f: IdeFile = { ...cloudFile, code: baseLines.join("\n"), history: undefined };
+
+  f = recordRevision(f, "run", 1000, "r1");
+  baseLines[20] = "int x20 = 999;";
+  f = recordRevision({ ...f, code: baseLines.join("\n") }, "run", 2000, "r2");
+  baseLines[21] = "int x21 = 888;";
+  f = recordRevision({ ...f, code: baseLines.join("\n") }, "run", 3000, "r3");
+
+  assert.equal(f.history?.length, 3);
+  assert.equal(f.history?.[0].delta, undefined);
+  assert.ok(f.history?.[1].delta, "second revision should be delta-encoded");
+  assert.equal(f.history?.[1].code, "");
+  assert.ok(f.history?.[2].delta, "third revision should be delta-encoded");
+
+  const full = materializeHistory(f.history);
+  assert.equal(full.length, 3);
+  assert.ok(full[0].code.includes("int x21 = 888;"));
+  assert.ok(full[1].code.includes("int x20 = 999;") && full[1].code.includes("int x21 = 21;"));
+  assert.ok(full[2].code.includes("int x20 = 20;"));
+
+  // Popping the oldest revision must never corrupt the remaining chain.
+  const trimmed = materializeHistory(f.history?.slice(0, 2));
+  assert.equal(trimmed.length, 2);
+  assert.equal(trimmed[0].code, full[0].code);
+  assert.equal(trimmed[1].code, full[1].code);
+});
+
+test("compactHistory falls back to full code on complete rewrite and mergeHistories handles delta histories", () => {
+  const longA = Array.from({ length: 30 }, (_, i) => `// alpha line ${i}`).join("\n");
+  const longA2 = longA.replace("// alpha line 15", "// alpha line 15 EDITED");
+  const longB = Array.from({ length: 30 }, (_, i) => `// completely different beta ${i}`).join("\n");
+
+  const compacted = compactHistory([
+    { id: "r3", at: 3000, code: longB, language: "cpp" },
+    { id: "r2", at: 2000, code: longA2, language: "cpp" },
+    { id: "r1", at: 1000, code: longA, language: "cpp" },
+  ]);
+  assert.equal(compacted?.length, 3);
+  // Complete rewrite between r3 and r2 -> r2 falls back to full code.
+  assert.equal(compacted?.[1].delta, undefined);
+  assert.equal(compacted?.[1].code, longA2);
+  // Small edit between r2 and r1 -> r1 is delta-encoded.
+  assert.ok(compacted?.[2].delta);
+
+  // Merging two delta-encoded histories reconstructs and deduplicates cleanly.
+  const merged = mergeHistories(compacted, [
+    { id: "r2", at: 2000, code: longA2, language: "cpp" },
+    { id: "r4", at: 4000, code: longB + "\n// extra", language: "cpp" },
+  ]);
+  const full = materializeHistory(merged);
+  assert.deepEqual(
+    full.map((r) => r.id),
+    ["r4", "r3", "r2", "r1"],
+  );
+  assert.equal(full[3].code, longA);
+});
+
+test("computeWorkspacePatch returns changed/appended files for PATCH and null when full PUT is needed", () => {
+  const f1: IdeFile = { ...cloudFile, id: "f1", name: "a.cpp", code: "// a" };
+  const f2: IdeFile = { ...cloudFile, id: "f2", name: "b.cpp", code: "// b" };
+  const base = { files: [f1, f2], folders: ["dp"], templates: [], trash: [] };
+  const idx = indexSyncedWorkspace(base);
+
+  // Single file edit -> PATCH with only f2
+  const edited = { ...base, files: [f1, { ...f2, code: "// b edited" }] };
+  const patch1 = computeWorkspacePatch(idx, edited);
+  assert.deepEqual(
+    patch1?.map((f) => f.id),
+    ["f2"],
+  );
+
+  // Appended new file -> PATCH with only f3
+  const f3: IdeFile = { ...cloudFile, id: "f3", name: "c.cpp", code: "// c" };
+  const patch2 = computeWorkspacePatch(idx, { ...base, files: [f1, f2, f3] });
+  assert.deepEqual(
+    patch2?.map((f) => f.id),
+    ["f3"],
+  );
+
+  // Deletion -> null (full PUT)
+  assert.equal(computeWorkspacePatch(idx, { ...base, files: [f1] }), null);
+
+  // Reorder -> null (full PUT)
+  assert.equal(computeWorkspacePatch(idx, { ...base, files: [f2, f1] }), null);
+
+  // Folder change -> null (full PUT)
+  assert.equal(computeWorkspacePatch(idx, { ...base, folders: ["dp", "graphs"] }), null);
+});
+
+test("buildEncodedJsonBody keeps small payloads plain and gzip-compresses large compressible payloads", async () => {
+  const small = await buildEncodedJsonBody({ ok: true, n: 1 });
+  assert.equal(small.contentEncoding, undefined);
+  assert.equal(typeof small.body, "string");
+
+  const largePayload = {
+    files: [
+      {
+        id: "f1",
+        code: Array.from({ length: 200 }, (_, i) => `for (int i = 0; i < n; i++) ans += dp[${i}];`).join("\n"),
+      },
+    ],
+  };
+  const encoded = await buildEncodedJsonBody(largePayload);
+  assert.equal(encoded.contentEncoding, "gzip");
+  assert.ok(encoded.body instanceof Uint8Array);
+  const rawLen = Buffer.byteLength(JSON.stringify(largePayload), "utf8");
+  assert.ok(encoded.byteLength < rawLen / 2, "gzip should cut repetitive code payload by >50%");
+  const decoded = JSON.parse(gunzipSync(encoded.body).toString("utf8"));
+  assert.deepEqual(decoded, largePayload);
+});
+
+test("mergeWorkspaces ignores JSON key-order differences in delta-encoded histories", () => {
+  const baseLines = Array.from({ length: 40 }, (_, i) => `int x${i} = ${i};`);
+  let f: IdeFile = { ...cloudFile, code: baseLines.join("\n"), history: undefined };
+  f = recordRevision(f, "run", 1000, "r1");
+  baseLines[10] = "int x10 = 42;";
+  f = recordRevision({ ...f, code: baseLines.join("\n") }, "run", 2000, "r2");
+
+  // Simulate Postgres JSONB reordering keys on the cloud copy of the exact same delta history.
+  const reorderedCloudHistory = f.history!.map((r) =>
+    r.delta
+      ? { at: r.at, id: r.id, code: r.code, delta: { d: r.delta.d, i: r.delta.i, s: r.delta.s }, reason: r.reason, language: r.language }
+      : { at: r.at, id: r.id, code: r.code, reason: r.reason, language: r.language },
+  );
+  const merged = mergeWorkspaces(
+    { files: [f], folders: ["dp"], templates: [], trash: [] },
+    { files: [{ ...f, history: reorderedCloudHistory }], folders: ["dp"], templates: [], trash: [], version: 4 },
+  );
+  assert.equal(merged.needsUpload, false);
 });

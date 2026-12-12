@@ -2,6 +2,7 @@ import { TEMPLATES, timerTotal, type TimerState } from "./ide";
 import {
   MAX_TRASH,
   TRASH_TTL_MS,
+  materializeHistory,
   mergeHistories,
   normalizeFolder,
   type IdeFile,
@@ -10,6 +11,8 @@ import {
   type TrashItem,
   type TrashedRoomItem,
 } from "./workspace";
+
+const TEXT_ENCODER = new TextEncoder();
 
 export type CloudSyncStatus = "idle" | "loading" | "saving" | "synced" | "offline";
 
@@ -69,6 +72,24 @@ function fileSignature(f: IdeFile): string {
 
 function sameFileContent(a: IdeFile, b: IdeFile): boolean {
   return a.code === b.code && a.language === b.language && a.input === b.input && a.expected === b.expected;
+}
+
+function historiesEqual(a?: readonly IdeFileRevision[], b?: readonly IdeFileRevision[]): boolean {
+  const ma = materializeHistory(a);
+  const mb = materializeHistory(b);
+  if (ma.length !== mb.length) return false;
+  for (let i = 0; i < ma.length; i++) {
+    if (
+      ma[i].id !== mb[i].id ||
+      ma[i].at !== mb[i].at ||
+      ma[i].code !== mb[i].code ||
+      ma[i].language !== mb[i].language ||
+      ma[i].reason !== mb[i].reason
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function mergeTimers(a: TimerState | undefined, b: TimerState | undefined, now: number): TimerState | undefined {
@@ -174,7 +195,7 @@ export function mergeWorkspaces(
 
       const cloudFile = mergedFiles[matchIdx];
       const combinedHistory = mergeHistories(cloudFile.history, localFile.history);
-      const historyChanged = JSON.stringify(combinedHistory ?? []) !== JSON.stringify(cloudFile.history ?? []);
+      const historyChanged = !historiesEqual(combinedHistory, cloudFile.history);
       const mergedTimer = mergeTimers(cloudFile.timer, localFile.timer, now);
       const timerChanged = JSON.stringify(mergedTimer ?? null) !== JSON.stringify(cloudFile.timer ?? null);
 
@@ -315,8 +336,7 @@ export function pruneWorkspaceToBudget(
   snapshot: WorkspaceSnapshot,
   maxBytes = CLOUD_PUT_BUDGET_BYTES,
 ): WorkspaceSnapshot {
-  const encoder = new TextEncoder();
-  const byteSize = (data: unknown) => encoder.encode(JSON.stringify(data)).length;
+  const byteSize = (data: unknown) => TEXT_ENCODER.encode(JSON.stringify(data)).length;
   let currentBytes = byteSize(snapshot);
   if (currentBytes <= maxBytes) return snapshot;
 
@@ -371,6 +391,89 @@ export function workspaceFingerprint(
   return JSON.stringify({ files, folders, templates, trash });
 }
 
+export type SyncedWorkspaceIndex = {
+  filesById: Map<string, string>;
+  fileOrder: string[];
+  metaFp: string;
+};
+
+export function indexSyncedWorkspace(snapshot: WorkspaceSnapshot): SyncedWorkspaceIndex {
+  const filesById = new Map<string, string>();
+  const fileOrder: string[] = [];
+  for (const f of snapshot.files) {
+    filesById.set(f.id, JSON.stringify(f));
+    fileOrder.push(f.id);
+  }
+  const metaFp = JSON.stringify({
+    folders: snapshot.folders,
+    templates: snapshot.templates,
+    trash: snapshot.trash,
+  });
+  return { filesById, fileOrder, metaFp };
+}
+
+/**
+ * Determine whether `next` can be synced via an incremental `PATCH /api/ide/workspace`
+ * (only file edits and/or appended new files; no deletions, reorders, or folder/template/trash changes).
+ * Returns the changed/added `IdeFile[]` to upsert, or `null` if a full `PUT` is required.
+ */
+export function computeWorkspacePatch(
+  prev: SyncedWorkspaceIndex | null,
+  next: WorkspaceSnapshot,
+  nextIndex: SyncedWorkspaceIndex = indexSyncedWorkspace(next),
+): IdeFile[] | null {
+  if (!prev) return null;
+  if (nextIndex.metaFp !== prev.metaFp) return null;
+  if (next.files.length < prev.fileOrder.length) return null;
+
+  // Existing files must remain in the same prefix order so PATCH's in-place update + append is exact.
+  for (let i = 0; i < prev.fileOrder.length; i++) {
+    if (next.files[i].id !== prev.fileOrder[i]) return null;
+  }
+
+  const upsertFiles: IdeFile[] = [];
+  for (const f of next.files) {
+    if (prev.filesById.get(f.id) !== nextIndex.filesById.get(f.id)) {
+      upsertFiles.push(f);
+    }
+  }
+  return upsertFiles.length > 0 ? upsertFiles : null;
+}
+
+export const GZIP_MIN_BYTES = 2048;
+
+export type EncodedJsonBody = {
+  body: string | Uint8Array<ArrayBuffer>;
+  contentEncoding?: "gzip";
+  byteLength: number;
+};
+
+/**
+ * Serialize a JSON payload and gzip-compress it via `CompressionStream("gzip")`
+ * when >= `GZIP_MIN_BYTES` and compression saves bytes. Falls back to plain JSON string.
+ */
+export async function buildEncodedJsonBody(payload: unknown): Promise<EncodedJsonBody> {
+  const json = JSON.stringify(payload);
+  const rawBytes = TEXT_ENCODER.encode(json);
+  if (rawBytes.byteLength < GZIP_MIN_BYTES || typeof CompressionStream === "undefined") {
+    return { body: json, byteLength: rawBytes.byteLength };
+  }
+  try {
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    const [compressed] = await Promise.all([
+      new Response(cs.readable).arrayBuffer().then((buf) => new Uint8Array(buf)),
+      writer.write(rawBytes).then(() => writer.close()),
+    ]);
+    if (compressed.byteLength > 0 && compressed.byteLength < rawBytes.byteLength) {
+      return { body: compressed, contentEncoding: "gzip", byteLength: compressed.byteLength };
+    }
+  } catch {
+    // Fall back to uncompressed JSON on any stream error.
+  }
+  return { body: json, byteLength: rawBytes.byteLength };
+}
+
 /**
  * Best-effort sync of a newly closed/deleted Live Room snapshot into the signed-in user's Arena cloud Trash.
  * Runs from CollabRoom so closing a room backs up to cloud Trash even if the user never returns to `/`.
@@ -396,7 +499,7 @@ export async function syncTrashedRoomToCloud(
       const existingTrash = normalizeTrashList(cloud?.trash, Date.now());
       const nextTrash = [roomItem, ...existingTrash.filter((t) => t.id !== roomItem.id)].slice(0, MAX_TRASH);
 
-      const body = JSON.stringify({
+      const encoded = await buildEncodedJsonBody({
         files: baseFiles,
         folders: baseFolders,
         templates: baseTemplates,
@@ -405,12 +508,13 @@ export async function syncTrashedRoomToCloud(
       });
       const putRes = await fetch(url, {
         method: "PUT",
-        ...(body.length <= 60_000 ? { keepalive: true } : {}),
+        ...(encoded.byteLength <= 60_000 ? { keepalive: true } : {}),
         headers: {
           "content-type": "application/json",
+          ...(encoded.contentEncoding ? { "content-encoding": encoded.contentEncoding } : {}),
           authorization: `Bearer ${token}`,
         },
-        body,
+        body: encoded.body,
       });
       if (putRes.ok) return true;
       if (putRes.status === 409 && attempt === 0) {

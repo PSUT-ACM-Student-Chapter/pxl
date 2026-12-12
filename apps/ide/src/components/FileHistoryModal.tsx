@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Language } from "@/lib/ide";
-import type { IdeFile, IdeFileRevision, IdeRevisionReason } from "@/lib/workspace";
+import { materializeHistory, type IdeFile, type IdeFileRevision, type IdeRevisionReason } from "@/lib/workspace";
 
 const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
 
@@ -41,7 +41,7 @@ export function FileHistoryModal({
   onRestore: (rev: IdeFileRevision) => void;
   onOpenAsNewFile: (rev: IdeFileRevision) => void;
 }) {
-  const history = file.history ?? [];
+  const history = useMemo(() => materializeHistory(file.history), [file.history]);
   const [selectedId, setSelectedId] = useState<string | null>(() => history[0]?.id ?? null);
 
   useEffect(() => {

@@ -22,12 +22,19 @@ export type IdeCloudLanguage = "cpp" | "java" | "python";
 
 export type IdeCloudRevisionReason = "auto" | "run" | "template" | "reset" | "restore" | "conflict";
 
+export type IdeCloudLineDelta = {
+  s: number;
+  d: number;
+  i: string[];
+};
+
 export type IdeCloudFileRevision = {
   id: string;
   at: number;
   code: string;
   language: IdeCloudLanguage;
   reason?: IdeCloudRevisionReason;
+  delta?: IdeCloudLineDelta;
 };
 
 export type IdeCloudTimer = {
@@ -138,22 +145,86 @@ function sanitizeTimer(raw: unknown): IdeCloudTimer | undefined {
   return { ms, since };
 }
 
+function sanitizeLineDelta(raw: unknown): IdeCloudLineDelta | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const d = raw as Record<string, unknown>;
+  if (
+    typeof d.s !== "number" ||
+    !Number.isInteger(d.s) ||
+    d.s < 0 ||
+    typeof d.d !== "number" ||
+    !Number.isInteger(d.d) ||
+    d.d < 0 ||
+    !Array.isArray(d.i)
+  ) {
+    return undefined;
+  }
+  const lines: string[] = [];
+  let chars = 0;
+  for (const line of d.i) {
+    if (typeof line !== "string") return undefined;
+    chars += line.length + 1;
+    if (chars > IDE_WORKSPACE_LIMITS.maxCodeChars) return undefined;
+    lines.push(line);
+  }
+  return { s: d.s, d: d.d, i: lines };
+}
+
 function sanitizeHistory(raw: unknown, fallbackLang: IdeCloudLanguage): IdeCloudFileRevision[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const seen = new Set<string>();
   const out: IdeCloudFileRevision[] = [];
+  let chainBroken = false;
   for (const item of raw) {
     if (out.length >= IDE_WORKSPACE_LIMITS.maxRevisionsPerFile) break;
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object") {
+      chainBroken = true;
+      continue;
+    }
     const r = item as Record<string, unknown>;
     const id = typeof r.id === "string" ? r.id.trim().slice(0, 64) : "";
     const at = sanitizeTimestamp(r.at);
+    const hasDeltaField = r.delta !== undefined;
+    const delta = sanitizeLineDelta(r.delta);
     const code = typeof r.code === "string" ? r.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : null;
-    if (!id || at === undefined || code === null || seen.has(id)) continue;
+    if (!id || at === undefined || seen.has(id)) {
+      chainBroken = true;
+      continue;
+    }
+    if (hasDeltaField) {
+      // Delta entries require a valid unbroken preceding anchor in `out`.
+      if (!delta || out.length === 0 || chainBroken) {
+        chainBroken = true;
+        continue;
+      }
+      seen.add(id);
+      const language: IdeCloudLanguage = isLang(r.language) ? r.language : fallbackLang;
+      const reason = isReason(r.reason) ? r.reason : undefined;
+      out.push({
+        id,
+        at,
+        code: "",
+        language,
+        ...(reason ? { reason } : {}),
+        delta,
+      });
+      continue;
+    }
+    if (code === null) {
+      chainBroken = true;
+      continue;
+    }
     seen.add(id);
+    chainBroken = false;
     const language: IdeCloudLanguage = isLang(r.language) ? r.language : fallbackLang;
     const reason = isReason(r.reason) ? r.reason : undefined;
-    out.push({ id, at, code, language, ...(reason ? { reason } : {}) });
+    out.push({
+      id,
+      at,
+      code,
+      language,
+      ...(reason ? { reason } : {}),
+    });
   }
   return out.length ? out : undefined;
 }
@@ -508,4 +579,80 @@ export function createWorkspaceRateLimiter(maxEntries = 2_000) {
 
     return { allowed: true };
   };
+}
+
+export type IdeWorkspacePatchPayload = {
+  upsertFiles: IdeCloudFile[];
+  expectedVersion: number;
+};
+
+/** Validate and sanitize an untrusted PATCH /api/ide/workspace request body (per-file incremental upsert). */
+export function parseWorkspacePatchPayload(
+  raw: unknown,
+): { ok: true; data: IdeWorkspacePatchPayload } | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object") return { ok: false, error: "Invalid patch payload." };
+
+  const serializedBytes = Buffer.byteLength(JSON.stringify(raw), "utf8");
+  if (serializedBytes > IDE_WORKSPACE_LIMITS.maxTotalBytes) {
+    return { ok: false, error: "Patch exceeds the 1.5 MB cloud sync limit." };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.upsertFiles) || obj.upsertFiles.length === 0) {
+    return { ok: false, error: "Missing upsertFiles array." };
+  }
+  if (obj.upsertFiles.length > IDE_WORKSPACE_LIMITS.maxFiles) {
+    return { ok: false, error: `Cloud sync supports up to ${IDE_WORKSPACE_LIMITS.maxFiles} files.` };
+  }
+
+  const expectedVersion =
+    typeof obj.expectedVersion === "number" && Number.isInteger(obj.expectedVersion) && obj.expectedVersion >= 0
+      ? obj.expectedVersion
+      : undefined;
+  if (expectedVersion === undefined) {
+    return { ok: false, error: "Missing expectedVersion." };
+  }
+
+  const seenIds = new Set<string>();
+  const upsertFiles: IdeCloudFile[] = [];
+  for (const item of obj.upsertFiles) {
+    const clean = sanitizeFile(item, seenIds);
+    if (clean) upsertFiles.push(clean);
+  }
+  if (upsertFiles.length === 0) {
+    return { ok: false, error: "No valid files in patch." };
+  }
+
+  return {
+    ok: true,
+    data: {
+      upsertFiles,
+      expectedVersion,
+    },
+  };
+}
+
+/** Apply incremental file upserts onto an existing workspace file list, preserving order and file count cap. */
+export function applyWorkspaceFilePatch(
+  existingFiles: readonly IdeCloudFile[],
+  upsertFiles: readonly IdeCloudFile[],
+): { ok: true; files: IdeCloudFile[] } | { ok: false; error: string } {
+  const next = existingFiles.map((f) => ({ ...f }));
+  const indexById = new Map<string, number>();
+  next.forEach((f, idx) => indexById.set(f.id, idx));
+
+  for (const file of upsertFiles) {
+    const idx = indexById.get(file.id);
+    if (idx !== undefined) {
+      next[idx] = file;
+    } else {
+      if (next.length >= IDE_WORKSPACE_LIMITS.maxFiles) {
+        return { ok: false, error: `Cloud sync supports up to ${IDE_WORKSPACE_LIMITS.maxFiles} files.` };
+      }
+      indexById.set(file.id, next.length);
+      next.push(file);
+    }
+  }
+
+  return { ok: true, files: next };
 }
