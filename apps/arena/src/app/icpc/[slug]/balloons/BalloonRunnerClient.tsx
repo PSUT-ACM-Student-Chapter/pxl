@@ -266,6 +266,9 @@ export function BalloonRunnerClient({
               + SPECIAL PRIZE / MANUAL
             </button>
           )}
+          <Link href={`/icpc/${contest.slug}/seat-map`} className="btn btn-ghost text-xs">
+            🗺 SEAT MAP
+          </Link>
           <Link href={`/icpc/${contest.slug}/print-queue`} className="btn btn-ghost text-xs">
             🖨 PRINT QUEUE
           </Link>

@@ -232,6 +232,12 @@ export function PrintQueueClient({
           </div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
             <Link
+              href={`/icpc/${encodeURIComponent(contest.slug)}/seat-map`}
+              className="btn btn-ghost text-xs"
+            >
+              🗺 SEAT MAP
+            </Link>
+            <Link
               href={`/icpc/${encodeURIComponent(contest.slug)}/balloons`}
               className="btn btn-ghost text-xs"
             >

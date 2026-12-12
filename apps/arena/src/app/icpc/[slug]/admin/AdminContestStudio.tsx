@@ -1731,9 +1731,12 @@ export function AdminContestStudio({
                   <Link href={`/icpc/${contest.slug}/print-queue`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
                     🖨 CODE PRINTING QUEUE →
                   </Link>
+                  <Link href={`/icpc/${contest.slug}/seat-map`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
+                    🗺 VISUAL LAB SEAT MAP →
+                  </Link>
                   <Link
                     href={`/icpc/${contest.slug}/resolver`}
-                    className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line"
+                    className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line sm:col-span-2"
                   >
                     🎬 CLOSING-CEREMONY RESOLVER →
                   </Link>
