@@ -27,7 +27,10 @@ export default async function IcpcBalloonsPage({
   ]);
   if (!canRun && !canManage) notFound();
 
-  await syncBalloonsFromDomjudge(contest.id).catch(() => {});
+  const syncRes = await syncBalloonsFromDomjudge(contest.id).catch(() => ({
+    added: 0,
+    heldForFreeze: false,
+  }));
   const [data, rawBlueprints] = await Promise.all([
     getBalloonQueuePageData(contest.id),
     getKv(labBlueprintsKvKey(contest.id)),
@@ -48,6 +51,7 @@ export default async function IcpcBalloonsPage({
       canAdminStudio={canAdminStudio}
       pushPublicKey={vapidPublicKey()}
       initialBalloons={data.balloons}
+      initialHeldForFreeze={Boolean(syncRes.heldForFreeze)}
       teams={canManage ? data.teams : []}
       problems={canManage ? data.problems : []}
       labBlueprints={labBlueprints}

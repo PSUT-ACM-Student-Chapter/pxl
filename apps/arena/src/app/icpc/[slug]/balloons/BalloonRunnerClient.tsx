@@ -160,6 +160,7 @@ export function BalloonRunnerClient({
   canAdminStudio,
   pushPublicKey,
   initialBalloons,
+  initialHeldForFreeze = false,
   teams,
   problems,
   labBlueprints = [],
@@ -171,12 +172,14 @@ export function BalloonRunnerClient({
   canAdminStudio: boolean;
   pushPublicKey: string | null;
   initialBalloons: EnrichedBalloon[];
+  initialHeldForFreeze?: boolean;
   teams: Array<{ id: string; name: string; lab: string | null; seat: string | null }>;
   problems: Array<{ id: string; letter: string; title: string; balloonLabel: string }>;
   labBlueprints?: LabBlueprint[];
   allLabs?: string[];
 }) {
   const [balloons, setBalloons] = useState<EnrichedBalloon[]>(initialBalloons);
+  const [heldForFreeze, setHeldForFreeze] = useState(initialHeldForFreeze);
   const [liveStatus, setLiveStatus] = useState<"live" | "syncing" | "error">("live");
   const [tab, setTab] = useState<"queue" | "mine" | "done">("queue");
   const [selectedLab, setSelectedLab] = useState<string>("ALL");
@@ -224,10 +227,11 @@ export function BalloonRunnerClient({
         setLiveStatus("error");
         return;
       }
-      const d = (await res.json()) as { ok?: boolean; balloons?: EnrichedBalloon[] };
+      const d = (await res.json()) as { ok?: boolean; balloons?: EnrichedBalloon[]; heldForFreeze?: boolean };
       if (seq !== pollSeqRef.current || !d?.ok) return;
 
       const next = Array.isArray(d.balloons) ? d.balloons : [];
+      setHeldForFreeze(Boolean(d.heldForFreeze));
       const nextUnclaimed = next.filter((b) => b.status === "unclaimed");
 
       const newlyUnclaimed = nextUnclaimed.filter((b) => !seenUnclaimedIdsRef.current.has(b.id));
@@ -393,84 +397,113 @@ export function BalloonRunnerClient({
   }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5 pb-10">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-line/30 pb-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="font-term text-xs uppercase tracking-wider text-acm-dark">BALLOON &amp; PRIZE RUNNER QUEUE</p>
-            <span
-              className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                liveStatus === "error"
-                  ? "border-signal bg-signal/15 text-signal"
-                  : "border-acm/60 bg-acm/10 text-acm-dark"
-              }`}
-            >
-              {liveStatus === "error" ? "● RETRYING" : "● LIVE"}
-            </span>
+    <div className="mx-auto max-w-2xl space-y-4 pb-10">
+      {/* Calm, Mobile-First Runner Header */}
+      <header className="space-y-2 border-b-2 border-line/30 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">BALLOON RUNNER</p>
+              <span
+                className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                  liveStatus === "error"
+                    ? "border-signal bg-signal/15 text-signal"
+                    : "border-acm/60 bg-acm/10 text-acm-dark"
+                }`}
+              >
+                {liveStatus === "error" ? "● RETRYING" : "● LIVE"}
+              </span>
+            </div>
+            <h1 className="font-pixel text-base text-title truncate">{contest.title}</h1>
           </div>
-          <h1 className="font-pixel text-base text-title sm:text-lg">{contest.title}</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !soundEnabled;
-              soundEnabledRef.current = next;
-              setSoundEnabled(next);
-              if (next) playHubChime("test");
-              try {
-                localStorage.setItem(BALLOON_SOUND_KEY, next ? "1" : "0");
-              } catch {
-                // ignore
-              }
-            }}
-            title={soundEnabled ? "Mute chime" : "Enable chime"}
-            className="btn btn-ghost text-xs px-2"
-          >
-            {soundEnabled ? "🔊" : "🔇"}
-          </button>
-          {pushPublicKey && (
+
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setShowPushSettings((v) => !v)}
+              onClick={() => {
+                const next = !soundEnabled;
+                soundEnabledRef.current = next;
+                setSoundEnabled(next);
+                if (next) playHubChime("test");
+                try {
+                  localStorage.setItem(BALLOON_SOUND_KEY, next ? "1" : "0");
+                } catch {
+                  // ignore
+                }
+              }}
+              aria-label={soundEnabled ? "Mute chime" : "Enable chime"}
+              aria-pressed={soundEnabled}
+              title={soundEnabled ? "Mute chime" : "Enable chime"}
+              className="btn btn-ghost text-xs px-2"
+            >
+              {soundEnabled ? "🔊" : "🔇"}
+            </button>
+            {pushPublicKey && (
+              <button
+                type="button"
+                onClick={() => setShowPushSettings((v) => !v)}
+                className="btn btn-ghost text-xs px-2"
+                aria-label="Push notifications"
+                aria-expanded={showPushSettings}
+                title="Push notifications"
+              >
+                🔔
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => runBalloonAction(() => syncBalloonsAction(contest.slug))}
               className="btn btn-ghost text-xs"
             >
-              🔔 PUSH
+              ⟳ Sync
             </button>
-          )}
-          <button
-            type="button"
-            disabled={pending}
-            onClick={() => runBalloonAction(() => syncBalloonsAction(contest.slug))}
-            className="btn btn-ghost text-xs"
-          >
-            ⟳ SYNC NOW
-          </button>
-          {canManage && (
-            <button
-              type="button"
-              onClick={() => setShowManualForm((v) => !v)}
-              className="btn btn-primary text-xs"
-            >
-              + SPECIAL PRIZE / MANUAL
-            </button>
-          )}
-          <Link href={`/icpc/${contest.slug}/seat-map`} className="btn btn-ghost text-xs">
-            🗺 SEAT MAP
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => setShowManualForm((v) => !v)}
+                className="btn btn-primary text-xs"
+              >
+                + Manual
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Subtle Ops Cross-Nav Strip */}
+        <nav aria-label="Contest operations" className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink/65">
+          <Link href={`/icpc/${encodeURIComponent(contest.slug)}/seat-map`} className="hover:text-ink hover:underline">
+            Seat Map
           </Link>
-          <Link href={`/icpc/${contest.slug}/print-queue`} className="btn btn-ghost text-xs">
-            🖨 PRINT QUEUE
+          <span aria-hidden="true">·</span>
+          <Link href={`/icpc/${encodeURIComponent(contest.slug)}/print-queue`} className="hover:text-ink hover:underline">
+            Print Queue
           </Link>
           {canAdminStudio && (
-            <Link href={`/icpc/${contest.slug}/admin`} className="btn btn-ghost text-xs">
-              STUDIO
-            </Link>
+            <>
+              <span aria-hidden="true">·</span>
+              <Link href={`/icpc/${encodeURIComponent(contest.slug)}/admin`} className="hover:text-ink hover:underline">
+                Admin Studio
+              </Link>
+            </>
           )}
-        </div>
-      </div>
+        </nav>
+      </header>
 
       {showPushSettings && pushPublicKey && <PushToggle publicKey={pushPublicKey} />}
+
+      {/* Blind Hour Hold Banner */}
+      {heldForFreeze && (
+        <div
+          role="status"
+          className="border-2 border-sky bg-sky/15 px-4 py-2.5 font-mono text-xs text-ink"
+        >
+          <p className="font-bold uppercase">❄ BLIND HOUR ACTIVE — NEW BALLOONS HELD</p>
+          <p className="mt-0.5 text-ink/80">
+            New solves are paused until the scoreboard unfreezes so runners don&apos;t spoil final standings. Deliver any previously queued balloons only.
+          </p>
+        </div>
+      )}
 
       {/* Persistent Unclaimed Balloons Alert */}
       {queueItems.length > 0 && tab !== "queue" && (
