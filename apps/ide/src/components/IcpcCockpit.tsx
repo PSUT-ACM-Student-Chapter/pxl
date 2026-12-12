@@ -1296,7 +1296,7 @@ export function IcpcCockpit({
             <button
               type="button"
               onClick={() => setConfirmResubmit(false)}
-              className="border border-line/50 bg-paper px-2 py-0.5 font-bold hover:border-line"
+              className="border border-line/50 bg-surface px-2 py-0.5 font-bold hover:border-line"
             >
               Cancel
             </button>
@@ -1790,7 +1790,7 @@ export function IcpcCockpit({
                               <span>{s.verdict === "AWAITING_REVIEW" ? "AWAITING JUDGE" : s.verdict}</span>
                               {isPostAcNonAc && (
                                 <span
-                                  className="ml-1.5 border border-line/40 bg-paper px-1 py-0.5 text-[10px] font-normal text-ink/70"
+                                  className="ml-1.5 border border-line/40 bg-surface px-1 py-0.5 text-[10px] font-normal text-ink/70"
                                   title="Already accepted earlier — no penalty added."
                                 >
                                   post-AC · no penalty

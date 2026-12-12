@@ -92,7 +92,7 @@ export function BracketProblemBank({ view }: { view: TournamentView }) {
                       </div>
                       <div className="mt-0.5 text-xs text-ink/75">Players {tierRange(item.id)}</div>
                     </div>
-                    <span className="border border-line/40 bg-paper px-2 py-0.5 font-mono text-xs font-semibold">
+                    <span className="border border-line/40 bg-panel px-2 py-0.5 font-mono text-xs font-semibold">
                       {count} fresh
                     </span>
                   </button>
@@ -136,7 +136,7 @@ export function BracketProblemBank({ view }: { view: TournamentView }) {
                 {parsedList.slice(0, 4).map(
                   (x, idx) =>
                     x.parsed && (
-                      <span key={idx} className="border border-line/40 bg-paper px-2 py-0.5 font-mono">
+                      <span key={idx} className="border border-line/40 bg-surface px-2 py-0.5 font-mono">
                         {x.parsed.problemKey} ({x.parsed.groupCode ? "Polygon/Group" : x.parsed.isGym ? "Gym" : "CF"})
                       </span>
                     ),

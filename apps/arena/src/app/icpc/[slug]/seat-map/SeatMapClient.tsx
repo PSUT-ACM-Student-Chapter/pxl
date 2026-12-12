@@ -1480,7 +1480,7 @@ export function SeatMapClient({
                             </span>
                           ))}
                           {teamBalloons.length > 4 && (
-                            <span className="font-mono text-[10px] font-bold text-amber-600">
+                            <span className="font-mono text-[10px] font-bold text-amber-600 dark:text-amber-400">
                               +{teamBalloons.length - 4}
                             </span>
                           )}

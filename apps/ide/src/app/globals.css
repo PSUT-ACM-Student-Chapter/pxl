@@ -1,5 +1,16 @@
 @import "tailwindcss";
 
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where([data-theme="system"], [data-theme="system"] *) {
+      @slot;
+    }
+  }
+}
+
 /*
  * Palette pulled from @psutacm posts: ACM logo blue, navy event posters,
  * pale sky/halftone backgrounds, cream "notebook paper", and PXL himself —
