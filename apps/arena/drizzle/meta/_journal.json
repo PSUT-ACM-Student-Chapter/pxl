@@ -526,6 +526,13 @@
       "when": 1797619200000,
       "tag": "0074_icpc_hybrid_judging_and_contest_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797705600000,
+      "tag": "0075_ide_and_arena_trash",
+      "breakpoints": true
     }
   ]
 }

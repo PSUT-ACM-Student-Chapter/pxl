@@ -162,19 +162,19 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
           <input type="hidden" name="portal" value={portal} />
           <input type="hidden" name="id" value={lecture.id} />
           <ConfirmSubmit
-            label="✕ DELETE LECTURE"
-            title="DELETE_LECTURE.EXE"
+            label="🗑 MOVE LECTURE TO TRASH"
+            title="MOVE_TO_TRASH.EXE"
             message={
               <>
-                Delete <strong>{lecture.title}</strong>
+                Move <strong>{lecture.title}</strong>
                 {stats.reviews > 0 ? (
-                  <> and its <strong className="text-signal">{stats.reviews} review(s)</strong>? This can&apos;t be undone.</>
+                  <> and its <strong className="text-signal">{stats.reviews} review(s)</strong> to Trash? You can restore it for 30 days.</>
                 ) : (
-                  <>? It has no reviews yet.</>
+                  <> to Trash? You can restore it for 30 days.</>
                 )}
               </>
             }
-            confirmLabel="DELETE FOREVER"
+            confirmLabel="MOVE TO TRASH"
           />
         </form>
       ) : (

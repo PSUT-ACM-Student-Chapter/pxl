@@ -28,7 +28,7 @@ import {
   type IdeContestVerdict,
   type ParticipantAuditSummary,
 } from "../lib/ide-contest-rules";
-import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
+import type { IdeCloudFile, IdeCloudTemplate, IdeCloudTrashItem } from "../lib/ide-workspace";
 import type { DiscordBotAndPetsDetails } from "../lib/wrapped-bot-parse";
 import type { CfYearSummary, ClubWrappedPayload, DiscordReplyPartner, PersonalWrappedPayload, WrappedEditionStatus } from "../lib/wrapped-types";
 
@@ -943,12 +943,14 @@ export const trackItems = pgTable(
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     // Non-null only for sandboxed lectures/items created for or by a test account group.
     testGroupId: uuid("test_group_id"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt),
     index("track_items_lecture_idx").on(t.lectureId),
+    index("track_items_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );
 
@@ -1015,16 +1017,21 @@ export const trackProblemChecks = pgTable(
 );
 
 /** Reusable Markdown note templates created by trainers (personal or shared across all trainers). */
-export const trackTemplates = pgTable("track_templates", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  name: text("name").notNull(),
-  kind: text("kind").$type<"lecture" | "resource">().notNull().default("lecture"),
-  body: text("body").notNull(),
-  shared: boolean("shared").notNull().default(true),
-  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const trackTemplates = pgTable(
+  "track_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    kind: text("kind").$type<"lecture" | "resource">().notNull().default("lecture"),
+    body: text("body").notNull(),
+    shared: boolean("shared").notNull().default(true),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("track_templates_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`)],
+);
 
 
 
@@ -1282,8 +1289,12 @@ export const coachGoals = pgTable(
     // Ticked by hand (custom goals).
     doneAt: timestamp("done_at", { withTimezone: true }),
     blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
-  (t) => [index("coach_goals_coaching_idx").on(t.coachingId)],
+  (t) => [
+    index("coach_goals_coaching_idx").on(t.coachingId),
+    index("coach_goals_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 // The pair's learning plan (TOPICS): what the coach wants the trainee to learn, in order.
@@ -1304,9 +1315,13 @@ export const coachTopics = pgTable(
     statusBy: uuid("status_by").references(() => users.id, { onDelete: "set null" }),
     statusAt: timestamp("status_at", { withTimezone: true }),
     position: integer("position").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("coach_topics_coaching_idx").on(t.coachingId, t.position)],
+  (t) => [
+    index("coach_topics_coaching_idx").on(t.coachingId, t.position),
+    index("coach_topics_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 /** The coach's private notes on a pair (managers can read them; the trainee never does). */
@@ -1319,9 +1334,13 @@ export const coachNotes = pgTable(
       .references(() => coachings.id, { onDelete: "cascade" }),
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     body: text("body").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("coach_notes_coaching_idx").on(t.coachingId, t.createdAt)],
+  (t) => [
+    index("coach_notes_coaching_idx").on(t.coachingId, t.createdAt),
+    index("coach_notes_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 // A member's own notebook (coaching v2, phase 7): notes on a problem, general notes and one cheat sheet. Theirs across
@@ -1336,12 +1355,14 @@ export const traineeNotes = pgTable(
     kind: text("kind", { enum: ["problem", "general", "cheatsheet"] }).notNull(),
     problemKey: text("problem_key"),
     body: text("body").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex("trainee_notes_one_cheatsheet_idx").on(t.userId).where(sql`${t.kind} = 'cheatsheet'`),
     index("trainee_notes_user_idx").on(t.userId, t.updatedAt),
+    index("trainee_notes_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );
 
@@ -1373,9 +1394,13 @@ export const coachCharts = pgTable(
     by: text("by").notNull(),
     frame: text("frame").notNull(),
     position: integer("position").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("coach_charts_coaching_idx").on(t.coachingId, t.position)],
+  (t) => [
+    index("coach_charts_coaching_idx").on(t.coachingId, t.position),
+    index("coach_charts_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 // A trainee's study session on one assigned problem or one TOPICS item (coaching polish, phase 5).
@@ -1651,9 +1676,13 @@ export const hiitEditions = pgTable(
     status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
     discordChannelId: text("discord_channel_id"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("hiit_editions_status_starts_idx").on(t.status, t.startsOn)],
+  (t) => [
+    index("hiit_editions_status_starts_idx").on(t.status, t.startsOn),
+    index("hiit_editions_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 export const hiitDays = pgTable(
@@ -1676,11 +1705,13 @@ export const hiitDays = pgTable(
     note: text("note"),
     hints: jsonb("hints").$type<string[]>().notNull().default([]),
     editorial: text("editorial"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber),
+    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber).where(sql`${t.deletedAt} is null`),
     index("hiit_days_edition_day_idx").on(t.editionId, t.day),
+    index("hiit_days_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );
 
@@ -2105,6 +2136,7 @@ export const ideWorkspaces = pgTable("ide_workspaces", {
   files: jsonb("files").$type<IdeCloudFile[]>().notNull().default([]),
   folders: text("folders").array().notNull().default([]),
   templates: jsonb("templates").$type<IdeCloudTemplate[]>().notNull().default([]),
+  trash: jsonb("trash").$type<IdeCloudTrashItem[]>().notNull().default([]),
   version: integer("version").notNull().default(1),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -2122,9 +2154,14 @@ export const todoBlocks = pgTable(
     // The tasks in this block are due then; the day-before reminder keys on it.
     examAt: timestamp("exam_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("todo_blocks_user_idx").on(t.userId), index("todo_blocks_exam_idx").on(t.examAt).where(sql`${t.archivedAt} is null`)],
+  (t) => [
+    index("todo_blocks_user_idx").on(t.userId),
+    index("todo_blocks_exam_idx").on(t.examAt).where(sql`${t.archivedAt} is null`),
+    index("todo_blocks_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 /** A To-do task, in a block or loose (no block). `userId` is repeated so every query filters by owner without a join. */
@@ -2144,10 +2181,14 @@ export const todoTasks = pgTable(
     links: text("links").array().notNull().default([]),
     estimateMin: integer("estimate_min"),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     position: integer("position").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("todo_tasks_user_block_idx").on(t.userId, t.blockId, t.position)],
+  (t) => [
+    index("todo_tasks_user_block_idx").on(t.userId, t.blockId, t.position),
+    index("todo_tasks_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 // ---------------------------------------------------------------------------

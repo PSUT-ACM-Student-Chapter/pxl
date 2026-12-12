@@ -907,7 +907,7 @@ export function RoomPanelModal({
 
           {isOwner && confirmDelete && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 p-2.5">
-              <span className="text-signal">Close &amp; delete for everyone?</span>
+              <span className="text-signal">Close for everyone? (A snapshot is saved to your Trash.)</span>
               <span className="flex items-center gap-2">
                 <button
                   type="button"
