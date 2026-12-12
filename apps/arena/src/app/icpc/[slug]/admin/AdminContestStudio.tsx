@@ -3838,6 +3838,7 @@ export function AdminContestStudio({
 
       {selectedTeamId && (
         <IcpcTeamDetailsModal
+          key={selectedTeamId}
           slug={contest.slug}
           teamId={selectedTeamId}
           onClose={() => setSelectedTeamId(null)}
@@ -3951,7 +3952,7 @@ function LabCheckInGrid({
   let onlineCount = 0;
   let seenEarlierCount = 0;
   const allLabsSet = new Set<string>();
-  const byLab = new Map<string, StudioTeam[]>();
+  const statesByTeamId = new Map<string, { state: "online" | "seen" | "missing"; labName: string }>();
 
   for (const t of teams) {
     const seenMs = t.lastSeenAt ? Date.parse(t.lastSeenAt) : Number.NaN;
@@ -3965,13 +3966,18 @@ function LabCheckInGrid({
 
     const labName = t.lab?.trim() || UNASSIGNED_LAB;
     allLabsSet.add(labName);
+    statesByTeamId.set(t.id, { state, labName });
+  }
 
-    if (presenceFilter !== "all" && state !== presenceFilter) continue;
-    if (labFilter !== "ALL" && labName !== labFilter) continue;
-
-    const list = byLab.get(labName) ?? [];
+  const effectiveLabFilter = labFilter !== "ALL" && allLabsSet.has(labFilter) ? labFilter : "ALL";
+  const byLab = new Map<string, StudioTeam[]>();
+  for (const t of teams) {
+    const meta = statesByTeamId.get(t.id)!;
+    if (presenceFilter !== "all" && meta.state !== presenceFilter) continue;
+    if (effectiveLabFilter !== "ALL" && meta.labName !== effectiveLabFilter) continue;
+    const list = byLab.get(meta.labName) ?? [];
     list.push(t);
-    byLab.set(labName, list);
+    byLab.set(meta.labName, list);
   }
 
   const notCheckedInCount = teams.length - onlineCount - seenEarlierCount;
@@ -4053,7 +4059,7 @@ function LabCheckInGrid({
           </button>
           {allLabs.length > 1 && (
             <select
-              value={labFilter}
+              value={effectiveLabFilter}
               onChange={(e) => setLabFilter(e.target.value)}
               className="border border-line/50 bg-surface px-2 py-1 font-mono text-xs"
             >

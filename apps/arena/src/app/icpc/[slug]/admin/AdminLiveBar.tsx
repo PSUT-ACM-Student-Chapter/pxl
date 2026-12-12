@@ -41,6 +41,7 @@ export function AdminLiveBar({
 }) {
   const [live, setLive] = useState<AdminLiveTelemetry | null>(null);
   const [showPush, setShowPush] = useState(false);
+  const initializedRef = useRef(false);
   const seenCriticalRef = useRef<Set<string>>(new Set());
   const flashCleanupRef = useRef<(() => void) | null>(null);
 
@@ -66,7 +67,10 @@ export function AdminLiveBar({
           const balloons = d.balloonSummary;
           const nextAlerts = Array.isArray(dj.alerts) ? dj.alerts : [];
           const criticalAlerts = nextAlerts.filter((a) => a.severity === "critical");
-          const newlyCritical = criticalAlerts.filter((a) => !seenCriticalRef.current.has(a.code));
+          const newlyCritical = initializedRef.current
+            ? criticalAlerts.filter((a) => !seenCriticalRef.current.has(a.code))
+            : [];
+          initializedRef.current = true;
           seenCriticalRef.current = new Set(criticalAlerts.map((a) => a.code));
 
           if (newlyCritical.length > 0) {
@@ -185,7 +189,7 @@ export function AdminLiveBar({
           </Link>
           <span
             className={`border px-2 py-0.5 ${
-              activeHosts === 0 && totalHosts > 0
+              live !== null && activeHosts === 0
                 ? "border-signal bg-signal/15 text-signal font-bold"
                 : totalHosts > 1 && activeHosts < totalHosts
                   ? "border-amber bg-amber/15 text-ink font-bold"

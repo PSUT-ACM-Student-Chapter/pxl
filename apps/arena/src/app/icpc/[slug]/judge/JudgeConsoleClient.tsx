@@ -502,6 +502,8 @@ export function JudgeConsoleClient({
                 onClick={() => {
                   setTab("submissions");
                   setSubProbFilter(p.letter);
+                  setSubVerdictFilter("ALL");
+                  setSubTeamQuery("");
                 }}
                 title={
                   p.anomaly
@@ -555,6 +557,8 @@ export function JudgeConsoleClient({
                 onClick={() => {
                   setTab("clarifications");
                   setClarFilter("unanswered");
+                  setClarProbFilter("ALL");
+                  setClarQuery("");
                 }}
                 className="btn btn-primary text-xs"
               >
@@ -611,6 +615,8 @@ export function JudgeConsoleClient({
                     onClick={() => {
                       setTab("clarifications");
                       setClarFilter("unanswered");
+                      setClarProbFilter("ALL");
+                      setClarQuery("");
                       setReplyDraft("");
                       handleClaim(t.id, true);
                     }}
@@ -1338,6 +1344,7 @@ export function JudgeConsoleClient({
 
       {selectedTeamId && (
         <IcpcTeamDetailsModal
+          key={selectedTeamId}
           slug={contest.slug}
           teamId={selectedTeamId}
           onClose={() => setSelectedTeamId(null)}

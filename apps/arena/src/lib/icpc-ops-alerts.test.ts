@@ -74,6 +74,18 @@ describe("evaluateDomjudgeOpsAlerts", () => {
     assert.ok(crit.alerts.some((a) => a.code === "queue_approaching_limit" && a.severity === "critical"));
     assert.ok(crit.alerts.some((a) => a.code === "submissions_stuck" && a.severity === "critical"));
   });
+  it("downgrades non-running contests to warning and suppresses queue alerts", () => {
+    const sched = evaluateDomjudgeOpsAlerts({
+      ...healthyBase,
+      contestStatus: "scheduled",
+      activeJudgehosts: 0,
+      pendingSubmissions: 25,
+      oldestPendingSec: 90,
+    });
+    assert.equal(sched.pressure, "tight");
+    assert.ok(sched.alerts.every((a) => a.severity === "warning"));
+    assert.ok(!sched.alerts.some((a) => a.code === "submissions_stuck" || a.code === "queue_approaching_limit"));
+  });
 });
 
 describe("analyzeProblemHealth", () => {
@@ -83,7 +95,7 @@ describe("analyzeProblemHealth", () => {
     { letter: "C", title: "Tight TL" },
   ];
 
-  it("computes counts and flags anomalies", () => {
+  it("computes counts and flags anomalies (including TLE spike at 15+ attempts)", () => {
     const subs = [
       { problemLetter: "A", teamKey: "t1", verdict: "AC" },
       { problemLetter: "A", teamKey: "t2", verdict: "WA" },
@@ -92,7 +104,7 @@ describe("analyzeProblemHealth", () => {
         teamKey: `t${i}`,
         verdict: "WA",
       })),
-      ...Array.from({ length: 10 }, (_, i) => ({
+      ...Array.from({ length: 16 }, (_, i) => ({
         problemLetter: "C",
         teamKey: `t${i}`,
         verdict: "TLE",

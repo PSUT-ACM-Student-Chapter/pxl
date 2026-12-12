@@ -51,16 +51,16 @@ export function evaluateDomjudgeOpsAlerts(input: DomjudgeLiveTelemetryInput): {
   alerts: DomjudgeOpsAlert[];
 } {
   const alerts: DomjudgeOpsAlert[] = [];
-  const activeContest = input.contestStatus === "running" || input.contestStatus === "scheduled";
+  const isRunning = input.contestStatus === "running";
 
   if (!input.configured) {
     alerts.push({
       code: "domjudge_unconfigured",
-      severity: activeContest ? "critical" : "warning",
+      severity: isRunning ? "critical" : "warning",
       title: "DOMjudge is not configured",
       detail: "Missing DOMJUDGE_API_URL/USER/PASS credentials. Submissions and clarifications cannot be judged.",
     });
-    return { pressure: activeContest ? "critical" : "tight", alerts };
+    return { pressure: isRunning ? "critical" : "tight", alerts };
   }
 
   if (input.domjudgeContestLinked === false) {
@@ -70,18 +70,18 @@ export function evaluateDomjudgeOpsAlerts(input: DomjudgeLiveTelemetryInput): {
   if (!input.ok) {
     alerts.push({
       code: "domjudge_down",
-      severity: activeContest ? "critical" : "warning",
+      severity: isRunning ? "critical" : "warning",
       title: "DOMjudge unreachable or failing",
       detail: "Arena cannot reach the DOMjudge API. Check pxl-domjudge container health and network connectivity.",
     });
-    return { pressure: activeContest ? "critical" : "tight", alerts };
+    return { pressure: isRunning ? "critical" : "tight", alerts };
   }
 
   if (input.hostsOk) {
     if (input.activeJudgehosts <= 0) {
       alerts.push({
         code: "no_active_judgehosts",
-        severity: activeContest ? "critical" : "warning",
+        severity: isRunning ? "critical" : "warning",
         title: "0 active judgehosts online",
         detail:
           input.totalJudgehosts > 0
@@ -99,36 +99,38 @@ export function evaluateDomjudgeOpsAlerts(input: DomjudgeLiveTelemetryInput): {
     }
   }
 
-  if (input.oldestPendingSec >= 60) {
-    alerts.push({
-      code: "submissions_stuck",
-      severity: "critical",
-      title: `Submissions stuck in queue (${input.oldestPendingSec}s)`,
-      detail: `${input.pendingSubmissions} pending submission(s), oldest waiting ${input.oldestPendingSec}s. A judgehost may be frozen, OOM-killed, or deadlocked.`,
-    });
-  } else if (input.oldestPendingSec >= 20) {
-    alerts.push({
-      code: "submissions_stuck",
-      severity: "warning",
-      title: `Judging latency rising (${input.oldestPendingSec}s wait)`,
-      detail: `${input.pendingSubmissions} pending submission(s), oldest waiting ${input.oldestPendingSec}s. Watch judgehost load.`,
-    });
-  }
+  if (isRunning) {
+    if (input.oldestPendingSec >= 60) {
+      alerts.push({
+        code: "submissions_stuck",
+        severity: "critical",
+        title: `Submissions stuck in queue (${input.oldestPendingSec}s)`,
+        detail: `${input.pendingSubmissions} pending submission(s), oldest waiting ${input.oldestPendingSec}s. A judgehost may be frozen, OOM-killed, or deadlocked.`,
+      });
+    } else if (input.oldestPendingSec >= 20) {
+      alerts.push({
+        code: "submissions_stuck",
+        severity: "warning",
+        title: `Judging latency rising (${input.oldestPendingSec}s wait)`,
+        detail: `${input.pendingSubmissions} pending submission(s), oldest waiting ${input.oldestPendingSec}s. Watch judgehost load.`,
+      });
+    }
 
-  if (input.pendingSubmissions >= 20) {
-    alerts.push({
-      code: "queue_approaching_limit",
-      severity: "critical",
-      title: `Judge queue overloaded (${input.pendingSubmissions} pending)`,
-      detail: "DOMjudge queue is critically backed up. Spin up burst judgehosts or check for infinite-loop/slow testdata.",
-    });
-  } else if (input.pendingSubmissions >= 8) {
-    alerts.push({
-      code: "queue_approaching_limit",
-      severity: "warning",
-      title: `Judge queue building up (${input.pendingSubmissions} pending)`,
-      detail: "Submission queue is approaching capacity. Consider preparing burst judgehosts.",
-    });
+    if (input.pendingSubmissions >= 20) {
+      alerts.push({
+        code: "queue_approaching_limit",
+        severity: "critical",
+        title: `Judge queue overloaded (${input.pendingSubmissions} pending)`,
+        detail: "DOMjudge queue is critically backed up. Spin up burst judgehosts or check for infinite-loop/slow testdata.",
+      });
+    } else if (input.pendingSubmissions >= 8) {
+      alerts.push({
+        code: "queue_approaching_limit",
+        severity: "warning",
+        title: `Judge queue building up (${input.pendingSubmissions} pending)`,
+        detail: "Submission queue is approaching capacity. Consider preparing burst judgehosts.",
+      });
+    }
   }
 
   if (input.telemetryError) {
@@ -144,6 +146,29 @@ export function evaluateDomjudgeOpsAlerts(input: DomjudgeLiveTelemetryInput): {
   const hasWarning = alerts.some((a) => a.severity === "warning");
   const pressure: DomjudgePressure = hasCritical ? "critical" : hasWarning ? "tight" : "ok";
   return { pressure, alerts };
+}
+
+/** Shared helper to count pending submissions and oldest pending wait age in seconds. */
+export function countPendingSubmissions(
+  subs: readonly { id: string; time: string }[],
+  latestBySub: ReadonlyMap<string, { verdict: string; startMs: number }>,
+  nowMs: number,
+): { pendingSubmissions: number; oldestPendingSec: number } {
+  let pendingSubmissions = 0;
+  let oldestPendingSec = 0;
+  for (const s of subs) {
+    const j = latestBySub.get(s.id);
+    if (!j || j.verdict === "PENDING") {
+      pendingSubmissions++;
+      const subMs = Date.parse(s.time);
+      const refMs = j && j.startMs > 0 ? Math.max(Number.isFinite(subMs) ? subMs : 0, j.startMs) : subMs;
+      if (Number.isFinite(refMs) && refMs > 0) {
+        const ageSec = Math.max(0, Math.round((nowMs - refMs) / 1000));
+        if (ageSec > oldestPendingSec) oldestPendingSec = ageSec;
+      }
+    }
+  }
+  return { pendingSubmissions, oldestPendingSec };
 }
 
 export type ProblemHealthInputSubmission = {
@@ -234,10 +259,10 @@ export function analyzeProblemHealth(
     let anomaly: string | null = null;
     if (b.pending >= 5) {
       anomaly = `${b.pending} pending/stuck`;
-    } else if (b.total >= 15 && b.ac === 0) {
-      anomaly = `0 ACs after ${b.total} attempts — check testdata/statement`;
     } else if (b.total >= 10 && b.ac === 0 && b.tle / b.total >= 0.6) {
       anomaly = `Heavy TLE spike (${b.tle}/${b.total}) — check time limit`;
+    } else if (b.total >= 15 && b.ac === 0) {
+      anomaly = `0 ACs after ${b.total} attempts — check testdata/statement`;
     } else if (b.total >= 8 && (b.ce + b.rte) / b.total >= 0.5) {
       anomaly = `High CE/RTE rate (${b.ce + b.rte}/${b.total})`;
     }

@@ -19,6 +19,7 @@ import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } fro
 import { listRealJudgehosts } from "./icpc-health";
 import {
   analyzeProblemHealth,
+  countPendingSubmissions,
   evaluateDomjudgeOpsAlerts,
   type DomjudgeOpsAlert,
   type DomjudgePressure,
@@ -165,13 +166,13 @@ export async function loadJudgeConsoleData(
     let clarsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listClarificationsCached>>>;
     let subsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listSubmissionsCached>>>;
     let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
-    let hostsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getJudgehosts>>>;
+    let hostsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getJudgehostsCached>>>;
     try {
       [clarsRes, subsRes, judgRes, hostsRes] = await Promise.allSettled([
         Promise.race([dj.listClarificationsCached(djContestId, 3_000), timeout]),
         Promise.race([dj.listSubmissionsCached(djContestId, 3_000), timeout]),
         Promise.race([dj.listJudgementsCached(djContestId, 3_000), timeout]),
-        Promise.race([dj.getJudgehosts(2_500), timeout]),
+        Promise.race([dj.getJudgehostsCached(3_000, 2_500), timeout]),
       ]);
     } finally {
       if (timerId !== undefined) clearTimeout(timerId);
@@ -218,31 +219,25 @@ export async function loadJudgeConsoleData(
       threads = groupJudgeClarifications(raw, claimsByClarId);
     }
 
-    if (subsRes.status === "fulfilled") {
+    if (subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
       domjudgeOk = true;
       submissionsOk = true;
-      const latestBySub = latestJudgementsBySubmission(judgRes.status === "fulfilled" ? judgRes.value : []);
-      const allMappedForHealth: Array<{ problemLetter: string; teamKey: string; verdict: string }> = [];
+      const latestBySub = latestJudgementsBySubmission(judgRes.value);
+      const counts = countPendingSubmissions(subsRes.value, latestBySub, nowMs);
+      pendingSubmissions = counts.pendingSubmissions;
+      oldestPendingSec = counts.oldestPendingSec;
 
-      for (const s of subsRes.value) {
-        const prob = probByDjId.get(s.problem_id);
-        const j = latestBySub.get(s.id);
-        const verdict = j?.verdict ?? "PENDING";
-        allMappedForHealth.push({
-          problemLetter: prob?.letter ?? "?",
-          teamKey: s.team_id,
-          verdict,
-        });
-        if (!j || verdict === "PENDING") {
-          pendingSubmissions++;
-          const subMs = Date.parse(s.time);
-          const refMs = j && j.startMs > 0 ? Math.max(Number.isFinite(subMs) ? subMs : 0, j.startMs) : subMs;
-          if (Number.isFinite(refMs) && refMs > 0) {
-            const ageSec = Math.max(0, Math.round((nowMs - refMs) / 1000));
-            if (ageSec > oldestPendingSec) oldestPendingSec = ageSec;
-          }
-        }
-      }
+      const allMappedForHealth: Array<{ problemLetter: string; teamKey: string; verdict: string }> = subsRes.value.map(
+        (s) => {
+          const prob = probByDjId.get(s.problem_id);
+          const j = latestBySub.get(s.id);
+          return {
+            problemLetter: prob?.letter ?? "?",
+            teamKey: s.team_id,
+            verdict: j?.verdict ?? "PENDING",
+          };
+        },
+      );
 
       problemHealth = analyzeProblemHealth(problems, allMappedForHealth);
 
@@ -266,6 +261,9 @@ export async function loadJudgeConsoleData(
             contestTime: s.contest_time,
           };
         });
+    } else if (subsRes.status === "fulfilled" || judgRes.status === "fulfilled") {
+      domjudgeOk = true;
+      telemetryError = true;
     }
 
     const firstRejected = [clarsRes, subsRes, judgRes].find(

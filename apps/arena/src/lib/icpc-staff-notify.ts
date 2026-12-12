@@ -80,10 +80,14 @@ export async function notifyIcpcJudgesNewClarification(input: {
   }
 }
 
+const DJ_ALERT_COOLDOWN_MS = 5 * 60_000;
+const lastDjAlertByKey = new Map<string, number>();
+
 /**
  * Push + in-app alert to contest admins & judges when DOMjudge enters a critical state
  * (unreachable, 0 active judgehosts, submissions stuck >= 60s, or queue >= 20).
- * Deduplicated per alert code in 5-minute windows so frequent live polls never spam staff.
+ * Uses an in-memory per-code 5-minute cooldown before touching the DB plus DB dedupeKey
+ * so frequent live polls never spam staff or hammer Postgres during an incident.
  */
 export async function notifyIcpcStaffDomjudgeAlert(input: {
   contestId: string;
@@ -93,27 +97,42 @@ export async function notifyIcpcStaffDomjudgeAlert(input: {
 }): Promise<void> {
   const critical = input.alerts.filter((a) => a.severity === "critical");
   if (critical.length === 0) return;
+
+  const now = Date.now();
+  const freshCritical = critical.filter((a) => {
+    const key = `${input.contestId}:${a.code}`;
+    const prev = lastDjAlertByKey.get(key) ?? 0;
+    return now - prev >= DJ_ALERT_COOLDOWN_MS;
+  });
+  if (freshCritical.length === 0) return;
+
+  // Claim cooldown synchronously before awaiting DB work to collapse concurrent polls.
+  for (const a of freshCritical) {
+    lastDjAlertByKey.set(`${input.contestId}:${a.code}`, now);
+  }
+  if (lastDjAlertByKey.size > 500) {
+    for (const [k, ts] of lastDjAlertByKey) {
+      if (now - ts >= DJ_ALERT_COOLDOWN_MS) lastDjAlertByKey.delete(k);
+    }
+  }
+
   try {
     const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge"]);
     if (recipientIds.length === 0) return;
 
-    const primary = critical[0];
-    const windowBucket = Math.floor(Date.now() / (5 * 60_000));
-    const codesKey = critical
-      .map((a) => a.code)
-      .sort()
-      .join(",");
+    const primary = freshCritical[0];
+    const windowBucket = Math.floor(now / DJ_ALERT_COOLDOWN_MS);
 
     await notifyMany(recipientIds, {
       category: "admin_ops",
       title: `🚨 DOMjudge Alert — ${primary.title}`,
-      body: `${primary.detail}${critical.length > 1 ? ` (+${critical.length - 1} more issue(s))` : ""}\n[${input.contestTitle}]`,
+      body: `${primary.detail}${freshCritical.length > 1 ? ` (+${freshCritical.length - 1} more issue(s))` : ""}\n[${input.contestTitle}]`,
       url: `/icpc/${encodeURIComponent(input.slug)}/admin`,
-      dedupeKey: `icpc:dj-alert:${input.contestId}:${codesKey}:${windowBucket}`,
+      dedupeKey: `icpc:dj-alert:${input.contestId}:${primary.code}:${windowBucket}`,
       onlyChannels: ["in_app"],
       critical: true,
       skipRateLimit: true,
-      pushTag: `icpc-dj-alert-${input.slug}`,
+      pushTag: `icpc-dj-alert-${input.slug}-${primary.code}`,
       pushRequireInteraction: true,
     });
   } catch (err) {

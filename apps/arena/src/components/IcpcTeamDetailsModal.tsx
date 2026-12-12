@@ -374,16 +374,23 @@ export function IcpcTeamDetailsModal({
                           e.preventDefault();
                           const fd = new FormData(e.currentTarget);
                           start(async () => {
-                            const res = await updateTeamSeatAction(
-                              slug,
-                              team.id,
-                              String(fd.get("lab") ?? ""),
-                              String(fd.get("seat") ?? ""),
-                            );
-                            setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Desk updated.") : res.error });
-                            if (res.ok) {
-                              onTeamUpdated?.();
-                              await loadDetails();
+                            try {
+                              const res = await updateTeamSeatAction(
+                                slug,
+                                team.id,
+                                String(fd.get("lab") ?? ""),
+                                String(fd.get("seat") ?? ""),
+                              );
+                              setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Desk updated.") : res.error });
+                              if (res.ok) {
+                                onTeamUpdated?.();
+                                await loadDetails();
+                              }
+                            } catch (err) {
+                              setFlash({
+                                ok: false,
+                                text: err instanceof Error ? err.message : "Failed to update desk.",
+                              });
                             }
                           });
                         }}
@@ -524,15 +531,22 @@ export function IcpcTeamDetailsModal({
                           rawCat === "unofficial" || rawCat === "guest" ? rawCat : "official";
                         const isDisqualified = fd.get("isDisqualified") === "1";
                         start(async () => {
-                          const res = await updateTeamAdjustmentAction(slug, team.id, {
-                            penaltyAdjustmentMin: Number.isFinite(rawPen) ? Math.trunc(rawPen) : 0,
-                            category,
-                            isDisqualified,
-                          });
-                          setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Adjustment saved.") : res.error });
-                          if (res.ok) {
-                            onTeamUpdated?.();
-                            await loadDetails();
+                          try {
+                            const res = await updateTeamAdjustmentAction(slug, team.id, {
+                              penaltyAdjustmentMin: Number.isFinite(rawPen) ? Math.trunc(rawPen) : 0,
+                              category,
+                              isDisqualified,
+                            });
+                            setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Adjustment saved.") : res.error });
+                            if (res.ok) {
+                              onTeamUpdated?.();
+                              await loadDetails();
+                            }
+                          } catch (err) {
+                            setFlash({
+                              ok: false,
+                              text: err instanceof Error ? err.message : "Failed to save adjustment.",
+                            });
                           }
                         });
                       }}
@@ -714,12 +728,19 @@ export function IcpcTeamDetailsModal({
                         if (directMsgProblemId) fd.set("problemId", directMsgProblemId);
                         fd.set("text", directMsgText);
                         start(async () => {
-                          const res = await sendJudgeClarificationAction(slug, fd);
-                          setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Direct message sent.") : res.error });
-                          if (res.ok) {
-                            setDirectMsgText("");
-                            setDirectMsgProblemId("");
-                            await loadDetails();
+                          try {
+                            const res = await sendJudgeClarificationAction(slug, fd);
+                            setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Direct message sent.") : res.error });
+                            if (res.ok) {
+                              setDirectMsgText("");
+                              setDirectMsgProblemId("");
+                              await loadDetails();
+                            }
+                          } catch (err) {
+                            setFlash({
+                              ok: false,
+                              text: err instanceof Error ? err.message : "Failed to send direct message.",
+                            });
                           }
                         });
                       }}
@@ -837,12 +858,19 @@ export function IcpcTeamDetailsModal({
                                       e.preventDefault();
                                       const fd = new FormData(e.currentTarget);
                                       start(async () => {
-                                        const res = await sendJudgeClarificationAction(slug, fd);
-                                        setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Reply sent.") : res.error });
-                                        if (res.ok) {
-                                          setReplyingClarId(null);
-                                          setReplyDraft("");
-                                          await loadDetails();
+                                        try {
+                                          const res = await sendJudgeClarificationAction(slug, fd);
+                                          setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Reply sent.") : res.error });
+                                          if (res.ok) {
+                                            setReplyingClarId(null);
+                                            setReplyDraft("");
+                                            await loadDetails();
+                                          }
+                                        } catch (err) {
+                                          setFlash({
+                                            ok: false,
+                                            text: err instanceof Error ? err.message : "Failed to send reply.",
+                                          });
                                         }
                                       });
                                     }}

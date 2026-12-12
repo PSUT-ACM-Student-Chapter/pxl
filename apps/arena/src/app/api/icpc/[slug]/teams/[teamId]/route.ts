@@ -221,8 +221,8 @@ export async function GET(
       if (timerId !== undefined) clearTimeout(timerId);
     }
 
-    if (subsRes.status === "fulfilled") {
-      const latestBySub = latestJudgementsBySubmission(judgRes.status === "fulfilled" ? judgRes.value : []);
+    if (subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
+      const latestBySub = latestJudgementsBySubmission(judgRes.value);
       submissions = subsRes.value
         .filter((s) => s.team_id === team.domjudgeTeamId)
         .sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0))
@@ -241,7 +241,7 @@ export async function GET(
           };
         });
     } else {
-      domjudgeError = "Could not load live submissions from DOMjudge.";
+      domjudgeError = "Could not load live submissions and verdicts from DOMjudge.";
     }
 
     if (clarsRes.status === "fulfilled") {
@@ -285,6 +285,8 @@ export async function GET(
     }
   } else if (!team.domjudgeTeamId) {
     domjudgeError = "Team is not synced to DOMjudge yet — no live submissions or clarifications.";
+  } else if (!dj || !djContestId) {
+    domjudgeError = "DOMjudge is not connected for this contest.";
   }
 
   const solvedLetters = new Set(submissions.filter((s) => s.verdict === "AC").map((s) => s.problemLetter));
