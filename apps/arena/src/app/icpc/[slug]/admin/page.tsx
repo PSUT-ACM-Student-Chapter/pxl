@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { getIcpcExportPolicy } from "@/lib/icpc-export-access";
 import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { listRealJudgehosts } from "@/lib/icpc-health";
 import { dateTimeFmt } from "@/components/format";
@@ -208,9 +209,10 @@ export default async function IcpcAdminStudioPage({
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
   ]);
-  const [data, domjudge, linkedContestMode] = await Promise.all([
+  const [data, domjudge, exportPolicy, linkedContestMode] = await Promise.all([
     getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
     loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
+    getIcpcExportPolicy(contest.id),
     findSessionForTarget({ icpcContestId: contest.id }),
   ]);
   const serverNowMs = currentServerMs();
@@ -282,6 +284,7 @@ export default async function IcpcAdminStudioPage({
         fields: extractFormFields(f.schema),
       }))}
       domjudge={domjudge}
+      initialExportPolicy={exportPolicy}
       canGlobalManage={canGlobalManage}
       canOpenDomjudge={!isTestUser(user) && policy.can("judge.access") && Boolean(resolveDomjudgeUrl())}
       canManageJudgePolicy={policy.can("policy.manage")}

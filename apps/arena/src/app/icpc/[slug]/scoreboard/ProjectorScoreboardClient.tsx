@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { detectNewScoreboardSolves, extractRecentSolves } from "@/lib/icpc-ticker";
 
 type ScoreboardProblem = {
   id: string;
@@ -50,6 +52,7 @@ export function ProjectorScoreboardClient({
   slug,
   title,
   projectorKey,
+  canOpenResolver = false,
   initialStatus,
   initialFrozen,
   startsAt,
@@ -58,6 +61,7 @@ export function ProjectorScoreboardClient({
   slug: string;
   title: string;
   projectorKey: string | null;
+  canOpenResolver?: boolean;
   initialStatus: string;
   initialFrozen: boolean;
   startsAt: string;
@@ -71,12 +75,19 @@ export function ProjectorScoreboardClient({
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [clockLabel, setClockLabel] = useState("--:--:--");
   const [autoScroll, setAutoScroll] = useState(false);
+  const [tickerOn, setTickerOn] = useState(true);
+  const [freshKeys, setFreshKeys] = useState<Set<string>>(() => new Set());
   const [revoked, setRevoked] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const scrollDirRef = useRef<1 | -1>(1);
+  const knownSolvedRef = useRef<Set<string>>(new Set());
+  const baselineLoadedRef = useRef(false);
+  const freshTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Poll scoreboard every 10s via X-Projector-Key header (avoids secret in proxy logs); stop on 401/archived
   useEffect(() => {
+    knownSolvedRef.current.clear();
+    baselineLoadedRef.current = false;
     let active = true;
     let stopped = false;
     let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -104,7 +115,33 @@ export function ProjectorScoreboardClient({
         const data = (await res.json()) as ScoreboardApiResponse;
         if (!data.ok || !active) return;
         if (data.problems) setProblems(data.problems);
-        if (data.rows) setRows(data.rows);
+        if (data.rows) {
+          const newlySolved = detectNewScoreboardSolves(knownSolvedRef.current, data.rows);
+          for (const k of newlySolved) knownSolvedRef.current.add(k);
+          if (baselineLoadedRef.current && newlySolved.length > 0) {
+            setFreshKeys((prev) => {
+              const next = new Set(prev);
+              for (const k of newlySolved) next.add(k);
+              return next;
+            });
+            for (const k of newlySolved) {
+              const existing = freshTimersRef.current.get(k);
+              if (existing !== undefined) clearTimeout(existing);
+              const expiry = setTimeout(() => {
+                freshTimersRef.current.delete(k);
+                setFreshKeys((prev) => {
+                  if (!prev.has(k)) return prev;
+                  const next = new Set(prev);
+                  next.delete(k);
+                  return next;
+                });
+              }, 25_000);
+              freshTimersRef.current.set(k, expiry);
+            }
+          }
+          baselineLoadedRef.current = true;
+          setRows(data.rows);
+        }
         if (data.status) {
           setStatus(data.status);
           if (data.status === "archived") stopped = true;
@@ -130,14 +167,22 @@ export function ProjectorScoreboardClient({
       }, delayMs);
     };
 
+    const timers = freshTimersRef.current;
     schedule(0);
     return () => {
       active = false;
       stopped = true;
       controller?.abort();
       if (timerId !== undefined) clearTimeout(timerId);
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
     };
   }, [slug, projectorKey]);
+
+  const tickerItems = useMemo(
+    () => extractRecentSolves(rows, problems, freshKeys, 12),
+    [rows, problems, freshKeys],
+  );
 
   // 1-second synced contest clock
   useEffect(() => {
@@ -224,6 +269,17 @@ export function ProjectorScoreboardClient({
           </div>
           <button
             type="button"
+            onClick={() => setTickerOn((v) => !v)}
+            className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
+              tickerOn
+                ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+            }`}
+          >
+            {tickerOn ? "AC TICKER: ON" : "AC TICKER: OFF"}
+          </button>
+          <button
+            type="button"
             onClick={() => setAutoScroll((v) => !v)}
             className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
               autoScroll
@@ -233,6 +289,14 @@ export function ProjectorScoreboardClient({
           >
             {autoScroll ? "AUTO-SCROLL: ON" : "AUTO-SCROLL: OFF"}
           </button>
+          {canOpenResolver && (
+            <Link
+              href={`/icpc/${encodeURIComponent(slug)}/resolver`}
+              className="rounded border border-amber-400/70 bg-amber-500/20 px-3 py-2 font-mono text-xs font-semibold text-amber-200 hover:bg-amber-500/30"
+            >
+              RESOLVER →
+            </Link>
+          )}
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -242,6 +306,52 @@ export function ProjectorScoreboardClient({
           </button>
         </div>
       </header>
+
+      {tickerOn && tickerItems.length > 0 && !revoked && (
+        <section
+          aria-label="Live Accepted Submissions Ticker"
+          className="mb-5 flex items-center gap-3 overflow-x-auto rounded border border-emerald-500/30 bg-slate-900/90 px-3.5 py-2.5"
+        >
+          <div className="flex shrink-0 items-center gap-2 border-r border-slate-700/80 pr-3 font-mono text-xs font-bold uppercase tracking-wider text-emerald-300">
+            <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span>{isFrozen ? "PRE-FREEZE ACs" : "LIVE AC TICKER"}</span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            {tickerItems.map((item) => (
+              <div
+                key={item.key}
+                className={`flex shrink-0 items-center gap-2 rounded border px-2.5 py-1 font-mono text-xs transition-all ${
+                  item.isNew
+                    ? "border-emerald-400 bg-emerald-500/25 text-emerald-100 ring-1 ring-emerald-400/60"
+                    : item.firstToSolve
+                      ? "border-amber-400/60 bg-amber-500/15 text-amber-100"
+                      : "border-slate-700 bg-slate-800/80 text-slate-200"
+                }`}
+              >
+                <span
+                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-white/40"
+                  style={{ backgroundColor: item.balloonColor }}
+                />
+                <span className="font-bold text-white">{item.letter}</span>
+                <span className="max-w-[180px] truncate font-sans font-semibold text-slate-100">
+                  {item.teamName}
+                </span>
+                <span className="text-[11px] text-slate-400">{item.time}m</span>
+                {item.firstToSolve && (
+                  <span className="rounded bg-amber-400/25 px-1 py-0.5 text-[10px] font-bold text-amber-200">
+                    ★ 1ST
+                  </span>
+                )}
+                {item.isNew && (
+                  <span className="rounded bg-emerald-400/30 px-1 py-0.5 text-[10px] font-bold text-emerald-100">
+                    NEW
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {revoked && (
         <div className="mb-5 rounded border border-rose-400/60 bg-rose-500/15 px-4 py-3 font-mono text-sm text-rose-200">
