@@ -96,6 +96,7 @@ export const ARENA_FEATURES = [
   { key: "minidiv", label: "Mini Divs", group: "COMPETE", description: "Member-hosted mini contests", defaultMode: "enabled", supportsReadOnly: true },
   { key: "tournaments", label: "Tournaments", group: "COMPETE", description: "Knockout and Swiss Arena brackets", defaultMode: "enabled", supportsReadOnly: true },
   { key: "icpc", label: "ICPC Contests", group: "COMPETE", description: "Hosted ICPC-style team contests backed by DOMjudge with IDE cockpit, judging, and balloon queues", defaultMode: "disabled", supportsReadOnly: true, navVisible: false },
+  { key: "icpc_submission_details", label: "ICPC Submission Details", group: "COMPETE", description: "Allow contestants to open their own ICPC submissions (code, verdict, time/memory, per-testcase status & sample I/O only). Judges & admins always have full access.", defaultMode: "enabled", supportsReadOnly: false, navVisible: false },
 
   { key: "wrapped", label: "PXL Rewind (Wrapped)", group: "COMMUNITY", description: "Annual personal & club wrapped slideshows, PXL Champions, and trading cards", defaultMode: "enabled", supportsReadOnly: true },
   { key: "forms", label: "Forms & Events", group: "COMMUNITY", description: "Event registrations, memberships, and custom forms", defaultMode: "enabled", supportsReadOnly: true },

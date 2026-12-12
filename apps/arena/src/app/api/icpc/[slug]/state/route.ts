@@ -4,6 +4,7 @@ import { getIcpcContestBySlug, hasProblemStatement } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { areIcpcStatementsOpen, resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
 import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
@@ -166,7 +167,9 @@ export async function GET(
     }
   }
 
-    return reply({
+  const canViewSubmissionDetails = await canActorViewSubmissionDetails(contest, actor);
+
+  return reply({
       ok: true,
       serverNowMs: Date.now(),
       contest: {
@@ -180,6 +183,7 @@ export async function GET(
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
         judgingMode: contest.judgingMode,
         blockPostAcSubmissions: contest.blockPostAcSubmissions,
+        showSubmissionDetails: contest.showSubmissionDetails,
         submissionCooldownSec: contest.submissionCooldownSec,
         announcements: contest.announcements ?? [],
         startsAt: contest.startsAt.toISOString(),
@@ -197,6 +201,7 @@ export async function GET(
       lab: actor.lab,
       seat: actor.seat,
       isStaff: actor.isStaff,
+      canViewSubmissionDetails,
     },
     problems: problems.map((p, idx) => ({
       id: p.id,

@@ -80,6 +80,7 @@ type StudioContest = {
   ideRestrictions: IdeContestRestrictions;
   judgingMode: "auto" | "auto_manual";
   blockPostAcSubmissions: boolean;
+  showSubmissionDetails: boolean;
   contestModeSession: {
     id: string;
     status: "active" | "ended" | "archived";
@@ -4018,6 +4019,31 @@ export function AdminContestStudio({
                 className={`btn text-xs ${contest.blockPostAcSubmissions ? "btn-primary" : "btn-ghost"}`}
               >
                 {contest.blockPostAcSubmissions ? "ALLOW WITH WARNING" : "BLOCK AFTER ACCEPTED"}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
+              <div>
+                <p className="font-term text-base font-semibold">Contestant Submission Details</p>
+                <p className="font-term text-sm text-ink/70">
+                  {contest.showSubmissionDetails
+                    ? "Enabled: teams can open their own submissions (code, verdict, time/memory, per-testcase status & sample I/O only — subject to the Policy Engine). Judges & admins always have full access."
+                    : "Disabled for teams: contestants only see verdict rows. Judges & admins still have full submission inspection access."}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() =>
+                  runAction(() =>
+                    updateIcpcContestSettingsAction(contest.slug, {
+                      showSubmissionDetails: !contest.showSubmissionDetails,
+                    }),
+                  )
+                }
+                className={`btn text-xs ${contest.showSubmissionDetails ? "btn-primary" : "btn-ghost"}`}
+              >
+                {contest.showSubmissionDetails ? "HIDE FROM CONTESTANTS" : "SHOW TO CONTESTANTS"}
               </button>
             </div>
 

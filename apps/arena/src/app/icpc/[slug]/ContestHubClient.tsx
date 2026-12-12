@@ -168,6 +168,7 @@ export function ContestHubClient({
   const [submissions, setSubmissions] = useState<HubSubmission[]>([]);
   const [problemVerdicts, setProblemVerdicts] = useState<Record<string, "AC" | "PENDING" | "ATTEMPTED">>({});
   const [blockPostAc, setBlockPostAc] = useState(initialBlockPostAc);
+  const [canViewSubDetails, setCanViewSubDetails] = useState(isStaff);
   const [confirmResubmit, setConfirmResubmit] = useState(false);
   const [clockBounds, setClockBounds] = useState<{ startsAtMs: number; endsAtMs: number } | null>(null);
   const clockOffsetRef = useRef(0);
@@ -357,6 +358,9 @@ export function ContestHubClient({
             hasStatementPdf?: boolean;
             hasStatementText?: boolean;
           }>;
+          actor?: {
+            canViewSubmissionDetails?: boolean;
+          };
           problemVerdicts?: Record<string, string>;
           submissions?: HubSubmission[];
         };
@@ -365,6 +369,9 @@ export function ContestHubClient({
         if (d.contest?.status) setLiveStatus(d.contest.status);
         if (typeof d.contest?.isFrozen === "boolean") setLiveFrozen(d.contest.isFrozen);
         if (typeof d.contest?.blockPostAcSubmissions === "boolean") setBlockPostAc(d.contest.blockPostAcSubmissions);
+        if (typeof d.actor?.canViewSubmissionDetails === "boolean") {
+          setCanViewSubDetails(d.actor.canViewSubmissionDetails);
+        }
         if (Array.isArray(d.contest?.announcements)) setLiveAnnouncements(d.contest.announcements);
         if (d.problemVerdicts && Array.isArray(d.problems)) {
           setProblemVerdicts(d.problemVerdicts as Record<string, "AC" | "PENDING" | "ATTEMPTED">);
@@ -1072,7 +1079,8 @@ export function ContestHubClient({
                     <th className="py-2 pr-3">Problem</th>
                     <th className="py-2 pr-3">Lang</th>
                     <th className="py-2 pr-3">Verdict</th>
-                    <th className="py-2">Runtime</th>
+                    <th className="py-2 pr-3">Runtime</th>
+                    {canViewSubDetails && <th className="py-2 text-right">Details</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -1132,7 +1140,19 @@ export function ContestHubClient({
                               </span>
                             )}
                           </td>
-                          <td className="py-2">{s.maxRunTimeMs !== null ? `${s.maxRunTimeMs}ms` : "—"}</td>
+                          <td className="py-2 pr-3">{s.maxRunTimeMs !== null ? `${s.maxRunTimeMs}ms` : "—"}</td>
+                          {canViewSubDetails && (
+                            <td className="py-2 text-right">
+                              <a
+                                href={`/icpc/${encodeURIComponent(slug)}/submissions/${encodeURIComponent(s.id)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-block border border-line/60 bg-surface px-2 py-0.5 text-[11px] font-bold text-title hover:border-line hover:bg-acm hover:text-white"
+                              >
+                                OPEN ↗
+                              </a>
+                            </td>
+                          )}
                         </tr>
                       );
                     });

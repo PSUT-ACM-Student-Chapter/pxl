@@ -142,6 +142,10 @@ export function CreateContestForm() {
             <input type="checkbox" name="blockPostAcSubmissions" className="h-3.5 w-3.5 accent-acm" />
             Block re-submissions after Accepted (otherwise allow with warning &amp; no penalty)
           </label>
+          <label className="flex items-center gap-2 pt-1 font-term text-xs text-ink/75">
+            <input type="checkbox" name="showSubmissionDetails" defaultChecked className="h-3.5 w-3.5 accent-acm" />
+            Allow teams to open their own submission details (code, verdict, time/memory, sample I/O only)
+          </label>
         </div>
 
         <div className="space-y-1.5">

@@ -1744,7 +1744,8 @@ export function IcpcCockpit({
                       <th className="py-1 pr-3">Prob</th>
                       <th className="py-1 pr-3">Lang</th>
                       <th className="py-1 pr-3">Verdict</th>
-                      <th className="py-1">Runtime</th>
+                      <th className="py-1 pr-3">Runtime</th>
+                      {state.actor.canViewSubmissionDetails && <th className="py-1 text-right">Details</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1797,7 +1798,19 @@ export function IcpcCockpit({
                                 </span>
                               )}
                             </td>
-                            <td className="py-1">{s.maxRunTimeMs != null ? `${s.maxRunTimeMs}ms` : "—"}</td>
+                            <td className="py-1 pr-3">{s.maxRunTimeMs != null ? `${s.maxRunTimeMs}ms` : "—"}</td>
+                            {state.actor.canViewSubmissionDetails && (
+                              <td className="py-1 text-right">
+                                <a
+                                  href={`${arenaOrigin}/icpc/${encodeURIComponent(state.contest.slug)}/submissions/${encodeURIComponent(s.id)}#icpc-token=${encodeURIComponent(creds.token)}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-block border border-line/50 bg-surface px-2 py-0.5 text-[10px] font-bold text-title hover:border-line hover:bg-acm hover:text-white"
+                                >
+                                  OPEN ↗
+                                </a>
+                              </td>
+                            )}
                           </tr>
                         );
                       });
