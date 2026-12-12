@@ -20,6 +20,7 @@ export default async function IcpcProjectorScoreboardPage({
   if (!contest) notFound();
 
   const keyValid = verifyProjectorKey(contest.projectorKey, key);
+  let canOpenResolver = false;
   if (!keyValid) {
     const user = await currentUser();
     const isStaff = await hasAnyIcpcPermission(
@@ -28,6 +29,7 @@ export default async function IcpcProjectorScoreboardPage({
       contest.id,
     );
     if (!isStaff) notFound();
+    canOpenResolver = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.judge"], contest.id);
   }
 
   return (
@@ -35,6 +37,7 @@ export default async function IcpcProjectorScoreboardPage({
       slug={contest.slug}
       title={contest.title}
       projectorKey={keyValid ? (key ?? null) : null}
+      canOpenResolver={canOpenResolver}
       initialStatus={contest.status}
       initialFrozen={contest.isFrozen}
       startsAt={contest.startsAt.toISOString()}
