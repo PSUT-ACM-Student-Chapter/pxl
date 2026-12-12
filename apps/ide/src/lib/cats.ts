@@ -6,7 +6,7 @@
 export type CatId = "luna" | "whiskers" | "socks";
 export type CatPose = "sit" | "walk1" | "walk2" | "sleep" | "happy" | "play";
 export type CatMessageKind = "tip" | "praise" | "joke" | "outfit" | "theme";
-export type CatOutfit = "shades" | "crown" | "wizard" | "bowtie" | "scarf";
+export type CatOutfit = "shades" | "crown" | "beanie" | "bowtie" | "scarf";
 export type CatToyKind = "yarn" | "laser" | "mouse" | "box" | "fish";
 export type IdeCatSpot = "files" | "io" | "walk" | "error";
 
@@ -71,7 +71,7 @@ export const MESSAGE_KIND_META: Record<CatMessageKind, { label: string; icon: st
   theme: { label: "THEME", icon: "🎨" },
 };
 
-export const CAT_OUTFIT_IDS: readonly CatOutfit[] = ["shades", "crown", "wizard", "bowtie", "scarf"];
+export const CAT_OUTFIT_IDS: readonly CatOutfit[] = ["shades", "crown", "beanie", "bowtie", "scarf"];
 
 export const CAT_OUTFITS: Record<CatOutfit, { label: string; icon: string; boast: (name: string) => string }> = {
   shades: {
@@ -84,10 +84,10 @@ export const CAT_OUTFITS: Record<CatOutfit, { label: string; icon: string; boast
     icon: "👑",
     boast: (n) => `Bow before ${n}, Royal Debugger of PXL IDE!`,
   },
-  wizard: {
-    label: "WIZARD HAT",
-    icon: "🧙",
-    boast: (n) => `${n} put on a wizard hat! Casting 'Expecto Accepted' on your next run.`,
+  beanie: {
+    label: "COZY BEANIE",
+    icon: "🧶",
+    boast: (n) => `${n} put on a cozy pom-pom beanie! Peak comfy coding energy.`,
   },
   bowtie: {
     label: "BOWTIE",
@@ -525,7 +525,7 @@ export function pickIdeThemeReaction(
   const name = CATS[cat].name;
   if (theme.id === "dracula") {
     return {
-      outfit: "wizard",
+      outfit: "beanie",
       caption: `${name} loves the spooky Dracula vibes!`,
       text: `${name}: "Dracula theme?! Now we're coding like nocturnal vampires. Fang-tastic choice!"`,
     };
@@ -558,10 +558,10 @@ export function pickIdeThemeReaction(
       : [
           `${name}: "${theme.label} activated! Official 2 AM competitive programming vibes."`,
           `${name}: "Your eyes just thanked you for switching to ${theme.label}."`,
-          `${name} put on a crown for ${theme.label} — looking sleek!`,
+          `${name} put on a cozy beanie for ${theme.label} — looking sleek!`,
         ];
   return {
-    outfit: cat === "socks" ? "crown" : "wizard",
+    outfit: cat === "socks" ? "bowtie" : "beanie",
     caption: `${name} is vibing in ${theme.label}!`,
     text: lines[Math.floor(rand() * lines.length) % lines.length] ?? lines[0],
   };
