@@ -519,6 +519,13 @@
       "when": 1797532800000,
       "tag": "0073_icpc_clarification_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797619200000,
+      "tag": "0074_icpc_hybrid_judging_and_contest_mode",
+      "breakpoints": true
     }
   ]
 }

@@ -5,6 +5,7 @@ import {
   icpcBalloons,
   icpcClarificationClaims,
   icpcProblems,
+  icpcSubmissionReviews,
   icpcTeams,
   users,
   type icpcContests,
@@ -25,6 +26,7 @@ import {
   type DomjudgePressure,
   type ProblemHealthRow,
 } from "./icpc-ops-alerts";
+import { resolveEffectiveVerdict, type IcpcManualVerdict } from "./icpc-rules";
 import { notifyIcpcStaffDomjudgeAlert } from "./icpc-staff-notify";
 
 export type JudgeSubRow = {
@@ -36,6 +38,10 @@ export type JudgeSubRow = {
   problemLetter: string;
   language: string;
   verdict: string;
+  autoVerdict: string;
+  manualVerdict: IcpcManualVerdict | null;
+  manualNote: string | null;
+  reviewedByName: string | null;
   maxRunTimeMs: number | null;
   contestTime: string;
 };
@@ -75,10 +81,10 @@ export type JudgeConsoleData = {
 };
 
 export async function loadJudgeConsoleData(
-  contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId">,
+  contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode">,
   opts: { canManage: boolean; notifyCritical?: boolean },
 ): Promise<JudgeConsoleData> {
-  const [problems, teams, claims, balloonRows] = await Promise.all([
+  const [problems, teams, claims, balloonRows, manualReviewRows] = await Promise.all([
     db
       .select({
         id: icpcProblems.id,
@@ -114,11 +120,27 @@ export async function loadJudgeConsoleData(
       .select({ n: count() })
       .from(icpcBalloons)
       .where(and(eq(icpcBalloons.contestId, contest.id), eq(icpcBalloons.status, "unclaimed"))),
+    db
+      .select({
+        domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+        verdict: icpcSubmissionReviews.verdict,
+        note: icpcSubmissionReviews.note,
+        reviewerName: users.name,
+      })
+      .from(icpcSubmissionReviews)
+      .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
+      .where(eq(icpcSubmissionReviews.contestId, contest.id)),
   ]);
 
   const unclaimedBalloonsCount = Number(balloonRows[0]?.n ?? 0);
   const teamByDjId = new Map(teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t]));
   const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
+  const reviewBySubId = new Map(
+    manualReviewRows.map((r) => [
+      r.domjudgeSubmissionId,
+      { verdict: r.verdict, note: r.note ?? null, reviewerName: r.reviewerName ?? null },
+    ]),
+  );
   const claimsByClarId = new Map<string, ClarificationClaimInfo>(
     claims.map((c) => [
       c.clarificationId,
@@ -248,6 +270,9 @@ export async function loadJudgeConsoleData(
           const team = teamByDjId.get(s.team_id);
           const prob = probByDjId.get(s.problem_id);
           const j = latestBySub.get(s.id);
+          const autoVerdict = j?.verdict ?? "PENDING";
+          const rev = reviewBySubId.get(s.id);
+          const verdict = resolveEffectiveVerdict(contest.judgingMode, autoVerdict, rev?.verdict ?? null);
           return {
             id: s.id,
             teamId: team?.id ?? null,
@@ -256,7 +281,11 @@ export async function loadJudgeConsoleData(
             seat: team?.seat ?? null,
             problemLetter: prob?.letter ?? "?",
             language: s.language_id,
-            verdict: j?.verdict ?? "PENDING",
+            verdict,
+            autoVerdict,
+            manualVerdict: (rev?.verdict as IcpcManualVerdict | undefined) ?? null,
+            manualNote: rev?.note ?? null,
+            reviewedByName: rev?.reviewerName ?? null,
             maxRunTimeMs: j?.maxRunTimeMs ?? null,
             contestTime: s.contest_time,
           };

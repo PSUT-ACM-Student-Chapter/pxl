@@ -29,6 +29,7 @@ import {
   classifyPasteSource,
   getOrCreateClientInstanceId,
   hashClipboardText,
+  mergeIdeRestrictions,
   parseArenaAuthHash,
   readCrossTabCopyRecords,
   recordCrossTabCopy,
@@ -37,6 +38,7 @@ import {
   type ContestEventPayload,
   type ContestPollResult,
   type ContestSnapshotPayload,
+  type IdeContestRestrictions,
 } from "@/lib/contest-mode";
 import {
   downloadName,
@@ -206,8 +208,21 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
+  const [icpcRestrictions, setIcpcRestrictions] = useState<Partial<IdeContestRestrictions> | null>(null);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
+
+  const ideRestrictions = useMemo(
+    () =>
+      mergeIdeRestrictions(
+        activeContest
+          ? (activeContest.restrictions ?? { disableUpload: activeContest.disableUpload, disableShare: true })
+          : null,
+        icpcSession ? icpcRestrictions : null,
+      ),
+    [activeContest, icpcSession, icpcRestrictions],
+  );
+  const ideRestrictionsRef = useRef<IdeContestRestrictions>(ideRestrictions);
 
   const tabIdRef = useRef("");
   const clientInstanceRef = useRef("");
@@ -235,7 +250,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     activeContestRef.current = activeContest;
     arenaTokenRef.current = arenaToken;
-  }, [activeContest, arenaToken]);
+    ideRestrictionsRef.current = ideRestrictions;
+  }, [activeContest, arenaToken, ideRestrictions]);
 
   useEffect(() => {
     latestWorkspaceRef.current = { files, folders, templates };
@@ -788,8 +804,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const handleEditorPaste = useCallback(
-    (text: string) => {
-      if (!activeContestRef.current || !text) return;
+    (text: string): boolean | void => {
+      if (!text) return;
+      const shouldBlockExternal = ideRestrictionsRef.current.disableExternalPaste;
+      if (!activeContestRef.current && !shouldBlockExternal) return;
       const now = Date.now();
       const source = classifyPasteSource(text, {
         tabId: tabIdRef.current,
@@ -797,21 +815,27 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         crossTabRecords: readCrossTabCopyRecords(),
         now,
       });
-      const lines = text.split("\n").length;
-      const blurGapMs = lastReturnAtRef.current > 0 ? Math.max(0, now - lastReturnAtRef.current) : undefined;
-      enqueueContestEvent(source, {
-        chars: text.length,
-        lines,
-        snippet: source === "internal_paste" ? undefined : text.slice(0, 220),
-        ...(blurGapMs !== undefined && blurGapMs <= 120_000 ? { blurGapMs } : {}),
-        fileName: file?.name,
-        language: file?.language,
-      });
-      if (source !== "internal_paste") {
-        window.setTimeout(() => {
-          enqueueContestSnapshot("paste");
-          void flushContestEvents();
-        }, 250);
+      if (activeContestRef.current) {
+        const lines = text.split("\n").length;
+        const blurGapMs = lastReturnAtRef.current > 0 ? Math.max(0, now - lastReturnAtRef.current) : undefined;
+        enqueueContestEvent(source, {
+          chars: text.length,
+          lines,
+          snippet: source === "internal_paste" ? undefined : text.slice(0, 220),
+          ...(blurGapMs !== undefined && blurGapMs <= 120_000 ? { blurGapMs } : {}),
+          fileName: file?.name,
+          language: file?.language,
+        });
+        if (source !== "internal_paste") {
+          window.setTimeout(() => {
+            enqueueContestSnapshot("paste");
+            void flushContestEvents();
+          }, 250);
+        }
+      }
+      if (shouldBlockExternal && source === "external_paste") {
+        setNote({ text: "External paste is disabled during Contest Mode." });
+        return false;
       }
     },
     [enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, file?.name, file?.language],
@@ -1028,6 +1052,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // Templates CRUD
   const saveAsTemplate = (name: string, setAsDefault: boolean) => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) return;
     const tpl: IdeTemplate = { id: newId(), name: name.trim().slice(0, 40) || "Template", language: file.language, code: file.code, isDefault: setAsDefault };
     setTemplates((prev) => {
@@ -1038,11 +1063,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const saveDefaultTemplate = () => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) return;
     saveAsTemplate(`Default ${LANGUAGES[file.language].label}`, true);
   };
 
   const resetDefaultTemplate = (lang?: Language) => {
+    if (ideRestrictions.disableTemplates) return;
     const targetLang = lang ?? file?.language ?? "cpp";
     let prevDefaultId: string | null = null;
     setTemplates((prev) => {
@@ -1063,6 +1090,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const insertTemplate = (tpl: IdeTemplate) => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) {
       addFile(undefined, tpl.language, tpl.code, tpl.name);
       return;
@@ -1120,9 +1148,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const importLocalFile = async (picked: globalThis.File) => {
-    if (activeContest) {
-      enqueueContestEvent("upload_attempt", { fileName: picked.name });
-      void flushContestEvents();
+    if (ideRestrictions.disableUpload) {
+      if (activeContest) {
+        enqueueContestEvent("upload_attempt", { fileName: picked.name });
+        void flushContestEvents();
+      }
       return setNote({ text: "File uploads are locked during Contest Mode." });
     }
     if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
@@ -1212,6 +1242,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const togglePresent = useCallback(() => {
+    if (!presenting && ideRestrictionsRef.current.disablePresent) {
+      setNote({ text: "Presentation mode is disabled during Contest Mode." });
+      return;
+    }
     const next = !presenting;
     setPresenting(next);
     setShowIo(!next);
@@ -1298,8 +1332,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const openShareModal = () => {
-    if (activeContest) {
-      setNote({ text: "Live rooms are disabled during Contest Mode." });
+    if (ideRestrictions.disableShare) {
+      setNote({ text: "Sharing & live rooms are disabled during Contest Mode." });
       return;
     }
     setCreateRoomError(null);
@@ -1349,6 +1383,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const download = () => {
     if (!file) return;
+    if (ideRestrictions.disableDownload) {
+      setNote({ text: "File downloads are disabled during Contest Mode." });
+      return;
+    }
     const url = URL.createObjectURL(new Blob([file.code], { type: "text/plain;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
@@ -1498,19 +1536,25 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setExplorerTab("files");
           }}
           onUpload={() => {
-            if (activeContest) {
-              enqueueContestEvent("upload_attempt", { reason: "menu" });
+            if (ideRestrictions.disableUpload) {
+              if (activeContest) enqueueContestEvent("upload_attempt", { reason: "menu" });
               setNote({ text: "File uploads are locked during Contest Mode." });
               return;
             }
             uploadRef.current?.click();
           }}
-          uploadDisabled={Boolean(activeContest)}
+          uploadDisabled={ideRestrictions.disableUpload}
           onDownload={download}
+          downloadDisabled={ideRestrictions.disableDownload}
           onOpenTemplates={() => {
+            if (ideRestrictions.disableTemplates) {
+              setNote({ text: "Templates are disabled during Contest Mode." });
+              return;
+            }
             setShowExplorer(true);
             setExplorerTab("templates");
           }}
+          templatesDisabled={ideRestrictions.disableTemplates}
           onReset={() => file && setPendingReset(true)}
           onDelete={() => file && setPendingDelete(file)}
           onOpenTrash={() => setShowTrash(true)}
@@ -1521,6 +1565,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onSaveTemplate={saveDefaultTemplate}
           onResetTemplate={() => resetDefaultTemplate()}
           hasCustomTemplate={templates.some((t) => t.language === currentLang && t.isDefault)}
+          templatesDisabled={ideRestrictions.disableTemplates}
           languageLabel={langShort(currentLang)}
           autoTimer={autoTimer}
           onToggleAutoTimer={() => setAutoTimer((v) => !v)}
@@ -1624,29 +1669,33 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 <span>{running ? "⟳" : "▶"}</span>
                 <span>{running ? "RUNNING…" : "RUN"}</span>
               </button>
-              <button
-                type="button"
-                onClick={openShareModal}
-                disabled={!file}
-                className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
-                title="Share a live multi-user room or a static snapshot link (Alt+S)"
-              >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
-                  <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
-                  <circle cx="12" cy="4.5" r="1.75" />
-                  <circle cx="4" cy="8" r="1.75" />
-                  <circle cx="12" cy="11.5" r="1.75" />
-                </svg>
-                <span>share</span>
-              </button>
-              <button
-                type="button"
-                onClick={togglePresent}
-                className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
-                title="Presentation mode for projectors (Alt+P)"
-              >
-                present
-              </button>
+              {!ideRestrictions.disableShare && (
+                <button
+                  type="button"
+                  onClick={openShareModal}
+                  disabled={!file}
+                  className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
+                  title="Share a live multi-user room or a static snapshot link (Alt+S)"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                    <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
+                    <circle cx="12" cy="4.5" r="1.75" />
+                    <circle cx="4" cy="8" r="1.75" />
+                    <circle cx="12" cy="11.5" r="1.75" />
+                  </svg>
+                  <span>share</span>
+                </button>
+              )}
+              {!ideRestrictions.disablePresent && (
+                <button
+                  type="button"
+                  onClick={togglePresent}
+                  className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
+                  title="Presentation mode for projectors (Alt+P)"
+                >
+                  present
+                </button>
+              )}
               <a href={ARENA_ORIGIN} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
             </>
           )}
@@ -1660,6 +1709,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           currentCode={file?.code ?? null}
           currentLanguage={file?.language ?? null}
           currentFileName={file?.name ?? null}
+          onRestrictionsChange={setIcpcRestrictions}
           onLoadSample={(input, expected, runNow) => {
             if (!file) {
               setNote({ text: "Open or create a file first to run sample tests." });
@@ -1928,13 +1978,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onDeleteFolder={deleteFolder}
               onMoveFile={moveFile}
               onDeleteFile={(f) => setPendingDelete(f)}
-              onUpload={() => uploadRef.current?.click()}
-              uploadDisabled={Boolean(activeContest)}
+              onUpload={() => {
+                if (ideRestrictions.disableUpload) {
+                  if (activeContest) enqueueContestEvent("upload_attempt", { reason: "explorer" });
+                  setNote({ text: "File uploads are locked during Contest Mode." });
+                  return;
+                }
+                uploadRef.current?.click();
+              }}
+              uploadDisabled={ideRestrictions.disableUpload}
               onResetFile={() => file && setPendingReset(true)}
               onOpenTrash={() => setShowTrash(true)}
               onCollapse={() => setShowExplorer(false)}
-              explorerTab={explorerTab}
-              onExplorerTabChange={setExplorerTab}
+              explorerTab={ideRestrictions.disableTemplates ? "files" : explorerTab}
+              onExplorerTabChange={(nextTab) => {
+                if (nextTab === "templates" && ideRestrictions.disableTemplates) {
+                  setNote({ text: "Templates are disabled during Contest Mode." });
+                  return;
+                }
+                setExplorerTab(nextTab);
+              }}
               templates={templates}
               currentLanguage={currentLang}
               onSaveAsTemplate={saveAsTemplate}

@@ -37,7 +37,7 @@ export function hexToRgba(hex: string, alpha: number, fallback = "#22C55E"): str
 export function isPendingVerdict(verdict: string | null | undefined): boolean {
   if (!verdict) return true;
   const v = verdict.toUpperCase();
-  return v === "PENDING" || v === "QUEUED" || v === "RUNNING";
+  return v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW";
 }
 
 /**

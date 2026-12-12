@@ -8,6 +8,7 @@ import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-c
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
+import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import { AdminLiveBar } from "./AdminLiveBar";
 import {
   createDomjudgeContestAction,
@@ -68,6 +69,15 @@ type StudioContest = {
   status: "draft" | "scheduled" | "running" | "ended" | "archived";
   isFrozen: boolean;
   idePolicy: "strict_ide" | "open_ide";
+  ideRestrictions: IdeContestRestrictions;
+  judgingMode: "auto" | "auto_manual";
+  blockPostAcSubmissions: boolean;
+  contestModeSession: {
+    id: string;
+    status: "active" | "ended" | "archived";
+    joinCode: string;
+    strictMode: boolean;
+  } | null;
   submissionCooldownSec: number;
   freezeMinutesBeforeEnd: number;
   announcements: IcpcAnnouncement[];
@@ -327,6 +337,7 @@ export function AdminContestStudio({
   const [annSeverity, setAnnSeverity] = useState<"info" | "warning" | "urgent">("info");
   const [annText, setAnnText] = useState("");
   const [rules, setRules] = useState<IcpcBalloonRules>(contest.balloonRules);
+  const [ideRestrictions, setIdeRestrictions] = useState<IdeContestRestrictions>(contest.ideRestrictions);
 
   // Teams swipeable card mode ("bulk" CSV/Sheets vs "single" 1-team registration)
   const [teamAddCardMode, setTeamAddCardMode] = useState<"bulk" | "single">("bulk");
@@ -2617,6 +2628,11 @@ export function AdminContestStudio({
               <button type="submit" disabled={pending} className="btn btn-primary">
                 {pending ? "CREATING…" : "CREATE & PRINT ↗"}
               </button>
+              <input
+                name="memberEmails"
+                placeholder="Member Arena emails (optional, comma-separated — auto-enrolls in IDE Contest Mode)"
+                className="sm:col-span-4 border-2 border-line/60 bg-paper px-3 py-1.5 font-mono text-xs"
+              />
             </div>
           </form>
 
@@ -3626,6 +3642,120 @@ export function AdminContestStudio({
               >
                 SWITCH TO {contest.idePolicy === "strict_ide" ? "OPEN IDE" : "STRICT IDE"}
               </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
+              <div>
+                <p className="font-term text-base font-semibold">Judging Mode</p>
+                <p className="font-term text-sm text-ink/70">
+                  {contest.judgingMode === "auto_manual"
+                    ? "Autojudge + Manual Verdict: DOMjudge runs autotests, then judges inspect code & testcase I/O to issue the final verdict."
+                    : "Autojudge: DOMjudge verdicts go straight to contestants and scoreboard."}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  const next = contest.judgingMode === "auto_manual" ? "auto" : "auto_manual";
+                  runAction(() => updateIcpcContestSettingsAction(contest.slug, { judgingMode: next }));
+                }}
+                className={`btn text-xs ${contest.judgingMode === "auto_manual" ? "btn-primary" : "btn-ghost"}`}
+              >
+                {contest.judgingMode === "auto_manual" ? "SWITCH TO AUTOJUDGE" : "ENABLE HYBRID MANUAL REVIEW"}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
+              <div>
+                <p className="font-term text-base font-semibold">Post-AC Re-Submissions</p>
+                <p className="font-term text-sm text-ink/70">
+                  {contest.blockPostAcSubmissions
+                    ? "Blocked: once a team has an Accepted verdict on a problem, further submissions on that problem are rejected."
+                    : "Allowed with warning (ICPC default): teams get a confirmation warning, and later WA/TLE runs never revoke AC or add penalty."}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() =>
+                  runAction(() =>
+                    updateIcpcContestSettingsAction(contest.slug, {
+                      blockPostAcSubmissions: !contest.blockPostAcSubmissions,
+                    }),
+                  )
+                }
+                className={`btn text-xs ${contest.blockPostAcSubmissions ? "btn-primary" : "btn-ghost"}`}
+              >
+                {contest.blockPostAcSubmissions ? "ALLOW WITH WARNING" : "BLOCK AFTER ACCEPTED"}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
+              <div>
+                <p className="font-term text-base font-semibold">
+                  IDE Contest Mode (Auto-Starts With Contest)
+                </p>
+                <p className="font-term text-sm text-ink/70">
+                  {contest.contestModeSession ? (
+                    <>
+                      Status:{" "}
+                      <strong className="uppercase">{contest.contestModeSession.status}</strong> · Join Code:{" "}
+                      <strong className="font-mono">{contest.contestModeSession.joinCode}</strong> · Teams &amp; Arena users
+                      are added automatically.
+                    </>
+                  ) : (
+                    "Starts automatically when the contest becomes Running and enrolls all participating teams/users."
+                  )}
+                </p>
+              </div>
+              {contest.contestModeSession && (
+                <Link href={`/contest-mode/${contest.contestModeSession.id}`} className="btn btn-ghost text-xs">
+                  OPEN AUDIT ↗
+                </Link>
+              )}
+            </div>
+
+            <div className="space-y-2.5 border-t border-line/30 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-term text-base font-semibold">Disabled IDE Features in Contest Mode</p>
+                  <p className="font-term text-sm text-ink/70">
+                    Choose which PXL IDE actions are locked for contestants (admins &amp; judges can update these live).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    runAction(() => updateIcpcContestSettingsAction(contest.slug, { ideRestrictions }))
+                  }
+                  className="btn btn-primary text-xs"
+                >
+                  {pending ? "SAVING…" : "SAVE RESTRICTIONS"}
+                </button>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {IDE_RESTRICTION_OPTIONS.map((opt) => (
+                  <label
+                    key={opt.key}
+                    className="flex items-start gap-2 border border-line/30 bg-surface/70 p-2 text-xs cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={ideRestrictions[opt.key]}
+                      onChange={(e) =>
+                        setIdeRestrictions((prev) => ({ ...prev, [opt.key]: e.target.checked }))
+                      }
+                      className="mt-0.5 h-4 w-4 accent-signal"
+                    />
+                    <span>
+                      <strong className="font-mono text-title">{opt.label}</strong>
+                      <span className="block text-ink/70">{opt.hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
             </div>
 
             <div className="space-y-2 border-t border-line/30 pt-4">

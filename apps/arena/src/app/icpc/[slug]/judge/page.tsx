@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { loadJudgeConsoleData } from "@/lib/icpc-judge";
+import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { vapidPublicKey } from "@/lib/web-push";
 import { JudgeConsoleClient } from "./JudgeConsoleClient";
 
@@ -30,7 +31,13 @@ export default async function IcpcJudgePage({
 
   return (
     <JudgeConsoleClient
-      contest={{ slug: contest.slug, title: contest.title, status: contest.status }}
+      contest={{
+        slug: contest.slug,
+        title: contest.title,
+        status: contest.status,
+        judgingMode: contest.judgingMode,
+        ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
+      }}
       currentUserId={user.id}
       canManage={canManage}
       canBalloons={canBalloons}

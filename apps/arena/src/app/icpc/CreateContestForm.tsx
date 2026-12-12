@@ -132,6 +132,18 @@ export function CreateContestForm() {
           </select>
         </div>
 
+        <div className="space-y-1">
+          <label className="block font-term text-sm uppercase text-ink/75">Judging Mode</label>
+          <select name="judgingMode" defaultValue="auto" className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base">
+            <option value="auto">Autojudge (Instant DOMjudge Verdicts)</option>
+            <option value="auto_manual">Autojudge + Manual Verdict (Hybrid Review)</option>
+          </select>
+          <label className="flex items-center gap-2 pt-1 font-term text-xs text-ink/75">
+            <input type="checkbox" name="blockPostAcSubmissions" className="h-3.5 w-3.5 accent-acm" />
+            Block re-submissions after Accepted (otherwise allow with warning &amp; no penalty)
+          </label>
+        </div>
+
         <div className="space-y-1.5">
           <label className="block font-term text-sm uppercase text-ink/75">DOMjudge Contest</label>
           {!linkExistingDj ? (

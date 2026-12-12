@@ -9,7 +9,11 @@ import {
   hasAnyIcpcPermission,
   mintTeamSessionToken,
 } from "@/lib/icpc";
-import { mintIdeToken } from "@/lib/ide-contest";
+import {
+  ensureIcpcContestModeSession,
+  findSessionForTarget,
+  mintIdeToken,
+} from "@/lib/ide-contest";
 import { isAllowedIdeOrigin } from "@/lib/ide-cors";
 
 // GET /api/ide/launch — seamless, verified Arena -> PXL IDE handoff.
@@ -49,6 +53,7 @@ export async function GET(request: Request) {
 
     // 1. Standalone lab-PC team cookie: verify team still exists, and NEVER attach a leftover
     //    `arena-auth` token from another user on a shared lab machine.
+    //    (IDE restrictions are still enforced via IcpcCockpit's /state poll.)
     if (teamSession && teamSession.contestId === contest.id) {
       const [existingTeam] = await db
         .select({ id: icpcTeams.id })
@@ -61,7 +66,6 @@ export async function GET(request: Request) {
           `icpc=${encodeURIComponent(contest.slug)}`,
           `icpc-token=${encodeURIComponent(icpcToken)}`,
         ];
-        if (code) hashParts.push(`contest=${encodeURIComponent(code)}`);
         return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
       }
     }
@@ -84,12 +88,26 @@ export async function GET(request: Request) {
       }
 
       if (icpcToken) {
+        let contestModeCode = code;
+        if (!isStaff && !contestModeCode && contest.status === "running" && contest.endsAt.getTime() > Date.now()) {
+          try {
+            const linked = await findSessionForTarget({ icpcContestId: contest.id });
+            if (linked && linked.status === "active") {
+              contestModeCode = linked.joinCode;
+            } else {
+              const ensured = await ensureIcpcContestModeSession(contest, contest.createdBy);
+              contestModeCode = ensured.joinCode;
+            }
+          } catch {
+            // Non-fatal: still launch IDE cockpit even if Contest Mode lookup fails
+          }
+        }
         const hashParts = [
           `icpc=${encodeURIComponent(contest.slug)}`,
           `icpc-token=${encodeURIComponent(icpcToken)}`,
           `arena-auth=${encodeURIComponent(mintIdeToken(user))}`,
         ];
-        if (code) hashParts.push(`contest=${encodeURIComponent(code)}`);
+        if (contestModeCode && !isStaff) hashParts.push(`contest=${encodeURIComponent(contestModeCode)}`);
         return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
       }
     }

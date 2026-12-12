@@ -16,6 +16,7 @@ import {
 } from "./actions";
 
 import type { IdeContestScope } from "@/lib/ide-contest";
+import { DEFAULT_IDE_CONTEST_RESTRICTIONS, IDE_RESTRICTION_OPTIONS } from "@/lib/ide-contest-rules";
 
 type SessionRow = {
   id: string;
@@ -62,6 +63,7 @@ const SCOPE_LABELS: Record<IdeContestScope, string> = {
   minidiv: "Mini Div players",
   duel: "1v1 Duel",
   tournament: "Tournament",
+  icpc: "ICPC Contest",
   global: "Global (all students)",
 };
 
@@ -335,6 +337,28 @@ export function ContestModeWorkspace({
               </span>
             </span>
           </label>
+
+          <fieldset className="border-2 border-line/40 bg-panel/50 p-3 space-y-2">
+            <legend className="px-1 font-mono text-xs font-bold uppercase text-title">
+              Disabled IDE Features During Contest Mode
+            </legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {IDE_RESTRICTION_OPTIONS.map((opt) => (
+                <label key={opt.key} className="flex items-start gap-2.5 text-xs leading-snug text-ink cursor-pointer">
+                  <input
+                    type="checkbox"
+                    name={opt.key}
+                    defaultChecked={DEFAULT_IDE_CONTEST_RESTRICTIONS[opt.key]}
+                    className="mt-0.5 h-4 w-4 accent-signal"
+                  />
+                  <span>
+                    <strong className="font-mono text-title">{opt.label}</strong>
+                    <span className="block text-ink/70">{opt.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
 
           <div className="flex flex-wrap items-center gap-3">
             <SubmitButton pendingText="STARTING…">● START CONTEST MODE</SubmitButton>

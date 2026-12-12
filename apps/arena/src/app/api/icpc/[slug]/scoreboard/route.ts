@@ -1,11 +1,11 @@
 import { asc, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcTeams } from "@/db";
+import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
-import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
+import { areIcpcStatementsOpen, computeManualScoreboard, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 export function OPTIONS(request: Request) {
@@ -95,6 +95,52 @@ export async function GET(
   }
 
   try {
+    if (contest.judgingMode === "auto_manual") {
+      const [allSubs, manualRows] = await Promise.all([
+        dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
+        db
+          .select({
+            domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+            verdict: icpcSubmissionReviews.verdict,
+          })
+          .from(icpcSubmissionReviews)
+          .where(eq(icpcSubmissionReviews.contestId, contest.id)),
+      ]);
+      const manualVerdicts = new Map<string, IcpcManualVerdict>(
+        manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]),
+      );
+      const freezeCutoffMs = contest.isFrozen
+        ? contest.endsAt.getTime() - Math.max(0, contest.freezeMinutesBeforeEnd) * 60_000
+        : null;
+      const rows = computeManualScoreboard({
+        submissions: allSubs.map((s) => ({
+          id: s.id,
+          teamDjId: s.team_id,
+          problemDjId: s.problem_id,
+          timeIso: s.time,
+        })),
+        manualVerdicts,
+        problems: problems.map((p) => ({
+          id: p.id,
+          letter: p.letter,
+          domjudgeProblemId: p.domjudgeProblemId,
+        })),
+        teams,
+        contestStartsAtMs: contest.startsAt.getTime(),
+        contestEndsAtMs: contest.endsAt.getTime(),
+        freezeCutoffMs,
+        publicOnly,
+        actorTeamId,
+      });
+      return reply({
+        ok: true,
+        ...meta,
+        isFrozen: contest.isFrozen,
+        problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
+        rows,
+      });
+    }
+
     const board = await dj.getScoreboardCached(contest.domjudgeContestId, { publicOnly, ttlMs: 3_000 });
     const rawRows = board.rows
       .map((r) => {

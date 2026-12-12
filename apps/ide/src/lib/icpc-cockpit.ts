@@ -2,6 +2,7 @@
 // URL hash handoff (#icpc=<slug>&icpc-token=<token>), countdown formatting,
 // problem verdict mapping, and resilient typed Arena ICPC API calls.
 
+import type { IdeContestRestrictions } from "./contest-mode";
 import type { IcpcProblemStatement } from "./icpc-statement";
 
 export const ICPC_SESSION_KEY = "pxl-ide:icpc-session";
@@ -60,6 +61,9 @@ export type IcpcContestState = {
     status: string;
     isFrozen: boolean;
     idePolicy: "strict_ide" | "open_ide";
+    ideRestrictions?: Partial<IdeContestRestrictions>;
+    judgingMode?: "auto" | "auto_manual";
+    blockPostAcSubmissions?: boolean;
     submissionCooldownSec?: number;
     announcements?: IcpcAnnouncementItem[];
     startsAt: string;
@@ -158,7 +162,7 @@ export function problemVerdictMap(
     const v = s.verdict.toUpperCase();
     if (v === "AC") {
       map.set(s.problemId, "AC");
-    } else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") {
+    } else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW") {
       map.set(s.problemId, "PENDING");
     } else if (!prev) {
       map.set(s.problemId, "ATTEMPTED");

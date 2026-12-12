@@ -126,7 +126,7 @@ export function Editor({
   /** Optional Yjs awareness instance for live collaborator cursors and selections. */
   awareness?: Awareness | null;
   onCopyText?: (text: string) => void;
-  onPasteText?: (text: string) => void;
+  onPasteText?: (text: string) => boolean | void;
   onCodeBurst?: (text: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -190,7 +190,10 @@ export function Editor({
             const text = e.clipboardData?.getData("text/plain") ?? "";
             if (text) {
               lastDomPasteAt.current = Date.now();
-              cb.current.onPasteText?.(text);
+              if (cb.current.onPasteText?.(text) === false) {
+                e.preventDefault();
+                return true;
+              }
             }
             return false;
           },
@@ -198,7 +201,10 @@ export function Editor({
             const text = e.dataTransfer?.getData("text/plain") ?? "";
             if (text && !e.dataTransfer?.types.includes("Files")) {
               lastDomPasteAt.current = Date.now();
-              cb.current.onPasteText?.(text);
+              if (cb.current.onPasteText?.(text) === false) {
+                e.preventDefault();
+                return true;
+              }
             }
             return false;
           },
