@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Pagination } from "@/components/Pagination";
-import type { NudgeCandidate } from "@/lib/form-nudge-engine";
+import { formHasTeamStructure, isEligibleForTeamNudge, type NudgeCandidate } from "@/lib/form-nudge-engine";
 import { paginate } from "@/lib/pagination";
 import {
   buildAnalyticsClipboardSummary,
@@ -12,6 +12,7 @@ import {
   allQuestions,
   buildResponsesExport,
   formatAnswerValue,
+  resolveTeamPolicy,
   summarizeQuestion,
   type FormAnswers,
   type FormCategory,
@@ -169,6 +170,16 @@ export function ResponsesView({
     () => new Set(analytics.conflictResponseIds),
     [analytics.conflictResponseIds],
   );
+
+  const eligibleNudgeUserIds = useMemo(() => {
+    const hasTeamForm = formHasTeamStructure(schema) || analytics.hasTeamStructure;
+    const teamCap = hasTeamForm ? resolveTeamPolicy(schema.teamFinder).maxTeamSize : undefined;
+    const ids = new Set<string>();
+    for (const r of nudgeData.respondents) {
+      if (isEligibleForTeamNudge(r, teamCap)) ids.add(r.userId);
+    }
+    return ids;
+  }, [schema, analytics.hasTeamStructure, nudgeData.respondents]);
 
   // Pre-index searchable text once per response so search stays instant on every keystroke.
   const searchIndex = useMemo(() => {
@@ -1226,7 +1237,7 @@ export function ResponsesView({
                           </button>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          {nudgeData.visible && currentInd.userId && (
+                          {nudgeData.visible && currentInd.userId && eligibleNudgeUserIds.has(currentInd.userId) && (
                             <button
                               type="button"
                               onClick={() => {

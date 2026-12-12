@@ -11,6 +11,7 @@ import {
   extractCandidateStudentId,
   formatActivityLabel,
   inferBatchYear,
+  isEligibleForTeamNudge,
   nextDefaultTeamName,
   pairKey,
   rankRecommendations,
@@ -422,6 +423,57 @@ test("resolveCandidateTeamStatus ignores free-text team names, estimateAnswerPar
     batch: null,
     inferred: false,
   });
+});
+
+test("isEligibleForTeamNudge and resolveCandidateTeamStatus exclude full and maxed-out teams", () => {
+  const solo = makeCandidate({ userId: "s1", name: "Solo", teamStatus: "solo", partySize: 1, lookingForTeammates: true });
+  const openPair = makeCandidate({ userId: "p1", name: "Open Pair", teamStatus: "need_1", partySize: 2, lookingForTeammates: true });
+  const fullTrio = makeCandidate({ userId: "f3", name: "Full Trio", teamStatus: "full", partySize: 3, lookingForTeammates: false });
+  const maxedWithoutFlag = makeCandidate({ userId: "m3", name: "Maxed Trio", teamStatus: "need_1", partySize: 3, lookingForTeammates: true });
+  const notLooking = makeCandidate({ userId: "nl", name: "Not Looking", teamStatus: "solo", partySize: 1, lookingForTeammates: false });
+  const lockedTeam = makeCandidate({ userId: "lk", name: "Locked", teamStatus: "solo", partySize: 1, lookingForTeammates: true, assignedTeamName: "Team #1" });
+
+  // Max team size 3: solo and open pair are eligible; full, maxed-out, non-seeking, and locked are excluded
+  assert.equal(isEligibleForTeamNudge(solo, 3), true);
+  assert.equal(isEligibleForTeamNudge(openPair, 3), true);
+  assert.equal(isEligibleForTeamNudge(fullTrio, 3), false);
+  assert.equal(isEligibleForTeamNudge(maxedWithoutFlag, 3), false);
+  assert.equal(isEligibleForTeamNudge(notLooking, 3), false);
+  assert.equal(isEligibleForTeamNudge(lockedTeam, 3), false);
+
+  // Max team size 2: pair of 2 is maxed out and excluded
+  assert.equal(isEligibleForTeamNudge(solo, 2), true);
+  assert.equal(isEligibleForTeamNudge(openPair, 2), false);
+
+  // Pair (need_1) on a max-2 team form is treated as full even if member 2 fields weren't counted
+  const maxTwoSchema: FormSchema = {
+    version: 1,
+    teamFinder: { enabled: true, teamSize: 2, allowedSizes: [1, 2] },
+    sections: [{ id: "s1", title: "", afterAction: "submit", questions: QUESTIONS }],
+  };
+  const pairOnMaxTwo = resolveCandidateTeamStatus({
+    schema: maxTwoSchema,
+    answers: { [TEAM_FINDER_STATUS_KEY]: "need_1" },
+    partySize: 1,
+    hasTeamStructure: true,
+  });
+  assert.equal(pairOnMaxTwo.lookingForTeammates, false);
+  assert.equal(pairOnMaxTwo.teamStatus, "full");
+  assert.equal(pairOnMaxTwo.partySize, 2);
+
+  // Maxed-out candidates are never returned by rankRecommendations or suggestConnectionGroups
+  const solo2 = makeCandidate({ userId: "s2", name: "Solo 2", teamStatus: "solo", partySize: 1, lookingForTeammates: true });
+  const ranked = rankRecommendations(solo, [solo2, openPair, maxedWithoutFlag, lockedTeam], QUESTIONS, "well_rounded", undefined, 8, 2);
+  assert.deepEqual(
+    ranked.map((r) => r.candidate.userId),
+    ["s2"],
+  );
+  const groups = suggestConnectionGroups([solo, solo2, openPair, maxedWithoutFlag, lockedTeam], QUESTIONS, "well_rounded", 2, undefined, 12, 2);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(
+    groups[0].members.map((m) => m.userId).sort(),
+    ["s1", "s2"],
+  );
 });
 
 test("buildFormedTeamTitle and buildFormedTeamBody format official locked team notifications", () => {

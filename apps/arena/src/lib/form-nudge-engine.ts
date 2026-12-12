@@ -451,10 +451,11 @@ export function resolveCandidateTeamStatus(opts: {
     return { teamStatus: "full", partySize, lookingForTeammates: false };
   }
   if (rawTf === "solo" || rawTf === "need_1") {
-    if (partySize >= maxTeamSize) {
-      return { teamStatus: "full", partySize, lookingForTeammates: false };
+    const effectiveSize = rawTf === "need_1" ? Math.max(partySize, 2) : partySize;
+    if (effectiveSize >= maxTeamSize) {
+      return { teamStatus: "full", partySize: effectiveSize, lookingForTeammates: false };
     }
-    return { teamStatus: rawTf, partySize, lookingForTeammates: true };
+    return { teamStatus: rawTf, partySize: effectiveSize, lookingForTeammates: true };
   }
 
   // 2. Infer from registration-mode choice questions ONLY (never free-text team names or notes).
@@ -474,10 +475,11 @@ export function resolveCandidateTeamStatus(opts: {
       return { teamStatus: "full", partySize, lookingForTeammates: false };
     }
     if (derived === "solo" || derived === "need_1") {
-      if (partySize >= maxTeamSize) {
-        return { teamStatus: "full", partySize, lookingForTeammates: false };
+      const effectiveSize = derived === "need_1" ? Math.max(partySize, 2) : partySize;
+      if (effectiveSize >= maxTeamSize) {
+        return { teamStatus: "full", partySize: effectiveSize, lookingForTeammates: false };
       }
-      return { teamStatus: derived, partySize, lookingForTeammates: true };
+      return { teamStatus: derived, partySize: effectiveSize, lookingForTeammates: true };
     }
   }
 
@@ -490,9 +492,12 @@ export function resolveCandidateTeamStatus(opts: {
   return { teamStatus: "solo", partySize: 1, lookingForTeammates: true };
 }
 
-function isEligibleForRecommendations(c: NudgeCandidate): boolean {
+/** True when a candidate is open to teammates and not already on a full or maxed-out team. */
+export function isEligibleForTeamNudge(c: NudgeCandidate, maxTeamSize?: number): boolean {
+  if (c.assignedTeamName) return false;
   if (c.lookingForTeammates === false) return false;
   if (c.teamStatus === "full") return false;
+  if (maxTeamSize != null && partyHeadcount(c) >= maxTeamSize) return false;
   return true;
 }
 
@@ -511,13 +516,13 @@ export function rankRecommendations(
   limit = 8,
   maxTeamSize = 3,
 ): ScoredRecommendation[] {
-  if (maxTeamSize < 2 || !isEligibleForRecommendations(target)) return [];
+  if (maxTeamSize < 2 || !isEligibleForTeamNudge(target, maxTeamSize)) return [];
   const targetSize = partyHeadcount(target);
 
   return pool
     .filter((c) => {
       if (c.userId === target.userId) return false;
-      if (!isEligibleForRecommendations(c)) return false;
+      if (!isEligibleForTeamNudge(c, maxTeamSize)) return false;
       const candSize = partyHeadcount(c);
       // Never pair two parties whose combined size exceeds the form's max team size (e.g. 2 + 2 > 3).
       if (targetSize + candSize > maxTeamSize) return false;
@@ -548,7 +553,7 @@ export function suggestConnectionGroups(
   maxGroups = 12,
   maxTeamSize = 3,
 ): SuggestedGroup[] {
-  const eligible = respondents.filter(isEligibleForRecommendations);
+  const eligible = respondents.filter((c) => isEligibleForTeamNudge(c, maxTeamSize));
   const targetHeadcount = Math.min(groupSize, maxTeamSize);
   if (eligible.length < 2 || targetHeadcount < 2) return [];
 
