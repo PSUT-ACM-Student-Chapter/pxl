@@ -31,6 +31,7 @@ import {
   tweakIcpcProblemAction,
   updateIcpcContestSettingsAction,
   updateIcpcExportPolicyAction,
+  updateIcpcUpsolvingPolicyAction,
   updateTeamAdjustmentAction,
   updateTeamSeatAction,
 } from "../../actions";
@@ -39,6 +40,7 @@ import {
   type IcpcExportFormat,
   type IcpcExportPolicy,
 } from "@/lib/icpc-export-formats";
+import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
 import { evaluateStudioFlow, type StudioTab } from "@/lib/icpc-studio-flow";
 import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
@@ -178,6 +180,7 @@ export function AdminContestStudio({
   availableForms,
   domjudge,
   initialExportPolicy = DEFAULT_ICPC_EXPORT_POLICY,
+  upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
   canGlobalManage,
   canOpenDomjudge = false,
   canManageJudgePolicy = false,
@@ -191,6 +194,7 @@ export function AdminContestStudio({
   availableForms: FormOption[];
   domjudge: DomjudgeStatus;
   initialExportPolicy?: IcpcExportPolicy;
+  upsolvingPolicy?: IcpcUpsolvingPolicy;
   canGlobalManage: boolean;
   canOpenDomjudge?: boolean;
   canManageJudgePolicy?: boolean;
@@ -1286,7 +1290,7 @@ export function AdminContestStudio({
           if (target === "archived") {
             return {
               title: "ARCHIVE THIS CONTEST?",
-              body: "Archived contests are read-only for upsolving and no longer accept submissions.",
+              body: "Archived contests freeze official standings and close contest submissions unless Post-Contest Upsolving is enabled.",
               tone: "border-line bg-surface",
             };
           }
@@ -1962,6 +1966,67 @@ export function AdminContestStudio({
                       </button>
                     </div>
                   )}
+                </div>
+
+                {/* Post-Contest Practice / Upsolving Mode */}
+                <div className="border-t-2 border-line/30 pt-4 space-y-3">
+                  <div>
+                    <h3 className="font-mono text-xs font-bold uppercase text-title">
+                      🎓 POST-CONTEST PRACTICE / UPSOLVING MODE
+                    </h3>
+                    <p className="font-term text-sm text-ink/75">
+                      Keep contest problems open for practice submissions after the contest ends (official standings
+                      stay locked at contest end) and/or link a Codeforces Gym mirror for upsolving.
+                    </p>
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const fd = new FormData(e.currentTarget);
+                      runAction(() => updateIcpcUpsolvingPolicyAction(contest.slug, fd));
+                    }}
+                    className="space-y-3 border border-line/40 bg-surface p-3 font-mono text-xs"
+                  >
+                    <label className="flex items-center gap-2 font-bold">
+                      <input
+                        type="checkbox"
+                        name="upsolvingEnabled"
+                        defaultChecked={upsolvingPolicy.enabled}
+                      />
+                      Keep problems open for post-contest upsolving after contest ends
+                    </label>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-ink/75">
+                          Codeforces Gym / Polygon URL (optional, https://codeforces.com/…)
+                        </span>
+                        <input
+                          type="url"
+                          name="upsolvingCodeforcesUrl"
+                          defaultValue={upsolvingPolicy.codeforcesUrl ?? ""}
+                          placeholder="https://codeforces.com/gym/..."
+                          maxLength={300}
+                          className="w-full border border-line/50 bg-panel px-2.5 py-1.5 text-xs"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-ink/75">
+                          Upsolving Banner Note (optional — e.g. editorial info)
+                        </span>
+                        <input
+                          type="text"
+                          name="upsolvingNote"
+                          defaultValue={upsolvingPolicy.note ?? ""}
+                          placeholder="Solutions & editorial posted on Discord!"
+                          maxLength={300}
+                          className="w-full border border-line/50 bg-panel px-2.5 py-1.5 text-xs"
+                        />
+                      </label>
+                    </div>
+                    <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                      SAVE UPSOLVING SETTINGS
+                    </button>
+                  </form>
                 </div>
               </section>
             </div>

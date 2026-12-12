@@ -4,8 +4,10 @@ import { getIcpcContestBySlug, hasProblemStatement } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { areIcpcStatementsOpen, resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+import { getKv } from "@/lib/kv";
 
 // In-memory throttle: update icpc_teams.last_seen_at at most once per 60s per team.
 const LAST_SEEN_TOUCH_MS = 60_000;
@@ -57,14 +59,18 @@ export async function GET(
   }
 
   const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
-  const problems =
+  const canHaveUpsolving = contest.status === "ended" || contest.status === "archived";
+  const [rawUpsolving, problems] = await Promise.all([
+    canHaveUpsolving ? getKv(upsolvingPolicyKvKey(contest.id)) : Promise.resolve(null),
     actor.isStaff || contestStarted
-      ? await db
+      ? db
           .select()
           .from(icpcProblems)
           .where(eq(icpcProblems.contestId, contest.id))
           .orderBy(asc(icpcProblems.letter))
-      : [];
+      : Promise.resolve([]),
+  ]);
+  const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
 
   const statementAvail =
     problems.length > 0
@@ -160,25 +166,31 @@ export async function GET(
     }
   }
 
-  return reply({
-    ok: true,
-    serverNowMs: Date.now(),
-    contest: {
-      id: contest.id,
-      slug: contest.slug,
-      shortCode: contest.shortCode,
-      title: contest.title,
-      status: contest.status,
-      isFrozen: contest.isFrozen,
-      idePolicy: contest.idePolicy,
-      ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
-      judgingMode: contest.judgingMode,
-      blockPostAcSubmissions: contest.blockPostAcSubmissions,
-      submissionCooldownSec: contest.submissionCooldownSec,
-      announcements: contest.announcements ?? [],
-      startsAt: contest.startsAt.toISOString(),
-      endsAt: contest.endsAt.toISOString(),
-    },
+    return reply({
+      ok: true,
+      serverNowMs: Date.now(),
+      contest: {
+        id: contest.id,
+        slug: contest.slug,
+        shortCode: contest.shortCode,
+        title: contest.title,
+        status: contest.status,
+        isFrozen: contest.isFrozen,
+        idePolicy: contest.idePolicy,
+        ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
+        judgingMode: contest.judgingMode,
+        blockPostAcSubmissions: contest.blockPostAcSubmissions,
+        submissionCooldownSec: contest.submissionCooldownSec,
+        announcements: contest.announcements ?? [],
+        startsAt: contest.startsAt.toISOString(),
+        endsAt: contest.endsAt.toISOString(),
+        upsolving: {
+          active: isUpsolvingActive(contest.status, upsolvingPolicy),
+          enabled: upsolvingPolicy.enabled,
+          codeforcesUrl: upsolvingPolicy.codeforcesUrl,
+          note: upsolvingPolicy.note,
+        },
+      },
     actor: {
       teamId: actor.teamId,
       teamName: actor.teamName,

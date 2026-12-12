@@ -12,6 +12,8 @@ import {
   hasProblemStatement,
 } from "@/lib/icpc";
 import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
+import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
+import { getKv } from "@/lib/kv";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
 import { ContestHubClient } from "./ContestHubClient";
@@ -91,10 +93,19 @@ export default async function IcpcContestHubPage({
         .orderBy(asc(icpcProblems.letter))
     : [];
 
-  const statementAvail =
+  const canHaveUpsolving = contest.status === "ended" || contest.status === "archived";
+  const [statementAvail, rawUpsolving] = await Promise.all([
     problems.length > 0
-      ? await Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
-      : [];
+      ? Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
+      : Promise.resolve([]),
+    canHaveUpsolving ? getKv(upsolvingPolicyKvKey(contest.id)) : Promise.resolve(null),
+  ]);
+  const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
+  const initialUpsolving = {
+    active: isUpsolvingActive(contest.status, upsolvingPolicy),
+    codeforcesUrl: upsolvingPolicy.codeforcesUrl,
+    note: upsolvingPolicy.note,
+  };
 
   return (
     <div className="space-y-6">
@@ -109,6 +120,11 @@ export default async function IcpcContestHubPage({
             {contest.isFrozen && (
               <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-ink">
                 SCOREBOARD FROZEN
+              </span>
+            )}
+            {initialUpsolving.active && (
+              <span className="border border-emerald-600 bg-emerald-500/15 px-2 py-0.5 font-mono text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                🎓 UPSOLVING OPEN
               </span>
             )}
           </div>
@@ -192,6 +208,7 @@ export default async function IcpcContestHubPage({
           contestStatus={contest.status}
           initialFrozen={contest.isFrozen}
           initialAnnouncements={contest.announcements ?? []}
+          initialUpsolving={initialUpsolving}
           isStaff={effectiveStaff}
           canSubmit={Boolean(activeTeam)}
           blockPostAcSubmissions={contest.blockPostAcSubmissions}

@@ -119,4 +119,29 @@ describe("evaluateIcpcHealth", () => {
     assert.equal(report.status, "degraded");
     assert.equal(report.checks.chunkStaging.status, "high");
   });
+
+  it("evaluates disk free space thresholds (ok, low -> degraded, critical -> down) and passes through judgehosts", () => {
+    const GB = 1024 * 1024 * 1024;
+    const healthy = evaluateIcpcHealth({
+      ...BASE,
+      diskFreeBytes: 40 * GB,
+      diskTotalBytes: 100 * GB,
+      judgehosts: [{ hostname: "jh-1", enabled: true, polltime: 1700000000, online: true }],
+    });
+    assert.equal(healthy.ok, true);
+    assert.equal(healthy.checks.disk.status, "ok");
+    assert.equal(healthy.checks.disk.freeGb, 40);
+    assert.equal(healthy.checks.disk.usedPct, 60);
+    assert.equal(healthy.checks.domjudge.judgehosts.length, 1);
+
+    const low = evaluateIcpcHealth({ ...BASE, diskFreeBytes: 3.5 * GB, diskTotalBytes: 25 * GB });
+    assert.equal(low.ok, true);
+    assert.equal(low.status, "degraded");
+    assert.equal(low.checks.disk.status, "low");
+
+    const critical = evaluateIcpcHealth({ ...BASE, diskFreeBytes: 1.2 * GB, diskTotalBytes: 100 * GB });
+    assert.equal(critical.ok, false);
+    assert.equal(critical.status, "down");
+    assert.equal(critical.checks.disk.status, "critical");
+  });
 });

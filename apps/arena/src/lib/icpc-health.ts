@@ -60,6 +60,14 @@ export function countJudgehosts(
   };
 }
 
+export type ProcessResources = {
+  rssMb: number;
+  heapUsedMb: number;
+  heapTotalMb: number;
+  uptimeSec: number;
+  loadAvg1m: number | null;
+};
+
 export type IcpcHealthInput = {
   dbOk: boolean;
   domjudgeConfigured: boolean;
@@ -67,12 +75,16 @@ export type IcpcHealthInput = {
   domjudgeVersion?: string;
   activeJudgehosts: number;
   totalJudgehosts: number;
+  judgehosts?: NormalizedJudgehost[];
   storageWritable: boolean;
+  diskFreeBytes?: number | null;
+  diskTotalBytes?: number | null;
   chunkStagingWritable: boolean;
   chunkStagingUsedBytes: number;
   chunkStagingQuotaBytes: number;
   runningContests: number;
   runningDomjudgeContests: number;
+  resources?: ProcessResources;
   checkedAtIso?: string;
 };
 
@@ -88,8 +100,16 @@ export type IcpcHealthReport = {
       version?: string;
       activeJudgehosts: number;
       totalJudgehosts: number;
+      judgehosts: NormalizedJudgehost[];
     };
     storage: { ok: boolean; status: "ok" | "unwritable" };
+    disk: {
+      ok: boolean;
+      status: "ok" | "low" | "critical" | "unknown";
+      freeGb: number | null;
+      totalGb: number | null;
+      usedPct: number | null;
+    };
     chunkStaging: {
       ok: boolean;
       status: "ok" | "high" | "unwritable";
@@ -97,14 +117,54 @@ export type IcpcHealthReport = {
       quotaMb: number;
     };
   };
+  resources?: ProcessResources;
   contests: {
     running: number;
     runningWithDomjudge: number;
   };
 };
 
+const GB = 1024 * 1024 * 1024;
+
+export type DiskHealthCheck = {
+  ok: boolean;
+  status: "ok" | "low" | "critical" | "unknown";
+  freeGb: number | null;
+  totalGb: number | null;
+  usedPct: number | null;
+};
+
+export function evaluateDiskHealth(
+  diskFreeBytes: number | null | undefined,
+  diskTotalBytes: number | null | undefined,
+): DiskHealthCheck {
+  if (
+    typeof diskFreeBytes === "number" &&
+    Number.isFinite(diskFreeBytes) &&
+    typeof diskTotalBytes === "number" &&
+    Number.isFinite(diskTotalBytes) &&
+    diskTotalBytes > 0
+  ) {
+    const freeGb = Math.round((Math.max(0, diskFreeBytes) / GB) * 10) / 10;
+    const totalGb = Math.round((diskTotalBytes / GB) * 10) / 10;
+    const usedPct = Math.max(
+      0,
+      Math.min(100, Math.round(((diskTotalBytes - Math.max(0, diskFreeBytes)) / diskTotalBytes) * 100)),
+    );
+    if (freeGb < 2 || usedPct >= 95) {
+      return { ok: false, status: "critical", freeGb, totalGb, usedPct };
+    }
+    if (freeGb < 5 || usedPct >= 85) {
+      return { ok: true, status: "low", freeGb, totalGb, usedPct };
+    }
+    return { ok: true, status: "ok", freeGb, totalGb, usedPct };
+  }
+  return { ok: true, status: "unknown", freeGb: null, totalGb: null, usedPct: null };
+}
+
 export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
   const db = { ok: input.dbOk };
+  const judgehosts = input.judgehosts ?? [];
 
   let domjudge: IcpcHealthReport["checks"]["domjudge"];
   if (!input.domjudgeConfigured) {
@@ -113,6 +173,7 @@ export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
       status: "unconfigured",
       activeJudgehosts: 0,
       totalJudgehosts: 0,
+      judgehosts: [],
     };
   } else if (!input.domjudgeReachable) {
     domjudge = {
@@ -120,6 +181,7 @@ export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
       status: "down",
       activeJudgehosts: 0,
       totalJudgehosts: 0,
+      judgehosts: [],
     };
   } else if (input.activeJudgehosts <= 0) {
     domjudge = {
@@ -128,6 +190,7 @@ export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
       version: input.domjudgeVersion,
       activeJudgehosts: 0,
       totalJudgehosts: input.totalJudgehosts,
+      judgehosts,
     };
   } else {
     domjudge = {
@@ -136,6 +199,7 @@ export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
       version: input.domjudgeVersion,
       activeJudgehosts: input.activeJudgehosts,
       totalJudgehosts: input.totalJudgehosts,
+      judgehosts,
     };
   }
 
@@ -143,6 +207,8 @@ export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
     ok: input.storageWritable,
     status: input.storageWritable ? "ok" : "unwritable",
   };
+
+  const disk = evaluateDiskHealth(input.diskFreeBytes, input.diskTotalBytes);
 
   const quotaMb = Math.max(1, Math.round(input.chunkStagingQuotaBytes / (1024 * 1024)));
   const usedMb = Math.round((Math.max(0, input.chunkStagingUsedBytes) / (1024 * 1024)) * 10) / 10;
@@ -156,12 +222,16 @@ export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
   const isDown =
     !db.ok ||
     !storage.ok ||
+    !disk.ok ||
     !chunkStaging.ok ||
     domjudge.status === "down" ||
     (input.runningDomjudgeContests > 0 && !domjudge.ok);
 
   const isDegraded =
-    !isDown && (domjudge.status === "no_judgehosts" || chunkStaging.status === "high");
+    !isDown &&
+    (domjudge.status === "no_judgehosts" ||
+      chunkStaging.status === "high" ||
+      disk.status === "low");
 
   const status: IcpcHealthReport["status"] = isDown ? "down" : isDegraded ? "degraded" : "ok";
 
@@ -169,7 +239,8 @@ export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
     ok: status !== "down",
     status,
     checkedAt: input.checkedAtIso ?? new Date().toISOString(),
-    checks: { db, domjudge, storage, chunkStaging },
+    checks: { db, domjudge, storage, disk, chunkStaging },
+    ...(input.resources ? { resources: input.resources } : {}),
     contests: {
       running: input.runningContests,
       runningWithDomjudge: input.runningDomjudgeContests,

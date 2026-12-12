@@ -125,6 +125,7 @@ export function ContestHubClient({
   contestStatus,
   initialFrozen = false,
   initialAnnouncements = [],
+  initialUpsolving = { active: false, codeforcesUrl: null, note: null },
   isStaff = false,
   canSubmit,
   blockPostAcSubmissions: initialBlockPostAc = false,
@@ -135,6 +136,7 @@ export function ContestHubClient({
   contestStatus: string;
   initialFrozen?: boolean;
   initialAnnouncements?: IcpcAnnouncement[];
+  initialUpsolving?: { active: boolean; codeforcesUrl: string | null; note: string | null };
   isStaff?: boolean;
   canSubmit: boolean;
   blockPostAcSubmissions?: boolean;
@@ -143,6 +145,7 @@ export function ContestHubClient({
   const [liveStatus, setLiveStatus] = useState(contestStatus);
   const [liveFrozen, setLiveFrozen] = useState(initialFrozen);
   const [liveAnnouncements, setLiveAnnouncements] = useState<IcpcAnnouncement[]>(initialAnnouncements);
+  const [liveUpsolving, setLiveUpsolving] = useState(initialUpsolving);
   const [problems, setProblems] = useState<HubProblem[]>(initialProblems);
   const [tab, setTab] = useState<"problems" | "submissions" | "scoreboard" | "clarifications" | "submit">("problems");
   const [readerProb, setReaderProb] = useState<HubProblem | null>(null);
@@ -336,6 +339,11 @@ export function ContestHubClient({
             startsAt?: string;
             endsAt?: string;
             blockPostAcSubmissions?: boolean;
+            upsolving?: {
+              active?: boolean;
+              codeforcesUrl?: string | null;
+              note?: string | null;
+            };
           };
           problems?: Array<{
             id: string;
@@ -459,6 +467,13 @@ export function ContestHubClient({
         hasPendingRef.current = nextSubs.some((s) => isHubPendingVerdict(s.verdict));
         contestEndedRef.current = d.contest?.status === "ended" || d.contest?.status === "archived";
         if (d.contest?.status) setLiveStatus(d.contest.status);
+        if (d.contest?.upsolving) {
+          setLiveUpsolving({
+            active: Boolean(d.contest.upsolving.active),
+            codeforcesUrl: d.contest.upsolving.codeforcesUrl ?? null,
+            note: d.contest.upsolving.note ?? null,
+          });
+        }
         setSubmissions(nextSubs);
 
         if (typeof d.serverNowMs === "number" && d.contest?.startsAt && d.contest?.endsAt) {
@@ -926,6 +941,31 @@ export function ContestHubClient({
         </div>
       )}
 
+      {/* Post-Contest Upsolving / Practice Banner */}
+      {liveUpsolving.active && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-emerald-600 bg-emerald-500/10 px-4 py-3">
+          <div className="space-y-0.5">
+            <p className="font-mono text-xs font-bold uppercase text-emerald-700 dark:text-emerald-300">
+              🎓 POST-CONTEST UPSOLVING / PRACTICE MODE OPEN
+            </p>
+            <p className="font-term text-sm text-ink/85">
+              {liveUpsolving.note ||
+                "The contest has ended, but problems remain open for practice submissions (official standings are locked)."}
+            </p>
+          </div>
+          {liveUpsolving.codeforcesUrl && (
+            <a
+              href={liveUpsolving.codeforcesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-primary text-xs shrink-0"
+            >
+              UPSOLVE ON CODEFORCES ↗
+            </a>
+          )}
+        </div>
+      )}
+
       {/* Tabs + Synced Clock & Alert Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/40 pb-2">
         <div className="flex flex-wrap gap-2">
@@ -935,8 +975,8 @@ export function ContestHubClient({
               ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
               ["scoreboard", liveFrozen ? "Scoreboard (Frozen)" : "Scoreboard"],
               ["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : `Clarifications (${clarThreads.length})`],
-              ...(idePolicy === "open_ide" && canSubmit && liveStatus === "running"
-                ? ([["submit", "Submit Code (Open IDE)"]] as const)
+              ...(idePolicy === "open_ide" && canSubmit && (liveStatus === "running" || liveUpsolving.active)
+                ? ([["submit", liveUpsolving.active ? "Submit Code (Upsolving)" : "Submit Code (Open IDE)"]] as const)
                 : []),
             ] as const
           ).map(([id, label]) => (
@@ -1172,7 +1212,7 @@ export function ContestHubClient({
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-                      {idePolicy === "open_ide" && canSubmit && (
+                      {idePolicy === "open_ide" && canSubmit && (liveStatus === "running" || liveUpsolving.active) && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1807,16 +1847,18 @@ export function ContestHubClient({
             {activeProb && problemVerdicts[activeProb.id] === "AC" && (
               <div
                 className={`border-2 px-4 py-2.5 font-term text-sm text-ink space-y-1 ${
-                  blockPostAc && !isStaff ? "border-acm bg-acm/10" : "border-amber bg-amber/15"
+                  blockPostAc && !isStaff && !liveUpsolving.active
+                    ? "border-acm bg-acm/10"
+                    : "border-amber bg-amber/15"
                 }`}
               >
                 <p className="font-mono text-xs font-bold text-title">
-                  {blockPostAc && !isStaff
+                  {blockPostAc && !isStaff && !liveUpsolving.active
                     ? `✓ PROBLEM ${activeProb.letter} ALREADY ACCEPTED — RE-SUBMISSIONS DISABLED`
                     : `⚠ ALREADY ACCEPTED ON PROBLEM ${activeProb.letter}`}
                 </p>
                 <p>
-                  {blockPostAc && !isStaff
+                  {blockPostAc && !isStaff && !liveUpsolving.active
                     ? `Your team already has an ACCEPTED verdict on Problem ${activeProb.letter}. Further submissions on solved problems are disabled for this contest.`
                     : `You already have an ACCEPTED submission for Problem ${activeProb.letter}. Double-check that you picked the right problem! (Re-submitting will not revoke your AC or add penalty.)`}
                 </p>
@@ -1848,7 +1890,11 @@ export function ContestHubClient({
                   ? `Submitting to Problem ${activeProb.letter} (${langLabel})${subFileName ? ` · ${subFileName}` : ""}`
                   : "Select a problem to submit."}
               </p>
-              {activeProb && problemVerdicts[activeProb.id] === "AC" && blockPostAc && !isStaff ? (
+              {activeProb &&
+              problemVerdicts[activeProb.id] === "AC" &&
+              blockPostAc &&
+              !isStaff &&
+              !liveUpsolving.active ? (
                 <button type="button" disabled className="btn btn-ghost text-xs opacity-60">
                   ✓ PROBLEM {activeProb.letter} SOLVED (LOCKED)
                 </button>
