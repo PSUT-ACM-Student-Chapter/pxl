@@ -2491,3 +2491,22 @@ export const icpcStaff = pgTable(
   ],
 );
 
+/** Tracks which judge has claimed ("taken") a DOMjudge clarification so other judges see who is handling it. */
+export const icpcClarificationClaims = pgTable(
+  "icpc_clarification_claims",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    clarificationId: text("clarification_id").notNull(),
+    claimedBy: uuid("claimed_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_clar_claims_contest_clar_uniq").on(t.contestId, t.clarificationId),
+    index("icpc_clar_claims_contest_idx").on(t.contestId),
+  ],
+);

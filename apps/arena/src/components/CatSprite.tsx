@@ -1,0 +1,279 @@
+import { CATS, type CatId, type CatOutfit, type CatPose } from "@/lib/cats";
+
+// Chibi pixel-art sprites for PXL's three cat best friends: Luna (orange),
+// Whiskers (white), and Socks (black with white paws). Drawn on an 18×16 grid
+// with 2×2 sparkling eyes, rosy blush cheeks, and merged per-color SVG paths.
+
+const SIT_GRID = [
+  "....KK......KK....",
+  "...KFIK....KIFK...",
+  "...KFFKKKKKKFFK...",
+  "..KFFFFSFFSFFFFK..",
+  "..KFFWEFFFFEWFFK..",
+  "..KFFEEFFFFEEFFK..",
+  "..KFRFFFFIIFFRFK..",
+  ".KK.KFFFBBBBFFFK..",
+  "KFFK.KFFBBBBFFK...",
+  "KFSK.KFFBBBBFFK...",
+  ".KFK.KFSBBBBFSK...",
+  "..KK.KFFBBBBFFK...",
+  "...KKFFKBBBBKFFK..",
+  "....KPPKPPKKPPK...",
+  ".....KK.KK..KK....",
+  "..................",
+] as const;
+
+const HAPPY_GRID = [
+  "....KK......KK....",
+  "...KFIK....KIFK...",
+  "...KFFKKKKKKFFK...",
+  "..KFFFFSFFSFFFFK..",
+  "..KFFFKFFFFKFFFK..",
+  "..KFFKFKFFKFKFFK..",
+  "..KFRRFFIIFFRRFK..",
+  ".KK.KFFFBBBBFFFK..",
+  "KFFK.KFFBBBBFFK...",
+  "KFSK.KFFBBBBFFK...",
+  ".KFK.KFSBBBBFSK...",
+  "..KK.KFFBBBBFFK...",
+  "...KKFFKBBBBKFFK..",
+  "....KPPKPPKKPPK...",
+  ".....KK.KK..KK....",
+  "..................",
+] as const;
+
+const PLAY_GRID = [
+  "....KK......KK....",
+  "...KFIK....KIFK...",
+  ".KKKFFKKKKKKFFK...",
+  "KFFKFFFSFFSFFFFK..",
+  "KFSKFFWEFFFFEWFFK.",
+  ".KFKFFEEFFFFEEFFK.",
+  "..KKFRFFFFIIFFRFK.",
+  "...KFFFFBBBBFFFK..",
+  "...KFFFSBBBBFFFK..",
+  "...KFFFFBBBBFFKPK.",
+  "...KFFFSBBBBFFPPK.",
+  "...KFFFFBBBBFKKK..",
+  "...KKFFKBBBBKK....",
+  "....KPPKPPKK......",
+  ".....KK.KK........",
+  "..................",
+] as const;
+
+const WALK1_GRID = [
+  "..........KK..KK..",
+  ".........KFIKKIFK.",
+  ".KK.....KFFKKKKFFK",
+  "KFFK....KFFSFSFFFK",
+  "KFSK....KFFWEFFWEK",
+  ".KFK....KFFEEFFEEK",
+  "..KK...KFFFRFFFIIK",
+  "..KKKKKFFFFBBBBFFK",
+  "..KFFFFSFFSFFFFFK.",
+  "..KFFFFFSFFSFFFFK.",
+  "..KFFFFFBBBBBBFFK.",
+  "..KFFK..KKKK..KFK.",
+  ".KFFK.........KFK.",
+  ".KPPK.........KPPK",
+  "..KK...........KK.",
+  "..................",
+] as const;
+
+const WALK2_GRID = [
+  "..........KK..KK..",
+  ".KK......KFIKKIFK.",
+  "KFFK....KFFKKKKFFK",
+  "KFSK....KFFSFSFFFK",
+  ".KFK....KFFWEFFWEK",
+  "..KK....KFFEEFFEEK",
+  "..KK...KFFFRFFFIIK",
+  "..KKKKKFFFFBBBBFFK",
+  "..KFFFFSFFSFFFFFK.",
+  "..KFFFFFSFFSFFFFK.",
+  "..KFFFFFBBBBBBFFK.",
+  "...KFFK...KFFK....",
+  "....KFK...KFK.....",
+  "....KPPK.KPPK.....",
+  ".....KK...KK......",
+  "..................",
+] as const;
+
+const SLEEP_GRID = [
+  "..................",
+  "..................",
+  "..................",
+  "..................",
+  "..................",
+  "..................",
+  "..........KK..KK..",
+  "....KKKKKKFIKKIFK.",
+  "..KKFFFSFFKKKKKFFK",
+  ".KFFFFSFFSFFFFFFFK",
+  ".KFFFSFFFFKKFFKKFK",
+  ".KFFFFFFFRFFBBIIFK",
+  ".KFFKKKKKBBBBBBFFK",
+  "..KKPPPPPPPPPPPKK.",
+  "....KKKKKKKKKKK...",
+  "..................",
+] as const;
+
+const GRIDS: Record<CatPose, readonly string[]> = {
+  sit: SIT_GRID,
+  happy: HAPPY_GRID,
+  play: PLAY_GRID,
+  walk1: WALK1_GRID,
+  walk2: WALK2_GRID,
+  sleep: SLEEP_GRID,
+};
+
+type ColorKey = "K" | "F" | "S" | "B" | "P" | "I" | "R" | "E" | "W";
+
+function buildPaths(grid: readonly string[], palette: (typeof CATS)[CatId]["palette"]) {
+  const map: Record<ColorKey, string> = {
+    K: palette.outline,
+    F: palette.fur,
+    S: palette.shade,
+    B: palette.belly,
+    P: palette.paws,
+    I: palette.inner,
+    R: palette.blush,
+    E: palette.eyes,
+    W: palette.shine,
+  };
+  const byFill = new Map<string, string[]>();
+  grid.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x] as ColorKey | ".";
+      if (ch === ".") continue;
+      const fill = map[ch];
+      if (!fill) continue;
+      const cmds = byFill.get(fill) ?? [];
+      cmds.push(`M${x} ${y}h1v1h-1z`);
+      byFill.set(fill, cmds);
+    }
+  });
+  return [...byFill.entries()].map(([fill, cmds]) => ({ fill, d: cmds.join("") }));
+}
+
+function buildCatSet(id: CatId): Record<CatPose, { fill: string; d: string }[]> {
+  const p = CATS[id].palette;
+  return {
+    sit: buildPaths(GRIDS.sit, p),
+    happy: buildPaths(GRIDS.happy, p),
+    play: buildPaths(GRIDS.play, p),
+    walk1: buildPaths(GRIDS.walk1, p),
+    walk2: buildPaths(GRIDS.walk2, p),
+    sleep: buildPaths(GRIDS.sleep, p),
+  };
+}
+
+const PREBUILT: Record<CatId, Record<CatPose, { fill: string; d: string }[]>> = {
+  luna: buildCatSet("luna"),
+  whiskers: buildCatSet("whiskers"),
+  socks: buildCatSet("socks"),
+};
+
+// Tiny pixel heart drawn above the cat when petted (happy pose).
+const HEART_PATH = "M7 -4h1v1h-1zM10 -4h1v1h-1zM6 -3h5v1h-5zM7 -2h3v1h-3zM8 -1h1v1h-1z";
+
+function CatOutfitLayer({ outfit, walking }: { outfit: CatOutfit; walking: boolean }) {
+  if (outfit === "shades") {
+    return walking ? (
+      <g aria-hidden="true">
+        <path d="M10 4h8v1h-8zM11 5h2v1h-2zM15 5h2v1h-2z" fill="#13162b" />
+        <path d="M11 4h1v1h-1zM15 4h1v1h-1z" fill="#ffffff" />
+      </g>
+    ) : (
+      <g aria-hidden="true">
+        <path d="M4 4h10v1h-10zM5 5h3v1h-3zM10 5h3v1h-3z" fill="#13162b" />
+        <path d="M5 4h1v1h-1zM10 4h1v1h-1z" fill="#ffffff" />
+      </g>
+    );
+  }
+  if (outfit === "crown") {
+    const dx = walking ? 5 : 0;
+    return (
+      <g transform={dx ? `translate(${dx}, 0)` : undefined} aria-hidden="true">
+        <path d="M6 1h6v1h-6zM6 0h1v1h-1zM8 0h2v1h-2zM11 0h1v1h-1zM8 -1h2v1h-2z" fill="#ffd24d" />
+        <path d="M8 1h2v1h-2z" fill="#e84565" />
+      </g>
+    );
+  }
+  if (outfit === "wizard") {
+    const dx = walking ? 5 : 0;
+    return (
+      <g transform={dx ? `translate(${dx}, 0)` : undefined} aria-hidden="true">
+        <path d="M5 1h8v1h-8zM6 0h6v1h-6zM7 -1h4v1h-4zM8 -2h2v1h-2zM9 -3h2v1h-2z" fill="#5b4b9a" />
+        <path d="M6 1h6v1h-6zM8 -1h1v1h-1z" fill="#ffd24d" />
+      </g>
+    );
+  }
+  if (outfit === "bowtie") {
+    const dx = walking ? 4 : 0;
+    return (
+      <g transform={dx ? `translate(${dx}, 0)` : undefined} aria-hidden="true">
+        <path d="M6 7h2v2h-2zM10 7h2v2h-2zM8 7h2v1h-2z" fill="#d7263d" />
+        <path d="M8 8h2v1h-2z" fill="#ff6b8b" />
+      </g>
+    );
+  }
+  // Cozy PSUT ACM blue scarf!
+  const dx = walking ? 3 : 0;
+  return (
+    <g transform={dx ? `translate(${dx}, 0)` : undefined} aria-hidden="true">
+      <path d="M5 7h8v2h-8zM11 9h2v2h-2z" fill="#0085ca" />
+      <path d="M7 7h1v2h-1zM10 7h1v2h-1zM11 10h2v1h-2z" fill="#cfe8f7" />
+    </g>
+  );
+}
+
+export function CatSprite({
+  cat,
+  pose = "sit",
+  outfit,
+  size = 52,
+  flip = false,
+  className = "",
+  decorative = false,
+}: {
+  cat: CatId;
+  pose?: CatPose;
+  outfit?: CatOutfit;
+  size?: number;
+  flip?: boolean;
+  className?: string;
+  decorative?: boolean;
+}) {
+  const profile = CATS[cat];
+  const paths = PREBUILT[cat][pose];
+  const height = Math.round((size * 16) / 18);
+  const walking = pose === "walk1" || pose === "walk2";
+
+  return (
+    <svg
+      viewBox="0 0 18 16"
+      width={size}
+      height={height}
+      shapeRendering="crispEdges"
+      overflow="visible"
+      role={decorative ? undefined : "img"}
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : `${profile.name}, ${profile.tagline}`}
+      style={flip ? { transform: "scaleX(-1)" } : undefined}
+      className={`select-none ${pose === "sit" ? "pxl-bob" : ""} ${className}`}
+    >
+      {paths.map((p) => (
+        <path key={p.fill} d={p.d} fill={p.fill} />
+      ))}
+      {outfit && pose !== "sleep" && <CatOutfitLayer outfit={outfit} walking={walking} />}
+      {pose === "happy" && <path d={HEART_PATH} fill="#e84565" className="cat-heart" />}
+      {pose === "sleep" && (
+        <g className="zzz" fill="#5b4b9a" aria-hidden="true">
+          <path d="M13 3h2v1h-1v1h1v1h-2v-1h1v-1h-1z" />
+          <path d="M15 0h2v1h-1v1h1v1h-2v-1h1v-1h-1z" opacity="0.7" />
+        </g>
+      )}
+    </svg>
+  );
+}

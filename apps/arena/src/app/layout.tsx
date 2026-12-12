@@ -14,6 +14,7 @@ import { LoadingBar } from "@/components/nav/LoadingBar";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { MoreSheet } from "@/components/nav/MoreSheet";
 import { NotificationBell } from "@/components/nav/NotificationBell";
+import { CatCompanions, CatFooterButton } from "@/components/CatCompanions";
 import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
@@ -443,6 +444,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <HelpLink className="hover:text-paper hover:underline">Feedback &amp; bugs</HelpLink>
             <span aria-hidden>·</span>
             <TourFooterButton />
+            <span aria-hidden>·</span>
+            <CatFooterButton />
           </p>
         </footer>
         {/* Phones: consistent 4 sections + MORE (every page, in <MoreSheet>). */}
@@ -460,6 +463,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
         {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
+        <CatCompanions />
         <PxlTour context={tourContext} />
         <UndoToastHost />
         {posthog && (

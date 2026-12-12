@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
+import { AdminLiveBar } from "./AdminLiveBar";
 import {
   createDomjudgeContestAction,
   createWalkInTeamAction,
@@ -30,6 +31,8 @@ import {
   updateTeamAdjustmentAction,
   updateTeamSeatAction,
 } from "../../actions";
+import { evaluateStudioFlow, type StudioTab } from "@/lib/icpc-studio-flow";
+import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
   draft: "border-line/50 bg-ink/10 text-ink/75",
@@ -160,6 +163,7 @@ export function AdminContestStudio({
   canGlobalManage,
   canOpenDomjudge = false,
   canManageJudgePolicy = false,
+  pushPublicKey = null,
 }: {
   contest: StudioContest;
   problems: StudioProblem[];
@@ -171,8 +175,83 @@ export function AdminContestStudio({
   canGlobalManage: boolean;
   canOpenDomjudge?: boolean;
   canManageJudgePolicy?: boolean;
+  pushPublicKey?: string | null;
 }) {
-  const [tab, setTab] = useState<"overview" | "problems" | "teams" | "settings">("overview");
+  const [tab, setTab] = useState<StudioTab>("overview");
+  const { mode: flowMode, setMode: setFlowMode, manualChecks, toggleManualCheck } = useStudioFlowPrefs(contest.id);
+  const [launchGateOpen, setLaunchGateOpen] = useState(false);
+  const [clockTick, setClockTick] = useState<{ baseMs: number; elapsedMs: number }>({
+    baseMs: serverNowMs,
+    elapsedMs: 0,
+  });
+
+  useEffect(() => {
+    if (contest.status !== "running" && contest.status !== "scheduled") return;
+    const startedAt = Date.now();
+    const id = setInterval(() => {
+      setClockTick({ baseMs: serverNowMs, elapsedMs: Date.now() - startedAt });
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [contest.status, serverNowMs]);
+
+  const effectiveNowMs =
+    clockTick.baseMs === serverNowMs ? serverNowMs + clockTick.elapsedMs : serverNowMs;
+
+  const flowReport = useMemo(
+    () =>
+      evaluateStudioFlow({
+        contest,
+        problems,
+        teams,
+        balloonSummary,
+        domjudge,
+        serverNowMs: effectiveNowMs,
+        manualChecks,
+      }),
+    [contest, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
+  );
+
+  const [pendingJump, setPendingJump] = useState<{ anchorId: string; nonce: number } | null>(null);
+  const highlightRef = useRef<{ el: HTMLElement | null; timer: ReturnType<typeof setTimeout> | null }>({
+    el: null,
+    timer: null,
+  });
+
+  function clearHighlight() {
+    if (highlightRef.current.timer) {
+      clearTimeout(highlightRef.current.timer);
+      highlightRef.current.timer = null;
+    }
+    if (highlightRef.current.el) {
+      highlightRef.current.el.classList.remove("ring-2", "ring-acm", "ring-offset-2");
+      highlightRef.current.el = null;
+    }
+  }
+
+  useEffect(() => {
+    return () => clearHighlight();
+  }, []);
+
+  useEffect(() => {
+    if (!pendingJump) return;
+    const el = document.getElementById(pendingJump.anchorId);
+    if (!el) return;
+    clearHighlight();
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    el.classList.add("ring-2", "ring-acm", "ring-offset-2");
+    highlightRef.current.el = el;
+    highlightRef.current.timer = setTimeout(() => {
+      clearHighlight();
+    }, 1800);
+  }, [tab, pendingJump]);
+
+  function jumpToStudioSection(targetTab: StudioTab, anchorId?: string) {
+    setTab(targetTab);
+    if (anchorId) {
+      setPendingJump((prev) => ({ anchorId, nonce: (prev?.nonce ?? 0) + 1 }));
+    }
+  }
+
   const [flash, setFlash] = useState<{
     kind: "ok" | "err";
     text: string;
@@ -226,6 +305,7 @@ export function AdminContestStudio({
           `Tmp ${stg?.usedMb ?? 0}/${stg?.quotaMb ?? 512}MB`,
         ].join(" · "),
       });
+      router.refresh();
     } catch {
       setLiveHealth({ status: "down", summary: "Network error reaching /api/health/icpc" });
     } finally {
@@ -882,6 +962,15 @@ export function AdminContestStudio({
         </div>
       </div>
 
+      <AdminLiveBar
+        slug={contest.slug}
+        initialBalloonUnclaimed={balloonSummary.unclaimed}
+        initialActiveJudgehosts={domjudge.activeJudgehosts}
+        initialTotalJudgehosts={domjudge.totalJudgehosts}
+        initialPendingSubmissions={domjudge.pendingSubmissions}
+        pushPublicKey={pushPublicKey}
+      />
+
       {/* Resource & Judgehost Pressure Alert Banner */}
       {domjudge.configured && domjudge.pressure !== "ok" && (
         <div
@@ -1010,6 +1099,18 @@ export function AdminContestStudio({
           </p>
         </div>
       </div>
+
+      {/* Assisted Contest Flow Wizard & Readiness Checklist */}
+      <StudioFlowAssistant
+        report={flowReport}
+        mode={flowMode}
+        onModeChange={setFlowMode}
+        manualChecks={manualChecks}
+        onToggleManualCheck={toggleManualCheck}
+        healthChecking={healthChecking}
+        onJump={jumpToStudioSection}
+        onRunHealth={() => void runHealthCheck()}
+      />
 
       {/* Floating toast notification (fixed so errors/feedback are always visible regardless of scroll) */}
       {flash && (
@@ -1156,7 +1257,7 @@ export function AdminContestStudio({
         return (
           <div className="space-y-6">
             {/* Hero Live Status & Clock Control Center */}
-            <section className="border-2 border-line bg-panel p-6 space-y-5 shadow-hard">
+            <section id="studio-live-controls" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5 shadow-hard">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1201,6 +1302,7 @@ export function AdminContestStudio({
                               const nowMs = Date.now() + clockOffsetRef.current;
                               if (s === "scheduled" && nowMs >= contestStartsAtMs) {
                                 setPendingStatusChange(null);
+                                setLaunchGateOpen(false);
                                 setFlash({
                                   kind: "err",
                                   text: "Start time is already in the past — set a future Start Time in Settings first to schedule.",
@@ -1208,6 +1310,16 @@ export function AdminContestStudio({
                                 });
                                 return;
                               }
+                              if (
+                                s === "running" &&
+                                contest.status !== "running" &&
+                                (flowReport.launchBlockers.length > 0 || flowReport.launchWarnings.length > 0)
+                              ) {
+                                setPendingStatusChange(null);
+                                setLaunchGateOpen(true);
+                                return;
+                              }
+                              setLaunchGateOpen(false);
                               const prompt = confirmPromptFor(s, nowMs);
                               if (prompt) {
                                 setPendingStatusChange({ target: s, clickedAtMs: nowMs });
@@ -1302,6 +1414,107 @@ export function AdminContestStudio({
                     </div>
                   </div>
                 )}
+
+                {launchGateOpen &&
+                  contest.status !== "running" &&
+                  (flowReport.launchBlockers.length > 0 || flowReport.launchWarnings.length > 0) && (
+                    <div
+                      role="alert"
+                      className={`mt-2 space-y-3 border-2 p-4 ${
+                        flowReport.launchBlockers.length > 0
+                          ? "border-signal bg-signal/10"
+                          : "border-amber bg-amber/15"
+                      }`}
+                    >
+                      <div>
+                        <p className="font-pixel text-[10px] uppercase text-title">
+                          {flowReport.launchBlockers.length > 0
+                            ? `⚠ PRE-LAUNCH CHECK · ${flowReport.launchBlockers.length} BLOCKER${flowReport.launchBlockers.length === 1 ? "" : "S"}`
+                            : `⚠ PRE-LAUNCH CHECK · ${flowReport.launchWarnings.length} WARNING${flowReport.launchWarnings.length === 1 ? "" : "S"}`}
+                        </p>
+                        <p className="mt-1 font-term text-sm text-ink/85">
+                          Review these items before switching to <strong>RUNNING</strong> so teams don&apos;t hit broken judging or missing problems:
+                        </p>
+                      </div>
+                      <ul className="space-y-2">
+                        {[...flowReport.launchBlockers, ...flowReport.launchWarnings].map((item) => (
+                          <li
+                            key={item.id}
+                            className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2"
+                          >
+                            <div className="min-w-40 flex-1">
+                              <span
+                                className={`mr-2 inline-block border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                  item.launchBlocker
+                                    ? "border-signal bg-signal text-white"
+                                    : "border-amber bg-amber/20 text-ink"
+                                }`}
+                              >
+                                {item.launchBlocker ? "BLOCKER" : "WARNING"}
+                              </span>
+                              <span className="font-term text-sm font-semibold">{item.title}</span>
+                              <p className="font-term text-xs text-ink/75">{item.detail}</p>
+                            </div>
+                            {(() => {
+                              const action = item.primaryAction;
+                              if (action.kind === "tab") {
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLaunchGateOpen(false);
+                                      jumpToStudioSection(action.tab, action.anchorId);
+                                    }}
+                                    className="border-2 border-line bg-panel px-2.5 py-1 font-mono text-[11px] font-bold uppercase hover:bg-amber hover:text-console"
+                                  >
+                                    FIX →
+                                  </button>
+                                );
+                              }
+                              if (action.kind === "health") {
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={healthChecking}
+                                    onClick={() => void runHealthCheck()}
+                                    className="border-2 border-line bg-panel px-2.5 py-1 font-mono text-[11px] font-bold uppercase hover:bg-amber hover:text-console disabled:opacity-50"
+                                  >
+                                    {healthChecking ? "CHECKING…" : action.label}
+                                  </button>
+                                );
+                              }
+                              return null;
+                            })()}
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => setLaunchGateOpen(false)}
+                          className="btn btn-ghost text-xs"
+                        >
+                          CANCEL
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => {
+                            setLaunchGateOpen(false);
+                            runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: "running" }));
+                          }}
+                          className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
+                            flowReport.launchBlockers.length > 0
+                              ? "border-signal bg-signal text-white"
+                              : "border-line bg-acm text-white"
+                          }`}
+                        >
+                          {flowReport.launchBlockers.length > 0 ? "LAUNCH ANYWAY" : "PROCEED & LAUNCH"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
               </div>
             </section>
 
@@ -1390,7 +1603,7 @@ export function AdminContestStudio({
                 )}
               </section>
 
-              <section className="border-2 border-line bg-panel p-6 space-y-5">
+              <section id="studio-projector" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-pixel text-sm text-title">PROJECTOR &amp; CONTEST DAY LINKS</h2>
@@ -1471,7 +1684,7 @@ export function AdminContestStudio({
 
             {/* Row 3: DOMjudge Live Operations Panel */}
             {domjudge.configured && (
-              <section className="border-2 border-line bg-panel p-6 space-y-5">
+              <section id="studio-domjudge-ops" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="font-pixel text-sm text-title">DOMJUDGE LIVE OPERATIONS</h2>
@@ -1667,7 +1880,7 @@ export function AdminContestStudio({
       {tab === "problems" && (
         <div className="space-y-6">
           {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
-          <div className="border-2 border-acm bg-panel p-6 space-y-4">
+          <div id="studio-problems-import" className="scroll-mt-6 border-2 border-acm bg-panel p-6 space-y-4">
             <div>
               <h2 className="font-pixel text-sm text-title">⚡ PULL / SYNC DIRECTLY FROM CODEFORCES POLYGON</h2>
               <p className="font-term text-base text-ink/70 mt-1">
@@ -1962,7 +2175,7 @@ export function AdminContestStudio({
           </div>
 
           {/* Problem Cards */}
-          <div className="space-y-4">
+          <div id="studio-problems-list" className="scroll-mt-6 space-y-4">
             {problems.map((p) => {
               const isOpen = editingProblemId === p.id;
               return (
@@ -2400,7 +2613,7 @@ export function AdminContestStudio({
           </form>
 
           {/* Forms Importer + CSV Importer */}
-          <div className="grid gap-6 lg:grid-cols-2">
+          <div id="studio-teams-import" className="scroll-mt-6 grid gap-6 lg:grid-cols-2">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -2714,7 +2927,7 @@ export function AdminContestStudio({
           )}
 
           {/* Roster Table */}
-          <div className="border-2 border-line bg-panel p-5 space-y-4">
+          <div id="studio-teams-roster" className="scroll-mt-6 border-2 border-line bg-panel p-5 space-y-4">
             {(!domjudge.configured ||
               !domjudge.ok ||
               !contest.domjudgeContestId ||
@@ -2926,7 +3139,7 @@ export function AdminContestStudio({
       {tab === "settings" && (
         <div className="grid gap-6 lg:grid-cols-2">
           {/* Contest Details & Schedule */}
-          <section className="border-2 border-line bg-panel p-6 space-y-5">
+          <section id="studio-schedule" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">CONTEST DETAILS &amp; SCHEDULE</h2>
               <p className="font-term text-base text-ink/70">
@@ -3057,7 +3270,7 @@ export function AdminContestStudio({
           </section>
 
           {/* Team Penalty, Category & Disqualification Adjustments */}
-          <section className="border-2 border-line bg-panel p-6 space-y-5">
+          <section id="studio-adjustments" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">TEAM PENALTY &amp; STANDINGS ADJUSTMENTS</h2>
               <p className="font-term text-base text-ink/70">
@@ -3233,7 +3446,7 @@ export function AdminContestStudio({
               </p>
             </div>
 
-            <div className="space-y-2">
+            <div id="studio-domjudge-link" className="scroll-mt-6 space-y-2">
               <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
               {!canGlobalManage ? (
                 <p className="font-mono text-sm text-ink/80">
@@ -3419,7 +3632,7 @@ export function AdminContestStudio({
           </section>
 
           {/* Balloon & Special Prize Rules (moved from Overview) */}
-          <section className="border-2 border-line bg-panel p-6 space-y-5">
+          <section id="studio-balloon-rules" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">BALLOON &amp; SPECIAL PRIZE RULES</h2>
               <p className="font-term text-base text-ink/70">
@@ -3716,7 +3929,7 @@ function LabCheckInGrid({
     ] as const);
 
   return (
-    <div className="border-2 border-line bg-panel p-5 space-y-4">
+    <div id="studio-checkin" className="scroll-mt-6 border-2 border-line bg-panel p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-pixel text-sm text-title">LIVE LAB CHECK-IN DESK</h3>

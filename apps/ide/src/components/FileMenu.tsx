@@ -212,6 +212,8 @@ export function PrefsMenu({
   languageLabel,
   autoTimer,
   onToggleAutoTimer,
+  catsEnabled,
+  onToggleCats,
 }: {
   onSaveTemplate: () => void;
   onResetTemplate: () => void;
@@ -219,6 +221,8 @@ export function PrefsMenu({
   languageLabel: string;
   autoTimer: boolean;
   onToggleAutoTimer: () => void;
+  catsEnabled: boolean;
+  onToggleCats: () => void;
 }) {
   return (
     <Dropdown
@@ -254,6 +258,19 @@ export function PrefsMenu({
             <button type="button" role="menuitemcheckbox" aria-checked={autoTimer} onClick={onToggleAutoTimer} className={ITEM} title="Automatically start the timer whenever you create a new file">
               <span className="w-3.5 shrink-0 text-center">{autoTimer ? "✓" : "⏱"}</span>
               <span>Auto-start on new file</span>
+            </button>
+            <div className="my-1 border-t-2 border-line/30" />
+            <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">COMPANIONS</p>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={catsEnabled}
+              onClick={pick(onToggleCats)}
+              className={ITEM}
+              title="Toggle Luna, Whiskers & Socks popping up with tips"
+            >
+              <span className="w-3.5 shrink-0 text-center">{catsEnabled ? "✓" : "🐾"}</span>
+              <span>PXL Cats (Luna, Whiskers, Socks)</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>

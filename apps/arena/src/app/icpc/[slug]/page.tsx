@@ -174,29 +174,7 @@ export default async function IcpcContestHubPage({
         </div>
       )}
 
-      {(activeTeam || effectiveStaff) && (contest.announcements?.length ?? 0) > 0 && (
-        <div className="space-y-2">
-          {contest.announcements.map((a) => (
-            <div
-              key={a.id}
-              className={`border-2 px-4 py-2.5 font-term text-base ${
-                a.severity === "urgent"
-                  ? "border-signal bg-signal/10 text-signal"
-                  : a.severity === "warning"
-                    ? "border-amber bg-amber/15 text-ink"
-                    : "border-acm bg-acm/10 text-ink"
-              }`}
-            >
-              <span className="mr-2 font-mono text-xs font-bold uppercase">
-                {a.severity === "urgent" ? "🚨 URGENT" : a.severity === "warning" ? "⚠ NOTICE" : "📢 ANNOUNCEMENT"}
-              </span>
-              <span>{a.text}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {!statementsOpen ? (
+      {!activeTeam && !effectiveStaff ? (
         <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
           <p className="font-pixel text-sm text-title">
             {contestStarted ? "SIGN IN WITH YOUR TEAM TO PARTICIPATE" : "CONTEST HAS NOT STARTED YET"}
@@ -204,7 +182,7 @@ export default async function IcpcContestHubPage({
           <p className="font-term text-base text-ink/70">
             {contestStarted
               ? "Use your desk credentials or linked Arena account via Team Login above to view problems, scoreboard, and clarifications."
-              : "Problem statements and sample test cases will unlock automatically when the contest begins."}
+              : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
           </p>
         </div>
       ) : (
@@ -212,6 +190,9 @@ export default async function IcpcContestHubPage({
           slug={contest.slug}
           idePolicy={contest.idePolicy}
           contestStatus={contest.status}
+          initialFrozen={contest.isFrozen}
+          initialAnnouncements={contest.announcements ?? []}
+          isStaff={effectiveStaff}
           canSubmit={Boolean(activeTeam)}
           problems={problems.map((p, idx) => ({
             id: p.id,
