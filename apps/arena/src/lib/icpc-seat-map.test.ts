@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   buildDefaultBlueprintsFromTeams,
   checkSeatAssignableInBlueprints,
+  evaluateTeamSeatFit,
+  extractLabCode,
   generateGridSeats,
   generatePresetGridSeats,
   getActiveBlueprintSeats,
@@ -12,10 +14,13 @@ import {
   MAX_FLOORPLAN_DATA_URL_CHARS,
   moveFreeformSeat,
   moveOrSwapGridSeat,
+  nextUniqueSeatLabel,
   normalizeLabForGridMode,
   planAutoFillSeats,
+  renumberLabSeats,
   summarizeLabBlueprint,
   validateLabBlueprints,
+  type LabBlueprint,
   type SeatMapTeam,
 } from "./icpc-seat-map";
 
@@ -284,5 +289,134 @@ describe("icpc-seat-map", () => {
     assert.deepEqual(nanGrid, normalized.seats);
     const nanFree = moveFreeformSeat(normalized.seats, "s1", Number.NaN, 50);
     assert.deepEqual(nanFree, normalized.seats);
+  });
+
+  it("extracts compact lab codes and renumbers PCs using composite lab-seat schemes, directions, and buffer skipping", () => {
+    assert.equal(extractLabCode("Lab 301"), "301");
+    assert.equal(extractLabCode("Room B12"), "B12");
+    assert.equal(extractLabCode("Hall A"), "A");
+    assert.equal(extractLabCode("  "), "LAB");
+
+    const baseLab: LabBlueprint = {
+      id: "lab-301",
+      name: "Lab 301",
+      mode: "grid",
+      rows: 2,
+      cols: 3,
+      floorPlanDataUrl: null,
+      seats: generateGridSeats(2, 3, "PC-").map((s) =>
+        s.row === 0 && s.col === 1 ? { ...s, blocked: true } : s,
+      ),
+    };
+
+    // lab-num + skipBlocked keeps active seats sequential (301-01..301-05) and labels buffer PC BUF-01
+    const labNum = renumberLabSeats(baseLab, { scheme: "lab-num", skipBlocked: true });
+    assert.equal(labNum.seatPrefix, "301-");
+    assert.equal(labNum.seats.find((s) => s.row === 0 && s.col === 0)?.label, "301-01");
+    assert.equal(labNum.seats.find((s) => s.row === 0 && s.col === 1)?.label, "BUF-01");
+    assert.equal(labNum.seats.find((s) => s.row === 0 && s.col === 2)?.label, "301-02");
+    assert.equal(labNum.seats.find((s) => s.row === 1 && s.col === 0)?.label, "301-03");
+    assert.equal(nextUniqueSeatLabel(labNum.seats, labNum.seatPrefix), "301-06");
+    assert.equal(validateLabBlueprints([labNum]).ok, true);
+
+    // lab-row-col produces 301-A01, 301-A02, 301-B01...
+    const labRowCol = renumberLabSeats(baseLab, { scheme: "lab-row-col", skipBlocked: true });
+    assert.equal(labRowCol.seats.find((s) => s.row === 0 && s.col === 0)?.label, "301-A01");
+    assert.equal(labRowCol.seats.find((s) => s.row === 0 && s.col === 2)?.label, "301-A02");
+    assert.equal(labRowCol.seats.find((s) => s.row === 1 && s.col === 0)?.label, "301-B01");
+
+    // snake traversal reverses odd rows (row 1 goes col 2 -> col 1 -> col 0)
+    const snake = renumberLabSeats(baseLab, { scheme: "lab-num", direction: "snake", skipBlocked: true });
+    assert.equal(snake.seats.find((s) => s.row === 1 && s.col === 2)?.label, "301-03");
+    assert.equal(snake.seats.find((s) => s.row === 1 && s.col === 0)?.label, "301-05");
+
+    // 100+ PC hall uses 3-digit zero padding (301-001 .. 301-100)
+    const bigLab: LabBlueprint = {
+      id: "hall-100",
+      name: "Lab 301",
+      mode: "grid",
+      rows: 10,
+      cols: 10,
+      floorPlanDataUrl: null,
+      seats: generateGridSeats(10, 10, "PC-"),
+    };
+    const bigRenumbered = renumberLabSeats(bigLab, { scheme: "lab-num", skipBlocked: false });
+    assert.equal(bigRenumbered.seats[0].label, "301-001");
+    assert.equal(bigRenumbered.seats[99].label, "301-100");
+    assert.equal(validateLabBlueprints([bigRenumbered]).ok, true);
+  });
+
+  it("supports team-pods preset, 1-3 member side-by-side seat fit evaluation, and team-size-aware auto-fill", () => {
+    const podSeats = generatePresetGridSeats(2, 6, "team-pods", 3, "301-");
+    // 6 cols with stride 3 -> cols 0 and 3 are active 3-chair PCs; cols 1,2,4,5 are blocked buffer PCs
+    const activePods = podSeats.filter((s) => !s.blocked);
+    const bufferPods = podSeats.filter((s) => s.blocked);
+    assert.equal(activePods.length, 4);
+    assert.equal(bufferPods.length, 8);
+    assert.equal(activePods[0].label, "301-01");
+    assert.equal(getSeatChairCount(activePods[0]), 3);
+
+    // Evaluate fit for a 3-member team on a 1-chair PC with adjacent buffer vs blocked by divider
+    const labFit: LabBlueprint = {
+      id: "lab-fit",
+      name: "Lab 301",
+      mode: "grid",
+      rows: 1,
+      cols: 4,
+      floorPlanDataUrl: null,
+      seats: [
+        { id: "s1", label: "301-01", kind: "seat", row: 0, col: 0, xPct: 12, yPct: 50, seatCount: 1 },
+        { id: "b1", label: "BUF-01", kind: "seat", row: 0, col: 1, xPct: 37, yPct: 50, seatCount: 1, blocked: true },
+        { id: "b2", label: "BUF-02", kind: "seat", row: 0, col: 2, xPct: 62, yPct: 50, seatCount: 1, blocked: true },
+        { id: "s2", label: "301-02", kind: "seat", row: 0, col: 3, xPct: 87, yPct: 50, seatCount: 1 },
+      ],
+    };
+    const team3: SeatMapTeam = {
+      id: "t3",
+      name: "Trio",
+      lab: "Lab 301",
+      seat: "301-01",
+      category: "official",
+      lastSeenAt: null,
+      memberCount: 3,
+    };
+    const { teamBySeatId } = matchTeamsToBlueprint(labFit, [team3]);
+    const fitAdjacent = evaluateTeamSeatFit(labFit, labFit.seats[0], team3, teamBySeatId);
+    assert.equal(fitAdjacent.status, "adjacent");
+    assert.equal(fitAdjacent.adjacentFreeSlots, 2);
+
+    // Insert a divider at col 1 -> Trio now has tight fit
+    const labDivided: LabBlueprint = {
+      ...labFit,
+      seats: labFit.seats.map((s) => (s.col === 1 ? { ...s, kind: "separator", label: "Divider" } : s)),
+    };
+    const fitTight = evaluateTeamSeatFit(labDivided, labDivided.seats[0], team3, teamBySeatId);
+    assert.equal(fitTight.status, "tight");
+
+    // Team-size-aware Auto-Fill places 3-person team into 3-chair PC and solo team into 1-chair PC
+    const mixedLab: LabBlueprint = {
+      id: "mixed",
+      name: "Lab 301",
+      mode: "grid",
+      rows: 1,
+      cols: 3,
+      floorPlanDataUrl: null,
+      seats: [
+        { id: "p1", label: "301-01", kind: "seat", row: 0, col: 0, xPct: 16, yPct: 50, seatCount: 1 },
+        { id: "p2", label: "301-02", kind: "seat", row: 0, col: 1, xPct: 50, yPct: 50, seatCount: 3 },
+        { id: "p3", label: "301-03", kind: "seat", row: 0, col: 2, xPct: 84, yPct: 50, seatCount: 2 },
+      ],
+    };
+    const mixedTeams: SeatMapTeam[] = [
+      { id: "solo", name: "Aaron Solo", lab: null, seat: null, category: "official", lastSeenAt: null, memberCount: 1 },
+      { id: "trio", name: "Zeta Trio", lab: null, seat: null, category: "official", lastSeenAt: null, memberCount: 3 },
+      { id: "duo", name: "Mid Duo", lab: null, seat: null, category: "official", lastSeenAt: null, memberCount: 2 },
+    ];
+    const autoPlan = planAutoFillSeats(mixedLab, mixedTeams);
+    assert.deepEqual(autoPlan, [
+      { teamId: "trio", lab: "Lab 301", seat: "301-02" },
+      { teamId: "duo", lab: "Lab 301", seat: "301-03" },
+      { teamId: "solo", lab: "Lab 301", seat: "301-01" },
+    ]);
   });
 });

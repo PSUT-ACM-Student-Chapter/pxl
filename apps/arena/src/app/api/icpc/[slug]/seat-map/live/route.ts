@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { db, icpcBalloons, icpcPrintJobs, icpcProblems, icpcTeams } from "@/db";
+import { db, icpcBalloons, icpcPrintJobs, icpcProblems, icpcTeamMembers, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
 import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
@@ -79,6 +79,23 @@ export async function GET(
       ),
   ]);
 
+  const membersByTeam = new Map<string, string[]>();
+  if (teams.length > 0) {
+    const memberRows = await db
+      .select({
+        teamId: icpcTeamMembers.teamId,
+        displayName: icpcTeamMembers.displayName,
+      })
+      .from(icpcTeamMembers)
+      .where(inArray(icpcTeamMembers.teamId, teams.map((t) => t.id)))
+      .orderBy(asc(icpcTeamMembers.displayName));
+    for (const m of memberRows) {
+      const list = membersByTeam.get(m.teamId) ?? [];
+      list.push(m.displayName);
+      membersByTeam.set(m.teamId, list);
+    }
+  }
+
   const printCountsByTeam: Record<string, number> = {};
   for (const p of activePrints) {
     printCountsByTeam[p.teamId] = (printCountsByTeam[p.teamId] ?? 0) + 1;
@@ -87,10 +104,15 @@ export async function GET(
   return reply({
     ok: true,
     serverNowMs: Date.now(),
-    teams: teams.map((t) => ({
-      ...t,
-      lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
-    })),
+    teams: teams.map((t) => {
+      const names = membersByTeam.get(t.id) ?? [];
+      return {
+        ...t,
+        lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
+        memberCount: Math.max(1, names.length),
+        memberNames: names,
+      };
+    }),
     balloons: balloons.map((b) => ({
       id: b.id,
       teamId: b.teamId,

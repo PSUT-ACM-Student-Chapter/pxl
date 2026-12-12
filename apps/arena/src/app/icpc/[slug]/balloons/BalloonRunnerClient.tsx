@@ -5,6 +5,12 @@ import Link from "next/link";
 import { PushToggle } from "@/components/PushToggle";
 import type { EnrichedBalloon } from "@/lib/icpc-balloons";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
+import { formatDeskLabel } from "@/lib/icpc-ops-alerts";
+import {
+  getActiveBlueprintSeats,
+  normalizeSeatKey,
+  type LabBlueprint,
+} from "@/lib/icpc-seat-map";
 import {
   adminCreateManualBalloonAction,
   adminUpdateBalloonAction,
@@ -16,6 +22,137 @@ import {
 
 const BALLOON_SOUND_KEY = "pxl-arena:icpc-balloon-sound";
 
+function MiniLabLocationPreview({
+  lab,
+  targetSeatLabel,
+  balloonColor,
+}: {
+  lab: LabBlueprint;
+  targetSeatLabel: string;
+  balloonColor: string;
+}) {
+  const activeSeats = getActiveBlueprintSeats(lab);
+  const normTarget = normalizeSeatKey(targetSeatLabel);
+  const targetSeat = activeSeats.find(
+    (s) => s.kind === "seat" && normalizeSeatKey(s.label) === normTarget,
+  );
+  if (!targetSeat) return null;
+
+  if (lab.mode === "floorplan") {
+    return (
+      <div className="relative h-44 w-full overflow-hidden border border-line/50 bg-surface">
+        {lab.floorPlanDataUrl && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={lab.floorPlanDataUrl}
+            alt={`${lab.name} floor plan`}
+            className="h-full w-full object-contain opacity-80"
+          />
+        )}
+        {activeSeats.map((s) => {
+          const isTarget = s.id === targetSeat.id;
+          if (s.kind === "landmark") {
+            return (
+              <span
+                key={s.id}
+                style={{ left: `${s.xPct}%`, top: `${s.yPct}%` }}
+                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 border border-line/50 bg-panel/90 px-1 py-0.5 font-mono text-[9px] font-bold uppercase"
+              >
+                📍 {s.label}
+              </span>
+            );
+          }
+          if (s.kind !== "seat") return null;
+          return (
+            <span
+              key={s.id}
+              style={{
+                left: `${s.xPct}%`,
+                top: `${s.yPct}%`,
+                ...(isTarget ? { backgroundColor: balloonColor } : {}),
+              }}
+              className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border font-mono text-[9px] font-bold ${
+                isTarget
+                  ? "z-10 border-line px-1.5 py-0.5 text-white shadow ring-2 ring-line animate-pulse"
+                  : "h-2.5 w-2.5 border-line/40 bg-panel/80"
+              }`}
+            >
+              {isTarget ? s.label : ""}
+            </span>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const byRowCol = new Map(activeSeats.map((s) => [`${s.row}:${s.col}`, s]));
+  return (
+    <div className="overflow-x-auto border border-line/50 bg-surface p-2">
+      <div
+        className="grid gap-1"
+        style={{ gridTemplateColumns: `repeat(${lab.cols}, minmax(22px, 1fr))` }}
+      >
+        {Array.from({ length: lab.rows * lab.cols }, (_, idx) => {
+          const r = Math.floor(idx / lab.cols);
+          const c = idx % lab.cols;
+          const item = byRowCol.get(`${r}:${c}`);
+          if (!item) {
+            return <div key={`${r}:${c}`} className="h-6 rounded-sm bg-transparent" />;
+          }
+          if (item.kind === "separator") {
+            return (
+              <div
+                key={item.id}
+                className="flex h-6 items-center justify-center"
+                title={item.label}
+              >
+                <div className="h-4 w-1 rounded bg-sky-500/50" />
+              </div>
+            );
+          }
+          if (item.kind === "landmark") {
+            return (
+              <div
+                key={item.id}
+                title={item.label}
+                className="flex h-6 items-center justify-center truncate border border-dashed border-line/50 bg-panel px-0.5 font-mono text-[8px] font-bold uppercase text-ink/75"
+              >
+                {item.label}
+              </div>
+            );
+          }
+          if (item.kind === "desk") {
+            return (
+              <div
+                key={item.id}
+                title={item.label}
+                className="h-6 border border-amber-700/40 bg-amber-500/15"
+              />
+            );
+          }
+          const isTarget = item.id === targetSeat.id;
+          return (
+            <div
+              key={item.id}
+              title={item.label}
+              style={isTarget ? { backgroundColor: balloonColor } : undefined}
+              className={`flex h-6 items-center justify-center truncate border px-0.5 font-mono text-[8px] font-bold ${
+                isTarget
+                  ? "border-line text-white ring-2 ring-line animate-pulse"
+                  : item.blocked
+                    ? "border-dashed border-line/30 bg-ink/5 text-ink/30"
+                    : "border-line/35 bg-panel text-ink/60"
+              }`}
+            >
+              {isTarget ? item.label : lab.cols <= 10 ? item.label : ""}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function BalloonRunnerClient({
   contest,
   currentUserId,
@@ -25,6 +162,8 @@ export function BalloonRunnerClient({
   initialBalloons,
   teams,
   problems,
+  labBlueprints = [],
+  allLabs = [],
 }: {
   contest: { slug: string; title: string };
   currentUserId: string;
@@ -34,12 +173,15 @@ export function BalloonRunnerClient({
   initialBalloons: EnrichedBalloon[];
   teams: Array<{ id: string; name: string; lab: string | null; seat: string | null }>;
   problems: Array<{ id: string; letter: string; title: string; balloonLabel: string }>;
+  labBlueprints?: LabBlueprint[];
+  allLabs?: string[];
 }) {
   const [balloons, setBalloons] = useState<EnrichedBalloon[]>(initialBalloons);
   const [liveStatus, setLiveStatus] = useState<"live" | "syncing" | "error">("live");
   const [tab, setTab] = useState<"queue" | "mine" | "done">("queue");
   const [selectedLab, setSelectedLab] = useState<string>("ALL");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [expandedMapId, setExpandedMapId] = useState<string | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
   const [showPushSettings, setShowPushSettings] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -146,9 +288,23 @@ export function BalloonRunnerClient({
   }, [fetchLive]);
 
   const labs = useMemo(
-    () => Array.from(new Set(balloons.map((b) => b.lab).filter((x): x is string => Boolean(x)))).sort(),
-    [balloons],
+    () =>
+      Array.from(
+        new Set([
+          ...allLabs,
+          ...balloons.map((b) => b.lab).filter((x): x is string => Boolean(x)),
+        ]),
+      ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+    [allLabs, balloons],
   );
+
+  const blueprintByNormName = useMemo(() => {
+    const map = new Map<string, LabBlueprint>();
+    for (const bp of labBlueprints) {
+      map.set(normalizeSeatKey(bp.name), bp);
+    }
+    return map;
+  }, [labBlueprints]);
 
   const effectiveLab = selectedLab === "ALL" || labs.includes(selectedLab) ? selectedLab : "ALL";
 
@@ -158,8 +314,42 @@ export function BalloonRunnerClient({
   );
 
   const queueItems = useMemo(() => labFiltered.filter((b) => b.status === "unclaimed"), [labFiltered]);
-  const claimedItems = useMemo(() => labFiltered.filter((b) => b.status === "claimed"), [labFiltered]);
+  const claimedItems = useMemo(
+    () =>
+      labFiltered
+        .filter((b) => b.status === "claimed")
+        .sort((a, b) => {
+          const labCmp = (a.lab ?? "").localeCompare(b.lab ?? "", undefined, { numeric: true });
+          if (labCmp !== 0) return labCmp;
+          return (a.seat ?? "").localeCompare(b.seat ?? "", undefined, { numeric: true });
+        }),
+    [labFiltered],
+  );
   const doneItems = useMemo(() => labFiltered.filter((b) => b.status === "delivered"), [labFiltered]);
+
+  const grabSummary = useMemo(() => {
+    const mine = claimedItems.filter((b) => b.claimedBy === currentUserId);
+    const source = mine.length > 0 ? mine : claimedItems;
+    const byKey = new Map<string, { label: string; letter: string | null; color: string; count: number }>();
+    for (const b of source) {
+      const key = `${b.problemLetter ?? "★"}:${b.balloonColor}:${b.balloonLabel}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.count += b.balloonCount;
+      } else {
+        byKey.set(key, {
+          label: b.balloonLabel,
+          letter: b.problemLetter,
+          color: b.balloonColor,
+          count: b.balloonCount,
+        });
+      }
+    }
+    return {
+      isMineOnly: mine.length > 0,
+      items: Array.from(byKey.values()),
+    };
+  }, [claimedItems, currentUserId]);
 
   // Persistent tab title alert while unclaimed balloons exist
   useEffect(() => {
@@ -435,6 +625,30 @@ export function BalloonRunnerClient({
         ))}
       </div>
 
+      {/* Runner Grab Summary on Claimed Tab */}
+      {tab === "mine" && grabSummary.items.length > 0 && (
+        <div className="border-2 border-acm/70 bg-acm/10 p-3 space-y-2">
+          <p className="font-mono text-[11px] font-bold uppercase text-title">
+            🎈 {grabSummary.isMineOnly ? "YOUR GRAB LIST (SORTED BY SEAT)" : "CLAIMED GRAB SUMMARY"}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {grabSummary.items.map((item) => (
+              <span
+                key={`${item.letter ?? "star"}-${item.color}-${item.label}`}
+                className="inline-flex items-center gap-1.5 border border-line/50 bg-surface px-2.5 py-1 font-mono text-xs font-bold"
+              >
+                <span
+                  className="inline-block h-3 w-3 rounded-full border border-black/30"
+                  style={{ backgroundColor: item.color }}
+                />
+                ×{item.count} {item.label}
+                {item.letter ? ` (${item.letter})` : ""}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Balloon Cards */}
       {visible.length === 0 ? (
         <div className="border-2 border-line bg-panel p-8 text-center font-term text-lg text-ink/70">
@@ -448,6 +662,16 @@ export function BalloonRunnerClient({
         <div className="space-y-4">
           {visible.map((b) => {
             const isMine = b.claimedBy === currentUserId;
+            const labBp = b.lab ? blueprintByNormName.get(normalizeSeatKey(b.lab)) ?? null : null;
+            const canShowMiniMap = Boolean(
+              labBp &&
+                b.seat &&
+                getActiveBlueprintSeats(labBp).some(
+                  (s) => s.kind === "seat" && normalizeSeatKey(s.label) === normalizeSeatKey(b.seat),
+                ),
+            );
+            const isMapOpen = expandedMapId === b.id;
+            const deskHeader = formatDeskLabel(b.lab, b.seat) ?? "Unassigned · No Seat";
             return (
               <div
                 key={b.id}
@@ -465,7 +689,7 @@ export function BalloonRunnerClient({
                     </div>
                     <div>
                       <p className="font-mono text-xl font-black leading-tight text-title">
-                        {b.lab ?? "Unassigned"} · {b.seat ?? "No Seat"}
+                        {deskHeader}
                       </p>
                       <p className="font-term text-lg font-semibold leading-snug">{b.teamName}</p>
                       <p className="font-term text-sm text-ink/70">
@@ -486,17 +710,49 @@ export function BalloonRunnerClient({
                         ★ {b.prizeLabel || "FIRST TO SOLVE"} (×{b.balloonCount})
                       </span>
                     )}
-                    {canManage && (
-                      <button
-                        type="button"
-                        onClick={() => setEditingId(editingId === b.id ? null : b.id)}
-                        className="font-mono text-xs underline text-ink/65 hover:text-ink"
-                      >
-                        {editingId === b.id ? "Close Edit" : "Edit"}
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {canShowMiniMap && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedMapId(isMapOpen ? null : b.id)}
+                          className="border border-line/50 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold hover:border-acm"
+                        >
+                          {isMapOpen ? "Hide Map" : "📍 Map"}
+                        </button>
+                      )}
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(editingId === b.id ? null : b.id)}
+                          className="font-mono text-xs underline text-ink/65 hover:text-ink"
+                        >
+                          {editingId === b.id ? "Close Edit" : "Edit"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
+
+                {isMapOpen && labBp && b.seat && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between font-mono text-[10px] text-ink/70">
+                      <span>
+                        📍 {labBp.name} — pulsing seat: <strong>{b.seat}</strong>
+                      </span>
+                      <Link
+                        href={`/icpc/${encodeURIComponent(contest.slug)}/seat-map`}
+                        className="underline hover:text-ink"
+                      >
+                        Full Seat Map →
+                      </Link>
+                    </div>
+                    <MiniLabLocationPreview
+                      lab={labBp}
+                      targetSeatLabel={b.seat}
+                      balloonColor={b.balloonColor}
+                    />
+                  </div>
+                )}
 
                 {(b.extraItems || b.runnerNote) && (
                   <div className="border border-line/40 bg-surface px-3 py-2 font-term text-sm space-y-0.5">
