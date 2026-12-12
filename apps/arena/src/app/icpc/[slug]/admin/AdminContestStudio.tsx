@@ -1205,6 +1205,14 @@ export function AdminContestStudio({
           <Link href={`/icpc/${contest.slug}/print`} className="btn btn-ghost text-xs">
             Print Packets
           </Link>
+          {contest.contestModeSession && (
+            <Link
+              href={`/contest-mode/${contest.contestModeSession.id}`}
+              className="btn btn-ghost text-xs"
+            >
+              📊 Contest Mode Report ↗
+            </Link>
+          )}
           {canOpenDomjudge && (
             <a
               href="/api/judge-auth/login?next=/jury"
@@ -3729,6 +3737,41 @@ export function AdminContestStudio({
       {/* TAB 4: CEREMONY, AWARDS, BALLOONS & POST-CONTEST */}
       {tab === "ceremony" && (
         <div className="space-y-6">
+          {contest.contestModeSession && (
+            <section className="flex flex-wrap items-center justify-between gap-4 border-2 border-line bg-panel p-5 shadow-hard">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-pixel text-xs text-title uppercase">
+                    📊 CONTEST MODE INTEGRITY &amp; AUDIT REPORT
+                  </h2>
+                  <span
+                    className={`border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                      contest.contestModeSession.status === "active"
+                        ? "border-emerald-500/70 bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
+                        : "border-line/40 bg-surface text-ink/75"
+                    }`}
+                  >
+                    {contest.contestModeSession.status}
+                  </span>
+                  {contest.contestModeSession.strictMode && (
+                    <span className="border border-acm/60 bg-acm/15 px-2 py-0.5 font-mono text-[10px] font-bold text-acm">
+                      STRICT IDE
+                    </span>
+                  )}
+                </div>
+                <p className="font-term text-base text-ink/80">
+                  Review proctored IDE telemetry, paste/tab-switch flags, code similarity, and participant timelines
+                  (Session code <strong className="font-mono">{contest.contestModeSession.joinCode}</strong>).
+                </p>
+              </div>
+              <Link
+                href={`/contest-mode/${contest.contestModeSession.id}`}
+                className="btn btn-primary text-xs shrink-0"
+              >
+                OPEN CONTEST MODE REPORT ↗
+              </Link>
+            </section>
+          )}
           <CeremonyAwardsPanel
             slug={contest.slug}
             initialConfig={ceremonyConfig}

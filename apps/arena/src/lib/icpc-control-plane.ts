@@ -1,12 +1,12 @@
 import "server-only";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import {
   db,
+  icpcContests,
   icpcJudgeAuditLog,
   icpcProblems,
   icpcSubmissionReviews,
   icpcTeams,
-  type icpcContests,
 } from "@/db";
 import {
   blindHourKvKey,
@@ -25,7 +25,10 @@ import {
   type IcpcJudgingMode,
 } from "./icpc-rules";
 import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey, type IcpcUpsolvingPolicy } from "./icpc-upsolving";
+import { endContestSessionForTarget } from "./ide-contest";
 import { getKv } from "./kv";
+
+const autoEndInFlight = new Set<string>();
 
 /**
  * Extra duration headroom added when creating a DOMjudge contest so mid-contest
@@ -84,6 +87,35 @@ export async function getEffectiveContestState(
   const startsAtMs = contest.startsAt.getTime();
   const endsAtMs = contest.endsAt.getTime();
   const status = resolveIcpcContestStatus(contest.status, startsAtMs, endsAtMs, nowMs);
+
+  // Immediately persist time-based contest end & close linked IDE Contest Mode session
+  // instead of waiting up to 5 minutes for the next cron tick.
+  if (
+    status === "ended" &&
+    (contest.status === "running" || contest.status === "scheduled") &&
+    !autoEndInFlight.has(contest.id)
+  ) {
+    autoEndInFlight.add(contest.id);
+    void (async () => {
+      try {
+        await db
+          .update(icpcContests)
+          .set({ status: "ended", updatedAt: new Date(nowMs) })
+          .where(
+            and(
+              eq(icpcContests.id, contest.id),
+              inArray(icpcContests.status, ["running", "scheduled"]),
+            ),
+          );
+        await endContestSessionForTarget({ icpcContestId: contest.id });
+      } catch (err) {
+        console.error("[icpc] auto-end contest & session failed:", err);
+      } finally {
+        autoEndInFlight.delete(contest.id);
+      }
+    })();
+  }
+
   const statementsOpen = areIcpcStatementsOpen(status, startsAtMs, endsAtMs, nowMs);
   const isRunningWindow = status === "running" && statementsOpen;
 
