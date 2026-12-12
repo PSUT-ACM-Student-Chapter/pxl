@@ -1,10 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildCeremonySlides,
   buildDemoResolverDataset,
   createResolverState,
+  mapContestScoreboardRows,
   medalForRank,
   revealAllResolver,
+  slidesForTeam,
   stepResolver,
   synthesizeFrozenRows,
   type ResolverRowInput,
@@ -204,5 +207,197 @@ describe("icpc-resolver", () => {
       s.rows.map((r) => ({ id: r.teamId, solved: r.solved, penalty: r.penalty })),
       demo.finalRows.map((r) => ({ id: r.teamId, solved: r.solved, penalty: r.penalty })),
     );
+  });
+
+  it("mapContestScoreboardRows strictly excludes DOMjudge teams not registered in this contest and disqualified teams", () => {
+    const problems = [
+      { id: "p1", letter: "A", title: "Alpha", balloonColor: "#EF4444", domjudgeProblemId: "dj-p1" },
+    ];
+    const teamByDjId = new Map([
+      [
+        "dj-101",
+        {
+          id: "team-a",
+          name: "Contest Team A",
+          affiliation: "PSUT",
+          category: "official" as const,
+          domjudgeTeamId: "dj-101",
+          penaltyAdjustmentMin: 0,
+          isDisqualified: false,
+          members: ["Alice", "Bob"],
+        },
+      ],
+      [
+        "dj-102",
+        {
+          id: "team-dq",
+          name: "Disqualified Team",
+          affiliation: "PSUT",
+          category: "official" as const,
+          domjudgeTeamId: "dj-102",
+          penaltyAdjustmentMin: 0,
+          isDisqualified: true,
+        },
+      ],
+    ]);
+
+    const boardRows = [
+      {
+        rank: 1,
+        team_id: "dj-other-contest-team",
+        score: { num_solved: 5, total_time: 100 },
+        problems: [{ problem_id: "dj-p1", num_judged: 1, num_pending: 0, solved: true, time: 5 }],
+      },
+      {
+        rank: 2,
+        team_id: "dj-102",
+        score: { num_solved: 1, total_time: 20 },
+        problems: [{ problem_id: "dj-p1", num_judged: 1, num_pending: 0, solved: true, time: 20 }],
+      },
+      {
+        rank: 3,
+        team_id: "dj-101",
+        score: { num_solved: 1, total_time: 35 },
+        problems: [{ problem_id: "dj-p1", num_judged: 1, num_pending: 0, solved: true, time: 35, first_to_solve: true }],
+      },
+    ];
+
+    const mapped = mapContestScoreboardRows(boardRows, problems, teamByDjId);
+    assert.equal(mapped.length, 1);
+    assert.equal(mapped[0].teamId, "team-a");
+    assert.equal(mapped[0].rank, 1);
+    assert.deepEqual(mapped[0].members, ["Alice", "Bob"]);
+  });
+
+  it("buildCeremonySlides builds special prize slides followed by bottom-up individual medal slides", () => {
+    const demo = buildDemoResolverDataset();
+    const slides = buildCeremonySlides(demo.finalRows, demo.problems, {
+      medals: { enabled: true, gold: 1, silver: 1, bronze: 2 },
+      showMedalSlides: true,
+      showSpecialPrizeSlides: true,
+      specialPrizes: [
+        {
+          id: "fb",
+          title: "First Blood",
+          subtitle: "First AC",
+          kind: "first_blood",
+          problemLetter: null,
+          teamId: null,
+          winnerName: null,
+          accent: "rose",
+        },
+        {
+          id: "fts-d",
+          title: "First to Solve D",
+          subtitle: null,
+          kind: "first_to_solve",
+          problemLetter: "D",
+          teamId: null,
+          winnerName: null,
+          accent: "sky",
+        },
+        {
+          id: "custom-1",
+          title: "Best Freshman Team",
+          subtitle: "Top 1st-year squad",
+          kind: "custom",
+          problemLetter: null,
+          teamId: "t7",
+          winnerName: null,
+          accent: "emerald",
+        },
+      ],
+    });
+
+    // 3 special prizes + 4 medals (ranks 4, 3, 2, 1)
+    assert.equal(slides.length, 7);
+    assert.equal(slides[0].kind, "special_prize");
+    if (slides[0].kind === "special_prize") {
+      assert.equal(slides[0].title, "First Blood");
+      assert.equal(slides[0].winnerName, "PSUT_SegTree_Enjoyers");
+    }
+    assert.equal(slides[1].kind, "special_prize");
+    if (slides[1].kind === "special_prize") {
+      assert.equal(slides[1].winnerName, "Byte_Me_Maybe");
+    }
+    assert.equal(slides[2].kind, "special_prize");
+    if (slides[2].kind === "special_prize") {
+      assert.equal(slides[2].winnerName, "Bitmask_Bandits");
+    }
+
+    // Medal slides go bottom-up: bronze (#4), bronze (#3), silver (#2), gold (#1 Champion)
+    const medalSlides = slides.slice(3);
+    assert.deepEqual(
+      medalSlides.map((s) => (s.kind === "medal" ? [s.tier, s.rank, s.isChampion] : null)),
+      [
+        ["bronze", 4, false],
+        ["bronze", 3, false],
+        ["silver", 2, false],
+        ["gold", 1, true],
+      ],
+    );
+
+    // slidesForTeam matches both special prizes and medals when a team locks during live resolution
+    const t1Slides = slidesForTeam(slides, "t1");
+    assert.deepEqual(
+      t1Slides.map((s) => s.kind),
+      ["special_prize", "medal"],
+    );
+    const t7Slides = slidesForTeam(slides, "t7");
+    assert.deepEqual(
+      t7Slides.map((s) => s.kind),
+      ["special_prize"],
+    );
+  });
+
+  it("buildCeremonySlides awards first_blood to firstToSolve team on same-minute ties", () => {
+    const problems = [{ id: "p1", letter: "A", title: "Warmup", balloonColor: "#EF4444" }];
+    const rows: ResolverRowInput[] = [
+      {
+        rank: 1,
+        teamId: "rank1",
+        teamName: "Rank One",
+        affiliation: "PSUT",
+        solved: 2,
+        penalty: 10,
+        problems: [
+          { letter: "A", solved: true, attempts: 1, pending: 0, time: 1, firstToSolve: false },
+        ],
+      },
+      {
+        rank: 2,
+        teamId: "rank2",
+        teamName: "Faster First Blood",
+        affiliation: "PSUT",
+        solved: 1,
+        penalty: 1,
+        problems: [
+          { letter: "A", solved: true, attempts: 1, pending: 0, time: 1, firstToSolve: true },
+        ],
+      },
+    ];
+
+    const slides = buildCeremonySlides(rows, problems, {
+      medals: { enabled: false, gold: 0, silver: 0, bronze: 0 },
+      showMedalSlides: false,
+      showSpecialPrizeSlides: true,
+      specialPrizes: [
+        {
+          id: "fb",
+          title: "First Blood",
+          subtitle: null,
+          kind: "first_blood",
+          problemLetter: null,
+          teamId: null,
+          winnerName: null,
+          accent: "rose",
+        },
+      ],
+    });
+    assert.equal(slides.length, 1);
+    assert.equal(slides[0].kind, "special_prize");
+    if (slides[0].kind === "special_prize") {
+      assert.equal(slides[0].winnerTeamId, "rank2");
+    }
   });
 });

@@ -1,4 +1,4 @@
-export type StudioTab = "overview" | "problems" | "teams" | "settings";
+export type StudioTab = "overview" | "problems" | "teams" | "ceremony" | "settings";
 
 export type FlowPhaseId = "setup" | "problems" | "teams" | "live";
 
@@ -519,9 +519,9 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     },
     secondaryAction: {
       kind: "tab",
-      tab: "settings",
+      tab: "ceremony",
       anchorId: "studio-balloon-rules",
-      label: "BALLOON RULES",
+      label: "CEREMONY & BALLOONS",
     },
   };
 

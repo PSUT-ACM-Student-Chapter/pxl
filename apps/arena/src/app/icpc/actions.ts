@@ -44,6 +44,11 @@ import { policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
 import { upsolvingPolicyKvKey, validateUpsolvingPolicy } from "@/lib/icpc-upsolving";
+import {
+  ceremonyConfigKvKey,
+  validateCeremonyConfig,
+  type IcpcCeremonyConfig,
+} from "@/lib/icpc-ceremony";
 import { setKv } from "@/lib/kv";
 import { saveIcpcExportPolicy } from "@/lib/icpc-export-access";
 import { normalizeEmailList, type IcpcExportPolicy } from "@/lib/icpc-export-formats";
@@ -1899,5 +1904,29 @@ export async function updateIcpcUpsolvingPolicyAction(
     message: validated.policy.enabled
       ? "Post-contest upsolving mode saved (problems stay open for practice after contest end)."
       : "Post-contest upsolving settings saved (disabled).",
+  };
+}
+
+export async function updateIcpcCeremonyConfigAction(
+  slug: string,
+  input: IcpcCeremonyConfig,
+): Promise<ActionResult<{ config: IcpcCeremonyConfig }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const validated = validateCeremonyConfig(input);
+  if (!validated.ok) return { ok: false, error: validated.error };
+
+  await setKv(ceremonyConfigKvKey(contest.id), JSON.stringify(validated.config));
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/resolver`);
+  return {
+    ok: true,
+    message: "Ceremony awards, medals & special prize slides saved.",
+    data: { config: validated.config },
   };
 }
