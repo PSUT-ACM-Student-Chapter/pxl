@@ -68,7 +68,7 @@ services:
       - traefik.http.routers.pxl-judge-http.entryPoints=http
       - traefik.http.routers.pxl-judge-http.rule=Host(`judge.psutacm.com`)
       - traefik.http.routers.pxl-judge-http.middlewares=pxl-judge-https@docker
-      - traefik.http.middlewares.pxl-judge-auth.forwardauth.address=https://arena.psutacm.com/api/judge-auth/verify?secret=${JUDGE_FORWARDAUTH_SECRET}
+      - traefik.http.middlewares.pxl-judge-auth.forwardauth.address=${JUDGE_FORWARDAUTH_URL:-http://pxl-arena-prod:3000/api/judge-auth/verify}?secret=${JUDGE_FORWARDAUTH_SECRET}
       - traefik.http.middlewares.pxl-judge-auth.forwardauth.trustForwardHeader=true
       - traefik.http.middlewares.pxl-judge-auth.forwardauth.authResponseHeaders=X-Forwarded-User,X-Arena-User-Email,X-Arena-User-Id
       - traefik.http.routers.pxl-judge-https.entryPoints=https
