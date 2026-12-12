@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { and, asc, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcTeamMembers, icpcTeams } from "@/db";
+import { asc, eq } from "drizzle-orm";
+import { db, icpcProblems, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import {
+  findOrLinkIcpcTeamForUser,
   getCurrentIcpcTeamSession,
   getIcpcContestBySlug,
   hasAnyIcpcPermission,
@@ -63,13 +64,7 @@ export default async function IcpcContestHubPage({
       hasTeamCookie = true;
     }
   } else if (user) {
-    const [linked] = await db
-      .select({ id: icpcTeams.id, name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
-      .from(icpcTeamMembers)
-      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-      .where(and(eq(icpcTeamMembers.userId, user.id), eq(icpcTeams.contestId, contest.id)))
-      .limit(1);
-    if (linked) activeTeam = linked;
+    activeTeam = await findOrLinkIcpcTeamForUser(contest.id, user);
   }
 
   // When an admin signs in via /c/[shortCode] (team cookie) to test, respect the contestant view.

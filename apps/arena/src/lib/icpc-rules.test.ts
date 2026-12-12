@@ -10,11 +10,13 @@ import {
   generateHumanPasscode,
   generateSequentialUsername,
   normalizePasscodeInput,
+  normalizeStudentId,
   parseLabCapacities,
   parseTeamsCsv,
   resolveEffectiveVerdict,
   resolveIcpcContestStatus,
   slugifyTeamUsername,
+  suggestFormImportMapping,
   type IcpcManualVerdict,
 } from "./icpc-rules";
 
@@ -100,6 +102,150 @@ describe("form and CSV team importers", () => {
     assert.equal(drafts.length, 1);
     assert.equal(drafts[0].name, "DP Masters");
     assert.equal(drafts[0].members[0].email, "ali@psut.edu.jo");
+  });
+
+  it("links submitter Arena account and teammate Student IDs when form collects no emails", () => {
+    const drafts = extractTeamsFromFormResponses(
+      [
+        {
+          id: "resp-10",
+          userId: "user-1",
+          respondentName: "Ahmad",
+          respondentEmail: "ahm20241001@std.psut.edu.jo",
+          answers: {
+            q_team: "Trie Hard",
+            q_m1_name: "Ahmad",
+            q_m1_sid: "20241001",
+            q_m2_name: "Lina",
+            q_m2_sid: "20241002",
+            q_m3_name: "Zaid",
+            q_m3_sid: " 20241003 ",
+          },
+        },
+      ],
+      {
+        teamNameFieldId: "q_team",
+        memberNameFieldIds: ["q_m1_name", "q_m2_name", "q_m3_name"],
+        memberStudentIdFieldIds: ["q_m1_sid", "q_m2_sid", "q_m3_sid"],
+      },
+    );
+
+    assert.equal(drafts.length, 1);
+    assert.equal(drafts[0].members.length, 3);
+    assert.deepEqual(drafts[0].members[0], {
+      displayName: "Ahmad",
+      email: "ahm20241001@std.psut.edu.jo",
+      studentId: "20241001",
+      userId: "user-1",
+    });
+    assert.deepEqual(drafts[0].members[1], {
+      displayName: "Lina",
+      email: null,
+      studentId: "20241002",
+      userId: null,
+    });
+    assert.deepEqual(drafts[0].members[2], {
+      displayName: "Zaid",
+      email: null,
+      studentId: "20241003",
+      userId: null,
+    });
+  });
+
+  it("falls back to submitter Arena account when only Team Name is mapped, and avoids proxy mislinking", () => {
+    const soloDrafts = extractTeamsFromFormResponses(
+      [
+        {
+          id: "resp-solo",
+          userId: "user-solo",
+          respondentName: "Noor",
+          respondentEmail: "noo20231111@std.psut.edu.jo",
+          answers: { q_team: "Solo Wolf" },
+        },
+      ],
+      { teamNameFieldId: "q_team" },
+    );
+    assert.equal(soloDrafts[0].members.length, 1);
+    assert.equal(soloDrafts[0].members[0].userId, "user-solo");
+    assert.equal(soloDrafts[0].members[0].studentId, "20231111");
+
+    // Proxy submission: submitter's Student ID conflicts with Member 1's Student ID -> do not mislink userId.
+    const proxyDrafts = extractTeamsFromFormResponses(
+      [
+        {
+          id: "resp-proxy",
+          userId: "user-admin",
+          respondentName: "Organizer",
+          respondentEmail: "org20210001@std.psut.edu.jo",
+          answers: { q_team: "Other Team", q_m1_name: "Student A", q_m1_sid: "20249999" },
+        },
+        {
+          // Non-PSUT coach email (respondentSid === null) submitting for a student with a Student ID
+          id: "resp-coach-proxy",
+          userId: "user-coach",
+          respondentName: "Coach",
+          respondentEmail: "coach@psut.edu.jo",
+          answers: { q_team: "Coached Team", q_m1_name: "Student B", q_m1_sid: "20248888" },
+        },
+      ],
+      {
+        teamNameFieldId: "q_team",
+        memberNameFieldIds: ["q_m1_name"],
+        memberStudentIdFieldIds: ["q_m1_sid"],
+      },
+    );
+    assert.equal(proxyDrafts[0].members[0].userId, null);
+    assert.equal(proxyDrafts[0].members[0].studentId, "20249999");
+    assert.equal(proxyDrafts[1].members[0].userId, null);
+    assert.equal(proxyDrafts[1].members[0].email, null);
+    assert.equal(proxyDrafts[1].members[0].studentId, "20248888");
+
+    // Slot 1 unmapped/blank while Teammates 2 & 3 are mapped -> submitter is prepended as Member 1.
+    const unmappedM1Drafts = extractTeamsFromFormResponses(
+      [
+        {
+          id: "resp-unmapped-m1",
+          userId: "user-m1",
+          respondentName: "Captain",
+          respondentEmail: "cap20241001@std.psut.edu.jo",
+          answers: { q_team: "No M1 Fields", q_m2_name: "Teammate 2", q_m2_sid: "20241002" },
+        },
+      ],
+      {
+        teamNameFieldId: "q_team",
+        memberNameFieldIds: ["", "q_m2_name"],
+        memberStudentIdFieldIds: ["", "q_m2_sid"],
+      },
+    );
+    assert.equal(unmappedM1Drafts[0].members.length, 2);
+    assert.equal(unmappedM1Drafts[0].members[0].userId, "user-m1");
+    assert.equal(unmappedM1Drafts[0].members[0].studentId, "20241001");
+    assert.equal(unmappedM1Drafts[0].members[1].displayName, "Teammate 2");
+    assert.equal(unmappedM1Drafts[0].members[1].studentId, "20241002");
+  });
+
+  it("normalizes student IDs and auto-suggests mappings for standard contest forms", () => {
+    assert.equal(normalizeStudentId(" 20241012 "), "20241012");
+    assert.equal(normalizeStudentId("abc"), null);
+    assert.equal(normalizeStudentId("12345"), null);
+
+    const suggested = suggestFormImportMapping([
+      { id: "q_name", label: "Your Info · Full Name", prefill: "full_name" },
+      { id: "q_sid", label: "Your Info · University ID", prefill: "student_id" },
+      { id: "q_email", label: "Contact Details · University Email", type: "email", prefill: "email" },
+      { id: "q_uni", label: "University / Affiliation" },
+      { id: "q_tname", label: "Team Name" },
+      { id: "q_m2_name", label: "Team Member 2 · Full Name" },
+      { id: "q_m2_sid", label: "Team Member 2 · Student ID" },
+      { id: "q_m3_name", label: "Team Member 3 · Full Name" },
+      { id: "q_m3_sid", label: "Team Member 3 · Student ID" },
+    ]);
+
+    assert.equal(suggested.teamNameFieldId, "q_tname");
+    assert.equal(suggested.affiliationFieldId, "q_uni");
+    assert.deepEqual(suggested.memberNameFieldIds, ["q_name", "q_m2_name", "q_m3_name"]);
+    assert.deepEqual(suggested.memberStudentIdFieldIds, ["q_sid", "q_m2_sid", "q_m3_sid"]);
+    assert.deepEqual(suggested.memberEmailFieldIds, ["q_email", "", ""]);
   });
 
   it("parses quoted CSV teams with UTF-8 BOM and header skipping", () => {
