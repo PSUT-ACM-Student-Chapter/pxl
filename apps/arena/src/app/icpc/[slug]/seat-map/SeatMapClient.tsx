@@ -87,7 +87,10 @@ function createItemFromBrush(
   coords: { row: number; col: number; xPct: number; yPct: number },
   defaultChairs: number,
 ): BlueprintSeat {
-  const uid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const randBytes = new Uint8Array(4);
+  globalThis.crypto.getRandomValues(randBytes);
+  const randHex = Array.from(randBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const uid = `${Date.now().toString(36)}-${randHex}`;
   if (brush === "seat" || brush === "blocked") {
     return {
       id: `s-${uid}`,
