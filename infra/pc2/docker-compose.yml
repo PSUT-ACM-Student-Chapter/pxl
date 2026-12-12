@@ -1,0 +1,117 @@
+# Vanilla PC^2 v9.10.0 standalone backup stack (no Arena integration).
+# Designed for restricted university labs: all Java RMI stays on internal Docker
+# networks, and lab browsers only connect over HTTPS (443) via Coolify/Traefik.
+#
+# Coolify setup:
+#   - Deploy in its OWN Coolify project (keep "Connect to Predefined Network" OFF
+#     so pc2-judge can never reach pxl-postgres or pxl-piston).
+#   - Assign domains in Coolify:
+#       pc2-wti   -> https://pc2.psutacm.com:8080
+#       pc2-admin -> https://pc2-admin.psutacm.com:6080  (REQUIRED: enable HTTP Basic Auth)
+#   - Do NOT assign public domains to pc2-server or pc2-judge.
+#   - Stop this stack in Coolify between contests to free VPS RAM.
+
+services:
+  pc2-server:
+    build:
+      context: .
+      target: server
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cpus: "1.0"
+    mem_limit: 1536m
+    environment:
+      - PC2_CONTEST_PASSWORD=${PC2_CONTEST_PASSWORD:?Set PC2_CONTEST_PASSWORD in Coolify or .env}
+      - PC2_SERVER_HEAP=${PC2_SERVER_HEAP:-1G}
+      - PC2_RMI_HOST=pc2-server
+    volumes:
+      - pc2-data:/data
+    expose:
+      - "50002"
+    networks:
+      - pc2-web-net
+      - pc2-judge-net
+
+  pc2-wti:
+    build:
+      context: .
+      target: wti
+    restart: unless-stopped
+    depends_on:
+      - pc2-server
+    cap_drop:
+      - ALL
+    cpus: "0.5"
+    mem_limit: 768m
+    environment:
+      - PC2_SERVER_HOST=pc2-server
+      - PC2_WTI_RMI_HOST=pc2-wti
+      - WTI_PUBLIC_URL=${WTI_PUBLIC_URL:?Set WTI_PUBLIC_URL e.g. https://pc2.psutacm.com}
+      - WTI_SCOREBOARD_ACCOUNT=${WTI_SCOREBOARD_ACCOUNT:-scoreboard2}
+      - WTI_SCOREBOARD_PASSWORD=${WTI_SCOREBOARD_PASSWORD:-scoreboard2}
+      - PC2_WTI_HEAP=${PC2_WTI_HEAP:-512M}
+    expose:
+      - "8080"
+    networks:
+      - pc2-web-net
+
+  pc2-admin:
+    build:
+      context: .
+      target: admin
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - pc2-server
+    cap_drop:
+      - ALL
+    cpus: "0.5"
+    mem_limit: 768m
+    environment:
+      - PC2_SERVER_HOST=pc2-server
+      - PC2_ADMIN_RMI_HOST=pc2-admin
+      - VNC_PASSWORD=${VNC_PASSWORD:?Set VNC_PASSWORD in Coolify or .env}
+      - VNC_RESOLUTION=${VNC_RESOLUTION:-1366x800}
+    expose:
+      - "6080"
+    networks:
+      - pc2-web-net
+
+  pc2-judge:
+    build:
+      context: .
+      target: judge
+    restart: unless-stopped
+    depends_on:
+      - pc2-server
+    read_only: true
+    cap_drop:
+      - ALL
+    cpus: "1.0"
+    mem_limit: 1g
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /work:rw,exec,nosuid,nodev,size=512m,uid=1000,gid=1000
+      - /tmp:rw,exec,nosuid,nodev,size=256m
+    environment:
+      - PC2_SERVER_HOST=pc2-server
+      - PC2_JUDGE_RMI_HOST=pc2-judge
+      - PC2_JUDGE_LOGIN=${PC2_JUDGE_LOGIN:-judge1}
+      - PC2_JUDGE_PASSWORD=${PC2_JUDGE_PASSWORD:-judge1}
+      - PC2_JUDGE_HEAP=${PC2_JUDGE_HEAP:-512M}
+    networks:
+      - pc2-judge-net
+
+volumes:
+  pc2-data:
+
+networks:
+  # Separate judge network so pc2-judge cannot reach pc2-admin:6080 or pc2-wti:8080.
+  # internal: true blocks outbound internet in standalone Docker Compose.
+  pc2-judge-net:
+    internal: true
+  pc2-web-net:
+    internal: true
