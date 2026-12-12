@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { asc, eq } from "drizzle-orm";
-import { db, icpcTeams } from "@/db";
+import { asc, eq, inArray } from "drizzle-orm";
+import { db, icpcTeamMembers, icpcTeams } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
 import {
@@ -30,7 +30,25 @@ async function loadSeatMapInitialData(contestId: string) {
       .where(eq(icpcTeams.contestId, contestId))
       .orderBy(asc(icpcTeams.name)),
   ]);
-  return { rawBlueprints, teams, serverNowMs: Date.now() };
+
+  const membersByTeam = new Map<string, string[]>();
+  if (teams.length > 0) {
+    const memberRows = await db
+      .select({
+        teamId: icpcTeamMembers.teamId,
+        displayName: icpcTeamMembers.displayName,
+      })
+      .from(icpcTeamMembers)
+      .where(inArray(icpcTeamMembers.teamId, teams.map((t) => t.id)))
+      .orderBy(asc(icpcTeamMembers.displayName));
+    for (const m of memberRows) {
+      const list = membersByTeam.get(m.teamId) ?? [];
+      list.push(m.displayName);
+      membersByTeam.set(m.teamId, list);
+    }
+  }
+
+  return { rawBlueprints, teams, membersByTeam, serverNowMs: Date.now() };
 }
 
 export default async function IcpcSeatMapPage({
@@ -55,12 +73,17 @@ export default async function IcpcSeatMapPage({
   ]);
   if (!allowed) notFound();
 
-  const { rawBlueprints, teams, serverNowMs } = await loadSeatMapInitialData(contest.id);
+  const { rawBlueprints, teams, membersByTeam, serverNowMs } = await loadSeatMapInitialData(contest.id);
 
-  const initialTeams = teams.map((t) => ({
-    ...t,
-    lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
-  }));
+  const initialTeams = teams.map((t) => {
+    const names = membersByTeam.get(t.id) ?? [];
+    return {
+      ...t,
+      lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
+      memberCount: Math.max(1, names.length),
+      memberNames: names,
+    };
+  });
 
   const savedBlueprints = parseLabBlueprints(rawBlueprints);
   const initialBlueprints =

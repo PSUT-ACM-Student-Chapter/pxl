@@ -27,6 +27,8 @@ export type LabBlueprint = {
   mode: "grid" | "floorplan";
   rows: number;
   cols: number;
+  /** Optional default prefix for newly placed PCs in this lab (e.g. "301-", "PC-") */
+  seatPrefix?: string;
   /** Validated safe data:image/(png|jpeg|webp);base64,... URL for floor-plan mode */
   floorPlanDataUrl: string | null;
   seats: BlueprintSeat[];
@@ -162,31 +164,238 @@ export function generateGridSeats(
   return seats;
 }
 
-export type LabLayoutPreset = "standard" | "aisle-dividers" | "checkerboard";
+/**
+ * Extract a compact lab code/number from a lab name for composite seat numbering:
+ * e.g. "Lab 301" -> "301", "Room B12" -> "B12", "Hall A" -> "A", "301" -> "301".
+ */
+export function extractLabCode(labName: string | null | undefined): string {
+  const clean = (labName ?? "").trim();
+  if (!clean) return "LAB";
+  // Strip common room prefixes like "Lab", "Room", "Hall", "Floor", "Wing"
+  const stripped = clean.replace(/^(?:lab|laboratory|room|hall|auditorium|computer\s+lab)\s*[-:#]?\s*/i, "").trim();
+  const candidate = stripped || clean;
+  const compact = candidate.replace(/\s+/g, "-").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 12);
+  return compact || "LAB";
+}
+
+/** Generate the next collision-free seat label using the lab's prefix (defaults to "PC-"). */
+export function nextUniqueSeatLabel(seats: readonly BlueprintSeat[], prefix = "PC-"): string {
+  const cleanPrefix = prefix.trim().slice(0, 16) || "PC-";
+  const used = new Set(
+    seats.filter((s) => s.kind === "seat").map((s) => normalizeSeatKey(s.label)),
+  );
+  let n = 1;
+  while (used.has(normalizeSeatKey(`${cleanPrefix}${String(n).padStart(2, "0")}`))) n++;
+  return `${cleanPrefix}${String(n).padStart(2, "0")}`.slice(0, 32);
+}
+
+export type SeatNumberingScheme = "pc" | "lab-num" | "lab-row-col" | "row-col" | "custom";
+export type SeatNumberingDirection = "row-ltr" | "row-rtl" | "col-ttb" | "snake";
+
+export type RenumberLabSeatsOptions = {
+  scheme: SeatNumberingScheme;
+  direction?: SeatNumberingDirection;
+  customPrefix?: string;
+  skipBlocked?: boolean;
+  startAt?: number;
+};
+
+function rowIndexToLetters(row: number): string {
+  let n = Math.max(0, Math.floor(row));
+  let out = "";
+  do {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
+}
+
+/**
+ * Renumber all PC seats in a lab blueprint according to a composite numbering scheme
+ * (e.g. `301-01`, `301-A01`, `A01`, `PC-01`, or custom prefix) and traversal order.
+ * Preserves seat IDs so saving cascades renames cleanly to already-seated teams.
+ */
+export function renumberLabSeats(
+  lab: LabBlueprint,
+  options: RenumberLabSeatsOptions,
+): LabBlueprint {
+  const direction = options.direction ?? "row-ltr";
+  const skipBlocked = options.skipBlocked ?? true;
+  const startAt = Math.max(1, Math.min(999, Math.round(options.startAt ?? 1)));
+  const labCode = extractLabCode(lab.name);
+
+  let resolvedPrefix = "PC-";
+  if (options.scheme === "lab-num") {
+    resolvedPrefix = `${labCode}-`;
+  } else if (options.scheme === "lab-row-col") {
+    resolvedPrefix = `${labCode}-`;
+  } else if (options.scheme === "row-col") {
+    resolvedPrefix = "";
+  } else if (options.scheme === "custom") {
+    const clean = (options.customPrefix ?? "").trim().slice(0, 16);
+    resolvedPrefix = clean || `${labCode}-`;
+  }
+
+  const pcSeats = lab.seats.filter((s) => s.kind === "seat");
+  if (pcSeats.length === 0) {
+    return { ...lab, seatPrefix: resolvedPrefix || "PC-" };
+  }
+
+  // Sort PCs by physical layout direction
+  const sortedPcs = [...pcSeats].sort((a, b) => {
+    if (lab.mode === "floorplan") {
+      const bandA = Math.floor(a.yPct / 6);
+      const bandB = Math.floor(b.yPct / 6);
+      if (direction === "col-ttb") {
+        const colBandA = Math.floor(a.xPct / 6);
+        const colBandB = Math.floor(b.xPct / 6);
+        return colBandA !== colBandB ? colBandA - colBandB : a.yPct - b.yPct;
+      }
+      if (bandA !== bandB) return bandA - bandB;
+      if (direction === "row-rtl") return b.xPct - a.xPct;
+      if (direction === "snake") return bandA % 2 === 1 ? b.xPct - a.xPct : a.xPct - b.xPct;
+      return a.xPct - b.xPct;
+    }
+
+    if (direction === "col-ttb") {
+      return a.col !== b.col ? a.col - b.col : a.row - b.row;
+    }
+    if (a.row !== b.row) return a.row - b.row;
+    if (direction === "row-rtl") return b.col - a.col;
+    if (direction === "snake") return a.row % 2 === 1 ? b.col - a.col : a.col - b.col;
+    return a.col - b.col;
+  });
+
+  const activeTargets = skipBlocked ? sortedPcs.filter((s) => !s.blocked) : sortedPcs;
+  const blockedTargets = skipBlocked ? sortedPcs.filter((s) => s.blocked) : [];
+
+  const padWidth = activeTargets.length + startAt - 1 >= 100 ? 3 : 2;
+  const newLabelById = new Map<string, string>();
+  const usedNorm = new Set<string>();
+
+  const claimUnique = (candidate: string): string => {
+    const trimmed = candidate.trim().slice(0, 32) || "PC-01";
+    if (!usedNorm.has(normalizeSeatKey(trimmed))) {
+      usedNorm.add(normalizeSeatKey(trimmed));
+      return trimmed;
+    }
+    let suffix = 2;
+    while (true) {
+      const alt = `${trimmed.slice(0, 28)}-${suffix}`;
+      if (!usedNorm.has(normalizeSeatKey(alt))) {
+        usedNorm.add(normalizeSeatKey(alt));
+        return alt;
+      }
+      suffix++;
+    }
+  };
+
+  if (options.scheme === "lab-row-col" || options.scheme === "row-col") {
+    const rowCounters = new Map<number, number>();
+    for (const s of activeTargets) {
+      const rKey = lab.mode === "grid" ? s.row : Math.floor(s.yPct / 10);
+      const countInRow = (rowCounters.get(rKey) ?? 0) + 1;
+      rowCounters.set(rKey, countInRow);
+      const rowLetters = rowIndexToLetters(rKey);
+      const seatPart = `${rowLetters}${String(countInRow).padStart(2, "0")}`;
+      const raw = options.scheme === "lab-row-col" ? `${labCode}-${seatPart}` : seatPart;
+      newLabelById.set(s.id, claimUnique(raw));
+    }
+  } else {
+    let num = startAt;
+    for (const s of activeTargets) {
+      const raw = `${resolvedPrefix}${String(num).padStart(padWidth, "0")}`;
+      newLabelById.set(s.id, claimUnique(raw));
+      num++;
+    }
+  }
+
+  let bufNum = 1;
+  for (const s of blockedTargets) {
+    const raw = `BUF-${String(bufNum).padStart(2, "0")}`;
+    newLabelById.set(s.id, claimUnique(raw));
+    bufNum++;
+  }
+
+  return {
+    ...lab,
+    seatPrefix: resolvedPrefix || "PC-",
+    seats: lab.seats.map((s) => {
+      const next = newLabelById.get(s.id);
+      return next ? { ...s, label: next } : s;
+    }),
+  };
+}
+
+export type LabLayoutPreset = "standard" | "aisle-dividers" | "checkerboard" | "team-pods";
 
 /**
  * Generate a preset grid layout:
  * - "standard": full row×col grid of PCs
  * - "checkerboard": alternating active & buffer/blocked PCs so nobody sits side-by-side
  * - "aisle-dividers": center walkway aisle with privacy separators between PCs
+ * - "team-pods": 3-chair team PCs with 1–2 adjacent buffer PCs in each row so 1–3 person teams always sit together
  */
 export function generatePresetGridSeats(
   rows: number,
   cols: number,
   preset: LabLayoutPreset,
   seatCount?: number,
+  prefix = "PC-",
 ): BlueprintSeat[] {
   const rCount = Math.max(1, Math.min(MAX_GRID_DIM, Math.round(rows)));
   const cCount = Math.max(1, Math.min(MAX_GRID_DIM, Math.round(cols)));
   const normalizedChairs = parseSeatCount(seatCount);
+  const cleanPrefix = prefix.trim().slice(0, 16) || "PC-";
 
   if (preset === "standard") {
-    return generateGridSeats(rCount, cCount, "PC-", normalizedChairs);
+    return generateGridSeats(rCount, cCount, cleanPrefix, normalizedChairs);
   }
 
   if (preset === "checkerboard") {
-    const seats = generateGridSeats(rCount, cCount, "PC-", normalizedChairs);
+    const seats = generateGridSeats(rCount, cCount, cleanPrefix, normalizedChairs);
     return seats.map((s) => ((s.row + s.col) % 2 === 1 ? { ...s, blocked: true } : s));
+  }
+
+  if (preset === "team-pods") {
+    // Each 3-person team pod gets 1 active PC (default 3 chairs) + adjacent buffer PC(s) for side-by-side teammates
+    const stride = cCount >= 4 ? 3 : 2;
+    const podChairs = Math.max(3, normalizedChairs ?? 3);
+    const seats: BlueprintSeat[] = [];
+    let pcNum = 1;
+    let bufNum = 1;
+    for (let r = 0; r < rCount; r++) {
+      for (let c = 0; c < cCount; c++) {
+        const isPodPc = c % stride === 0;
+        if (isPodPc) {
+          seats.push({
+            id: `s-${r}-${c}-${pcNum}`,
+            label: `${cleanPrefix}${String(pcNum).padStart(2, "0")}`.slice(0, 32),
+            kind: "seat",
+            row: r,
+            col: c,
+            xPct: gridCellPct(c, cCount),
+            yPct: gridCellPct(r, rCount),
+            seatCount: Math.min(MAX_SEAT_CHAIRS, podChairs),
+          });
+          pcNum++;
+        } else {
+          seats.push({
+            id: `buf-${r}-${c}-${bufNum}`,
+            label: `BUF-${String(bufNum).padStart(2, "0")}`,
+            kind: "seat",
+            row: r,
+            col: c,
+            xPct: gridCellPct(c, cCount),
+            yPct: gridCellPct(r, rCount),
+            seatCount: 1,
+            blocked: true,
+          });
+          bufNum++;
+        }
+      }
+    }
+    return seats;
   }
 
   // "aisle-dividers": center aisle column (when cols >= 3) + vertical dividers between PCs on wider sides
@@ -219,7 +428,7 @@ export function generatePresetGridSeats(
       } else {
         seats.push({
           id: `s-${r}-${c}-${pcNum}`,
-          label: `PC-${String(pcNum).padStart(2, "0")}`,
+          label: `${cleanPrefix}${String(pcNum).padStart(2, "0")}`.slice(0, 32),
           kind: "seat",
           row: r,
           col: c,
@@ -416,6 +625,10 @@ export function validateLabBlueprints(
     const mode = obj.mode === "floorplan" ? "floorplan" : "grid";
     const rows = Math.max(1, Math.min(MAX_GRID_DIM, Math.round(Number(obj.rows) || 4)));
     const cols = Math.max(1, Math.min(MAX_GRID_DIM, Math.round(Number(obj.cols) || 6)));
+    const seatPrefix =
+      typeof obj.seatPrefix === "string" && obj.seatPrefix.trim()
+        ? obj.seatPrefix.trim().slice(0, 16)
+        : undefined;
 
     let floorPlanDataUrl: string | null = null;
     if (typeof obj.floorPlanDataUrl === "string" && obj.floorPlanDataUrl.length > 0) {
@@ -499,7 +712,16 @@ export function validateLabBlueprints(
       });
     }
 
-    out.push({ id, name, mode, rows, cols, floorPlanDataUrl, seats });
+    out.push({
+      id,
+      name,
+      mode,
+      rows,
+      cols,
+      ...(seatPrefix ? { seatPrefix } : {}),
+      floorPlanDataUrl,
+      seats,
+    });
   }
 
   if (JSON.stringify(out).length > MAX_TOTAL_BLUEPRINTS_CHARS) {
@@ -530,7 +752,72 @@ export type SeatMapTeam = {
   seat: string | null;
   category: string;
   lastSeenAt: string | null;
+  /** Number of contestants on this team (typically 1–3 in ICPC) */
+  memberCount?: number;
+  /** Display names of team members for seat-map inspection and check-in */
+  memberNames?: string[];
 };
+
+export type TeamSeatFit = {
+  memberCount: number;
+  pcChairs: number;
+  adjacentFreeSlots: number;
+  status: "ok" | "adjacent" | "tight";
+};
+
+/**
+ * Evaluate whether a team of 1–3 members can all sit together at `seat`:
+ * - "ok": PC station itself has enough physical chairs (`seatCount >= memberCount`)
+ * - "adjacent": PC has fewer chairs, but contiguous empty/buffer seats sit right next to it in the same row
+ * - "tight": not enough chairs at this PC or adjacent in-row slots for all teammates to sit side-by-side
+ */
+export function evaluateTeamSeatFit(
+  lab: LabBlueprint,
+  seat: BlueprintSeat,
+  team: SeatMapTeam,
+  teamBySeatId: ReadonlyMap<string, SeatMapTeam>,
+): TeamSeatFit {
+  const memberCount = Math.max(1, Math.round(team.memberCount ?? 1));
+  const pcChairs = getSeatChairCount(seat);
+  if (pcChairs >= memberCount) {
+    return { memberCount, pcChairs, adjacentFreeSlots: 0, status: "ok" };
+  }
+
+  if (lab.mode !== "grid") {
+    return { memberCount, pcChairs, adjacentFreeSlots: 0, status: "tight" };
+  }
+
+  const byRowCol = new Map<string, BlueprintSeat>();
+  for (const s of getActiveBlueprintSeats(lab)) {
+    byRowCol.set(`${s.row}:${s.col}`, s);
+  }
+
+  // Count contiguous free/buffer seats immediately left and right in the same row
+  // (stop at dividers, landmarks, aisles/empty gaps beyond 1, or another occupied team)
+  let adjacentFreeSlots = 0;
+  for (const dir of [-1, 1] as const) {
+    let c = seat.col + dir;
+    while (c >= 0 && c < lab.cols && adjacentFreeSlots < memberCount - pcChairs) {
+      const neighbor = byRowCol.get(`${seat.row}:${c}`);
+      if (!neighbor) break; // aisle / walkway breaks side-by-side seating
+      if (neighbor.kind === "separator" || neighbor.kind === "landmark") break;
+      if (neighbor.kind === "seat") {
+        if (teamBySeatId.has(neighbor.id)) break; // occupied by another team
+        adjacentFreeSlots += 1;
+      } else if (neighbor.kind === "desk") {
+        adjacentFreeSlots += 1;
+      }
+      c += dir;
+    }
+  }
+
+  return {
+    memberCount,
+    pcChairs,
+    adjacentFreeSlots,
+    status: pcChairs + adjacentFreeSlots >= memberCount ? "adjacent" : "tight",
+  };
+}
 
 /** Match teams onto active seats for a given lab blueprint (case-insensitive lab + seat match). */
 export function matchTeamsToBlueprint<T extends SeatMapTeam>(
@@ -587,14 +874,17 @@ export function matchTeamsToBlueprint<T extends SeatMapTeam>(
 
 /**
  * Plan 1-click auto-placement of unseated teams into open, non-blocked physical PCs in a lab.
- * When `options.spaced` is true, skips PCs immediately adjacent to already-occupied or planned PCs
- * (same row, col ± 1 in grid mode; within 12% distance in floor-plan mode).
+ * - When `options.spaced` is true, skips PCs immediately adjacent to already-occupied or planned PCs
+ *   (same row, col ± 1 in grid mode; within 12% distance in floor-plan mode).
+ * - When `options.respectTeamSize` is true (default when any team has `memberCount > 1`), places
+ *   larger teams (3 → 2 → 1 members) first into PCs with `seatCount >= memberCount` and ensures
+ *   enough side-by-side spacing when `spaced` is enabled so teammates always sit next to each other.
  */
 export function planAutoFillSeats(
   lab: LabBlueprint,
   teams: readonly SeatMapTeam[],
   allBlueprints?: readonly LabBlueprint[],
-  options?: { spaced?: boolean },
+  options?: { spaced?: boolean; respectTeamSize?: boolean },
 ): Array<{ teamId: string; lab: string; seat: string }> {
   const { teamBySeatId, unseatedTeams } = matchTeamsToBlueprint(lab, teams, allBlueprints);
   const activeSeats = getActiveBlueprintSeats(lab);
@@ -609,39 +899,80 @@ export function planAutoFillSeats(
       return a.row !== b.row ? a.row - b.row : a.col - b.col;
     });
 
-  const sortedTeams = [...unseatedTeams].sort((a, b) => a.name.localeCompare(b.name));
-  if (sortedTeams.length === 0 || emptySeats.length === 0) return [];
+  if (unseatedTeams.length === 0 || emptySeats.length === 0) return [];
 
-  let eligibleSeats = emptySeats;
-  if (options?.spaced) {
-    const taken: BlueprintSeat[] = activeSeats.filter(
-      (s) => s.kind === "seat" && teamBySeatId.has(s.id),
+  const hasVariedSizes = unseatedTeams.some((t) => (t.memberCount ?? 1) > 1);
+  const respectTeamSize = options?.respectTeamSize ?? hasVariedSizes;
+
+  const sortedTeams = [...unseatedTeams].sort((a, b) => {
+    if (respectTeamSize) {
+      const sizeDiff = (b.memberCount ?? 1) - (a.memberCount ?? 1);
+      if (sizeDiff !== 0) return sizeDiff;
+    }
+    return a.name.localeCompare(b.name);
+  });
+
+  const taken: Array<{ seat: BlueprintSeat; extraReach: number }> = activeSeats
+    .filter((s) => s.kind === "seat" && teamBySeatId.has(s.id))
+    .map((seat) => {
+      const t = teamBySeatId.get(seat.id);
+      const members = Math.max(1, t?.memberCount ?? 1);
+      const overflow = Math.max(0, members - getSeatChairCount(seat));
+      return { seat, extraReach: overflow };
+    });
+
+  const usedSeatIds = new Set<string>();
+  const assignments: Array<{ teamId: string; lab: string; seat: string }> = [];
+
+  const isSeatTooClose = (candidate: BlueprintSeat, teamMembers: number): boolean => {
+    if (!options?.spaced) return false;
+    const candOverflow = Math.max(0, teamMembers - getSeatChairCount(candidate));
+    return taken.some(({ seat: other, extraReach }) => {
+      if (lab.mode === "grid") {
+        if (other.row !== candidate.row) return false;
+        const minGap = 1 + Math.max(candOverflow, extraReach);
+        return Math.abs(other.col - candidate.col) <= minGap;
+      }
+      return Math.hypot(other.xPct - candidate.xPct, other.yPct - candidate.yPct) < 12;
+    });
+  };
+
+  for (const team of sortedTeams) {
+    const members = Math.max(1, team.memberCount ?? 1);
+    const available = emptySeats.filter(
+      (s) => !usedSeatIds.has(s.id) && !isSeatTooClose(s, members),
     );
-    const chosen: BlueprintSeat[] = [];
-    for (const candidate of emptySeats) {
-      const tooClose = taken.some((other) => {
-        if (lab.mode === "grid") {
-          return other.row === candidate.row && Math.abs(other.col - candidate.col) === 1;
-        }
-        return Math.hypot(other.xPct - candidate.xPct, other.yPct - candidate.yPct) < 12;
-      });
-      if (!tooClose) {
-        chosen.push(candidate);
-        taken.push(candidate);
+    if (available.length === 0) break;
+
+    let picked: BlueprintSeat | undefined;
+    if (respectTeamSize) {
+      // First pass: pick the tightest-fitting PC that directly seats all team members
+      const directFits = available.filter((s) => getSeatChairCount(s) >= members);
+      if (directFits.length > 0) {
+        directFits.sort((a, b) => {
+          const chairDiff = getSeatChairCount(a) - getSeatChairCount(b);
+          if (chairDiff !== 0) return chairDiff;
+          return a.row !== b.row ? a.row - b.row : a.col - b.col;
+        });
+        picked = directFits[0];
       }
     }
-    eligibleSeats = chosen;
-  }
+    if (!picked) {
+      picked = available[0];
+    }
 
-  const assignments: Array<{ teamId: string; lab: string; seat: string }> = [];
-  const count = Math.min(eligibleSeats.length, sortedTeams.length);
-  for (let i = 0; i < count; i++) {
+    usedSeatIds.add(picked.id);
+    taken.push({
+      seat: picked,
+      extraReach: Math.max(0, members - getSeatChairCount(picked)),
+    });
     assignments.push({
-      teamId: sortedTeams[i].id,
+      teamId: team.id,
       lab: lab.name,
-      seat: eligibleSeats[i].label,
+      seat: picked.label,
     });
   }
+
   return assignments;
 }
 

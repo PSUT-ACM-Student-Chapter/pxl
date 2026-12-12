@@ -4,15 +4,25 @@ import {
   analyzeProblemHealth,
   evaluateDomjudgeOpsAlerts,
   formatDeskLabel,
+  formatSeatWithTeam,
   formatWaitingAge,
 } from "./icpc-ops-alerts";
 
 describe("formatDeskLabel", () => {
-  it("formats lab and seat cleanly", () => {
+  it("formats lab and seat cleanly and avoids duplicating lab prefix", () => {
     assert.equal(formatDeskLabel("Lab 301", "PC-04"), "Lab 301 / PC-04");
+    assert.equal(formatDeskLabel("Lab 301", "301-04"), "Lab 301 / 301-04");
+    assert.equal(formatDeskLabel("Lab 301", "Lab 301-04"), "Lab 301-04");
+    assert.equal(formatDeskLabel("Lab 301", "lab 301 / 04"), "lab 301 / 04");
     assert.equal(formatDeskLabel("Lab 301", null), "Lab 301");
     assert.equal(formatDeskLabel("", "PC-04"), "PC-04");
     assert.equal(formatDeskLabel("  ", null), null);
+  });
+
+  it("combines lab, seat, and team name with formatSeatWithTeam", () => {
+    assert.equal(formatSeatWithTeam("Lab 301", "301-04", "Team Alpha"), "Lab 301 / 301-04 · Team Alpha");
+    assert.equal(formatSeatWithTeam("Lab 301", "Lab 301-04", "Team Alpha"), "Lab 301-04 · Team Alpha");
+    assert.equal(formatSeatWithTeam(null, null, "Team Alpha"), "Team Alpha");
   });
 });
 

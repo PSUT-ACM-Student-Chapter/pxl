@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
+  evaluateTeamSeatFit,
+  extractLabCode,
   generateGridSeats,
   generatePresetGridSeats,
   getActiveBlueprintSeats,
@@ -15,16 +17,21 @@ import {
   MAX_SEATS_PER_LAB,
   moveFreeformSeat,
   moveOrSwapGridSeat,
+  nextUniqueSeatLabel,
   normalizeLabForGridMode,
   normalizeSeatKey,
   planAutoFillSeats,
+  renumberLabSeats,
   summarizeLabBlueprint,
   type BlueprintSeat,
   type BlueprintSeatKind,
   type LabBlueprint,
   type LabLayoutPreset,
   type SeatMapTeam,
+  type SeatNumberingDirection,
+  type SeatNumberingScheme,
 } from "@/lib/icpc-seat-map";
+import { formatDeskLabel, formatSeatWithTeam } from "@/lib/icpc-ops-alerts";
 import { claimBalloonAction, deliverBalloonAction } from "../balloons/actions";
 import {
   assignTeamToSeatAction,
@@ -55,6 +62,7 @@ type SeatMapLiveResponse = {
 };
 
 type LayoutBrush = "seat" | "blocked" | "desk" | "separator" | "landmark" | "erase";
+type GridDensity = "normal" | "compact" | "fit";
 
 const BRUSH_OPTIONS: Array<{ id: LayoutBrush; icon: string; label: string }> = [
   { id: "seat", icon: "🖥", label: "PC" },
@@ -64,15 +72,6 @@ const BRUSH_OPTIONS: Array<{ id: LayoutBrush; icon: string; label: string }> = [
   { id: "landmark", icon: "📍", label: "Landmark" },
   { id: "erase", icon: "🗑", label: "Eraser" },
 ];
-
-function nextUniqueSeatLabel(seats: BlueprintSeat[]): string {
-  const used = new Set(
-    seats.filter((s) => s.kind === "seat").map((s) => normalizeSeatKey(s.label)),
-  );
-  let n = 1;
-  while (used.has(normalizeSeatKey(`PC-${String(n).padStart(2, "0")}`))) n++;
-  return `PC-${String(n).padStart(2, "0")}`;
-}
 
 function nextUniqueLabName(labs: LabBlueprint[]): string {
   const used = new Set(labs.map((l) => normalizeSeatKey(l.name)));
@@ -86,6 +85,7 @@ function createItemFromBrush(
   existingSeats: BlueprintSeat[],
   coords: { row: number; col: number; xPct: number; yPct: number },
   defaultChairs: number,
+  seatPrefix?: string,
 ): BlueprintSeat {
   const randBytes = new Uint8Array(4);
   globalThis.crypto.getRandomValues(randBytes);
@@ -94,7 +94,7 @@ function createItemFromBrush(
   if (brush === "seat" || brush === "blocked") {
     return {
       id: `s-${uid}`,
-      label: nextUniqueSeatLabel(existingSeats),
+      label: nextUniqueSeatLabel(existingSeats, brush === "blocked" ? "BUF-" : seatPrefix ?? "PC-"),
       kind: "seat",
       row: coords.row,
       col: coords.col,
@@ -218,6 +218,13 @@ export function SeatMapClient({
     yPct: number;
   } | null>(null);
   const [teamSearch, setTeamSearch] = useState("");
+  const [mapSearch, setMapSearch] = useState("");
+  const [gridDensity, setGridDensity] = useState<GridDensity>("normal");
+  const [renumberOpen, setRenumberOpen] = useState(false);
+  const [numScheme, setNumScheme] = useState<SeatNumberingScheme>("lab-num");
+  const [numDir, setNumDir] = useState<SeatNumberingDirection>("row-ltr");
+  const [numCustomPrefix, setNumCustomPrefix] = useState("");
+  const [numSkipBlocked, setNumSkipBlocked] = useState(true);
   const [placingPinMode, setPlacingPinMode] = useState(false);
   const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [pending, startTransition] = useTransition();
@@ -227,6 +234,7 @@ export function SeatMapClient({
   const pollAbortRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const floorPlanCanvasRef = useRef<HTMLDivElement | null>(null);
+  const isPaintingGridRef = useRef(false);
   const freeformDragRef = useRef<{
     seatId: string;
     pointerId: number;
@@ -333,10 +341,36 @@ export function SeatMapClient({
     return map;
   }, [activeLab]);
 
+  useEffect(() => {
+    const stopPainting = () => {
+      isPaintingGridRef.current = false;
+    };
+    window.addEventListener("pointerup", stopPainting);
+    window.addEventListener("pointercancel", stopPainting);
+    return () => {
+      window.removeEventListener("pointerup", stopPainting);
+      window.removeEventListener("pointercancel", stopPainting);
+    };
+  }, []);
+
   const gridLayoutTracks = useMemo(() => {
     if (!activeLab || activeLab.mode !== "grid") {
       return { template: "", slimDividerCols: new Set<number>() };
     }
+    const minSeatTrack =
+      gridDensity === "fit"
+        ? "minmax(48px, 1fr)"
+        : gridDensity === "compact"
+          ? "minmax(68px, 1fr)"
+          : "minmax(96px, 1fr)";
+    const emptyEditTrack =
+      gridDensity === "fit"
+        ? "minmax(36px, 0.6fr)"
+        : gridDensity === "compact"
+          ? "minmax(52px, 0.7fr)"
+          : "minmax(74px, 0.7fr)";
+    const emptyLiveTrack = gridDensity === "fit" ? "24px" : gridDensity === "compact" ? "32px" : "44px";
+
     const slimDividerCols = new Set<number>();
     const tracks: string[] = [];
     for (let c = 0; c < activeLab.cols; c++) {
@@ -352,21 +386,45 @@ export function SeatMapClient({
       }
       if (hasAny && allVerticalDividers) {
         slimDividerCols.add(c);
-        tracks.push(mode === "edit" ? "38px" : "24px");
+        tracks.push(mode === "edit" ? (gridDensity === "fit" ? "26px" : "38px") : "22px");
       } else if (!hasAny) {
-        tracks.push(mode === "edit" ? "minmax(74px, 0.7fr)" : "44px");
+        tracks.push(mode === "edit" ? emptyEditTrack : emptyLiveTrack);
       } else {
-        tracks.push("minmax(96px, 1fr)");
+        tracks.push(minSeatTrack);
       }
     }
     return { template: tracks.join(" "), slimDividerCols };
-  }, [activeLab, seatByRowCol, mode]);
+  }, [activeLab, seatByRowCol, mode, gridDensity]);
+
+  const mapSearchNorm = mapSearch.trim().toLowerCase();
+  const mapSearchMatchIds = useMemo(() => {
+    if (!mapSearchNorm || !activeLab) return null;
+    const ids = new Set<string>();
+    for (const s of getActiveBlueprintSeats(activeLab)) {
+      const team = matched.teamBySeatId.get(s.id);
+      const hay = [
+        s.label,
+        team?.name ?? "",
+        ...(team?.memberNames ?? []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (hay.includes(mapSearchNorm)) {
+        ids.add(s.id);
+      }
+    }
+    return ids;
+  }, [mapSearchNorm, activeLab, matched.teamBySeatId]);
 
   const selectedSeat = useMemo(
     () => (activeLab ? getActiveBlueprintSeats(activeLab).find((s) => s.id === selectedSeatId) ?? null : null),
     [activeLab, selectedSeatId],
   );
   const selectedSeatTeam = selectedSeat ? matched.teamBySeatId.get(selectedSeat.id) ?? null : null;
+  const selectedSeatFit = useMemo(() => {
+    if (!activeLab || !selectedSeat || !selectedSeatTeam) return null;
+    return evaluateTeamSeatFit(activeLab, selectedSeat, selectedSeatTeam, matched.teamBySeatId);
+  }, [activeLab, selectedSeat, selectedSeatTeam, matched.teamBySeatId]);
 
   function updateActiveLab(updater: (lab: LabBlueprint) => LabBlueprint) {
     if (!activeLab) return;
@@ -381,14 +439,16 @@ export function SeatMapClient({
       return;
     }
     editVersionRef.current += 1;
+    const name = nextUniqueLabName(blueprints);
     const newLab: LabBlueprint = {
       id: `lab-${Date.now().toString(36)}`,
-      name: nextUniqueLabName(blueprints),
+      name,
       mode: "grid",
       rows: 4,
       cols: 6,
+      seatPrefix: `${extractLabCode(name)}-`,
       floorPlanDataUrl: null,
-      seats: generateGridSeats(4, 6, "PC-", defaultChairs),
+      seats: generateGridSeats(4, 6, `${extractLabCode(name)}-`, defaultChairs),
     };
     setBlueprints((prev) => [...prev, newLab]);
     setActiveLabId(newLab.id);
@@ -410,7 +470,13 @@ export function SeatMapClient({
     if (!activeLab) return;
     updateActiveLab((lab) => ({
       ...lab,
-      seats: generatePresetGridSeats(lab.rows, lab.cols, preset, defaultChairs),
+      seats: generatePresetGridSeats(
+        lab.rows,
+        lab.cols,
+        preset,
+        defaultChairs,
+        lab.seatPrefix ?? "PC-",
+      ),
     }));
     setSelectedSeatId(null);
     const label =
@@ -418,8 +484,26 @@ export function SeatMapClient({
         ? "Aisle + Dividers"
         : preset === "checkerboard"
           ? "Checkerboard Spaced"
-          : "Standard Grid";
+          : preset === "team-pods"
+            ? "Team-of-3 Pods"
+            : "Standard Grid";
     setFlash({ kind: "ok", text: `Applied "${label}" layout — drag items to customize, then Save Blueprint.` });
+  }
+
+  function handleApplyRenumber() {
+    if (!activeLab) return;
+    updateActiveLab((lab) =>
+      renumberLabSeats(lab, {
+        scheme: numScheme,
+        direction: numDir,
+        customPrefix: numCustomPrefix,
+        skipBlocked: numSkipBlocked,
+      }),
+    );
+    setFlash({
+      kind: "ok",
+      text: `Renumbered PCs in ${activeLab.name} — click Save Blueprint to update seated teams automatically.`,
+    });
   }
 
   function applyChairsToAllPcs(chairs: number) {
@@ -591,23 +675,35 @@ export function SeatMapClient({
   function handlePlaceOnEmptyGridCell(r: number, c: number) {
     if (mode !== "edit" || !canManage || !activeLab) return;
     if (brush === "erase") return;
-    if (activeLab.seats.length >= MAX_SEATS_PER_LAB) {
-      setFlash({ kind: "err", text: `Lab "${activeLab.name}" reached the ${MAX_SEATS_PER_LAB}-item limit.` });
-      return;
-    }
-    const created = createItemFromBrush(
-      brush,
-      activeLab.seats,
-      {
-        row: r,
-        col: c,
-        xPct: Math.round(((c + 0.5) / activeLab.cols) * 1000) / 10,
-        yPct: Math.round(((r + 0.5) / activeLab.rows) * 1000) / 10,
-      },
-      defaultChairs,
-    );
-    updateActiveLab((lab) => ({ ...lab, seats: [...lab.seats, created] }));
-    setSelectedSeatId(created.id);
+    let createdId: string | null = null;
+    updateActiveLab((lab) => {
+      if (lab.seats.length >= MAX_SEATS_PER_LAB) return lab;
+      if (lab.seats.some((s) => s.row === r && s.col === c)) return lab;
+      const created = createItemFromBrush(
+        brush,
+        lab.seats,
+        {
+          row: r,
+          col: c,
+          xPct: Math.round(((c + 0.5) / lab.cols) * 1000) / 10,
+          yPct: Math.round(((r + 0.5) / lab.rows) * 1000) / 10,
+        },
+        defaultChairs,
+        lab.seatPrefix,
+      );
+      createdId = created.id;
+      return { ...lab, seats: [...lab.seats, created] };
+    });
+    if (createdId) setSelectedSeatId(createdId);
+  }
+
+  function handleEraseGridSeat(seatId: string) {
+    if (mode !== "edit" || !canManage || editToolMode !== "layout" || brush !== "erase") return;
+    updateActiveLab((lab) => ({
+      ...lab,
+      seats: lab.seats.filter((s) => s.id !== seatId),
+    }));
+    if (selectedSeatId === seatId) setSelectedSeatId(null);
   }
 
   function handleFloorPlanClick(e: React.MouseEvent<HTMLDivElement>) {
@@ -633,6 +729,7 @@ export function SeatMapClient({
       activeLab.seats,
       { row: 0, col: 0, xPct, yPct },
       defaultChairs,
+      activeLab.seatPrefix,
     );
     updateActiveLab((lab) => ({ ...lab, seats: [...lab.seats, created] }));
     setSelectedSeatId(created.id);
@@ -724,7 +821,7 @@ export function SeatMapClient({
           const keepLabel =
             s.label.trim() && !existingUsed.has(normalizeSeatKey(s.label))
               ? s.label
-              : nextUniqueSeatLabel(lab.seats);
+              : nextUniqueSeatLabel(lab.seats, lab.seatPrefix ?? "PC-");
           return {
             id: s.id,
             label: keepLabel,
@@ -1062,6 +1159,14 @@ export function SeatMapClient({
                 >
                   Checkerboard Spaced
                 </button>
+                <button
+                  type="button"
+                  onClick={() => applyPreset("team-pods")}
+                  className="btn btn-ghost text-[11px]"
+                  title="3-chair team PCs with 1–2 adjacent buffer seats so 1–3 person teams always sit next to each other"
+                >
+                  Team-of-3 Pods
+                </button>
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
@@ -1124,7 +1229,7 @@ export function SeatMapClient({
               </div>
             )}
 
-            {/* Chairs/Seats per PC Quick Control */}
+            {/* Chairs/Seats per PC + Renumber Quick Controls */}
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-ink/70">Chairs/PC:</span>
               {[1, 2, 3].map((n) => (
@@ -1149,8 +1254,84 @@ export function SeatMapClient({
               >
                 Apply to all PCs
               </button>
+              <button
+                type="button"
+                onClick={() => setRenumberOpen((v) => !v)}
+                className={`border px-2.5 py-1 text-[11px] font-bold ${
+                  renumberOpen
+                    ? "border-acm bg-acm text-paper"
+                    : "border-line/60 bg-surface text-ink hover:border-line"
+                }`}
+                title="Renumber all PCs using composite lab-number + seat-number patterns"
+              >
+                # Renumber PCs
+              </button>
             </div>
           </div>
+
+          {/* Collapsible Composite Seat Numbering Panel */}
+          {renumberOpen && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-acm/35 bg-acm/5 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5">
+                  <span className="font-bold text-ink/75">Format:</span>
+                  <select
+                    value={numScheme}
+                    onChange={(e) => setNumScheme(e.target.value as SeatNumberingScheme)}
+                    className="border border-line/60 bg-surface px-2 py-1 text-xs"
+                  >
+                    <option value="lab-num">Lab + Seat ({extractLabCode(activeLab.name)}-01)</option>
+                    <option value="lab-row-col">Lab + Row + Seat ({extractLabCode(activeLab.name)}-A01)</option>
+                    <option value="row-col">Row + Seat (A01, B01)</option>
+                    <option value="pc">Standard (PC-01)</option>
+                    <option value="custom">Custom Prefix…</option>
+                  </select>
+                </label>
+
+                {numScheme === "custom" && (
+                  <input
+                    type="text"
+                    value={numCustomPrefix}
+                    maxLength={16}
+                    onChange={(e) => setNumCustomPrefix(e.target.value)}
+                    placeholder={`${extractLabCode(activeLab.name)}-`}
+                    className="w-28 border border-line/60 bg-surface px-2 py-1 text-xs"
+                  />
+                )}
+
+                <label className="flex items-center gap-1.5">
+                  <span className="font-bold text-ink/75">Order:</span>
+                  <select
+                    value={numDir}
+                    onChange={(e) => setNumDir(e.target.value as SeatNumberingDirection)}
+                    className="border border-line/60 bg-surface px-2 py-1 text-xs"
+                  >
+                    <option value="row-ltr">Rows L→R</option>
+                    <option value="row-rtl">Rows R→L</option>
+                    <option value="col-ttb">Columns ↓ (Aisles)</option>
+                    <option value="snake">Snake / Serpentine</option>
+                  </select>
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={numSkipBlocked}
+                    onChange={(e) => setNumSkipBlocked(e.target.checked)}
+                  />
+                  <span>Skip buffer PCs</span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleApplyRenumber}
+                className="btn btn-primary text-[11px]"
+              >
+                APPLY RENUMBERING
+              </button>
+            </div>
+          )}
 
           {/* Row 3: Object Brush Palette (Move & Build mode) */}
           {editToolMode === "layout" && (
@@ -1176,9 +1357,55 @@ export function SeatMapClient({
               </div>
               <p className="text-[11px] text-ink/65">
                 {activeLab.mode === "grid"
-                  ? "Drag any PC, desk, divider, or landmark to move/swap it. Click an empty cell to place."
+                  ? "Drag items to move/swap, click or drag across empty cells to paint."
                   : "Drag any item directly on the canvas to reposition it. Toggle 'Click Canvas to Place' to add items."}
               </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Map Utility Strip: Find Seat/Team + Large-Lab Density Toggle */}
+      {activeLab && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border border-line/40 bg-panel px-3 py-2 font-mono text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={mapSearch}
+              onChange={(e) => setMapSearch(e.target.value)}
+              placeholder="🔍 Find seat, team, or member on map…"
+              className="w-64 max-w-full border border-line/50 bg-surface px-2.5 py-1 text-xs"
+            />
+            {mapSearchMatchIds && (
+              <span className="text-[11px] text-ink/70">
+                {mapSearchMatchIds.size} match{mapSearchMatchIds.size === 1 ? "" : "es"}
+              </span>
+            )}
+          </div>
+
+          {activeLab.mode === "grid" && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-ink/65">View:</span>
+              {(
+                [
+                  ["normal", "Normal"],
+                  ["compact", "Compact"],
+                  ["fit", "Fit 50+"],
+                ] as const
+              ).map(([density, lbl]) => (
+                <button
+                  key={density}
+                  type="button"
+                  onClick={() => setGridDensity(density)}
+                  className={`border px-2 py-0.5 text-[11px] ${
+                    gridDensity === density
+                      ? "border-line bg-ink text-paper font-bold"
+                      : "border-line/40 bg-surface text-ink/75 hover:border-line"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -1193,7 +1420,7 @@ export function SeatMapClient({
           ) : activeLab.mode === "grid" ? (
             <div className="overflow-x-auto">
               <div
-                className="grid gap-2"
+                className={`grid ${gridDensity === "fit" ? "gap-1" : gridDensity === "compact" ? "gap-1.5" : "gap-2"}`}
                 style={{
                   gridTemplateColumns:
                     gridLayoutTracks.template || `repeat(${activeLab.cols}, minmax(96px, 1fr))`,
@@ -1207,6 +1434,12 @@ export function SeatMapClient({
                   const isDragOver = dragOverCellKey === cellKey;
                   const canDragItem = mode === "edit" && canManage && editToolMode === "layout";
                   const isSlimCol = gridLayoutTracks.slimDividerCols.has(c);
+                  const tileHeightClass =
+                    gridDensity === "fit"
+                      ? "min-h-[48px] p-1"
+                      : gridDensity === "compact"
+                        ? "min-h-[58px] p-1.5"
+                        : "min-h-[82px] p-2";
 
                   if (!seat) {
                     const brushMeta = BRUSH_OPTIONS.find((b) => b.id === brush);
@@ -1226,7 +1459,19 @@ export function SeatMapClient({
                           e.preventDefault();
                           handleGridCellDrop(r, c, null);
                         }}
-                        className={`flex min-h-[82px] items-center justify-center border border-dashed font-mono text-[10px] transition-colors ${
+                        onPointerDown={(e) => {
+                          if (e.button === 0 && canDragItem && brush !== "erase") {
+                            e.preventDefault();
+                            isPaintingGridRef.current = true;
+                            handlePlaceOnEmptyGridCell(r, c);
+                          }
+                        }}
+                        onPointerEnter={() => {
+                          if (isPaintingGridRef.current && canDragItem && brush !== "erase") {
+                            handlePlaceOnEmptyGridCell(r, c);
+                          }
+                        }}
+                        className={`flex ${tileHeightClass} select-none items-center justify-center border border-dashed font-mono text-[10px] transition-colors ${
                           isDragOver
                             ? "border-acm bg-acm/15 text-acm ring-2 ring-acm/40"
                             : "border-line/20 bg-surface/30 text-ink/35"
@@ -1236,24 +1481,38 @@ export function SeatMapClient({
                           <button
                             type="button"
                             onClick={() => handlePlaceOnEmptyGridCell(r, c)}
-                            title={`Place ${brushMeta?.label ?? "PC"}`}
-                            className="h-full w-full px-1 py-2 hover:bg-acm/10 hover:text-ink"
+                            title={`Click or drag to place ${brushMeta?.label ?? "PC"}`}
+                            className="h-full w-full px-1 py-1 hover:bg-acm/10 hover:text-ink"
                           >
-                            {isSlimCol ? "+" : `+ ${brushMeta?.label ?? "PC"}`}
+                            {isSlimCol || gridDensity === "fit" ? "+" : `+ ${brushMeta?.label ?? "PC"}`}
                           </button>
                         ) : (
-                          <span>{isSlimCol ? "" : "Aisle"}</span>
+                          <span>{isSlimCol || gridDensity === "fit" ? "" : "Aisle"}</span>
                         )}
                       </div>
                     );
                   }
 
                   const isSelected = seat.id === selectedSeatId;
+                  const isSearchMatch = mapSearchMatchIds ? mapSearchMatchIds.has(seat.id) : false;
+                  const isSearchDimmed = Boolean(mapSearchMatchIds && !isSearchMatch);
 
                   const nonPcGridHandlers = {
-                    draggable: canDragItem,
+                    draggable: canDragItem && brush !== "erase",
+                    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+                      if (e.button === 0 && canDragItem && brush === "erase") {
+                        e.preventDefault();
+                        isPaintingGridRef.current = true;
+                        handleEraseGridSeat(seat.id);
+                      }
+                    },
+                    onPointerEnter: () => {
+                      if (isPaintingGridRef.current && canDragItem && brush === "erase") {
+                        handleEraseGridSeat(seat.id);
+                      }
+                    },
                     onDragStart: (e: React.DragEvent<HTMLDivElement>) => {
-                      if (!canDragItem) return;
+                      if (!canDragItem || brush === "erase") return;
                       e.dataTransfer.setData("text/plain", seat.id);
                       e.dataTransfer.effectAllowed = "move";
                       setDraggingItemId(seat.id);
@@ -1293,22 +1552,22 @@ export function SeatMapClient({
                         key={seat.id}
                         {...nonPcGridHandlers}
                         title={`Divider: ${seat.label}`}
-                        className={`flex min-h-[82px] cursor-pointer flex-col items-center justify-center gap-1 border font-mono text-[10px] transition-all ${
-                          isSlimCol ? "px-1 py-2" : "p-2"
-                        } ${
+                        className={`flex ${tileHeightClass} cursor-pointer flex-col items-center justify-center gap-1 border font-mono text-[10px] transition-all ${
+                          isSlimCol ? "px-1 py-1" : ""
+                        } ${isSearchDimmed ? "opacity-30" : ""} ${
                           isDragOver
                             ? "border-acm bg-acm/20 ring-2 ring-acm/50"
-                            : isSelected
+                            : isSelected || isSearchMatch
                               ? "border-acm bg-acm/15 text-title ring-2 ring-acm/40"
                               : "border-sky-500/30 bg-sky-500/5 text-ink/65 hover:border-sky-500/70"
                         }`}
                       >
                         <div
                           className={`rounded border border-sky-500/60 bg-sky-200/75 dark:bg-sky-400/35 shadow-sm ${
-                            isHoriz ? "h-2.5 w-full" : isSlimCol ? "h-14 w-2.5" : "h-11 w-2.5"
+                            isHoriz ? "h-2.5 w-full" : isSlimCol ? "h-10 w-2" : "h-8 w-2"
                           }`}
                         />
-                        {!isSlimCol && (
+                        {!isSlimCol && gridDensity !== "fit" && (
                           <span className="truncate max-w-full opacity-75">{seat.label}</span>
                         )}
                       </div>
@@ -1320,16 +1579,18 @@ export function SeatMapClient({
                       <div
                         key={seat.id}
                         {...nonPcGridHandlers}
-                        className={`flex min-h-[82px] cursor-pointer flex-col items-center justify-center gap-1 border-2 p-2 font-mono text-xs transition-all ${
+                        className={`flex ${tileHeightClass} cursor-pointer flex-col items-center justify-center gap-0.5 border-2 font-mono text-xs transition-all ${
+                          isSearchDimmed ? "opacity-30" : ""
+                        } ${
                           isDragOver
                             ? "border-acm bg-acm/20 ring-2 ring-acm/50"
-                            : isSelected
+                            : isSelected || isSearchMatch
                               ? "border-acm bg-acm/15 text-title ring-2 ring-acm/40"
                               : "border-amber-700/45 bg-amber-500/10 text-ink/80 hover:border-amber-600"
                         }`}
                       >
                         <span className="text-sm">🪵</span>
-                        <span className="truncate max-w-full font-bold">{seat.label}</span>
+                        <span className="truncate max-w-full font-bold text-[10px]">{seat.label}</span>
                       </div>
                     );
                   }
@@ -1339,16 +1600,18 @@ export function SeatMapClient({
                       <div
                         key={seat.id}
                         {...nonPcGridHandlers}
-                        className={`flex min-h-[82px] cursor-pointer flex-col items-center justify-center border-2 border-dashed p-2 font-mono text-xs transition-all ${
+                        className={`flex ${tileHeightClass} cursor-pointer flex-col items-center justify-center border-2 border-dashed font-mono text-xs transition-all ${
+                          isSearchDimmed ? "opacity-30" : ""
+                        } ${
                           isDragOver
                             ? "border-acm bg-acm/20 ring-2 ring-acm/50"
-                            : isSelected
+                            : isSelected || isSearchMatch
                               ? "border-acm bg-acm/15 text-title ring-2 ring-acm/40"
                               : "border-line/40 bg-console/10 text-ink/70 hover:border-line"
                         }`}
                       >
-                        <span className="truncate max-w-full font-bold uppercase">{seat.label}</span>
-                        <span className="text-[10px] opacity-60">Landmark</span>
+                        <span className="truncate max-w-full font-bold uppercase text-[10px]">{seat.label}</span>
+                        {gridDensity === "normal" && <span className="text-[10px] opacity-60">Landmark</span>}
                       </div>
                     );
                   }
@@ -1358,15 +1621,30 @@ export function SeatMapClient({
                   const teamPrints = team ? printCounts[team.id] ?? 0 : 0;
                   const online = seatOnlineStatus(team);
                   const chairs = getSeatChairCount(seat);
+                  const teamFit = team
+                    ? evaluateTeamSeatFit(activeLab, seat, team, matched.teamBySeatId)
+                    : null;
                   const canDragTeamHere =
                     mode === "edit" && canManage && editToolMode === "teams" && Boolean(team);
 
                   return (
                     <div
                       key={seat.id}
-                      draggable={canDragItem || canDragTeamHere}
+                      draggable={(canDragItem && brush !== "erase") || canDragTeamHere}
+                      onPointerDown={(e) => {
+                        if (e.button === 0 && canDragItem && brush === "erase") {
+                          e.preventDefault();
+                          isPaintingGridRef.current = true;
+                          handleEraseGridSeat(seat.id);
+                        }
+                      }}
+                      onPointerEnter={() => {
+                        if (isPaintingGridRef.current && canDragItem && brush === "erase") {
+                          handleEraseGridSeat(seat.id);
+                        }
+                      }}
                       onDragStart={(e) => {
-                        if (canDragItem) {
+                        if (canDragItem && brush !== "erase") {
                           e.dataTransfer.setData("text/plain", seat.id);
                           e.dataTransfer.effectAllowed = "move";
                           setDraggingItemId(seat.id);
@@ -1403,32 +1681,56 @@ export function SeatMapClient({
                           handleSeatClick(seat);
                         }
                       }}
-                      className={`relative flex min-h-[82px] cursor-pointer flex-col justify-between border-2 p-2 text-left transition-all ${
+                      className={`relative flex ${tileHeightClass} cursor-pointer flex-col justify-between border-2 text-left transition-all ${
+                        isSearchDimmed ? "opacity-25" : ""
+                      } ${
                         isDragOver
                           ? "border-acm bg-acm/20 ring-2 ring-acm/50"
-                          : isSelected
-                            ? "border-acm bg-acm/15 ring-2 ring-acm/40"
-                            : seat.blocked
-                              ? "border-dashed border-line/40 bg-ink/5 opacity-80 hover:border-line"
-                              : teamBalloons.length > 0
-                                ? "border-amber-500 bg-amber-500/10"
-                                : team
-                                  ? "border-line bg-surface hover:border-acm"
-                                  : "border-line/35 bg-surface/60 hover:border-line"
+                          : isSearchMatch
+                            ? "border-acm bg-acm/15 ring-2 ring-acm"
+                            : isSelected
+                              ? "border-acm bg-acm/15 ring-2 ring-acm/40"
+                              : seat.blocked
+                                ? "border-dashed border-line/40 bg-ink/5 opacity-80 hover:border-line"
+                                : teamBalloons.length > 0
+                                  ? "border-amber-500 bg-amber-500/10"
+                                  : teamFit?.status === "tight"
+                                    ? "border-amber-500/80 bg-amber-500/5 hover:border-acm"
+                                    : team
+                                      ? "border-line bg-surface hover:border-acm"
+                                      : "border-line/35 bg-surface/60 hover:border-line"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 font-mono text-[11px]">
+                      <div className="flex items-center justify-between gap-0.5 font-mono text-[10px] sm:text-[11px]">
                         <span className="truncate font-bold text-ink/80">
-                          {canDragItem && <span className="mr-0.5 opacity-45">⠿</span>}
+                          {canDragItem && gridDensity === "normal" && <span className="mr-0.5 opacity-45">⠿</span>}
                           {seat.label}
                         </span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {!seat.blocked && (chairs > 1 || mode === "edit") && (
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {!seat.blocked && gridDensity !== "fit" && (chairs > 1 || mode === "edit") && (
                             <span
                               title={`${chairs} physical seat${chairs === 1 ? "" : "s"}/chair${chairs === 1 ? "" : "s"}`}
                               className="text-[10px] text-ink/60"
                             >
                               🪑{chairs}
+                            </span>
+                          )}
+                          {teamFit && teamFit.memberCount > 1 && gridDensity !== "fit" && (
+                            <span
+                              title={
+                                teamFit.status === "tight"
+                                  ? `Tight fit: ${teamFit.memberCount} members at ${teamFit.pcChairs} chair(s) with no adjacent free seats`
+                                  : teamFit.status === "adjacent"
+                                    ? `${teamFit.memberCount} members seated together using ${teamFit.pcChairs} chair + ${teamFit.adjacentFreeSlots} adjacent slot(s)`
+                                    : `${teamFit.memberCount} team members`
+                              }
+                              className={`text-[9px] font-bold ${
+                                teamFit.status === "tight"
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-ink/65"
+                              }`}
+                            >
+                              {teamFit.status === "tight" ? `⚠${teamFit.memberCount}p` : `👥${teamFit.memberCount}`}
                             </span>
                           )}
                           {teamPrints > 0 && <span title="Active print job">🖨</span>}
@@ -1456,17 +1758,17 @@ export function SeatMapClient({
                       {seat.blocked ? (
                         <div className="space-y-0.5">
                           <span className="inline-block border border-line/40 bg-surface/80 px-1 py-0.5 font-mono text-[9px] font-bold uppercase text-ink/65">
-                            🚫 Buffer PC
+                            {gridDensity === "fit" ? "🚫" : "🚫 Buffer"}
                           </span>
                           {team && (
-                            <p className="truncate font-sans text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                            <p className="truncate font-sans text-[10px] font-semibold text-amber-600 dark:text-amber-400">
                               ⚠ {team.name}
                             </p>
                           )}
                         </div>
                       ) : (
-                        <p className="truncate font-sans text-xs font-semibold text-title">
-                          {team ? team.name : <span className="text-ink/40 font-mono">Empty</span>}
+                        <p className={`truncate font-sans font-semibold text-title ${gridDensity === "fit" ? "text-[10px]" : "text-xs"}`}>
+                          {team ? team.name : <span className="text-ink/40 font-mono">{gridDensity === "fit" ? "—" : "Empty"}</span>}
                         </p>
                       )}
 
@@ -1963,7 +2265,7 @@ export function SeatMapClient({
                               {selectedSeatTeam.name}
                             </p>
                             <p className="text-[11px] text-ink/60">
-                              {activeLab?.name} · {selectedSeat.label} ·{" "}
+                              {formatDeskLabel(activeLab?.name, selectedSeat.label)} ·{" "}
                               {seatOnlineStatus(selectedSeatTeam) === "online"
                                 ? "🟢 Online"
                                 : seatOnlineStatus(selectedSeatTeam) === "seen"
@@ -1971,17 +2273,69 @@ export function SeatMapClient({
                                   : "⚪ Not logged in"}
                             </p>
                           </div>
-                          {mode === "edit" && canManage && (
+                          <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              disabled={pending}
-                              onClick={() => assignTeam(selectedSeatTeam.id, null, null)}
-                              className="text-xs text-signal underline"
+                              onClick={() => {
+                                const text = formatSeatWithTeam(
+                                  activeLab?.name,
+                                  selectedSeat.label,
+                                  selectedSeatTeam.name,
+                                );
+                                void navigator.clipboard?.writeText(text);
+                                setFlash({ kind: "ok", text: `Copied "${text}"` });
+                              }}
+                              className="text-[11px] text-ink/70 underline hover:text-ink"
+                              title="Copy combined lab + seat + team label"
                             >
-                              Unseat
+                              Copy
                             </button>
-                          )}
+                            {mode === "edit" && canManage && (
+                              <button
+                                type="button"
+                                disabled={pending}
+                                onClick={() => assignTeam(selectedSeatTeam.id, null, null)}
+                                className="text-xs text-signal underline"
+                              >
+                                Unseat
+                              </button>
+                            )}
+                          </div>
                         </div>
+
+                        {/* Team Members & Side-by-Side Seating Fit */}
+                        {selectedSeatFit && (
+                          <div
+                            className={`border px-2.5 py-1.5 text-[11px] space-y-1 ${
+                              selectedSeatFit.status === "tight"
+                                ? "border-amber-500/70 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                                : "border-line/35 bg-surface/70 text-ink/80"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 font-bold">
+                              <span>
+                                👥 {selectedSeatFit.memberCount} member{selectedSeatFit.memberCount === 1 ? "" : "s"}
+                              </span>
+                              <span>
+                                {selectedSeatFit.status === "ok"
+                                  ? `✓ ${selectedSeatFit.pcChairs} chair${selectedSeatFit.pcChairs === 1 ? "" : "s"}`
+                                  : selectedSeatFit.status === "adjacent"
+                                    ? `↔ ${selectedSeatFit.pcChairs}🪑 + ${selectedSeatFit.adjacentFreeSlots} adj.`
+                                    : `⚠ Tight (${selectedSeatFit.pcChairs}🪑)`}
+                              </span>
+                            </div>
+                            {selectedSeatFit.status === "tight" && (
+                              <p className="text-[10px] leading-snug">
+                                Not enough chairs or adjacent free seats in this row for all {selectedSeatFit.memberCount} teammates to sit next to each other.
+                              </p>
+                            )}
+                            {selectedSeatTeam.memberNames && selectedSeatTeam.memberNames.length > 0 && (
+                              <p className="text-[10px] text-ink/70 truncate" title={selectedSeatTeam.memberNames.join(", ")}>
+                                {selectedSeatTeam.memberNames.join(" · ")}
+                              </p>
+                            )}
+                          </div>
+                        )}
 
                         {/* Pending Balloons for this Seat */}
                         {(() => {
@@ -2095,6 +2449,7 @@ export function SeatMapClient({
               <div className="max-h-72 space-y-1.5 overflow-y-auto">
                 {filteredUnseated.map((t) => {
                   const isPicked = selectedTeamForTap === t.id;
+                  const members = Math.max(1, t.memberCount ?? 1);
                   return (
                     <div
                       key={t.id}
@@ -2106,13 +2461,19 @@ export function SeatMapClient({
                       }}
                       onDragEnd={() => setDraggingTeamId(null)}
                       onClick={() => setSelectedTeamForTap(isPicked ? null : t.id)}
-                      className={`cursor-grab border px-2.5 py-1.5 font-sans text-xs font-semibold transition-colors ${
+                      className={`flex cursor-grab items-center justify-between gap-2 border px-2.5 py-1.5 font-sans text-xs font-semibold transition-colors ${
                         isPicked
                           ? "border-acm bg-acm/20 text-title"
                           : "border-line/40 bg-surface text-ink hover:border-line"
                       }`}
                     >
-                      {t.name}
+                      <span className="truncate">{t.name}</span>
+                      <span
+                        title={`${members} member${members === 1 ? "" : "s"}`}
+                        className="shrink-0 font-mono text-[10px] text-ink/65"
+                      >
+                        {members > 1 ? `👥${members}` : "👤1"}
+                      </span>
                     </div>
                   );
                 })}

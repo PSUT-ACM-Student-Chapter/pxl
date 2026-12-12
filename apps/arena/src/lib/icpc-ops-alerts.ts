@@ -35,10 +35,33 @@ export type DomjudgePressure = "ok" | "tight" | "critical";
 export function formatDeskLabel(lab: string | null | undefined, seat: string | null | undefined): string | null {
   const cleanLab = lab?.trim() || "";
   const cleanSeat = seat?.trim() || "";
-  if (cleanLab && cleanSeat) return `${cleanLab} / ${cleanSeat}`;
+  if (cleanLab && cleanSeat) {
+    const lowerLab = cleanLab.toLowerCase();
+    const lowerSeat = cleanSeat.toLowerCase();
+    // Avoid redundant "Lab 301 / Lab 301-04" when seat already begins with the lab name
+    if (
+      lowerSeat === lowerLab ||
+      (lowerSeat.startsWith(lowerLab) && /^[\s\-_/:.]/.test(cleanSeat.slice(cleanLab.length)))
+    ) {
+      return cleanSeat;
+    }
+    return `${cleanLab} / ${cleanSeat}`;
+  }
   if (cleanLab) return cleanLab;
   if (cleanSeat) return cleanSeat;
   return null;
+}
+
+/** Combine lab/seat and team name into a compact runner-friendly label (e.g. "301-04 / Team Alpha"). */
+export function formatSeatWithTeam(
+  lab: string | null | undefined,
+  seat: string | null | undefined,
+  teamName: string | null | undefined,
+): string {
+  const desk = formatDeskLabel(lab, seat);
+  const cleanTeam = teamName?.trim() || "";
+  if (desk && cleanTeam) return `${desk} · ${cleanTeam}`;
+  return desk || cleanTeam || "Unassigned";
 }
 
 /**
