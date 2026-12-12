@@ -7,7 +7,8 @@ export type FlowStepStatus = "done" | "blocker" | "warning" | "todo";
 export type FlowStepTarget =
   | { kind: "tab"; tab: StudioTab; anchorId?: string; label: string }
   | { kind: "link"; href: string; label: string; external?: boolean }
-  | { kind: "health"; label: string };
+  | { kind: "health"; label: string }
+  | { kind: "run-models"; label: string };
 
 export type FlowManualStepKey = "packets_printed" | "venue_ready";
 
@@ -132,6 +133,61 @@ function formatLetterList(letters: string[], max = 6): string {
  * Computes the complete live workflow state for the ICPC Admin Contest Studio.
  * Pure function — safe for SSR, client render, and unit tests.
  */
+export type ModelSolutionsSummary = {
+  total: number;
+  ran: number;
+  mismatched: number;
+  mismatchedLetters: string[];
+  runnable: number;
+  unranRunnable: number;
+  mismatchedRunnable: number;
+};
+
+/** Summarize model solution verification status across all problems in a contest. */
+export function summarizeModelSolutions(
+  problems: ReadonlyArray<{
+    letter: string;
+    domjudgeProblemId: string | null;
+    solutions: ReadonlyArray<{ expectedVerdict: string; lastVerdict: string | null }>;
+  }>,
+): ModelSolutionsSummary {
+  let total = 0;
+  let ran = 0;
+  let mismatched = 0;
+  let runnable = 0;
+  let unranRunnable = 0;
+  let mismatchedRunnable = 0;
+  const mismatchedLettersSet = new Set<string>();
+
+  for (const p of problems) {
+    const synced = Boolean(p.domjudgeProblemId);
+    for (const s of p.solutions) {
+      total++;
+      if (synced) runnable++;
+      if (s.lastVerdict !== null) {
+        ran++;
+        if (s.lastVerdict !== s.expectedVerdict) {
+          mismatched++;
+          mismatchedLettersSet.add(p.letter);
+          if (synced) mismatchedRunnable++;
+        }
+      } else if (synced) {
+        unranRunnable++;
+      }
+    }
+  }
+
+  return {
+    total,
+    ran,
+    mismatched,
+    mismatchedLetters: Array.from(mismatchedLettersSet),
+    runnable,
+    unranRunnable,
+    mismatchedRunnable,
+  };
+}
+
 export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
   const { contest, problems, teams, balloonSummary, domjudge, serverNowMs } = input;
   const manual = input.manualChecks ?? {};
@@ -294,35 +350,35 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
   };
 
   const missingPdfProblems = problems.filter((p) => !p.hasStatementPdf);
-  const allSolutions = problems.flatMap((p) => p.solutions.map((s) => ({ letter: p.letter, ...s })));
-  const mismatchedSolutions = allSolutions.filter(
-    (s) => s.lastVerdict !== null && s.lastVerdict !== s.expectedVerdict,
-  );
-  const ranSolutions = allSolutions.filter((s) => s.lastVerdict !== null);
+  const solSummary = summarizeModelSolutions(problems);
 
   let verifyStatus: FlowStepStatus = "done";
-  let verifyDetail = `All ${problems.length} PDFs ready · ${ranSolutions.length}/${allSolutions.length} model solution(s) verified with matching verdicts.`;
+  let verifyDetail = `All ${problems.length} PDFs ready · ${solSummary.ran}/${solSummary.total} model solution(s) verified with matching verdicts.`;
 
   if (problems.length === 0) {
     verifyStatus = "todo";
     verifyDetail = "Import problems first, then verify PDF statements and model solutions.";
-  } else if (mismatchedSolutions.length > 0) {
+  } else if (solSummary.mismatched > 0) {
     verifyStatus = "warning";
-    const letters = Array.from(new Set(mismatchedSolutions.map((s) => s.letter)));
-    verifyDetail = `${mismatchedSolutions.length} model solution(s) returned unexpected verdicts on ${formatLetterList(letters)} — check time limits or test data!`;
+    verifyDetail = `${solSummary.mismatched} model solution(s) returned unexpected verdicts on ${formatLetterList(solSummary.mismatchedLetters)} — check time limits or test data!`;
   } else if (missingPdfProblems.length > 0) {
     verifyStatus = "warning";
     verifyDetail = `${missingPdfProblems.length} problem(s) missing a statement PDF (${formatLetterList(missingPdfProblems.map((p) => p.letter))}).`;
-  } else if (allSolutions.length === 0) {
+  } else if (solSummary.total === 0) {
     verifyStatus = "todo";
     verifyDetail = `All ${problems.length} PDFs ready, but 0 model solutions tested on DOMjudge yet.`;
-  } else if (ranSolutions.length < allSolutions.length) {
+  } else if (solSummary.ran < solSummary.total) {
     verifyStatus = "todo";
     verifyDetail =
-      ranSolutions.length === 0
-        ? `${allSolutions.length} model solution(s) attached but none have been run on DOMjudge yet.`
-        : `${ranSolutions.length}/${allSolutions.length} model solution(s) tested on DOMjudge — run remaining solutions to verify.`;
+      solSummary.ran === 0
+        ? `${solSummary.total} model solution(s) attached but none have been run on DOMjudge yet.`
+        : `${solSummary.ran}/${solSummary.total} model solution(s) tested on DOMjudge — run remaining solutions to verify.`;
   }
+
+  const canRunModelsNow =
+    Boolean(contest.domjudgeContestId) && domjudge.ok && solSummary.runnable > 0;
+  const shouldPromoteRunModels =
+    canRunModelsNow && (solSummary.unranRunnable > 0 || solSummary.mismatchedRunnable > 0);
 
   const stepProblemsVerify: FlowStep = {
     id: "problems-verify",
@@ -333,13 +389,34 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     status: verifyStatus,
     detail: verifyDetail,
     launchBlocker: false,
-    optional: problems.length > 0 && mismatchedSolutions.length === 0 && missingPdfProblems.length === 0,
-    primaryAction: {
-      kind: "tab",
-      tab: "problems",
-      anchorId: "studio-problems-list",
-      label: mismatchedSolutions.length > 0 ? "FIX MISMATCHES →" : "VERIFY PROBLEMS →",
-    },
+    optional: problems.length > 0 && solSummary.mismatched === 0 && missingPdfProblems.length === 0,
+    primaryAction: shouldPromoteRunModels
+      ? {
+          kind: "run-models",
+          label:
+            solSummary.mismatchedRunnable > 0
+              ? `▶ RE-RUN ALL (${solSummary.runnable})`
+              : `▶ RUN ALL MODEL SOLUTIONS (${solSummary.runnable})`,
+        }
+      : {
+          kind: "tab",
+          tab: "problems",
+          anchorId: "studio-problems-list",
+          label: solSummary.mismatched > 0 ? "FIX MISMATCHES →" : "VERIFY PROBLEMS →",
+        },
+    secondaryAction: shouldPromoteRunModels
+      ? {
+          kind: "tab",
+          tab: "problems",
+          anchorId: "studio-problems-list",
+          label: "INSPECT PROBLEMS →",
+        }
+      : canRunModelsNow
+        ? {
+            kind: "run-models",
+            label: `↻ RE-RUN ALL (${solSummary.runnable})`,
+          }
+        : undefined,
   };
 
   // ── Phase 3: Teams, Credentials & Venue Prep ───────────────────────────────

@@ -313,6 +313,8 @@ describe("evaluateStudioFlow", () => {
     const verify = report.steps.find((s) => s.id === "problems-verify");
     assert.equal(verify?.status, "todo");
     assert.match(verify?.detail ?? "", /1\/2 model solution/);
+    assert.equal(verify?.primaryAction.kind, "run-models");
+    assert.equal(verify?.secondaryAction?.kind, "tab");
   });
 
   it("blocks invalid schedule or empty shortCode and omits studio-checkin when 0 teams", () => {

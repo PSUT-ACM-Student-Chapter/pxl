@@ -23,6 +23,7 @@ import {
   registerSingleTeamAction,
   removeIcpcAnnouncementAction,
   resyncIcpcProblemAction,
+  runAllModelSolutionsAction,
   runModelSolutionsAction,
   saveModelSolutionAction,
   setJudgehostEnabledAction,
@@ -41,7 +42,7 @@ import {
   type IcpcExportPolicy,
 } from "@/lib/icpc-export-formats";
 import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
-import { evaluateStudioFlow, type StudioTab } from "@/lib/icpc-studio-flow";
+import { evaluateStudioFlow, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
 import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
@@ -307,6 +308,7 @@ export function AdminContestStudio({
   } | null>(null);
   const [pending, start] = useTransition();
   const [healthChecking, setHealthChecking] = useState(false);
+  const [runningAllModels, setRunningAllModels] = useState(false);
   const [liveHealth, setLiveHealth] = useState<{
     status: "ok" | "degraded" | "down";
     summary: string;
@@ -681,6 +683,23 @@ export function AdminContestStudio({
         );
       }
     });
+  }
+
+  async function handleRunAllModels() {
+    if (runningAllModels) return;
+    setRunningAllModels(true);
+    try {
+      const res = await runAllModelSolutionsAction(contest.slug);
+      notify(res);
+    } catch (err) {
+      notify({
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not run model solutions on DOMjudge.",
+      });
+    } finally {
+      setRunningAllModels(false);
+      router.refresh();
+    }
   }
 
   async function handleUploadBatch() {
@@ -1162,8 +1181,10 @@ export function AdminContestStudio({
         manualChecks={manualChecks}
         onToggleManualCheck={toggleManualCheck}
         healthChecking={healthChecking}
+        runningModels={runningAllModels || pending || runningModelProblemId !== null}
         onJump={jumpToStudioSection}
         onRunHealth={() => void runHealthCheck()}
+        onRunAllModels={() => void handleRunAllModels()}
       />
 
       {/* Floating toast notification (fixed so errors/feedback are always visible regardless of scroll) */}
@@ -2523,10 +2544,66 @@ export function AdminContestStudio({
             )}
           </div>
 
+          {/* Model Solutions 1-Click Verification Bar */}
+          {(() => {
+            const summary = summarizeModelSolutions(problems);
+            if (summary.total === 0) return null;
+            const allVerified = summary.ran === summary.total && summary.mismatched === 0;
+            return (
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 ${
+                  summary.mismatched > 0
+                    ? "border-signal bg-signal/10"
+                    : allVerified
+                      ? "border-acm/60 bg-acm/10"
+                      : "border-amber bg-amber/10"
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <p className="font-pixel text-xs text-title">
+                    {summary.mismatched > 0
+                      ? `⚠ ${summary.mismatched} MODEL SOLUTION MISMATCH${summary.mismatched === 1 ? "" : "ES"}`
+                      : allVerified
+                        ? `✓ ALL ${summary.total} MODEL SOLUTIONS VERIFIED`
+                        : `MODEL SOLUTIONS: ${summary.ran}/${summary.total} TESTED ON DOMJUDGE`}
+                  </p>
+                  <p className="font-term text-sm text-ink/75">
+                    {summary.mismatched > 0
+                      ? "At least one model solution returned an unexpected verdict — expand the flagged problem(s) below or re-run after tweaking limits."
+                      : allVerified
+                        ? "Every attached model solution returned its expected verdict on DOMjudge."
+                        : summary.runnable === 0
+                          ? "Sync problems to DOMjudge first, then run all model solutions in one click."
+                          : "Run every attached model solution across all synced problems at once under the hidden jury team."}
+                  </p>
+                </div>
+                {contest.domjudgeContestId && domjudge.ok && summary.runnable > 0 && (
+                  <button
+                    type="button"
+                    disabled={runningAllModels || pending || runningModelProblemId !== null}
+                    onClick={() => void handleRunAllModels()}
+                    className="btn btn-primary text-xs"
+                  >
+                    {runningAllModels
+                      ? "RUNNING ALL ON DOMJUDGE…"
+                      : allVerified
+                        ? `↻ RE-RUN ALL (${summary.runnable})`
+                        : `▶ RUN ALL MODEL SOLUTIONS (${summary.runnable})`}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Problem Cards */}
           <div id="studio-problems-list" className="scroll-mt-6 space-y-4">
             {problems.map((p) => {
               const isOpen = editingProblemId === p.id;
+              const solTotal = p.solutions.length;
+              const solRan = p.solutions.filter((s) => s.lastVerdict !== null).length;
+              const solMismatch = p.solutions.filter(
+                (s) => s.lastVerdict !== null && s.lastVerdict !== s.expectedVerdict,
+              ).length;
               return (
                 <div key={p.id} className="border-2 border-line bg-panel p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2549,6 +2626,23 @@ export function AdminContestStudio({
                           >
                             {p.domjudgeProblemId ? "DJ SYNCED" : "NOT SYNCED"}
                           </span>
+                          {solTotal > 0 && (
+                            <span
+                              className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                solMismatch > 0
+                                  ? "border-signal bg-signal text-white"
+                                  : solRan === solTotal
+                                    ? "border-acm/60 bg-acm/10 text-acm-dark"
+                                    : "border-line/40 bg-surface text-ink/70"
+                              }`}
+                            >
+                              {solMismatch > 0
+                                ? `⚠ ${solMismatch} MISMATCH`
+                                : solRan === solTotal
+                                  ? `✓ ${solRan}/${solTotal} VERIFIED`
+                                  : `${solRan}/${solTotal} TESTED`}
+                            </span>
+                          )}
                         </div>
                         <p className="font-term text-sm text-ink/70">
                           {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.balloonLabel} ·{" "}
@@ -2571,7 +2665,7 @@ export function AdminContestStudio({
                       {contest.domjudgeContestId && domjudge.ok && (
                         <button
                           type="button"
-                          disabled={pending}
+                          disabled={pending || runningAllModels}
                           onClick={() => runAction(() => resyncIcpcProblemAction(contest.slug, p.id))}
                           className="btn btn-ghost text-xs"
                         >
@@ -2797,7 +2891,7 @@ export function AdminContestStudio({
                           {p.solutions.length > 0 && contest.domjudgeContestId && domjudge.ok && (
                             <button
                               type="button"
-                              disabled={pending || runningModelProblemId !== null || !p.domjudgeProblemId}
+                              disabled={pending || runningAllModels || runningModelProblemId !== null || !p.domjudgeProblemId}
                               title={!p.domjudgeProblemId ? "Sync problem to DOMjudge first" : undefined}
                               onClick={() => {
                                 setRunningModelProblemId(p.id);
