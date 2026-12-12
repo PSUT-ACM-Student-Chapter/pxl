@@ -110,6 +110,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
   overview: [
     { id: "summary", label: "SUMMARY", icon: "◉", hint: "key numbers, to-dos and recent actions" },
     { id: "growth", label: "GROWTH & ANALYTICS", icon: "↗", hint: "signups, funnel, retention, skill and platform adoption" },
+    { id: "links", label: "LINKS & DASHBOARDS", icon: "⊞", hint: "PostHog, Cloudflare, Coolify, Reviews and other panels" },
   ],
   people: [
     { id: "members", label: "MEMBERS", icon: "☺", hint: "search, edit, roles, ban, delete" },
