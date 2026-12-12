@@ -1,9 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { dateTimeFmt } from "@/components/format";
+import { ICPC_TABS } from "@/components/sections";
+import { Tabs } from "@/components/Tabs";
 import { currentUser } from "@/lib/auth";
 import { hasIcpcPermission, listIcpcContests } from "@/lib/icpc";
-import { dateTimeFmt } from "@/components/format";
+import { currentPolicy } from "@/lib/policy";
 import { CreateContestForm } from "./CreateContestForm";
+import { DomjudgeTab } from "./DomjudgeTab";
 
 export const metadata: Metadata = { title: "ICPC Contests · PXL Arena" };
 
@@ -15,25 +19,60 @@ const STATUS_STYLE: Record<string, string> = {
   archived: "bg-panel text-ink/50 border-line/30",
 };
 
-export default async function IcpcDirectoryPage() {
-  const [user, allContests] = await Promise.all([currentUser(), listIcpcContests()]);
+export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/icpc">) {
+  const [user, policy, allContests, sp] = await Promise.all([
+    currentUser(),
+    currentPolicy(),
+    listIcpcContests(),
+    searchParams,
+  ]);
   const canManage = await hasIcpcPermission(user, "icpc.manage");
+  const canManagePolicy = policy.can("policy.manage");
+  const canAccessDomjudge = policy.can("judge.access") || canManagePolicy;
+
+  const str = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
+  const tab = canAccessDomjudge && str(sp.tab) === "domjudge" ? "domjudge" : "contests";
+  const err = str(sp.err) || undefined;
   const contests = canManage ? allContests : allContests.filter((c) => c.status !== "draft");
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1">
-          <p className="font-term text-base uppercase tracking-wider text-ink/70">PXL ARENA / ICPC PLATFORM</p>
-          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">ICPC CONTESTS</h1>
-          <p className="font-term text-lg text-acm-dark">
-            &gt; hosted ICPC-style team contests backed by DOMjudge, PXL IDE, and live balloon queues.
-          </p>
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1">
+            <p className="font-term text-base uppercase tracking-wider text-ink/70">PXL ARENA / ICPC PLATFORM</p>
+            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">ICPC CONTESTS</h1>
+            <p className="font-term text-lg text-acm-dark">
+              &gt; hosted ICPC-style team contests backed by DOMjudge, PXL IDE, and live balloon queues.
+            </p>
+          </div>
+          {canManage && tab === "contests" && <CreateContestForm />}
         </div>
-        {canManage && <CreateContestForm />}
+
+        {canAccessDomjudge && (
+          <Tabs
+            label="ICPC platform tabs"
+            tabs={[
+              {
+                href: "/icpc",
+                icon: ICPC_TABS.contests.icon,
+                label: ICPC_TABS.contests.label,
+                current: tab === "contests",
+              },
+              {
+                href: "/icpc?tab=domjudge",
+                icon: ICPC_TABS.domjudge.icon,
+                label: ICPC_TABS.domjudge.label,
+                current: tab === "domjudge",
+              },
+            ]}
+          />
+        )}
       </div>
 
-      {contests.length === 0 ? (
+      {tab === "domjudge" ? (
+        <DomjudgeTab canManagePolicy={canManagePolicy} err={err} />
+      ) : contests.length === 0 ? (
         <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
           <p className="font-pixel text-sm text-title">NO ICPC CONTESTS YET</p>
           <p className="font-term text-base text-ink/70">

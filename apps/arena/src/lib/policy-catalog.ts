@@ -74,7 +74,6 @@ export const ADMIN_SECTION_CAPABILITY: Record<string, ArenaCapability> = {
   games: "club.games",
   icpc: "icpc.manage",
   discord: "admin.discord",
-  judge: "judge.access",
   system: "admin.overview",
   "test-accounts": "admin.test_accounts",
   data: "admin.data",

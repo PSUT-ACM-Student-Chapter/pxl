@@ -36,7 +36,7 @@ export async function GET(request: Request) {
   }
 
   if (isTestUser(user)) {
-    return NextResponse.redirect(new URL("/admin?section=judge&err=test_account", arenaBase), {
+    return NextResponse.redirect(new URL("/icpc?tab=domjudge&err=test_account", arenaBase), {
       headers: REDIRECT_HEADERS,
     });
   }

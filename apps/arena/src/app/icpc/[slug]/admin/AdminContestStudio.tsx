@@ -1113,7 +1113,7 @@ export function AdminContestStudio({
                 </a>
               )}
               {canManageJudgePolicy && (
-                <Link href="/admin?section=judge" className="font-mono text-[11px] uppercase underline text-ink/70 hover:text-ink">
+                <Link href="/icpc?tab=domjudge" className="font-mono text-[11px] uppercase underline text-ink/70 hover:text-ink">
                   ACCESS &amp; SYNC
                 </Link>
               )}

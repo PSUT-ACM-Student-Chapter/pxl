@@ -213,17 +213,17 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
    * Arena's Admin Studio (`/icpc/[slug]/admin`) also checks pending queue depth, oldest wait time, and active judgehost count on load/refresh while a contest is running, displaying a tight-resource warning banner whenever 0 judgehosts are active or the judging queue backs up.
 7. **Exposing the DOMjudge Jury UI (`judge.psutacm.com`) with Defense in Depth (Cloudflare Access + Arena ForwardAuth):**
    * **Layer 1 (Edge — Cloudflare Zero Trust Access):**
-     * Point `judge.psutacm.com` to `domserver` (Proxied `A` record or `CNAME` to `arena.psutacm.com` with SSL **Full (strict)**, and assign `https://judge.psutacm.com` to `domserver` in Coolify).
+     * Point `judge.psutacm.com` to `domserver` (Proxied `A` record or `CNAME` to `arena.psutacm.com` with SSL **Full (strict)**; keep Coolify's Domains box on `domserver` empty — Layer 2's Traefik labels own the route).
      * In **Cloudflare Zero Trust → Access controls → Policies**, create a **dedicated** Reusable Policy (e.g. `DOMjudgeJury`, Action: **Allow**, Include: **Emails**) — do **not** reuse a policy shared with Coolify (`panel.psutacm.com`). Attach it to a Self-Hosted Application for `judge.psutacm.com`.
      * Create a scoped Cloudflare API token (`Account → Access: Apps and Policies → Edit`) and set on `arena-prod`:
        * `DOMJUDGE_URL=https://judge.psutacm.com`
        * `CF_ACCOUNT_ID=<your Cloudflare Account ID>`
        * `CF_ACCESS_POLICY_ID=<Policy ID from Access controls → Policies>`
        * `CF_API_TOKEN=<scoped API token>`
-     * Arena auto-syncs every non-banned, non-test user with `judge.access` (plus `ADMIN_EMAILS`) to that Reusable Policy whenever roles or bans change, and provides a manual **Sync to Cloudflare Now** button in `/admin?section=judge`.
+     * Arena auto-syncs every non-banned, non-test user with `judge.access` (plus `ADMIN_EMAILS`) to that Reusable Policy whenever roles or bans change, and provides a manual **Sync to Cloudflare Now** button in `/icpc?tab=domjudge`.
    * **Layer 2 (Origin — Traefik `ForwardAuth` → Arena Policy Engine):**
      * `infra/domjudge/docker-compose.yml` already sets `TRUSTED_PROXIES` and self-contained Traefik `ForwardAuth` labels for `judge.psutacm.com` — **keep Coolify's Domains box on `domserver` empty** so Coolify doesn't create a second unprotected router.
      * Generate a random secret (`openssl rand -hex 24`) and set `JUDGE_FORWARDAUTH_SECRET` on **both** `arena-prod` and `pxl-domjudge` in Coolify (also ensure `NEXT_PUBLIC_APP_URL=https://arena.psutacm.com` is set at runtime on `arena-prod`), then redeploy `pxl-domjudge`.
-     * Arena mints a 60-second single-use signed handoff token at `/api/judge-auth/login` (linked from `/admin?section=judge` and `/icpc/[slug]/admin`) and sets a host-only `judge_session` cookie on `judge.psutacm.com` via `/__judge_auth/callback` — keeping `arena_session` host-only so `reviews.psutacm.com` stays strictly anonymous. Removing a role, banning, or signing out everywhere revokes DOMjudge access immediately.
+     * Arena mints a 60-second single-use signed handoff token at `/api/judge-auth/login` (linked from `/icpc?tab=domjudge` and `/icpc/[slug]/admin`) and sets a host-only `judge_session` cookie on `judge.psutacm.com` via `/__judge_auth/callback` — keeping `arena_session` host-only so `reviews.psutacm.com` stays strictly anonymous. Removing a role, banning, or signing out everywhere revokes DOMjudge access immediately.
 
 

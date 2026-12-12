@@ -5,6 +5,9 @@ import {
   buildCloudflareAccessGroupPayload,
   buildJudgeSessionCookie,
   consumeHandoffNonce,
+  diagnoseForwardAuthFailure,
+  extractForwardAuthSecrets,
+  formatCloudflareError,
   isHtmlNavigationRequest,
   JUDGE_CALLBACK_PATH,
   JUDGE_SESSION_COOKIE,
@@ -40,6 +43,42 @@ describe("judge-auth", () => {
     assert.equal(verifyForwardAuthSecret(null, secret), false);
     assert.equal(verifyForwardAuthSecret("short", "short"), false);
     assert.equal(verifyForwardAuthSecret(secret, ""), false);
+  });
+
+  it("extracts ForwardAuth secrets including unencoded '+' in base64 query params and diagnoses failures", () => {
+    const base64Secret = "AbCd+EfGh/IjKlMnOpQrSt==";
+    const rawUrl = new URL(`https://arena.psutacm.com/api/judge-auth/verify?secret=${base64Secret}`);
+    const candidates = extractForwardAuthSecrets(rawUrl, null);
+    assert.equal(
+      candidates.some((c) => verifyForwardAuthSecret(c, base64Secret)),
+      true,
+    );
+
+    const encodedUrl = new URL(
+      `https://arena.psutacm.com/api/judge-auth/verify?secret=${encodeURIComponent(base64Secret)}`,
+    );
+    const encodedCandidates = extractForwardAuthSecrets(encodedUrl, null);
+    assert.equal(
+      encodedCandidates.some((c) => verifyForwardAuthSecret(c, base64Secret)),
+      true,
+    );
+
+    assert.equal(diagnoseForwardAuthFailure([], ""), "server_secret_missing_or_short");
+    assert.equal(diagnoseForwardAuthFailure([], base64Secret), "request_secret_missing");
+    assert.equal(diagnoseForwardAuthFailure(["wrong-secret-123456"], base64Secret), "secret_mismatch");
+  });
+
+  it("formats actionable Cloudflare Access API errors", () => {
+    const authErr = formatCloudflareError("GET", "policy", 403, [{ code: 10000, message: "Authentication error" }]);
+    assert.match(authErr, /Cloudflare GET policy \(403\): Authentication error \(10000\)/);
+    assert.match(authErr, /Access: Apps and Policies → Edit/);
+
+    const groupErr = formatCloudflareError("PUT", "group", 401, [{ code: 10000, message: "Authentication error" }]);
+    assert.match(groupErr, /Cloudflare PUT group \(401\)/);
+    assert.match(groupErr, /Organizations, Identity Providers, and Groups → Edit/);
+
+    const otherErr = formatCloudflareError("PUT", "policy", 500, [{ message: "Internal error" }]);
+    assert.equal(otherErr, "Cloudflare PUT policy (500): Internal error");
   });
 
   it("sanitizes relative next paths and blocks open redirects, traversal, and callback loops", () => {

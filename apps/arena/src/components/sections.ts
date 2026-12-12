@@ -74,6 +74,12 @@ export const PAIR_MENU = [
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
 
+// /icpc?tab=: CONTESTS (directory) and DOMJUDGE (jury UI, access policy & Cloudflare sync).
+export const ICPC_TABS = {
+  contests: { label: "CONTESTS", icon: "🎈", hint: "hosted ICPC team contests, lab login and admin studio" },
+  domjudge: { label: "DOMJUDGE", icon: "⚖", hint: "jury UI, access policy and Cloudflare sync" },
+} as const;
+
 // /admin?section=, grouped for its SideMenu (filtered by capabilities in policy-catalog.ts).
 export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
   {
@@ -97,7 +103,6 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
       { id: "club", label: "CLUB & SITE", hint: "banner, home, badges, games", icon: "★", color: "bg-grape text-white" },
       { id: "comms", label: "COMMS", hint: "notifications and Discord bot", icon: "◆", color: "bg-acm text-white" },
       { id: "policy", label: "POLICY", hint: "features, roles and inspector", icon: "⚿", color: "bg-console text-paper" },
-      { id: "judge", label: "DOMJUDGE", hint: "jury UI, access policy and Cloudflare sync", icon: "⚖", color: "bg-acm text-white" },
       { id: "system", label: "SYSTEM", hint: "sync, IDE, test accounts, log", icon: "⚙", color: "bg-panel" },
     ],
   },

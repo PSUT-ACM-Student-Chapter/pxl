@@ -1,5 +1,5 @@
 import type { NavItem } from "@/components/nav/Dropdown";
-import { ADMIN_GROUPS, ADMIN_TABS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
+import { ADMIN_GROUPS, ADMIN_TABS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, ICPC_TABS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
 import type { ArenaFeatureKey } from "./policy-catalog";
 
 // The site's menus and the command palette's list, built per viewer from one
@@ -21,6 +21,7 @@ export type Viewer = {
   formsManager?: boolean;
   contestModeManager?: boolean;
   icpcStaff?: boolean;
+  judgeAccess?: boolean;
   activeContestModes?: number;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
@@ -235,6 +236,9 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     ...(v.coaching.manager && featOn(v, "coaching") ? tab("/coach/manage", "Coaching manager", MANAGE_TABS) : []),
     ...(v.coaching.hasCoach && v.handle && featOn(v, "coaching") ? pairTabs(v.handle, "My plan", true) : []),
     ...(featOn(v, "coaching") ? v.coaching.trainees.flatMap((h) => pairTabs(h, `Trainee: ${h}`, false)) : []),
+    ...(v.judgeAccess
+      ? [{ href: "/icpc?tab=domjudge", label: `ICPC Contests · ${ICPC_TABS.domjudge.label}`, hint: ICPC_TABS.domjudge.hint }]
+      : []),
     ...ADMIN_GROUPS.flatMap((g) => g.items)
       .filter((s) => v.adminSections.includes(s.id))
       .flatMap((s) => [

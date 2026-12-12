@@ -113,7 +113,7 @@ test("accountSections separates personal and committee tools without duplicates"
   assert.deepEqual(regular.committee, []);
   assert.ok(hrefs(member).has("/notifications"), "Notifications stays searchable via command palette");
 
-  const staffViewer: Viewer = { ...admin, formsManager: true, icpcStaff: true, contestModeManager: true, activeContestModes: 2 };
+  const staffViewer: Viewer = { ...admin, formsManager: true, icpcStaff: true, judgeAccess: true, contestModeManager: true, activeContestModes: 2 };
   const staff = accountSections(staffViewer)!;
   assert.deepEqual(
     staff.committee.map((i) => i.href),
@@ -123,4 +123,6 @@ test("accountSections separates personal and committee tools without duplicates"
   const compete = navGroups(staffViewer).find((g) => g.label === "compete")!;
   assert.ok(!compete.items.some((i) => i.href === "/contest-mode"), "IDE Contest Mode is not duplicated in compete");
   assert.ok(!compete.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in compete for staff");
+  assert.ok(hrefs(staffViewer).has("/icpc?tab=domjudge"), "DOMjudge tab is searchable for judge staff");
+  assert.ok(!hrefs(member).has("/icpc?tab=domjudge"), "regular member does not see DOMjudge tab in search");
 });
