@@ -55,6 +55,7 @@ const ARENA_ORIGIN = (() => {
 const ARENA_ME_URL = `${ARENA_ORIGIN}/api/ide/me`;
 const STORE = "pxl-ide:files";
 const ACTIVE = "pxl-ide:active";
+const OPEN_TABS = "pxl-ide:open-tabs";
 const MAX_FILES = 30;
 const MAX_UPLOAD_BYTES = 512_000;
 
@@ -405,13 +406,19 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       }));
       localStorage.setItem(STORE, JSON.stringify([...safeExisting, ...copies].slice(-MAX_FILES)));
       localStorage.setItem(ACTIVE, copies[0].id);
+      try {
+        const rawTabs = JSON.parse(localStorage.getItem(OPEN_TABS) ?? "[]") as unknown;
+        const prevTabs = Array.isArray(rawTabs) ? rawTabs.filter((x): x is string => typeof x === "string") : [];
+        const nextTabs = [...new Set([...prevTabs, ...copies.map((c) => c.id)])];
+        localStorage.setItem(OPEN_TABS, JSON.stringify(nextTabs));
+      } catch {}
       setNote({ text: `Saved ${copies.length} file${copies.length === 1 ? "" : "s"} to your local IDE.` });
     } catch {
       setNote({ text: "Could not save to browser storage." });
     }
   };
 
-  const deleteRoomWithTrashBackup = () => {
+  const deleteRoomWithTrashBackup = async () => {
     const liveFiles = collabRef.current ? readDocFiles(collabRef.current.doc) : collabFiles;
     const roomTitle = collabState?.room?.title || "Shared Workspace";
     const snapshot: TrashedRoomItem = {
@@ -431,7 +438,12 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     appendTrashItemToLocalStorage(snapshot);
     try {
       const token = localStorage.getItem(ARENA_TOKEN_KEY);
-      if (token) void syncTrashedRoomToCloud(ARENA_ORIGIN, token, snapshot);
+      if (token) {
+        await Promise.race([
+          syncTrashedRoomToCloud(ARENA_ORIGIN, token, snapshot),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
     } catch {}
     setShowRoomPanel(false);
     collabRef.current?.deleteRoom();
@@ -823,6 +835,16 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
             {!isViewer && (
               <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
             )}
+            <button
+              type="button"
+              onClick={() => setShowTrash(true)}
+              className="ml-auto inline-flex shrink-0 items-center gap-1 px-2.5 py-1.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
+              aria-label={`Open room trash (${collabTrash.length} deleted file${collabTrash.length === 1 ? "" : "s"})`}
+              title="View deleted files in this room"
+            >
+              <span>🗑</span>
+              {collabTrash.length > 0 && <span className="bg-acm px-1 text-[10px] font-bold text-white">{collabTrash.length}</span>}
+            </button>
           </div>
           <div className="ph-no-capture ph-mask min-h-0 flex-1">
             <Editor

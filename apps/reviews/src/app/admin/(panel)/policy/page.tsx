@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, isNull } from "drizzle-orm";
 import Link from "next/link";
 import { admins, db, trainers } from "@/db";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
@@ -261,7 +261,7 @@ async function FeaturesTab() {
     getPolicySnapshot(),
     actorOverridesList(),
     db.select({ id: admins.id, name: admins.name }).from(admins).orderBy(asc(admins.name)),
-    db.select({ id: trainers.id, name: trainers.name }).from(trainers).orderBy(asc(trainers.name)),
+    db.select({ id: trainers.id, name: trainers.name }).from(trainers).where(isNull(trainers.deletedAt)).orderBy(asc(trainers.name)),
   ]);
 
   return (
@@ -475,7 +475,7 @@ async function InspectorTab({ target, simRole }: { target: string; simRole: stri
   const [snapshot, adminRows, trainerRows] = await Promise.all([
     getPolicySnapshot(),
     db.select({ id: admins.id, name: admins.name, email: admins.email }).from(admins).orderBy(asc(admins.name)),
-    db.select({ id: trainers.id, name: trainers.name }).from(trainers).orderBy(asc(trainers.name)),
+    db.select({ id: trainers.id, name: trainers.name }).from(trainers).where(isNull(trainers.deletedAt)).orderBy(asc(trainers.name)),
   ]);
 
   let label = "Anonymous student (public)";

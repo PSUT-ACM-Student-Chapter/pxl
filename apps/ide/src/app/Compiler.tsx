@@ -273,30 +273,37 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (fp === lastSyncedFpRef.current) return;
       if (!keepalive) setSyncStatus("saving");
       try {
+        const payload = JSON.stringify({
+          files: snapshot.files,
+          folders: snapshot.folders,
+          templates: snapshot.templates,
+          trash: snapshot.trash,
+          ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
+        });
         const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
           method: "PUT",
-          keepalive,
+          ...(keepalive && payload.length <= 60_000 ? { keepalive: true } : {}),
           headers: {
             "content-type": "application/json",
             authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({
-            files: snapshot.files,
-            folders: snapshot.folders,
-            templates: snapshot.templates,
-            trash: snapshot.trash,
-            ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
-          }),
+          body: payload,
         });
         if (res.status === 409) {
           const conflictBody = (await res.json().catch(() => null)) as { workspace?: CloudWorkspaceData } | null;
           if (conflictBody?.workspace) {
             cloudVersionRef.current = conflictBody.workspace.version;
-            const merged = mergeWorkspaces(snapshot, conflictBody.workspace);
+            const merged = mergeWorkspaces(latestWorkspaceRef.current, conflictBody.workspace);
             setFiles(merged.files);
             setFolders(merged.folders);
             setTemplates(merged.templates);
             setTrash(merged.trash);
+            const validIds = new Set(merged.files.map((f) => f.id));
+            setOpenTabs((tabs) => {
+              const filtered = tabs.filter((id) => validIds.has(id));
+              return filtered.length > 0 ? filtered : merged.files[0] ? [merged.files[0].id] : [];
+            });
+            setActiveId((curr) => (curr && validIds.has(curr) ? curr : (merged.files[0]?.id ?? null)));
             lastSyncedFpRef.current = "";
             if (!keepalive) {
               await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
@@ -1320,10 +1327,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setRestoringRoomId(null);
         return;
       }
+      const nextTrash = trash.filter((x) => x.id !== item.id);
       try {
         localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
+        localStorage.setItem(TRASH, JSON.stringify(nextTrash));
       } catch {}
-      setTrash((t) => t.filter((x) => x.id !== item.id));
+      setTrash(nextTrash);
+      if (arenaUser && arenaToken) {
+        await pushCloudWorkspace(arenaToken, { ...latestWorkspaceRef.current, trash: nextTrash });
+      }
       setShowTrash(false);
       router.push(`/r/${data.id}`);
     } catch {
@@ -1335,14 +1347,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const purgeFromTrash = (id: string) => {
     const target = trash.find((x) => x.id === id);
     if (!target) return;
+    const label =
+      target.kind === "file"
+        ? target.name || "untitled"
+        : target.kind === "folder"
+          ? target.path
+          : target.kind === "template"
+            ? target.name
+            : target.title;
     setPendingConfirm({
       title: "DELETE FOREVER?",
-      message: `Permanently delete "${target.name || "untitled"}" from Trash? This cannot be undone.`,
+      message: `Permanently delete "${label}" from Trash? This cannot be undone.`,
       confirmLabel: "Delete forever",
       onConfirm: () => {
         setTrash((t) => t.filter((x) => x.id !== id));
         setPendingConfirm(null);
-        setNote({ text: `Permanently deleted "${target.name || "untitled"}".` });
+        setNote({ text: `Permanently deleted "${label}".` });
       },
     });
   };
@@ -1587,7 +1607,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setDuckSeed({ ...seed, seq: ++duckSeqRef.current });
     setDuckOpen(true);
     setRunReaction(null);
-  }, []);
+  }, [setDuckOpen]);
   const dismissRunReaction = useCallback(() => setRunReaction(null), []);
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const out = result?.data.ok ? result.data.runs[0] : null;

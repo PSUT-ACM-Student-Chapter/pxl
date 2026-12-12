@@ -218,7 +218,7 @@ export async function actorOverridesList() {
   const [rows, adminList, trainerList] = await Promise.all([
     db.select().from(featureActorOverrides).orderBy(asc(featureActorOverrides.featureKey)),
     db.select({ id: admins.id, name: admins.name, email: admins.email }).from(admins),
-    db.select({ id: trainers.id, name: trainers.name, email: trainers.email }).from(trainers),
+    db.select({ id: trainers.id, name: trainers.name, email: trainers.email }).from(trainers).where(isNull(trainers.deletedAt)),
   ]);
   const adminMap = new Map(adminList.map((a) => [a.id, a]));
   const trainerMap = new Map(trainerList.map((t) => [t.id, t]));
@@ -258,6 +258,7 @@ export async function upsertRole(input: {
         color: input.color,
         priority: input.priority,
         capabilities: caps,
+        deletedAt: null,
         updatedAt: new Date(),
       })
       .where(eq(roles.slug, input.slug));

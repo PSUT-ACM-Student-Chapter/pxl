@@ -1709,7 +1709,7 @@ export const hiitDays = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber),
+    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber).where(sql`${t.deletedAt} is null`),
     index("hiit_days_edition_day_idx").on(t.editionId, t.day),
     index("hiit_days_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],

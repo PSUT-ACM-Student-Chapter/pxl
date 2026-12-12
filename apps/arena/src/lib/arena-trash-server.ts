@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, isNotNull, lte, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import {
   coachCharts,
   coachGoals,
@@ -11,19 +11,21 @@ import {
   hiitDays,
   hiitEditions,
   ideWorkspaces,
+  reminderRules,
   todoBlocks,
   todoTasks,
   trackItems,
   trackTemplates,
   traineeNotes,
 } from "@/db";
-import type { User } from "./auth";
+import { isTestUser, type User } from "./auth";
 import {
   ARENA_TRASH_RETENTION_DAYS,
   arenaTrashCutoff,
   type ArenaTrashCategory,
   type ArenaTrashKind,
 } from "./arena-trash";
+import { canManageForms } from "./forms";
 import { FORM_TRASH_RETENTION_DAYS } from "./form-trash";
 import { canManageHiit } from "./hiit";
 import type { IdeCloudTrashItem } from "./ide-workspace";
@@ -59,18 +61,22 @@ export async function purgeExpiredArenaTrash(now = new Date()) {
 }
 
 async function userTrashPermissions(user: User) {
-  const [sem, hiitAllowed, coachPairs] = await Promise.all([
+  const testMode = isTestUser(user);
+  const testGroupId = testMode ? (user.testGroupId ?? user.id) : null;
+  const [sem, hiitAllowed, formsAllowed, coachPairs] = await Promise.all([
     currentSemester().catch(() => null),
-    canManageHiit(user),
+    testMode ? Promise.resolve(false) : canManageHiit(user),
+    testMode ? Promise.resolve(false) : canManageForms(user),
     db
       .select({ id: coachings.id })
       .from(coachings)
-      .where(eq(coachings.coachId, user.id)),
+      .where(and(eq(coachings.coachId, user.id), isNull(coachings.endedAt))),
   ]);
   const managedTrackSlugs: string[] = sem ? await manageableTracks(user, sem) : [];
-  const canManageForms = user.isAdmin || managedTrackSlugs.length > 0;
   return {
-    canManageForms,
+    testMode,
+    testGroupId,
+    canManageForms: formsAllowed,
     hiitAllowed,
     managedTrackSlugs,
     coachPairIds: coachPairs.map((p: { id: string }) => p.id),
@@ -130,23 +136,27 @@ export async function listUserArenaTrash(user: User): Promise<{
           })
           .from(trackItems)
           .where(
-            user.isAdmin
-              ? isNotNull(trackItems.deletedAt)
-              : and(isNotNull(trackItems.deletedAt), inArray(trackItems.trackSlug, perms.managedTrackSlugs)),
+            and(
+              isNotNull(trackItems.deletedAt),
+              perms.testGroupId ? eq(trackItems.testGroupId, perms.testGroupId) : isNull(trackItems.testGroupId),
+              user.isAdmin ? undefined : inArray(trackItems.trackSlug, perms.managedTrackSlugs),
+            ),
           )
           .orderBy(desc(trackItems.deletedAt))
           .limit(50)
       : Promise.resolve([]),
-    db
-      .select({ id: trackTemplates.id, name: trackTemplates.name, kind: trackTemplates.kind, deletedAt: trackTemplates.deletedAt })
-      .from(trackTemplates)
-      .where(
-        user.isAdmin
-          ? isNotNull(trackTemplates.deletedAt)
-          : and(isNotNull(trackTemplates.deletedAt), eq(trackTemplates.createdBy, user.id)),
-      )
-      .orderBy(desc(trackTemplates.deletedAt))
-      .limit(50),
+    perms.testMode
+      ? Promise.resolve([])
+      : db
+          .select({ id: trackTemplates.id, name: trackTemplates.name, kind: trackTemplates.kind, deletedAt: trackTemplates.deletedAt })
+          .from(trackTemplates)
+          .where(
+            user.isAdmin
+              ? isNotNull(trackTemplates.deletedAt)
+              : and(isNotNull(trackTemplates.deletedAt), eq(trackTemplates.createdBy, user.id)),
+          )
+          .orderBy(desc(trackTemplates.deletedAt))
+          .limit(50),
     perms.hiitAllowed
       ? db
           .select({ id: hiitEditions.id, name: hiitEditions.name, slug: hiitEditions.slug, deletedAt: hiitEditions.deletedAt })
@@ -259,6 +269,20 @@ export async function restoreArenaTrashItem(user: User, kind: ArenaTrashKind, id
     return r ? { ok: true, message: `Restored block "${r.name}".` } : { ok: false, message: "Block not found in Trash." };
   }
   if (kind === "todo_task") {
+    const [task] = await db
+      .select({ id: todoTasks.id, blockId: todoTasks.blockId })
+      .from(todoTasks)
+      .where(and(eq(todoTasks.id, id), eq(todoTasks.userId, user.id), isNotNull(todoTasks.deletedAt)));
+    if (!task) return { ok: false, message: "Task not found in Trash." };
+    if (task.blockId) {
+      const [parent] = await db
+        .select({ deletedAt: todoBlocks.deletedAt })
+        .from(todoBlocks)
+        .where(and(eq(todoBlocks.id, task.blockId), eq(todoBlocks.userId, user.id)));
+      if (!parent || parent.deletedAt !== null) {
+        return { ok: false, message: "Restore the parent To-do block before restoring this task." };
+      }
+    }
     const [r] = await db.update(todoTasks).set({ deletedAt: null }).where(and(eq(todoTasks.id, id), eq(todoTasks.userId, user.id), isNotNull(todoTasks.deletedAt))).returning({ title: todoTasks.title });
     return r ? { ok: true, message: `Restored task "${r.title}".` } : { ok: false, message: "Task not found in Trash." };
   }
@@ -273,14 +297,18 @@ export async function restoreArenaTrashItem(user: User, kind: ArenaTrashKind, id
       .update(trackItems)
       .set({ deletedAt: null, updatedAt: new Date() })
       .where(
-        user.isAdmin
-          ? and(eq(trackItems.id, id), isNotNull(trackItems.deletedAt))
-          : and(eq(trackItems.id, id), inArray(trackItems.trackSlug, perms.managedTrackSlugs), isNotNull(trackItems.deletedAt)),
+        and(
+          eq(trackItems.id, id),
+          isNotNull(trackItems.deletedAt),
+          perms.testGroupId ? eq(trackItems.testGroupId, perms.testGroupId) : isNull(trackItems.testGroupId),
+          user.isAdmin ? undefined : inArray(trackItems.trackSlug, perms.managedTrackSlugs),
+        ),
       )
       .returning({ title: trackItems.title });
     return r ? { ok: true, message: `Restored "${r.title}".` } : { ok: false, message: "Item not found in Trash." };
   }
   if (kind === "track_template") {
+    if (perms.testMode) return { ok: false, message: "Unauthorized in test mode." };
     const [r] = await db
       .update(trackTemplates)
       .set({ deletedAt: null, updatedAt: new Date() })
@@ -299,6 +327,25 @@ export async function restoreArenaTrashItem(user: User, kind: ArenaTrashKind, id
   }
   if (kind === "hiit_day") {
     if (!perms.hiitAllowed) return { ok: false, message: "Unauthorized." };
+    const [day] = await db
+      .select({ id: hiitDays.id, editionId: hiitDays.editionId, dayNumber: hiitDays.dayNumber })
+      .from(hiitDays)
+      .where(and(eq(hiitDays.id, id), isNotNull(hiitDays.deletedAt)));
+    if (!day) return { ok: false, message: "HIIT day not found in Trash." };
+    const [edition] = await db
+      .select({ deletedAt: hiitEditions.deletedAt })
+      .from(hiitEditions)
+      .where(eq(hiitEditions.id, day.editionId));
+    if (!edition || edition.deletedAt !== null) {
+      return { ok: false, message: "Restore the parent HIIT edition before restoring this day." };
+    }
+    const [conflict] = await db
+      .select({ id: hiitDays.id })
+      .from(hiitDays)
+      .where(and(eq(hiitDays.editionId, day.editionId), eq(hiitDays.dayNumber, day.dayNumber), isNull(hiitDays.deletedAt)));
+    if (conflict) {
+      return { ok: false, message: `Cannot restore: Day ${day.dayNumber} already exists in this edition.` };
+    }
     const [r] = await db.update(hiitDays).set({ deletedAt: null }).where(and(eq(hiitDays.id, id), isNotNull(hiitDays.deletedAt))).returning({ title: hiitDays.title });
     return r ? { ok: true, message: `Restored HIIT day "${r.title}".` } : { ok: false, message: "HIIT day not found in Trash." };
   }
@@ -341,6 +388,11 @@ export async function purgeArenaTrashItem(user: User, kind: ArenaTrashKind, id: 
   if (kind === "form") {
     if (!perms.canManageForms) return false;
     const [r] = await db.delete(forms).where(and(eq(forms.id, id), isNotNull(forms.deletedAt))).returning({ id: forms.id });
+    if (r) {
+      await db
+        .delete(reminderRules)
+        .where(and(eq(reminderRules.kind, "form_deadline_nudge"), eq(reminderRules.scopeId, id)));
+    }
     return Boolean(r);
   }
   if (kind === "track_item") {
@@ -348,20 +400,24 @@ export async function purgeArenaTrashItem(user: User, kind: ArenaTrashKind, id: 
     const [r] = await db
       .delete(trackItems)
       .where(
-        user.isAdmin
-          ? and(eq(trackItems.id, id), isNotNull(trackItems.deletedAt))
-          : and(eq(trackItems.id, id), inArray(trackItems.trackSlug, perms.managedTrackSlugs), isNotNull(trackItems.deletedAt)),
+        and(
+          eq(trackItems.id, id),
+          isNotNull(trackItems.deletedAt),
+          perms.testGroupId ? eq(trackItems.testGroupId, perms.testGroupId) : isNull(trackItems.testGroupId),
+          user.isAdmin ? undefined : inArray(trackItems.trackSlug, perms.managedTrackSlugs),
+        ),
       )
       .returning({ id: trackItems.id });
     return Boolean(r);
   }
   if (kind === "track_template") {
+    if (perms.testMode) return false;
     const [r] = await db
       .delete(trackTemplates)
       .where(
         user.isAdmin
           ? and(eq(trackTemplates.id, id), isNotNull(trackTemplates.deletedAt))
-          : and(eq(trackTemplates.id, id), or(eq(trackTemplates.createdBy, user.id)), isNotNull(trackTemplates.deletedAt)),
+          : and(eq(trackTemplates.id, id), eq(trackTemplates.createdBy, user.id), isNotNull(trackTemplates.deletedAt)),
       )
       .returning({ id: trackTemplates.id });
     return Boolean(r);

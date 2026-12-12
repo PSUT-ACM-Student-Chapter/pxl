@@ -214,11 +214,14 @@ export function FileExplorer({
     );
   };
 
+  const countFolderFiles = (node: FolderNode): number =>
+    node.files.length + node.children.reduce((acc, c) => acc + countFolderFiles(c), 0);
+
   const renderFolder = (node: FolderNode) => {
     const isCollapsed = Boolean(collapsed[node.path]);
     const isOver = dropTarget === `folder:${node.path}`;
     const isRenaming = renamingFolder === node.path;
-    const totalCount = node.files.length + node.children.reduce((acc, c) => acc + c.files.length, 0);
+    const totalCount = countFolderFiles(node);
 
     return (
       <li key={node.path}>

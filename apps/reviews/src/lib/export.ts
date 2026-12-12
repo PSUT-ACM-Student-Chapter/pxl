@@ -35,6 +35,9 @@ export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string;
     .innerJoin(semesters, eq(semesters.id, lectures.semesterId))
     .where(
       and(
+        isNull(reviews.deletedAt),
+        isNull(lectures.deletedAt),
+        isNull(trainers.deletedAt),
         opts.trainerId ? eq(lectures.trainerId, opts.trainerId) : isNull(trainers.testExpiresAt),
         opts.lectureId ? eq(lectures.id, opts.lectureId) : undefined,
         opts.semesterId ? eq(lectures.semesterId, opts.semesterId) : undefined,

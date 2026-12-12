@@ -37,9 +37,7 @@ export async function restoreArenaTrashFormAction(formData: FormData) {
   const kind = String(formData.get("kind") ?? "");
   const id = String(formData.get("id") ?? "");
   const res = await restoreArenaTrashAction(kind, id);
-  if (res.ok) {
-    await setArenaUndoToast({ message: res.message });
-  }
+  await setArenaUndoToast({ message: res.message });
 }
 
 /** Form-action wrapper for permanently deleting a trashed item. */

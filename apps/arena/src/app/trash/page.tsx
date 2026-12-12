@@ -150,7 +150,7 @@ export default async function UnifiedTrashPage({
                       IDE CLOUD TRASH ({ideTrash.length})
                     </h2>
                     <a
-                      href="https://ide.psutacm.com"
+                      href={process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com"}
                       target="_blank"
                       rel="noreferrer"
                       className="font-mono text-xs text-acm hover:underline"

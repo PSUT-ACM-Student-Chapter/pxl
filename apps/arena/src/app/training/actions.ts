@@ -1,6 +1,6 @@
 "use server";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import { readNotifyOverrides } from "@/lib/notify-rules";
 import { recordTestReaction } from "@/lib/test-accounts";
 import { semesterFor } from "@/lib/semesters";
 import { refreshMember } from "@/lib/sync";
+import { setArenaUndoToast } from "@/lib/undo-toast";
 import {
   ammanDateTime,
   handleList,
@@ -363,7 +364,6 @@ export async function deleteItem(form: FormData) {
   }
   await db.update(trackItems).set({ deletedAt: new Date(), updatedAt: new Date() }).where(eq(trackItems.id, item.id));
   if (!isTestUser(ctx.user)) await logAdmin(ctx.user, "training.trash", ctx.track.slug, item.title);
-  const { setArenaUndoToast } = await import("@/lib/undo-toast");
   await setArenaUndoToast({
     message: `Moved "${item.title}" to Trash (kept for 30 days).`,
     kind: "track_item",
@@ -533,7 +533,7 @@ export async function cloneFromSemester(_prev: TrainingState, form: FormData): P
   const sourceLectures = await db
     .select()
     .from(trackItems)
-    .where(and(eq(trackItems.trackSlug, ctx.track.slug), eq(trackItems.semesterId, fromId.data), eq(trackItems.kind, "lecture")))
+    .where(and(eq(trackItems.trackSlug, ctx.track.slug), eq(trackItems.semesterId, fromId.data), eq(trackItems.kind, "lecture"), isNull(trackItems.deletedAt)))
     .orderBy(asc(trackItems.position), asc(sql`coalesce(${trackItems.happensAt}, ${trackItems.createdAt})`));
   if (!sourceLectures.length) return { error: "No lectures found in that semester." };
 
@@ -720,7 +720,7 @@ export async function moveItem(form: FormData) {
   const siblings = await db
     .select()
     .from(trackItems)
-    .where(and(eq(trackItems.trackSlug, ctx.track.slug), eq(trackItems.semesterId, ctx.semester.id), eq(trackItems.kind, target.kind)));
+    .where(and(eq(trackItems.trackSlug, ctx.track.slug), eq(trackItems.semesterId, ctx.semester.id), eq(trackItems.kind, target.kind), isNull(trackItems.deletedAt)));
 
   const ordered = target.kind === "resource" ? sortResources(siblings, "manual") : sortLectures(siblings, "manual");
   const idx = ordered.findIndex((x) => x.id === target.id);
@@ -914,15 +914,14 @@ export async function deleteTrackTemplate(input: {
   const id = uuid.safeParse(input.templateId);
   if (!id.success) return { ok: false, error: "Invalid template." };
 
-  const [tpl] = await db.select().from(trackTemplates).where(eq(trackTemplates.id, id.data));
+  const [tpl] = await db.select().from(trackTemplates).where(and(eq(trackTemplates.id, id.data), isNull(trackTemplates.deletedAt)));
   if (!tpl) return { ok: false, error: "Template not found." };
   if (!ctx.user.isAdmin && tpl.createdBy !== ctx.user.id) {
     return { ok: false, error: "Only the creator or an admin can delete this template." };
   }
 
-  await db.update(trackTemplates).set({ deletedAt: new Date(), updatedAt: new Date() }).where(eq(trackTemplates.id, tpl.id));
+  await db.update(trackTemplates).set({ deletedAt: new Date(), updatedAt: new Date() }).where(and(eq(trackTemplates.id, tpl.id), isNull(trackTemplates.deletedAt)));
   await logAdmin(ctx.user, "training.template.trash", ctx.track.slug, tpl.name);
-  const { setArenaUndoToast } = await import("@/lib/undo-toast");
   await setArenaUndoToast({
     message: `Moved template "${tpl.name}" to Trash (kept for 30 days).`,
     kind: "track_template",
@@ -949,7 +948,7 @@ export async function updateTrackTemplate(input: {
   const id = uuid.safeParse(input.templateId);
   if (!id.success) return { ok: false, error: "Invalid template." };
 
-  const [tpl] = await db.select().from(trackTemplates).where(eq(trackTemplates.id, id.data));
+  const [tpl] = await db.select().from(trackTemplates).where(and(eq(trackTemplates.id, id.data), isNull(trackTemplates.deletedAt)));
   if (!tpl) return { ok: false, error: "Template not found." };
   if (!ctx.user.isAdmin && tpl.createdBy !== ctx.user.id) {
     return { ok: false, error: "Only the creator or an admin can edit this template." };

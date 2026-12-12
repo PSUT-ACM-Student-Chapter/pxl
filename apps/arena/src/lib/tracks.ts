@@ -220,6 +220,7 @@ export async function globalSearchItems(semesterId: string) {
       .where(
         and(
           ne(trackItems.status, "draft"),
+          isNull(trackItems.deletedAt),
           inArray(trackItems.kind, ["lecture", "resource"]),
           or(eq(trackItems.semesterId, semesterId), and(eq(trackItems.kind, "resource"), eq(trackItems.evergreen, true))),
         ),
@@ -392,7 +393,7 @@ export async function trackProgress(userId: string, slug: string, semesterId: st
     await db
       .select({ id: trackItems.id })
       .from(trackItems)
-      .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), ne(trackItems.status, "draft")))
+      .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), ne(trackItems.status, "draft"), isNull(trackItems.deletedAt)))
   ).map((r) => r.id);
 
   const probs = await problemsForItems(lectureIds);
@@ -428,7 +429,7 @@ export async function resourcesForLecture(lectureId: string) {
     .select({ item: trackItems, author: users.cfHandle })
     .from(trackItems)
     .leftJoin(users, eq(users.id, trackItems.authorId))
-    .where(and(eq(trackItems.lectureId, lectureId), eq(trackItems.kind, "resource"), ne(trackItems.status, "draft")))
+    .where(and(eq(trackItems.lectureId, lectureId), eq(trackItems.kind, "resource"), ne(trackItems.status, "draft"), isNull(trackItems.deletedAt)))
     .orderBy(desc(trackItems.pinned), asc(trackItems.createdAt));
   return rows.map((r) => ({ ...r.item, author: r.author }));
 }
@@ -448,7 +449,7 @@ export async function trackTrainingBoard(slug: string, semesterId: string, limit
   const lectureRows = await db
     .select({ id: trackItems.id })
     .from(trackItems)
-    .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), ne(trackItems.status, "draft")));
+    .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), ne(trackItems.status, "draft"), isNull(trackItems.deletedAt)));
   const probs = await problemsForItems(lectureRows.map((l) => l.id));
   if (!probs.length) return { leaders: [], totalProblems: 0 };
 
@@ -526,7 +527,7 @@ export async function allTracksProgress(userId: string, semesterId: string) {
   const lectures = await db
     .select({ id: trackItems.id, slug: trackItems.trackSlug })
     .from(trackItems)
-    .where(and(eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), ne(trackItems.status, "draft")));
+    .where(and(eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), ne(trackItems.status, "draft"), isNull(trackItems.deletedAt)));
   const slugByLecture = new Map(lectures.map((l) => [l.id, l.slug]));
   const probs = await problemsForItems(lectures.map((l) => l.id));
   const statuses = await studentProblemStatuses(userId, probs);
@@ -581,7 +582,7 @@ export async function homeworkMatrix(slug: string, semesterId: string, studentId
     await db
       .select()
       .from(trackItems)
-      .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"))),
+      .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), isNull(trackItems.deletedAt))),
   );
   const probs = await problemsForItems(lectureRows.map((l) => l.id));
   const probsByLecture = new Map<string, TrackProblem[]>();
@@ -830,7 +831,7 @@ export async function pastTrackSemesters(slug: string, excludeSemesterId: string
       lectures: sql<number>`count(${trackItems.id})::int`,
     })
     .from(semesters)
-    .innerJoin(trackItems, and(eq(trackItems.semesterId, semesters.id), eq(trackItems.trackSlug, slug), eq(trackItems.kind, "lecture")))
+    .innerJoin(trackItems, and(eq(trackItems.semesterId, semesters.id), eq(trackItems.trackSlug, slug), eq(trackItems.kind, "lecture"), isNull(trackItems.deletedAt)))
     .where(ne(semesters.id, excludeSemesterId))
     .groupBy(semesters.id)
     .orderBy(desc(semesters.startsAt));

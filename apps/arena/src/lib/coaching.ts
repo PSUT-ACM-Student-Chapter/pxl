@@ -801,19 +801,21 @@ export async function inPair(pairId: string, blockId: string | null | undefined)
 /** Whether `topicId` (if given) is an item of the pair's learning plan. */
 export async function inPlan(pairId: string, topicId: string | null | undefined) {
   if (!topicId) return true;
-  const [t] = await db.select({ id: coachTopics.id }).from(coachTopics).where(and(eq(coachTopics.id, topicId), eq(coachTopics.coachingId, pairId)));
+  const [t] = await db.select({ id: coachTopics.id }).from(coachTopics).where(and(eq(coachTopics.id, topicId), eq(coachTopics.coachingId, pairId), isNull(coachTopics.deletedAt)));
   return Boolean(t);
 }
 
 /** The current coach moves a problem or goal into one of the pair's blocks, or out of any (`blockId` null). */
 export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: string, blockId: string | null): Promise<Result> {
-  const table = what === "assignment" ? coachAssignments : coachGoals;
-  const [row] = await db.select({ coachingId: table.coachingId }).from(table).where(eq(table.id, id));
+  const [row] =
+    what === "assignment"
+      ? await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(and(eq(coachAssignments.id, id), isNull(coachAssignments.removedAt)))
+      : await db.select({ coachingId: coachGoals.coachingId }).from(coachGoals).where(and(eq(coachGoals.id, id), isNull(coachGoals.deletedAt)));
   if (!row || !(await pairOfCoach(coach, row.coachingId))) return { error: "Only their current coach can move it." };
   if (!(await inPair(row.coachingId, blockId))) return { error: "That block isn't in their plan." };
   // Its position was for the old list: it joins the new list's never-moved problems, which sort first.
   if (what === "assignment") await db.update(coachAssignments).set({ blockId, position: null }).where(eq(coachAssignments.id, id));
-  else await db.update(coachGoals).set({ blockId }).where(eq(coachGoals.id, id));
+  else await db.update(coachGoals).set({ blockId }).where(and(eq(coachGoals.id, id), isNull(coachGoals.deletedAt)));
   return { ok: "Moved." };
 }
 
@@ -1163,7 +1165,7 @@ export async function addGoal(
 
 /** The goal, if `coach` is its pair's current coach. */
 async function goalOfCoach(coach: Who, goalId: string) {
-  const [g] = await db.select().from(coachGoals).where(eq(coachGoals.id, goalId));
+  const [g] = await db.select().from(coachGoals).where(and(eq(coachGoals.id, goalId), isNull(coachGoals.deletedAt)));
   return g && (await pairOfCoach(coach, g.coachingId)) ? g : null;
 }
 

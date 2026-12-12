@@ -49,7 +49,7 @@ export async function saveTopic(coach: Who, pairId: string, input: { topicId?: s
       const done = await tx
         .update(coachTopics)
         .set(values)
-        .where(and(eq(coachTopics.id, input.topicId!), eq(coachTopics.coachingId, pairId)))
+        .where(and(eq(coachTopics.id, input.topicId!), eq(coachTopics.coachingId, pairId), isNull(coachTopics.deletedAt)))
         .returning({ id: coachTopics.id });
       if (!done.length) return { error: "That topic isn't in their plan." };
       // Keep problems linked to this topic aligned with its block so NEXT, BlockPlan, and PLAN agree.
@@ -62,7 +62,7 @@ export async function saveTopic(coach: Who, pairId: string, input: { topicId?: s
       return { ok: "Saved." };
     });
   }
-  const last = sql<number>`coalesce((select max(${coachTopics.position}) from ${coachTopics} where ${coachTopics.coachingId} = ${pairId}), 0) + 1`;
+  const last = sql<number>`coalesce((select max(${coachTopics.position}) from ${coachTopics} where ${coachTopics.coachingId} = ${pairId} and ${coachTopics.deletedAt} is null), 0) + 1`;
   await db.insert(coachTopics).values({ coachingId: pairId, ...values, position: last });
   return { ok: "Topic added." };
 }
@@ -77,7 +77,7 @@ export async function moveTopic(coach: Who, topicId: string, by: -1 | 1): Promis
     const list = await tx
       .select({ id: coachTopics.id })
       .from(coachTopics)
-      .where(and(eq(coachTopics.coachingId, t.coachingId), sameBlock))
+      .where(and(eq(coachTopics.coachingId, t.coachingId), sameBlock, isNull(coachTopics.deletedAt)))
       .orderBy(asc(coachTopics.position), asc(coachTopics.createdAt));
     const i = list.findIndex((x) => x.id === topicId);
     const j = i + by;
@@ -96,7 +96,7 @@ export async function reorderTopics(coach: Who, pairId: string, orderedIds: stri
     const current = await tx
       .select({ id: coachTopics.id })
       .from(coachTopics)
-      .where(eq(coachTopics.coachingId, pairId))
+      .where(and(eq(coachTopics.coachingId, pairId), isNull(coachTopics.deletedAt)))
       .orderBy(asc(coachTopics.position), asc(coachTopics.createdAt));
     const valid = new Set(current.map((x) => x.id));
     const seen = new Set<string>();
@@ -120,7 +120,7 @@ export async function reorderTopics(coach: Who, pairId: string, orderedIds: stri
 /** The current coach moves an item to Trash (kept for 30 days). */
 export async function deleteTopic(coach: Who, topicId: string): Promise<Result> {
   if (!(await topicOfCoach(coach, topicId))) return { error: "Only their current coach can delete topics." };
-  await db.update(coachTopics).set({ deletedAt: new Date() }).where(eq(coachTopics.id, topicId));
+  await db.update(coachTopics).set({ deletedAt: new Date() }).where(and(eq(coachTopics.id, topicId), isNull(coachTopics.deletedAt)));
   return { ok: "Moved to Trash." };
 }
 
@@ -130,7 +130,7 @@ export async function setTopicStatus(user: Who, topicId: string, status: TopicSt
   const done = await db
     .update(coachTopics)
     .set({ status, statusBy: user.id, statusAt: sql`now()` })
-    .where(and(eq(coachTopics.id, topicId), inArray(coachTopics.coachingId, mine)))
+    .where(and(eq(coachTopics.id, topicId), inArray(coachTopics.coachingId, mine), isNull(coachTopics.deletedAt)))
     .returning({ id: coachTopics.id });
   return done.length ? { ok: "Saved." } : { error: "Only the trainee and their current coach can change it." };
 }
@@ -141,7 +141,7 @@ export async function moveToTopic(coach: Who, assignmentId: string, topicId: str
   if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can move it." };
   if (!(await inPlan(a.coachingId, topicId))) return { error: "That topic isn't in their learning plan." };
   if (topicId) {
-    const [t] = await db.select({ blockId: coachTopics.blockId }).from(coachTopics).where(eq(coachTopics.id, topicId));
+    const [t] = await db.select({ blockId: coachTopics.blockId }).from(coachTopics).where(and(eq(coachTopics.id, topicId), isNull(coachTopics.deletedAt)));
     await db.update(coachAssignments).set({ topicId, blockId: t?.blockId ?? null }).where(eq(coachAssignments.id, assignmentId));
   } else {
     await db.update(coachAssignments).set({ topicId: null }).where(eq(coachAssignments.id, assignmentId));

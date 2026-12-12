@@ -16,6 +16,7 @@ import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
 import { isUniqueViolation } from "@/lib/db-errors";
 import { liveCodeBatch, type LiveCodeSlot } from "@/lib/live-code";
+import { setUndoToast } from "@/lib/undo-toast";
 
 /** When a lecture created (or reopened) now stops accepting reviews. */
 const reviewDeadline = () => new Date(Date.now() + REVIEW_WINDOW_MINUTES * 60 * 1000);
@@ -104,7 +105,10 @@ export async function setAttendance(_prev: AttendanceState, formData: FormData):
   const attendance = parsed.data;
   // The count is also the review cap, so it can't be set below the reviews
   // already received (that would only be useful for blocking honest reviews).
-  const [{ n }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(reviews)
+    .where(and(eq(reviews.lectureId, lecture.id), isNull(reviews.deletedAt)));
   if (attendance < n) return { error: `This lecture already has ${n} reviews, so attendance can't be lower than ${n}.` };
   await db.update(lectures).set({ attendance }).where(eq(lectures.id, lecture.id));
   if (attendance !== lecture.attendance) {
@@ -141,7 +145,6 @@ export async function deleteLecture(formData: FormData) {
   await audit(lecture.actor, "lecture.trash", { type: "lecture", id: lecture.id, label: lecture.title, trainerId: lecture.trainerId }, {
     reviewsIncluded: reviewCount,
   });
-  const { setUndoToast } = await import("@/lib/undo-toast");
   await setUndoToast({
     message: `Moved lecture "${lecture.title}" to Trash (kept for 30 days).`,
     kind: "lecture",

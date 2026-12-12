@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, ideWorkspaces } from "@/db";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
@@ -123,8 +123,28 @@ export async function PUT(request: Request) {
       version: existing.version + 1,
       updatedAt: now,
     })
-    .where(eq(ideWorkspaces.userId, user.id))
+    .where(and(eq(ideWorkspaces.userId, user.id), eq(ideWorkspaces.version, existing.version)))
     .returning();
+
+  if (!updated) {
+    const [fresh] = await db.select().from(ideWorkspaces).where(eq(ideWorkspaces.userId, user.id));
+    return reply(
+      {
+        error: "Conflict",
+        workspace: fresh
+          ? {
+              files: fresh.files,
+              folders: fresh.folders,
+              templates: fresh.templates,
+              trash: fresh.trash,
+              version: fresh.version,
+              updatedAt: fresh.updatedAt.toISOString(),
+            }
+          : null,
+      },
+      409,
+    );
+  }
 
   return reply({ ok: true, version: updated.version, updatedAt: updated.updatedAt.toISOString() });
 }

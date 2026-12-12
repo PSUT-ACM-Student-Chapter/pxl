@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, isNotNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import { db, lectures, reviews, roles, trainers } from "@/db";
 import { invalidatePolicyCache } from "./policy";
 import { reviewsTrashCutoff } from "./trash";
@@ -49,8 +49,6 @@ export async function purgeExpiredReviewsTrash(now = new Date()) {
 
 /** List all trashed items for the Admin Unified Trash page (newest first). */
 export async function listAdminTrash({ includeRoles = true }: { includeRoles?: boolean } = {}): Promise<ReviewsTrashEntry[]> {
-  await purgeExpiredReviewsTrash().catch(() => {});
-
   const [trashedLectures, trashedReviews, trashedTrainers, trashedRoles] = await Promise.all([
     db
       .select({
@@ -178,7 +176,10 @@ export async function countLectureTrashedReviews(lectureId: string): Promise<num
 }
 
 /** Restore a single trashed item (caller must have already verified authorization!). */
-export async function restoreReviewsItem(kind: "lecture" | "review" | "trainer" | "role", id: string): Promise<{ ok: boolean; label?: string }> {
+export async function restoreReviewsItem(
+  kind: "lecture" | "review" | "trainer" | "role",
+  id: string,
+): Promise<{ ok: boolean; label?: string; message?: string }> {
   if (kind === "lecture") {
     const [restored] = await db
       .update(lectures)
@@ -189,6 +190,21 @@ export async function restoreReviewsItem(kind: "lecture" | "review" | "trainer" 
   }
   if (kind === "review") {
     return db.transaction(async (tx) => {
+      const [target] = await tx
+        .select({ id: reviews.id, lectureId: reviews.lectureId })
+        .from(reviews)
+        .where(and(eq(reviews.id, id), isNotNull(reviews.deletedAt)));
+      if (!target) return { ok: false };
+      const [lecture] = await tx
+        .select({ id: lectures.id, deletedAt: lectures.deletedAt, attendance: lectures.attendance, reviewCount: lectures.reviewCount })
+        .from(lectures)
+        .where(eq(lectures.id, target.lectureId));
+      if (!lecture || lecture.deletedAt !== null) {
+        return { ok: false, message: "Restore the parent lecture before restoring this review." };
+      }
+      if (lecture.attendance !== null && lecture.reviewCount >= lecture.attendance) {
+        return { ok: false, message: "Cannot restore review: lecture has already reached its attendance cap." };
+      }
       const [restored] = await tx
         .update(reviews)
         .set({ deletedAt: null })
@@ -198,14 +214,14 @@ export async function restoreReviewsItem(kind: "lecture" | "review" | "trainer" 
       await tx
         .update(lectures)
         .set({ reviewCount: sql`${lectures.reviewCount} + 1` })
-        .where(eq(lectures.id, restored.lectureId));
+        .where(and(eq(lectures.id, restored.lectureId), isNull(lectures.deletedAt)));
       return { ok: true, label: "review" };
     });
   }
   if (kind === "trainer") {
     const [restored] = await db
       .update(trainers)
-      .set({ deletedAt: null, active: true })
+      .set({ deletedAt: null })
       .where(and(eq(trainers.id, id), isNotNull(trainers.deletedAt)))
       .returning({ name: trainers.name });
     return restored ? { ok: true, label: restored.name } : { ok: false };

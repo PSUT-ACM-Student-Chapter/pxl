@@ -185,29 +185,42 @@ export async function syncTrashedRoomToCloud(
     });
     if (!getRes.ok) return false;
     const data = (await getRes.json()) as { ok?: boolean; workspace?: CloudWorkspaceData | null };
-    const cloud = data.workspace ?? null;
-    const baseFiles = cloud?.files ?? [];
-    const baseFolders = cloud?.folders ?? [];
-    const baseTemplates = cloud?.templates ?? [];
-    const existingTrash = normalizeTrashList(cloud?.trash, Date.now());
-    const nextTrash = [roomItem, ...existingTrash.filter((t) => t.id !== roomItem.id)].slice(0, MAX_TRASH);
+    let cloud = data.workspace ?? null;
 
-    const putRes = await fetch(url, {
-      method: "PUT",
-      keepalive: true,
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const baseFiles = cloud?.files ?? [];
+      const baseFolders = cloud?.folders ?? [];
+      const baseTemplates = cloud?.templates ?? [];
+      const existingTrash = normalizeTrashList(cloud?.trash, Date.now());
+      const nextTrash = [roomItem, ...existingTrash.filter((t) => t.id !== roomItem.id)].slice(0, MAX_TRASH);
+
+      const body = JSON.stringify({
         files: baseFiles,
         folders: baseFolders,
         templates: baseTemplates,
         trash: nextTrash,
         ...(cloud?.version !== undefined ? { expectedVersion: cloud.version } : {}),
-      }),
-    });
-    return putRes.ok;
+      });
+      const putRes = await fetch(url, {
+        method: "PUT",
+        ...(body.length <= 60_000 ? { keepalive: true } : {}),
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body,
+      });
+      if (putRes.ok) return true;
+      if (putRes.status === 409 && attempt === 0) {
+        const conflict = (await putRes.json().catch(() => null)) as { workspace?: CloudWorkspaceData | null } | null;
+        if (conflict?.workspace) {
+          cloud = conflict.workspace;
+          continue;
+        }
+      }
+      return false;
+    }
+    return false;
   } catch {
     return false;
   }

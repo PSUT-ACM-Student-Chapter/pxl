@@ -11,16 +11,16 @@ export type UndoToastInput = {
   undoLabel?: string;
   trashHref?: string;
   durationMs?: number;
-  onUndo: () => Promise<void> | void;
+  onUndo?: () => Promise<void> | void;
 };
 
 type ToastItem = UndoToastInput & { id: number };
 type Listener = (toast: ToastItem | null) => void;
 
 type CookieUndoPayload = {
-  kind: ReviewsTrashKind;
-  id: string;
-  label: string;
+  message: string;
+  kind?: ReviewsTrashKind;
+  id?: string;
   ts: number;
 };
 
@@ -53,13 +53,14 @@ function consumeUndoCookie(): CookieUndoPayload | null {
   try {
     const raw = decodeURIComponent(entry.slice(COOKIE_NAME.length + 1));
     const parsed = JSON.parse(raw) as Partial<CookieUndoPayload>;
-    if (
-      typeof parsed.kind === "string" &&
-      typeof parsed.id === "string" &&
-      typeof parsed.label === "string" &&
-      typeof parsed.ts === "number"
-    ) {
-      return parsed as CookieUndoPayload;
+    if (typeof parsed.message === "string" && parsed.message.trim() && typeof parsed.ts === "number") {
+      return {
+        message: parsed.message,
+        ...(typeof parsed.kind === "string" && typeof parsed.id === "string" && parsed.id
+          ? { kind: parsed.kind as ReviewsTrashKind, id: parsed.id }
+          : {}),
+        ts: parsed.ts,
+      };
     }
   } catch {
     // Ignore malformed cookies.
@@ -111,15 +112,21 @@ export function UndoToastHost() {
       const payload = consumeUndoCookie();
       if (!payload || payload.ts <= seenTsRef.current) return;
       seenTsRef.current = payload.ts;
+      const undoKind = payload.kind;
+      const undoId = payload.id;
       const isTrainerArea = pathname?.startsWith("/trainer");
       showUndoToast({
-        message: `Moved “${payload.label}” to Trash.`,
-        trashHref: isTrainerArea ? "/trainer" : "/admin/trash",
-        onUndo: async () => {
-          const res = await restoreReviewsTrashAction(payload.kind, payload.id);
-          if (!res.ok) throw new Error(res.message || "Could not restore.");
-          router.refresh();
-        },
+        message: payload.message,
+        ...(undoKind && undoId
+          ? {
+              trashHref: isTrainerArea ? "/trainer" : "/admin/trash",
+              onUndo: async () => {
+                const res = await restoreReviewsTrashAction(undoKind, undoId);
+                if (!res.ok) throw new Error(res.message || "Could not restore.");
+                router.refresh();
+              },
+            }
+          : { durationMs: 5000 }),
       });
     };
     checkCookie();
@@ -134,7 +141,7 @@ export function UndoToastHost() {
   if (!toast) return null;
 
   async function handleUndo() {
-    if (!toast || status === "undoing") return;
+    if (!toast?.onUndo || status === "undoing") return;
     const activeId = toast.id;
     if (timerRef.current) clearTimeout(timerRef.current);
     setStatus("undoing");
@@ -173,7 +180,7 @@ export function UndoToastHost() {
             ? (errorMsg ?? "Could not undo.")
             : toast.message}
       </span>
-      {status !== "done" && (
+      {status !== "done" && toast.onUndo && (
         <button
           type="button"
           onClick={handleUndo}

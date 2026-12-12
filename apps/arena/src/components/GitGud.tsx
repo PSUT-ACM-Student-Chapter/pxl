@@ -50,7 +50,6 @@ export function GitGud({
   // The top of the range: the same as `rating` for a single rating.
   const [ratingTo, setRatingTo] = useState(defaultRating);
   const [tag, setTag] = useState(defaultTag);
-  const [confirmAbandon, setConfirmAbandon] = useState(false);
   // BY RATING (a rating and topic) or BY LETTER (a division and problem letter, e.g. a Div. 2 D).
   const [mode, setMode] = useState<"rating" | "letter">("rating");
   const [div, setDiv] = useState<DivisionId>("div2");
@@ -350,17 +349,6 @@ export function GitGud({
         >
           ✕ ABANDON{abandonIn > 0 ? ` (in ${hms(abandonIn)})` : ""}
         </button>
-        <ConfirmModal
-          open={confirmAbandon}
-          title="ABANDON GITGUD?"
-          message={combo ? `Abandon this gitgud? Your ${combo}-gitgud combo resets to ×1.` : "Abandon this gitgud?"}
-          confirmLabel="ABANDON"
-          onCancel={() => setConfirmAbandon(false)}
-          onConfirm={() => {
-            setConfirmAbandon(false);
-            run(abandon);
-          }}
-        />
       </div>
       <ConfirmModal
         open={confirmAbandon}
