@@ -152,7 +152,7 @@ export function IcpcTeamDetailsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col border-2 border-line bg-paper shadow-hard">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col border-2 border-line bg-panel shadow-hard">
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-line/40 bg-panel px-5 py-4">
           <div className="space-y-1 min-w-0">
@@ -898,7 +898,7 @@ export function IcpcTeamDetailsModal({
                                       value={replyDraft}
                                       onChange={(e) => setReplyDraft(e.target.value)}
                                       placeholder="Write judge answer…"
-                                      className="w-full border-2 border-line bg-paper p-2 font-term text-sm"
+                                      className="w-full border-2 border-line bg-surface p-2 font-term text-sm"
                                     />
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                       <label className="flex items-center gap-2 font-term text-xs cursor-pointer">

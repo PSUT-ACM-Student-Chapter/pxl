@@ -757,7 +757,7 @@ export function JudgeConsoleClient({
               return (
                 <div
                   key={t.id}
-                  className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-1.5"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-1.5"
                 >
                   <div className="flex flex-wrap items-center gap-1.5 font-term text-sm min-w-0 max-w-2xl">
                     {t.fromTeamId ? (
@@ -1257,7 +1257,7 @@ export function JudgeConsoleClient({
                             value={replyDraft}
                             onChange={(e) => setReplyDraft(e.target.value)}
                             placeholder="Write judge answer (e.g. No response, read the statement carefully.)"
-                            className="w-full border-2 border-line bg-paper p-2 font-term text-base"
+                            className="w-full border-2 border-line bg-surface p-2 font-term text-base"
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <label className="flex items-center gap-2 font-term text-sm cursor-pointer">
@@ -1293,7 +1293,7 @@ export function JudgeConsoleClient({
                     ? "border-line bg-amber text-navy"
                     : awaitingReviewCount > 0
                       ? "border-amber bg-amber/15 text-ink hover:bg-amber/25"
-                      : "border-line/40 bg-paper text-ink/70"
+                      : "border-line/40 bg-surface text-ink/70"
                 }`}
               >
                 Awaiting Review ({awaitingReviewCount})
@@ -1465,8 +1465,8 @@ export function JudgeConsoleClient({
                                   ? "border-line bg-acm text-white"
                                   : "border-line bg-signal text-white"
                                 : v === "AC"
-                                  ? "border-acm/60 bg-paper text-acm-dark hover:bg-acm/10"
-                                  : "border-line/50 bg-paper text-ink hover:border-line"
+                                  ? "border-acm/60 bg-surface text-acm-dark hover:bg-acm/10"
+                                  : "border-line/50 bg-surface text-ink hover:border-line"
                             }`}
                           >
                             {v}
@@ -1477,7 +1477,7 @@ export function JudgeConsoleClient({
                         value={manualNote}
                         onChange={(e) => setManualNote(e.target.value)}
                         placeholder="Optional judge note (internal)…"
-                        className="min-w-48 flex-1 border-2 border-line/60 bg-paper px-2.5 py-1 font-term text-sm"
+                        className="min-w-48 flex-1 border-2 border-line/60 bg-surface px-2.5 py-1 font-term text-sm"
                       />
                     </div>
                   </div>
@@ -1513,7 +1513,7 @@ export function JudgeConsoleClient({
                             type="button"
                             disabled={runningOrdinal === selectedOrdinal}
                             onClick={() => void runOnTestcase(inspection.submissionId, selectedOrdinal)}
-                            className="border border-line bg-paper px-2.5 py-0.5 font-mono text-[11px] font-bold hover:border-acm"
+                            className="border border-line bg-surface px-2.5 py-0.5 font-mono text-[11px] font-bold hover:border-acm"
                           >
                             {runningOrdinal === selectedOrdinal
                               ? `RUNNING TEST #${selectedOrdinal}…`
@@ -1631,7 +1631,7 @@ export function JudgeConsoleClient({
                                   ? ` (${selectedTc.inputBytes} B${selectedTc.inputTruncated ? ", truncated" : ""})`
                                   : ""}
                               </p>
-                              <pre className="max-h-52 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                              <pre className="max-h-52 overflow-auto border border-line/40 bg-surface p-2 font-mono text-xs whitespace-pre-wrap">
                                 {selectedTc ? selectedTc.input : "Input not available (problem package not cached)."}
                               </pre>
                             </div>
@@ -1643,7 +1643,7 @@ export function JudgeConsoleClient({
                                   ? ` (${selectedTc.outputBytes} B${selectedTc.outputTruncated ? ", truncated" : ""})`
                                   : ""}
                               </p>
-                              <pre className="max-h-52 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                              <pre className="max-h-52 overflow-auto border border-line/40 bg-surface p-2 font-mono text-xs whitespace-pre-wrap">
                                 {selectedTc
                                   ? selectedTc.expectedOutput
                                   : "Expected output not available (problem package not cached)."}
@@ -1656,15 +1656,15 @@ export function JudgeConsoleClient({
                                 {activeRunOut?.truncated ? " (truncated)" : ""}
                               </p>
                               {runningOrdinal === selectedOrdinal ? (
-                                <div className="border border-line/40 bg-paper p-3 font-mono text-xs text-ink/70">
+                                <div className="border border-line/40 bg-surface p-3 font-mono text-xs text-ink/70">
                                   Running submission on Test #{selectedOrdinal}…
                                 </div>
                               ) : activeRunOut?.ok ? (
-                                <pre className="max-h-52 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                                <pre className="max-h-52 overflow-auto border border-line/40 bg-surface p-2 font-mono text-xs whitespace-pre-wrap">
                                   {activeRunOut.stdout || "(empty output)"}
                                 </pre>
                               ) : (
-                                <div className="border border-line/40 bg-paper p-3 space-y-2 font-mono text-xs text-ink/70">
+                                <div className="border border-line/40 bg-surface p-3 space-y-2 font-mono text-xs text-ink/70">
                                   <p>
                                     {activeRunOut?.error ??
                                       `Click "Run Code on Test #${selectedOrdinal}" to execute the submission and view its actual output.`}

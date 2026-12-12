@@ -44,8 +44,8 @@ export function DomjudgeOpsAlertsBanner({
             key={`${a.code}:${a.severity}`}
             className={`border px-3 py-1.5 ${
               a.severity === "critical"
-                ? "border-signal/60 bg-paper"
-                : "border-amber/60 bg-paper"
+                ? "border-signal/60 bg-surface"
+                : "border-amber/60 bg-surface"
             }`}
           >
             <p className="font-mono text-xs font-bold text-ink">
