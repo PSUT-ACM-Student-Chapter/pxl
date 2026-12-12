@@ -1,10 +1,12 @@
 import type { NextConfig } from "next";
 
 // Code runs on PXL Arena's sandboxed runner (no login), so the
-// page may connect there and nowhere else. The page is static, so Next's
+// page may connect there (or dev-arena for staging) and nowhere else. The page is static, so Next's
 // inline bootstrap scripts need 'unsafe-inline'; nothing a visitor or a third
 // party controls is ever rendered as HTML (code and output are plain text).
 const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL || "https://arena.psutacm.com/api/ide/public-run").origin;
+const DEV_ARENA_ORIGIN = "https://dev-arena.psutacm.com";
+const CONNECT_ORIGINS = Array.from(new Set([RUN_ORIGIN, DEV_ARENA_ORIGIN])).join(" ");
 
 const PYODIDE_ORIGIN = "https://cdn.jsdelivr.net";
 
@@ -15,7 +17,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  `connect-src 'self' ${process.env.NODE_ENV === "development" ? "ws: " : ""}wss: ${RUN_ORIGIN} ${PYODIDE_ORIGIN}`,
+  `connect-src 'self' ${process.env.NODE_ENV === "development" ? "ws: " : ""}wss: ${CONNECT_ORIGINS} ${PYODIDE_ORIGIN}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",

@@ -77,7 +77,8 @@ export const viewport: Viewport = {
 // The chapter's sibling sites (separate Next.js apps; Reviews stays strictly anonymous).
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://psutacm.com/";
 const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://reviews.psutacm.com/";
-const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com";
+const IDE_BASE_URL = (process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com").replace(/\/+$/, "");
+const IDE_URL = isDevSite() ? `${IDE_BASE_URL}/?arena=dev` : IDE_BASE_URL;
 
 /** Fetch all per-user header badge counts in one SQL round trip. */
 async function navCounts(userId: string, helpSeenAt: Date | null, isMember: boolean) {

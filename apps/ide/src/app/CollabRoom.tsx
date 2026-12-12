@@ -27,6 +27,15 @@ import {
   type PeerPresence,
   type RoomInfo,
 } from "@/lib/collab-doc";
+import {
+  readSessionArenaTarget,
+  resolveArenaEndpoints,
+  resolveInitialArenaTarget,
+  storageKeysForTarget,
+  writeSessionArenaTarget,
+  type ArenaEndpoints,
+  type WorkspaceStorageKeys,
+} from "@/lib/arena-target";
 import { downloadName, LANGUAGES, LIMITS, type Language, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
@@ -36,17 +45,7 @@ const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor)
   loading: () => <div className="h-full min-h-[420px] border-2 border-line bg-[var(--code-bg)]" />,
 });
 
-const RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
-const ARENA_ORIGIN = (() => {
-  try {
-    return new URL(RUN_URL).origin;
-  } catch {
-    return "https://arena.psutacm.com";
-  }
-})();
-const ARENA_ME_URL = `${ARENA_ORIGIN}/api/ide/me`;
-const STORE = "pxl-ide:files";
-const ACTIVE = "pxl-ide:active";
+const DEFAULT_RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
 const MAX_FILES = 30;
 const MAX_UPLOAD_BYTES = 512_000;
 
@@ -89,6 +88,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   const [arenaName, setArenaName] = useState<string | null>(null);
   const [arenaProfile, setArenaProfile] = useState<ArenaProfile | null>(null);
   const arenaProfileRef = useRef<ArenaProfile | null>(null);
+  const endpointsRef = useRef<ArenaEndpoints>(resolveArenaEndpoints("default", DEFAULT_RUN_URL));
+  const storageKeysRef = useRef<WorkspaceStorageKeys>(storageKeysForTarget("default"));
 
   const [running, setRunning] = useState(false);
   const [jump, setJump] = useState<Jump | null>(null);
@@ -112,8 +113,13 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   // Silently fetch Arena profile to pre-fill display name & attach handle/profile link.
   useEffect(() => {
     const t = setTimeout(() => {
+      const target = resolveInitialArenaTarget(window.location.search, window.location.hash, readSessionArenaTarget());
+      writeSessionArenaTarget(target);
+      const endpoints = resolveArenaEndpoints(target, DEFAULT_RUN_URL);
+      endpointsRef.current = endpoints;
+      storageKeysRef.current = storageKeysForTarget(target);
       setSavedName(getSavedDisplayName());
-      fetch(ARENA_ME_URL, { credentials: "include" })
+      fetch(`${endpoints.arenaOrigin}/api/ide/me`, { credentials: "include" })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { name?: unknown; handle?: unknown; kind?: unknown; profileUrl?: unknown } | null) => {
           if (typeof d?.name === "string" && d.name.trim()) setArenaName(d.name.trim().slice(0, 32));
@@ -312,7 +318,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           return;
         }
       }
-      const res = await fetch(RUN_URL, {
+      const res = await fetch(endpointsRef.current.runUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ language: file.language, code: liveCode, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
@@ -351,7 +357,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     const liveFiles = collabRef.current ? readDocFiles(collabRef.current.doc) : collabFiles;
     if (!liveFiles.length) return;
     try {
-      const existing = JSON.parse(localStorage.getItem(STORE) ?? "[]") as unknown[];
+      const keys = storageKeysRef.current;
+      const existing = JSON.parse(localStorage.getItem(keys.files) ?? "[]") as unknown[];
       const safeExisting = Array.isArray(existing) ? existing : [];
       const copies = liveFiles.map((f) => ({
         id: newId(),
@@ -361,8 +368,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         input: f.input,
         expected: f.expected,
       }));
-      localStorage.setItem(STORE, JSON.stringify([...safeExisting, ...copies].slice(-MAX_FILES)));
-      localStorage.setItem(ACTIVE, copies[0].id);
+      localStorage.setItem(keys.files, JSON.stringify([...safeExisting, ...copies].slice(-MAX_FILES)));
+      localStorage.setItem(keys.active, copies[0].id);
       setNote(`Saved ${copies.length} file${copies.length === 1 ? "" : "s"} to your local IDE.`);
     } catch {
       setNote("Could not save to browser storage.");

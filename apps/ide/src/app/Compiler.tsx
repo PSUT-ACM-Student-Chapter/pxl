@@ -10,6 +10,18 @@ import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
+import {
+  parseArenaTargetParam,
+  readSessionArenaTarget,
+  resolveArenaEndpoints,
+  resolveInitialArenaTarget,
+  storageKeysForTarget,
+  stripArenaSearchParam,
+  writeSessionArenaTarget,
+  type ArenaEndpoints,
+  type ArenaTarget,
+  type WorkspaceStorageKeys,
+} from "@/lib/arena-target";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
   mergeWorkspaces,
@@ -19,9 +31,7 @@ import {
   type CloudWorkspaceData,
 } from "@/lib/cloud-sync";
 import {
-  ARENA_TOKEN_KEY,
   arenaLaunchUrl,
-  arenaOriginFromRunUrl,
   classifyPasteSource,
   getOrCreateClientInstanceId,
   hashClipboardText,
@@ -68,14 +78,7 @@ const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor)
 });
 const MAX_UPLOAD_BYTES = 512_000;
 
-const RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
-const ARENA_ORIGIN = arenaOriginFromRunUrl(RUN_URL);
-const STORE = "pxl-ide:files";
-const FOLDERS_STORE = "pxl-ide:folders";
-const OPEN_TABS_STORE = "pxl-ide:open-tabs";
-const TRASH = "pxl-ide:trash";
-const ACTIVE = "pxl-ide:active";
-const CUSTOM_TEMPLATES = "pxl-ide:templates";
+const DEFAULT_RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
 const MAX_FILES = 30;
 const MAX_TRASH = 20;
 const TRASH_TTL_DAYS = 30;
@@ -101,9 +104,9 @@ const blank = (language: Language = "cpp", name = "main", starter?: string, fold
   ...(folder ? { folder } : {}),
 });
 
-function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: string[]; active: string | null } | null {
+function loadWorkspace(keys: WorkspaceStorageKeys): { files: IdeFile[]; folders: string[]; openTabs: string[]; active: string | null } | null {
   try {
-    const files = (JSON.parse(localStorage.getItem(STORE) ?? "null") as IdeFile[] | null)?.filter(
+    const files = (JSON.parse(localStorage.getItem(keys.files) ?? "null") as IdeFile[] | null)?.filter(
       (f) => f && typeof f.id === "string" && isLanguage(f.language),
     );
     if (!files?.length) return null;
@@ -113,16 +116,16 @@ function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: strin
       expected: f.expected ?? "",
       folder: normalizeFolder(f.folder),
     }));
-    const rawFolders = JSON.parse(localStorage.getItem(FOLDERS_STORE) ?? "[]") as unknown;
+    const rawFolders = JSON.parse(localStorage.getItem(keys.folders) ?? "[]") as unknown;
     const folders = Array.isArray(rawFolders)
       ? Array.from(new Set(rawFolders.map((p) => normalizeFolder(typeof p === "string" ? p : "")).filter((x): x is string => Boolean(x))))
       : [];
     const fileIdSet = new Set(normalizedFiles.map((f) => f.id));
-    const rawTabs = JSON.parse(localStorage.getItem(OPEN_TABS_STORE) ?? "null") as unknown;
+    const rawTabs = JSON.parse(localStorage.getItem(keys.openTabs) ?? "null") as unknown;
     const openTabs = Array.isArray(rawTabs)
       ? rawTabs.filter((id): id is string => typeof id === "string" && fileIdSet.has(id))
       : normalizedFiles.map((f) => f.id);
-    const savedActive = localStorage.getItem(ACTIVE);
+    const savedActive = localStorage.getItem(keys.active);
     const active = savedActive && openTabs.includes(savedActive) ? savedActive : openTabs[0] ?? null;
     return { files: normalizedFiles, folders, openTabs, active };
   } catch {
@@ -130,9 +133,9 @@ function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: strin
   }
 }
 
-function loadTrash(now = Date.now()): TrashedFile[] {
+function loadTrash(keys: WorkspaceStorageKeys, now = Date.now()): TrashedFile[] {
   try {
-    const list = JSON.parse(localStorage.getItem(TRASH) ?? "[]") as TrashedFile[] | null;
+    const list = JSON.parse(localStorage.getItem(keys.trash) ?? "[]") as TrashedFile[] | null;
     if (!Array.isArray(list)) return [];
     return list
       .filter((f) => f && typeof f.id === "string" && isLanguage(f.language) && typeof f.deletedAt === "number" && now - f.deletedAt < TRASH_TTL_MS)
@@ -191,6 +194,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [panel, setPanel] = useState(420);
 
   // Contest Mode & Arena identity state
+  const [arenaTarget, setArenaTarget] = useState<ArenaTarget>("default");
+  const { arenaOrigin, isDevArena } = resolveArenaEndpoints(arenaTarget, DEFAULT_RUN_URL);
   const [arenaToken, setArenaToken] = useState<string | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
@@ -198,6 +203,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
 
+  const endpointsRef = useRef<ArenaEndpoints>(resolveArenaEndpoints("default", DEFAULT_RUN_URL));
+  const storageKeysRef = useRef<WorkspaceStorageKeys>(storageKeysForTarget("default"));
   const tabIdRef = useRef("");
   const clientInstanceRef = useRef("");
   const ownCopyHashesRef = useRef<Set<string>>(new Set());
@@ -230,6 +237,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     latestWorkspaceRef.current = { files, folders, templates };
   }, [files, folders, templates]);
 
+  const exitDevArena = useCallback(() => {
+    writeSessionArenaTarget("default");
+    const cleanSearch = stripArenaSearchParam(window.location.search);
+    if (cleanSearch !== window.location.search || parseArenaTargetParam("", window.location.hash) !== null) {
+      history.replaceState(null, "", window.location.pathname + cleanSearch);
+    }
+    window.location.reload();
+  }, []);
+
   const pushCloudWorkspace = useCallback(
     async (
       token: string,
@@ -240,7 +256,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (fp === lastSyncedFpRef.current) return;
       if (!keepalive) setSyncStatus("saving");
       try {
-        const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+        const res = await fetch(workspaceEndpointUrl(endpointsRef.current.arenaOrigin), {
           method: "PUT",
           keepalive,
           headers: {
@@ -264,7 +280,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setTemplates(merged.templates);
             lastSyncedFpRef.current = "";
             if (!keepalive) {
-              await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+              await fetch(workspaceEndpointUrl(endpointsRef.current.arenaOrigin), {
                 method: "PUT",
                 headers: {
                   "content-type": "application/json",
@@ -319,7 +335,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setSyncStatus("loading");
       void (async () => {
         try {
-          const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+          const res = await fetch(workspaceEndpointUrl(endpointsRef.current.arenaOrigin), {
             headers: { authorization: `Bearer ${token}` },
           });
           if (cancelled) return;
@@ -438,7 +454,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const snapBatch = snapshotQueueRef.current.splice(0, 5);
     if (!batch.length && !snapBatch.length && !keepalive) return;
     try {
-      const res = await fetch(`${ARENA_ORIGIN}/api/ide/contest/events`, {
+      const res = await fetch(`${endpointsRef.current.arenaOrigin}/api/ide/contest/events`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({
@@ -480,7 +496,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const tok = tokenOverride !== undefined ? tokenOverride : arenaTokenRef.current;
       const code = codeOverride !== undefined ? codeOverride : pendingJoinCodeRef.current;
       try {
-        const url = new URL(`${ARENA_ORIGIN}/api/ide/contest/active`);
+        const url = new URL(`${endpointsRef.current.arenaOrigin}/api/ide/contest/active`);
         if (code) url.searchParams.set("code", code);
         const res = await fetch(url.toString(), {
           headers: tok ? { authorization: `Bearer ${tok}` } : {},
@@ -492,7 +508,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
         if (tok && !isAuthed) {
           try {
-            localStorage.removeItem(ARENA_TOKEN_KEY);
+            localStorage.removeItem(storageKeysRef.current.arenaToken);
           } catch {}
           arenaTokenRef.current = null;
           activeContestRef.current = null;
@@ -528,13 +544,24 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     [enqueueContestEvent, flushContestEvents],
   );
 
-  // Initial mount: load workspace, templates, Arena auth token, check Contest Mode FIRST, then optional share link.
+  // Initial mount: resolve Arena target, load workspace/templates, Arena auth token, check Contest Mode FIRST, then optional share link.
   useEffect(() => {
     const t = setTimeout(async () => {
       tabIdRef.current = `tab-${Math.random().toString(36).slice(2, 10)}`;
       clientInstanceRef.current = getOrCreateClientInstanceId();
-      const saved = loadWorkspace();
-      const savedTemplates = parseStoredTemplates(localStorage.getItem(CUSTOM_TEMPLATES));
+
+      const initialSearch = window.location.search;
+      const initialHash = window.location.hash;
+      const initialTarget = resolveInitialArenaTarget(initialSearch, initialHash, readSessionArenaTarget());
+      writeSessionArenaTarget(initialTarget);
+      const keys = storageKeysForTarget(initialTarget);
+      const endpoints = resolveArenaEndpoints(initialTarget, DEFAULT_RUN_URL);
+      endpointsRef.current = endpoints;
+      storageKeysRef.current = keys;
+      setArenaTarget(initialTarget);
+
+      const saved = loadWorkspace(keys);
+      const savedTemplates = parseStoredTemplates(localStorage.getItem(keys.templates));
       let list = saved?.files ?? [blank("cpp", "main", defaultStarterFor(savedTemplates, "cpp"))];
       const savedFolders = saved?.folders ?? [];
       let tabs = saved?.openTabs ?? [list[0].id];
@@ -543,23 +570,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       let token: string | null = null;
       let joinCode: string | null = null;
       try {
-        token = localStorage.getItem(ARENA_TOKEN_KEY);
+        token = localStorage.getItem(keys.arenaToken);
       } catch {}
-      const initialHash = window.location.hash;
+      const cleanSearch = stripArenaSearchParam(initialSearch);
       const authHash = parseArenaAuthHash(initialHash);
+      const hashOnlyArenaParam = !authHash && parseArenaTargetParam("", initialHash) !== null;
       if (authHash) {
         token = authHash.token;
         joinCode = authHash.joinCode ?? null;
         try {
-          localStorage.setItem(ARENA_TOKEN_KEY, token);
+          localStorage.setItem(keys.arenaToken, token);
         } catch {}
-        history.replaceState(null, "", window.location.pathname + window.location.search);
+        history.replaceState(null, "", window.location.pathname + cleanSearch);
+      } else if (hashOnlyArenaParam) {
+        history.replaceState(null, "", window.location.pathname + cleanSearch);
+      } else if (cleanSearch !== initialSearch) {
+        history.replaceState(null, "", window.location.pathname + cleanSearch + initialHash);
       }
 
       setFiles(list);
       setFolders(savedFolders);
       setOpenTabs(tabs);
-      setTrash(loadTrash());
+      setTrash(loadTrash(keys));
       setTemplates(savedTemplates);
       setActiveId(active);
       setArenaToken(token);
@@ -587,7 +619,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       } else if (initialHash) {
         const shared = await decodeShare(initialHash);
         if (shared) {
-          history.replaceState(null, "", window.location.pathname + window.location.search);
+          history.replaceState(null, "", window.location.pathname + cleanSearch);
           if (poll?.activeSession || poll?.globalContestOpen) {
             enqueueContestEvent("share_import", { reason: "hash-on-load", fileName: shared.name });
             void flushContestEvents();
@@ -618,12 +650,23 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const flushId = setInterval(() => void flushContestEvents(), 8_000);
     const onPageHide = () => void flushContestEvents(true);
     const onAuthHashChange = () => {
+      const hashTarget = parseArenaTargetParam("", window.location.hash);
+      if (hashTarget && hashTarget !== endpointsRef.current.target) {
+        writeSessionArenaTarget(hashTarget);
+        window.location.reload();
+        return;
+      }
       const authHash = parseArenaAuthHash(window.location.hash);
-      if (!authHash) return;
+      if (!authHash) {
+        if (hashTarget) {
+          history.replaceState(null, "", window.location.pathname + stripArenaSearchParam(window.location.search));
+        }
+        return;
+      }
       try {
-        localStorage.setItem(ARENA_TOKEN_KEY, authHash.token);
+        localStorage.setItem(storageKeysRef.current.arenaToken, authHash.token);
       } catch {}
-      history.replaceState(null, "", window.location.pathname + window.location.search);
+      history.replaceState(null, "", window.location.pathname + stripArenaSearchParam(window.location.search));
       setArenaToken(authHash.token);
       arenaTokenRef.current = authHash.token;
       if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
@@ -671,7 +714,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
 
     const onHashChange = () => {
-      if (window.location.hash && !parseArenaAuthHash(window.location.hash)) {
+      if (window.location.hash && !parseArenaAuthHash(window.location.hash) && !parseArenaTargetParam("", window.location.hash)) {
         enqueueContestEvent("share_import", { reason: "hash-during-contest", fileName: file?.name });
         void flushContestEvents();
         history.replaceState(null, "", window.location.pathname);
@@ -718,13 +761,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     if (!ready) return;
     const save = () => {
       try {
-        localStorage.setItem(STORE, JSON.stringify(files));
-        localStorage.setItem(FOLDERS_STORE, JSON.stringify(folders));
-        localStorage.setItem(OPEN_TABS_STORE, JSON.stringify(openTabs));
-        localStorage.setItem(TRASH, JSON.stringify(trash));
-        localStorage.setItem(CUSTOM_TEMPLATES, JSON.stringify(templates));
-        if (activeId) localStorage.setItem(ACTIVE, activeId);
-        else localStorage.removeItem(ACTIVE);
+        const keys = storageKeysRef.current;
+        localStorage.setItem(keys.files, JSON.stringify(files));
+        localStorage.setItem(keys.folders, JSON.stringify(folders));
+        localStorage.setItem(keys.openTabs, JSON.stringify(openTabs));
+        localStorage.setItem(keys.trash, JSON.stringify(trash));
+        localStorage.setItem(keys.templates, JSON.stringify(templates));
+        if (activeId) localStorage.setItem(keys.active, activeId);
+        else localStorage.removeItem(keys.active);
         localStorage.setItem(PANEL, String(Math.round(panel)));
         localStorage.setItem(EXPLORER_WIDTH, String(Math.round(explorerWidth)));
         localStorage.setItem(EXPLORER_OPEN, showExplorer ? "1" : "0");
@@ -1127,7 +1171,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           return;
         }
       }
-      const res = await fetch(RUN_URL, {
+      const res = await fetch(endpointsRef.current.runUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
@@ -1168,7 +1212,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     try {
       saveDisplayName(opts.ownerName);
       const ownerArena = arenaUser?.handle
-        ? { handle: arenaUser.handle, kind: null, profileUrl: `${ARENA_ORIGIN}/u/${encodeURIComponent(arenaUser.handle)}` }
+        ? { handle: arenaUser.handle, kind: null, profileUrl: `${endpointsRef.current.arenaOrigin}/u/${encodeURIComponent(arenaUser.handle)}` }
         : undefined;
       const res = await fetch("/api/rooms", {
         method: "POST",
@@ -1413,8 +1457,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </>
           ) : (
             <>
+              {isDevArena && (
+                <span className="inline-flex h-8 shrink-0 items-center border-2 border-amber bg-amber/20 font-mono text-xs font-bold text-amber">
+                  <span className="px-2" title={`Connected to ${arenaOrigin} (this tab only)`}>
+                    DEV ARENA
+                  </span>
+                  {arenaTarget === "dev" && (
+                    <button
+                      type="button"
+                      onClick={exitDevArena}
+                      aria-label="Switch back to production Arena"
+                      title="Switch this tab back to arena.psutacm.com"
+                      className="h-full border-l border-amber/50 px-1.5 hover:bg-amber hover:text-navy"
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              )}
               <ContestModeBadge
-                arenaOrigin={ARENA_ORIGIN}
+                arenaOrigin={arenaOrigin}
                 returnOrigin={returnOrigin}
                 user={arenaUser}
                 syncStatus={syncStatus}
@@ -1427,7 +1489,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 onDisconnectArena={() => {
                   pollSeqRef.current += 1;
                   try {
-                    localStorage.removeItem(ARENA_TOKEN_KEY);
+                    localStorage.removeItem(storageKeysRef.current.arenaToken);
                   } catch {}
                   arenaTokenRef.current = null;
                   activeContestRef.current = null;
@@ -1477,7 +1539,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               >
                 present
               </button>
-              <a href={ARENA_ORIGIN} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
+              <a href={arenaOrigin} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
             </>
           )}
         </span>
@@ -1651,7 +1713,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
               <a
-                href={arenaLaunchUrl(ARENA_ORIGIN, returnOrigin)}
+                href={arenaLaunchUrl(arenaOrigin, returnOrigin)}
                 className="inline-flex items-center gap-2 border-2 border-line bg-acm px-4 py-2 font-mono text-xs font-bold text-white shadow-[3px_3px_0_0_var(--color-shadow)] hover:brightness-110"
               >
                 <span>Sign in with Arena to continue</span>
