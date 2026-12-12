@@ -183,6 +183,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
       title,
       description,
       domjudgeContestId,
+      projectorKey: randomBytes(24).toString("base64url"),
       startsAt,
       endsAt,
       freezeMinutesBeforeEnd,
@@ -1702,6 +1703,87 @@ async function insertTeamDrafts(
   return { createdCount: drafts.length, firstTeamId };
 }
 
+async function syncContestTeamsToDomjudgeInternal(
+  contestId: string,
+  djContestId: string,
+  onlyUnsynced = false,
+): Promise<{ synced: number; failed: number; firstError: string | null }> {
+  const dj = getDomjudgeClient();
+  if (!dj) return { synced: 0, failed: 0, firstError: null };
+
+  const teams = await db
+    .select({
+      id: icpcTeams.id,
+      name: icpcTeams.name,
+      loginUsername: icpcTeams.loginUsername,
+      domjudgeTeamId: icpcTeams.domjudgeTeamId,
+    })
+    .from(icpcTeams)
+    .where(
+      onlyUnsynced
+        ? and(eq(icpcTeams.contestId, contestId), isNull(icpcTeams.domjudgeTeamId))
+        : eq(icpcTeams.contestId, contestId),
+    );
+  if (teams.length === 0) return { synced: 0, failed: 0, firstError: null };
+
+  const groupIds = await resolveDefaultDomjudgeGroupIds(dj, djContestId);
+  const CONCURRENCY = 5;
+  let synced = 0;
+  let failed = 0;
+  let firstError: string | null = null;
+
+  for (let i = 0; i < teams.length; i += CONCURRENCY) {
+    const batch = teams.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async (t) => {
+        try {
+          const res = await dj.upsertTeam(djContestId, {
+            id: t.domjudgeTeamId ?? domjudgeTeamExternalId(t.loginUsername, t.id),
+            name: t.name,
+            display_name: t.name,
+            ...(groupIds ? { group_ids: groupIds } : {}),
+          });
+          if (res.id !== t.domjudgeTeamId) {
+            await db.update(icpcTeams).set({ domjudgeTeamId: res.id }).where(eq(icpcTeams.id, t.id));
+          }
+          synced++;
+        } catch (err) {
+          failed++;
+          if (!firstError) {
+            firstError = err instanceof Error ? err.message : "Unknown DOMjudge error";
+          }
+        }
+      }),
+    );
+    // Bail out early if the entire first batch failed (DOMjudge unreachable/misconfigured) to avoid proxy timeouts.
+    if (i === 0 && synced === 0 && failed >= batch.length) {
+      failed = teams.length;
+      break;
+    }
+  }
+
+  return { synced, failed, firstError };
+}
+
+async function autoSyncImportedTeamsNote(contestId: string, rawDjContestId: string | null): Promise<string> {
+  const djContestId = rawDjContestId?.trim() || null;
+  if (!djContestId) return "";
+  try {
+    const syncRes = await syncContestTeamsToDomjudgeInternal(contestId, djContestId, true);
+    if (syncRes.failed > 0) {
+      const errDetail = syncRes.firstError ? ` (${syncRes.firstError})` : "";
+      return ` Synced ${syncRes.synced} to DOMjudge, ${syncRes.failed} failed${errDetail} — retry Sync.`;
+    }
+    if (syncRes.synced > 0) {
+      return ` Auto-synced ${syncRes.synced} to DOMjudge.`;
+    }
+    return "";
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "DOMjudge sync error";
+    return ` Auto-sync to DOMjudge failed (${msg}) — retry Sync.`;
+  }
+}
+
 export async function importTeamsFromFormAction(slug: string, formData: FormData): Promise<ActionResult> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
@@ -1764,9 +1846,13 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
 
     const { createdCount } = await insertTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
     await db.update(icpcContests).set({ sourceFormId: formId, updatedAt: new Date() }).where(eq(icpcContests.id, contest.id));
+
+    const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+
+    invalidateIcpcCache();
     revalidatePath(`/icpc/${slug}/admin`);
     revalidatePath(`/icpc/${slug}/print`);
-    return { ok: true, message: `Imported ${createdCount} new team(s) from active form responses.` };
+    return { ok: true, message: `Imported ${createdCount} new team(s) from active form responses.${syncNote}` };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Form import failed." };
   }
@@ -1793,9 +1879,12 @@ export async function importTeamsCsvAction(slug: string, formData: FormData): Pr
 
   try {
     const { createdCount } = await insertTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
+    const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+
+    invalidateIcpcCache();
     revalidatePath(`/icpc/${slug}/admin`);
     revalidatePath(`/icpc/${slug}/print`);
-    return { ok: true, message: `Created ${createdCount} team(s) with credentials.` };
+    return { ok: true, message: `Created ${createdCount} team(s) with credentials.${syncNote}` };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "CSV import failed." };
   }
@@ -1977,42 +2066,12 @@ export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionRes
     };
   }
 
-  const teams = await db.select().from(icpcTeams).where(eq(icpcTeams.contestId, contest.id));
-  if (teams.length === 0) {
+  const { synced, failed, firstError } = await syncContestTeamsToDomjudgeInternal(contest.id, djContestId, false);
+  if (synced === 0 && failed === 0) {
     return { ok: true, message: "No teams to sync." };
   }
 
-  const groupIds = await resolveDefaultDomjudgeGroupIds(dj, djContestId);
-  const CONCURRENCY = 5;
-  let synced = 0;
-  let failed = 0;
-  let firstError: string | null = null;
-
-  for (let i = 0; i < teams.length; i += CONCURRENCY) {
-    const batch = teams.slice(i, i + CONCURRENCY);
-    await Promise.all(
-      batch.map(async (t) => {
-        try {
-          const res = await dj.upsertTeam(djContestId, {
-            id: t.domjudgeTeamId ?? domjudgeTeamExternalId(t.loginUsername, t.id),
-            name: t.name,
-            display_name: t.name,
-            ...(groupIds ? { group_ids: groupIds } : {}),
-          });
-          if (res.id !== t.domjudgeTeamId) {
-            await db.update(icpcTeams).set({ domjudgeTeamId: res.id }).where(eq(icpcTeams.id, t.id));
-          }
-          synced++;
-        } catch (err) {
-          failed++;
-          if (!firstError) {
-            firstError = err instanceof Error ? err.message : "Unknown DOMjudge error";
-          }
-        }
-      }),
-    );
-  }
-
+  invalidateIcpcCache();
   revalidatePath(`/icpc/${slug}/admin`);
   if (failed > 0) {
     return {
