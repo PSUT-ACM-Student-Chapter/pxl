@@ -97,6 +97,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
       { id: "club", label: "CLUB & SITE", hint: "banner, home, badges, games", icon: "★", color: "bg-grape text-white" },
       { id: "comms", label: "COMMS", hint: "notifications and Discord bot", icon: "◆", color: "bg-acm text-white" },
       { id: "policy", label: "POLICY", hint: "features, roles and inspector", icon: "⚿", color: "bg-console text-paper" },
+      { id: "judge", label: "DOMJUDGE", hint: "jury UI, access policy and Cloudflare sync", icon: "⚖", color: "bg-acm text-white" },
       { id: "system", label: "SYSTEM", hint: "sync, IDE, test accounts, log", icon: "⚙", color: "bg-panel" },
     ],
   },
@@ -109,6 +110,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
   overview: [
     { id: "summary", label: "SUMMARY", icon: "◉", hint: "key numbers, to-dos and recent actions" },
     { id: "growth", label: "GROWTH & ANALYTICS", icon: "↗", hint: "signups, funnel, retention, skill and platform adoption" },
+    { id: "links", label: "LINKS & DASHBOARDS", icon: "⊞", hint: "PostHog, Cloudflare, Coolify, Reviews and other panels" },
   ],
   people: [
     { id: "members", label: "MEMBERS", icon: "☺", hint: "search, edit, roles, ban, delete" },
@@ -120,6 +122,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
     { id: "announce", label: "ANNOUNCEMENT", icon: "!", hint: "a banner on every page" },
     { id: "home", label: "HOME LAYOUT", icon: "▤", hint: "global order and visibility of home blocks" },
     { id: "badges", label: "CLUB BADGES", icon: "★", hint: "create and award event badges" },
+    { id: "contests", label: "CONTESTS", icon: "▲", hint: "hide long or ignored contests" },
     { id: "games", label: "GAMES", icon: "⚔", hint: "daily gud, duels, mini divs" },
   ],
   comms: [

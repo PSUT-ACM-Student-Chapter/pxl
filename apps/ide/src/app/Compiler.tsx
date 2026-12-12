@@ -9,7 +9,13 @@ import type { Jump } from "@/components/Editor";
 import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
+import { IcpcCockpit } from "@/components/IcpcCockpit";
+import { IdeCatNook, IdeCatWalker, IdeDisableCatsModal, IdeErrorCat, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
+import { IdeRubberDuckPanel, IdeRunReactionToast, type IdeRubberDuckSeed } from "@/components/IdeRubberDuck";
+import { pickRunFinishedReaction, type RunFinishedReaction } from "@/lib/rubber-duck";
 import { OutputDiff } from "@/components/OutputDiff";
+import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
+import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
   mergeWorkspaces,
@@ -25,6 +31,7 @@ import {
   classifyPasteSource,
   getOrCreateClientInstanceId,
   hashClipboardText,
+  mergeIdeRestrictions,
   parseArenaAuthHash,
   readCrossTabCopyRecords,
   recordCrossTabCopy,
@@ -33,6 +40,7 @@ import {
   type ContestEventPayload,
   type ContestPollResult,
   type ContestSnapshotPayload,
+  type IdeContestRestrictions,
 } from "@/lib/contest-mode";
 import {
   downloadName,
@@ -171,12 +179,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // UI state
   const [jump, setJump] = useState<Jump | null>(null);
-  const [note, setNote] = useState<{ text: string; undoId?: string } | null>(null);
+  const [note, setNote] = useState<{ text: string; undoId?: string; onUndo?: () => void } | null>(null);
   const [pendingReset, setPendingReset] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<IdeFile | null>(null);
-  const [pendingDeleteFolder, setPendingDeleteFolder] = useState<string | null>(null);
   const [trashFilter, setTrashFilter] = useState<"all" | TrashItem["kind"]>("all");
   const [restoringRoomId, setRestoringRoomId] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [autoTimer, setAutoTimer] = useState(false);
   const [timerStart, setTimerStart] = useState(0);
   const [timerPrompt, setTimerPrompt] = useState<string | null>(null);
@@ -196,11 +209,25 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // Contest Mode & Arena identity state
   const [arenaToken, setArenaToken] = useState<string | null>(null);
+  const [icpcSession, setIcpcSession] = useState<IcpcSessionCreds | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
+  const [icpcRestrictions, setIcpcRestrictions] = useState<Partial<IdeContestRestrictions> | null>(null);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
+
+  const ideRestrictions = useMemo(
+    () =>
+      mergeIdeRestrictions(
+        activeContest
+          ? (activeContest.restrictions ?? { disableUpload: activeContest.disableUpload, disableShare: true })
+          : null,
+        icpcSession ? icpcRestrictions : null,
+      ),
+    [activeContest, icpcSession, icpcRestrictions],
+  );
+  const ideRestrictionsRef = useRef<IdeContestRestrictions>(ideRestrictions);
 
   const tabIdRef = useRef("");
   const clientInstanceRef = useRef("");
@@ -229,7 +256,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     activeContestRef.current = activeContest;
     arenaTokenRef.current = arenaToken;
-  }, [activeContest, arenaToken]);
+    ideRestrictionsRef.current = ideRestrictions;
+  }, [activeContest, arenaToken, ideRestrictions]);
 
   useEffect(() => {
     latestWorkspaceRef.current = { files, folders, templates, trash };
@@ -557,12 +585,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       } catch {}
       const initialHash = window.location.hash;
       const authHash = parseArenaAuthHash(initialHash);
+      const icpcHash = parseIcpcHash(initialHash);
+      let icpcCreds = loadSavedIcpcSession();
+      if (icpcHash) {
+        icpcCreds = icpcHash;
+        saveIcpcSession(icpcHash);
+      }
       if (authHash) {
         token = authHash.token;
         joinCode = authHash.joinCode ?? null;
         try {
           localStorage.setItem(ARENA_TOKEN_KEY, token);
         } catch {}
+      }
+      if (authHash || icpcHash) {
         history.replaceState(null, "", window.location.pathname + window.location.search);
       }
 
@@ -573,6 +609,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setTemplates(savedTemplates);
       setActiveId(active);
       setArenaToken(token);
+      setIcpcSession(icpcCreds);
       arenaTokenRef.current = token;
       setReturnOrigin(window.location.origin);
       if (joinCode) pendingJoinCodeRef.current = joinCode;
@@ -594,11 +631,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const poll = await pollContestMode(token, joinCode);
       if (authHash) {
         notifyArenaSignIn(poll);
-      } else if (initialHash) {
+      } else if (initialHash && !icpcHash) {
         const shared = await decodeShare(initialHash);
         if (shared) {
           history.replaceState(null, "", window.location.pathname + window.location.search);
-          if (poll?.activeSession || poll?.globalContestOpen) {
+          if (poll?.activeSession || poll?.globalContestOpen || icpcCreds) {
             enqueueContestEvent("share_import", { reason: "hash-on-load", fileName: shared.name });
             void flushContestEvents();
             setNote({ text: "Importing shared links is blocked during Contest Mode." });
@@ -629,15 +666,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const onPageHide = () => void flushContestEvents(true);
     const onAuthHashChange = () => {
       const authHash = parseArenaAuthHash(window.location.hash);
-      if (!authHash) return;
-      try {
-        localStorage.setItem(ARENA_TOKEN_KEY, authHash.token);
-      } catch {}
+      const icpcHash = parseIcpcHash(window.location.hash);
+      if (!authHash && !icpcHash) return;
+      if (icpcHash) {
+        saveIcpcSession(icpcHash);
+        setIcpcSession(icpcHash);
+      }
+      if (authHash) {
+        try {
+          localStorage.setItem(ARENA_TOKEN_KEY, authHash.token);
+        } catch {}
+        setArenaToken(authHash.token);
+        arenaTokenRef.current = authHash.token;
+        if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
+        void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
+      }
       history.replaceState(null, "", window.location.pathname + window.location.search);
-      setArenaToken(authHash.token);
-      arenaTokenRef.current = authHash.token;
-      if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
-      void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("hashchange", onAuthHashChange);
@@ -754,7 +798,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   useEffect(() => {
     if (!note) return;
-    const t = setTimeout(() => setNote(null), note.undoId ? 7000 : 4500);
+    const t = setTimeout(() => setNote(null), note.undoId || note.onUndo ? 10000 : 4500);
     return () => clearTimeout(t);
   }, [note]);
 
@@ -771,8 +815,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const handleEditorPaste = useCallback(
-    (text: string) => {
-      if (!activeContestRef.current || !text) return;
+    (text: string): boolean | void => {
+      if (!text) return;
+      const shouldBlockExternal = ideRestrictionsRef.current.disableExternalPaste;
+      if (!activeContestRef.current && !shouldBlockExternal) return;
       const now = Date.now();
       const source = classifyPasteSource(text, {
         tabId: tabIdRef.current,
@@ -780,21 +826,27 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         crossTabRecords: readCrossTabCopyRecords(),
         now,
       });
-      const lines = text.split("\n").length;
-      const blurGapMs = lastReturnAtRef.current > 0 ? Math.max(0, now - lastReturnAtRef.current) : undefined;
-      enqueueContestEvent(source, {
-        chars: text.length,
-        lines,
-        snippet: source === "internal_paste" ? undefined : text.slice(0, 220),
-        ...(blurGapMs !== undefined && blurGapMs <= 120_000 ? { blurGapMs } : {}),
-        fileName: file?.name,
-        language: file?.language,
-      });
-      if (source !== "internal_paste") {
-        window.setTimeout(() => {
-          enqueueContestSnapshot("paste");
-          void flushContestEvents();
-        }, 250);
+      if (activeContestRef.current) {
+        const lines = text.split("\n").length;
+        const blurGapMs = lastReturnAtRef.current > 0 ? Math.max(0, now - lastReturnAtRef.current) : undefined;
+        enqueueContestEvent(source, {
+          chars: text.length,
+          lines,
+          snippet: source === "internal_paste" ? undefined : text.slice(0, 220),
+          ...(blurGapMs !== undefined && blurGapMs <= 120_000 ? { blurGapMs } : {}),
+          fileName: file?.name,
+          language: file?.language,
+        });
+        if (source !== "internal_paste") {
+          window.setTimeout(() => {
+            enqueueContestSnapshot("paste");
+            void flushContestEvents();
+          }, 250);
+        }
+      }
+      if (shouldBlockExternal && source === "external_paste") {
+        setNote({ text: "External paste is disabled during Contest Mode." });
+        return false;
       }
     },
     [enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, file?.name, file?.language],
@@ -994,7 +1046,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const nextOpen = openTabs.filter((id) => !removedIds.has(id));
       setActiveId(nextOpen[0] ?? (rest.length === 0 ? next[0].id : null));
     }
-    setPendingDeleteFolder(null);
     const fileLabel = folderFiles.length > 0 ? ` (${folderFiles.length} file${folderFiles.length === 1 ? "" : "s"})` : "";
     setNote({ text: `Moved folder "${clean}"${fileLabel} to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
   };
@@ -1007,7 +1058,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       return nf === clean || nf?.startsWith(`${clean}/`);
     }).length;
     if (count > 0) {
-      setPendingDeleteFolder(clean);
+      setPendingConfirm({
+        title: "MOVE FOLDER TO TRASH?",
+        message: `Move folder "${clean}" and ${count} file${count === 1 ? "" : "s"} inside it to Trash? You can restore them together anytime from Trash.`,
+        confirmLabel: "Move to trash",
+        onConfirm: () => {
+          setPendingConfirm(null);
+          moveFolderToTrash(clean);
+        },
+      });
     } else {
       moveFolderToTrash(clean);
     }
@@ -1019,6 +1078,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // Templates CRUD
   const saveAsTemplate = (name: string, setAsDefault: boolean) => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) return;
     const tpl: IdeTemplate = { id: newId(), name: name.trim().slice(0, 40) || "Template", language: file.language, code: file.code, isDefault: setAsDefault };
     setTemplates((prev) => {
@@ -1029,24 +1089,58 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const saveDefaultTemplate = () => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) return;
     saveAsTemplate(`Default ${LANGUAGES[file.language].label}`, true);
   };
 
   const resetDefaultTemplate = (lang?: Language) => {
+    if (ideRestrictions.disableTemplates) return;
     const targetLang = lang ?? file?.language ?? "cpp";
-    setTemplates((prev) => prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false } : t)));
-    setNote({ text: `Restored built-in ${LANGUAGES[targetLang].label} default starter.` });
+    let prevDefaultId: string | null = null;
+    setTemplates((prev) => {
+      prevDefaultId = prev.find((t) => t.language === targetLang && t.isDefault)?.id ?? null;
+      return prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false } : t));
+    });
+    setNote({
+      text: `Restored built-in ${LANGUAGES[targetLang].label} default starter.`,
+      onUndo: () => {
+        if (!prevDefaultId) return;
+        const restoreId = prevDefaultId;
+        setTemplates((prev) =>
+          prev.map((t) => (t.language === targetLang ? { ...t, isDefault: t.id === restoreId } : t)),
+        );
+        setNote({ text: `Restored previous ${LANGUAGES[targetLang].label} default template.` });
+      },
+    });
   };
 
   const insertTemplate = (tpl: IdeTemplate) => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) {
       addFile(undefined, tpl.language, tpl.code, tpl.name);
       return;
     }
-    update({ language: tpl.language, code: tpl.code });
-    enqueueContestEvent("template_insert", { templateName: tpl.name, chars: tpl.code.length, language: tpl.language });
-    setNote({ text: `Applied template "${tpl.name}" to "${file.name}".` });
+    const targetFile = file;
+    setPendingConfirm({
+      title: "APPLY TEMPLATE?",
+      message: `Replace the code in "${targetFile.name || "untitled"}" with template "${tpl.name}" (${LANGUAGES[tpl.language].label})?`,
+      confirmLabel: "Apply template",
+      onConfirm: () => {
+        const prevLang = targetFile.language;
+        const prevCode = targetFile.code;
+        update({ language: tpl.language, code: tpl.code });
+        enqueueContestEvent("template_insert", { templateName: tpl.name, chars: tpl.code.length, language: tpl.language });
+        setPendingConfirm(null);
+        setNote({
+          text: `Applied template "${tpl.name}" to "${targetFile.name || "untitled"}".`,
+          onUndo: () => {
+            setFiles((fs) => fs.map((f) => (f.id === targetFile.id ? { ...f, language: prevLang, code: prevCode } : f)));
+            setNote({ text: `Reverted "${targetFile.name || "untitled"}" to previous code.` });
+          },
+        });
+      },
+    });
   };
 
   const setDefaultTemplate = (id: string) => {
@@ -1061,16 +1155,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const deleteTemplate = (id: string) => {
     const target = templates.find((t) => t.id === id);
     if (!target) return;
-    const trashed: TrashedTemplateItem = { ...target, kind: "template", deletedAt: Date.now() };
-    setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
-    setTemplates((prev) => prev.filter((t) => t.id !== id));
-    setNote({ text: `Moved template "${target.name}" to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
+    setPendingConfirm({
+      title: "MOVE TEMPLATE TO TRASH?",
+      message: `Move template "${target.name}" to Trash? You can restore it anytime for ${TRASH_TTL_DAYS} days.`,
+      confirmLabel: "Move to trash",
+      onConfirm: () => {
+        const trashed: TrashedTemplateItem = { ...target, kind: "template", deletedAt: Date.now() };
+        setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
+        setTemplates((prev) => prev.filter((t) => t.id !== id));
+        setPendingConfirm(null);
+        setNote({ text: `Moved template "${target.name}" to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
+      },
+    });
   };
 
   const importLocalFile = async (picked: globalThis.File) => {
-    if (activeContest) {
-      enqueueContestEvent("upload_attempt", { fileName: picked.name });
-      void flushContestEvents();
+    if (ideRestrictions.disableUpload) {
+      if (activeContest) {
+        enqueueContestEvent("upload_attempt", { fileName: picked.name });
+        void flushContestEvents();
+      }
       return setNote({ text: "File uploads are locked during Contest Mode." });
     }
     if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
@@ -1228,8 +1332,35 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     }
   };
 
-  const purgeFromTrash = (id: string) => setTrash((t) => t.filter((x) => x.id !== id));
-  const emptyTrash = () => setTrash([]);
+  const purgeFromTrash = (id: string) => {
+    const target = trash.find((x) => x.id === id);
+    if (!target) return;
+    setPendingConfirm({
+      title: "DELETE FOREVER?",
+      message: `Permanently delete "${target.name || "untitled"}" from Trash? This cannot be undone.`,
+      confirmLabel: "Delete forever",
+      onConfirm: () => {
+        setTrash((t) => t.filter((x) => x.id !== id));
+        setPendingConfirm(null);
+        setNote({ text: `Permanently deleted "${target.name || "untitled"}".` });
+      },
+    });
+  };
+
+  const emptyTrash = () => {
+    if (trash.length === 0) return;
+    const count = trash.length;
+    setPendingConfirm({
+      title: "EMPTY TRASH?",
+      message: `Permanently delete all ${count} file${count === 1 ? "" : "s"} in Trash? This cannot be undone.`,
+      confirmLabel: "Empty trash",
+      onConfirm: () => {
+        setTrash([]);
+        setPendingConfirm(null);
+        setNote({ text: `Emptied Trash (${count} file${count === 1 ? "" : "s"} permanently deleted).` });
+      },
+    });
+  };
 
   const changeLanguage = (language: Language) => {
     if (!file) return;
@@ -1239,6 +1370,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const togglePresent = useCallback(() => {
+    if (!presenting && ideRestrictionsRef.current.disablePresent) {
+      setNote({ text: "Presentation mode is disabled during Contest Mode." });
+      return;
+    }
     const next = !presenting;
     setPresenting(next);
     setShowIo(!next);
@@ -1259,15 +1394,23 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
 
-  const run = useCallback(async () => {
+  const run = useCallback(async (override?: unknown) => {
     if (running || !file) return;
+    const sampleOverride =
+      override && typeof override === "object" && ("input" in override || "expected" in override)
+        ? (override as { input?: string; expected?: string })
+        : null;
+    const effectiveInput = sampleOverride?.input ?? file.input;
+    const effectiveExpectedRaw = sampleOverride?.expected !== undefined ? sampleOverride.expected : showExpected ? file.expected : "";
+    const expected = effectiveExpectedRaw.trim() ? effectiveExpectedRaw : undefined;
+
     setShowIo(true);
+    captureIdeEvent("ide_run", { language: file.language, has_expected: expected !== undefined });
     enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
     enqueueContestSnapshot("run", file);
     void flushContestEvents();
 
-    const expected = showExpected && file.expected.trim() ? file.expected : undefined;
-    const cacheKey = `${file.language}\0${file.code}\0${file.input}`;
+    const cacheKey = `${file.language}\0${file.code}\0${effectiveInput}`;
     const cachedRun = lastRunRef.current;
     if (cachedRun && cachedRun.key === cacheKey && cachedRun.data.ok && cachedRun.data.runs[0]) {
       const r0 = cachedRun.data.runs[0];
@@ -1282,7 +1425,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     try {
       if (file.language === "python") {
         const { runPythonInBrowser } = await import("@/lib/pyodide-runner");
-        const local = await runPythonInBrowser(file.code, file.input, expected);
+        const local = await runPythonInBrowser(file.code, effectiveInput, expected);
         if (local) {
           lastRunRef.current = { key: cacheKey, data: local };
           setResult({ language: file.language, data: local });
@@ -1292,7 +1435,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const res = await fetch(RUN_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
+        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }] }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
       if (data.ok) lastRunRef.current = { key: cacheKey, data };
@@ -1306,6 +1449,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const share = async () => {
     if (!file) return;
+    captureIdeEvent("ide_share", { language: file.language });
     const url = `${window.location.origin}/#${await encodeShare({ name: file.name, language: file.language, code: file.code, input: file.input })}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -1316,8 +1460,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const openShareModal = () => {
-    if (activeContest) {
-      setNote({ text: "Live rooms are disabled during Contest Mode." });
+    if (ideRestrictions.disableShare) {
+      setNote({ text: "Sharing & live rooms are disabled during Contest Mode." });
       return;
     }
     setCreateRoomError(null);
@@ -1351,6 +1495,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setCreatingRoom(false);
         return;
       }
+      captureIdeEvent("ide_room_created", { join_mode: opts.joinMode, default_role: opts.defaultRole });
       try {
         localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
       } catch {}
@@ -1366,6 +1511,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const download = () => {
     if (!file) return;
+    if (ideRestrictions.disableDownload) {
+      setNote({ text: "File downloads are disabled during Contest Mode." });
+      return;
+    }
     const url = URL.createObjectURL(new Blob([file.code], { type: "text/plain;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
@@ -1381,10 +1530,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setShowTrash(false);
-        setShowShareModal(false);
-        setPendingReset(false);
-        setPendingDelete(null);
+        setPendingConfirm((prev) => {
+          if (prev) return null;
+          setShowTrash(false);
+          setShowShareModal(false);
+          setPendingReset(false);
+          setPendingDelete(null);
+          return null;
+        });
         return;
       }
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
@@ -1413,13 +1566,54 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
+  const firstError = useMemo(
+    () => diagnostics.find((d) => d.severity === "error") ?? null,
+    [diagnostics],
+  );
+  const cats = useIdeCatController({
+    showExplorer,
+    showIo,
+    presenting,
+    blocked: Boolean(globalContestOpen && !arenaUser),
+    firstError,
+  });
+  const [duckOpen, setDuckOpen] = useState(false);
+  const [duckSeed, setDuckSeed] = useState<IdeRubberDuckSeed | null>(null);
+  const [runReaction, setRunReaction] = useState<RunFinishedReaction | null>(null);
+  const lastReactedResultRef = useRef<typeof result>(null);
+  const runReactionSeqRef = useRef(0);
+  const duckSeqRef = useRef(0);
+  const openDuck = useCallback((seed?: IdeRubberDuckSeed) => {
+    setDuckSeed({ ...seed, seq: ++duckSeqRef.current });
+    setDuckOpen(true);
+    setRunReaction(null);
+  }, []);
+  const dismissRunReaction = useCallback(() => setRunReaction(null), []);
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const out = result?.data.ok ? result.data.runs[0] : null;
   const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
   const currentLang: Language = file?.language ?? "cpp";
 
+  useEffect(() => {
+    if (!result || result === lastReactedResultRef.current) return;
+    lastReactedResultRef.current = result;
+    if (!cats.enabled || presenting || (globalContestOpen && !arenaUser) || duckOpen || firstError) return;
+    const verdict = result.data.ok ? result.data.runs[0]?.verdict : "compile-error";
+    const outcome = result.data.ok && (verdict === "ok" || verdict === "accepted") ? "success" : "retry";
+    const seq = ++runReactionSeqRef.current;
+    const picked = pickRunFinishedReaction(outcome, seq, { force: seq === 1 });
+    if (!picked) return;
+    const t = window.setTimeout(() => setRunReaction(picked), 350);
+    return () => window.clearTimeout(t);
+  }, [arenaUser, cats.enabled, duckOpen, firstError, globalContestOpen, presenting, result]);
+
   const output = !result ? (
-    <p className="px-1 py-4 text-center text-sm text-ink/60">Press ▶ Run (Ctrl/⌘+Enter) and the output shows up here.</p>
+    <IdeWaitingCats
+      enabled={cats.enabled}
+      running={running}
+      onSummon={cats.shuffleScene}
+      onOpenDuck={() => openDuck()}
+    />
   ) : !result.data.ok ? (
     result.data.compile ? (
       <>
@@ -1500,19 +1694,25 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setExplorerTab("files");
           }}
           onUpload={() => {
-            if (activeContest) {
-              enqueueContestEvent("upload_attempt", { reason: "menu" });
+            if (ideRestrictions.disableUpload) {
+              if (activeContest) enqueueContestEvent("upload_attempt", { reason: "menu" });
               setNote({ text: "File uploads are locked during Contest Mode." });
               return;
             }
             uploadRef.current?.click();
           }}
-          uploadDisabled={Boolean(activeContest)}
+          uploadDisabled={ideRestrictions.disableUpload}
           onDownload={download}
+          downloadDisabled={ideRestrictions.disableDownload}
           onOpenTemplates={() => {
+            if (ideRestrictions.disableTemplates) {
+              setNote({ text: "Templates are disabled during Contest Mode." });
+              return;
+            }
             setShowExplorer(true);
             setExplorerTab("templates");
           }}
+          templatesDisabled={ideRestrictions.disableTemplates}
           onReset={() => file && setPendingReset(true)}
           onDelete={() => file && setPendingDelete(file)}
           onOpenTrash={() => setShowTrash(true)}
@@ -1523,9 +1723,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onSaveTemplate={saveDefaultTemplate}
           onResetTemplate={() => resetDefaultTemplate()}
           hasCustomTemplate={templates.some((t) => t.language === currentLang && t.isDefault)}
+          templatesDisabled={ideRestrictions.disableTemplates}
           languageLabel={langShort(currentLang)}
           autoTimer={autoTimer}
           onToggleAutoTimer={() => setAutoTimer((v) => !v)}
+          catsEnabled={cats.enabled}
+          onToggleCats={cats.requestToggle}
         />
         <input
           ref={uploadRef}
@@ -1587,21 +1790,29 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   void pollContestMode(arenaToken, code);
                 }}
                 onDisconnectArena={() => {
-                  pollSeqRef.current += 1;
-                  try {
-                    localStorage.removeItem(ARENA_TOKEN_KEY);
-                  } catch {}
-                  arenaTokenRef.current = null;
-                  activeContestRef.current = null;
-                  joinedSessionRef.current = null;
-                  pendingJoinCodeRef.current = null;
-                  cloudHydratedForRef.current = null;
-                  cloudVersionRef.current = undefined;
-                  lastSyncedFpRef.current = "";
-                  setSyncStatus("idle");
-                  setArenaToken(null);
-                  setArenaUser(null);
-                  setActiveContest(null);
+                  setPendingConfirm({
+                    title: "DISCONNECT ARENA ACCOUNT?",
+                    message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, but cloud sync will pause until you sign in again.",
+                    confirmLabel: "Disconnect",
+                    onConfirm: () => {
+                      pollSeqRef.current += 1;
+                      try {
+                        localStorage.removeItem(ARENA_TOKEN_KEY);
+                      } catch {}
+                      arenaTokenRef.current = null;
+                      activeContestRef.current = null;
+                      joinedSessionRef.current = null;
+                      pendingJoinCodeRef.current = null;
+                      cloudHydratedForRef.current = null;
+                      cloudVersionRef.current = undefined;
+                      lastSyncedFpRef.current = "";
+                      setSyncStatus("idle");
+                      setArenaToken(null);
+                      setArenaUser(null);
+                      setActiveContest(null);
+                      setPendingConfirm(null);
+                    },
+                  });
                 }}
               />
               {file && <IdeTimer fileId={file.id} startSignal={timerStart} className="max-sm:hidden" />}
@@ -1616,34 +1827,66 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 <span>{running ? "⟳" : "▶"}</span>
                 <span>{running ? "RUNNING…" : "RUN"}</span>
               </button>
-              <button
-                type="button"
-                onClick={openShareModal}
-                disabled={!file}
-                className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
-                title="Share a live multi-user room or a static snapshot link (Alt+S)"
-              >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
-                  <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
-                  <circle cx="12" cy="4.5" r="1.75" />
-                  <circle cx="4" cy="8" r="1.75" />
-                  <circle cx="12" cy="11.5" r="1.75" />
-                </svg>
-                <span>share</span>
-              </button>
-              <button
-                type="button"
-                onClick={togglePresent}
-                className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
-                title="Presentation mode for projectors (Alt+P)"
-              >
-                present
-              </button>
+              {!ideRestrictions.disableShare && (
+                <button
+                  type="button"
+                  onClick={openShareModal}
+                  disabled={!file}
+                  className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
+                  title="Share a live multi-user room or a static snapshot link (Alt+S)"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                    <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
+                    <circle cx="12" cy="4.5" r="1.75" />
+                    <circle cx="4" cy="8" r="1.75" />
+                    <circle cx="12" cy="11.5" r="1.75" />
+                  </svg>
+                  <span>share</span>
+                </button>
+              )}
+              {!ideRestrictions.disablePresent && (
+                <button
+                  type="button"
+                  onClick={togglePresent}
+                  className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
+                  title="Presentation mode for projectors (Alt+P)"
+                >
+                  present
+                </button>
+              )}
               <a href={ARENA_ORIGIN} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
             </>
           )}
         </span>
       </header>
+
+      {icpcSession && (
+        <IcpcCockpit
+          arenaOrigin={ARENA_ORIGIN}
+          creds={icpcSession}
+          currentCode={file?.code ?? null}
+          currentLanguage={file?.language ?? null}
+          currentFileName={file?.name ?? null}
+          onRestrictionsChange={setIcpcRestrictions}
+          onLoadSample={(input, expected, runNow) => {
+            if (!file) {
+              setNote({ text: "Open or create a file first to run sample tests." });
+              return;
+            }
+            setFiles((prev) => prev.map((f) => (f.id === file.id ? { ...f, input, expected } : f)));
+            setShowExpected(Boolean(expected.trim()));
+            setShowIo(true);
+            setNote({ text: runNow ? "Loaded sample into I/O — running…" : "Loaded sample into I/O." });
+            if (runNow) {
+              void run({ input, expected });
+            }
+          }}
+          onDisconnect={() => {
+            saveIcpcSession(null);
+            setIcpcSession(null);
+          }}
+        />
+      )}
 
       {timerPrompt && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b-2 border-line bg-phosphor/40 px-3 py-1.5 text-sm text-ink">
@@ -1681,13 +1924,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       {note && (
         <div
           role="status"
-          className="fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
+          className="ph-no-capture ph-mask fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
         >
           <span className="min-w-0 flex-1 break-words">{note.text}</span>
-          {note.undoId && (
+          {(note.undoId || note.onUndo) && (
             <button
               type="button"
-              onClick={() => restoreFromTrash(note.undoId!)}
+              onClick={() => {
+                if (note.onUndo) note.onUndo();
+                else if (note.undoId) restoreFromTrash(note.undoId);
+              }}
               className="shrink-0 border-2 border-phosphor px-2 py-0.5 font-mono text-xs font-semibold text-phosphor hover:bg-phosphor hover:text-navy"
             >
               Undo
@@ -1715,8 +1961,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 type="button"
                 autoFocus
                 onClick={() => {
-                  update({ code: starterFor(file.language) });
+                  const targetFile = file;
+                  const prevCode = targetFile.code;
+                  update({ code: starterFor(targetFile.language) });
                   setPendingReset(false);
+                  setNote({
+                    text: `Reset "${targetFile.name || "untitled"}" to starter template.`,
+                    onUndo: () => {
+                      setFiles((fs) => fs.map((f) => (f.id === targetFile.id ? { ...f, code: prevCode } : f)));
+                      setNote({ text: `Reverted "${targetFile.name || "untitled"}" to previous code.` });
+                    },
+                  });
                 }}
                 className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
               >
@@ -1892,27 +2147,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         </div>
       )}
 
-      {pendingDeleteFolder && (
-        <div role="dialog" aria-modal="true" aria-label="Move folder to trash" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setPendingDeleteFolder(null)}>
+      {pendingConfirm && (
+        <div role="dialog" aria-modal="true" aria-label={pendingConfirm.title} className="fixed inset-0 z-[60] grid place-items-center bg-navy/60 p-4" onClick={() => setPendingConfirm(null)}>
           <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
-            <h2 className="font-pixel text-[10px] tracking-widest text-title">MOVE FOLDER TO TRASH?</h2>
-            <p className="mt-3 text-sm leading-relaxed">
-              Move folder <strong className="font-mono">&ldquo;{pendingDeleteFolder}&rdquo;</strong> and all files inside it to Trash?
-            </p>
-            <p className="mt-1.5 text-xs text-ink/75">
-              You can restore the folder and its files together anytime from <strong>Trash</strong>.
-            </p>
+            <h2 className="font-pixel text-[10px] tracking-widest text-title">{pendingConfirm.title}</h2>
+            <p className="mt-3 text-sm leading-relaxed">{pendingConfirm.message}</p>
             <div className="mt-4 flex items-center justify-end gap-2 font-mono text-xs">
-              <button type="button" onClick={() => setPendingDeleteFolder(null)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
+              <button type="button" onClick={() => setPendingConfirm(null)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
                 Cancel
               </button>
               <button
                 type="button"
                 autoFocus
-                onClick={() => moveFolderToTrash(pendingDeleteFolder)}
+                onClick={pendingConfirm.onConfirm}
                 className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
               >
-                Move to trash
+                {pendingConfirm.confirmLabel}
               </button>
             </div>
           </div>
@@ -1985,13 +2235,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onDeleteFolder={deleteFolder}
               onMoveFile={moveFile}
               onDeleteFile={(f) => setPendingDelete(f)}
-              onUpload={() => uploadRef.current?.click()}
-              uploadDisabled={Boolean(activeContest)}
+              onUpload={() => {
+                if (ideRestrictions.disableUpload) {
+                  if (activeContest) enqueueContestEvent("upload_attempt", { reason: "explorer" });
+                  setNote({ text: "File uploads are locked during Contest Mode." });
+                  return;
+                }
+                uploadRef.current?.click();
+              }}
+              uploadDisabled={ideRestrictions.disableUpload}
               onResetFile={() => file && setPendingReset(true)}
               onOpenTrash={() => setShowTrash(true)}
               onCollapse={() => setShowExplorer(false)}
-              explorerTab={explorerTab}
-              onExplorerTabChange={setExplorerTab}
+              explorerTab={ideRestrictions.disableTemplates ? "files" : explorerTab}
+              onExplorerTabChange={(nextTab) => {
+                if (nextTab === "templates" && ideRestrictions.disableTemplates) {
+                  setNote({ text: "Templates are disabled during Contest Mode." });
+                  return;
+                }
+                setExplorerTab(nextTab);
+              }}
               templates={templates}
               currentLanguage={currentLang}
               onSaveAsTemplate={saveAsTemplate}
@@ -2000,6 +2263,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onSetDefaultTemplate={setDefaultTemplate}
               onDeleteTemplate={deleteTemplate}
               onResetBuiltInDefault={resetDefaultTemplate}
+              catNook={
+                cats.active?.spot === "files" ? (
+                  <IdeCatNook
+                    active={cats.active}
+                    onPet={cats.petCat}
+                    onNextTip={cats.nextTip}
+                    onShuffle={cats.shuffleScene}
+                    onDismiss={cats.dismissCat}
+                    onRequestDisable={cats.requestToggle}
+                    onHoverChange={cats.setHovered}
+                  />
+                ) : null
+              }
             />
             <div
               role="separator"
@@ -2096,7 +2372,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </div>
           )}
 
-          <div className="min-h-0 flex-1">
+          <div className="ph-no-capture ph-mask min-h-0 flex-1">
             {file ? (
               <Editor
                 docId={file.id}
@@ -2204,7 +2480,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 rows={6}
                 spellCheck={false}
                 placeholder="what your program reads (stdin)"
-                className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
               />
               {showExpected && (
                 <>
@@ -2217,15 +2493,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     rows={3}
                     spellCheck={false}
                     placeholder="expected output"
-                    className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                    className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
                   />
                 </>
               )}
             </div>
-            <div aria-live="polite" className="min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
+            <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
               <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
               {output}
             </div>
+            {cats.active?.spot === "io" && (
+              <IdeCatNook
+                active={cats.active}
+                onPet={cats.petCat}
+                onNextTip={cats.nextTip}
+                onShuffle={cats.shuffleScene}
+                onDismiss={cats.dismissCat}
+                onRequestDisable={cats.requestToggle}
+                onHoverChange={cats.setHovered}
+              />
+            )}
           </section>
         )}
       </div>
@@ -2245,10 +2532,81 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           <button type="button" onClick={() => setShowTrash(true)} className="ml-auto inline-flex items-center gap-1 hover:underline" title="Open Trash">
             <span>🗑 Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => (duckOpen ? setDuckOpen(false) : openDuck({ buddy: cats.enabled ? "luna" : "quackers" }))}
+            className="inline-flex items-center gap-1 hover:underline"
+            title="Rubber-duck debug your code with Luna, Whiskers, Socks, or Quackers"
+          >
+            <span>🦆 Rubber Duck</span>
+          </button>
+          {cats.hydrated && (
+            <>
+              {cats.enabled && (
+                <button
+                  type="button"
+                  onClick={cats.shuffleScene}
+                  className="inline-flex items-center gap-1 hover:underline"
+                  title="Summon a cat or shuffle a new silly playtime scene"
+                >
+                  <span>🎲 Playtime</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={cats.requestToggle}
+                className="inline-flex items-center gap-1 hover:underline"
+                title={cats.enabled ? "Hide Luna, Whiskers & Socks" : "Invite Luna, Whiskers & Socks back"}
+              >
+                <span>🐾 {cats.enabled ? "Cats" : "Cats off"}</span>
+              </button>
+            </>
+          )}
           <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
           <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
         </footer>
       )}
+      {cats.active?.spot === "walk" && (
+        <IdeCatWalker
+          active={cats.active}
+          onPet={cats.petCat}
+          onNextTip={cats.nextTip}
+          onShuffle={cats.shuffleScene}
+          onDismiss={cats.dismissCat}
+          onRequestDisable={cats.requestToggle}
+          onHoverChange={cats.setHovered}
+        />
+      )}
+      {cats.active?.spot === "error" && (
+        <IdeErrorCat
+          active={cats.active}
+          onPet={cats.petCat}
+          onJumpToError={goTo}
+          onOpenDuck={(cat, context) => openDuck({ buddy: cat, context })}
+          onDismiss={cats.dismissCat}
+          onRequestDisable={cats.requestToggle}
+          onHoverChange={cats.setHovered}
+        />
+      )}
+      {cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && runReaction && (
+        <IdeRunReactionToast
+          key={runReaction.id}
+          reaction={runReaction}
+          onDismiss={dismissRunReaction}
+          onOpenDuck={(buddy) => openDuck({ buddy })}
+        />
+      )}
+      <IdeRubberDuckPanel
+        open={duckOpen}
+        seed={duckSeed}
+        onClose={() => setDuckOpen(false)}
+      />
+      <IdeDisableCatsModal
+        open={cats.confirmOpen}
+        seed={cats.promptSeed}
+        onKeep={cats.cancelDisable}
+        onConfirm={cats.confirmDisable}
+      />
       {showShareModal && (
         <ShareModal
           fileName={file?.name ?? "untitled"}

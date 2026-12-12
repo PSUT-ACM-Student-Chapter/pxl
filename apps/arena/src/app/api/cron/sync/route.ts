@@ -15,6 +15,7 @@ import { purgeExpiredTestAccounts } from "@/lib/test-accounts";
 import { processDueTournamentSlots } from "@/lib/tournaments";
 import { archiveExpiredContestSessions } from "@/lib/ide-contest";
 import { autoSyncActiveWrapped } from "@/lib/wrapped";
+import { isIcpcContestPriorityActive } from "@/lib/icpc";
 
 export const maxDuration = 120;
 
@@ -24,6 +25,11 @@ export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   const auth = request.headers.get("authorization") ?? "";
   if (!secret || !safeEqual(auth, `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
+
+  // Contest Priority Mode: defer heavy background syncs while an ICPC contest is live.
+  if (await isIcpcContestPriorityActive().catch(() => false)) {
+    return Response.json({ ok: true, deferred: "icpc_contest_priority" });
+  }
 
   const started = Date.now();
   const daily = new URL(request.url).searchParams.get("daily") === "1";

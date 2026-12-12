@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
-import { Pxl } from "@/components/Pxl";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { Pxl } from "@/components/Pxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import type { DuelView } from "@/lib/duels";
@@ -162,7 +162,14 @@ export function LiveDuel({
           {me === "a" && (
             <form action={actions.cancel}>
               {hidden("id", view.id)}
-              <button className="btn btn-ghost">CANCEL CHALLENGE</button>
+              <ConfirmButton
+                title="CANCEL CHALLENGE"
+                message={`Cancel your outgoing duel challenge to ${b.handle ?? "your opponent"}?`}
+                confirmLabel="CANCEL CHALLENGE"
+                className="btn btn-ghost"
+              >
+                CANCEL CHALLENGE
+              </ConfirmButton>
             </form>
           )}
         </div>
@@ -210,8 +217,12 @@ export function LiveDuel({
           <form action={actions.resign}>
             {hidden("id", view.id)}
             <ConfirmButton
-              title={started ? "RESIGN DUEL?" : "BACK OUT?"}
-              message={started ? "Resign this duel? It counts as a loss." : "Back out before it starts? (no rating change)"}
+              title={started ? "RESIGN DUEL" : "BACK OUT OF DUEL"}
+              message={
+                started
+                  ? "Resign this duel? It counts as a loss and cannot be undone."
+                  : "Back out before this duel starts? (No rating change.)"
+              }
               confirmLabel={started ? "RESIGN" : "BACK OUT"}
               className="btn btn-danger"
             >

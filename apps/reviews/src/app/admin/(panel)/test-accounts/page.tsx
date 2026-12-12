@@ -34,9 +34,9 @@ export default async function ReviewsTestAccountsPage() {
             <form action={purgeReviewsTestAction}>
               <ConfirmSubmit
                 label="PURGE EXPIRED"
-                title="PURGE EXPIRED ACCOUNTS?"
-                message="Permanently delete all expired ephemeral test accounts and their reactions?"
-                confirmLabel="PURGE"
+                title="PURGE_TEST.EXE"
+                message="Permanently delete all expired test accounts and their sandbox lectures, reviews, and reactions? This cannot be undone."
+                confirmLabel="PURGE EXPIRED"
                 className="btn btn-ghost !px-3 !py-1.5 !text-[10px]"
               />
             </form>
@@ -83,9 +83,9 @@ export default async function ReviewsTestAccountsPage() {
                             <input type="hidden" name="groupId" value={r.testGroupId ?? r.id} />
                             <ConfirmSubmit
                               label="DELETE"
-                              title="DELETE TEST ACCOUNT?"
-                              message={`Delete ephemeral test account "${r.name}" and its sandbox data?`}
-                              confirmLabel="DELETE"
+                              title="DELETE_TEST.EXE"
+                              message={`Permanently delete test account "${r.name}" and all of its sandbox lectures, reviews, and reactions? This cannot be undone.`}
+                              confirmLabel="DELETE TEST ACCOUNT"
                               className="border-2 border-ink bg-signal px-2 py-0.5 text-xs font-bold text-white hover:opacity-90"
                             />
                           </form>

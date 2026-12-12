@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { showUndoToast } from "./UndoToast";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -62,8 +63,8 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
 
   if (state === "unconfigured" || state === "loading") return null;
 
-  async function enable() {
-    if (!publicKey) return;
+  async function enable(): Promise<boolean> {
+    if (!publicKey) return false;
     setBusy(true);
     setMsg(null);
     try {
@@ -71,7 +72,7 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
       if (perm !== "granted") {
         setState(perm === "denied" ? "denied" : "off");
         setMsg("Permission was not granted.");
-        return;
+        return false;
       }
       const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       await navigator.serviceWorker.ready;
@@ -91,8 +92,10 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
       }
       setState("on");
       setMsg("Enabled on this device. You'll receive alerts even when the browser is closed.");
+      return true;
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Couldn't enable push notifications on this browser.");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -115,6 +118,14 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
       }
       setState("off");
       setMsg("Disabled on this device.");
+      showUndoToast({
+        message: "Push notifications disabled on this device.",
+        undoLabel: "RE-ENABLE",
+        onUndo: async () => {
+          const ok = await enable();
+          if (!ok) throw new Error("Couldn't re-enable push notifications.");
+        },
+      });
     } catch {
       setMsg("Couldn't disable push notifications.");
     } finally {

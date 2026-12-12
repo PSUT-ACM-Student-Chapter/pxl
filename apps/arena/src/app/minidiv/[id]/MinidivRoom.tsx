@@ -6,6 +6,7 @@ import { CopyButtonInline } from "./CopyInline";
 import { PlayerBucket } from "./PlayerBucket";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { SubmitButton } from "@/components/SubmitButton";
+import { UndoForm } from "@/components/UndoToast";
 import { hms } from "@/components/format";
 import { Window } from "@/components/Window";
 import type { MinidivView } from "@/lib/minidiv";
@@ -104,18 +105,24 @@ export function MinidivRoom({
               </form>
             )}
             {view.joined && !view.isHost && (
-              <form action={actions.leave}>
+              <UndoForm
+                action={actions.leave}
+                undoAction={actions.join}
+                undoFields={{ id: view.id }}
+                undoMessage={`Left "${view.title}" lobby.`}
+                undoLabel="REJOIN"
+              >
                 {hidden}
                 <button className="btn btn-ghost">LEAVE</button>
-              </form>
+              </UndoForm>
             )}
             {canStart && (
               <form action={actions.forceStart}>
                 {hidden}
                 <ConfirmButton
-                  title="START MINI DIV?"
+                  title="FORCE START MINI DIV"
                   message={`Start "${view.title}" now for the ${view.standings.length} players in the lobby?`}
-                  confirmLabel="START NOW"
+                  confirmLabel="FORCE START"
                   danger={false}
                   className="btn"
                 >
@@ -127,8 +134,8 @@ export function MinidivRoom({
               <form action={actions.cancel}>
                 {hidden}
                 <ConfirmButton
-                  title="CANCEL MINI DIV?"
-                  message="Cancel this Mini Div for everyone?"
+                  title="CANCEL MINI DIV"
+                  message={`Cancel "${view.title}" for everyone? This cannot be undone.`}
                   confirmLabel="CANCEL ROUND"
                   className="btn btn-danger"
                 >

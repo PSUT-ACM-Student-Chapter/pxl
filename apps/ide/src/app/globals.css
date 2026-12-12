@@ -295,13 +295,104 @@ summary.chip::-webkit-details-marker {
   }
 }
 
+/* PXL's cat companions: floating heart, speech bubble & sidebar nook pop-in. */
+.cat-heart {
+  animation: cat-heart-float 1.2s ease-out infinite;
+}
+@keyframes cat-heart-float {
+  0% {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.cat-bubble,
+.cat-nook {
+  animation: cat-bubble-pop 160ms ease-out;
+}
+@keyframes cat-bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.cat-play-hop {
+  display: inline-block;
+  animation: cat-hop 0.9s steps(2) infinite;
+}
+.cat-play-hop-alt {
+  display: inline-block;
+  animation: cat-hop 0.9s steps(2) 0.45s infinite;
+}
+@keyframes cat-hop {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+.cat-toy-bounce {
+  animation: cat-toy 1.1s ease-in-out infinite;
+}
+@keyframes cat-toy {
+  0%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  35% {
+    transform: translate(3px, -5px) rotate(12deg);
+  }
+  70% {
+    transform: translate(-3px, -2px) rotate(-10deg);
+  }
+}
+.cat-laser-dart {
+  animation: cat-laser 1.4s steps(4) infinite;
+}
+@keyframes cat-laser {
+  0% {
+    transform: translate(-4px, 1px);
+  }
+  25% {
+    transform: translate(4px, -3px);
+  }
+  50% {
+    transform: translate(-2px, -4px);
+  }
+  75% {
+    transform: translate(5px, 2px);
+  }
+  100% {
+    transform: translate(-4px, 1px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .blink-slow,
   .live-flash,
   .zzz,
   .blink,
   .pxl-eyes,
-  .pxl-bob {
+  .pxl-bob,
+  .cat-heart,
+  .cat-bubble,
+  .cat-nook,
+  .cat-play-hop,
+  .cat-play-hop-alt,
+  .cat-toy-bounce,
+  .cat-laser-dart {
     animation: none;
   }
 }
@@ -825,3 +916,47 @@ summary.chip::-webkit-details-marker {
   --code-meta: #cb4b16;
   --code-def: #93a1a1;
 }
+
+/* ───────────────────────── ICPC visual alerts (silent-PC fallback) ───────────────────────── */
+@keyframes icpc-edge-flash {
+  0% { opacity: 0; }
+  18% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes icpc-edge-flash-double {
+  0% { opacity: 0; }
+  14% { opacity: 1; }
+  38% { opacity: 0.18; }
+  58% { opacity: 0.95; }
+  100% { opacity: 0; }
+}
+@keyframes icpc-toast-in {
+  0% { opacity: 0; transform: translateX(18px) scale(0.97); }
+  100% { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes icpc-toast-bar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.icpc-edge-flash {
+  animation: icpc-edge-flash 1s ease-out forwards;
+}
+.icpc-edge-flash-double {
+  animation: icpc-edge-flash-double 1.5s ease-out forwards;
+}
+.icpc-toast-in {
+  animation: icpc-toast-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.05) both;
+}
+.icpc-toast-bar {
+  transform-origin: left center;
+  animation: icpc-toast-bar linear forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .icpc-edge-flash,
+  .icpc-edge-flash-double,
+  .icpc-toast-in,
+  .icpc-toast-bar {
+    animation: none !important;
+  }
+}
+

@@ -1,0 +1,44 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { currentUser } from "@/lib/auth";
+import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
+import { verifyProjectorKey } from "@/lib/icpc-projector";
+import { ProjectorScoreboardClient } from "./ProjectorScoreboardClient";
+
+export const metadata: Metadata = { title: "Projector Scoreboard · PXL Arena" };
+
+export default async function IcpcProjectorScoreboardPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ key?: string }>;
+}) {
+  const { slug } = await params;
+  const { key } = await searchParams;
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) notFound();
+
+  const keyValid = verifyProjectorKey(contest.projectorKey, key);
+  if (!keyValid) {
+    const user = await currentUser();
+    const isStaff = await hasAnyIcpcPermission(
+      user,
+      ["icpc.manage", "icpc.judge", "icpc.balloons.run"],
+      contest.id,
+    );
+    if (!isStaff) notFound();
+  }
+
+  return (
+    <ProjectorScoreboardClient
+      slug={contest.slug}
+      title={contest.title}
+      projectorKey={keyValid ? (key ?? null) : null}
+      initialStatus={contest.status}
+      initialFrozen={contest.isFrozen}
+      startsAt={contest.startsAt.toISOString()}
+      endsAt={contest.endsAt.toISOString()}
+    />
+  );
+}

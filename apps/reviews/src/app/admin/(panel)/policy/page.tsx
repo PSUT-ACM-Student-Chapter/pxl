@@ -365,9 +365,9 @@ async function FeaturesTab() {
                         <input type="hidden" name="key" value={def.key} />
                         <ConfirmSubmit
                           label="RESET TO DEFAULT"
-                          title="RESET POLICY?"
-                          message={`Reset "${def.label}" back to its default policy?`}
-                          confirmLabel="RESET"
+                          title="RESET_POLICY.EXE"
+                          message={`Reset the "${def.label}" feature policy back to its built-in default? Any custom mode, schedule, or status message will be cleared.`}
+                          confirmLabel="RESET POLICY"
                           className="btn btn-ghost !px-3 !py-1 !text-[9px]"
                         />
                       </form>
@@ -456,9 +456,9 @@ async function FeaturesTab() {
                   <input type="hidden" name="featureKey" value={o.featureKey} />
                   <ConfirmSubmit
                     label="REMOVE"
-                    title="REMOVE OVERRIDE?"
-                    message={`Remove the ${o.effect.toUpperCase()} override for ${o.actorName} on ${o.featureKey}?`}
-                    confirmLabel="REMOVE"
+                    title="REMOVE_OVERRIDE.EXE"
+                    message={`Remove the ${o.effect.toUpperCase()} override on "${o.featureKey}" for ${o.actorName}? They will fall back to the default feature policy.`}
+                    confirmLabel="REMOVE OVERRIDE"
                     className="btn btn-danger !px-2 !py-1 !text-[8px]"
                   />
                 </form>

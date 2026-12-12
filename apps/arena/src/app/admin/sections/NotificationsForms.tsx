@@ -349,9 +349,9 @@ export function TrackedDiscordInvitesManager({
                             <input type="hidden" name="code" value={inv.code} />
                             <input type="hidden" name="revoke" value="1" />
                             <ConfirmButton
-                              title="REVOKE DISCORD INVITE?"
-                              message={`Revoke "${inv.label}" (${inv.url}) on Discord and remove it from tracking?`}
-                              confirmLabel="REVOKE"
+                              title="REVOKE DISCORD INVITE"
+                              message={`Revoke "${inv.label}" (${inv.url}) on Discord and remove it from tracking? This cannot be undone.`}
+                              confirmLabel="REVOKE INVITE"
                               className="cursor-pointer border-2 border-signal bg-surface px-2 py-1 font-pixel text-[7px] text-signal hover:bg-signal/15"
                             >
                               REVOKE
@@ -474,7 +474,7 @@ export function BroadcastForm({
       const emailWord = forceEmail ? "emails" : "backup emails";
       setPendingBroadcast({
         form,
-        message: `Send this broadcast to "${scope}" now? (${effectiveReach.discord} Discord DMs, ${effectiveReach.emailBackup} ${emailWord})`,
+        message: `Send this broadcast to "${scope}" now? (${effectiveReach.discord} Discord DMs, ${effectiveReach.emailBackup} ${emailWord}). This cannot be undone.`,
       });
       return;
     }
@@ -482,21 +482,20 @@ export function BroadcastForm({
   };
 
   return (
-    <>
-    <ConfirmModal
-      open={pendingBroadcast !== null}
-      title="SEND BROADCAST?"
-      message={pendingBroadcast?.message ?? ""}
-      confirmLabel="SEND NOW"
-      danger={false}
-      onCancel={() => setPendingBroadcast(null)}
-      onConfirm={() => {
-        const f = pendingBroadcast?.form;
-        setPendingBroadcast(null);
-        if (f) startTransition(() => action(f));
-      }}
-    />
     <form onSubmit={onSubmit} className="space-y-3">
+      <ConfirmModal
+        open={pendingBroadcast !== null}
+        title="SEND BROADCAST"
+        message={pendingBroadcast?.message ?? ""}
+        confirmLabel="SEND BROADCAST"
+        onCancel={() => setPendingBroadcast(null)}
+        onConfirm={() => {
+          if (!pendingBroadcast) return;
+          const form = pendingBroadcast.form;
+          setPendingBroadcast(null);
+          startTransition(() => action(form));
+        }}
+      />
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className="label block" htmlFor="bc-scope">Audience</label>
@@ -647,6 +646,5 @@ export function BroadcastForm({
       </div>
       <FormResult state={state} />
     </form>
-    </>
   );
 }

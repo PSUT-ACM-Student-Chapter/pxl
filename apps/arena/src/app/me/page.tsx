@@ -6,10 +6,12 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
+import { CatPreferenceToggle } from "@/components/CatCompanions";
 import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getSetupOrder } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
+import { batchFromStudentEmail } from "@/lib/batch";
 import { problemUrl } from "@/lib/cf";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { emailConfigured } from "@/lib/email";
@@ -135,14 +137,18 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
         )}
       </Window>
     ) : null,
-    settings: (
-      <Window key="settings" title="SETTINGS.CFG" tour="me-settings">
-        <div className="space-y-4">
-          <SettingsForm batch={user.batch} hidden={user.hidden} />
-          <TipsPreferenceToggle />
-        </div>
-      </Window>
-    ),
+    settings: (() => {
+      const inferredBatch = user.batch == null ? batchFromStudentEmail(user.email) : null;
+      return (
+        <Window key="settings" title="SETTINGS.CFG" tour="me-settings">
+          <div className="space-y-4">
+            <SettingsForm batch={user.batch ?? inferredBatch} batchInferred={inferredBatch != null} hidden={user.hidden} />
+            <TipsPreferenceToggle />
+            <CatPreferenceToggle />
+          </div>
+        </Window>
+      );
+    })(),
     notifications: (
       <div key="notifications" id="notifications" className="scroll-mt-20">
         <Window title="NOTIFICATIONS.CFG" tour="me-notifications">
@@ -249,7 +255,14 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
           <button className="btn btn-ghost">⏏ LOG OUT</button>
         </form>
         <form action={logoutEverywhere}>
-          <button className="btn btn-ghost">⏏ LOG OUT EVERYWHERE</button>
+          <ConfirmButton
+            title="LOG OUT EVERYWHERE"
+            message="Sign out of PXL Arena on every browser and device? You will need to sign in again."
+            confirmLabel="LOG OUT EVERYWHERE"
+            className="btn btn-ghost"
+          >
+            ⏏ LOG OUT EVERYWHERE
+          </ConfirmButton>
         </form>
       </div>
     </div>

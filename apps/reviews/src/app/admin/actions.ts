@@ -309,7 +309,7 @@ export async function revokeAccess(formData: FormData) {
 export async function moderateComment(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  const status = z.enum(["visible", "hidden"]).parse(formData.get("status"));
+  const status = z.enum(["visible", "hidden", "held"]).parse(formData.get("status"));
   if (await interceptTestAdmin(me, "moderation", "comment.moderate", `Simulated setting comment ${id} to ${status}`, { id, status })) return;
   const [before] = await db
     .select({ status: reviews.commentStatus, lectureId: reviews.lectureId, title: lectures.title, trainerId: lectures.trainerId })
@@ -318,11 +318,13 @@ export async function moderateComment(formData: FormData) {
     .where(eq(reviews.id, id));
   if (!before) return;
   await db.update(reviews).set({ commentStatus: status }).where(eq(reviews.id, id));
-  // A held comment is approved or kept hidden; a decided one is hidden or un-hidden.
+  // A held comment is approved or kept hidden; a decided one is hidden, un-hidden, or returned to held on undo.
   const action =
-    before.status === "held"
-      ? status === "visible" ? "comment.approve" : "comment.keep_hidden"
-      : status === "visible" ? "comment.unhide" : "comment.hide";
+    status === "held"
+      ? "comment.rehold"
+      : before.status === "held"
+        ? status === "visible" ? "comment.approve" : "comment.keep_hidden"
+        : status === "visible" ? "comment.unhide" : "comment.hide";
   // The comment text is deliberately not copied into the log.
   await audit(asActor("admin", me), action, { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
   revalidatePath(`/admin/lectures/${before.lectureId}`);

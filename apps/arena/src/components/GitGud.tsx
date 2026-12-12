@@ -55,6 +55,7 @@ export function GitGud({
   const [mode, setMode] = useState<"rating" | "letter">("rating");
   const [div, setDiv] = useState<DivisionId>("div2");
   const [letter, setLetter] = useState<Letter>("C");
+  const [confirmAbandon, setConfirmAbandon] = useState(false);
   // BY LETTER picks (PXL rolls one of them at random), remembered in this browser.
   const [picks, setPicks] = useState<Position[]>([]);
   useEffect(() => {
@@ -361,6 +362,21 @@ export function GitGud({
           }}
         />
       </div>
+      <ConfirmModal
+        open={confirmAbandon}
+        title="ABANDON GITGUD"
+        message={
+          combo
+            ? `Abandon this gitgud? Your ${combo}-gitgud combo resets to ×1. This cannot be undone.`
+            : "Abandon this gitgud? This cannot be undone."
+        }
+        confirmLabel="ABANDON"
+        onCancel={() => setConfirmAbandon(false)}
+        onConfirm={() => {
+          setConfirmAbandon(false);
+          run(abandon);
+        }}
+      />
       {/* BY LETTER on a split problem: switch versions freely (not a reroll); GP follows the one you solve. */}
       {quest.versions && quest.versions.length > 1 && (
         <div className="flex flex-wrap gap-3">

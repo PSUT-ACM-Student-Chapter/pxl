@@ -6,6 +6,7 @@ import { deleteLecture, setLectureOpen } from "@/app/lecture-actions";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Meter } from "@/components/Meter";
 import { SubmitButton } from "@/components/SubmitButton";
+import { UndoForm } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
 import { baseUrl } from "@/lib/base-url";
@@ -103,12 +104,18 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
           </p>
           <div className="flex flex-wrap items-end gap-3">
             {open && (
-              <form action={setLectureOpen}>
+              <UndoForm
+                action={setLectureOpen}
+                undoAction={setLectureOpen}
+                undoFields={{ portal, id: lecture.id, isOpen: "true" }}
+                undoMessage="Reviews closed for this lecture."
+                undoLabel="REOPEN"
+              >
                 <input type="hidden" name="portal" value={portal} />
                 <input type="hidden" name="id" value={lecture.id} />
                 <input type="hidden" name="isOpen" value="false" />
                 <SubmitButton className="btn btn-ghost">■ CLOSE NOW</SubmitButton>
-              </form>
+              </UndoForm>
             )}
             {!open && (
               <form action={setLectureOpen}>

@@ -1,0 +1,291 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { isTestUser, requireUser } from "@/lib/auth";
+import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { listRealJudgehosts } from "@/lib/icpc-health";
+import { dateTimeFmt } from "@/components/format";
+import { allQuestions, type FormSchema } from "@/lib/form-schema";
+import { findSessionForTarget } from "@/lib/ide-contest";
+import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
+import { resolveDomjudgeUrl } from "@/lib/judge-auth";
+import { policyForUser } from "@/lib/policy";
+import { vapidPublicKey } from "@/lib/web-push";
+import { AdminContestStudio } from "./AdminContestStudio";
+
+export const metadata: Metadata = { title: "ICPC Contest Studio · PXL Arena" };
+
+function extractFormFields(schema: unknown): Array<{ id: string; label: string }> {
+  if (!schema || typeof schema !== "object") return [];
+  const obj = schema as { sections?: unknown; fields?: unknown };
+  if (Array.isArray(obj.sections)) {
+    return allQuestions(schema as FormSchema).map((q) => ({
+      id: q.id,
+      label: q.label || q.id,
+    }));
+  }
+  if (Array.isArray(obj.fields)) {
+    return obj.fields
+      .filter((f): f is { id: string; label?: string; title?: string } =>
+        Boolean(f && typeof f === "object" && typeof (f as { id?: unknown }).id === "string"),
+      )
+      .map((f) => ({ id: f.id, label: f.label || f.title || f.id }));
+  }
+  return [];
+}
+
+async function loadDomjudgeHealth(
+  domjudgeContestId: string | null,
+  contestStatus: "draft" | "scheduled" | "running" | "ended" | "archived",
+  canGlobalManage: boolean,
+) {
+  const dj = getDomjudgeClient();
+  const djContestId = domjudgeContestId?.trim() || null;
+  const base = {
+    configured: Boolean(dj),
+    ok: false,
+    version: undefined as string | undefined,
+    activeJudgehosts: 0,
+    totalJudgehosts: 0,
+    pendingSubmissions: 0,
+    oldestPendingSec: 0,
+    queueTracked: false,
+    telemetryError: false,
+    pressure: "ok" as "ok" | "tight" | "critical",
+    contestLinkStatus: (djContestId ? "error" : "unlinked") as "unlinked" | "ok" | "not_found" | "error",
+    judgehosts: [] as Array<{
+      hostname: string;
+      enabled: boolean;
+      polltime: number | null;
+      online: boolean;
+    }>,
+    contests: [] as Array<{ id: string; name: string }>,
+    languages: [] as Array<{ id: string; name: string }>,
+    state: null as {
+      started: string | null;
+      ended: string | null;
+      frozen: string | null;
+      thawed: string | null;
+    } | null,
+  };
+  if (!dj) return base;
+  const trackQueue = Boolean(djContestId && contestStatus === "running");
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => reject(new Error("timeout")), 3_000);
+  });
+  timeout.catch(() => {});
+
+  let pingRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.ping>>>;
+  let hostsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getJudgehosts>>>;
+  let contestRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getContestCached>> | null>;
+  let subsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listSubmissionsCached>>>;
+  let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
+  let contestsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listContests>>>;
+  let langsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listLanguages>>>;
+  let stateRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getContestState>>>;
+  try {
+    [pingRes, hostsRes, contestRes, subsRes, judgRes, contestsRes, langsRes, stateRes] = await Promise.allSettled([
+      dj.ping(3_000),
+      dj.getJudgehosts(3_000),
+      djContestId ? dj.getContestCached(djContestId, 10_000, 3_000) : Promise.resolve(null),
+      trackQueue ? Promise.race([dj.listSubmissionsCached(djContestId!, 4_000), timeout]) : Promise.resolve([]),
+      trackQueue ? Promise.race([dj.listJudgementsCached(djContestId!, 4_000), timeout]) : Promise.resolve([]),
+      canGlobalManage && !djContestId ? dj.listContests(3_000) : Promise.resolve([]),
+      djContestId ? dj.listLanguages(djContestId, 3_000) : Promise.resolve([]),
+      djContestId ? dj.getContestState(djContestId, 3_000) : Promise.resolve({}),
+    ]);
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
+
+  if (pingRes.status !== "fulfilled" || !pingRes.value.ok) {
+    return { ...base, pressure: contestStatus === "running" || contestStatus === "scheduled" ? ("critical" as const) : ("ok" as const) };
+  }
+
+  const contestLinkStatus: "unlinked" | "ok" | "not_found" | "error" = !djContestId
+    ? "unlinked"
+    : contestRes.status === "fulfilled"
+      ? "ok"
+      : contestRes.reason instanceof RangeError ||
+          (contestRes.reason instanceof DomjudgeApiError && contestRes.reason.status === 404)
+        ? "not_found"
+        : "error";
+
+  const hostsError = hostsRes.status !== "fulfilled";
+  const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
+  const nowMs = Date.now();
+  const judgehosts = listRealJudgehosts(hosts, nowMs / 1000);
+  const activeJudgehosts = judgehosts.filter((h) => h.online).length;
+  const totalJudgehosts = judgehosts.length;
+
+  let pendingSubmissions = 0;
+  let oldestPendingSec = 0;
+  const queueError =
+    trackQueue &&
+    contestLinkStatus === "ok" &&
+    (subsRes.status !== "fulfilled" || judgRes.status !== "fulfilled");
+  if (trackQueue && subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
+    const latest = latestJudgementsBySubmission(judgRes.value);
+    for (const s of subsRes.value) {
+      const j = latest.get(s.id);
+      if (!j || j.verdict === "PENDING") {
+        pendingSubmissions++;
+        const subMs = Date.parse(s.time);
+        const refMs = j && j.startMs > 0 ? Math.max(Number.isFinite(subMs) ? subMs : 0, j.startMs) : subMs;
+        if (Number.isFinite(refMs) && refMs > 0) {
+          const ageSec = Math.max(0, Math.round((nowMs - refMs) / 1000));
+          if (ageSec > oldestPendingSec) oldestPendingSec = ageSec;
+        }
+      }
+    }
+  }
+
+  const telemetryError = hostsError || queueError;
+  const enforceActiveHosts = contestStatus === "running" || contestStatus === "scheduled";
+  const pressure: "ok" | "tight" | "critical" =
+    (!hostsError && enforceActiveHosts && activeJudgehosts === 0) ||
+    pendingSubmissions >= 20 ||
+    oldestPendingSec >= 60
+      ? "critical"
+      : telemetryError || pendingSubmissions >= 8 || oldestPendingSec >= 20
+        ? "tight"
+        : "ok";
+
+  const contests =
+    contestsRes.status === "fulfilled"
+      ? contestsRes.value.map((c) => ({ id: c.id, name: c.name || c.formal_name || c.id }))
+      : [];
+  const languages =
+    langsRes.status === "fulfilled"
+      ? langsRes.value.map((l) => ({ id: l.id, name: l.name }))
+      : [];
+  const state =
+    djContestId && stateRes.status === "fulfilled"
+      ? {
+          started: stateRes.value.started ?? null,
+          ended: stateRes.value.ended ?? null,
+          frozen: stateRes.value.frozen ?? null,
+          thawed: stateRes.value.thawed ?? null,
+        }
+      : null;
+
+  return {
+    configured: true,
+    ok: true,
+    version: pingRes.value.domjudgeVersion,
+    activeJudgehosts,
+    totalJudgehosts,
+    pendingSubmissions,
+    oldestPendingSec,
+    queueTracked: trackQueue && !queueError,
+    telemetryError,
+    pressure,
+    contestLinkStatus,
+    judgehosts,
+    contests,
+    languages,
+    state,
+  };
+}
+
+function currentServerMs() {
+  return Date.now();
+}
+
+export default async function IcpcAdminStudioPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) notFound();
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
+
+  const [policy, canGlobalManage] = await Promise.all([
+    policyForUser(user),
+    hasIcpcPermission(user, "icpc.manage"),
+  ]);
+  const [data, domjudge, linkedContestMode] = await Promise.all([
+    getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
+    loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
+    findSessionForTarget({ icpcContestId: contest.id }),
+  ]);
+  const serverNowMs = currentServerMs();
+
+  return (
+    <AdminContestStudio
+      contest={{
+        id: contest.id,
+        slug: contest.slug,
+        shortCode: contest.shortCode,
+        title: contest.title,
+        description: contest.description ?? "",
+        status: contest.status,
+        isFrozen: contest.isFrozen,
+        idePolicy: contest.idePolicy,
+        ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
+        judgingMode: contest.judgingMode,
+        blockPostAcSubmissions: contest.blockPostAcSubmissions,
+        contestModeSession: linkedContestMode
+          ? {
+              id: linkedContestMode.id,
+              status: linkedContestMode.status,
+              joinCode: linkedContestMode.joinCode,
+              strictMode: linkedContestMode.strictMode,
+            }
+          : null,
+        submissionCooldownSec: contest.submissionCooldownSec,
+        freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+        announcements: contest.announcements ?? [],
+        projectorKey: contest.projectorKey ?? null,
+        domjudgeContestId: contest.domjudgeContestId?.trim() || null,
+        balloonRules: contest.balloonRules,
+        startsAtIso: contest.startsAt.toISOString(),
+        endsAtIso: contest.endsAt.toISOString(),
+        startsAtLabel: dateTimeFmt.format(contest.startsAt),
+        endsAtLabel: dateTimeFmt.format(contest.endsAt),
+      }}
+      problems={data.problems.map((p) => ({
+        id: p.id,
+        letter: p.letter,
+        title: p.title,
+        domjudgeProblemId: p.domjudgeProblemId ?? null,
+        balloonColor: p.balloonColor,
+        balloonLabel: p.balloonLabel,
+        timeLimitMs: p.timeLimitMs,
+        memoryLimitMb: p.memoryLimitMb,
+        statementVersion: p.statementVersion,
+        hasStatementPdf: Boolean(p.statementPath),
+        samples: p.samples,
+        solutions: p.solutions.map((s) => ({
+          id: s.id,
+          name: s.name,
+          language: s.language,
+          expectedVerdict: s.expectedVerdict,
+          lastVerdict: s.lastVerdict,
+          lastMaxRuntimeMs: s.lastMaxRuntimeMs,
+        })),
+      }))}
+      teams={data.teams.map((t) => ({
+        ...t,
+        lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
+      }))}
+      serverNowMs={serverNowMs}
+      balloonSummary={data.balloonSummary}
+      availableForms={data.availableForms.map((f) => ({
+        id: f.id,
+        title: f.title,
+        category: f.category,
+        fields: extractFormFields(f.schema),
+      }))}
+      domjudge={domjudge}
+      canGlobalManage={canGlobalManage}
+      canOpenDomjudge={!isTestUser(user) && policy.can("judge.access") && Boolean(resolveDomjudgeUrl())}
+      canManageJudgePolicy={policy.can("policy.manage")}
+      pushPublicKey={vapidPublicKey()}
+    />
+  );
+}

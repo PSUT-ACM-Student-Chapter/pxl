@@ -1,16 +1,21 @@
 # Self-hosted Piston code runner for PXL Arena & PXL IDE.
 # Deploy this as a Docker Compose resource inside Coolify on the internal network only
-# (do NOT attach a public domain). Arena connects to it via IDE_RUNNER_URL=http://pxl-piston:2000.
+# (do NOT attach a public domain). Arena connects via IDE_RUNNER_URL=http://piston:2000
+# (or http://pxl-piston:2000 if custom network aliases are preserved).
 #
-# Note: Piston needs `privileged: true` so its internal `isolate` sandbox can create
-# per-job Linux namespaces/cgroups with no network access. Keep this container strictly
-# internal with zero app secrets or database credentials mounted.
+# Note: Piston needs `privileged: true` and `cgroup: private` (do NOT use `cgroup: host`)
+# on a pure cgroup v2 Linux host (`stat -fc %T /sys/fs/cgroup/` == `cgroup2fs`, no
+# `systemd.unified_cgroup_hierarchy=0`). Its entrypoint runs `mkdir isolate/` inside
+# `/sys/fs/cgroup`, so `cgroup: host` creates `/sys/fs/cgroup/isolate/` on the host and
+# crash-loops on every restart with `mkdir: cannot create directory 'isolate/': File exists`.
+# Keep this container strictly internal with zero app secrets or database credentials mounted.
 
 services:
   piston:
     image: ghcr.io/engineer-man/piston:latest
     restart: unless-stopped
     privileged: true
+    cgroup: private
     cpus: "2.0"
     mem_limit: 2g
     pids_limit: 256
@@ -28,6 +33,18 @@ services:
       - PISTON_RUN_MEMORY_LIMIT=1073741824
     expose:
       - "2000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('http').get('http://127.0.0.1:2000/api/v2/runtimes', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       coolify:
         aliases:

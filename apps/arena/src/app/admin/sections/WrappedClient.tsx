@@ -4,6 +4,7 @@ import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
 import type { GuildChannelOption, GuildOption } from "@/lib/wrapped-discord";
 import type { WrappedEditionStatus } from "@/lib/wrapped-types";
 import {
@@ -159,6 +160,7 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
             }
             return res;
           } catch (err) {
+            if (isStaleDeploymentError(err)) throw err;
             if (allowErrorRetry && attempt < 2 && !cancelRef.current) {
               await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
               continue;
@@ -368,6 +370,8 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
       router.refresh();
     } catch (err) {
       if (!mountedRef.current) return;
+      const stale = isStaleDeploymentError(err);
+      if (stale && tryReloadForStaleDeployment()) return;
       setUi((prev) => ({
         ...prev,
         running: false,
@@ -375,7 +379,13 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
         stage: "idle",
         detail: "",
         pct: 0,
-        result: { error: err instanceof Error ? err.message : "Full resync failed." },
+        result: {
+          error: stale
+            ? "A new version of PXL Arena was just deployed — reload the page to continue."
+            : err instanceof Error
+              ? err.message
+              : "Full resync failed.",
+        },
       }));
       router.refresh();
     } finally {
@@ -627,6 +637,8 @@ export function CfRosterImportForm({ year }: { year: number }) {
       if (totalSynced > 0 || totalFailed > 0) router.refresh();
     } catch (err) {
       if (!mountedRef.current) return;
+      const stale = isStaleDeploymentError(err);
+      if (stale && tryReloadForStaleDeployment()) return;
       setCfSyncUi({
         running: false,
         stopping: false,
@@ -635,7 +647,13 @@ export function CfRosterImportForm({ year }: { year: number }) {
         failed: totalFailed,
         remaining,
         total,
-        result: { error: err instanceof Error ? err.message : "Codeforces sync failed." },
+        result: {
+          error: stale
+            ? "A new version of PXL Arena was just deployed — reload the page to continue."
+            : err instanceof Error
+              ? err.message
+              : "Codeforces sync failed.",
+        },
       });
       if (totalSynced > 0 || totalFailed > 0) router.refresh();
     } finally {
@@ -896,6 +914,8 @@ export function DiscordWrappedConfigForm({
       if (batchCount > 0) router.refresh();
     } catch (err) {
       if (!mountedRef.current) return;
+      const stale = isStaleDeploymentError(err);
+      if (stale && tryReloadForStaleDeployment()) return;
       setSyncUi({
         running: false,
         stopping: false,
@@ -904,7 +924,13 @@ export function DiscordWrappedConfigForm({
         totalScanned,
         channelsCompleted,
         channelsTotal,
-        result: { error: err instanceof Error ? err.message : "Discord sync failed." },
+        result: {
+          error: stale
+            ? "A new version of PXL Arena was just deployed — reload the page to continue."
+            : err instanceof Error
+              ? err.message
+              : "Discord sync failed.",
+        },
       });
       if (totalScanned > 0) router.refresh();
     } finally {
