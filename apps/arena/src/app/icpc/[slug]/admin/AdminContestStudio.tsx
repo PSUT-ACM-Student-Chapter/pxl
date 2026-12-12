@@ -30,9 +30,15 @@ import {
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
   updateIcpcContestSettingsAction,
+  updateIcpcExportPolicyAction,
   updateTeamAdjustmentAction,
   updateTeamSeatAction,
 } from "../../actions";
+import {
+  DEFAULT_ICPC_EXPORT_POLICY,
+  type IcpcExportFormat,
+  type IcpcExportPolicy,
+} from "@/lib/icpc-export-formats";
 import { evaluateStudioFlow, type StudioTab } from "@/lib/icpc-studio-flow";
 import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
@@ -171,6 +177,7 @@ export function AdminContestStudio({
   balloonSummary,
   availableForms,
   domjudge,
+  initialExportPolicy = DEFAULT_ICPC_EXPORT_POLICY,
   canGlobalManage,
   canOpenDomjudge = false,
   canManageJudgePolicy = false,
@@ -183,12 +190,36 @@ export function AdminContestStudio({
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
   availableForms: FormOption[];
   domjudge: DomjudgeStatus;
+  initialExportPolicy?: IcpcExportPolicy;
   canGlobalManage: boolean;
   canOpenDomjudge?: boolean;
   canManageJudgePolicy?: boolean;
   pushPublicKey?: string | null;
 }) {
   const [tab, setTab] = useState<StudioTab>("overview");
+  const [exportFormat, setExportFormat] = useState<IcpcExportFormat>("ghost");
+  const [expIncludeUnofficial, setExpIncludeUnofficial] = useState(
+    initialExportPolicy.defaultIncludeUnofficial,
+  );
+  const [expIncludeGuests, setExpIncludeGuests] = useState(initialExportPolicy.defaultIncludeGuests);
+  const [expIncludeDisqualified, setExpIncludeDisqualified] = useState(
+    initialExportPolicy.defaultIncludeDisqualified,
+  );
+  const [exportPermOpen, setExportPermOpen] = useState(false);
+  const [expAllowJudges, setExpAllowJudges] = useState(initialExportPolicy.allowJudges);
+  const [expAllowRunners, setExpAllowRunners] = useState(initialExportPolicy.allowBalloonRunners);
+  const [expAllowParticipants, setExpAllowParticipants] = useState(
+    initialExportPolicy.allowParticipantsAfterEnd,
+  );
+  const [expAllowPublic, setExpAllowPublic] = useState(initialExportPolicy.allowPublicAfterEnd);
+  const [expGrantedEmails, setExpGrantedEmails] = useState(
+    initialExportPolicy.grantedUserEmails.join(", "),
+  );
+  const [expDefUnofficial, setExpDefUnofficial] = useState(
+    initialExportPolicy.defaultIncludeUnofficial,
+  );
+  const [expDefGuests, setExpDefGuests] = useState(initialExportPolicy.defaultIncludeGuests);
+  const [expDefDq, setExpDefDq] = useState(initialExportPolicy.defaultIncludeDisqualified);
   const { mode: flowMode, setMode: setFlowMode, manualChecks, toggleManualCheck } = useStudioFlowPrefs(contest.id);
   const [launchGateOpen, setLaunchGateOpen] = useState(false);
   const [clockTick, setClockTick] = useState<{ baseMs: number; elapsedMs: number }>({
@@ -1697,6 +1728,234 @@ export function AdminContestStudio({
                   <Link href={`/icpc/${contest.slug}/print`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
                     🖨 PRINT PACKETS &amp; PROBLEMS →
                   </Link>
+                  <Link
+                    href={`/icpc/${contest.slug}/resolver`}
+                    className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line sm:col-span-2"
+                  >
+                    🎬 CLOSING-CEREMONY RESOLVER (UNFREEZE ANIMATION) →
+                  </Link>
+                </div>
+
+                {/* Customizable Data Exports (Codeforces Ghost .dat, ICPC XML, JSON, CLICS Event Feed) */}
+                <div className="space-y-3 border-t border-line/25 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-mono text-xs font-bold uppercase text-title">
+                        STANDINGS &amp; RESOLVER EXPORTS
+                      </h3>
+                      <p className="font-term text-sm text-ink/70">
+                        Export for Codeforces Gym ghosts, S4RIS / PC² / ICPC Tools Resolvers, or external scripts.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setExportPermOpen((v) => !v)}
+                      className="font-mono text-xs text-acm underline"
+                    >
+                      {exportPermOpen ? "Hide Export Permissions" : "⚙ Export Permissions"}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Export format"
+                      value={exportFormat}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === "xml" || v === "json" || v === "event-feed" || v === "ghost") {
+                          setExportFormat(v);
+                        }
+                      }}
+                      className="border border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+                    >
+                      <option value="ghost">Ghost .dat (Codeforces / S4RIS / PC²)</option>
+                      <option value="xml">ICPC XML (.xml)</option>
+                      <option value="json">Structured JSON (.json)</option>
+                      <option value="event-feed">CLICS Event Feed (.ndjson)</option>
+                    </select>
+                    <a
+                      href={`/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`}
+                      download
+                      className="btn btn-primary text-xs"
+                    >
+                      ⬇ DOWNLOAD EXPORT
+                    </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const url = `/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`;
+                        try {
+                          const res = await fetch(url, { cache: "no-store" });
+                          if (!res.ok) {
+                            setFlash({ kind: "err", text: `Export failed (HTTP ${res.status}).` });
+                            return;
+                          }
+                          const text = await res.text();
+                          if (!navigator.clipboard?.writeText) {
+                            throw new Error("Clipboard unavailable");
+                          }
+                          await navigator.clipboard.writeText(text);
+                          setFlash({
+                            kind: "ok",
+                            text:
+                              exportFormat === "ghost"
+                                ? "Copied Ghost .dat to clipboard — ready to paste into Codeforces Ghosts."
+                                : `Copied ${exportFormat.toUpperCase()} export to clipboard.`,
+                          });
+                        } catch {
+                          setFlash({
+                            kind: "err",
+                            text: "Could not copy automatically — use DOWNLOAD EXPORT instead.",
+                          });
+                        }
+                      }}
+                      className="btn btn-ghost text-xs"
+                      title="Copy raw export text to clipboard"
+                    >
+                      {exportFormat === "ghost" ? "📋 COPY RAW (CF GHOSTS)" : "📋 COPY RAW"}
+                    </button>
+                  </div>
+
+                  {exportFormat !== "event-feed" && (
+                    <div className="flex flex-wrap items-center gap-4 font-mono text-xs text-ink/80">
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={expIncludeUnofficial}
+                          onChange={(e) => setExpIncludeUnofficial(e.target.checked)}
+                        />
+                        Include Unofficials
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={expIncludeGuests}
+                          onChange={(e) => setExpIncludeGuests(e.target.checked)}
+                        />
+                        Include Guests
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={expIncludeDisqualified}
+                          onChange={(e) => setExpIncludeDisqualified(e.target.checked)}
+                        />
+                        Include Disqualified
+                      </label>
+                    </div>
+                  )}
+
+                  {exportPermOpen && (
+                    <div className="space-y-3 border border-line/40 bg-surface p-4 font-mono text-xs">
+                      <p className="font-bold text-title">WHO CAN DOWNLOAD CONTEST EXPORTS</p>
+                      <p className="text-[11px] text-ink/70">
+                        Contest admins always have access. Participant and public access only unlocks after the contest ends and is unfrozen.
+                      </p>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={expAllowJudges}
+                            onChange={(e) => setExpAllowJudges(e.target.checked)}
+                          />
+                          Judges (anytime)
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={expAllowRunners}
+                            onChange={(e) => setExpAllowRunners(e.target.checked)}
+                          />
+                          Balloon Runners (anytime)
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={expAllowParticipants}
+                            onChange={(e) => setExpAllowParticipants(e.target.checked)}
+                          />
+                          Participants (after end &amp; unfreeze)
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={expAllowPublic}
+                            onChange={(e) => setExpAllowPublic(e.target.checked)}
+                          />
+                          Public (after end &amp; unfreeze)
+                        </label>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block font-bold text-ink/80">
+                          Granted User Emails (comma or newline separated)
+                        </label>
+                        <input
+                          type="text"
+                          value={expGrantedEmails}
+                          onChange={(e) => setExpGrantedEmails(e.target.value)}
+                          placeholder="coach@psut.edu.jo, mc@acm.org"
+                          className="w-full border border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5 border-t border-line/20 pt-2">
+                        <p className="font-bold text-ink/80">DEFAULT EXPORT FILTERS</p>
+                        <div className="flex flex-wrap gap-4">
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={expDefUnofficial}
+                              onChange={(e) => setExpDefUnofficial(e.target.checked)}
+                            />
+                            Default: Unofficials
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={expDefGuests}
+                              onChange={(e) => setExpDefGuests(e.target.checked)}
+                            />
+                            Default: Guests
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={expDefDq}
+                              onChange={(e) => setExpDefDq(e.target.checked)}
+                            />
+                            Default: Disqualified
+                          </label>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() =>
+                          runAction(async () => {
+                            const res = await updateIcpcExportPolicyAction(contest.slug, {
+                              allowJudges: expAllowJudges,
+                              allowBalloonRunners: expAllowRunners,
+                              allowParticipantsAfterEnd: expAllowParticipants,
+                              allowPublicAfterEnd: expAllowPublic,
+                              grantedUserEmails: expGrantedEmails,
+                              defaultIncludeUnofficial: expDefUnofficial,
+                              defaultIncludeGuests: expDefGuests,
+                              defaultIncludeDisqualified: expDefDq,
+                            });
+                            if (res.ok && res.data) {
+                              setExpGrantedEmails(res.data.policy.grantedUserEmails.join(", "));
+                            }
+                            return res;
+                          })
+                        }
+                        className="btn btn-primary text-xs"
+                      >
+                        SAVE EXPORT PERMISSIONS
+                      </button>
+                    </div>
+                  )}
                 </div>
               </section>
             </div>

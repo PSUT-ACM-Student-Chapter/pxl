@@ -828,6 +828,15 @@ export class DomjudgeClient {
     const key = `c:${contestId}:scoreboard:${opts?.publicOnly ? "pub" : "all"}`;
     return this.cache.getOrLoad(key, opts?.ttlMs ?? 3_000, () => this.getScoreboard(contestId, opts));
   }
+
+  /** Fetch the full non-streaming CLICS Event Feed (NDJSON) for the official ICPC Tools Resolver. */
+  async getEventFeedSnapshot(contestId: string, timeoutMs = 20_000): Promise<string> {
+    return this.request<string>(`/contests/${encodeSegment(contestId)}/event-feed?stream=false`, {
+      headers: { Accept: "application/x-ndjson, application/json" },
+      responseType: "text",
+      timeoutMs,
+    });
+  }
 }
 
 /** Build a DOMjudge-safe external team ID (`[a-z0-9_-]`, max 36 chars, never empty). */

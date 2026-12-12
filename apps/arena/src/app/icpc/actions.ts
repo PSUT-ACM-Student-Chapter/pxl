@@ -43,6 +43,8 @@ import {
 import { policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
+import { saveIcpcExportPolicy } from "@/lib/icpc-export-access";
+import { normalizeEmailList, type IcpcExportPolicy } from "@/lib/icpc-export-formats";
 import {
   assignLabSeats,
   extractTeamsFromFormResponses,
@@ -689,6 +691,50 @@ export async function setProjectorKeyAction(
     ok: true,
     message: nextKey ? "Private projector key generated." : "Private projector key revoked.",
     data: { projectorKey: nextKey },
+  };
+}
+
+export async function updateIcpcExportPolicyAction(
+  slug: string,
+  input: {
+    allowJudges: boolean;
+    allowBalloonRunners: boolean;
+    allowParticipantsAfterEnd: boolean;
+    allowPublicAfterEnd: boolean;
+    grantedUserEmails: string;
+    defaultIncludeUnofficial: boolean;
+    defaultIncludeGuests: boolean;
+    defaultIncludeDisqualified: boolean;
+  },
+): Promise<ActionResult<{ policy: IcpcExportPolicy }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  if (!input || typeof input !== "object") {
+    return { ok: false, error: "Invalid export policy payload." };
+  }
+
+  const policy: IcpcExportPolicy = {
+    allowJudges: Boolean(input.allowJudges),
+    allowBalloonRunners: Boolean(input.allowBalloonRunners),
+    allowParticipantsAfterEnd: Boolean(input.allowParticipantsAfterEnd),
+    allowPublicAfterEnd: Boolean(input.allowPublicAfterEnd),
+    grantedUserEmails: normalizeEmailList(input.grantedUserEmails),
+    defaultIncludeUnofficial: Boolean(input.defaultIncludeUnofficial),
+    defaultIncludeGuests: Boolean(input.defaultIncludeGuests),
+    defaultIncludeDisqualified: Boolean(input.defaultIncludeDisqualified),
+  };
+
+  await saveIcpcExportPolicy(contest.id, policy);
+  revalidatePath(`/icpc/${slug}/admin`);
+  return {
+    ok: true,
+    message: "Export permissions and defaults saved.",
+    data: { policy },
   };
 }
 
