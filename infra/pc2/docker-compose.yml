@@ -75,6 +75,9 @@ services:
       - VNC_RESOLUTION=${VNC_RESOLUTION:-1366x800}
     expose:
       - "6080"
+    labels:
+      - "traefik.http.middlewares.pc2-admin-auth.basicauth.users=${PC2_ADMIN_BASIC_AUTH:-}"
+      - "coolify.traefik.middlewares=pc2-admin-auth"
     networks:
       - pc2-web-net
 
