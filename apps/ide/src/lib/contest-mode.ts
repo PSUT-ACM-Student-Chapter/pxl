@@ -178,16 +178,23 @@ export function classifyPasteSource(
   return "external_paste";
 }
 
+/** Cryptographically random 12-char lowercase hex identifier (48 bits). */
+export function randomId(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export function getOrCreateClientInstanceId(): string {
   try {
     let id = localStorage.getItem(CLIENT_INSTANCE_KEY);
     if (!id) {
-      id = `ide-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+      id = `ide-${randomId()}${Date.now().toString(36)}`;
       localStorage.setItem(CLIENT_INSTANCE_KEY, id);
     }
     return id;
   } catch {
-    return `ephemeral-${Math.random().toString(36).slice(2, 10)}`;
+    return `ephemeral-${randomId()}`;
   }
 }
 

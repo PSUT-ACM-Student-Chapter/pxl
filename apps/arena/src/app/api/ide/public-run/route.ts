@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { count, eq, gte, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { db, publicRuns } from "@/db";
@@ -90,7 +91,7 @@ export async function POST(request: Request) {
   // Defer telemetry update + occasional 30-day pruning so the IDE gets its output immediately.
   const finish = async () => {
     await db.update(publicRuns).set({ ok, ms }).where(eq(publicRuns.id, run.id)).catch(() => {});
-    if (Math.random() < 0.02) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
+    if (randomInt(50) === 0) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
   };
   try {
     after(finish);

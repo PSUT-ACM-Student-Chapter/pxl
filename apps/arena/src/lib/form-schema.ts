@@ -432,7 +432,9 @@ export function isValidSlug(slug: string): boolean {
 
 /** Generate a short stable id for sections, blocks, questions and options. */
 export function makeId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 8);
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  const rand = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const time = Date.now().toString(36).slice(-4);
   return `${prefix}_${time}${rand}`;
 }

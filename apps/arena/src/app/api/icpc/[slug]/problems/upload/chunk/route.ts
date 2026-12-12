@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -138,9 +139,14 @@ export async function POST(
 
     const chunkBuf = Buffer.from(await chunk.arrayBuffer());
     // Atomic write-then-rename per chunk index: overlapping retries never yield partial reads.
-    const tmpPath = `${chunkPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-    await fs.writeFile(tmpPath, chunkBuf);
-    await fs.rename(tmpPath, chunkPath);
+    const tmpPath = `${chunkPath}.${process.pid}.${Date.now()}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await fs.writeFile(tmpPath, chunkBuf);
+      await fs.rename(tmpPath, chunkPath);
+    } catch (writeErr) {
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+      throw writeErr;
+    }
   } catch (err) {
     console.error("[icpc] chunk write failed:", err);
     return NextResponse.json(

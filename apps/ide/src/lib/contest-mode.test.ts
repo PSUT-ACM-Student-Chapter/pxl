@@ -6,6 +6,7 @@ import {
   hashClipboardText,
   mergeIdeRestrictions,
   parseArenaAuthHash,
+  randomId,
 } from "./contest-mode";
 
 test("parseArenaAuthHash extracts token and optional join code", () => {
@@ -89,4 +90,12 @@ test("mergeIdeRestrictions combines multiple restriction sources with logical OR
       disablePresent: false,
     },
   );
+});
+
+test("randomId returns lowercase hex of expected length without collisions", () => {
+  const ids = new Set(Array.from({ length: 100 }, () => randomId()));
+  assert.equal(ids.size, 100);
+  for (const id of ids) {
+    assert.match(id, /^[0-9a-f]{12}$/);
+  }
 });
