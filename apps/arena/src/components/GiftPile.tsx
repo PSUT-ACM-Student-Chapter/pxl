@@ -32,12 +32,16 @@ const PILE_CAT_OUTFITS: Record<CatId, CatOutfit> = {
   luna: "scarf",
   whiskers: "beanie",
   socks: "bowtie",
+  mocha: "crown",
+  nova: "halo",
 };
 
 const PILE_TOYS: Record<CatId, CatToyKind> = {
   luna: "yarn",
   whiskers: "laser",
   socks: "fish",
+  mocha: "mouse",
+  nova: "yarn",
 };
 
 interface GiftNudge {

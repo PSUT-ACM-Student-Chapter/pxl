@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
 import { db, trackItems, trackLectureDone, trackProblemChecks, trackProblems, tracks, trackStudents, trackTemplates } from "@/db";
+import { isCatId } from "@/lib/cats";
 import { logAdmin } from "@/lib/admin";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
@@ -68,6 +69,7 @@ const itemSchema = z.object({
   position: z.string().max(10),
   links: z.string().max(6000),
   liveCodeUrl: z.string().trim().max(500),
+  lectureCat: z.string().trim().max(24).optional().default(""),
   reviewUrl: z.string().trim().max(500),
   when: z.string().max(20),
   pinned: z.boolean(),
@@ -92,6 +94,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     position: form.get("position") ?? "",
     links: form.get("links") ?? "",
     liveCodeUrl: form.get("liveCodeUrl") ?? "",
+    lectureCat: form.get("lectureCat") ?? "",
     reviewUrl: form.get("reviewUrl") ?? "",
     when: form.get("when") ?? "",
     pinned: form.get("pinned") === "on",
@@ -114,6 +117,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
   if (d.liveCodeUrl && !liveCodeUrl) return { error: "Live code link must be a valid http(s) URL." };
   const reviewUrl = d.reviewUrl ? safeUrl(d.reviewUrl) : null;
   if (d.reviewUrl && !reviewUrl) return { error: "Review link must be a valid http(s) URL." };
+  const lectureCat = d.kind === "lecture" && isCatId(d.lectureCat) ? d.lectureCat : null;
 
   const posNum = d.position.trim() ? Number(d.position.trim()) : null;
   const position = posNum !== null && Number.isInteger(posNum) && posNum >= 1 && posNum <= 999 ? posNum : null;
@@ -137,6 +141,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     evergreen: d.kind === "resource" ? d.evergreen : false,
     lectureId,
     liveCodeUrl: d.kind === "lecture" ? liveCodeUrl : null,
+    lectureCat,
     reviewUrl: d.kind === "lecture" ? reviewUrl : null,
     links: links.links,
     happensAt,
@@ -561,6 +566,7 @@ export async function cloneFromSemester(_prev: TrainingState, form: FormData): P
         topics: src.topics,
         prepNotes: src.prepNotes,
         liveCodeUrl: src.liveCodeUrl,
+        lectureCat: src.lectureCat,
         links: src.links,
         happensAt: null,
         announcedAt: null,

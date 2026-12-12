@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   CAT_IDS,
   CAT_OUTFIT_IDS,
@@ -11,6 +11,9 @@ import {
   CATS_DISABLED_KEY,
   CATS_PREF_EVENT,
   CATS_SUMMON_EVENT,
+  CATS_WARDROBE_EVENT,
+  CATS_WARDROBE_KEY,
+  isCatId,
   IDLE_TRIGGER_MS,
   INITIAL_RANDOM_MAX_MS,
   INITIAL_RANDOM_MIN_MS,
@@ -30,6 +33,7 @@ import {
   type CatPose,
   type CatTip,
 } from "@/lib/cats";
+import { resolveWardrobeOutfit } from "@/lib/cat-shop";
 import { CatFace, CatSprite, CatToy } from "./CatSprite";
 
 function readDisabled(): boolean {
@@ -849,10 +853,54 @@ const PERCH_OUTFITS: Record<CatId, CatOutfit> = {
   luna: "shades",
   whiskers: "scarf",
   socks: "bowtie",
+  mocha: "crown",
+  nova: "halo",
 };
+
+interface StoredWardrobeState {
+  wardrobe: Record<string, string>;
+  unlockedCats: CatId[];
+}
+
+const DEFAULT_WARDROBE_RAW = "";
+
+function subscribeWardrobe(cb: () => void) {
+  window.addEventListener(CATS_WARDROBE_EVENT, cb);
+  window.addEventListener("storage", cb);
+  return () => {
+    window.removeEventListener(CATS_WARDROBE_EVENT, cb);
+    window.removeEventListener("storage", cb);
+  };
+}
+
+function readWardrobeRaw(): string {
+  try {
+    return localStorage.getItem(CATS_WARDROBE_KEY) ?? DEFAULT_WARDROBE_RAW;
+  } catch {
+    return DEFAULT_WARDROBE_RAW;
+  }
+}
+
+function useCatWardrobe(): StoredWardrobeState {
+  const raw = useSyncExternalStore(subscribeWardrobe, readWardrobeRaw, () => DEFAULT_WARDROBE_RAW);
+  return useMemo(() => {
+    if (!raw) return { wardrobe: {}, unlockedCats: [...CAT_IDS] };
+    try {
+      const parsed = JSON.parse(raw) as { wardrobe?: Record<string, string>; unlockedCats?: unknown[] };
+      const unlocked = Array.isArray(parsed.unlockedCats) ? parsed.unlockedCats.filter(isCatId) : [];
+      return {
+        wardrobe: parsed.wardrobe && typeof parsed.wardrobe === "object" ? parsed.wardrobe : {},
+        unlockedCats: unlocked.length >= CAT_IDS.length ? unlocked : [...CAT_IDS],
+      };
+    } catch {
+      return { wardrobe: {}, unlockedCats: [...CAT_IDS] };
+    }
+  }, [raw]);
+}
 
 export function CatCrewPerch() {
   const { hydrated, enabled } = useCatsPreference();
+  const { wardrobe, unlockedCats } = useCatWardrobe();
   const [petted, setPetted] = useState<CatId | null>(null);
   const [outfits, setOutfits] = useState<Record<CatId, CatOutfit | undefined>>(PERCH_OUTFITS);
   const petTimerRef = useRef<number | null>(null);
@@ -861,12 +909,14 @@ export function CatCrewPerch() {
     if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
   }, []);
 
-  // Randomly swap one kitty's outfit every ~14s so they show off different looks!
+  // Randomly swap one kitty's outfit every ~14s (only for cats set to Auto-swap in wardrobe).
   useEffect(() => {
     if (!hydrated || !enabled) return;
     const timer = window.setInterval(() => {
       if (document.hidden) return;
-      const cat = pickRandomCat();
+      const autoCats = unlockedCats.filter((id) => resolveWardrobeOutfit(wardrobe, id).mode === "random");
+      if (autoCats.length === 0) return;
+      const cat = autoCats[Math.floor(Math.random() * autoCats.length)];
       setOutfits((prev) => {
         const cur = prev[cat];
         const choices: (CatOutfit | undefined)[] = [...CAT_OUTFIT_IDS, undefined].filter((o) => o !== cur);
@@ -874,14 +924,16 @@ export function CatCrewPerch() {
       });
     }, 14_000);
     return () => window.clearInterval(timer);
-  }, [enabled, hydrated]);
+  }, [enabled, hydrated, unlockedCats, wardrobe]);
 
   if (!hydrated || !enabled) return null;
 
   return (
-    <div className="flex items-end justify-center gap-3 pt-1" aria-label="PXL's cat friends: Luna, Whiskers, and Socks">
-      {CAT_IDS.map((id) => {
+    <div className="flex flex-wrap items-end justify-center gap-3 pt-1" aria-label="PXL's cat friends">
+      {unlockedCats.map((id) => {
         const c = CATS[id];
+        const pref = resolveWardrobeOutfit(wardrobe, id);
+        const shownOutfit = pref.mode === "fixed" ? pref.outfit : pref.mode === "none" ? undefined : outfits[id];
         return (
           <button
             key={id}
@@ -890,21 +942,90 @@ export function CatCrewPerch() {
               setPetted(id);
               if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
               petTimerRef.current = window.setTimeout(() => setPetted((cur) => (cur === id ? null : cur)), 1400);
-              setOutfits((prev) => {
-                const cur = prev[id];
-                const choices: (CatOutfit | undefined)[] = [...CAT_OUTFIT_IDS, undefined].filter((o) => o !== cur);
-                return { ...prev, [id]: choices[Math.floor(Math.random() * choices.length)] };
-              });
+              if (pref.mode === "random") {
+                setOutfits((prev) => {
+                  const cur = prev[id];
+                  const choices: (CatOutfit | undefined)[] = [...CAT_OUTFIT_IDS, undefined].filter((o) => o !== cur);
+                  return { ...prev, [id]: choices[Math.floor(Math.random() * choices.length)] };
+                });
+              }
               summonCat(id);
             }}
             className="group flex flex-col items-center gap-0.5 transition-transform hover:-translate-y-1 focus-visible:outline-2 focus-visible:outline-amber"
-            title={`${c.name} (${c.tagline}) — click to say hi & swap outfits!`}
+            title={`${c.name} (${c.tagline}) — click to say hi!`}
           >
-            <CatSprite cat={id} pose={petted === id ? "happy" : "sit"} outfit={outfits[id]} size={58} decorative />
+            <CatSprite cat={id} pose={petted === id ? "happy" : "sit"} outfit={shownOutfit} size={58} decorative />
             <span className="font-mono text-[10px] font-semibold text-ink/65 group-hover:text-ink">{c.name}</span>
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** Trainer-chosen Lecture Friend cat greeting and cheering students on an Arena lecture page. */
+export function LectureFriendCat({
+  cat,
+  finished,
+  solvedCount,
+  totalProblems,
+}: {
+  cat: CatId;
+  finished: boolean;
+  solvedCount: number;
+  totalProblems: number;
+}) {
+  const { hydrated, enabled } = useCatsPreference();
+  const { wardrobe } = useCatWardrobe();
+  const [petted, setPetted] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+  }, []);
+
+  if (!hydrated || !enabled) return null;
+
+  const profile = CATS[cat];
+  const pref = resolveWardrobeOutfit(wardrobe, cat);
+  const outfit = pref.mode === "fixed" ? pref.outfit : pref.mode === "none" ? undefined : PERCH_OUTFITS[cat];
+
+  const line = petted
+    ? `♥ ${PET_LINES[cat][0]}`
+    : finished
+      ? `${profile.name} is so proud — you finished this lecture! Time to flex those skills!`
+      : totalProblems > 0 && solvedCount === totalProblems
+        ? `ALL ${totalProblems} lecture problems solved! ${profile.name} is doing celebratory zoomies!`
+        : totalProblems > 0 && solvedCount > 0
+          ? `${solvedCount}/${totalProblems} problems down! ${profile.name} is cheering you on for the rest!`
+          : `${profile.name} is your trainer's Lecture Friend today — click to pet for good luck!`;
+
+  return (
+    <div className="flex flex-wrap items-center gap-3 border-2 border-line bg-surface px-3 py-2 shadow-[2px_2px_0_0_var(--color-shadow)]">
+      <button
+        type="button"
+        onClick={() => {
+          setPetted(true);
+          if (timerRef.current) window.clearTimeout(timerRef.current);
+          timerRef.current = window.setTimeout(() => setPetted(false), 2200);
+        }}
+        className="shrink-0 cursor-pointer transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-amber"
+        title={`Pet ${profile.name}`}
+        aria-label={`Pet ${profile.name}, this lecture's cat friend`}
+      >
+        <CatSprite cat={cat} pose={petted || finished ? "happy" : "sit"} outfit={outfit} size={56} decorative />
+      </button>
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-pixel text-[9px]" style={{ color: profile.accent }}>
+            {profile.name.toUpperCase()}
+          </span>
+          <span className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink/75">
+            🐾 LECTURE FRIEND
+          </span>
+        </div>
+        <p className="font-mono text-xs text-ink/85">{line}</p>
+      </div>
     </div>
   );
 }
