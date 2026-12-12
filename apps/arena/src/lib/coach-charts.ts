@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, eq, getTableColumns, gte, sql } from "drizzle-orm";
+import { and, asc, count, eq, getTableColumns, gte, isNull, sql } from "drizzle-orm";
 import { coachCharts, coachSubmissions, db, problems, solves } from "@/db";
 import { lockCoaching, pairOfCoach, type Result, type Who } from "./coaching";
 import type { ChartBy, ChartCount, ChartItem, Frame } from "./coach-stats";
@@ -12,7 +12,11 @@ export const MAX_CHARTS = 12;
 
 /** A pair's charts in the coach's order. */
 export async function charts(pairId: string) {
-  return db.select().from(coachCharts).where(eq(coachCharts.coachingId, pairId)).orderBy(asc(coachCharts.position), asc(coachCharts.createdAt));
+  return db
+    .select()
+    .from(coachCharts)
+    .where(and(eq(coachCharts.coachingId, pairId), isNull(coachCharts.deletedAt)))
+    .orderBy(asc(coachCharts.position), asc(coachCharts.createdAt));
 }
 
 /**
@@ -40,7 +44,7 @@ export async function chartData(traineeId: string, since: Date): Promise<{ submi
 
 /** The chart and its pair, if `user` is that pair's current coach. */
 async function chartOfCoach(user: Who, chartId: string) {
-  const [c] = await db.select().from(coachCharts).where(eq(coachCharts.id, chartId));
+  const [c] = await db.select().from(coachCharts).where(and(eq(coachCharts.id, chartId), isNull(coachCharts.deletedAt)));
   return c && (await pairOfCoach(user, c.coachingId)) ? c : null;
 }
 
@@ -51,9 +55,9 @@ export async function addChart(coach: Who, pairId: string, input: { count: Chart
   if (input.by === "test" && input.count !== "submissions" && input.count !== "rejected") return { error: "Failing test only goes with submissions or rejected tries." };
   return db.transaction(async (tx) => {
     await lockCoaching(tx);
-    const [n] = await tx.select({ n: count() }).from(coachCharts).where(eq(coachCharts.coachingId, pairId));
+    const [n] = await tx.select({ n: count() }).from(coachCharts).where(and(eq(coachCharts.coachingId, pairId), isNull(coachCharts.deletedAt)));
     if (n.n >= MAX_CHARTS) return { error: `At most ${MAX_CHARTS} charts: delete one first.` };
-    const last = sql<number>`coalesce((select max(${coachCharts.position}) from ${coachCharts} where ${coachCharts.coachingId} = ${pairId}), 0) + 1`;
+    const last = sql<number>`coalesce((select max(${coachCharts.position}) from ${coachCharts} where ${coachCharts.coachingId} = ${pairId} and ${coachCharts.deletedAt} is null), 0) + 1`;
     await tx.insert(coachCharts).values({ coachingId: pairId, ...input, position: last });
     return { ok: "Chart added." };
   });
@@ -65,7 +69,11 @@ export async function moveChart(coach: Who, chartId: string, by: -1 | 1): Promis
   if (!c) return { error: "Only their current coach can reorder charts." };
   return db.transaction(async (tx) => {
     await lockCoaching(tx);
-    const list = await tx.select({ id: coachCharts.id }).from(coachCharts).where(eq(coachCharts.coachingId, c.coachingId)).orderBy(asc(coachCharts.position), asc(coachCharts.createdAt));
+    const list = await tx
+      .select({ id: coachCharts.id })
+      .from(coachCharts)
+      .where(and(eq(coachCharts.coachingId, c.coachingId), isNull(coachCharts.deletedAt)))
+      .orderBy(asc(coachCharts.position), asc(coachCharts.createdAt));
     const i = list.findIndex((x) => x.id === chartId);
     const j = i + by;
     if (i < 0 || j < 0 || j >= list.length) return { ok: "Moved." };
@@ -76,9 +84,9 @@ export async function moveChart(coach: Who, chartId: string, by: -1 | 1): Promis
   });
 }
 
-/** The current coach deletes a chart. */
+/** The current coach moves a chart to Trash (kept for 30 days). */
 export async function deleteChart(coach: Who, chartId: string): Promise<Result> {
   if (!(await chartOfCoach(coach, chartId))) return { error: "Only their current coach can delete charts." };
-  await db.delete(coachCharts).where(eq(coachCharts.id, chartId));
-  return { ok: "Deleted." };
+  await db.update(coachCharts).set({ deletedAt: new Date() }).where(eq(coachCharts.id, chartId));
+  return { ok: "Moved to Trash." };
 }

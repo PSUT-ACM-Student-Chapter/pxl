@@ -59,3 +59,36 @@ test("mergeWorkspaces uploads local files when cloud workspace is empty", () => 
   assert.deepEqual(merged.files, [localWork]);
   assert.equal(merged.needsUpload, true);
 });
+
+test("mergeWorkspaces syncs trash across devices and does not resurrect restored items", () => {
+  const now = 1_750_000_000_000;
+  const localTrash = [
+    { kind: "file" as const, ...cloudFile, deletedAt: now - 4000 }, // already active in cloud -> should not resurrect into trash
+    { kind: "template" as const, id: "tpl-local", name: "DSU", language: "cpp" as const, code: "// dsu", deletedAt: now - 2000 },
+  ];
+  const cloudTrash = [
+    { kind: "room" as const, id: "room-1", title: "Practice", files: [], deletedAt: now - 1000 },
+  ];
+
+  // Blank second device pulls cloud trash without triggering upload
+  const onBlank = mergeWorkspaces(
+    { files: [blankFile], folders: [], templates: [], trash: [] },
+    { files: [cloudFile], folders: ["dp"], templates: [], trash: cloudTrash, version: 3 },
+    now,
+  );
+  assert.equal(onBlank.trash.length, 1);
+  assert.equal(onBlank.trash[0].id, "room-1");
+  assert.equal(onBlank.needsUpload, false);
+
+  // Device with local trash merges non-conflicting items and schedules upload
+  const merged = mergeWorkspaces(
+    { files: [blankFile], folders: [], templates: [], trash: localTrash },
+    { files: [cloudFile], folders: ["dp"], templates: [], trash: cloudTrash, version: 3 },
+    now,
+  );
+  assert.deepEqual(
+    merged.trash.map((t) => t.id),
+    ["room-1", "tpl-local"],
+  );
+  assert.equal(merged.needsUpload, true);
+});

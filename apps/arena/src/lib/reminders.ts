@@ -292,6 +292,7 @@ async function evalTrackLectureIncomplete(rule: ReminderRuleRow, now: Date, buck
         eq(trackItems.trackSlug, track.slug),
         eq(trackItems.kind, "lecture"),
         eq(trackItems.status, "published"),
+        isNull(trackItems.deletedAt),
         sql`coalesce(${trackItems.announcedAt}, ${trackItems.happensAt}, ${trackItems.updatedAt}) <= ${cutoffIso}::timestamptz`,
       ),
     )
@@ -423,7 +424,10 @@ async function evalTournamentUnregistered(rule: ReminderRuleRow, now: Date, buck
 }
 
 async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise<number> {
-  const [edition] = await db.select().from(hiitEditions).where(eq(hiitEditions.id, rule.scopeId));
+  const [edition] = await db
+    .select()
+    .from(hiitEditions)
+    .where(and(eq(hiitEditions.id, rule.scopeId), isNull(hiitEditions.deletedAt)));
   if (!edition || edition.status !== "active") {
     await disableRule(rule.id);
     return 0;
@@ -432,7 +436,7 @@ async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise
   const days = await db
     .select()
     .from(hiitDays)
-    .where(and(eq(hiitDays.editionId, edition.id), sql`${hiitDays.day} <= ${today}`));
+    .where(and(eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt), sql`${hiitDays.day} <= ${today}`));
   days.sort((a, b) => a.day.localeCompare(b.day));
 
   const todayDay = days.find((d) => d.day === today);
