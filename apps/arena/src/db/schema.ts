@@ -19,7 +19,7 @@ import {
 import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
-import type { FormNudgeRecommendedSnapshot } from "../lib/form-nudge-engine";
+import type { FormNudgeRecommendedSnapshot, FormTeamMemberSnapshot } from "../lib/form-nudge-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
 import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
@@ -1843,6 +1843,54 @@ export const formNudges = pgTable(
   (t) => [
     index("form_nudges_form_time_idx").on(t.formId, t.createdAt),
     index("form_nudges_form_recipient_idx").on(t.formId, t.recipientUserId),
+  ],
+);
+
+/**
+ * Official committee-formed teams created from Form Connect.
+ * Once assigned, members are locked into this team (cannot delete their
+ * form response or leave the team, and are removed from Team Finder / Connect suggestions).
+ */
+export const formTeams = pgTable(
+  "form_teams",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    note: text("note"),
+    source: text("source", { enum: ["auto", "manual", "mixed"] }).notNull().default("manual"),
+    membersSnapshot: jsonb("members_snapshot").$type<FormTeamMemberSnapshot[]>().notNull().default([]),
+    shareEmail: boolean("share_email").notNull().default(true),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("form_teams_form_time_idx").on(t.formId, t.createdAt)],
+);
+
+/**
+ * Membership rows for official committee-formed teams.
+ * Unique on (formId, userId) so a member can belong to at most one formed team per form.
+ */
+export const formTeamMembers = pgTable(
+  "form_team_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => formTeams.id, { onDelete: "cascade" }),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("form_team_members_form_user_idx").on(t.formId, t.userId),
+    index("form_team_members_team_idx").on(t.teamId),
   ],
 );
 

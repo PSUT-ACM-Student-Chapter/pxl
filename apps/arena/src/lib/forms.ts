@@ -9,6 +9,8 @@ import {
   formNudges,
   formResponses,
   forms,
+  formTeamMembers,
+  formTeams,
   formTemplates,
   reminderRules,
   semesters,
@@ -294,8 +296,11 @@ export async function getFormTemplateById(id: string) {
 }
 
 /** Map of userId -> current-semester training track names (ordered by track position). */
-export async function getCurrentSemesterTracksByUser(userIds?: string[]): Promise<Map<string, string[]>> {
-  const [sem] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true)).limit(1);
+export async function getCurrentSemesterTracksByUser(
+  userIds?: string[],
+  executor: Pick<typeof db, "select"> = db,
+): Promise<Map<string, string[]>> {
+  const [sem] = await executor.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true)).limit(1);
   if (!sem) return new Map();
   if (userIds && userIds.length === 0) return new Map();
 
@@ -304,7 +309,7 @@ export async function getCurrentSemesterTracksByUser(userIds?: string[]): Promis
       ? and(eq(trackStudents.semesterId, sem.id), inArray(trackStudents.userId, userIds))
       : eq(trackStudents.semesterId, sem.id);
 
-  const rows = await db
+  const rows = await executor
     .select({
       userId: trackStudents.userId,
       trackName: tracks.name,
@@ -501,29 +506,108 @@ export async function listFormEngagements(formId: string) {
     .orderBy(desc(formEngagements.lastActiveAt));
 }
 
+/** Official committee-formed teams for a form, newest first. */
+export async function listFormTeams(formId: string) {
+  const rows = await db
+    .select({
+      id: formTeams.id,
+      formId: formTeams.formId,
+      name: formTeams.name,
+      note: formTeams.note,
+      source: formTeams.source,
+      membersSnapshot: formTeams.membersSnapshot,
+      shareEmail: formTeams.shareEmail,
+      createdBy: formTeams.createdBy,
+      createdAt: formTeams.createdAt,
+      creatorName: users.name,
+      creatorHandle: users.cfHandle,
+    })
+    .from(formTeams)
+    .leftJoin(users, eq(users.id, formTeams.createdBy))
+    .where(eq(formTeams.formId, formId))
+    .orderBy(desc(formTeams.createdAt));
+
+  return rows;
+}
+
+/** Return the official committee-formed team assigned to a specific user on this form, if any. */
+export async function getUserAssignedFormTeam(formId: string, userId: string) {
+  const [row] = await db
+    .select({
+      id: formTeams.id,
+      name: formTeams.name,
+      note: formTeams.note,
+      source: formTeams.source,
+      membersSnapshot: formTeams.membersSnapshot,
+      shareEmail: formTeams.shareEmail,
+      createdAt: formTeams.createdAt,
+    })
+    .from(formTeamMembers)
+    .innerJoin(formTeams, eq(formTeams.id, formTeamMembers.teamId))
+    .where(and(eq(formTeamMembers.formId, formId), eq(formTeamMembers.userId, userId)))
+    .limit(1);
+
+  if (!row) return null;
+  return row;
+}
+
+/** Map of userId -> assigned official team info for a form (used by Responses, Connect, and Export). */
+export async function getAssignedTeamByUserMap(formId: string) {
+  const rows = await db
+    .select({
+      userId: formTeamMembers.userId,
+      teamId: formTeams.id,
+      teamName: formTeams.name,
+      membersSnapshot: formTeams.membersSnapshot,
+    })
+    .from(formTeamMembers)
+    .innerJoin(formTeams, eq(formTeams.id, formTeamMembers.teamId))
+    .where(eq(formTeamMembers.formId, formId));
+
+  const map = new Map<
+    string,
+    { teamId: string; teamName: string; membersSnapshot: (typeof formTeams.$inferSelect)["membersSnapshot"] }
+  >();
+  for (const r of rows) {
+    map.set(r.userId, {
+      teamId: r.teamId,
+      teamName: r.teamName,
+      membersSnapshot: r.membersSnapshot,
+    });
+  }
+  return map;
+}
+
 /** List respondents who are looking for a team ("solo" or "need_1") on a Team Finder form. */
 export async function listTeamSeekers(
   formId: string,
   options?: { includeTeammateContacts?: boolean },
 ): Promise<TeamSeeker[]> {
   const includeTeammateContacts = Boolean(options?.includeTeammateContacts);
-  const rows = await db
-    .select({
-      id: formResponses.id,
-      userId: formResponses.userId,
-      respondentName: formResponses.respondentName,
-      respondentEmail: formResponses.respondentEmail,
-      answers: formResponses.answers,
-      userName: users.name,
-      userEmail: users.email,
-      userHandle: users.cfHandle,
-      userRating: users.cfRating,
-      userDiscordId: users.discordId,
-    })
-    .from(formResponses)
-    .leftJoin(users, eq(users.id, formResponses.userId))
-    .where(eq(formResponses.formId, formId))
-    .orderBy(desc(formResponses.submittedAt));
+  const [rows, assignedMembers] = await Promise.all([
+    db
+      .select({
+        id: formResponses.id,
+        userId: formResponses.userId,
+        respondentName: formResponses.respondentName,
+        respondentEmail: formResponses.respondentEmail,
+        answers: formResponses.answers,
+        userName: users.name,
+        userEmail: users.email,
+        userHandle: users.cfHandle,
+        userRating: users.cfRating,
+        userDiscordId: users.discordId,
+      })
+      .from(formResponses)
+      .leftJoin(users, eq(users.id, formResponses.userId))
+      .where(eq(formResponses.formId, formId))
+      .orderBy(desc(formResponses.submittedAt)),
+    db
+      .select({ userId: formTeamMembers.userId })
+      .from(formTeamMembers)
+      .where(eq(formTeamMembers.formId, formId)),
+  ]);
+  const assignedUserIds = new Set(assignedMembers.map((m) => m.userId));
 
   // Collect Member 2 student IDs / handles for pairs so we can enrich their profiles in one filtered query.
   const rawEntries: {
@@ -535,6 +619,7 @@ export async function listTeamSeekers(
   }[] = [];
 
   for (const r of rows) {
+    if (r.userId && assignedUserIds.has(r.userId)) continue;
     const rawStatus = r.answers[TEAM_FINDER_STATUS_KEY];
     let status: "solo" | "need_1" | null =
       rawStatus === "solo" || rawStatus === "need_1" ? rawStatus : null;
@@ -557,11 +642,11 @@ export async function listTeamSeekers(
   // Resolve teammates from users table using a targeted SQL filter (never a full table scan).
   const userBySid = new Map<
     string,
-    { name: string; email: string; cfHandle: string | null; cfRating: number | null; discordId: string | null }
+    { id: string; name: string; email: string; cfHandle: string | null; cfRating: number | null; discordId: string | null }
   >();
   const userByHandle = new Map<
     string,
-    { name: string; email: string; cfHandle: string | null; cfRating: number | null; discordId: string | null }
+    { id: string; name: string; email: string; cfHandle: string | null; cfRating: number | null; discordId: string | null }
   >();
 
   const wantedSids = [
@@ -589,6 +674,7 @@ export async function listTeamSeekers(
     const wantedHandleSet = new Set(wantedHandles);
     const matchedUsers = await db
       .select({
+        id: users.id,
         name: users.name,
         email: users.email,
         cfHandle: users.cfHandle,
@@ -621,6 +707,7 @@ export async function listTeamSeekers(
       const matched =
         (m2Sid ? userBySid.get(m2Sid) : undefined) ??
         (m2Handle ? userByHandle.get(m2Handle.toLowerCase()) : undefined);
+      if (matched && assignedUserIds.has(matched.id)) continue;
       teammate = {
         name: matched?.name ?? m2Name ?? "Teammate",
         studentId: includeTeammateContacts ? m2Sid : null,
@@ -754,7 +841,7 @@ export async function activeFormBanner(
       : eq(formResponses.userId, viewer.id)
     : null;
 
-  const [counts, userSubs] = await Promise.all([
+  const [counts, userSubs, userTeamAssignments] = await Promise.all([
     db
       .select({ formId: formResponses.formId, n: count() })
       .from(formResponses)
@@ -766,10 +853,19 @@ export async function activeFormBanner(
           .from(formResponses)
           .where(and(inArray(formResponses.formId, eligibleIds), userMatchCondition))
       : Promise.resolve([]),
+    viewer
+      ? db
+          .select({ formId: formTeamMembers.formId })
+          .from(formTeamMembers)
+          .where(and(inArray(formTeamMembers.formId, eligibleIds), eq(formTeamMembers.userId, viewer.id)))
+      : Promise.resolve([]),
   ]);
 
   const countMap = new Map(counts.map((c) => [c.formId, c.n]));
-  const submittedSet = new Set(userSubs.map((s) => s.formId));
+  const submittedSet = new Set([
+    ...userSubs.map((s) => s.formId),
+    ...userTeamAssignments.map((a) => a.formId),
+  ]);
 
   const candidates = eligible.filter((f) => {
     if (submittedSet.has(f.id)) return false;

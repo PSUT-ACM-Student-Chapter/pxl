@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildFormedTeamBody,
+  buildFormedTeamTitle,
   buildNudgeBody,
   buildNudgeTitle,
   cfRatingBadge,
@@ -9,6 +11,7 @@ import {
   extractCandidateStudentId,
   formatActivityLabel,
   inferBatchYear,
+  nextDefaultTeamName,
   pairKey,
   rankRecommendations,
   resolveCandidateTeamStatus,
@@ -420,3 +423,67 @@ test("resolveCandidateTeamStatus ignores free-text team names, estimateAnswerPar
     inferred: false,
   });
 });
+
+test("buildFormedTeamTitle and buildFormedTeamBody format official locked team notifications", () => {
+  assert.equal(buildFormedTeamTitle("PSUT ICPC Qualifiers", "Team Alpha"), "Team Assigned: Team Alpha · PSUT ICPC Qualifiers");
+  assert.equal(buildFormedTeamTitle("PSUT ICPC Qualifiers", ""), "Team Assigned · PSUT ICPC Qualifiers");
+
+  const body = buildFormedTeamBody({
+    formTitle: "PSUT ICPC Qualifiers",
+    teamName: "Team Alpha",
+    recipientName: "Zaid Mansour",
+    teammates: [
+      {
+        userId: "u2",
+        name: "Sara Khoury",
+        studentId: "20240222",
+        handle: "sara_cf",
+        rating: 1350,
+        batch: 2024,
+        tracks: ["Intermediate"],
+        email: "20240222@std.psut.edu.jo",
+      },
+      {
+        userId: null,
+        name: "Omar Ali",
+        studentId: "20240333",
+        handle: null,
+        rating: null,
+        batch: 2024,
+        tracks: [],
+      },
+    ],
+    customNote: "Meet in Lab 3 at 10 AM.",
+    shareEmail: true,
+  });
+
+  assert.ok(body.includes('Hey Zaid! You have been officially assigned to team "Team Alpha" for "PSUT ICPC Qualifiers"'));
+  assert.ok(body.includes("Sara Khoury (ID 20240222) @sara_cf · CF 1350 · Intermediate · Batch 2024 — 20240222@std.psut.edu.jo"));
+  assert.ok(body.includes("Omar Ali (ID 20240333) · Batch 2024"));
+  assert.ok(body.includes("Committee note: Meet in Lab 3 at 10 AM."));
+
+  const withoutEmail = buildFormedTeamBody({
+    formTitle: "PSUT ICPC Qualifiers",
+    teamName: "Team Alpha",
+    recipientName: "Zaid Mansour",
+    teammates: [
+      {
+        userId: "u2",
+        name: "Sara Khoury",
+        handle: "sara_cf",
+        rating: 1350,
+        batch: 2024,
+        tracks: [],
+        email: "20240222@std.psut.edu.jo",
+      },
+    ],
+    shareEmail: false,
+  });
+  assert.ok(!withoutEmail.includes("20240222@std.psut.edu.jo"));
+
+  assert.equal(nextDefaultTeamName([]), "Team #1");
+  assert.equal(nextDefaultTeamName(["Team #1", "Team #2"]), "Team #3");
+  assert.equal(nextDefaultTeamName(["Team #2"]), "Team #3");
+  assert.equal(nextDefaultTeamName(["Alpha", "Beta"]), "Team #3");
+});
+

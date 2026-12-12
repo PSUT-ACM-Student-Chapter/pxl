@@ -16,6 +16,7 @@ import {
   listFormEngagements,
   listFormNudgeContext,
   listFormResponses,
+  listFormTeams,
   listTeamSeekers,
   requireFormManager,
 } from "@/lib/forms";
@@ -49,13 +50,14 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     ? (nudgesPolicy.message || formsPolicy.message || "Form connection nudges are currently in read-only mode by policy.")
     : null;
 
-  const [responses, engagements, teamSeekers, nudgeCtx, notifyCfg, nowMs] = await Promise.all([
+  const [responses, engagements, teamSeekers, nudgeCtx, formedTeams, notifyCfg, nowMs] = await Promise.all([
     listFormResponses(form.id),
     listFormEngagements(form.id),
     form.schema.teamFinder?.enabled ? listTeamSeekers(form.id, { includeTeammateContacts: true }) : Promise.resolve([]),
     nudgesVisible
       ? listFormNudgeContext(form.id)
       : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),
+    nudgesVisible ? listFormTeams(form.id) : Promise.resolve([]),
     nudgesVisible ? getNotifyConfig() : Promise.resolve({ discordInviteUrl: null }),
     serverNow(),
   ]);
@@ -99,6 +101,14 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     nowMs,
   });
 
+  // Map users already locked into an official committee-formed team
+  const assignedTeamByUserId = new Map<string, string>();
+  for (const t of formedTeams) {
+    for (const m of t.membersSnapshot) {
+      if (m.userId) assignedTeamByUserId.set(m.userId, t.name);
+    }
+  }
+
   // Count how many nudges each user has already received in this form
   const nudgeCountByUser = new Map<string, number>();
   for (const n of nudgeCtx.nudges) {
@@ -129,6 +139,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       partySize: enrich?.partySize ?? 1,
       hasTeamStructure: analytics.hasTeamStructure,
     });
+    const assignedTeamName = assignedTeamByUserId.get(r.userId) ?? null;
     respondentCandidates.push({
       userId: r.userId,
       name: r.userName ?? r.respondentName ?? "Member",
@@ -148,9 +159,10 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       submittedLabel: dateTimeFmt.format(r.submittedAt),
       answers: r.answers,
       nudgeCount: nudgeCountByUser.get(r.userId) ?? 0,
-      teamStatus: teamInfo.teamStatus,
+      teamStatus: assignedTeamName ? "full" : teamInfo.teamStatus,
       partySize: teamInfo.partySize,
-      lookingForTeammates: teamInfo.lookingForTeammates,
+      lookingForTeammates: assignedTeamName ? false : teamInfo.lookingForTeammates,
+      assignedTeamName,
     });
   }
 
@@ -158,6 +170,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     .filter((u) => !seenRespondents.has(u.id))
     .map((u) => {
       const resolvedBatch = inferBatchYear(u.batch, u.email);
+      const assignedTeamName = assignedTeamByUserId.get(u.id) ?? null;
       return {
         userId: u.id,
         name: u.name,
@@ -177,6 +190,9 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
         submittedLabel: null,
         answers: {},
         nudgeCount: nudgeCountByUser.get(u.id) ?? 0,
+        ...(assignedTeamName
+          ? { teamStatus: "full" as const, lookingForTeammates: false, assignedTeamName }
+          : {}),
       };
     });
 
@@ -196,6 +212,18 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     senderName: n.senderName,
     senderHandle: n.senderHandle,
     createdLabel: dateTimeFmt.format(n.createdAt),
+  }));
+
+  const serializedFormedTeams = formedTeams.map((t) => ({
+    id: t.id,
+    name: t.name,
+    note: t.note,
+    source: t.source,
+    membersSnapshot: t.membersSnapshot,
+    shareEmail: t.shareEmail,
+    creatorName: t.creatorName,
+    creatorHandle: t.creatorHandle,
+    createdLabel: dateTimeFmt.format(t.createdAt),
   }));
 
   const submittedUserIds = new Set(responses.map((r) => r.userId).filter((id): id is string => Boolean(id)));
@@ -289,6 +317,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
           directory: directoryCandidates,
           publicResponseCount,
           nudges: serializedNudges,
+          formedTeams: serializedFormedTeams,
           discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
         }}
       />

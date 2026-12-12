@@ -18,6 +18,7 @@ import {
   findResponseMentioningStudentId,
   formAcceptingState,
   getFormBySlug,
+  getUserAssignedFormTeam,
   listTeamSeekers,
   listUserFormNudges,
   listUserFormResponses,
@@ -65,12 +66,21 @@ export default async function FormViewPage({
   const now = new Date(await serverNow());
   const state = formAcceptingState(form, responseCount, now);
   const nudgesFeature = await checkFeature("form_nudges");
-  const [userResponses, receivedNudges] = user
+  const [userResponses, receivedNudges, assignedTeam] = user
     ? await Promise.all([
         listUserFormResponses(form.id, user.id),
         nudgesFeature.visible ? listUserFormNudges(form.id, user.id) : Promise.resolve([]),
+        getUserAssignedFormTeam(form.id, user.id),
       ])
-    : [[], []];
+    : ([
+        [],
+        [],
+        null,
+      ] as [
+        Awaited<ReturnType<typeof listUserFormResponses>>,
+        Awaited<ReturnType<typeof listUserFormNudges>>,
+        Awaited<ReturnType<typeof getUserAssignedFormTeam>>,
+      ]);
   const existingResponse = userResponses[0] ?? null;
   const canEditExisting = Boolean(
     existingResponse &&
@@ -86,14 +96,14 @@ export default async function FormViewPage({
       ? existingResponse.answers[TEAM_FINDER_STATUS_KEY]
       : deriveTeamFinderStatusFromMode(existingResponse.answers.q_mode)
     : null;
-  const userLookingForTeam = existingTfStatus === "solo" || existingTfStatus === "need_1";
+  const userLookingForTeam = !assignedTeam && (existingTfStatus === "solo" || existingTfStatus === "need_1");
   const canViewTeamFinder = Boolean(form.schema.teamFinder?.enabled && (isManager || userLookingForTeam));
   const viewerStudentId = user ? extractStudentIdFromEmail(user.email) : null;
-  const shouldTrackOpen = Boolean(user && state.open && (!existingResponse || form.allowMultiple) && !isEditing);
+  const shouldTrackOpen = Boolean(user && state.open && !assignedTeam && (!existingResponse || form.allowMultiple) && !isEditing);
   const [engagement, teamSeekers, listedByTeammate] = await Promise.all([
     shouldTrackOpen && user ? recordFormOpen(form.id, user.id, allQuestions(form.schema).length) : Promise.resolve(null),
     canViewTeamFinder ? listTeamSeekers(form.id, { includeTeammateContacts: isManager }) : Promise.resolve([]),
-    !existingResponse && viewerStudentId && user
+    !existingResponse && !assignedTeam && viewerStudentId && user
       ? findResponseMentioningStudentId(form.id, form.schema, viewerStudentId, user.id)
       : Promise.resolve(null),
   ]);
@@ -124,6 +134,117 @@ export default async function FormViewPage({
               ▤ RESPONSES
             </Link>
           </div>
+        </div>
+      )}
+
+      {/* Official Committee-Formed Team (Locked) */}
+      {assignedTeam && user && (
+        <div className="mx-auto max-w-2xl">
+          <Window title="🔒 YOUR OFFICIAL ASSIGNED TEAM">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="bg-navy px-2 py-0.5 font-pixel text-[8px] text-paper">
+                    OFFICIAL TEAM
+                  </span>
+                  <span className="bg-phosphor px-2 py-0.5 font-pixel text-[8px] text-navy">
+                    LOCKED BY COMMITTEE
+                  </span>
+                </div>
+                <span className="text-[11px] text-ink/65">
+                  Assigned {dateTimeFmt.format(assignedTeam.createdAt)}
+                </span>
+              </div>
+
+              <div>
+                <h2 className="font-pixel text-sm leading-relaxed text-title">{assignedTeam.name}</h2>
+                <p className="mt-1 text-xs text-ink/80">
+                  The committee has officially formed and locked your team for <strong>{form.title}</strong>. Reach out
+                  to your teammates below to coordinate — you can still edit your response if needed, while your team
+                  assignment stays locked.
+                </p>
+              </div>
+
+              {assignedTeam.note && (
+                <p className="whitespace-pre-line border-l-4 border-acm bg-panel/55 px-3 py-2 text-xs text-ink">
+                  <strong className="font-semibold text-title">Committee note:</strong> {assignedTeam.note}
+                </p>
+              )}
+
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {assignedTeam.membersSnapshot.map((member, idx) => {
+                  const isMe = Boolean(member.userId && member.userId === user.id);
+                  const badge = cfRatingBadge(member.rating);
+                  return (
+                    <div
+                      key={member.userId ?? `${member.name}-${idx}`}
+                      className={`space-y-1.5 border-2 p-3 text-xs ${
+                        isMe ? "border-acm bg-sky/20" : "border-ink/20 bg-surface"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-semibold text-title">
+                          {member.handle ? (
+                            <Link href={`/u/${member.handle}`} className="hover:text-acm">
+                              {member.name}
+                            </Link>
+                          ) : (
+                            member.name
+                          )}
+                          {isMe && <span className="ml-1 text-[10px] text-acm-dark">(You)</span>}
+                        </span>
+                        {member.handle && (
+                          <Link href={`/u/${member.handle}`} className="text-acm-dark hover:underline">
+                            @{member.handle} →
+                          </Link>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {member.studentId && (
+                          <span className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono text-[10px] font-semibold text-title">
+                            ID {member.studentId}
+                          </span>
+                        )}
+                        <span className={`px-1.5 py-0.5 font-pixel text-[7px] ${badge.cls}`}>{badge.label}</span>
+                        {member.tracks.map((t) => (
+                          <span key={t} className="bg-grape/15 px-1.5 py-0.5 text-[11px] font-medium text-grape">
+                            {t}
+                          </span>
+                        ))}
+                        {member.batch != null && (
+                          <span className="bg-panel px-1.5 py-0.5 text-[11px] text-ink/80">
+                            Batch {member.batch}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                        {member.discordId && (
+                          <a
+                            href={`https://discord.com/users/${member.discordId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="border border-line/40 bg-panel px-1.5 py-0.5 font-semibold text-title hover:bg-sky/30"
+                          >
+                            💬 Discord ↗
+                          </a>
+                        )}
+                        {assignedTeam.shareEmail && member.email && (
+                          <a
+                            href={`mailto:${member.email}`}
+                            className="font-medium text-acm-dark underline hover:text-acm"
+                          >
+                            ✉ {member.email}
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </Window>
         </div>
       )}
 
@@ -299,15 +420,21 @@ export default async function FormViewPage({
                     ← ALL FORMS
                   </Link>
                 </div>
-                <ConfirmActionButton
-                  action={deleteOwnResponseAction}
-                  fields={{ responseId: existingResponse.id }}
-                  label="DELETE MY RESPONSE"
-                  confirmTitle="DELETE SUBMISSION"
-                  confirmLabel="DELETE MY RESPONSE"
-                  confirmText={`Delete your submission for "${form.title}"? Your answers will be permanently removed${state.open ? " and you can submit again while the form is open" : ""}.`}
-                  danger
-                />
+                {assignedTeam ? (
+                  <span className="border-2 border-line/40 bg-panel px-2.5 py-1 font-pixel text-[8px] text-ink/75">
+                    🔒 LOCKED TO TEAM
+                  </span>
+                ) : (
+                  <ConfirmActionButton
+                    action={deleteOwnResponseAction}
+                    fields={{ responseId: existingResponse.id }}
+                    label="DELETE MY RESPONSE"
+                    confirmTitle="DELETE SUBMISSION"
+                    confirmLabel="DELETE MY RESPONSE"
+                    confirmText={`Delete your submission for "${form.title}"? Your answers will be permanently removed${state.open ? " and you can submit again while the form is open" : ""}.`}
+                    danger
+                  />
+                )}
               </div>
             </div>
           </Window>
@@ -365,15 +492,21 @@ export default async function FormViewPage({
                       <span className="font-pixel text-[8px] text-title">
                         SUBMISSION #{userResponses.length - idx} · {dateTimeFmt.format(r.submittedAt).toUpperCase()}
                       </span>
-                      <ConfirmActionButton
-                        action={deleteOwnResponseAction}
-                        fields={{ responseId: r.id }}
-                        label="DELETE"
-                        confirmTitle="DELETE SUBMISSION"
-                        confirmLabel="DELETE SUBMISSION"
-                        confirmText={`Delete your submission from ${dateTimeFmt.format(r.submittedAt)}? This cannot be undone.`}
-                        danger
-                      />
+                      {assignedTeam ? (
+                        <span className="border border-line/40 bg-panel px-2 py-0.5 font-pixel text-[7px] text-ink/75">
+                          🔒 LOCKED
+                        </span>
+                      ) : (
+                        <ConfirmActionButton
+                          action={deleteOwnResponseAction}
+                          fields={{ responseId: r.id }}
+                          label="DELETE"
+                          confirmTitle="DELETE SUBMISSION"
+                          confirmLabel="DELETE SUBMISSION"
+                          confirmText={`Delete your submission from ${dateTimeFmt.format(r.submittedAt)}? This cannot be undone.`}
+                          danger
+                        />
+                      )}
                     </div>
                     <dl className="grid gap-2 sm:grid-cols-2">
                       {allQuestions(form.schema)
@@ -419,6 +552,34 @@ export default async function FormViewPage({
                 </a>
                 <Link href="/forms" className="btn btn-ghost">
                   ← BACK TO FORMS
+                </Link>
+              </div>
+            </div>
+          </Window>
+        </div>
+      ) : assignedTeam && !isEditing ? (
+        <div className="mx-auto max-w-2xl">
+          <Window title="REGISTRATION COMPLETE ✔">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
+                <span className="bg-phosphor px-2 py-0.5 font-pixel text-[8px] text-navy">TEAM LOCKED</span>
+              </div>
+              <h1 className="font-pixel text-base leading-relaxed text-title">{form.title}</h1>
+              <EventMetaStrip eventDetails={form.schema.eventDetails} closesAt={form.closesAt} now={now} />
+              <p className="text-sm text-ink/85">
+                You are officially registered as part of team <strong>{assignedTeam.name}</strong> above — you
+                don&apos;t need to submit this form again.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {canEditExisting && (
+                  <Link href={`${formPath}?edit=1`} className="btn !px-3 !py-1.5 !text-[9px]">
+                    ✎ EDIT MY RESPONSE
+                  </Link>
+                )}
+                <CopyShareButton path={formPath} />
+                <Link href="/forms" className="chip text-xs">
+                  ← ALL FORMS
                 </Link>
               </div>
             </div>

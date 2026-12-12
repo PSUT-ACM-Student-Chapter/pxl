@@ -1,7 +1,7 @@
 "use server";
 
 import { randomUUID } from "node:crypto";
-import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
@@ -12,6 +12,8 @@ import {
   formNudges,
   formResponses,
   forms,
+  formTeamMembers,
+  formTeams,
   formTemplates,
   reminderRules,
   users,
@@ -19,14 +21,18 @@ import {
 import { logAdmin } from "@/lib/admin";
 import { currentUser, requireUser } from "@/lib/auth";
 import {
+  buildFormedTeamBody,
+  buildFormedTeamTitle,
   buildNudgeBody,
   buildNudgeTitle,
   estimateAnswerPartySize,
   extractCandidateStudentId,
   formHasTeamStructure,
   inferBatchYear,
+  nextDefaultTeamName,
   resolveCandidateTeamStatus,
   type FormNudgeRecommendedSnapshot,
+  type FormTeamMemberSnapshot,
   type NudgeMode,
   type NudgeSource,
 } from "@/lib/form-nudge-engine";
@@ -35,6 +41,7 @@ import {
   deriveTeamFinderStatusFromMode,
   describeDeadline,
   detectFlowIssues,
+  extractStudentIdFromEmail,
   FORM_ACCESS,
   FORM_CATEGORIES,
   FORM_STATUSES,
@@ -400,7 +407,10 @@ export async function deleteResponseAction(formData: FormData) {
     .returning({ id: formResponses.id, respondentEmail: formResponses.respondentEmail });
   if (removed) {
     await logAdmin(actor, "form.response.delete", slug || removed.id, removed.respondentEmail ?? "anonymous");
-    if (slug) revalidatePath(`/forms/${slug}/responses`);
+    if (slug) {
+      revalidatePath(`/forms/${slug}`);
+      revalidatePath(`/forms/${slug}/responses`);
+    }
     revalidatePath("/forms");
   }
 }
@@ -419,6 +429,16 @@ export async function deleteOwnResponseAction(formData: FormData) {
       .limit(1);
 
     if (!target) return null;
+
+    // Serialize with formTeamFromConnectAction / submitFormResponseAction on this form.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${target.formId}))`);
+
+    const [assignedLock] = await tx
+      .select({ id: formTeamMembers.id })
+      .from(formTeamMembers)
+      .where(and(eq(formTeamMembers.formId, target.formId), eq(formTeamMembers.userId, user.id)))
+      .limit(1);
+    if (assignedLock) return null;
 
     await tx
       .delete(formResponses)
@@ -762,6 +782,20 @@ export async function submitFormResponseAction(
     // Serialize concurrent submissions to this form so maxResponses, allowMultiple, and unique fields are race-free.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${form.id}))`);
 
+    if (user && !isEdit) {
+      const [assignedLock] = await tx
+        .select({ id: formTeamMembers.id })
+        .from(formTeamMembers)
+        .where(and(eq(formTeamMembers.formId, form.id), eq(formTeamMembers.userId, user.id)))
+        .limit(1);
+      if (assignedLock) {
+        return {
+          ok: false as const,
+          error: "You have been assigned to an official team by the committee. You can edit your existing response, or contact an organizer for team changes.",
+        };
+      }
+    }
+
     const [{ n }] = await tx
       .select({ n: count() })
       .from(formResponses)
@@ -1034,6 +1068,21 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
     return { ok: false, error: "No valid recipients found." };
   }
 
+  // Never nudge members who are already locked into an official formed team on this form.
+  const lockedMembers = await db
+    .select({ userId: formTeamMembers.userId, teamName: formTeams.name })
+    .from(formTeamMembers)
+    .innerJoin(formTeams, eq(formTeams.id, formTeamMembers.teamId))
+    .where(and(eq(formTeamMembers.formId, form.id), inArray(formTeamMembers.userId, allInvolvedIds)));
+  if (lockedMembers.length > 0) {
+    const first = lockedMembers[0];
+    const who = userMap.get(first.userId)?.name ?? "A selected member";
+    return {
+      ok: false,
+      error: `${who} is already locked into official team "${first.teamName}".`,
+    };
+  }
+
   // Enforce full-team exclusion and combined partySize headcount cap on team forms.
   if (hasTeamForm) {
     const partySizeByUser = new Map<string, number>();
@@ -1214,6 +1263,458 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
       throttled: totalThrottled,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Official Committee-Formed Teams (Form & Lock Team from Connect)
+// ---------------------------------------------------------------------------
+
+const formTeamSchema = z.object({
+  formId: uuid,
+  source: z.enum(["auto", "manual", "mixed"]),
+  memberUserIds: z.array(uuid).min(2, "Pick at least 2 people to form a team.").max(6, "A team can have at most 6 members."),
+  teamName: z.string().trim().max(80, "Keep the team name under 80 characters.").optional(),
+  customNote: z.string().trim().max(1000, "Keep the note under 1,000 characters.").optional(),
+  shareEmail: z.boolean().default(true),
+});
+
+export type FormTeamFromConnectInput = {
+  formId: string;
+  source: NudgeSource;
+  memberUserIds: string[];
+  teamName?: string;
+  customNote?: string;
+  shareEmail?: boolean;
+};
+
+export type FormTeamFromConnectResult =
+  | {
+      ok: true;
+      teamId: string;
+      teamName: string;
+      memberCount: number;
+      notifiedCount: number;
+      delivered: { inApp: number; discord: number; email: number };
+    }
+  | { ok: false; error: string };
+
+/**
+ * Officially form and lock a team from Form Connect.
+ * Persists the team in `form_teams` + `form_team_members` (locking members' responses
+ * and removing them from Team Finder / Connect suggestions), and automatically notifies
+ * every Arena member (including resolved Member 2 pair partners) via In-App + Forced Email + Discord DM.
+ */
+export async function formTeamFromConnectAction(input: FormTeamFromConnectInput): Promise<FormTeamFromConnectResult> {
+  const actor = await requireFormManager();
+  const [formsGate, nudgesGate] = await Promise.all([
+    guardFeatureWrite("forms"),
+    guardFeatureWrite("form_nudges"),
+  ]);
+  if (!formsGate.ok) return { ok: false, error: formsGate.error };
+  if (!nudgesGate.ok) return { ok: false, error: nudgesGate.error };
+
+  const parsed = formTeamSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "Check your team selection and try again." };
+  }
+  const data = parsed.data;
+
+  const selectedIds = [...new Set(data.memberUserIds)];
+  if (selectedIds.length < 2) {
+    return { ok: false, error: "Select at least 2 distinct people to form a team." };
+  }
+
+  type ArenaMemberRow = {
+    id: string;
+    name: string;
+    email: string;
+    cfHandle: string | null;
+    cfRating: number | null;
+    batch: number | null;
+    discordId: string | null;
+  };
+
+  const txResult = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${data.formId}))`);
+
+    const [form] = await tx
+      .select({ id: forms.id, slug: forms.slug, title: forms.title, schema: forms.schema })
+      .from(forms)
+      .where(and(eq(forms.id, data.formId), isNull(forms.deletedAt)));
+    if (!form) return { ok: false as const, error: "This form no longer exists." };
+
+    const hasTeamForm = formHasTeamStructure(form.schema);
+    const maxConnections = hasTeamForm ? resolveTeamPolicy(form.schema.teamFinder).maxTeamSize : 6;
+    if (hasTeamForm && maxConnections < 2) {
+      return { ok: false as const, error: "This form is configured for solo-only participation (max team size is 1)." };
+    }
+    if (selectedIds.length > maxConnections) {
+      return {
+        ok: false as const,
+        error: `This form allows at most ${maxConnections} members per team.`,
+      };
+    }
+
+    const [selectedUsers, recentFormResponses, existingTeamRows] = await Promise.all([
+      tx
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          cfHandle: users.cfHandle,
+          cfRating: users.cfRating,
+          batch: users.batch,
+          discordId: users.discordId,
+        })
+        .from(users)
+        .where(and(inArray(users.id, selectedIds), eq(users.banned, false))),
+      tx
+        .select({ userId: formResponses.userId, answers: formResponses.answers })
+        .from(formResponses)
+        .where(and(eq(formResponses.formId, form.id), inArray(formResponses.userId, selectedIds)))
+        .orderBy(desc(formResponses.submittedAt)),
+      tx.select({ name: formTeams.name }).from(formTeams).where(eq(formTeams.formId, form.id)),
+    ]);
+
+    const userMap = new Map(selectedUsers.map((u) => [u.id, u]));
+    const orderedSelected = selectedIds
+      .map((id) => userMap.get(id))
+      .filter((u): u is ArenaMemberRow => Boolean(u));
+    if (orderedSelected.length < 2) {
+      return { ok: false as const, error: "At least 2 active Arena members are required to form a team." };
+    }
+
+    const answersByUser = new Map<string, FormAnswers>();
+    for (const r of recentFormResponses) {
+      if (r.userId && !answersByUser.has(r.userId)) {
+        answersByUser.set(r.userId, r.answers);
+      }
+    }
+
+    // Validate full-team exclusion and collect any Member 2 pair partners from `need_1` submissions.
+    const pairPartnersRaw: {
+      submitterId: string;
+      m2Name: string | null;
+      m2Sid: string | null;
+      m2Handle: string | null;
+    }[] = [];
+
+    for (const u of orderedSelected) {
+      const ans = answersByUser.get(u.id);
+      if (!ans) continue;
+      if (hasTeamForm) {
+        const status = resolveCandidateTeamStatus({
+          schema: form.schema,
+          answers: ans,
+          partySize: estimateAnswerPartySize(ans, form.schema),
+          hasTeamStructure: true,
+        });
+        if (!status.lookingForTeammates || status.teamStatus === "full") {
+          return {
+            ok: false as const,
+            error: `${u.name} is already on a full or non-seeking team and cannot be reassigned.`,
+          };
+        }
+        if (status.teamStatus === "need_1" || status.partySize === 2) {
+          const m2Name = typeof ans.q_m2_name === "string" && ans.q_m2_name.trim() ? ans.q_m2_name.trim() : null;
+          const m2Sid = typeof ans.q_m2_sid === "string" && ans.q_m2_sid.trim() ? ans.q_m2_sid.trim() : null;
+          const m2Handle =
+            typeof ans.q_m2_cf === "string" && ans.q_m2_cf.trim()
+              ? ans.q_m2_cf.trim().replace(/^@/, "")
+              : null;
+          if (m2Name || m2Sid || m2Handle) {
+            pairPartnersRaw.push({ submitterId: u.id, m2Name, m2Sid, m2Handle });
+          }
+        }
+      }
+    }
+
+    // Resolve any Member 2 pair partners against Arena accounts so they are locked & notified too.
+    const partnerBySid = new Map<string, ArenaMemberRow>();
+    const partnerByHandle = new Map<string, ArenaMemberRow>();
+    if (pairPartnersRaw.length > 0) {
+      const wantedSids = [
+        ...new Set(pairPartnersRaw.filter((p) => p.m2Sid && /^\d{7,10}$/.test(p.m2Sid)).map((p) => p.m2Sid!)),
+      ];
+      const wantedHandles = [
+        ...new Set(pairPartnersRaw.filter((p) => p.m2Handle).map((p) => p.m2Handle!.toLowerCase())),
+      ];
+      const predicates = [
+        ...(wantedHandles.length > 0 ? [inArray(users.cfHandleLower, wantedHandles)] : []),
+        ...wantedSids.map((sid) => ilike(users.email, `%${sid}%`)),
+      ];
+      if (predicates.length > 0) {
+        const wantedSidSet = new Set(wantedSids);
+        const wantedHandleSet = new Set(wantedHandles);
+        const matched = await tx
+          .select({
+            id: users.id,
+            name: users.name,
+            email: users.email,
+            cfHandle: users.cfHandle,
+            cfHandleLower: users.cfHandleLower,
+            cfRating: users.cfRating,
+            batch: users.batch,
+            discordId: users.discordId,
+          })
+          .from(users)
+          .where(and(eq(users.banned, false), or(...predicates)));
+        for (const m of matched) {
+          const sid = extractStudentIdFromEmail(m.email);
+          if (sid && wantedSidSet.has(sid)) partnerBySid.set(sid, m);
+          if (m.cfHandleLower && wantedHandleSet.has(m.cfHandleLower)) partnerByHandle.set(m.cfHandleLower, m);
+        }
+      }
+    }
+
+    // Build unified list of Arena members + any non-Arena Member 2 snapshots.
+    const arenaMembers: ArenaMemberRow[] = [...orderedSelected];
+    const arenaMemberIds = new Set(arenaMembers.map((u) => u.id));
+    const externalSnapshots: FormTeamMemberSnapshot[] = [];
+
+    const newPartnerIds: string[] = [];
+    for (const p of pairPartnersRaw) {
+      const matched =
+        (p.m2Sid ? partnerBySid.get(p.m2Sid) : undefined) ??
+        (p.m2Handle ? partnerByHandle.get(p.m2Handle.toLowerCase()) : undefined);
+      if (matched) {
+        if (!arenaMemberIds.has(matched.id)) {
+          arenaMemberIds.add(matched.id);
+          arenaMembers.push(matched);
+          newPartnerIds.push(matched.id);
+        }
+      } else {
+        const inferred = inferBatchYear(null, null, p.m2Sid ? { q_sid: p.m2Sid } : undefined);
+        externalSnapshots.push({
+          userId: null,
+          name: p.m2Name ?? "Teammate",
+          ...(p.m2Sid ? { studentId: p.m2Sid } : {}),
+          handle: p.m2Handle,
+          rating: null,
+          batch: inferred.batch,
+          tracks: [],
+        });
+      }
+    }
+
+    // Fetch & validate form responses for newly discovered Member 2 partners so full/non-seeking teams aren't bypassed.
+    if (newPartnerIds.length > 0) {
+      const partnerResponses = await tx
+        .select({ userId: formResponses.userId, answers: formResponses.answers })
+        .from(formResponses)
+        .where(and(eq(formResponses.formId, form.id), inArray(formResponses.userId, newPartnerIds)))
+        .orderBy(desc(formResponses.submittedAt));
+      for (const r of partnerResponses) {
+        if (r.userId && !answersByUser.has(r.userId)) {
+          answersByUser.set(r.userId, r.answers);
+        }
+      }
+      if (hasTeamForm) {
+        for (const pid of newPartnerIds) {
+          const ans = answersByUser.get(pid);
+          if (!ans) continue;
+          const status = resolveCandidateTeamStatus({
+            schema: form.schema,
+            answers: ans,
+            partySize: estimateAnswerPartySize(ans, form.schema),
+            hasTeamStructure: true,
+          });
+          if (!status.lookingForTeammates || status.teamStatus === "full") {
+            const who = arenaMembers.find((u) => u.id === pid)?.name ?? "A pair teammate";
+            return {
+              ok: false as const,
+              error: `${who} is already on a full or non-seeking team and cannot be reassigned.`,
+            };
+          }
+        }
+      }
+    }
+
+    const totalHeadcount = arenaMembers.length + externalSnapshots.length;
+    if (hasTeamForm && totalHeadcount > maxConnections) {
+      return {
+        ok: false as const,
+        error: `Selected parties total ${totalHeadcount} people, which exceeds this form's max team size (${maxConnections}).`,
+      };
+    }
+
+    // Ensure none of the resolved Arena members are already locked into another official team on this form.
+    const allArenaIds = arenaMembers.map((u) => u.id);
+    const alreadyAssigned = await tx
+      .select({ userId: formTeamMembers.userId, teamName: formTeams.name })
+      .from(formTeamMembers)
+      .innerJoin(formTeams, eq(formTeams.id, formTeamMembers.teamId))
+      .where(and(eq(formTeamMembers.formId, form.id), inArray(formTeamMembers.userId, allArenaIds)));
+
+    if (alreadyAssigned.length > 0) {
+      const first = alreadyAssigned[0];
+      const who = arenaMembers.find((u) => u.id === first.userId)?.name ?? "A selected member";
+      return {
+        ok: false as const,
+        error: `${who} is already locked into team "${first.teamName}". Dissolve that team first if you want to reassign them.`,
+      };
+    }
+
+    const tracksByUser = await getCurrentSemesterTracksByUser(allArenaIds, tx);
+    const membersSnapshot: FormTeamMemberSnapshot[] = [
+      ...arenaMembers.map((u) => {
+        const ans = answersByUser.get(u.id);
+        const sid = extractCandidateStudentId(u.email, ans);
+        const resolvedBatch = inferBatchYear(u.batch, u.email, ans).batch;
+        return {
+          userId: u.id,
+          name: u.name,
+          ...(sid ? { studentId: sid } : {}),
+          handle: u.cfHandle,
+          rating: u.cfRating,
+          batch: resolvedBatch,
+          tracks: tracksByUser.get(u.id) ?? [],
+          ...(data.shareEmail ? { email: u.email } : {}),
+          ...(u.discordId ? { discordId: u.discordId } : {}),
+        };
+      }),
+      ...externalSnapshots,
+    ];
+
+    const finalTeamName = data.teamName?.trim() || nextDefaultTeamName(existingTeamRows.map((r) => r.name));
+
+    const [createdTeam] = await tx
+      .insert(formTeams)
+      .values({
+        formId: form.id,
+        name: finalTeamName,
+        note: data.customNote?.trim() || null,
+        source: data.source,
+        membersSnapshot,
+        shareEmail: data.shareEmail,
+        createdBy: actor.id,
+      })
+      .returning({ id: formTeams.id, name: formTeams.name });
+
+    await tx.insert(formTeamMembers).values(
+      allArenaIds.map((userId) => ({
+        teamId: createdTeam.id,
+        formId: form.id,
+        userId,
+      })),
+    );
+
+    return {
+      ok: true as const,
+      form,
+      team: createdTeam,
+      arenaMembers,
+      membersSnapshot,
+    };
+  });
+
+  if (!txResult.ok) return txResult;
+
+  const { form, team, arenaMembers, membersSnapshot } = txResult;
+  const title = buildFormedTeamTitle(form.title, team.name);
+  const memberKey = arenaMembers.map((u) => u.id).sort().join(",");
+  const dedupeBucket = Math.floor(Date.now() / 300_000); // 5-minute idempotency window
+
+  // Inform every resolved Arena member via In-App notification + Forced Email + Discord DM (if linked).
+  const deliveries = await Promise.all(
+    arenaMembers.map(async (member) => {
+      const teammates = membersSnapshot.filter((m) => m.userId !== member.id);
+      const body = buildFormedTeamBody({
+        formTitle: form.title,
+        teamName: team.name,
+        teammates,
+        recipientName: member.name,
+        customNote: data.customNote,
+        shareEmail: data.shareEmail,
+      });
+
+      return notifyMany([member.id], {
+        category: "events",
+        title,
+        body,
+        url: `/forms/${form.slug}`,
+        actorId: actor.id,
+        forceEmail: true,
+        dedupeKey: `form-team:${form.id}:${member.id}:${memberKey}:${dedupeBucket}`,
+      });
+    }),
+  );
+
+  let notifiedCount = 0;
+  let totalInApp = 0;
+  let totalDiscord = 0;
+  let totalEmail = 0;
+  for (const d of deliveries) {
+    if (d.reached > 0) notifiedCount++;
+    totalInApp += d.inApp;
+    totalDiscord += d.discord;
+    totalEmail += d.email;
+  }
+
+  await logAdmin(
+    actor,
+    "form.team.create",
+    form.slug,
+    `"${team.name}" (${membersSnapshot.length} members, ${data.source})`,
+  );
+
+  revalidatePath(`/forms/${form.slug}/responses`);
+  revalidatePath(`/forms/${form.slug}`);
+  revalidatePath("/forms");
+
+  return {
+    ok: true,
+    teamId: team.id,
+    teamName: team.name,
+    memberCount: membersSnapshot.length,
+    notifiedCount,
+    delivered: {
+      inApp: totalInApp,
+      discord: totalDiscord,
+      email: totalEmail,
+    },
+  };
+}
+
+/** Dissolve an official committee-formed team, unlocking its members' responses and returning them to Team Finder. */
+export async function dissolveFormTeamAction(
+  formId: string,
+  teamId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const actor = await requireFormManager();
+  const [formsGate, nudgesGate] = await Promise.all([
+    guardFeatureWrite("forms"),
+    guardFeatureWrite("form_nudges"),
+  ]);
+  if (!formsGate.ok) return { ok: false, error: formsGate.error };
+  if (!nudgesGate.ok) return { ok: false, error: nudgesGate.error };
+
+  const parsedForm = uuid.safeParse(formId);
+  const parsedTeam = uuid.safeParse(teamId);
+  if (!parsedForm.success || !parsedTeam.success) {
+    return { ok: false, error: "Invalid team ID." };
+  }
+
+  const [form] = await db
+    .select({ id: forms.id, slug: forms.slug })
+    .from(forms)
+    .where(and(eq(forms.id, parsedForm.data), isNull(forms.deletedAt)));
+  if (!form) return { ok: false, error: "Form not found." };
+
+  const [removed] = await db
+    .delete(formTeams)
+    .where(and(eq(formTeams.id, parsedTeam.data), eq(formTeams.formId, form.id)))
+    .returning({ id: formTeams.id, name: formTeams.name });
+
+  if (!removed) return { ok: false, error: "That team no longer exists." };
+
+  await logAdmin(actor, "form.team.dissolve", form.slug, `Dissolved "${removed.name}"`);
+
+  revalidatePath(`/forms/${form.slug}/responses`);
+  revalidatePath(`/forms/${form.slug}`);
+  revalidatePath("/forms");
+
+  return { ok: true };
 }
 
 const draftAnswerValueSchema = z.union([
