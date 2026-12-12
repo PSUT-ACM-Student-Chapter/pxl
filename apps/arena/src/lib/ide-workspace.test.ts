@@ -138,6 +138,27 @@ test("mergeLegacyArenaData imports legacy code_files into Arena Archive and pres
   assert.equal(rerun.importedTemplatesCount, 0);
 });
 
+test("parseWorkspacePayload sanitizes file timers and trash entries", () => {
+  const now = Date.now();
+  const res = parseWorkspacePayload({
+    files: [
+      { id: "f1", name: "main", language: "cpp", code: "// hi", timer: { ms: 12_345.9, since: now - 5000 } },
+      { id: "f2", name: "zero", language: "cpp", code: "// hi", timer: { ms: 0, since: null } },
+    ],
+    trash: [
+      { id: "t1", name: "deleted.cpp", language: "cpp", code: "// old", deletedAt: now - 1000, timer: { ms: 5000, since: null } },
+      { id: "t-old", name: "expired.cpp", language: "cpp", code: "// gone", deletedAt: now - 31 * 86_400_000 },
+    ],
+  });
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.deepEqual(res.data.files[0].timer, { ms: 12_345, since: Math.floor(now - 5000) });
+  assert.equal(res.data.files[1].timer, undefined);
+  assert.equal(res.data.trash.length, 1);
+  assert.equal(res.data.trash[0].id, "t1");
+  assert.deepEqual(res.data.trash[0].timer, { ms: 5000, since: null });
+});
+
 test("normalizeFolderPath strips leading/trailing slashes and dot-only segments", () => {
   assert.equal(normalizeFolderPath("/a//b/"), "a/b");
   assert.equal(normalizeFolderPath("..."), undefined);

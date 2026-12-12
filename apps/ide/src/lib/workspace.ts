@@ -1,4 +1,4 @@
-import { isLanguage, LIMITS, TEMPLATES, type Language } from "./ide";
+import { isLanguage, LIMITS, TEMPLATES, type Language, type TimerState } from "./ide";
 
 // Flat internal file storage with virtual folder hierarchy, logical ordering,
 // open-tab tracking, and multi-template management for PXL IDE.
@@ -29,6 +29,8 @@ export type IdeFile = {
   updatedAt?: number;
   /** Newest-first per-file code snapshots (auto, run, before template/reset/restore, sync conflicts). */
   history?: IdeFileRevision[];
+  /** Synced per-file stopwatch state (accumulated ms + running start timestamp). */
+  timer?: TimerState;
 };
 
 export type TrashedFile = IdeFile & { deletedAt: number };
@@ -307,4 +309,126 @@ export function mergeHistories(
     if (deduped.length >= MAX_REVISIONS_PER_FILE) break;
   }
   return deduped.length ? deduped : undefined;
+}
+
+export function sanitizeFileTimer(raw: unknown): TimerState | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const t = raw as Record<string, unknown>;
+  const ms = typeof t.ms === "number" && Number.isFinite(t.ms) && t.ms >= 0 ? Math.floor(t.ms) : null;
+  if (ms === null) return undefined;
+  const since =
+    t.since === null
+      ? null
+      : typeof t.since === "number" && Number.isFinite(t.since) && t.since > 0
+        ? Math.floor(t.since)
+        : null;
+  if (ms === 0 && since === null) return undefined;
+  return { ms, since };
+}
+
+export type WorkspaceBackupData = {
+  files: IdeFile[];
+  folders: string[];
+  templates: IdeTemplate[];
+  trash: TrashedFile[];
+};
+
+/** Serialize the full IDE workspace into a portable JSON backup string. */
+export function exportWorkspaceBackup(data: WorkspaceBackupData, now = Date.now()): string {
+  return JSON.stringify(
+    {
+      format: "pxl-ide-workspace",
+      version: 1,
+      exportedAt: new Date(now).toISOString(),
+      files: data.files,
+      folders: data.folders,
+      templates: data.templates,
+      trash: data.trash,
+    },
+    null,
+    2,
+  );
+}
+
+/** Parse and sanitize an imported workspace JSON backup file. */
+export function parseWorkspaceBackup(
+  rawText: string,
+  now = Date.now(),
+): { ok: true; data: WorkspaceBackupData } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "File is not valid JSON." };
+  }
+  if (!parsed || typeof parsed !== "object") return { ok: false, error: "Invalid workspace backup file." };
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.files)) return { ok: false, error: "Backup file is missing a files list." };
+
+  const parseFile = (item: unknown): IdeFile | null => {
+    if (!item || typeof item !== "object") return null;
+    const f = item as Record<string, unknown>;
+    const id = typeof f.id === "string" && f.id.trim() ? f.id.trim().slice(0, 64) : "";
+    const name = typeof f.name === "string" && f.name.trim() ? f.name.trim().slice(0, 64) : "untitled";
+    const language: Language = isLanguage(f.language) ? f.language : "cpp";
+    const code = typeof f.code === "string" ? f.code.slice(0, LIMITS.codeChars) : "";
+    const input = typeof f.input === "string" ? f.input.slice(0, LIMITS.inputChars) : "";
+    const expected = typeof f.expected === "string" ? f.expected.slice(0, LIMITS.inputChars) : "";
+    if (!id) return null;
+    const folder = normalizeFolder(typeof f.folder === "string" ? f.folder : undefined);
+    const updatedAt = typeof f.updatedAt === "number" && Number.isFinite(f.updatedAt) && f.updatedAt > 0 ? Math.floor(f.updatedAt) : undefined;
+    const history = sanitizeFileHistory(f.history, language);
+    const timer = sanitizeFileTimer(f.timer);
+    return {
+      id,
+      name,
+      language,
+      code,
+      input,
+      expected,
+      ...(folder ? { folder } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      ...(history ? { history } : {}),
+      ...(timer ? { timer } : {}),
+    };
+  };
+
+  const seenIds = new Set<string>();
+  const files: IdeFile[] = [];
+  for (const item of obj.files) {
+    if (files.length >= 50) break;
+    const f = parseFile(item);
+    if (!f || seenIds.has(f.id)) continue;
+    seenIds.add(f.id);
+    files.push(f);
+  }
+
+  const folders = Array.isArray(obj.folders)
+    ? Array.from(new Set(obj.folders.map((p) => normalizeFolder(typeof p === "string" ? p : "")).filter((x): x is string => Boolean(x)))).slice(0, 30)
+    : [];
+
+  const templates = Array.isArray(obj.templates) ? parseStoredTemplates(JSON.stringify(obj.templates)).slice(0, 20) : [];
+
+  const trashCutoff = now - 30 * 86_400_000;
+  const seenTrash = new Set<string>();
+  const trash: TrashedFile[] = [];
+  if (Array.isArray(obj.trash)) {
+    for (const item of obj.trash) {
+      if (trash.length >= 20) break;
+      const f = parseFile(item);
+      const deletedAt =
+        item && typeof item === "object" && typeof (item as Record<string, unknown>).deletedAt === "number"
+          ? Math.floor((item as Record<string, unknown>).deletedAt as number)
+          : 0;
+      if (!f || !deletedAt || deletedAt < trashCutoff || seenTrash.has(f.id)) continue;
+      seenTrash.add(f.id);
+      trash.push({ ...f, deletedAt });
+    }
+  }
+
+  if (files.length === 0 && templates.length === 0 && trash.length === 0) {
+    return { ok: false, error: "Backup file contains no valid files or templates." };
+  }
+
+  return { ok: true, data: { files, folders, templates, trash } };
 }

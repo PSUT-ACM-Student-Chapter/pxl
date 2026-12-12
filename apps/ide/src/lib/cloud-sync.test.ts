@@ -180,3 +180,59 @@ test("pruneWorkspaceToBudget trims oldest history snapshots while preserving act
   assert.equal(pruned.files[0].history?.length, 1);
   assert.equal(pruned.files[0].history?.[0].id, "newest");
 });
+
+test("mergeWorkspaces syncs per-file timers and merges trash without resurrecting active files", () => {
+  const now = 1_700_000_000_000;
+  const localFile: IdeFile = { ...cloudFile, timer: { ms: 60_000, since: null } };
+  const cloudWithSmallerTimer: IdeFile = { ...cloudFile, timer: { ms: 10_000, since: null } };
+  const merged = mergeWorkspaces(
+    {
+      files: [localFile],
+      folders: ["dp"],
+      templates: [],
+      trash: [
+        { id: "del-local", name: "old.cpp", language: "cpp", code: "// del", input: "", expected: "", deletedAt: now - 5000 },
+        { id: "cloud-1", name: "dp.cpp", language: "cpp", code: "// stale", input: "", expected: "", deletedAt: now - 1000 },
+      ],
+    },
+    {
+      files: [cloudWithSmallerTimer],
+      folders: ["dp"],
+      templates: [],
+      trash: [{ id: "del-cloud", name: "gone.cpp", language: "cpp", code: "// gone", input: "", expected: "", deletedAt: now - 2000 }],
+      version: 3,
+    },
+    now,
+  );
+  assert.deepEqual(merged.files[0].timer, { ms: 60_000, since: null });
+  assert.deepEqual(
+    merged.trash.map((t) => t.id),
+    ["del-cloud", "del-local"],
+  );
+  assert.equal(merged.needsUpload, true);
+});
+
+test("exportWorkspaceBackup and parseWorkspaceBackup round-trip files, folders, templates, timers, and trash", async () => {
+  const { exportWorkspaceBackup, parseWorkspaceBackup } = await import("./workspace");
+  const now = 1_700_000_000_000;
+  const raw = exportWorkspaceBackup(
+    {
+      files: [{ ...cloudFile, timer: { ms: 90_000, since: null } }],
+      folders: ["dp"],
+      templates: [{ id: "t1", name: "Fast", language: "cpp", code: "// fast", isDefault: true }],
+      trash: [{ id: "tr1", name: "old", language: "cpp", code: "// old", input: "", expected: "", deletedAt: now - 1000 }],
+    },
+    now,
+  );
+  const parsed = parseWorkspaceBackup(raw, now);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(parsed.data.files.length, 1);
+  assert.deepEqual(parsed.data.files[0].timer, { ms: 90_000, since: null });
+  assert.deepEqual(parsed.data.folders, ["dp"]);
+  assert.equal(parsed.data.templates.length, 1);
+  assert.equal(parsed.data.trash.length, 1);
+
+  assert.equal(parseWorkspaceBackup("not json").ok, false);
+  assert.equal(parseWorkspaceBackup("{}").ok, false);
+});

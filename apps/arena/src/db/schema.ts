@@ -22,7 +22,7 @@ import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-eng
 import type { FormNudgeRecommendedSnapshot } from "../lib/form-nudge-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
-import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
+import type { IdeCloudFile, IdeCloudTemplate, IdeCloudTrashedFile } from "../lib/ide-workspace";
 import type { DiscordBotAndPetsDetails } from "../lib/wrapped-bot-parse";
 import type { CfYearSummary, ClubWrappedPayload, DiscordReplyPartner, PersonalWrappedPayload, WrappedEditionStatus } from "../lib/wrapped-types";
 
@@ -2093,6 +2093,7 @@ export const ideWorkspaces = pgTable("ide_workspaces", {
   files: jsonb("files").$type<IdeCloudFile[]>().notNull().default([]),
   folders: text("folders").array().notNull().default([]),
   templates: jsonb("templates").$type<IdeCloudTemplate[]>().notNull().default([]),
+  trash: jsonb("trash").$type<IdeCloudTrashedFile[]>().notNull().default([]),
   version: integer("version").notNull().default(1),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

@@ -51,12 +51,15 @@ import { parseDiagnostics, type Diagnostic } from "@/lib/ide-diagnostics";
 import { decodeShare, encodeShare } from "@/lib/share";
 import {
   defaultStarterFor,
+  exportWorkspaceBackup,
   moveFileInList,
   normalizeFolder,
   parseStoredTemplates,
+  parseWorkspaceBackup,
   recordRevision,
   renameFolderPath,
   sanitizeFileHistory,
+  sanitizeFileTimer,
   shouldAutoSnapshot,
   type IdeFile,
   type IdeFileRevision,
@@ -117,6 +120,7 @@ function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: strin
     const normalizedFiles = files.map((f) => {
       const updatedAt = typeof f.updatedAt === "number" && Number.isFinite(f.updatedAt) && f.updatedAt > 0 ? Math.floor(f.updatedAt) : undefined;
       const history = sanitizeFileHistory(f.history, f.language);
+      const timer = sanitizeFileTimer(f.timer);
       return {
         ...f,
         input: f.input ?? "",
@@ -124,6 +128,7 @@ function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: strin
         folder: normalizeFolder(f.folder),
         ...(updatedAt !== undefined ? { updatedAt } : { updatedAt: undefined }),
         ...(history ? { history } : { history: undefined }),
+        ...(timer ? { timer } : { timer: undefined }),
       };
     });
     const rawFolders = JSON.parse(localStorage.getItem(FOLDERS_STORE) ?? "[]") as unknown;
@@ -232,10 +237,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const lastSyncedFpRef = useRef<string>("");
   const lastSyncAtRef = useRef<number>(0);
   const syncInFlightRef = useRef<boolean>(false);
-  const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[] }>({
+  const backupImportRef = useRef<HTMLInputElement>(null);
+  const storageWarnedRef = useRef(false);
+  const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashedFile[] }>({
     files,
     folders,
     templates,
+    trash,
   });
 
   useEffect(() => {
@@ -244,17 +252,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, [activeContest, arenaToken]);
 
   useEffect(() => {
-    latestWorkspaceRef.current = { files, folders, templates };
-  }, [files, folders, templates]);
+    latestWorkspaceRef.current = { files, folders, templates, trash };
+  }, [files, folders, templates, trash]);
 
   const pushCloudWorkspace = useCallback(
     async (
       token: string,
-      snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[] },
+      snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashedFile[] },
       keepalive = false,
     ): Promise<void> => {
       const bounded = pruneWorkspaceToBudget(snapshot);
-      const fp = workspaceFingerprint(bounded.files, bounded.folders, bounded.templates);
+      const fp = workspaceFingerprint(bounded.files, bounded.folders, bounded.templates, bounded.trash);
       if (fp === lastSyncedFpRef.current) return;
       if (!keepalive) setSyncStatus("saving");
       try {
@@ -269,6 +277,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             files: bounded.files,
             folders: bounded.folders,
             templates: bounded.templates,
+            trash: bounded.trash,
             ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
           }),
         });
@@ -280,6 +289,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setFiles(merged.files);
             setFolders(merged.folders);
             setTemplates(merged.templates);
+            setTrash(merged.trash);
             if (!keepalive && merged.conflictCount > 0) {
               setNote({
                 text: `Synced with ${merged.conflictCount} conflict${merged.conflictCount === 1 ? "" : "s"} — older version saved in File History.`,
@@ -291,6 +301,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 files: merged.files,
                 folders: merged.folders,
                 templates: merged.templates,
+                trash: merged.trash,
               });
               await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
                 method: "PUT",
@@ -302,6 +313,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   files: retryBounded.files,
                   folders: retryBounded.folders,
                   templates: retryBounded.templates,
+                  trash: retryBounded.trash,
                   expectedVersion: cloudVersionRef.current,
                 }),
               })
@@ -309,7 +321,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   if (retryRes.ok) {
                     const retryData = (await retryRes.json().catch(() => null)) as { version?: number } | null;
                     if (typeof retryData?.version === "number") cloudVersionRef.current = retryData.version;
-                    lastSyncedFpRef.current = workspaceFingerprint(retryBounded.files, retryBounded.folders, retryBounded.templates);
+                    lastSyncedFpRef.current = workspaceFingerprint(
+                      retryBounded.files,
+                      retryBounded.folders,
+                      retryBounded.templates,
+                      retryBounded.trash,
+                    );
                     const now = Date.now();
                     lastSyncAtRef.current = now;
                     setLastSyncedAt(now);
@@ -370,13 +387,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           latestWorkspaceRef.current.files,
           latestWorkspaceRef.current.folders,
           latestWorkspaceRef.current.templates,
+          latestWorkspaceRef.current.trash,
         );
-        const mergedFp = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+        const mergedFp = workspaceFingerprint(merged.files, merged.folders, merged.templates, merged.trash);
 
         if (mergedFp !== curFp) {
           setFiles(merged.files);
           setFolders(merged.folders);
           setTemplates(merged.templates);
+          setTrash(merged.trash);
           setOpenTabs((prev) => {
             const valid = prev.filter((id) => merged.files.some((f) => f.id === id));
             return valid.length ? valid : merged.files[0] ? [merged.files[0].id] : [];
@@ -400,6 +419,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             files: merged.files,
             folders: merged.folders,
             templates: merged.templates,
+            trash: merged.trash,
           });
         } else {
           const now = Date.now();
@@ -450,6 +470,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           setFiles(merged.files);
           setFolders(merged.folders);
           setTemplates(merged.templates);
+          setTrash(merged.trash);
           setOpenTabs((prev) => {
             const valid = prev.filter((id) => merged.files.some((f) => f.id === id));
             return valid.length ? valid : merged.files[0] ? [merged.files[0].id] : [];
@@ -472,9 +493,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               files: merged.files,
               folders: merged.folders,
               templates: merged.templates,
+              trash: merged.trash,
             });
           } else {
-            lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+            lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates, merged.trash);
             const now = Date.now();
             lastSyncAtRef.current = now;
             setLastSyncedAt(now);
@@ -517,15 +539,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
   }, [ready, arenaUser, arenaToken, syncNow]);
 
-  // Debounced auto-save to Arena cloud whenever files, folders, or templates change while signed in.
+  // Debounced auto-save to Arena cloud whenever files, folders, templates, or trash change while signed in.
   useEffect(() => {
     if (!ready || !arenaUser || !arenaToken) return;
     if (cloudHydratedForRef.current !== arenaUser.id) return;
-    const fp = workspaceFingerprint(files, folders, templates);
+    const fp = workspaceFingerprint(files, folders, templates, trash);
     if (fp === lastSyncedFpRef.current) return;
 
     const token = arenaToken;
-    const snapshot = { files, folders, templates };
+    const snapshot = { files, folders, templates, trash };
     const timer = setTimeout(() => {
       void pushCloudWorkspace(token, snapshot);
     }, 1500);
@@ -534,12 +556,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       clearTimeout(timer);
       void pushCloudWorkspace(token, latestWorkspaceRef.current, true);
     };
+    const warnUnload = (e: BeforeUnloadEvent) => {
+      const latest = latestWorkspaceRef.current;
+      const latestFp = workspaceFingerprint(latest.files, latest.folders, latest.templates, latest.trash);
+      if (latestFp !== lastSyncedFpRef.current) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
     window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", warnUnload);
     return () => {
       clearTimeout(timer);
       window.removeEventListener("pagehide", flush);
+      window.removeEventListener("beforeunload", warnUnload);
     };
-  }, [ready, arenaUser, arenaToken, files, folders, templates, pushCloudWorkspace]);
+  }, [ready, arenaUser, arenaToken, files, folders, templates, trash, pushCloudWorkspace]);
 
   const file = useMemo(() => (activeId ? files.find((f) => f.id === activeId) ?? null : null), [files, activeId]);
   useEffect(() => {
@@ -881,7 +913,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         localStorage.setItem(EXPLORER_WIDTH, String(Math.round(explorerWidth)));
         localStorage.setItem(EXPLORER_OPEN, showExplorer ? "1" : "0");
         localStorage.setItem(AUTO_TIMER_KEY, autoTimer ? "1" : "0");
-      } catch {}
+      } catch {
+        if (!storageWarnedRef.current) {
+          storageWarnedRef.current = true;
+          setNote({ text: "Browser storage is full — export a backup (.json) or sign in with Arena to avoid losing edits." });
+        }
+      }
     };
     const hidden = () => document.visibilityState === "hidden" && save();
     const t = setTimeout(save, 300);
@@ -1401,6 +1438,50 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const exportWorkspace = () => {
+    const json = exportWorkspaceBackup({ files, folders, templates, trash });
+    const url = URL.createObjectURL(new Blob([json], { type: "application/json;charset=utf-8" }));
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `pxl-ide-backup-${dateStamp}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNote({ text: `Exported ${files.length} file${files.length === 1 ? "" : "s"} to pxl-ide-backup-${dateStamp}.json.` });
+  };
+
+  const importWorkspaceBackup = async (picked: globalThis.File) => {
+    if (activeContest) {
+      enqueueContestEvent("upload_attempt", { fileName: picked.name });
+      void flushContestEvents();
+      return setNote({ text: "Workspace imports are locked during Contest Mode." });
+    }
+    if (picked.size > 4_000_000) {
+      return setNote({ text: "Backup file is too large (max 4 MB)." });
+    }
+    const parsed = parseWorkspaceBackup(await picked.text());
+    if (!parsed.ok) {
+      return setNote({ text: parsed.error });
+    }
+    const merged = mergeWorkspaces(
+      { files: parsed.data.files, folders: parsed.data.folders, templates: parsed.data.templates, trash: parsed.data.trash },
+      { files, folders, templates, trash, version: cloudVersionRef.current ?? 0 },
+    );
+    const cappedFiles = merged.files.slice(0, MAX_FILES);
+    setFiles(cappedFiles);
+    setFolders(merged.folders);
+    setTemplates(merged.templates);
+    setTrash(merged.trash);
+    setOpenTabs((prev) => {
+      const valid = prev.filter((id) => cappedFiles.some((f) => f.id === id));
+      return valid.length ? valid : cappedFiles[0] ? [cappedFiles[0].id] : [];
+    });
+    setActiveId((prev) => (cappedFiles.some((f) => f.id === prev) ? prev : cappedFiles[0]?.id ?? null));
+    setNote({
+      text: `Imported backup (${parsed.data.files.length} file${parsed.data.files.length === 1 ? "" : "s"} merged${merged.conflictCount > 0 ? `; ${merged.conflictCount} conflict${merged.conflictCount === 1 ? "" : "s"} saved in File History` : ""}).`,
+    });
+  };
+
   const saveAndSync = () => {
     snapshotActiveFile("auto");
     if (arenaUser && arenaToken) {
@@ -1551,6 +1632,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           }}
           uploadDisabled={Boolean(activeContest)}
           onDownload={download}
+          onExportWorkspace={exportWorkspace}
+          onImportWorkspace={() => {
+            if (activeContest) {
+              enqueueContestEvent("upload_attempt", { reason: "backup_import" });
+              setNote({ text: "Workspace imports are locked during Contest Mode." });
+              return;
+            }
+            backupImportRef.current?.click();
+          }}
           onOpenTemplates={() => {
             setShowExplorer(true);
             setExplorerTab("templates");
@@ -1579,6 +1669,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onChange={(e) => {
             const picked = e.target.files?.[0];
             if (picked) void importLocalFile(picked);
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={backupImportRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={(e) => {
+            const picked = e.target.files?.[0];
+            if (picked) void importWorkspaceBackup(picked);
             e.target.value = "";
           }}
         />
@@ -1650,7 +1751,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   setActiveContest(null);
                 }}
               />
-              {file && <IdeTimer fileId={file.id} startSignal={timerStart} className="max-sm:hidden" />}
+              {file && (
+                <IdeTimer
+                  fileId={file.id}
+                  value={file.timer}
+                  onChange={(next) => update({ timer: next })}
+                  startSignal={timerStart}
+                  className="max-sm:hidden"
+                />
+              )}
               <button
                 type="button"
                 onClick={run}

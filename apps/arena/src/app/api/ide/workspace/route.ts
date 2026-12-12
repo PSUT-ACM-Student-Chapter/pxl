@@ -113,6 +113,7 @@ export async function GET(request: Request) {
       files: row.files,
       folders: row.folders,
       templates: row.templates,
+      trash: row.trash ?? [],
       version: row.version,
       updatedAt: row.updatedAt.toISOString(),
     },
@@ -138,7 +139,7 @@ export async function PUT(request: Request) {
 
   const parsed = parseWorkspacePayload(body);
   if (!parsed.ok) return reply({ ok: false, error: parsed.error }, 400);
-  const { files, folders, templates, expectedVersion } = parsed.data;
+  const { files, folders, templates, trash, expectedVersion } = parsed.data;
 
   const [existing] = await db.select().from(ideWorkspaces).where(eq(ideWorkspaces.userId, user.id));
 
@@ -152,6 +153,7 @@ export async function PUT(request: Request) {
           files: existing.files,
           folders: existing.folders,
           templates: existing.templates,
+          trash: existing.trash ?? [],
           version: existing.version,
           updatedAt: existing.updatedAt.toISOString(),
         },
@@ -169,6 +171,7 @@ export async function PUT(request: Request) {
         files,
         folders,
         templates,
+        trash,
         version: 1,
         updatedAt: now,
       })
@@ -178,6 +181,7 @@ export async function PUT(request: Request) {
           files,
           folders,
           templates,
+          trash,
           version: sql`${ideWorkspaces.version} + 1`,
           updatedAt: now,
         },
@@ -192,6 +196,7 @@ export async function PUT(request: Request) {
       files,
       folders,
       templates,
+      trash,
       version: existing.version + 1,
       updatedAt: now,
     })

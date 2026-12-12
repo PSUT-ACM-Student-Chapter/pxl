@@ -75,6 +75,8 @@ export function FileMenu({
   onUpload,
   uploadDisabled = false,
   onDownload,
+  onExportWorkspace,
+  onImportWorkspace,
   onOpenTemplates,
   onOpenHistory,
   historyCount,
@@ -88,6 +90,8 @@ export function FileMenu({
   onUpload: () => void;
   uploadDisabled?: boolean;
   onDownload: () => void;
+  onExportWorkspace: () => void;
+  onImportWorkspace: () => void;
   onOpenTemplates: () => void;
   onOpenHistory: () => void;
   historyCount: number;
@@ -141,6 +145,22 @@ export function FileMenu({
             <button type="button" role="menuitem" onClick={pick(onOpenHistory)} className={ITEM} title="View and restore previous snapshots of this file">
               <span className="w-3.5 shrink-0 text-center">⏱</span>
               <span>File history{historyCount > 0 ? ` (${historyCount})` : ""}</span>
+            </button>
+            <div className="my-1 border-t-2 border-line/30" />
+            <button type="button" role="menuitem" onClick={pick(onExportWorkspace)} className={ITEM} title="Download all files, folders, templates, timers, and trash as a JSON backup">
+              <span className="w-3.5 shrink-0 text-center">⤓</span>
+              <span>Export backup (.json)</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={uploadDisabled}
+              onClick={pick(onImportWorkspace)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={uploadDisabled ? "Imports are disabled during Contest Mode" : "Merge a previously exported PXL IDE .json backup into your workspace"}
+            >
+              <span className="w-3.5 shrink-0 text-center">⤒</span>
+              <span>{uploadDisabled ? "Import backup (locked)" : "Import backup…"}</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
             <button type="button" role="menuitem" onClick={pick(onReset)} className={ITEM} title="Reset this file back to your starter template">

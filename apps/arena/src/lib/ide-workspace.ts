@@ -5,6 +5,8 @@ export const IDE_WORKSPACE_LIMITS = {
   maxFiles: 50,
   maxFolders: 30,
   maxTemplates: 20,
+  maxTrash: 20,
+  trashTtlDays: 30,
   maxRevisionsPerFile: 15,
   maxCodeChars: 64_000,
   maxIoChars: 16_000,
@@ -26,6 +28,11 @@ export type IdeCloudFileRevision = {
   reason?: IdeCloudRevisionReason;
 };
 
+export type IdeCloudTimer = {
+  ms: number;
+  since: number | null;
+};
+
 export type IdeCloudFile = {
   id: string;
   name: string;
@@ -36,6 +43,11 @@ export type IdeCloudFile = {
   folder?: string;
   updatedAt?: number;
   history?: IdeCloudFileRevision[];
+  timer?: IdeCloudTimer;
+};
+
+export type IdeCloudTrashedFile = IdeCloudFile & {
+  deletedAt: number;
 };
 
 export type IdeCloudTemplate = {
@@ -50,6 +62,7 @@ export type IdeWorkspacePayload = {
   files: IdeCloudFile[];
   folders: string[];
   templates: IdeCloudTemplate[];
+  trash: IdeCloudTrashedFile[];
   expectedVersion?: number;
 };
 
@@ -77,6 +90,21 @@ function isReason(v: unknown): v is IdeCloudRevisionReason {
 function sanitizeTimestamp(raw: unknown): number | undefined {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return undefined;
   return Math.floor(raw);
+}
+
+function sanitizeTimer(raw: unknown): IdeCloudTimer | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const t = raw as Record<string, unknown>;
+  const ms = typeof t.ms === "number" && Number.isFinite(t.ms) && t.ms >= 0 ? Math.floor(t.ms) : null;
+  if (ms === null) return undefined;
+  const since =
+    t.since === null
+      ? null
+      : typeof t.since === "number" && Number.isFinite(t.since) && t.since > 0
+        ? Math.floor(t.since)
+        : null;
+  if (ms === 0 && since === null) return undefined;
+  return { ms, since };
 }
 
 function sanitizeHistory(raw: unknown, fallbackLang: IdeCloudLanguage): IdeCloudFileRevision[] | undefined {
@@ -146,6 +174,7 @@ export function parseWorkspacePayload(
     const folder = normalizeFolderPath(f.folder);
     const updatedAt = sanitizeTimestamp(f.updatedAt);
     const history = sanitizeHistory(f.history, language);
+    const timer = sanitizeTimer(f.timer);
 
     files.push({
       id,
@@ -157,6 +186,7 @@ export function parseWorkspacePayload(
       ...(folder ? { folder } : {}),
       ...(updatedAt !== undefined ? { updatedAt } : {}),
       ...(history ? { history } : {}),
+      ...(timer ? { timer } : {}),
     });
   }
 
@@ -190,6 +220,45 @@ export function parseWorkspacePayload(
     }
   }
 
+  const trashCutoff = Date.now() - IDE_WORKSPACE_LIMITS.trashTtlDays * 86_400_000;
+  const seenTrashIds = new Set<string>();
+  const trash: IdeCloudTrashedFile[] = [];
+  if (Array.isArray(obj.trash)) {
+    for (const item of obj.trash) {
+      if (trash.length >= IDE_WORKSPACE_LIMITS.maxTrash) break;
+      if (!item || typeof item !== "object") continue;
+      const f = item as Record<string, unknown>;
+      const id = typeof f.id === "string" ? f.id.trim().slice(0, 64) : "";
+      const name = typeof f.name === "string" ? f.name.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) : "";
+      const deletedAt = sanitizeTimestamp(f.deletedAt);
+      if (!id || !name || deletedAt === undefined || deletedAt < trashCutoff || seenTrashIds.has(id)) continue;
+      seenTrashIds.add(id);
+
+      const language: IdeCloudLanguage = isLang(f.language) ? f.language : "cpp";
+      const code = typeof f.code === "string" ? f.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : "";
+      const input = typeof f.input === "string" ? f.input.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
+      const expected = typeof f.expected === "string" ? f.expected.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
+      const folder = normalizeFolderPath(f.folder);
+      const updatedAt = sanitizeTimestamp(f.updatedAt);
+      const history = sanitizeHistory(f.history, language);
+      const timer = sanitizeTimer(f.timer);
+
+      trash.push({
+        id,
+        name,
+        language,
+        code,
+        input,
+        expected,
+        deletedAt,
+        ...(folder ? { folder } : {}),
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
+        ...(history ? { history } : {}),
+        ...(timer ? { timer } : {}),
+      });
+    }
+  }
+
   const expectedVersion =
     typeof obj.expectedVersion === "number" && Number.isInteger(obj.expectedVersion) && obj.expectedVersion >= 0
       ? obj.expectedVersion
@@ -201,6 +270,7 @@ export function parseWorkspacePayload(
       files,
       folders: [...folderSet],
       templates,
+      trash,
       ...(expectedVersion !== undefined ? { expectedVersion } : {}),
     },
   };
