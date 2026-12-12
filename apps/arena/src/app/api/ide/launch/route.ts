@@ -74,11 +74,26 @@ export async function GET(request: Request) {
         .limit(1);
       if (existingTeam) {
         const icpcToken = mintTeamSessionToken(contest.id, existingTeam.id);
+        let contestModeCode = code;
+        if (!contestModeCode && contest.status === "running" && contest.endsAt.getTime() > Date.now()) {
+          try {
+            const linked = await findSessionForTarget({ icpcContestId: contest.id });
+            if (linked && linked.status === "active") {
+              contestModeCode = linked.joinCode;
+            } else {
+              const ensured = await ensureIcpcContestModeSession(contest, contest.createdBy);
+              contestModeCode = ensured.joinCode;
+            }
+          } catch {
+            // Non-fatal: still launch IDE cockpit even if Contest Mode lookup fails
+          }
+        }
         const hashParts = [
           `icpc=${encodeURIComponent(contest.slug)}`,
           `icpc-token=${encodeURIComponent(icpcToken)}`,
           arenaFlag,
         ];
+        if (contestModeCode) hashParts.push(`contest=${encodeURIComponent(contestModeCode)}`);
         return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
       }
     }

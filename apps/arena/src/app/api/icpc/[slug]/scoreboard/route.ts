@@ -1,14 +1,9 @@
-import { asc, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
-import { blindHourKvKey, evaluateBlindHourState, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
-import { getDomjudgeClient } from "@/lib/icpc-client";
+import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
-import { areIcpcStatementsOpen, computeManualScoreboard, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
-import { getKv } from "@/lib/kv";
 
 export function OPTIONS(request: Request) {
   return ideOptionsResponse(request, "GET, OPTIONS");
@@ -16,7 +11,10 @@ export function OPTIONS(request: Request) {
 
 /**
  * GET /api/icpc/[slug]/scoreboard
- * Single-source fanout cached scoreboard (gated by auth OR private projector key, aligned by problem ID).
+ * Single-source singleflight-cached scoreboard (gated by auth OR private projector key).
+ * Uses Arena's unified scoreboard engine for BOTH `auto` and `auto_manual` modes so
+ * clock extensions, freeze duration changes, manual freeze, blind-hour approval,
+ * disqualifications, and manual verdicts are 100% consistent everywhere.
  */
 export async function GET(
   request: Request,
@@ -54,178 +52,44 @@ export async function GET(
     }
   }
 
-  const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
-  const nowMs = Date.now();
-  const blindHourPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
-  const bh = evaluateBlindHourState({
-    contestStatus: contest.status,
-    isFrozenFlag: contest.isFrozen,
-    endsAtMs: contest.endsAt.getTime(),
-    freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
-    policy: blindHourPolicy,
-    nowMs,
-  });
-  const freezeStartsAtMs = bh.freezeStartsAtMs;
-  const effectiveFrozen = bh.isEffectivelyFrozen;
+  const effective = await getEffectiveContestState(contest);
 
   const meta = {
-    serverNowMs: nowMs,
-    status: contest.status,
+    serverNowMs: effective.nowMs,
+    status: effective.status,
     startsAt: contest.startsAt.toISOString(),
     endsAt: contest.endsAt.toISOString(),
     freezeMinutesBeforeEnd: Math.max(0, contest.freezeMinutesBeforeEnd),
-    freezeStartsAt: freezeStartsAtMs !== null ? new Date(freezeStartsAtMs).toISOString() : null,
-    requireUnfreezeApproval: blindHourPolicy.requireUnfreezeApproval,
-    awaitingUnfreezeApproval: bh.awaitingUnfreezeApproval,
+    freezeStartsAt: effective.freezeStartsAtMs !== null ? new Date(effective.freezeStartsAtMs).toISOString() : null,
+    requireUnfreezeApproval: effective.blindHourPolicy.requireUnfreezeApproval,
+    awaitingUnfreezeApproval: effective.blindHour.awaitingUnfreezeApproval,
   };
 
-  if (!isStaff && !contestStarted) {
-    return reply({ ok: true, ...meta, isFrozen: effectiveFrozen, problems: [], rows: [] });
+  if (!isStaff && !effective.statementsOpen) {
+    return reply({ ok: true, ...meta, isFrozen: effective.isEffectivelyFrozen, problems: [], rows: [] });
   }
 
   const requestedView = new URL(request.url).searchParams.get("view");
   const publicOnly = !isStaff || requestedView === "frozen";
 
-  const [problems, teams] = await Promise.all([
-    db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)).orderBy(asc(icpcProblems.letter)),
-    db
-      .select({
-        id: icpcTeams.id,
-        name: icpcTeams.name,
-        affiliation: icpcTeams.affiliation,
-        domjudgeTeamId: icpcTeams.domjudgeTeamId,
-        penaltyAdjustmentMin: icpcTeams.penaltyAdjustmentMin,
-        isDisqualified: icpcTeams.isDisqualified,
-      })
-      .from(icpcTeams)
-      .where(eq(icpcTeams.contestId, contest.id)),
-  ]);
-
-  const teamByDjId = new Map(teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t]));
-
-  const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) {
-    return reply({
-      ok: true,
-      ...meta,
-      isFrozen: effectiveFrozen,
-      problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
-      rows: [],
-    });
-  }
-
   try {
-    if (contest.judgingMode === "auto_manual") {
-      const [allSubs, manualRows] = await Promise.all([
-        dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
-        db
-          .select({
-            domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
-            verdict: icpcSubmissionReviews.verdict,
-          })
-          .from(icpcSubmissionReviews)
-          .where(eq(icpcSubmissionReviews.contestId, contest.id)),
-      ]);
-      const manualVerdicts = new Map<string, IcpcManualVerdict>(
-        manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]),
-      );
-      const freezeCutoffMs = effectiveFrozen ? freezeStartsAtMs : null;
-      const rows = computeManualScoreboard({
-        submissions: allSubs.map((s) => ({
-          id: s.id,
-          teamDjId: s.team_id,
-          problemDjId: s.problem_id,
-          timeIso: s.time,
-        })),
-        manualVerdicts,
-        problems: problems.map((p) => ({
-          id: p.id,
-          letter: p.letter,
-          domjudgeProblemId: p.domjudgeProblemId,
-        })),
-        teams,
-        contestStartsAtMs: contest.startsAt.getTime(),
-        contestEndsAtMs: contest.endsAt.getTime(),
-        freezeCutoffMs,
-        publicOnly,
-        actorTeamId,
-      });
-      return reply({
-        ok: true,
-        ...meta,
-        isFrozen: effectiveFrozen,
-        problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
-        rows,
-      });
-    }
-
-    const board = await dj.getScoreboardCached(contest.domjudgeContestId, { publicOnly, ttlMs: 3_000 });
-    const rawRows = board.rows
-      .map((r) => {
-        const team = teamByDjId.get(r.team_id);
-        const byDjProbId = new Map(r.problems.map((p) => [p.problem_id, p]));
-        const adj = team?.penaltyAdjustmentMin ?? 0;
-        const disqualified = Boolean(team?.isDisqualified);
-        return {
-          rank: r.rank,
-          teamId: team?.id ?? r.team_id,
-          teamName: team?.name ?? `Team ${r.team_id}`,
-          affiliation: team?.affiliation ?? null,
-          isMe: Boolean(actorTeamId && team?.id === actorTeamId),
-          isDisqualified: disqualified,
-          penaltyAdjustmentMin: adj,
-          solved: r.score.num_solved,
-          penalty: Math.max(0, r.score.total_time + adj),
-          // Always align row cells in exact `problems` header order by domjudgeProblemId.
-          problems: problems.map((prob) => {
-            const cell = prob.domjudgeProblemId ? byDjProbId.get(prob.domjudgeProblemId) : undefined;
-            return {
-              letter: prob.letter,
-              solved: Boolean(cell?.solved),
-              attempts: cell?.num_judged ?? 0,
-              pending: cell?.num_pending ?? 0,
-              time: cell?.time ?? null,
-              firstToSolve: Boolean(cell?.first_to_solve),
-            };
-          }),
-        };
-      })
-      .filter((r) => isStaff || !r.isDisqualified);
-
-    rawRows.sort((a, b) => {
-      if (a.isDisqualified !== b.isDisqualified) return a.isDisqualified ? 1 : -1;
-      if (b.solved !== a.solved) return b.solved - a.solved;
-      if (a.penalty !== b.penalty) return a.penalty - b.penalty;
-      return a.teamName.localeCompare(b.teamName);
+    const board = await computeCachedContestScoreboard(contest, effective, {
+      publicOnly,
+      actorTeamId,
     });
-
-    let lastRank = 0;
-    let lastSolved = -1;
-    let lastPenalty = -1;
-    const rows = rawRows.map((row, idx) => {
-      if (row.isDisqualified) return { ...row, rank: 0 };
-      if (row.solved !== lastSolved || row.penalty !== lastPenalty) {
-        lastRank = idx + 1;
-        lastSolved = row.solved;
-        lastPenalty = row.penalty;
-      }
-      return { ...row, rank: lastRank };
-    });
-
     return reply({
       ok: true,
       ...meta,
-      isFrozen: effectiveFrozen,
-      contestTime: board.contest_time,
-      problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
-      rows,
+      isFrozen: effective.isEffectivelyFrozen,
+      problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
+      rows: board.rows,
     });
   } catch {
     return reply({
       ok: true,
       ...meta,
-      isFrozen: effectiveFrozen,
-      problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
+      isFrozen: effective.isEffectivelyFrozen,
+      problems: [],
       rows: [],
     });
   }

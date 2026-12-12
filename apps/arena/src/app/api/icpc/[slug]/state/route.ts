@@ -2,13 +2,12 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, hasProblemStatement } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
-import { areIcpcStatementsOpen, resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
-import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
-import { getKv } from "@/lib/kv";
 
 // In-memory throttle: update icpc_teams.last_seen_at at most once per 60s per team.
 const LAST_SEEN_TOUCH_MS = 60_000;
@@ -55,23 +54,21 @@ export async function GET(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
 
-  if (actor.teamId && contest.status !== "ended" && contest.status !== "archived") {
-    touchTeamLastSeen(actor.teamId, Date.now());
+  const effective = await getEffectiveContestState(contest);
+
+  if (actor.teamId && effective.status !== "ended" && effective.status !== "archived") {
+    touchTeamLastSeen(actor.teamId, effective.nowMs);
   }
 
-  const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
-  const canHaveUpsolving = contest.status === "ended" || contest.status === "archived";
-  const [rawUpsolving, problems] = await Promise.all([
-    canHaveUpsolving ? getKv(upsolvingPolicyKvKey(contest.id)) : Promise.resolve(null),
+  const contestStarted = effective.statementsOpen;
+  const problems =
     actor.isStaff || contestStarted
-      ? db
+      ? await db
           .select()
           .from(icpcProblems)
           .where(eq(icpcProblems.contestId, contest.id))
           .orderBy(asc(icpcProblems.letter))
-      : Promise.resolve([]),
-  ]);
-  const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
+      : [];
 
   const statementAvail =
     problems.length > 0
@@ -171,14 +168,14 @@ export async function GET(
 
   return reply({
       ok: true,
-      serverNowMs: Date.now(),
+      serverNowMs: effective.nowMs,
       contest: {
         id: contest.id,
         slug: contest.slug,
         shortCode: contest.shortCode,
         title: contest.title,
-        status: contest.status,
-        isFrozen: contest.isFrozen,
+        status: effective.status,
+        isFrozen: effective.isEffectivelyFrozen,
         idePolicy: contest.idePolicy,
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
         judgingMode: contest.judgingMode,
@@ -189,10 +186,10 @@ export async function GET(
         startsAt: contest.startsAt.toISOString(),
         endsAt: contest.endsAt.toISOString(),
         upsolving: {
-          active: isUpsolvingActive(contest.status, upsolvingPolicy),
-          enabled: upsolvingPolicy.enabled,
-          codeforcesUrl: upsolvingPolicy.codeforcesUrl,
-          note: upsolvingPolicy.note,
+          active: effective.upsolvingActive,
+          enabled: effective.upsolvingPolicy.enabled,
+          codeforcesUrl: effective.upsolvingPolicy.codeforcesUrl,
+          note: effective.upsolvingPolicy.note,
         },
       },
     actor: {

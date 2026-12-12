@@ -251,6 +251,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const joinedSessionRef = useRef<string | null>(null);
   const activeContestRef = useRef<ActiveContestSession | null>(null);
   const arenaTokenRef = useRef<string | null>(null);
+  const icpcTokenRef = useRef<string | null>(null);
   const pendingJoinCodeRef = useRef<string | null>(null);
   const pollSeqRef = useRef(0);
   const cloudHydratedForRef = useRef<string | null>(null);
@@ -266,8 +267,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     activeContestRef.current = activeContest;
     arenaTokenRef.current = arenaToken;
+    icpcTokenRef.current = icpcSession?.token ?? null;
     ideRestrictionsRef.current = ideRestrictions;
-  }, [activeContest, arenaToken, ideRestrictions]);
+  }, [activeContest, arenaToken, icpcSession, ideRestrictions]);
 
   useEffect(() => {
     latestWorkspaceRef.current = { files, folders, templates, trash };
@@ -464,14 +466,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   );
 
   const enqueueContestEvent = useCallback((type: ContestEventPayload["type"], meta?: ContestEventPayload["meta"]) => {
-    if (!activeContestRef.current || !arenaTokenRef.current) return;
+    if (!activeContestRef.current || !(icpcTokenRef.current || arenaTokenRef.current)) return;
     eventQueueRef.current.push({ type, at: new Date().toISOString(), ...(meta ? { meta } : {}) });
     if (eventQueueRef.current.length > 100) eventQueueRef.current.splice(0, eventQueueRef.current.length - 100);
   }, []);
 
   const enqueueContestSnapshot = useCallback(
     (reason: ContestSnapshotPayload["reason"], overrideFile?: IdeFile | null) => {
-      if (!activeContestRef.current || !arenaTokenRef.current) return;
+      if (!activeContestRef.current || !(icpcTokenRef.current || arenaTokenRef.current)) return;
       const target = overrideFile ?? activeFileRef.current;
       if (!target) return;
       const trimmed = target.code.slice(0, 32_768);
@@ -496,7 +498,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const flushContestEvents = useCallback(async (keepalive = false) => {
     const session = activeContestRef.current;
-    const token = arenaTokenRef.current;
+    const token = arenaTokenRef.current || icpcTokenRef.current;
     if (!session || !token) return;
     const batch = eventQueueRef.current.splice(0, 50);
     const snapBatch = snapshotQueueRef.current.splice(0, 5);
@@ -539,55 +541,68 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const pollContestMode = useCallback(
-    async (tokenOverride?: string | null, codeOverride?: string | null) => {
+    async (tokenOverride?: string | null, codeOverride?: string | null): Promise<ContestPollResult | null> => {
       const seq = ++pollSeqRef.current;
-      const tok = tokenOverride !== undefined ? tokenOverride : arenaTokenRef.current;
+      const initialTok = tokenOverride !== undefined ? tokenOverride : (arenaTokenRef.current || icpcTokenRef.current);
       const code = codeOverride !== undefined ? codeOverride : pendingJoinCodeRef.current;
-      try {
-        const url = new URL(`${endpointsRef.current.arenaOrigin}/api/ide/contest/active`);
-        if (code) url.searchParams.set("code", code);
-        const res = await fetch(url.toString(), {
-          headers: tok ? { authorization: `Bearer ${tok}` } : {},
-          cache: "no-store",
-        });
-        if (!res.ok || seq !== pollSeqRef.current) return null;
-        const data = (await res.json()) as ContestPollResult;
-        if (!data.ok || seq !== pollSeqRef.current) return null;
-        const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
-        if (tok && !isAuthed) {
-          try {
-            localStorage.removeItem(storageKeysRef.current.arenaToken);
-          } catch {}
-          arenaTokenRef.current = null;
-          activeContestRef.current = null;
-          joinedSessionRef.current = null;
-          setArenaToken(null);
-          setArenaUser(null);
-          setActiveContest(null);
+
+      const run = async (tok: string | null): Promise<ContestPollResult | null> => {
+        const isIcpcLabToken = Boolean(icpcTokenRef.current && tok === icpcTokenRef.current && tok !== arenaTokenRef.current);
+        try {
+          const url = new URL(`${endpointsRef.current.arenaOrigin}/api/ide/contest/active`);
+          if (code) url.searchParams.set("code", code);
+          const res = await fetch(url.toString(), {
+            headers: tok ? { authorization: `Bearer ${tok}` } : {},
+            cache: "no-store",
+          });
+          if (!res.ok || seq !== pollSeqRef.current) return null;
+          const data = (await res.json()) as ContestPollResult;
+          if (!data.ok || seq !== pollSeqRef.current) return null;
+          const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
+          if (tok && !isAuthed) {
+            if (!isIcpcLabToken) {
+              try {
+                localStorage.removeItem(storageKeysRef.current.arenaToken);
+              } catch {}
+              arenaTokenRef.current = null;
+              setArenaToken(null);
+              setArenaUser(null);
+              if (icpcTokenRef.current) {
+                return run(icpcTokenRef.current);
+              }
+            }
+            activeContestRef.current = null;
+            joinedSessionRef.current = null;
+            setActiveContest(null);
+            setGlobalContestOpen(Boolean(data.globalContestOpen));
+            return data;
+          }
+          if (!isIcpcLabToken) {
+            setArenaUser(data.user);
+          }
           setGlobalContestOpen(Boolean(data.globalContestOpen));
+          setActiveContest((prev) => {
+            const next = data.activeSession;
+            if (!prev && !next) return prev;
+            if (prev && next && prev.id === next.id && prev.endsAt === next.endsAt) return prev;
+            return next;
+          });
+          if (data.activeSession && joinedSessionRef.current !== data.activeSession.id) {
+            joinedSessionRef.current = data.activeSession.id;
+            activeContestRef.current = data.activeSession;
+            if (!isIcpcLabToken) arenaTokenRef.current = tok ?? null;
+            enqueueContestEvent("session_join", { reason: code ? `code:${code}` : `scope:${data.activeSession.scope}` });
+            void flushContestEvents();
+            setNote({ text: `Contest Mode active: "${data.activeSession.title}". File uploads are locked.` });
+          }
+          if (code) pendingJoinCodeRef.current = null;
           return data;
+        } catch {
+          return null;
         }
-        setArenaUser(data.user);
-        setGlobalContestOpen(Boolean(data.globalContestOpen));
-        setActiveContest((prev) => {
-          const next = data.activeSession;
-          if (!prev && !next) return prev;
-          if (prev && next && prev.id === next.id && prev.endsAt === next.endsAt) return prev;
-          return next;
-        });
-        if (data.activeSession && joinedSessionRef.current !== data.activeSession.id) {
-          joinedSessionRef.current = data.activeSession.id;
-          activeContestRef.current = data.activeSession;
-          arenaTokenRef.current = tok ?? null;
-          enqueueContestEvent("session_join", { reason: code ? `code:${code}` : `scope:${data.activeSession.scope}` });
-          void flushContestEvents();
-          setNote({ text: `Contest Mode active: "${data.activeSession.title}". File uploads are locked.` });
-        }
-        if (code) pendingJoinCodeRef.current = null;
-        return data;
-      } catch {
-        return null;
-      }
+      };
+
+      return run(initialTok ?? null);
     },
     [enqueueContestEvent, flushContestEvents],
   );
@@ -651,6 +666,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setArenaToken(token);
       setIcpcSession(icpcCreds);
       arenaTokenRef.current = token;
+      icpcTokenRef.current = icpcCreds?.token ?? null;
       setReturnOrigin(window.location.origin);
       if (joinCode) pendingJoinCodeRef.current = joinCode;
 
@@ -668,7 +684,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setReady(true);
 
       // Check Contest Mode BEFORE importing any #share hash so students cannot bypass the lock on load.
-      const poll = await pollContestMode(token, joinCode);
+      const poll = await pollContestMode(token || icpcCreds?.token, joinCode);
       if (authHash) {
         notifyArenaSignIn(poll);
       } else if (initialHash && !icpcHash) {
@@ -722,6 +738,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (icpcHash) {
         saveIcpcSession(icpcHash);
         setIcpcSession(icpcHash);
+        icpcTokenRef.current = icpcHash.token;
       }
       if (authHash) {
         try {
@@ -731,6 +748,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         arenaTokenRef.current = authHash.token;
         if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
         void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
+      } else if (icpcHash) {
+        void pollContestMode(icpcHash.token, null);
       }
       history.replaceState(null, "", window.location.pathname + stripArenaSearchParam(window.location.search));
     };

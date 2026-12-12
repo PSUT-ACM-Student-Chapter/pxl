@@ -3,13 +3,16 @@ import { z } from "zod";
 import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import {
+  getEffectiveContestState,
+  invalidateContestDomjudgeCaches,
+  invalidateContestScoreboardCache,
+} from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
-import { areIcpcStatementsOpen, resolveEffectiveVerdict } from "@/lib/icpc-rules";
-import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
+import { resolveEffectiveVerdict } from "@/lib/icpc-rules";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
-import { getKv } from "@/lib/kv";
 
 const lastSubmitByTeam = new Map<string, number>();
 
@@ -64,16 +67,18 @@ export async function POST(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Sign in to submit." }, 401);
 
-  const isRunningWindow =
-    contest.status === "running" && areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
-  let upsolvingActive = false;
-  if (!isRunningWindow && (contest.status === "ended" || contest.status === "archived")) {
-    const policy = parseUpsolvingPolicy(await getKv(upsolvingPolicyKvKey(contest.id)));
-    upsolvingActive = isUpsolvingActive(contest.status, policy);
-  }
+  const effective = await getEffectiveContestState(contest);
+  const { isRunningWindow, upsolvingActive } = effective;
 
   if (!actor.isStaff && !isRunningWindow && !upsolvingActive) {
     return reply({ ok: false, error: "Submissions are only accepted while the contest is running." }, 403);
+  }
+  // Enforce Strict IDE policy server-side for non-staff contestants during the live contest window.
+  if (!actor.isStaff && isRunningWindow && contest.idePolicy === "strict_ide" && actor.authSource !== "bearer") {
+    return reply(
+      { ok: false, error: "Strict IDE mode is enabled — please submit directly from PXL IDE." },
+      403,
+    );
   }
   if (!actor.domjudgeTeamId) {
     return reply({ ok: false, error: "No DOMjudge team is linked to your session. Sync teams in Admin Studio first." }, 409);
@@ -196,6 +201,9 @@ export async function POST(
       filename: safeFilename,
       teamId: actor.domjudgeTeamId,
     });
+
+    invalidateContestDomjudgeCaches(contest.domjudgeContestId);
+    invalidateContestScoreboardCache(contest.id);
 
     return reply({
       ok: true,

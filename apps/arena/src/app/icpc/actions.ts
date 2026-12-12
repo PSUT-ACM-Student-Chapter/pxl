@@ -2,7 +2,7 @@
 
 import { randomBytes, randomInt } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   db,
@@ -12,6 +12,7 @@ import {
   icpcProblemSolutions,
   icpcTeamMembers,
   icpcTeams,
+  kv,
   users,
 } from "@/db";
 import type { IcpcBalloonRules } from "@/db/schema";
@@ -30,6 +31,7 @@ import {
   saveProblemPackageFiles,
   UUID_RE,
 } from "@/lib/icpc";
+import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import {
   analyzeTimeLimitImpact,
   describeDomjudgeConfigError,
@@ -40,6 +42,12 @@ import {
   latestJudgementsBySubmission,
   type TimeLimitImpactReport,
 } from "@/lib/icpc-client";
+import {
+  DOMJUDGE_DURATION_HEADROOM_MS,
+  invalidateContestDomjudgeCaches,
+  invalidateContestScoreboardCache,
+  logIcpcAudit,
+} from "@/lib/icpc-control-plane";
 import { policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
@@ -117,19 +125,46 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
   if (Number.isNaN(startsAt.getTime())) return { ok: false, error: "Invalid start time." };
   const endsAt = new Date(startsAt.getTime() + durationHours * 3600_000);
+  const durationMinutes = Math.round(durationHours * 60);
+  const rawFreezeMin = formData.get("freezeMinutesBeforeEnd");
+  const parsedFreezeMin =
+    rawFreezeMin != null && String(rawFreezeMin).trim() !== ""
+      ? Number.parseInt(String(rawFreezeMin), 10)
+      : durationHours >= 2
+        ? 60
+        : 0;
+  const freezeMinutesBeforeEnd = Number.isFinite(parsedFreezeMin)
+    ? Math.max(0, Math.min(Math.max(0, durationMinutes - 1), parsedFreezeMin))
+    : durationHours >= 2
+      ? 60
+      : 0;
+
+  if (domjudgeContestId) {
+    const [existingLink] = await db
+      .select({ slug: icpcContests.slug, title: icpcContests.title })
+      .from(icpcContests)
+      .where(eq(icpcContests.domjudgeContestId, domjudgeContestId))
+      .limit(1);
+    if (existingLink) {
+      return {
+        ok: false,
+        error: `DOMjudge contest "${domjudgeContestId}" is already linked to "${existingLink.title}" (${existingLink.slug}). Each Arena contest must use its own isolated DOMjudge contest.`,
+      };
+    }
+  }
 
   let djNote = "";
   if (!domjudgeContestId && autoCreateDomjudge) {
     const dj = getDomjudgeClient();
     if (dj) {
       try {
-        const freezeBeforeEndMs = durationHours >= 2 ? 3600_000 : 0;
+        const freezeBeforeEndMs = freezeMinutesBeforeEnd * 60_000;
         domjudgeContestId = await dj.createContest({
           id: slug,
           name: title,
           formalName: title,
           startsAt,
-          endsAt,
+          endsAt: new Date(endsAt.getTime() + DOMJUDGE_DURATION_HEADROOM_MS),
           freezeBeforeEndMs,
           penaltyTimeMin: 20,
         });
@@ -150,6 +185,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
       domjudgeContestId,
       startsAt,
       endsAt,
+      freezeMinutesBeforeEnd,
       idePolicy,
       judgingMode,
       blockPostAcSubmissions,
@@ -189,7 +225,7 @@ export async function createDomjudgeContestAction(
       name: contest.title,
       formalName: contest.title,
       startsAt: contest.startsAt,
-      endsAt: contest.endsAt,
+      endsAt: new Date(contest.endsAt.getTime() + DOMJUDGE_DURATION_HEADROOM_MS),
       freezeBeforeEndMs,
       penaltyTimeMin: 20,
     });
@@ -200,6 +236,7 @@ export async function createDomjudgeContestAction(
       .where(eq(icpcContests.id, contest.id));
 
     invalidateIcpcCache();
+    invalidateContestScoreboardCache(contest.id);
     revalidatePath(`/icpc/${slug}/admin`);
     revalidatePath(`/icpc/${slug}`);
     revalidatePath("/icpc");
@@ -387,30 +424,133 @@ export async function updateIcpcContestSettingsAction(
 
   const nextShortCode = clean.shortCode ? generateContestShortCode(clean.shortCode) : undefined;
   const nextIdeRestrictions = clean.ideRestrictions ? normalizeIdeRestrictions(clean.ideRestrictions) : undefined;
+  const nextDjId =
+    clean.domjudgeContestId !== undefined ? (clean.domjudgeContestId || null) : undefined;
+  const djLinkChanged = nextDjId !== undefined && nextDjId !== contest.domjudgeContestId;
+
+  if (nextDjId) {
+    const [existingLink] = await db
+      .select({ slug: icpcContests.slug, title: icpcContests.title })
+      .from(icpcContests)
+      .where(and(eq(icpcContests.domjudgeContestId, nextDjId), ne(icpcContests.id, contest.id)))
+      .limit(1);
+    if (existingLink) {
+      return {
+        ok: false,
+        error: `DOMjudge contest "${nextDjId}" is already linked to "${existingLink.title}" (${existingLink.slug}). Each Arena contest must use its own isolated DOMjudge contest.`,
+      };
+    }
+  }
+
+  const finalEndsAtForClamp = nextEndsAt ?? contest.endsAt;
+  const finalDurationMin = Math.max(1, Math.round((finalEndsAtForClamp.getTime() - nextStartsAt.getTime()) / 60_000));
+  const clampedFreezeMin =
+    clean.freezeMinutesBeforeEnd !== undefined
+      ? Math.max(0, Math.min(Math.max(0, finalDurationMin - 1), clean.freezeMinutesBeforeEnd))
+      : undefined;
+
+  const actorName = user.name || user.email;
 
   try {
-    await db
-      .update(icpcContests)
-      .set({
-        ...(clean.title !== undefined ? { title: clean.title } : {}),
-        ...(clean.description !== undefined ? { description: clean.description || null } : {}),
-        ...(nextShortCode !== undefined ? { shortCode: nextShortCode } : {}),
-        ...(startsAtChanged ? { startsAt: nextStartsAt } : {}),
-        ...(nextEndsAt !== undefined ? { endsAt: nextEndsAt } : {}),
-        ...(clean.freezeMinutesBeforeEnd !== undefined ? { freezeMinutesBeforeEnd: clean.freezeMinutesBeforeEnd } : {}),
-        ...(nextStatus !== undefined ? { status: nextStatus } : {}),
-        ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
-        ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
-        ...(nextIdeRestrictions !== undefined ? { ideRestrictions: nextIdeRestrictions } : {}),
-        ...(clean.judgingMode !== undefined ? { judgingMode: clean.judgingMode } : {}),
-        ...(clean.blockPostAcSubmissions !== undefined ? { blockPostAcSubmissions: clean.blockPostAcSubmissions } : {}),
-        ...(clean.showSubmissionDetails !== undefined ? { showSubmissionDetails: clean.showSubmissionDetails } : {}),
-        ...(clean.domjudgeContestId !== undefined ? { domjudgeContestId: clean.domjudgeContestId || null } : {}),
-        ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
-        ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
-        updatedAt: now,
-      })
-      .where(eq(icpcContests.id, contest.id));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(icpcContests)
+        .set({
+          ...(clean.title !== undefined ? { title: clean.title } : {}),
+          ...(clean.description !== undefined ? { description: clean.description || null } : {}),
+          ...(nextShortCode !== undefined ? { shortCode: nextShortCode } : {}),
+          ...(startsAtChanged ? { startsAt: nextStartsAt } : {}),
+          ...(nextEndsAt !== undefined ? { endsAt: nextEndsAt } : {}),
+          ...(clampedFreezeMin !== undefined ? { freezeMinutesBeforeEnd: clampedFreezeMin } : {}),
+          ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+          ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
+          ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
+          ...(nextIdeRestrictions !== undefined ? { ideRestrictions: nextIdeRestrictions } : {}),
+          ...(clean.judgingMode !== undefined ? { judgingMode: clean.judgingMode } : {}),
+          ...(clean.blockPostAcSubmissions !== undefined ? { blockPostAcSubmissions: clean.blockPostAcSubmissions } : {}),
+          ...(clean.showSubmissionDetails !== undefined ? { showSubmissionDetails: clean.showSubmissionDetails } : {}),
+          ...(nextDjId !== undefined ? { domjudgeContestId: nextDjId } : {}),
+          ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
+          ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
+          updatedAt: now,
+        })
+        .where(eq(icpcContests.id, contest.id));
+
+      // Keep Blind Hour KV lock atomically in sync with manual Freeze / Unfreeze.
+      if (clean.isFrozen !== undefined) {
+        const bhKey = blindHourKvKey(contest.id);
+        const [existingBh] = await tx
+          .select({ value: kv.value })
+          .from(kv)
+          .where(eq(kv.key, bhKey))
+          .limit(1);
+        const prevPolicy = parseBlindHourPolicy(existingBh?.value ?? null);
+        const nextPolicy = clean.isFrozen
+          ? {
+              ...prevPolicy,
+              unfreezeApprovedAt: null,
+              unfreezeApprovedBy: null,
+              manualFrozenAt: prevPolicy.manualFrozenAt ?? now.toISOString(),
+            }
+          : {
+              ...prevPolicy,
+              unfreezeApprovedAt: now.toISOString(),
+              unfreezeApprovedBy: actorName,
+              manualFrozenAt: null,
+            };
+        await tx
+          .insert(kv)
+          .values({ key: bhKey, value: JSON.stringify(nextPolicy), updatedAt: now })
+          .onConflictDoUpdate({
+            target: kv.key,
+            set: { value: JSON.stringify(nextPolicy), updatedAt: now },
+          });
+        await logIcpcAudit(tx, {
+          contestId: contest.id,
+          actorUserId: user.id,
+          actorName,
+          action: clean.isFrozen ? "contest_freeze" : "contest_unfreeze",
+          targetType: "contest",
+          targetId: contest.id,
+          summary: clean.isFrozen
+            ? "Scoreboard frozen manually (Blind Hour lock armed)."
+            : "Scoreboard unfrozen & final standings approved.",
+          details: { isFrozen: clean.isFrozen },
+        });
+      }
+
+      if (nextStatus !== undefined && nextStatus !== contest.status) {
+        await logIcpcAudit(tx, {
+          contestId: contest.id,
+          actorUserId: user.id,
+          actorName,
+          action: "contest_status",
+          targetType: "contest",
+          targetId: contest.id,
+          summary: `Contest status changed: ${contest.status} -> ${nextStatus}.${statusTimeNote ? ` ${statusTimeNote}` : ""}`,
+          details: { from: contest.status, to: nextStatus },
+        });
+      } else if (startsAtChanged || nextEndsAt !== undefined || clampedFreezeMin !== undefined) {
+        await logIcpcAudit(tx, {
+          contestId: contest.id,
+          actorUserId: user.id,
+          actorName,
+          action: "contest_clock",
+          targetType: "contest",
+          targetId: contest.id,
+          summary:
+            clean.extendMinutes !== undefined
+              ? `Contest clock ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
+              : "Contest schedule / freeze duration updated.",
+          details: {
+            startsAt: nextStartsAt.toISOString(),
+            endsAt: finalEndsAtForClamp.toISOString(),
+            ...(clampedFreezeMin !== undefined ? { freezeMinutesBeforeEnd: clampedFreezeMin } : {}),
+            ...(clean.extendMinutes !== undefined ? { extendMinutes: clean.extendMinutes } : {}),
+          },
+        });
+      }
+    });
   } catch (err) {
     return {
       ok: false,
@@ -453,12 +593,11 @@ export async function updateIcpcContestSettingsAction(
     console.error("[icpc] IDE Contest Mode sync failed:", err);
   }
   const djSyncErrors: string[] = [];
-  const effectiveDjId =
-    clean.domjudgeContestId !== undefined ? (clean.domjudgeContestId || null) : contest.domjudgeContestId;
+  const effectiveDjId = nextDjId !== undefined ? nextDjId : contest.domjudgeContestId;
   const dj = getDomjudgeClient();
 
   if (dj && effectiveDjId) {
-    if (startsAtChanged) {
+    if (startsAtChanged || (djLinkChanged && effectiveDjId)) {
       try {
         await dj.updateContestStartTime(effectiveDjId, nextStartsAt.toISOString(), { force: true });
         djSyncOkNotes.push("DOMjudge start time synced.");
@@ -481,9 +620,12 @@ export async function updateIcpcContestSettingsAction(
   }
 
   invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  invalidateContestDomjudgeCaches(effectiveDjId);
   revalidatePath(`/icpc/${slug}/admin`);
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/resolver`);
   revalidatePath(`/c/${contest.shortCode}`);
   if (nextShortCode && nextShortCode !== contest.shortCode) {
     revalidatePath(`/c/${nextShortCode}`);
@@ -576,22 +718,50 @@ export async function updateTeamAdjustmentAction(
         : "official"
       : undefined;
 
-  const updated = await db
-    .update(icpcTeams)
-    .set({
-      ...(safePenalty !== undefined ? { penaltyAdjustmentMin: safePenalty } : {}),
-      ...(patch.isDisqualified !== undefined ? { isDisqualified: Boolean(patch.isDisqualified) } : {}),
-      ...(safeCategory !== undefined ? { category: safeCategory } : {}),
-    })
-    .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)))
-    .returning({ id: icpcTeams.id, name: icpcTeams.name });
+  const updated = await db.transaction(async (tx) => {
+    const rows = await tx
+      .update(icpcTeams)
+      .set({
+        ...(safePenalty !== undefined ? { penaltyAdjustmentMin: safePenalty } : {}),
+        ...(patch.isDisqualified !== undefined ? { isDisqualified: Boolean(patch.isDisqualified) } : {}),
+        ...(safeCategory !== undefined ? { category: safeCategory } : {}),
+      })
+      .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)))
+      .returning({ id: icpcTeams.id, name: icpcTeams.name });
+    if (rows.length > 0) {
+      await logIcpcAudit(tx, {
+        contestId: contest.id,
+        actorUserId: user.id,
+        actorName: user.name || user.email,
+        action: "team_adjustment",
+        targetType: "team",
+        targetId: rows[0].id,
+        summary: `Updated team "${rows[0].name}" (${[
+          safePenalty !== undefined ? `penalty ${safePenalty >= 0 ? `+${safePenalty}` : safePenalty}m` : null,
+          patch.isDisqualified !== undefined ? (patch.isDisqualified ? "DISQUALIFIED" : "REINSTATED") : null,
+          safeCategory !== undefined ? `category=${safeCategory}` : null,
+        ]
+          .filter(Boolean)
+          .join(", ")}).`,
+        details: {
+          teamName: rows[0].name,
+          ...(safePenalty !== undefined ? { penaltyAdjustmentMin: safePenalty } : {}),
+          ...(patch.isDisqualified !== undefined ? { isDisqualified: Boolean(patch.isDisqualified) } : {}),
+          ...(safeCategory !== undefined ? { category: safeCategory } : {}),
+        },
+      });
+    }
+    return rows;
+  });
 
   if (updated.length === 0) return { ok: false, error: "Team not found in this contest." };
 
   invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
   revalidatePath(`/icpc/${slug}/admin`);
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/resolver`);
   return { ok: true, message: `Updated adjustment for "${updated[0].name}".` };
 }
 

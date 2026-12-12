@@ -4,6 +4,7 @@ import {
   areIcpcStatementsOpen,
   assignLabSeats,
   computeBalloonAward,
+  computeContestScoreboard,
   computeManualScoreboard,
   extractTeamsFromFormResponses,
   generateHumanPasscode,
@@ -232,7 +233,7 @@ describe("hybrid judging mode (auto vs auto_manual)", () => {
     assert.equal(staffBoard[0].problems[1].solved, true);
   });
 
-  it("clears pending when solved out-of-order and ignores post-contest submissions", () => {
+  it("preserves earlier unresolved pending count on out-of-order AC and ignores post-contest submissions", () => {
     const startMs = Date.parse("2026-05-01T10:00:00Z");
     const endMs = Date.parse("2026-05-01T15:00:00Z");
     const manualVerdicts = new Map<string, IcpcManualVerdict>([
@@ -261,8 +262,55 @@ describe("hybrid judging mode (auto vs auto_manual)", () => {
     });
     assert.equal(rows[0].solved, 1);
     assert.equal(rows[0].problems[0].solved, true);
-    assert.equal(rows[0].problems[0].pending, 0);
+    assert.equal(rows[0].problems[0].pending, 1);
     assert.equal(rows[0].problems[1].solved, false);
+  });
+
+  it("computes unified auto-mode scoreboard with PENDING, CE, extensions, freeze, and DQ exclusion", () => {
+    const startMs = Date.parse("2026-05-01T10:00:00Z");
+    const extendedEndMs = Date.parse("2026-05-01T15:30:00Z");
+    const freezeMs = Date.parse("2026-05-01T14:30:00Z");
+    const verdicts = new Map<string, string>([
+      ["s1", "CE"],
+      ["s2", "WA"],
+      ["s3", "AC"],
+      ["s4", "RUNNING"],
+      ["s5", "AC"],
+      ["s6", "AC"],
+    ]);
+    const rows = computeContestScoreboard({
+      submissions: [
+        { id: "s1", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:05:00Z" }, // CE -> 0 penalty
+        { id: "s2", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:10:00Z" }, // WA -> +20
+        { id: "s3", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:20:00Z" }, // AC -> 20 + 20 = 40
+        { id: "s4", teamDjId: "t1", problemDjId: "p2", timeIso: "2026-05-01T10:30:00Z" }, // RUNNING -> pending
+        { id: "s5", teamDjId: "t1", problemDjId: "p2", timeIso: "2026-05-01T15:10:00Z" }, // Extended window, frozen for public
+        { id: "s6", teamDjId: "t2", problemDjId: "p1", timeIso: "2026-05-01T10:01:00Z" }, // DQ team -> hidden & no FTS
+      ],
+      verdicts,
+      problems: [
+        { id: "prob-a", letter: "A", domjudgeProblemId: "p1" },
+        { id: "prob-b", letter: "B", domjudgeProblemId: "p2" },
+      ],
+      teams: [
+        { id: "team-1", name: "Alpha", affiliation: null, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "t1" },
+        { id: "team-2", name: "DQ Squad", affiliation: null, isDisqualified: true, penaltyAdjustmentMin: 0, domjudgeTeamId: "t2" },
+      ],
+      contestStartsAtMs: startMs,
+      contestEndsAtMs: extendedEndMs,
+      freezeCutoffMs: freezeMs,
+      publicOnly: true,
+      actorTeamId: "team-1",
+    });
+
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].teamName, "Alpha");
+    assert.equal(rows[0].isMe, true);
+    assert.equal(rows[0].solved, 1);
+    assert.equal(rows[0].penalty, 40);
+    assert.equal(rows[0].problems[0].firstToSolve, true);
+    assert.equal(rows[0].problems[1].solved, false);
+    assert.equal(rows[0].problems[1].pending, 2);
   });
 });
 

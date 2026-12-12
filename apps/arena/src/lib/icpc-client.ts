@@ -841,6 +841,11 @@ export class DomjudgeClient {
       timeoutMs,
     });
   }
+
+  /** Bust all cached submissions, judgements, scoreboards, and clarifications for a contest. */
+  invalidateContestCache(contestId: string): void {
+    this.cache.invalidatePrefix(`c:${contestId}:`);
+  }
 }
 
 /** Build a DOMjudge-safe external team ID (`[a-z0-9_-]`, max 36 chars, never empty). */

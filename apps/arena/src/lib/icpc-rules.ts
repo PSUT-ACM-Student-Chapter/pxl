@@ -397,14 +397,16 @@ export type ComputedScoreboardRow = {
 };
 
 /**
- * Pure ICPC scoreboard builder for `auto_manual` contests where final verdicts live
- * in `icpc_submission_reviews`. Unreviewed submissions (and submissions after the
- * freeze cutoff when `publicOnly` is true) are counted as `pending` so neither auto
- * verdicts nor frozen results leak before judge approval.
+ * Unified pure ICPC scoreboard builder for BOTH `auto` and `auto_manual` contests.
+ * - `verdicts`: map from DOMjudge submission ID -> effective verdict (`AC`, `WA`, `TLE`, `MLE`, `RTE`, `CE`, `PENDING`, etc.).
+ * - Unresolved submissions (missing, `PENDING`, `QUEUED`, `RUNNING`, `AWAITING_REVIEW`) and
+ *   submissions at/after `freezeCutoffMs` (when `publicOnly` is true) count as `pending`.
+ * - Preserves earlier unresolved `pending` count even if a later submission is judged `AC`
+ *   out of order, so judges and standings never silently hide pending penalty risk.
  */
-export function computeManualScoreboard(params: {
+export function computeContestScoreboard(params: {
   submissions: readonly ManualScoreboardSubmission[];
-  manualVerdicts: ReadonlyMap<string, IcpcManualVerdict>;
+  verdicts: ReadonlyMap<string, string>;
   problems: readonly ManualScoreboardProblem[];
   teams: readonly ManualScoreboardTeam[];
   contestStartsAtMs: number;
@@ -460,24 +462,25 @@ export function computeManualScoreboard(params: {
     const subMs = Date.parse(sub.timeIso) || params.contestStartsAtMs;
     if (params.contestEndsAtMs != null && subMs >= params.contestEndsAtMs) continue;
     const isFrozenSub = params.publicOnly && params.freezeCutoffMs !== null && subMs >= params.freezeCutoffMs;
-    const manual = params.manualVerdicts.get(sub.id);
+    const rawVerdict = params.verdicts.get(sub.id)?.trim().toUpperCase() ?? null;
+    const isUnresolved = !rawVerdict || isAutoPendingVerdict(rawVerdict) || rawVerdict === "AWAITING_REVIEW";
 
-    if (isFrozenSub || !manual) {
+    if (isFrozenSub || isUnresolved) {
       cell.pending++;
       continue;
     }
 
-    if (manual === "AC") {
+    if (rawVerdict === "AC") {
       const elapsedMin = Math.max(0, Math.floor((subMs - params.contestStartsAtMs) / 60_000));
       cell.solved = true;
-      cell.pending = 0;
+      // Preserve any earlier unresolved submissions (out-of-order review) instead of silently masking them.
       cell.attempts++;
       cell.time = elapsedMin;
       cell.solvedAtMs = subMs;
       if (!team.isDisqualified && !firstSolveByProblem.has(prob.id)) {
         firstSolveByProblem.set(prob.id, { teamId: team.id, ms: subMs });
       }
-    } else if (manual !== "CE") {
+    } else if (rawVerdict !== "CE") {
       // Standard ICPC rule: CE does not incur a penalty attempt.
       cell.attempts++;
     }
@@ -543,6 +546,28 @@ export function computeManualScoreboard(params: {
       lastPenalty = row.penalty;
     }
     return { ...row, rank: lastRank };
+  });
+}
+
+/**
+ * Pure ICPC scoreboard builder for `auto_manual` contests where final verdicts live
+ * in `icpc_submission_reviews`. Delegates to `computeContestScoreboard`.
+ */
+export function computeManualScoreboard(params: {
+  submissions: readonly ManualScoreboardSubmission[];
+  manualVerdicts: ReadonlyMap<string, IcpcManualVerdict>;
+  problems: readonly ManualScoreboardProblem[];
+  teams: readonly ManualScoreboardTeam[];
+  contestStartsAtMs: number;
+  contestEndsAtMs?: number | null;
+  freezeCutoffMs: number | null;
+  publicOnly: boolean;
+  actorTeamId: string | null;
+  penaltyPerWrongMin?: number;
+}): ComputedScoreboardRow[] {
+  return computeContestScoreboard({
+    ...params,
+    verdicts: params.manualVerdicts,
   });
 }
 

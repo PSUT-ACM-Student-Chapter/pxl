@@ -2060,8 +2060,9 @@ export const ideContestParticipants = pgTable(
       .notNull()
       .references(() => ideContestSessions.id, { onDelete: "cascade" }),
     userId: uuid("user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    icpcTeamId: uuid("icpc_team_id")
+      .references((): AnyPgColumn => icpcTeams.id, { onDelete: "cascade" }),
     clientInstanceIds: text("client_instance_ids").array().notNull().default([]),
     ipHashes: text("ip_hashes").array().notNull().default([]),
     deviceCount: integer("device_count").notNull().default(1),
@@ -2078,8 +2079,12 @@ export const ideContestParticipants = pgTable(
   },
   (t) => [
     uniqueIndex("ide_contest_participants_session_user_uidx").on(t.sessionId, t.userId),
+    uniqueIndex("ide_contest_participants_session_team_uidx")
+      .on(t.sessionId, t.icpcTeamId)
+      .where(sql`${t.icpcTeamId} IS NOT NULL`),
     index("ide_contest_participants_session_verdict_idx").on(t.sessionId, t.verdict, t.suspicionScore),
     index("ide_contest_participants_user_idx").on(t.userId),
+    index("ide_contest_participants_team_idx").on(t.icpcTeamId),
   ],
 );
 
@@ -2094,8 +2099,9 @@ export const ideContestEvents = pgTable(
       .notNull()
       .references(() => ideContestParticipants.id, { onDelete: "cascade" }),
     userId: uuid("user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    icpcTeamId: uuid("icpc_team_id")
+      .references((): AnyPgColumn => icpcTeams.id, { onDelete: "cascade" }),
     type: text("type").notNull(),
     severity: text("severity", { enum: ["info", "low", "medium", "high", "critical"] }).notNull().default("info"),
     points: integer("points").notNull().default(0),
@@ -2120,8 +2126,9 @@ export const ideContestSnapshots = pgTable(
       .notNull()
       .references(() => ideContestParticipants.id, { onDelete: "cascade" }),
     userId: uuid("user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    icpcTeamId: uuid("icpc_team_id")
+      .references((): AnyPgColumn => icpcTeams.id, { onDelete: "cascade" }),
     fileName: text("file_name").notNull(),
     language: text("language").notNull(),
     code: text("code").notNull(),
@@ -2405,6 +2412,9 @@ export const icpcContests = pgTable(
   },
   (t) => [
     index("icpc_contests_status_starts_idx").on(t.status, t.startsAt),
+    uniqueIndex("icpc_contests_domjudge_contest_id_uidx")
+      .on(t.domjudgeContestId)
+      .where(sql`${t.domjudgeContestId} IS NOT NULL`),
   ],
 );
 
@@ -2641,5 +2651,40 @@ export const icpcPrintJobs = pgTable(
   (t) => [
     index("icpc_print_jobs_contest_status_idx").on(t.contestId, t.status, t.createdAt),
     index("icpc_print_jobs_contest_team_idx").on(t.contestId, t.teamId, t.createdAt),
+  ],
+);
+
+/** Append-only audit trail for critical ICPC judge and admin actions (verdicts, overrides, broadcasts, clock/freeze, DQ/penalty). */
+export const icpcJudgeAuditLog = pgTable(
+  "icpc_judge_audit_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    actorName: text("actor_name").notNull(),
+    action: text("action", {
+      enum: [
+        "verdict_publish",
+        "verdict_override",
+        "clarification_broadcast",
+        "clarification_promote",
+        "contest_freeze",
+        "contest_unfreeze",
+        "contest_clock",
+        "contest_status",
+        "team_adjustment",
+      ],
+    }).notNull(),
+    targetType: text("target_type", { enum: ["submission", "clarification", "contest", "team"] }).notNull(),
+    targetId: text("target_id").notNull(),
+    summary: text("summary").notNull(),
+    details: jsonb("details").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_judge_audit_log_contest_created_idx").on(t.contestId, t.createdAt),
+    index("icpc_judge_audit_log_target_idx").on(t.contestId, t.targetType, t.targetId, t.createdAt),
   ],
 );
