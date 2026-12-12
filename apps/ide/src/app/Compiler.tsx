@@ -13,6 +13,8 @@ import { IcpcCockpit } from "@/components/IcpcCockpit";
 import { IdeCatNook, IdeCatWalker, IdeDisableCatsModal, IdeErrorCat, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
 import { IdeRubberDuckPanel, IdeRunReactionToast, type IdeRubberDuckSeed } from "@/components/IdeRubberDuck";
 import { pickRunFinishedReaction, type RunFinishedReaction } from "@/lib/rubber-duck";
+import { matchesBoRunTrigger } from "@/lib/panda";
+import { PetToyOverlay } from "@/components/PetToyOverlay";
 import { OutputDiff } from "@/components/OutputDiff";
 import {
   parseArenaTargetParam,
@@ -1718,11 +1720,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     () => diagnostics.find((d) => d.severity === "error") ?? null,
     [diagnostics],
   );
+  const inContestMode = Boolean(activeContest || globalContestOpen || icpcSession);
   const cats = useIdeCatController({
     showExplorer,
     showIo,
     presenting,
     blocked: Boolean(globalContestOpen && !arenaUser),
+    contestMode: inContestMode,
     firstError,
   });
   const [duckOpen, setDuckOpen] = useState(false);
@@ -1749,15 +1753,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const verdict = result.data.ok ? result.data.runs[0]?.verdict : "compile-error";
     const outcome = result.data.ok && (verdict === "ok" || verdict === "accepted") ? "success" : "retry";
     const seq = ++runReactionSeqRef.current;
-    const picked = pickRunFinishedReaction(outcome, seq, { force: seq === 1 });
-    if (!picked) return;
+    const stdout = result.data.ok ? (result.data.runs[0]?.stdout ?? "") : "";
+    const boTrigger = !inContestMode && outcome === "success" && matchesBoRunTrigger(file?.code ?? "", stdout);
+    const picked = pickRunFinishedReaction(outcome, seq, { force: seq === 1, boTrigger });
+    if (!picked || (picked.buddy === "bo" && inContestMode)) return;
     const t = window.setTimeout(() => setRunReaction(picked), 350);
     return () => window.clearTimeout(t);
-  }, [arenaUser, cats.enabled, duckOpen, firstError, globalContestOpen, presenting, result]);
+  }, [arenaUser, cats.enabled, duckOpen, file?.code, firstError, globalContestOpen, inContestMode, presenting, result]);
 
   const output = !result ? (
     <IdeWaitingCats
-      enabled={cats.enabled}
+      enabled={cats.enabled && !cats.active && !duckOpen}
       running={running}
       onSummon={cats.shuffleScene}
       onOpenDuck={() => openDuck()}
@@ -2486,7 +2492,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onDeleteTemplate={deleteTemplate}
               onResetBuiltInDefault={resetDefaultTemplate}
               catNook={
-                cats.active?.spot === "files" ? (
+                !duckOpen && cats.active?.spot === "files" ? (
                   <IdeCatNook
                     active={cats.active}
                     onPet={cats.petCat}
@@ -2727,7 +2733,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
               {output}
             </div>
-            {cats.active?.spot === "io" && (
+            {!duckOpen && cats.active?.spot === "io" && (
               <IdeCatNook
                 active={cats.active}
                 onPet={cats.petCat}
@@ -2813,6 +2819,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onHoverChange={cats.setHovered}
         />
       )}
+      <PetToyOverlay
+        enabled={cats.enabled && !presenting && !inContestMode}
+      />
       {cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && runReaction && (
         <IdeRunReactionToast
           key={runReaction.id}
@@ -2824,6 +2833,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       <IdeRubberDuckPanel
         open={duckOpen}
         seed={duckSeed}
+        contestMode={inContestMode}
         onClose={() => setDuckOpen(false)}
       />
       <IdeDisableCatsModal

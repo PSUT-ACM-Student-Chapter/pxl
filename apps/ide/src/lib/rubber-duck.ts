@@ -1,4 +1,5 @@
 import { CATS, type CatId } from "./cats";
+import { BO_RUN_SUCCESS_LINES } from "./panda";
 
 export type DuckBuddyId = CatId | "quackers";
 
@@ -235,9 +236,11 @@ export type RunOutcome = "success" | "retry";
 
 export type RunReactionSpot = "bottom-left" | "bottom-center" | "bottom-right" | "top-right";
 
+export type RunReactionBuddyId = DuckBuddyId | "bo";
+
 export interface RunFinishedReaction {
   id: number;
-  buddy: DuckBuddyId;
+  buddy: RunReactionBuddyId;
   sound: string;
   text: string;
   spot: RunReactionSpot;
@@ -294,14 +297,29 @@ const RUN_RETRY_LINES: Record<DuckBuddyId, readonly { sound: string; text: strin
 /**
  * Randomly picks a post-run reaction from either Quackers the rubber duck
  * (~40% of triggers) or one of the three cats (~60%), placed at a random spot
- * in the IDE. Returns `null` when the random roll decides to stay quiet.
+ * in the IDE. On clean runs, Bo the secret ICPC 2018 Beijing panda can also
+ * make an unannounced cameo (~3.5% chance, or guaranteed when boTrigger is set).
  */
 export function pickRunFinishedReaction(
   outcome: RunOutcome,
   id: number,
-  options?: { force?: boolean; rand?: () => number },
+  options?: { force?: boolean; rand?: () => number; boTrigger?: boolean },
 ): RunFinishedReaction | null {
   const rand = options?.rand ?? Math.random;
+
+  if (outcome === "success" && (options?.boTrigger || (!options?.force && rand() < 0.035))) {
+    const line = BO_RUN_SUCCESS_LINES[Math.floor(rand() * BO_RUN_SUCCESS_LINES.length)] ?? BO_RUN_SUCCESS_LINES[0];
+    const spot = RUN_REACTION_SPOTS[Math.floor(rand() * RUN_REACTION_SPOTS.length)];
+    return {
+      id,
+      buddy: "bo",
+      sound: line.sound,
+      text: line.text,
+      spot,
+      outcome,
+    };
+  }
+
   if (!options?.force && rand() > 0.78) return null;
 
   const buddy: DuckBuddyId =
