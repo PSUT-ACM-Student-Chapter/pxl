@@ -8,6 +8,11 @@ import { PushToggle } from "@/components/PushToggle";
 import type { JudgeClarThread } from "@/lib/icpc-clarifications";
 import type { JudgeDomjudgeHealth, JudgeSubRow, JudgeTeamOption } from "@/lib/icpc-judge";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
+import {
+  computeJudgeBacklog,
+  formatWaitDuration,
+  judgeVerdictBadgeClass,
+} from "@/lib/icpc-judge-alerts";
 import type { IcpcJudgingMode } from "@/lib/icpc-rules";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import {
@@ -124,6 +129,13 @@ export function JudgeConsoleClient({
       initialThreads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId).map((t) => t.id),
     ),
   );
+  const latestUnclaimedRef = useRef<{ id: string; time: string }[]>(
+    initialThreads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId),
+  );
+  const latestAwaitingRef = useRef<{ id: string }[]>(
+    isHybrid ? initialSubmissions.filter((s) => s.verdict === "AWAITING_REVIEW") : [],
+  );
+  const lastBulkAlertMsRef = useRef<number>(0);
   const seenCriticalDjRef = useRef<Set<string>>(
     new Set(initialDomjudgeHealth.alerts.filter((a) => a.severity === "critical").map((a) => a.code)),
   );
@@ -228,6 +240,7 @@ export function JudgeConsoleClient({
         const nextUnclaimed = nextThreads.filter(
           (t) => t.kind === "question" && !t.answered && !t.claimedByUserId,
         );
+        latestUnclaimedRef.current = nextUnclaimed;
         const newlyUnclaimed = nextUnclaimed.filter((t) => !seenUnclaimedIdsRef.current.has(t.id));
         seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((t) => t.id));
         if (newlyUnclaimed.length > 0) {
@@ -310,7 +323,29 @@ export function JudgeConsoleClient({
             toastTimersRef.current.set(s.id, timer);
           }
         }
+        if (isHybrid) {
+          latestAwaitingRef.current = nextSubs.filter((s) => s.verdict === "AWAITING_REVIEW");
+        }
         setSubmissions(nextSubs);
+      }
+
+      // Escalated bulk backlog alert across both hybrid & auto-judged contests (debounced to at most once every 60s)
+      const pollNow = typeof d.serverNowMs === "number" ? d.serverNowMs : Date.now();
+      const nextBacklog = computeJudgeBacklog({
+        awaitingReview: isHybrid ? latestAwaitingRef.current : [],
+        unclaimedClars: latestUnclaimedRef.current,
+        nowMs: pollNow,
+      });
+      if (nextBacklog.isBulkAlert && Date.now() - lastBulkAlertMsRef.current > 60_000) {
+        lastBulkAlertMsRef.current = Date.now();
+        visualFlashCleanupRef.current?.();
+        visualFlashCleanupRef.current = triggerHubVisualFlash("wrong");
+        if (soundEnabledRef.current) playHubChime("wrong");
+        sendStaffOsNotification(
+          `🚨 Judge Queue Backlog (${nextBacklog.totalCount} items)`,
+          `${nextBacklog.awaitingCount} awaiting review · ${nextBacklog.unclaimedCount} unclaimed clars`,
+          `icpc-backlog-${contest.slug}`,
+        );
       }
       if (Array.isArray(d.problemHealth)) {
         setProblemHealth(d.problemHealth);
@@ -383,7 +418,22 @@ export function JudgeConsoleClient({
     [threads],
   );
 
-  // Persistent tab-title notification while unclaimed clarifications or unread submissions exist.
+  const awaitingReviewSubs = useMemo(
+    () => (isHybrid ? submissions.filter((s) => s.verdict === "AWAITING_REVIEW") : []),
+    [isHybrid, submissions],
+  );
+
+  const backlog = useMemo(
+    () =>
+      computeJudgeBacklog({
+        awaitingReview: awaitingReviewSubs,
+        unclaimedClars: unclaimedThreads,
+        nowMs: serverNowMs,
+      }),
+    [awaitingReviewSubs, unclaimedThreads, serverNowMs],
+  );
+
+  // Persistent tab-title notification while unclaimed clarifications, unread submissions, or backlog exist.
   useEffect(() => {
     if (typeof document === "undefined") return;
     if (baseTitleRef.current === null) {
@@ -391,7 +441,8 @@ export function JudgeConsoleClient({
     }
     const base = baseTitleRef.current;
     const parts: string[] = [];
-    if (unclaimedThreads.length > 0) parts.push(`⚠ ${unclaimedThreads.length} CLAR`);
+    if (backlog.isBulkAlert) parts.push(`🚨 ${backlog.totalCount} BACKLOG`);
+    else if (unclaimedThreads.length > 0) parts.push(`⚠ ${unclaimedThreads.length} CLAR`);
     if (newSubIds.size > 0) parts.push(`📥 ${newSubIds.size} SUB`);
     if (parts.length === 0) {
       document.title = base;
@@ -408,17 +459,14 @@ export function JudgeConsoleClient({
       clearInterval(id);
       document.title = base;
     };
-  }, [unclaimedThreads.length, newSubIds.size]);
+  }, [backlog.isBulkAlert, backlog.totalCount, unclaimedThreads.length, newSubIds.size]);
 
   const unansweredCount = useMemo(
     () => threads.filter((t) => t.kind === "question" && !t.answered).length,
     [threads],
   );
 
-  const awaitingReviewCount = useMemo(
-    () => (isHybrid ? submissions.filter((s) => s.verdict === "AWAITING_REVIEW").length : 0),
-    [isHybrid, submissions],
-  );
+  const awaitingReviewCount = awaitingReviewSubs.length;
 
   const broadcastCount = useMemo(
     () => threads.filter((t) => t.hasBroadcastReply).length,
@@ -713,6 +761,54 @@ export function JudgeConsoleClient({
       {showPushSettings && pushPublicKey && <PushToggle publicKey={pushPublicKey} />}
 
       {/* Live DOMjudge Health / Stuck Queue / Capacity Alert Banner */}
+      {backlog.shouldAlert && (
+        <div
+          role="alert"
+          className={`flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 font-mono text-xs ${
+            backlog.isBulkAlert
+              ? "border-rose-500 bg-rose-500/15 text-ink"
+              : "border-amber-500 bg-amber-500/15 text-ink"
+          }`}
+        >
+          <div className="space-y-0.5">
+            <p className={`font-bold ${backlog.isBulkAlert ? "text-rose-700 dark:text-rose-300" : "text-amber-800 dark:text-amber-200"}`}>
+              {backlog.isBulkAlert
+                ? `🚨 QUEUE BACKLOG ALERT — ${backlog.totalCount} items waiting for judge action`
+                : `⏳ STALE QUEUE ITEM — oldest waiting ${formatWaitDuration(backlog.oldestWaitMs)}`}
+            </p>
+            <p className="text-[11px] text-ink/80">
+              {backlog.awaitingCount} submission{backlog.awaitingCount === 1 ? "" : "s"} awaiting review ·{" "}
+              {backlog.unclaimedCount} unclaimed clarification{backlog.unclaimedCount === 1 ? "" : "s"}
+              {backlog.oldestWaitMs > 0 ? ` · oldest waiting ${formatWaitDuration(backlog.oldestWaitMs)}` : ""}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {backlog.oldestSubmissionId && (
+              <a
+                href={`/icpc/${encodeURIComponent(contest.slug)}/submissions/${encodeURIComponent(backlog.oldestSubmissionId)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="border-2 border-line bg-emerald-600 px-3 py-1 font-bold text-white hover:bg-emerald-500"
+              >
+                Inspect Oldest Submission ↗
+              </a>
+            )}
+            {backlog.unclaimedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("clarifications");
+                  setClarFilter("unanswered");
+                }}
+                className="border-2 border-line bg-amber-500 px-3 py-1 font-bold text-navy hover:brightness-105"
+              >
+                View Unclaimed Clars ({backlog.unclaimedCount}) →
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <DomjudgeOpsAlertsBanner
         alerts={domjudgeHealth.alerts}
         adminHref={canManage ? `/icpc/${contest.slug}/admin` : undefined}
@@ -1494,28 +1590,16 @@ export function JudgeConsoleClient({
                       <td className="py-2 pr-3 font-bold">{s.problemLetter}</td>
                       <td className="py-2 pr-3 uppercase">{s.language}</td>
                       {isHybrid && (
-                        <td
-                          className={`py-2 pr-3 font-bold ${
-                            s.autoVerdict === "AC"
-                              ? "text-acm-dark"
-                              : s.autoVerdict === "PENDING"
-                                ? "text-amber"
-                                : "text-signal"
-                          }`}
-                        >
-                          {s.autoVerdict}
+                        <td className="py-2 pr-3 font-bold">
+                          <span className={`inline-block border px-1.5 py-0.5 text-[11px] font-bold ${judgeVerdictBadgeClass(s.autoVerdict)}`}>
+                            {s.autoVerdict}
+                          </span>
                         </td>
                       )}
-                      <td
-                        className={`py-2 pr-3 font-bold ${
-                          s.verdict === "AC"
-                            ? "text-acm-dark"
-                            : s.verdict === "PENDING" || s.verdict === "AWAITING_REVIEW"
-                              ? "text-amber"
-                              : "text-signal"
-                        }`}
-                      >
-                        {s.verdict === "AWAITING_REVIEW" ? "AWAITING REVIEW" : s.verdict}
+                      <td className="py-2 pr-3 font-bold">
+                        <span className={`inline-block border px-1.5 py-0.5 text-[11px] font-bold ${judgeVerdictBadgeClass(s.verdict)}`}>
+                          {s.verdict === "AWAITING_REVIEW" ? "AWAITING REVIEW" : s.verdict}
+                        </span>
                       </td>
                       <td className="py-2 pr-3 whitespace-nowrap">
                         {s.maxRunTimeMs != null ? `${s.maxRunTimeMs}ms` : "—"}
