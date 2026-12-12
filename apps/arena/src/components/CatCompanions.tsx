@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   CAT_IDS,
+  CAT_OUTFIT_IDS,
   CAT_OUTFITS,
   CATS,
   CATS_DISABLED_KEY,
@@ -17,17 +18,19 @@ import {
   PET_LINES,
   RANDOM_MAX_MS,
   RANDOM_MIN_MS,
+  pickArenaActivity,
   pickArenaCatTip,
   pickDisablePrompt,
   pickRandomCat,
   pickRandomOutfit,
   pickThemeReaction,
+  type ArenaPlayActivity,
   type CatId,
   type CatOutfit,
   type CatPose,
   type CatTip,
 } from "@/lib/cats";
-import { CatSprite } from "./CatSprite";
+import { CatFace, CatSprite, CatToy } from "./CatSprite";
 
 function readDisabled(): boolean {
   try {
@@ -120,9 +123,9 @@ export function DisableCatsModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-end justify-center gap-4 border-b-2 border-line/20 pb-3">
-          <CatSprite cat="luna" pose="sit" size={48} decorative />
-          <CatSprite cat="whiskers" pose="sit" size={48} decorative />
-          <CatSprite cat="socks" pose="sleep" size={48} decorative />
+          <CatSprite cat="luna" pose="sit" size={64} decorative />
+          <CatSprite cat="whiskers" pose="sit" size={64} decorative />
+          <CatSprite cat="socks" pose="sleep" size={64} decorative />
         </div>
         <h2 id="disable-cats-title" className="mt-3.5 text-center font-pixel text-xs leading-relaxed tracking-wider text-title">
           {prompt.title}
@@ -159,6 +162,12 @@ interface ActiveCat {
   visitId: number;
   cat: CatId;
   outfit?: CatOutfit;
+  friendOutfit?: CatOutfit;
+  activity: ArenaPlayActivity;
+  /** When true, show only the cute close-up kitty face peeking in the tip card! */
+  faceOnly: boolean;
+  /** Occasional extra-big cameo visit so the cat is extra visible & playful. */
+  big: boolean;
   reason: "idle" | "random" | "summon" | "theme";
   phase: WalkPhase;
   /** Horizontal position in px from viewport left. */
@@ -174,7 +183,8 @@ interface ActiveCat {
   showBubble: boolean;
 }
 
-const SPRITE_SIZE = 58;
+const SPRITE_SIZE = 64;
+const BIG_SPRITE_SIZE = 82;
 const WALK_SPEED_PX_PER_SEC = 76;
 
 /**
@@ -224,7 +234,7 @@ export function CatCompanions() {
     hoveredRef.current = false;
     setActive((cur) => {
       if (!cur) return null;
-      if (prefersReducedMotion()) return null;
+      if (cur.faceOnly || prefersReducedMotion()) return null;
       if (cur.phase === "leaving") return cur;
       return {
         ...cur,
@@ -268,20 +278,31 @@ export function CatCompanions() {
         lastTipRef.current = tip.id;
       }
 
-      const reduced = prefersReducedMotion() || Boolean(override?.instant);
+      const activity = pickArenaActivity(cat);
+      const friendOutfit = activity.friend ? pickRandomOutfit(0.5) : undefined;
+      const faceOnly = reason !== "idle" && (reason === "theme" || Math.random() < 0.42);
+      const big = !faceOnly && vw >= 640 && (Boolean(outfit) ? Math.random() < 0.4 : Math.random() < 0.25);
+      const spriteSize = big ? BIG_SPRITE_SIZE : SPRITE_SIZE;
+      const reduced = prefersReducedMotion() || Boolean(override?.instant) || faceOnly;
       const fromLeft = Math.random() < 0.5;
       const dir: 1 | -1 = fromLeft ? 1 : -1;
-      const margin = Math.min(120, Math.max(48, vw * 0.14));
+      const groupWidth = activity.friend && !faceOnly ? spriteSize + 96 : spriteSize + 36;
+      const margin = Math.min(120, Math.max(40, vw * 0.12));
+      const maxX = Math.max(16, vw - groupWidth - 16);
       const targetX = reduced
-        ? Math.max(24, vw - SPRITE_SIZE - 32)
-        : Math.round(margin + Math.random() * Math.max(40, vw - margin * 2 - SPRITE_SIZE));
-      const startX = reduced ? targetX : fromLeft ? -SPRITE_SIZE - 8 : vw + 8;
+        ? Math.max(16, vw - spriteSize - 32)
+        : Math.min(maxX, Math.round(margin + Math.random() * Math.max(40, maxX - margin)));
+      const startX = reduced ? targetX : fromLeft ? -groupWidth - 8 : vw + 8;
 
       visitSeqRef.current += 1;
       setActive({
         visitId: visitSeqRef.current,
         cat,
         outfit,
+        friendOutfit,
+        activity,
+        faceOnly,
+        big,
         reason,
         phase: reduced ? "resting" : "entering",
         x: startX,
@@ -427,7 +448,8 @@ export function CatCompanions() {
         if (arrived) return;
       } else {
         const vw = window.innerWidth;
-        const gone = cur.dir === 1 ? nextX > vw + 16 : nextX < -SPRITE_SIZE - 16;
+        const groupWidth = (cur.big ? BIG_SPRITE_SIZE : SPRITE_SIZE) + (cur.activity.friend ? 96 : 36);
+        const gone = cur.dir === 1 ? nextX > vw + 16 : nextX < -groupWidth - 16;
         const next: ActiveCat | null = gone ? null : { ...cur, x: nextX, walkFrame: nextFrame };
         activeRef.current = next;
         setActive(next);
@@ -511,16 +533,18 @@ export function CatCompanions() {
   if (!hydrated) return null;
 
   const profile = active ? CATS[active.cat] : null;
+  const friendProfile = active?.activity.friend ? CATS[active.activity.friend] : null;
+  const isWalking = active?.phase === "entering" || active?.phase === "leaving";
   const pose: CatPose = active
     ? active.petted
       ? "happy"
-      : active.phase === "entering" || active.phase === "leaving"
+      : isWalking
         ? active.walkFrame === 0
           ? "walk1"
           : "walk2"
         : active.phase === "sleeping"
           ? "sleep"
-          : "sit"
+          : "play"
     : "sit";
 
   // Keep speech bubble inside viewport horizontally.
@@ -543,25 +567,28 @@ export function CatCompanions() {
             hoveredRef.current = false;
           }}
         >
-          {/* Auto tip speech bubble */}
+          {/* Auto tip speech bubble (with peeking CatFace when faceOnly is true) */}
           {active.showBubble && (
             <div
               style={{ left: bubbleLeft, width: bubbleWidth }}
-              className="cat-bubble pointer-events-auto absolute bottom-[62px] border-2 border-line bg-panel p-2.5 text-xs text-ink shadow-[3px_3px_0_0_var(--color-shadow)]"
+              className={`cat-bubble pointer-events-auto absolute border-2 border-line bg-panel p-2.5 text-xs text-ink shadow-[3px_3px_0_0_var(--color-shadow)] ${
+                active.faceOnly ? "bottom-3" : active.big ? "bottom-[84px]" : "bottom-[70px]"
+              }`}
             >
               <div className="flex items-center justify-between gap-1.5">
-                <span className="flex items-center gap-1.5">
+                <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span
                     className="inline-flex items-center gap-1 border border-line px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-white"
                     style={{ backgroundColor: profile.accent }}
                   >
                     🐾 {profile.name}
+                    {!active.faceOnly && friendProfile ? ` & ${friendProfile.name}` : ""}
                   </span>
                   <span className="border border-line/40 bg-surface px-1 py-0.5 font-mono text-[9px] font-semibold text-ink/80">
                     {MESSAGE_KIND_META[active.tip.kind].icon} {MESSAGE_KIND_META[active.tip.kind].label}
                   </span>
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={handleNextTip}
@@ -582,12 +609,30 @@ export function CatCompanions() {
                   </button>
                 </div>
               </div>
-              {active.petMessage && (
-                <p className="mt-1.5 font-mono text-[11px] font-semibold text-acm-dark">
-                  ♥ {active.petMessage}
-                </p>
+              {!active.faceOnly && (
+                <p className="mt-1 font-mono text-[10px] italic text-ink/65">{active.activity.caption}</p>
               )}
-              <p className="mt-1.5 leading-relaxed text-ink/90">{active.tip.text}</p>
+              <div className={active.faceOnly ? "mt-2 flex items-start gap-2.5" : ""}>
+                {active.faceOnly && (
+                  <button
+                    type="button"
+                    onClick={handlePet}
+                    className="shrink-0 cursor-pointer border-2 border-line/40 bg-surface p-1.5 transition-transform hover:-translate-y-0.5 hover:border-line focus-visible:outline-2 focus-visible:outline-amber"
+                    aria-label={`Pet ${profile.name}`}
+                    title={`Click to pet ${profile.name}!`}
+                  >
+                    <CatFace cat={active.cat} happy={active.petted} outfit={active.outfit} size={62} decorative />
+                  </button>
+                )}
+                <div className="min-w-0 flex-1">
+                  {active.petMessage && (
+                    <p className="mt-1 font-mono text-[11px] font-semibold text-acm-dark">
+                      ♥ {active.petMessage}
+                    </p>
+                  )}
+                  <p className="mt-1 leading-relaxed text-ink/90">{active.tip.text}</p>
+                </div>
+              </div>
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line/15 pt-1.5">
                 {active.tip.href ? (
                   <Link
@@ -611,23 +656,45 @@ export function CatCompanions() {
             </div>
           )}
 
-          {/* Roaming pixel cat button */}
-          <button
-            type="button"
-            onClick={handlePet}
-            style={{ transform: `translateX(${Math.round(active.x)}px)` }}
-            className="pointer-events-auto block cursor-pointer p-1 focus-visible:outline-2 focus-visible:outline-amber"
-            aria-label={`Pet ${profile.name} (${profile.tagline})`}
-            title={`Click to pet ${profile.name} or get a tip`}
-          >
-            <CatSprite
-              cat={active.cat}
-              pose={pose}
-              outfit={active.outfit}
-              size={SPRITE_SIZE}
-              flip={active.dir === -1 && (pose === "walk1" || pose === "walk2")}
-            />
-          </button>
+          {/* Full-body roaming pixel cat + playful toy / friend playdate */}
+          {!active.faceOnly && (
+            <button
+              type="button"
+              onClick={handlePet}
+              style={{ transform: `translateX(${Math.round(active.x)}px)` }}
+              className="pointer-events-auto inline-flex cursor-pointer items-end gap-1.5 p-1 focus-visible:outline-2 focus-visible:outline-amber"
+              aria-label={`Pet ${profile.name}${friendProfile ? ` and ${friendProfile.name}` : ""} (${profile.tagline})`}
+              title={`Click to pet ${profile.name} or get a tip`}
+            >
+              <span className={pose === "play" ? "cat-play-hop" : ""}>
+                <CatSprite
+                  cat={active.cat}
+                  pose={pose}
+                  outfit={active.outfit}
+                  size={active.big ? BIG_SPRITE_SIZE : SPRITE_SIZE}
+                  flip={active.dir === -1 && isWalking}
+                  decorative
+                />
+              </span>
+              {!isWalking && (
+                <span className="mb-1">
+                  <CatToy toy={active.activity.toy} size={active.big ? 28 : 24} />
+                </span>
+              )}
+              {active.activity.friend && (
+                <span className={pose === "play" ? "cat-play-hop-alt" : ""}>
+                  <CatSprite
+                    cat={active.activity.friend}
+                    pose={pose}
+                    outfit={active.friendOutfit}
+                    size={active.big ? 68 : 56}
+                    flip={isWalking ? active.dir === -1 : true}
+                    decorative
+                  />
+                </span>
+              )}
+            </button>
+          )}
         </div>
       )}
 
@@ -748,7 +815,7 @@ export function CatPreferenceToggle() {
                 className="flex items-center gap-2.5 border-2 border-line/60 bg-panel p-2 text-left transition-transform hover:-translate-y-0.5 hover:border-line"
                 title={enabled ? `Click to pet & summon ${c.name}` : `Click to pet ${c.name}`}
               >
-                <CatSprite cat={id} pose={isHappy ? "happy" : "sit"} size={40} decorative />
+                <CatSprite cat={id} pose={isHappy ? "happy" : "sit"} outfit={PERCH_OUTFITS[id]} size={52} decorative />
                 <div className="min-w-0">
                   <p className="font-mono text-xs font-bold" style={{ color: c.accent }}>
                     {c.name}
@@ -781,17 +848,33 @@ export function CatPreferenceToggle() {
 const PERCH_OUTFITS: Record<CatId, CatOutfit> = {
   luna: "shades",
   whiskers: "scarf",
-  socks: "crown",
+  socks: "bowtie",
 };
 
 export function CatCrewPerch() {
   const { hydrated, enabled } = useCatsPreference();
   const [petted, setPetted] = useState<CatId | null>(null);
+  const [outfits, setOutfits] = useState<Record<CatId, CatOutfit | undefined>>(PERCH_OUTFITS);
   const petTimerRef = useRef<number | null>(null);
 
   useEffect(() => () => {
     if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
   }, []);
+
+  // Randomly swap one kitty's outfit every ~14s so they show off different looks!
+  useEffect(() => {
+    if (!hydrated || !enabled) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      const cat = pickRandomCat();
+      setOutfits((prev) => {
+        const cur = prev[cat];
+        const choices: (CatOutfit | undefined)[] = [...CAT_OUTFIT_IDS, undefined].filter((o) => o !== cur);
+        return { ...prev, [cat]: choices[Math.floor(Math.random() * choices.length)] };
+      });
+    }, 14_000);
+    return () => window.clearInterval(timer);
+  }, [enabled, hydrated]);
 
   if (!hydrated || !enabled) return null;
 
@@ -807,16 +890,60 @@ export function CatCrewPerch() {
               setPetted(id);
               if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
               petTimerRef.current = window.setTimeout(() => setPetted((cur) => (cur === id ? null : cur)), 1400);
+              setOutfits((prev) => {
+                const cur = prev[id];
+                const choices: (CatOutfit | undefined)[] = [...CAT_OUTFIT_IDS, undefined].filter((o) => o !== cur);
+                return { ...prev, [id]: choices[Math.floor(Math.random() * choices.length)] };
+              });
               summonCat(id);
             }}
             className="group flex flex-col items-center gap-0.5 transition-transform hover:-translate-y-1 focus-visible:outline-2 focus-visible:outline-amber"
-            title={`${c.name} (${c.tagline}) — click to say hi!`}
+            title={`${c.name} (${c.tagline}) — click to say hi & swap outfits!`}
           >
-            <CatSprite cat={id} pose={petted === id ? "happy" : "sit"} outfit={PERCH_OUTFITS[id]} size={42} decorative />
+            <CatSprite cat={id} pose={petted === id ? "happy" : "sit"} outfit={outfits[id]} size={58} decorative />
             <span className="font-mono text-[10px] font-semibold text-ink/65 group-hover:text-ink">{c.name}</span>
           </button>
         );
       })}
     </div>
+  );
+}
+
+/** Playful cat hanging out with a toy next to PXL in empty states across the Arena. */
+export function EmptyStateCat({ mood = "idle" }: { mood?: "idle" | "happy" | "sleep" }) {
+  const { hydrated, enabled } = useCatsPreference();
+  const [petted, setPetted] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+  }, []);
+
+  if (!hydrated || !enabled) return null;
+
+  const cat: CatId = mood === "sleep" ? "socks" : mood === "happy" ? "luna" : "whiskers";
+  const toy = mood === "sleep" ? "box" : mood === "happy" ? "yarn" : "mouse";
+  const pose: CatPose = petted ? "happy" : mood === "sleep" ? "sleep" : "play";
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        setPetted(true);
+        if (timerRef.current) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => setPetted(false), 1400);
+        summonCat(cat);
+      }}
+      className="inline-flex cursor-pointer items-end gap-1 focus-visible:outline-2 focus-visible:outline-amber"
+      title={`${CATS[cat].name} is keeping PXL company — click to pet!`}
+      aria-label={`Pet ${CATS[cat].name}`}
+    >
+      <span className={pose === "play" ? "cat-play-hop" : ""}>
+        <CatSprite cat={cat} pose={pose} outfit={PERCH_OUTFITS[cat]} size={56} decorative />
+      </span>
+      <span className="mb-0.5">
+        <CatToy toy={toy} size={22} />
+      </span>
+    </button>
   );
 }

@@ -55,7 +55,7 @@ describe("Arena cat companions", () => {
     assert.equal(pickRandomOutfit(0.5, () => 0.9), undefined);
     assert.ok(pickRandomOutfit(0.5, () => 0.1));
     assert.equal(pickThemeReaction("luna", "light", () => 0).outfit, "shades");
-    assert.equal(pickThemeReaction("socks", "dark", () => 0).outfit, "crown");
+    assert.equal(pickThemeReaction("socks", "dark", () => 0).outfit, "bowtie");
     assert.equal(pickThemeReaction("whiskers", "system", () => 0).outfit, "bowtie");
   });
 });

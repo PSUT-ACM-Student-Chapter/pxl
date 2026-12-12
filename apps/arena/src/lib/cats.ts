@@ -5,7 +5,14 @@
 export type CatId = "luna" | "whiskers" | "socks";
 export type CatPose = "sit" | "walk1" | "walk2" | "sleep" | "happy" | "play";
 export type CatMessageKind = "tip" | "praise" | "joke" | "outfit" | "theme";
-export type CatOutfit = "shades" | "crown" | "wizard" | "bowtie" | "scarf";
+export type CatOutfit = "shades" | "crown" | "beanie" | "bowtie" | "scarf";
+export type CatToyKind = "yarn" | "laser" | "mouse" | "box" | "fish";
+
+export interface ArenaPlayActivity {
+  toy: CatToyKind;
+  friend?: CatId;
+  caption: string;
+}
 
 export interface CatProfile {
   id: CatId;
@@ -69,7 +76,7 @@ export const MESSAGE_KIND_META: Record<CatMessageKind, { label: string; icon: st
   theme: { label: "THEME", icon: "🎨" },
 };
 
-export const CAT_OUTFIT_IDS: readonly CatOutfit[] = ["shades", "crown", "wizard", "bowtie", "scarf"];
+export const CAT_OUTFIT_IDS: readonly CatOutfit[] = ["shades", "crown", "beanie", "bowtie", "scarf"];
 
 export const CAT_OUTFITS: Record<CatOutfit, { label: string; icon: string; boast: (name: string) => string }> = {
   shades: {
@@ -80,12 +87,12 @@ export const CAT_OUTFITS: Record<CatOutfit, { label: string; icon: string; boast
   crown: {
     label: "TINY CROWN",
     icon: "👑",
-    boast: (n) => `All hail ${n}, Supreme Monarch of the Arena! (Crown slightly tilted.)`,
+    boast: (n) => `All hail ${n}, Supreme Monarch of the Arena!`,
   },
-  wizard: {
-    label: "WIZARD HAT",
-    icon: "🧙",
-    boast: (n) => `${n} equipped a wizard hat! Casting 'Accio Accepted Verdict' on your next submit.`,
+  beanie: {
+    label: "COZY BEANIE",
+    icon: "🧶",
+    boast: (n) => `${n} put on a cozy pom-pom beanie! Peak comfy coding energy.`,
   },
   bowtie: {
     label: "BOWTIE",
@@ -442,15 +449,53 @@ export function pickThemeReaction(
         : [
             `${name}: "Dark mode activated! Official 2 AM competitive programming vibes."`,
             `${name}: "Your retinas just sent me a thank-you note for switching to dark mode."`,
-            `${name} put on a wizard hat for dark-mode arcane debugging rituals.`,
+            `${name} put on a cozy beanie for late-night dark-mode coding.`,
           ];
     return {
       text: lines[Math.floor(rand() * lines.length) % lines.length] ?? lines[0],
-      outfit: cat === "socks" ? "crown" : "wizard",
+      outfit: cat === "socks" ? "bowtie" : "beanie",
     };
   }
   return {
     text: `${name}: "Follow-device mode — letting the OS decide your destiny. Very diplomatic."`,
     outfit: "bowtie",
   };
+}
+
+const ARENA_SOLO_SCENES: Record<CatId, readonly ArenaPlayActivity[]> = {
+  luna: [
+    { toy: "yarn", caption: "Luna is batting a yarn ball across the Arena!" },
+    { toy: "laser", caption: "Luna is pouncing on a rogue red laser dot!" },
+    { toy: "fish", caption: "Luna is tossing a pixel fish in the air!" },
+  ],
+  whiskers: [
+    { toy: "mouse", caption: "Whiskers is chasing a wind-up toy mouse!" },
+    { toy: "laser", caption: "Whiskers spotted a suspicious red dot!" },
+    { toy: "yarn", caption: "Whiskers is untangling a ball of yarn!" },
+  ],
+  socks: [
+    { toy: "box", caption: "Socks found a cardboard box. If he fits, he sits." },
+    { toy: "fish", caption: "Socks is playfully batting a pixel fish!" },
+    { toy: "mouse", caption: "Socks is stalking a tiny toy mouse!" },
+  ],
+};
+
+const ARENA_PLAYDATES: readonly (ArenaPlayActivity & { main: CatId; friend: CatId })[] = [
+  { main: "luna", friend: "whiskers", toy: "yarn", caption: "Luna & Whiskers are having a yarn-ball duel!" },
+  { main: "whiskers", friend: "socks", toy: "laser", caption: "Whiskers & Socks are chasing a laser dot together!" },
+  { main: "luna", friend: "socks", toy: "box", caption: "Luna stole Socks' cardboard box!" },
+  { main: "socks", friend: "luna", toy: "fish", caption: "Socks & Luna are playing tug-of-war with a pixel fish!" },
+  { main: "whiskers", friend: "luna", toy: "mouse", caption: "Whiskers & Luna are chasing a runaway toy mouse!" },
+  { main: "socks", friend: "whiskers", toy: "yarn", caption: "Socks & Whiskers tangled yarn all over the scoreboard!" },
+];
+
+/** Pick a playful toy activity or two-cat playdate for Arena visits. */
+export function pickArenaActivity(cat: CatId, rand = Math.random): ArenaPlayActivity {
+  if (rand() < 0.38) {
+    const dates = ARENA_PLAYDATES.filter((s) => s.main === cat);
+    const picked = dates[Math.floor(rand() * dates.length) % dates.length];
+    if (picked) return { toy: picked.toy, friend: picked.friend, caption: picked.caption };
+  }
+  const solo = ARENA_SOLO_SCENES[cat];
+  return solo[Math.floor(rand() * solo.length) % solo.length] ?? solo[0];
 }
