@@ -53,18 +53,32 @@ export async function GET(
   }
 
   const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
+  const nowMs = Date.now();
+  const freezeMinutes = Math.max(0, contest.freezeMinutesBeforeEnd);
+  const freezeStartsAtMs =
+    freezeMinutes > 0 ? contest.endsAt.getTime() - freezeMinutes * 60_000 : null;
+  const inBlindHourWindow =
+    contest.status === "running" &&
+    freezeStartsAtMs !== null &&
+    nowMs >= freezeStartsAtMs &&
+    nowMs < contest.endsAt.getTime();
+  const effectiveFrozen = contest.isFrozen || inBlindHourWindow;
+
   const meta = {
-    serverNowMs: Date.now(),
+    serverNowMs: nowMs,
     status: contest.status,
     startsAt: contest.startsAt.toISOString(),
     endsAt: contest.endsAt.toISOString(),
+    freezeMinutesBeforeEnd: freezeMinutes,
+    freezeStartsAt: freezeStartsAtMs !== null ? new Date(freezeStartsAtMs).toISOString() : null,
   };
 
   if (!isStaff && !contestStarted) {
-    return reply({ ok: true, ...meta, isFrozen: contest.isFrozen, problems: [], rows: [] });
+    return reply({ ok: true, ...meta, isFrozen: effectiveFrozen, problems: [], rows: [] });
   }
 
-  const publicOnly = !isStaff;
+  const requestedView = new URL(request.url).searchParams.get("view");
+  const publicOnly = !isStaff || requestedView === "frozen";
 
   const [problems, teams] = await Promise.all([
     db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)).orderBy(asc(icpcProblems.letter)),
@@ -88,7 +102,7 @@ export async function GET(
     return reply({
       ok: true,
       ...meta,
-      isFrozen: contest.isFrozen,
+      isFrozen: effectiveFrozen,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: [],
     });
@@ -109,9 +123,7 @@ export async function GET(
       const manualVerdicts = new Map<string, IcpcManualVerdict>(
         manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]),
       );
-      const freezeCutoffMs = contest.isFrozen
-        ? contest.endsAt.getTime() - Math.max(0, contest.freezeMinutesBeforeEnd) * 60_000
-        : null;
+      const freezeCutoffMs = effectiveFrozen ? freezeStartsAtMs : null;
       const rows = computeManualScoreboard({
         submissions: allSubs.map((s) => ({
           id: s.id,
@@ -135,7 +147,7 @@ export async function GET(
       return reply({
         ok: true,
         ...meta,
-        isFrozen: contest.isFrozen,
+        isFrozen: effectiveFrozen,
         problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
         rows,
       });
@@ -197,7 +209,7 @@ export async function GET(
     return reply({
       ok: true,
       ...meta,
-      isFrozen: contest.isFrozen,
+      isFrozen: effectiveFrozen,
       contestTime: board.contest_time,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows,
@@ -206,7 +218,7 @@ export async function GET(
     return reply({
       ok: true,
       ...meta,
-      isFrozen: contest.isFrozen,
+      isFrozen: effectiveFrozen,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: [],
     });
