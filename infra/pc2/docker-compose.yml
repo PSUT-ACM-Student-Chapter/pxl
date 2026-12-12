@@ -5,9 +5,12 @@
 # Coolify setup:
 #   - Deploy in its OWN Coolify project (keep "Connect to Predefined Network" OFF
 #     so pc2-judge can never reach pxl-postgres or pxl-piston).
+#   - Uncheck "Escape special characters in labels" and set PC2_ADMIN_BASIC_AUTH
+#     using `htpasswd -nbs admin '<password>'` ({SHA} format, no $ characters).
 #   - Assign domains in Coolify:
 #       pc2-wti   -> https://pc2.psutacm.com:8080
-#       pc2-admin -> https://pc2-admin.psutacm.com:6080  (REQUIRED: enable HTTP Basic Auth)
+#       pc2-admin -> https://pc2-admin.psutacm.com:6080  (protected by PC2_ADMIN_BASIC_AUTH)
+#       pc2-files -> https://pc2-files.psutacm.com:8080  (protected by PC2_ADMIN_BASIC_AUTH)
 #   - Do NOT assign public domains to pc2-server or pc2-judge.
 #   - Stop this stack in Coolify between contests to free VPS RAM.
 
@@ -29,6 +32,12 @@ services:
       - pc2-data:/data
     expose:
       - "50002"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/50002'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks:
       - pc2-web-net
       - pc2-judge-net
@@ -53,6 +62,12 @@ services:
       - PC2_WTI_HEAP=${PC2_WTI_HEAP:-512M}
     expose:
       - "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - pc2-web-net
 
@@ -73,11 +88,49 @@ services:
       - PC2_ADMIN_RMI_HOST=pc2-admin
       - VNC_PASSWORD=${VNC_PASSWORD:?Set VNC_PASSWORD in Coolify or .env}
       - VNC_RESOLUTION=${VNC_RESOLUTION:-1366x800}
+    volumes:
+      - pc2-files:/home/pc2/files
     expose:
       - "6080"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/6080 && echo > /dev/tcp/127.0.0.1/5900'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     labels:
       - "traefik.http.middlewares.pc2-admin-auth.basicauth.users=${PC2_ADMIN_BASIC_AUTH:-}"
       - "coolify.traefik.middlewares=pc2-admin-auth"
+    networks:
+      - pc2-web-net
+
+  pc2-files:
+    image: filebrowser/filebrowser:v2
+    restart: unless-stopped
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    cpus: "0.25"
+    mem_limit: 128m
+    environment:
+      - FB_NOAUTH=true
+      - FB_ADDRESS=0.0.0.0
+      - FB_PORT=8080
+      - FB_ROOT=/srv
+      - FB_DATABASE=/tmp/filebrowser.db
+    volumes:
+      - pc2-files:/srv
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      - "traefik.http.middlewares.pc2-files-auth.basicauth.users=${PC2_ADMIN_BASIC_AUTH:-}"
+      - "coolify.traefik.middlewares=pc2-files-auth"
     networks:
       - pc2-web-net
 
@@ -105,14 +158,21 @@ services:
       - PC2_JUDGE_LOGIN=${PC2_JUDGE_LOGIN:-judge1}
       - PC2_JUDGE_PASSWORD=${PC2_JUDGE_PASSWORD:-judge1}
       - PC2_JUDGE_HEAP=${PC2_JUDGE_HEAP:-512M}
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f edu.csus.ecs.pc2.Starter >/dev/null"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
     networks:
       - pc2-judge-net
 
 volumes:
   pc2-data:
+  pc2-files:
 
 networks:
-  # Separate judge network so pc2-judge cannot reach pc2-admin:6080 or pc2-wti:8080.
+  # Separate judge network so pc2-judge cannot reach pc2-admin:6080, pc2-files:8080, or pc2-wti:8080.
   # internal: true blocks outbound internet in standalone Docker Compose.
   pc2-judge-net:
     internal: true
