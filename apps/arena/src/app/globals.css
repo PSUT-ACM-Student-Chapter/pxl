@@ -851,14 +851,28 @@ summary.chip::-webkit-details-marker {
 /* SAVE AS PDF on the cheat sheet (sheet-export.tsx): print only the sheet, black on white, each line in its own direction. */
 .print-sheet { display: none; }
 @media print {
+  .site-header,
+  .site-footer,
+  .announcement,
+  header.site-header,
+  footer.site-footer,
+  [data-print-hide="true"] {
+    display: none !important;
+  }
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+  main#main {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
   html[data-print="sheet"] body > :not(.print-sheet) { display: none !important; }
   html[data-print="sheet"], html[data-print="sheet"] body { background: #fff !important; }
   html[data-print="sheet"] .print-sheet { display: block; color: #000; }
   .print-sheet [dir="auto"] { unicode-bidi: plaintext; }
-  html[data-print="code"] .site-header,
-  html[data-print="code"] .site-footer,
-  html[data-print="code"] .announcement { display: none !important; }
-  html[data-print="code"], html[data-print="code"] body { background: #fff !important; }
 }
 
 /* ───────────────────────── ICPC visual alerts (silent-PC fallback) ───────────────────────── */

@@ -44,6 +44,7 @@ export type JudgeSubRow = {
   reviewedByName: string | null;
   maxRunTimeMs: number | null;
   contestTime: string;
+  time?: string | null;
 };
 
 export type JudgeTeamOption = {
@@ -288,6 +289,7 @@ export async function loadJudgeConsoleData(
             reviewedByName: rev?.reviewerName ?? null,
             maxRunTimeMs: j?.maxRunTimeMs ?? null,
             contestTime: s.contest_time,
+            time: s.time ?? null,
           };
         });
     } else if (subsRes.status === "fulfilled" || judgRes.status === "fulfilled") {

@@ -11,6 +11,7 @@ import {
   validatePrintRequest,
 } from "@/lib/icpc-print-rules";
 import { resolveIcpcContestStatus } from "@/lib/icpc-rules";
+import { notifyIcpcStaffNewPrintJob } from "@/lib/icpc-staff-notify";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -355,6 +356,26 @@ export async function POST(
       result.retryAfterSec ? { "Retry-After": String(result.retryAfterSec) } : undefined,
     );
   }
+
+  const teamMeta = await db
+    .select({ name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
+    .from(icpcTeams)
+    .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)))
+    .limit(1)
+    .then((r) => r[0] ?? null)
+    .catch(() => null);
+
+  void notifyIcpcStaffNewPrintJob({
+    contestId: contest.id,
+    slug: contest.slug,
+    contestTitle: contest.title,
+    printJobId: result.created.id,
+    teamName: teamMeta?.name ?? actor.teamName ?? "Team",
+    lab: teamMeta?.lab ?? null,
+    seat: teamMeta?.seat ?? null,
+    filename: result.created.filename,
+    pages: validated.pages,
+  });
 
   return reply(
     {

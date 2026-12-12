@@ -59,6 +59,7 @@ import {
   type IcpcCeremonyConfig,
 } from "@/lib/icpc-ceremony";
 import { getKv, setKv } from "@/lib/kv";
+import { setContestLockdown } from "@/lib/contest-lockdown";
 import {
   getActiveBlueprintSeats,
   labBlueprintsKvKey,
@@ -2355,5 +2356,27 @@ export async function updateIcpcCeremonyConfigAction(
     ok: true,
     message: "Ceremony awards, medals & special prize slides saved.",
     data: { config: validated.config },
+  };
+}
+
+export async function toggleContestLockdownAction(
+  slug: string,
+  enabled: boolean,
+): Promise<ActionResult<{ enabled: boolean }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return { ok: false, error: "Global ICPC admin permission required for site-wide lockdown." };
+  }
+
+  await setContestLockdown(enabled);
+  revalidatePath("/", "layout");
+  return {
+    ok: true,
+    message: enabled
+      ? "Contest Lockdown ENABLED — non-contest website features & cats are now disabled."
+      : "Contest Lockdown DISABLED — all website features & cats restored.",
+    data: { enabled },
   };
 }

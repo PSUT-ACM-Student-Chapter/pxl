@@ -348,7 +348,15 @@ export function synthesizeFrozenRows(
   contestDurationMin: number,
   freezeMinutes: number,
 ): ResolverRowInput[] {
-  const effectiveFreeze = Math.max(1, Math.min(contestDurationMin, freezeMinutes || 60));
+  if (!Number.isFinite(freezeMinutes) || freezeMinutes <= 0) {
+    return sortAndRankRows(
+      finalRows.map((row) => ({
+        ...row,
+        problems: row.problems.map((cell) => ({ ...cell })),
+      })),
+    );
+  }
+  const effectiveFreeze = Math.max(1, Math.min(contestDurationMin, freezeMinutes));
   const cutoffMin = Math.max(0, contestDurationMin - effectiveFreeze);
 
   const frozen = finalRows.map((row) => {

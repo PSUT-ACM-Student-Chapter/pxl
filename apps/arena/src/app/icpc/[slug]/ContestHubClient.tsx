@@ -2,17 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { IcpcAnnouncement } from "@/db/schema";
-
-const FROZEN_SNOWFLAKES = [
-  { left: "6%", delay: "0s", duration: "7.5s", size: "13px", glyph: "❄" },
-  { left: "17%", delay: "1.8s", duration: "9.2s", size: "15px", glyph: "❅" },
-  { left: "29%", delay: "0.7s", duration: "8.1s", size: "12px", glyph: "❄" },
-  { left: "42%", delay: "2.9s", duration: "10.4s", size: "16px", glyph: "❆" },
-  { left: "55%", delay: "1.1s", duration: "7.8s", size: "13px", glyph: "❄" },
-  { left: "68%", delay: "3.4s", duration: "9.6s", size: "14px", glyph: "❅" },
-  { left: "80%", delay: "0.4s", duration: "8.6s", size: "12px", glyph: "❄" },
-  { left: "92%", delay: "2.2s", duration: "9.0s", size: "15px", glyph: "❆" },
-] as const;
+import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
 import { groupTeamClarifications } from "@/lib/icpc-clarifications";
 import {
   detectHubJudgeClarifications,
@@ -33,6 +23,7 @@ import {
   type HubToastEvent,
 } from "@/lib/icpc-hub-alerts";
 
+import { judgeVerdictBadgeClass } from "@/lib/icpc-judge-alerts";
 import {
   renderStatementLatexToHtml,
   type IcpcProblemStatement,
@@ -43,17 +34,23 @@ function ContestCountdown({
   startsAtMs,
   endsAtMs,
   offsetMsRef,
+  onEnded,
 }: {
   contestStatus: string;
   startsAtMs: number;
   endsAtMs: number;
   offsetMsRef: React.RefObject<number>;
+  onEnded?: () => void;
 }) {
   const [label, setLabel] = useState<string>("");
+  const endedFiredRef = useRef(false);
+  const onEndedRef = useRef(onEnded);
+  useEffect(() => {
+    onEndedRef.current = onEnded;
+  }, [onEnded]);
 
   useEffect(() => {
     const tick = () => {
-      if (document.hidden) return;
       if (contestStatus === "draft") {
         setLabel("Draft");
         return;
@@ -64,14 +61,28 @@ function ContestCountdown({
       }
       const now = Date.now() + offsetMsRef.current;
       if (contestStatus === "running") {
-        if (now < endsAtMs) setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
-        else setLabel("Contest Ended");
+        if (now < endsAtMs) {
+          endedFiredRef.current = false;
+          setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
+        } else {
+          setLabel("Contest Ended");
+          if (!endedFiredRef.current) {
+            endedFiredRef.current = true;
+            onEndedRef.current?.();
+          }
+        }
         return;
       }
       // scheduled
       if (now < startsAtMs) setLabel(`Starts in ${formatHubCountdown(startsAtMs - now)}`);
       else if (now < endsAtMs) setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
-      else setLabel("Contest Ended");
+      else {
+        setLabel("Contest Ended");
+        if (!endedFiredRef.current) {
+          endedFiredRef.current = true;
+          onEndedRef.current?.();
+        }
+      }
     };
     const t = setTimeout(tick, 0);
     const id = setInterval(tick, 1_000);
@@ -82,15 +93,17 @@ function ContestCountdown({
   }, [contestStatus, startsAtMs, endsAtMs, offsetMsRef]);
 
   if (!label) return null;
-  const toneCls =
-    contestStatus === "running"
-      ? "bg-console text-phosphor"
+  const isEndedLabel = label === "Contest Ended";
+  const toneCls = isEndedLabel
+    ? "border-rose-500/70 bg-rose-500/20 text-rose-800 dark:text-rose-200"
+    : contestStatus === "running"
+      ? "border-line bg-console text-phosphor"
       : contestStatus === "scheduled"
-        ? "bg-sky/20 text-ink"
-        : "bg-panel text-ink/75";
+        ? "border-line bg-sky/20 text-ink"
+        : "border-line bg-panel text-ink/75";
   return (
-    <span className={`border-2 border-line px-2.5 py-1 font-mono text-xs font-bold ${toneCls}`}>
-      ⏱ {label}
+    <span className={`border-2 px-2.5 py-1 font-mono text-xs font-bold ${toneCls}`}>
+      {isEndedLabel ? "🏁" : "⏱"} {label}
     </span>
   );
 }
@@ -984,6 +997,30 @@ export function ContestHubClient({
         </div>
       )}
 
+      {/* Contest Ended Banner (auto-triggered when clock reaches 00:00:00) */}
+      {(liveStatus === "ended" || liveStatus === "archived") && (
+        <div
+          role="status"
+          className="border-2 border-rose-500/70 bg-rose-500/15 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-0.5">
+            <p className="font-mono text-xs font-black uppercase text-rose-800 dark:text-rose-200">
+              🏁 CONTEST ENDED
+            </p>
+            <p className="font-term text-base text-ink">
+              {liveUpsolving.active
+                ? "Official contest time has ended — contest clarifications and printing are closed, and post-contest upsolving is open."
+                : "Contest time is over — submissions, clarifications, and contest operations are now disabled."}
+            </p>
+          </div>
+          {liveFrozen && (
+            <span className="border border-sky-400/70 bg-sky-500/20 px-2.5 py-1 font-mono text-xs font-bold text-sky-800 dark:text-sky-200">
+              ❄ STANDINGS FROZEN · AWAITING RESOLVER
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Tabs + Synced Clock & Alert Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/40 pb-2">
         <div className="flex flex-wrap gap-2">
@@ -993,8 +1030,10 @@ export function ContestHubClient({
               ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
               ["scoreboard", liveFrozen ? "Scoreboard (Frozen)" : "Scoreboard"],
               ["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : `Clarifications (${clarThreads.length})`],
-              ...(idePolicy === "open_ide" && canSubmit && (liveStatus === "running" || liveUpsolving.active)
-                ? ([["submit", liveUpsolving.active ? "Submit Code (Upsolving)" : "Submit Code (Open IDE)"]] as const)
+              ...(canSubmit &&
+              (liveStatus === "running" || liveUpsolving.active) &&
+              (idePolicy === "open_ide" || liveUpsolving.active || isStaff)
+                ? ([["submit", liveUpsolving.active ? "Submit Code (Upsolving)" : "Submit Code"]] as const)
                 : []),
             ] as const
           ).map(([id, label]) => (
@@ -1025,6 +1064,12 @@ export function ContestHubClient({
               startsAtMs={clockBounds.startsAtMs}
               endsAtMs={clockBounds.endsAtMs}
               offsetMsRef={clockOffsetRef}
+              onEnded={() => {
+                setLiveStatus("ended");
+                if (tab === "submit" && !liveUpsolving.active) {
+                  setTab("scoreboard");
+                }
+              }}
             />
           )}
           <button
@@ -1114,28 +1159,21 @@ export function ContestHubClient({
                         !isHubPendingVerdict(s.verdict) &&
                         firstAcMs !== undefined &&
                         subMs > firstAcMs;
+                      const badgeCls = judgeVerdictBadgeClass(s.verdict);
                       return (
                         <tr key={s.id} className="border-b border-line/20">
                           <td className="py-2 pr-3">{s.contestTime}</td>
                           <td className="py-2 pr-3 font-bold">
                             <span>Problem {s.problemLetter}</span>
                             {isSolvedProb && (
-                              <span className="ml-1.5 border border-acm/60 bg-acm/15 px-1.5 py-0.5 text-[10px] font-bold text-acm-dark">
+                              <span className="ml-1.5 border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-200">
                                 SOLVED ✓
                               </span>
                             )}
                           </td>
                           <td className="py-2 pr-3 uppercase">{s.language}</td>
-                          <td
-                            className={`py-2 pr-3 font-bold ${
-                              s.verdict === "AC"
-                                ? "text-acm-dark"
-                                : isHubPendingVerdict(s.verdict)
-                                  ? "text-amber"
-                                  : "text-signal"
-                            }`}
-                          >
-                            <span>
+                          <td className="py-2 pr-3 font-bold">
+                            <span className={`inline-block border px-1.5 py-0.5 text-[11px] font-bold ${badgeCls}`}>
                               {s.verdict === "AWAITING_REVIEW"
                                 ? "⏳ AWAITING JUDGE"
                                 : isHubPendingVerdict(s.verdict)
@@ -1187,11 +1225,11 @@ export function ContestHubClient({
                 const status = problemVerdicts[p.id];
                 const cardCls =
                   status === "AC"
-                    ? "border-acm bg-acm/10"
+                    ? "border-emerald-500/80 bg-emerald-500/10"
                     : status === "PENDING"
-                      ? "border-amber bg-amber/10"
+                      ? "border-violet-500/80 bg-violet-500/10"
                       : status === "ATTEMPTED"
-                        ? "border-signal/70 bg-signal/5"
+                        ? "border-rose-500/70 bg-rose-500/10"
                         : "border-line bg-panel";
                 return (
                   <div key={p.id} className={`border-2 p-5 flex items-center justify-between gap-4 transition-colors ${cardCls}`}>
@@ -1199,11 +1237,11 @@ export function ContestHubClient({
                       <span
                         className={`relative flex h-10 w-10 shrink-0 items-center justify-center border-2 font-pixel text-sm text-white ${
                           status === "AC"
-                            ? "border-acm ring-2 ring-acm/50"
+                            ? "border-emerald-600 ring-2 ring-emerald-500/50"
                             : status === "PENDING"
-                              ? "border-amber ring-2 ring-amber/50"
+                              ? "border-violet-500 ring-2 ring-violet-500/50"
                               : status === "ATTEMPTED"
-                                ? "border-signal ring-2 ring-signal/40"
+                                ? "border-rose-500 ring-2 ring-rose-500/40"
                                 : "border-line"
                         }`}
                         style={{ backgroundColor: p.balloonColor }}
@@ -1212,7 +1250,7 @@ export function ContestHubClient({
                         {status === "AC" && (
                           <span
                             aria-label="Accepted"
-                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-acm font-mono text-[10px] font-bold text-white"
+                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-emerald-600 font-mono text-[10px] font-bold text-white"
                           >
                             ✓
                           </span>
@@ -1222,17 +1260,17 @@ export function ContestHubClient({
                         <div className="flex flex-wrap items-center gap-2">
                           <h2 className="font-pixel text-sm text-title truncate">{p.title}</h2>
                           {status === "AC" && (
-                            <span className="border border-acm bg-acm/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-acm-dark">
+                            <span className="border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-200">
                               ✓ ACCEPTED
                             </span>
                           )}
                           {status === "PENDING" && (
-                            <span className="border border-amber bg-amber/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
+                            <span className="border border-violet-500/70 bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-800 dark:text-violet-200">
                               ⟳ JUDGING
                             </span>
                           )}
                           {status === "ATTEMPTED" && (
-                            <span className="border border-signal/70 bg-signal/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-signal">
+                            <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:text-rose-200">
                               ✕ ATTEMPTED
                             </span>
                           )}
@@ -1243,18 +1281,29 @@ export function ContestHubClient({
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-                      {idePolicy === "open_ide" && canSubmit && (liveStatus === "running" || liveUpsolving.active) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSubProbId(p.id);
-                            setConfirmResubmit(false);
-                            setTab("submit");
-                          }}
-                          className="btn btn-primary text-xs whitespace-nowrap"
-                        >
-                          SUBMIT
-                        </button>
+                      {canSubmit && (liveStatus === "running" || liveUpsolving.active) && (
+                        idePolicy === "open_ide" || liveUpsolving.active || isStaff ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSubProbId(p.id);
+                              setConfirmResubmit(false);
+                              setTab("submit");
+                            }}
+                            className="btn btn-primary text-xs whitespace-nowrap"
+                          >
+                            SUBMIT
+                          </button>
+                        ) : (
+                          <a
+                            href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-primary text-xs whitespace-nowrap"
+                          >
+                            SUBMIT IN IDE ↗
+                          </a>
+                        )
                       )}
                       {p.hasStatementText && (
                         <button
@@ -1429,113 +1478,14 @@ export function ContestHubClient({
       {tab === "scoreboard" && (() => {
         const isBoardFrozen = Boolean(board?.isFrozen || liveFrozen);
         return (
-          <div
-            className={`relative overflow-hidden border-2 p-5 space-y-3 ${
-              isBoardFrozen
-                ? "border-sky-400/80 bg-gradient-to-b from-sky-500/15 via-cyan-500/5 to-panel"
-                : "border-line bg-panel"
-            }`}
-          >
-            {isBoardFrozen && (
-              <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-                {FROZEN_SNOWFLAKES.map((flake, i) => (
-                  <span
-                    key={i}
-                    className="icpc-snowflake text-sky-400/75 dark:text-sky-200/75"
-                    style={{
-                      left: flake.left,
-                      fontSize: flake.size,
-                      animationDelay: flake.delay,
-                      animationDuration: flake.duration,
-                    }}
-                  >
-                    {flake.glyph}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-pixel text-sm text-title">
-                  {isBoardFrozen ? "❄️ FROZEN STANDINGS" : "🏆 LIVE SCOREBOARD"}
-                </h2>
-                {isBoardFrozen && (
-                  <span className="border border-sky-400/80 bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-800 dark:text-sky-200">
-                    FROZEN · BLIND HOUR
-                  </span>
-                )}
-                {scoreboardError && <span className="font-mono text-xs text-signal">{scoreboardError}</span>}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold">
-                <span className="border border-emerald-600 bg-emerald-600 px-1.5 py-0.5 text-white">★ First AC</span>
-                <span className="border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 text-emerald-800 dark:text-emerald-200">+ AC</span>
-                <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">-1 WA</span>
-                <span className="border border-violet-500/70 bg-violet-500/20 px-1.5 py-0.5 text-violet-800 dark:text-violet-200">? Pending / Blind</span>
-              </div>
-            </div>
-            {!board || board.rows.length === 0 ? (
-              <p className="relative z-10 font-term text-base text-ink/70">No scoreboard rows yet.</p>
-            ) : (
-              <div className="relative z-10 overflow-x-auto">
-                <table className="w-full border-collapse font-mono text-xs">
-                  <thead>
-                    <tr className="border-b-2 border-line/40 text-left text-ink/70">
-                      <th className="py-2 pr-2">#</th>
-                      <th className="py-2 pr-3">Team</th>
-                      <th className="py-2 pr-2 text-center">Solved</th>
-                      <th className="py-2 pr-3 text-center">Penalty</th>
-                      {board.problems.map((p) => (
-                        <th key={p.id} className="px-2 py-2 text-center font-bold">
-                          {p.letter}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {board.rows.map((r) => {
-                      const cellByLetter = new Map(r.problems.map((cell) => [cell.letter, cell]));
-                      return (
-                        <tr key={r.teamId} className={`border-b border-line/20 ${r.isMe ? "bg-acm/15 font-bold" : "hover:bg-surface/60"}`}>
-                          <td className="py-2 pr-2 tabular-nums">{r.rank}</td>
-                          <td className="py-2 pr-3">{r.teamName}</td>
-                          <td className="py-2 pr-2 text-center font-bold tabular-nums">{r.solved}</td>
-                          <td className="py-2 pr-3 text-center tabular-nums">{r.penalty}</td>
-                          {board.problems.map((hdr) => {
-                            const p = cellByLetter.get(hdr.letter);
-                            return (
-                              <td
-                                key={hdr.id}
-                                className={`border-l border-line/15 px-2 py-2 text-center tabular-nums ${
-                                  p?.solved
-                                    ? p.firstToSolve
-                                      ? "bg-emerald-600 font-bold text-white"
-                                      : "bg-emerald-500/25 font-bold text-emerald-800 dark:text-emerald-200"
-                                    : (p?.pending ?? 0) > 0
-                                      ? "bg-violet-500/25 font-bold text-violet-800 dark:text-violet-200"
-                                      : (p?.attempts ?? 0) > 0
-                                        ? "bg-rose-500/20 font-bold text-rose-700 dark:text-rose-300"
-                                        : ""
-                                }`}
-                              >
-                                {p?.solved
-                                  ? `${p.firstToSolve ? "★ " : ""}+${p.attempts > 1 ? p.attempts - 1 : ""}`
-                                  : (p?.pending ?? 0) > 0
-                                    ? `?${p!.pending > 1 ? p!.pending : ""}`
-                                    : (p?.attempts ?? 0) > 0
-                                      ? `-${p!.attempts}`
-                                      : ""}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+          <IcpcScoreboardTable
+            problems={board?.problems ?? []}
+            rows={board?.rows ?? []}
+            isFrozen={isBoardFrozen}
+            variant="hub"
+            emptyText="No scoreboard rows yet."
+            errorText={scoreboardError}
+          />
         );
       })()}
 
@@ -1638,7 +1588,11 @@ export function ContestHubClient({
         </div>
       )}
 
-      {tab === "submit" && idePolicy === "open_ide" && (() => {
+      {tab === "submit" &&
+        canSubmit &&
+        (liveStatus === "running" || liveUpsolving.active) &&
+        (idePolicy === "open_ide" || liveUpsolving.active || isStaff) &&
+        (() => {
         const activeProb = problems.find((p) => p.id === effectiveSubProbId) ?? problems[0] ?? null;
         const lineCount = subCode ? subCode.split(/\r?\n/).length : 0;
         const sizeLabel =

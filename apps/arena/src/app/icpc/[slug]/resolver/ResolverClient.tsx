@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pxl } from "@/components/Pxl";
+import { ScoreboardColorLegend } from "@/components/IcpcScoreboardTable";
 import { launchHubConfetti } from "@/lib/icpc-hub-alerts";
 import {
   DEFAULT_CEREMONY_CONFIG,
@@ -378,9 +380,8 @@ export function ResolverClient({
       setContestTeams(data.contestTeams ?? []);
       if (data.ceremony) setCeremony(data.ceremony);
 
-      // Default to Official teams; simulate freeze if DOMjudge is already unfrozen
-      const shouldSimulate =
-        !hasPending && loadedFinal.some((r) => !r.category || r.category === "official");
+      // Default to Official teams and strictly real blind-hour frozen submissions (never auto-simulate)
+      const shouldSimulate = false;
       setSimulateFreeze(shouldSimulate);
       setIncludeUnofficial(false);
       setDemoMode(false);
@@ -1054,20 +1055,20 @@ export function ResolverClient({
                       const flashRing =
                         cell.revealState === "revealed_ac" ? " ring-2 ring-emerald-300/70" : "";
                       cls = cell.firstToSolve
-                        ? `bg-amber-400/25 text-amber-200 border border-amber-400/70${flashRing}`
-                        : `bg-emerald-500/25 text-emerald-200 border border-emerald-400/50${flashRing}`;
+                        ? `border border-emerald-500 bg-emerald-600 text-white shadow-sm${flashRing}`
+                        : `border border-emerald-400/50 bg-emerald-500/25 text-emerald-100${flashRing}`;
                       top = cell.firstToSolve
                         ? `★ +${cell.attempts > 1 ? cell.attempts - 1 : ""}`
                         : `+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
                       sub = cell.time !== null ? `${cell.time}m` : "";
                     } else if (cell.pending > 0) {
-                      cls = "bg-sky-500/25 text-sky-200 border border-sky-400/50";
+                      cls = "border border-violet-400/50 bg-violet-500/25 text-violet-100";
                       top = `?${cell.pending}`;
                       sub = cell.attempts > 0 ? `(${cell.attempts})` : "";
                     } else if (cell.attempts > 0) {
                       const waRing =
                         cell.revealState === "revealed_wa" ? " ring-2 ring-rose-400/60" : "";
-                      cls = `bg-rose-500/20 text-rose-300 border border-rose-400/40${waRing}`;
+                      cls = `border border-rose-400/40 bg-rose-500/20 text-rose-200${waRing}`;
                       top = `-${cell.attempts}`;
                     }
                     return (
@@ -1116,6 +1117,11 @@ export function ResolverClient({
         </table>
       </div>
 
+      {/* Unified Color Legend Footer */}
+      <div className="mt-3 flex justify-end">
+        <ScoreboardColorLegend stage />
+      </div>
+
       {/* Full-Screen Ceremony Award Slideshow Overlay (live during resolution + full-deck replay) */}
       {activeSlide && slideOverlay && (
         <div
@@ -1124,11 +1130,14 @@ export function ResolverClient({
           aria-label="Closing ceremony award slide"
           className="fixed inset-0 z-50 flex flex-col justify-between bg-[#070b17]/96 px-6 py-8 backdrop-blur-md"
         >
-          {/* Top Slide Header */}
+          {/* Top Slide Header with PXL Branding */}
           <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 font-mono text-xs text-slate-400">
-            <span className="uppercase tracking-widest text-slate-300">
-              {title} · {slideOverlay.mode === "live" ? "LIVE AWARD REVEAL" : "AWARDS CEREMONY"}
-            </span>
+            <div className="flex items-center gap-3">
+              <Pxl mood="happy" size={34} className="shrink-0" />
+              <span className="uppercase tracking-widest text-slate-200">
+                PXL · {title} · {slideOverlay.mode === "live" ? "LIVE AWARD REVEAL" : "AWARDS CEREMONY"}
+              </span>
+            </div>
             <div className="flex items-center gap-3">
               {slideOverlay.slides.length > 1 && (
                 <span>
@@ -1145,7 +1154,7 @@ export function ResolverClient({
             </div>
           </div>
 
-          {/* Center Stage Spotlight Card */}
+          {/* Center Stage Spotlight Card + PXL & Cheering Cats */}
           <div className="mx-auto my-auto flex w-full max-w-4xl flex-col items-center text-center">
             {activeSlide.kind === "special_prize" ? (
               (() => {
@@ -1153,7 +1162,7 @@ export function ResolverClient({
                 return (
                   <div
                     key={activeSlide.id}
-                    className={`w-full rounded-2xl border-2 px-8 py-12 md:px-14 md:py-16 ${style.border} ${style.glow}`}
+                    className={`relative w-full rounded-2xl border-2 px-8 py-12 md:px-14 md:py-14 ${style.border} ${style.glow}`}
                   >
                     <div
                       className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 font-mono text-xs font-bold uppercase tracking-widest ${style.badge}`}
@@ -1176,7 +1185,7 @@ export function ResolverClient({
                       </p>
                     )}
 
-                    <div className="my-8 h-px w-32 mx-auto bg-white/20" />
+                    <div className="my-7 h-px w-32 mx-auto bg-white/20" />
 
                     <p className="font-sans text-4xl md:text-6xl font-extrabold tracking-tight text-white">
                       {activeSlide.winnerName}
@@ -1196,6 +1205,18 @@ export function ResolverClient({
                         {activeSlide.detail}
                       </p>
                     )}
+
+                    {/* Cheering PXL & Cats Crew */}
+                    <div
+                      className="mt-8 flex items-end justify-center gap-4 md:gap-6 select-none"
+                      aria-hidden="true"
+                    >
+                      <img src="/pets/dark/cat_luna_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_mocha_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                      <Pxl mood="wow" size={60} className="shrink-0" />
+                      <img src="/pets/dark/cat_whiskers_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_socks_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                    </div>
                   </div>
                 );
               })()
@@ -1205,10 +1226,10 @@ export function ResolverClient({
                 return (
                   <div
                     key={activeSlide.id}
-                    className={`w-full rounded-2xl border-2 px-8 py-12 md:px-14 md:py-16 ${style.border} ${style.glow}`}
+                    className={`relative w-full rounded-2xl border-2 px-8 py-12 md:px-14 md:py-14 ${style.border} ${style.glow}`}
                   >
-                    <div className="text-6xl md:text-7xl" aria-hidden="true">
-                      {style.icon}
+                    <div className="flex items-center justify-center gap-4" aria-hidden="true">
+                      <span className="text-6xl md:text-7xl">{style.icon}</span>
                     </div>
                     <div
                       className={`mt-5 inline-flex items-center gap-2 rounded-full border px-4 py-1.5 font-mono text-xs md:text-sm font-bold uppercase tracking-widest ${style.badge}`}
@@ -1234,6 +1255,25 @@ export function ResolverClient({
                     <p className="mt-6 inline-block rounded border border-white/15 bg-black/30 px-5 py-2 font-mono text-base font-bold text-emerald-300">
                       {activeSlide.solved} solved · {activeSlide.penalty} penalty
                     </p>
+
+                    {/* Cheering PXL & Cats Crew (Bo joins on Champion / Gold slides!) */}
+                    <div
+                      className="mt-8 flex items-end justify-center gap-4 md:gap-6 select-none"
+                      aria-hidden="true"
+                    >
+                      <img src="/pets/dark/cat_luna_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_mocha_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                      <Pxl mood={activeSlide.isChampion ? "wow" : "happy"} size={64} className="shrink-0" />
+                      {activeSlide.tier === "gold" && (
+                        <img
+                          src={activeSlide.isChampion ? "/pets/dark/bo_gold_medal.png" : "/pets/dark/bo_celebrate.png"}
+                          alt=""
+                          className="h-12 w-12 md:h-16 md:w-16 object-contain [image-rendering:pixelated]"
+                        />
+                      )}
+                      <img src="/pets/dark/cat_whiskers_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_socks_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                    </div>
                   </div>
                 );
               })()

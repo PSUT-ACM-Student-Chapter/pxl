@@ -307,6 +307,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
         url: safeUrl ?? "/notifications",
         tag: input.pushTag ?? input.category,
         requireInteraction: input.pushRequireInteraction,
+        notificationIdsByUser: insertedByUser,
       });
     }
 

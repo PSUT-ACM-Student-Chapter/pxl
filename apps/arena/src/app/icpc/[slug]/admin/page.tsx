@@ -16,6 +16,7 @@ import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
 import { parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
+import { getContestLockdown } from "@/lib/contest-lockdown";
 import { policyForUser } from "@/lib/policy";
 import { vapidPublicKey } from "@/lib/web-push";
 import { suggestFormImportMapping, type FormImportFieldHint } from "@/lib/icpc-rules";
@@ -243,7 +244,7 @@ export default async function IcpcAdminStudioPage({
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
   ]);
-  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving, rawCeremony, rawBlindHour, auditLog] =
+  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving, rawCeremony, rawBlindHour, auditLog, contestLockdown] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
       loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
@@ -253,6 +254,7 @@ export default async function IcpcAdminStudioPage({
       getKv(ceremonyConfigKvKey(contest.id)),
       getKv(blindHourKvKey(contest.id)),
       listContestAuditLog(contest.id, 50).catch(() => []),
+      getContestLockdown().catch(() => false),
     ]);
   const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
   const ceremonyConfig = parseCeremonyConfig(rawCeremony);
@@ -282,6 +284,7 @@ export default async function IcpcAdminStudioPage({
   return (
     <AdminContestStudio
       initialTab={initialTab}
+      initialContestLockdown={contestLockdown}
       ceremonyConfig={ceremonyConfig}
       upsolvingPolicy={upsolvingPolicy}
       auditLog={auditLog.map(({ id, actorName, action, targetType, targetId, summary, createdAt }) => ({

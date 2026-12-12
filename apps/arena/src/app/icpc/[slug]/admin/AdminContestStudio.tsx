@@ -202,6 +202,7 @@ export function AdminContestStudio({
   canOpenDomjudge = false,
   canManageJudgePolicy = false,
   pushPublicKey = null,
+  initialContestLockdown = false,
 }: {
   initialTab?: StudioTab;
   ceremonyConfig?: IcpcCeremonyConfig;
@@ -227,6 +228,7 @@ export function AdminContestStudio({
   canOpenDomjudge?: boolean;
   canManageJudgePolicy?: boolean;
   pushPublicKey?: string | null;
+  initialContestLockdown?: boolean;
 }) {
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
@@ -1249,6 +1251,8 @@ export function AdminContestStudio({
         initialTotalJudgehosts={domjudge.totalJudgehosts}
         initialPendingSubmissions={domjudge.pendingSubmissions}
         pushPublicKey={pushPublicKey}
+        initialContestLockdown={initialContestLockdown}
+        canGlobalManage={canGlobalManage}
       />
 
       {/* Resource & Judgehost Pressure Alert Banner */}
