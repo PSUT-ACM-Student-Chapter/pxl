@@ -88,6 +88,8 @@ export const users = pgTable(
     showcase: text("showcase").array().notNull().default([]),
     // The shop's cosmetics this member wears, by slot ({ frame: "frame-gold", … }; see shop-catalog.ts).
     equipped: jsonb("equipped").$type<Record<string, string>>().notNull().default({}),
+    // Per-cat assigned outfits ({ luna: "shades", socks: "bowtie", whiskers: "random", … }).
+    catWardrobe: jsonb("cat_wardrobe").$type<Record<string, string>>().notNull().default({}),
     // Custom home-page block order and hidden blocks (null = follow the committee's global layout in kv).
     homeLayout: jsonb("home_layout").$type<{ order: string[]; hidden: string[] }>(),
     // When badges were last evaluated (null = never: first unlocks are recorded quietly).
@@ -550,6 +552,25 @@ export const purchases = pgTable(
   (t) => [uniqueIndex("purchases_user_item_idx").on(t.userId, t.itemId)],
 );
 
+/**
+ * Repeatable Cat Shop treat feedings, paid in GP (deducted from spendable GP
+ * alongside `purchases`, without ever affecting scoreboard earned GP).
+ */
+export const catFeedings = pgTable(
+  "cat_feedings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    catId: text("cat_id").notNull(),
+    treatId: text("treat_id").notNull(),
+    price: integer("price").notNull(),
+    fedAt: timestamp("fed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("cat_feedings_user_idx").on(t.userId, t.fedAt.desc())],
+);
+
 export const userBadges = pgTable(
   "user_badges",
   {
@@ -929,6 +950,8 @@ export const trackItems = pgTable(
     prepNotes: text("prep_notes"),
     // Optional PXL IDE share link or template for live follow-along sessions.
     liveCodeUrl: text("live_code_url"),
+    // Optional trainer-selected cat companion ("luna" | "whiskers" | "socks" | "mocha" | "nova") for this lecture.
+    lectureCat: text("lecture_cat"),
     // Optional link to reviews.psutacm.com for post-lecture anonymous feedback.
     reviewUrl: text("review_url"),
     // Optional cached/saved anonymous review summary for trainers.

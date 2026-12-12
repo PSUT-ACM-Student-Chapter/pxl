@@ -209,6 +209,8 @@ const PREBUILT: Record<CatId, Record<CatPose, { fill: string; d: string }[]>> = 
   luna: buildCatSet("luna"),
   whiskers: buildCatSet("whiskers"),
   socks: buildCatSet("socks"),
+  mocha: buildCatSet("mocha"),
+  nova: buildCatSet("nova"),
 };
 
 const PREBUILT_FACES: Record<CatId, { idle: { fill: string; d: string }[]; happy: { fill: string; d: string }[] }> = {
@@ -223,6 +225,14 @@ const PREBUILT_FACES: Record<CatId, { idle: { fill: string; d: string }[]; happy
   socks: {
     idle: buildPaths(FACE_GRID, CATS.socks.palette),
     happy: buildPaths(FACE_HAPPY_GRID, CATS.socks.palette),
+  },
+  mocha: {
+    idle: buildPaths(FACE_GRID, CATS.mocha.palette),
+    happy: buildPaths(FACE_HAPPY_GRID, CATS.mocha.palette),
+  },
+  nova: {
+    idle: buildPaths(FACE_GRID, CATS.nova.palette),
+    happy: buildPaths(FACE_HAPPY_GRID, CATS.nova.palette),
   },
 };
 
@@ -267,6 +277,38 @@ function CatOutfitLayer({ outfit, walking }: { outfit: CatOutfit; walking: boole
       <g transform={dx ? `translate(${dx}, 0)` : undefined} aria-hidden="true">
         <path d="M6 9h2v2h-2zM10 9h2v2h-2zM8 9h2v1h-2z" fill="#d7263d" />
         <path d="M8 10h2v1h-2z" fill="#ff6b8b" />
+      </g>
+    );
+  }
+  if (outfit === "halo") {
+    const dx = walking ? 5 : 0;
+    return (
+      <g transform={dx ? `translate(${dx}, 0)` : undefined} aria-hidden="true">
+        <path d="M6 -1h6v1h-6zM5 0h1v1h-1zM12 0h1v1h-1zM6 1h6v1h-6z" fill="#ffd24d" />
+        <path d="M7 -1h4v1h-4z" fill="#fff7c2" />
+      </g>
+    );
+  }
+  if (outfit === "cape") {
+    return walking ? (
+      <g aria-hidden="true">
+        <path d="M3 8h9v2h-9zM2 10h7v2h-7z" fill="#d7263d" />
+        <path d="M11 8h2v2h-2z" fill="#ffd24d" />
+      </g>
+    ) : (
+      <g aria-hidden="true">
+        <path d="M4 9h10v1h-10zM3 10h2v4h-2zM13 10h2v4h-2z" fill="#d7263d" />
+        <path d="M8 9h2v2h-2z" fill="#ffd24d" />
+      </g>
+    );
+  }
+  if (outfit === "headphones") {
+    const dx = walking ? 5 : 0;
+    return (
+      <g transform={dx ? `translate(${dx}, 0)` : undefined} aria-hidden="true">
+        <path d="M4 2h10v1h-10z" fill="#13162b" />
+        <path d="M3 3h2v4h-2zM13 3h2v4h-2z" fill="#3ddc97" />
+        <path d="M3 4h1v2h-1zM14 4h1v2h-1z" fill="#13162b" />
       </g>
     );
   }
@@ -317,6 +359,12 @@ export function CatSprite({
       {paths.map((p) => (
         <path key={p.fill} d={p.d} fill={p.fill} />
       ))}
+      {cat === "mocha" && !walking && pose !== "sleep" && (
+        <g aria-hidden="true">
+          <path d="M7 7h4v2h-4z" fill="#f9f7f4" />
+          <path d="M8 6h2v1h-2z" fill="#3a2c22" />
+        </g>
+      )}
       {outfit && pose !== "sleep" && <CatOutfitLayer outfit={outfit} walking={walking} />}
       {pose === "happy" && <path d={HEART_PATH} fill="#e84565" className="cat-heart" />}
       {pose === "sleep" && (
@@ -364,6 +412,12 @@ export function CatFace({
       {paths.map((p) => (
         <path key={p.fill} d={p.d} fill={p.fill} />
       ))}
+      {cat === "mocha" && (
+        <g aria-hidden="true">
+          <path d="M6 8h6v3h-6z" fill="#f9f7f4" />
+          <path d="M8 7h2v1h-2z" fill="#3a2c22" />
+        </g>
+      )}
       {outfit === "shades" && (
         <g aria-hidden="true">
           <path d="M3 5h12v1h-12zM4 6h4v1h-4zM10 6h4v1h-4z" fill="#13162b" />
@@ -393,6 +447,25 @@ export function CatFace({
         <g aria-hidden="true">
           <path d="M4 11h10v2h-10zM12 13h2v1h-2z" fill="#2b95d6" />
           <path d="M6 11h2v2h-2zM10 11h2v2h-2z" fill="#ffd24d" />
+        </g>
+      )}
+      {outfit === "halo" && (
+        <g aria-hidden="true">
+          <path d="M6 -2h6v1h-6zM5 -1h1v1h-1zM12 -1h1v1h-1zM6 0h6v1h-6z" fill="#ffd24d" />
+          <path d="M7 -2h4v1h-4z" fill="#fff7c2" />
+        </g>
+      )}
+      {outfit === "cape" && (
+        <g aria-hidden="true">
+          <path d="M4 12h10v2h-10z" fill="#d7263d" />
+          <path d="M8 12h2v2h-2z" fill="#ffd24d" />
+        </g>
+      )}
+      {outfit === "headphones" && (
+        <g aria-hidden="true">
+          <path d="M3 1h12v1h-12z" fill="#13162b" />
+          <path d="M1 3h2v5h-2zM15 3h2v5h-2z" fill="#3ddc97" />
+          <path d="M1 4h1v3h-1zM16 4h1v3h-1z" fill="#13162b" />
         </g>
       )}
       {happy && <path d={HEART_PATH} fill="#e84565" className="cat-heart" />}

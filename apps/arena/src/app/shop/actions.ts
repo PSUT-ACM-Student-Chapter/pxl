@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireMember } from "@/lib/auth";
 import { guardFeatureWrite } from "@/lib/policy";
-import { buy, equip, openPackage } from "@/lib/shop";
+import { isCatId } from "@/lib/cats";
+import { assignCatOutfit, buy, buyCatUnlock, equip, feedCat, openPackage } from "@/lib/shop";
 import type { Slot } from "@/lib/shop-catalog";
 
 export type ShopResult = { ok: true; message: string } | { ok: false; error: string };
@@ -13,6 +14,7 @@ const SLOTS = ["frame", "skin", "name", "effect", "icon", "title", "banner", "ba
 
 function refresh(handle: string | null) {
   revalidatePath("/shop");
+  revalidatePath("/");
   if (handle) revalidatePath(`/u/${handle}`);
   revalidatePath("/leaderboard");
 }
@@ -52,6 +54,41 @@ export async function equipItem(slot: Slot, itemId: string | null): Promise<Shop
   const s = z.enum(SLOTS).safeParse(slot);
   if (!s.success) return { ok: false, error: "That doesn't go there." };
   const res = await equip(me.id, s.data, itemId);
+  if (res.ok) refresh(me.cfHandle);
+  return res;
+}
+
+export async function buyCatUnlockAction(itemId: string): Promise<ShopResult> {
+  const me = await requireMember();
+  const closed = await shopWritable();
+  if (closed) return closed;
+  const id = z.string().min(1).max(60).safeParse(itemId);
+  if (!id.success) return { ok: false, error: "That cat item doesn't exist." };
+  const res = await buyCatUnlock(me.id, id.data);
+  if (res.ok) refresh(me.cfHandle);
+  return res;
+}
+
+export async function feedCatAction(catId: string, treatId: string): Promise<ShopResult> {
+  const me = await requireMember();
+  const closed = await shopWritable();
+  if (closed) return closed;
+  if (!isCatId(catId)) return { ok: false, error: "Unknown kitty." };
+  const t = z.string().min(1).max(60).safeParse(treatId);
+  if (!t.success) return { ok: false, error: "That treat isn't on the menu." };
+  const res = await feedCat(me.id, catId, t.data);
+  if (res.ok) refresh(me.cfHandle);
+  return res;
+}
+
+export async function assignCatOutfitAction(catId: string, choice: string): Promise<ShopResult> {
+  const me = await requireMember();
+  const closed = await shopWritable();
+  if (closed) return closed;
+  if (!isCatId(catId)) return { ok: false, error: "Unknown kitty." };
+  const c = z.string().min(1).max(40).safeParse(choice);
+  if (!c.success) return { ok: false, error: "Invalid outfit choice." };
+  const res = await assignCatOutfit(me.id, catId, c.data);
   if (res.ok) refresh(me.cfHandle);
   return res;
 }
