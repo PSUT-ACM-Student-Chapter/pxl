@@ -295,13 +295,104 @@ summary.chip::-webkit-details-marker {
   }
 }
 
+/* PXL's cat companions: floating heart, speech bubble & sidebar nook pop-in. */
+.cat-heart {
+  animation: cat-heart-float 1.2s ease-out infinite;
+}
+@keyframes cat-heart-float {
+  0% {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.cat-bubble,
+.cat-nook {
+  animation: cat-bubble-pop 160ms ease-out;
+}
+@keyframes cat-bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.cat-play-hop {
+  display: inline-block;
+  animation: cat-hop 0.9s steps(2) infinite;
+}
+.cat-play-hop-alt {
+  display: inline-block;
+  animation: cat-hop 0.9s steps(2) 0.45s infinite;
+}
+@keyframes cat-hop {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+.cat-toy-bounce {
+  animation: cat-toy 1.1s ease-in-out infinite;
+}
+@keyframes cat-toy {
+  0%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  35% {
+    transform: translate(3px, -5px) rotate(12deg);
+  }
+  70% {
+    transform: translate(-3px, -2px) rotate(-10deg);
+  }
+}
+.cat-laser-dart {
+  animation: cat-laser 1.4s steps(4) infinite;
+}
+@keyframes cat-laser {
+  0% {
+    transform: translate(-4px, 1px);
+  }
+  25% {
+    transform: translate(4px, -3px);
+  }
+  50% {
+    transform: translate(-2px, -4px);
+  }
+  75% {
+    transform: translate(5px, 2px);
+  }
+  100% {
+    transform: translate(-4px, 1px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .blink-slow,
   .live-flash,
   .zzz,
   .blink,
   .pxl-eyes,
-  .pxl-bob {
+  .pxl-bob,
+  .cat-heart,
+  .cat-bubble,
+  .cat-nook,
+  .cat-play-hop,
+  .cat-play-hop-alt,
+  .cat-toy-bounce,
+  .cat-laser-dart {
     animation: none;
   }
 }

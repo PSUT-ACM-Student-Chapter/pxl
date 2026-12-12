@@ -6,6 +6,7 @@ import { db, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, invalidateIcpcCache, readProblemZip, UUID_RE } from "@/lib/icpc";
 import { describeDomjudgeConfigError, getDomjudgeClient } from "@/lib/icpc-client";
+import { claimClarificationAtomic, recordClarificationHandler, releaseClarificationClaim } from "@/lib/icpc-judge";
 import {
   extractAllTestcasesFromCdpZip,
   extractTestcaseByOrdinal,
@@ -18,6 +19,44 @@ import { normalizeIdeRestrictions, type IdeContestRestrictions } from "@/lib/ide
 import { timedRun } from "@/lib/ide-runner";
 
 export type JudgeActionResult = { ok: true; message?: string } | { ok: false; error: string };
+
+export async function claimClarificationAction(
+  slug: string,
+  clarificationId: string,
+): Promise<JudgeActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+  const cleanId = clarificationId.trim();
+  if (!cleanId || cleanId.length > 64) return { ok: false, error: "Invalid clarification ID." };
+
+  const res = await claimClarificationAtomic(contest.id, cleanId, user.id);
+  revalidatePath(`/icpc/${slug}/judge`);
+  return res.ok ? { ok: true, message: "Taken — other judges now see you are handling this." } : res;
+}
+
+export async function releaseClarificationAction(
+  slug: string,
+  clarificationId: string,
+): Promise<JudgeActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const [canJudge, canManage] = await Promise.all([
+    hasIcpcPermission(user, "icpc.judge", contest.id),
+    hasIcpcPermission(user, "icpc.manage", contest.id),
+  ]);
+  if (!canJudge) return { ok: false, error: "You need icpc.judge permission." };
+  const cleanId = clarificationId.trim();
+  if (!cleanId || cleanId.length > 64) return { ok: false, error: "Invalid clarification ID." };
+
+  const res = await releaseClarificationClaim(contest.id, cleanId, user.id, canManage);
+  revalidatePath(`/icpc/${slug}/judge`);
+  return res.ok ? { ok: true, message: "Released back to unclaimed queue." } : res;
+}
 
 export async function sendJudgeClarificationAction(slug: string, formData: FormData): Promise<JudgeActionResult> {
   const user = await requireUser();
@@ -88,6 +127,9 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
       to_team_id: broadcast ? null : toTeamDjId,
       reply_to_id: replyToId,
     });
+    if (replyToId) {
+      await recordClarificationHandler(contest.id, replyToId, user.id).catch(() => {});
+    }
     revalidatePath(`/icpc/${slug}/judge`);
     return {
       ok: true,

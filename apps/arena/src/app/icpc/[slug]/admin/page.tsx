@@ -10,6 +10,7 @@ import { findSessionForTarget } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
 import { policyForUser } from "@/lib/policy";
+import { vapidPublicKey } from "@/lib/web-push";
 import { AdminContestStudio } from "./AdminContestStudio";
 
 export const metadata: Metadata = { title: "ICPC Contest Studio · PXL Arena" };
@@ -284,6 +285,7 @@ export default async function IcpcAdminStudioPage({
       canGlobalManage={canGlobalManage}
       canOpenDomjudge={!isTestUser(user) && policy.can("judge.access") && Boolean(resolveDomjudgeUrl())}
       canManageJudgePolicy={policy.can("policy.manage")}
+      pushPublicKey={vapidPublicKey()}
     />
   );
 }

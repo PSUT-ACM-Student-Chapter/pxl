@@ -10,6 +10,7 @@ import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { IcpcCockpit } from "@/components/IcpcCockpit";
+import { IdeCatNook, IdeCatWalker, IdeDisableCatsModal, IdeErrorCat, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
 import { OutputDiff } from "@/components/OutputDiff";
 import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
 import { captureIdeEvent } from "@/components/PostHogAnalytics";
@@ -1432,13 +1433,24 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
+  const firstError = useMemo(
+    () => diagnostics.find((d) => d.severity === "error") ?? null,
+    [diagnostics],
+  );
+  const cats = useIdeCatController({
+    showExplorer,
+    showIo,
+    presenting,
+    blocked: Boolean(globalContestOpen && !arenaUser),
+    firstError,
+  });
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const out = result?.data.ok ? result.data.runs[0] : null;
   const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
   const currentLang: Language = file?.language ?? "cpp";
 
   const output = !result ? (
-    <p className="px-1 py-4 text-center text-sm text-ink/60">Press ▶ Run (Ctrl/⌘+Enter) and the output shows up here.</p>
+    <IdeWaitingCats enabled={cats.enabled} running={running} onSummon={cats.shuffleScene} />
   ) : !result.data.ok ? (
     result.data.compile ? (
       <>
@@ -1552,6 +1564,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           languageLabel={langShort(currentLang)}
           autoTimer={autoTimer}
           onToggleAutoTimer={() => setAutoTimer((v) => !v)}
+          catsEnabled={cats.enabled}
+          onToggleCats={cats.requestToggle}
         />
         <input
           ref={uploadRef}
@@ -1987,6 +2001,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onSetDefaultTemplate={setDefaultTemplate}
               onDeleteTemplate={deleteTemplate}
               onResetBuiltInDefault={resetDefaultTemplate}
+              catNook={
+                cats.active?.spot === "files" ? (
+                  <IdeCatNook
+                    active={cats.active}
+                    onPet={cats.petCat}
+                    onNextTip={cats.nextTip}
+                    onShuffle={cats.shuffleScene}
+                    onDismiss={cats.dismissCat}
+                    onRequestDisable={cats.requestToggle}
+                    onHoverChange={cats.setHovered}
+                  />
+                ) : null
+              }
             />
             <div
               role="separator"
@@ -2213,6 +2240,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
               {output}
             </div>
+            {cats.active?.spot === "io" && (
+              <IdeCatNook
+                active={cats.active}
+                onPet={cats.petCat}
+                onNextTip={cats.nextTip}
+                onShuffle={cats.shuffleScene}
+                onDismiss={cats.dismissCat}
+                onRequestDisable={cats.requestToggle}
+                onHoverChange={cats.setHovered}
+              />
+            )}
           </section>
         )}
       </div>
@@ -2232,10 +2270,59 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           <button type="button" onClick={() => setShowTrash(true)} className="ml-auto inline-flex items-center gap-1 hover:underline" title="Open Trash">
             <span>🗑 Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
           </button>
+          {cats.hydrated && (
+            <>
+              {cats.enabled && (
+                <button
+                  type="button"
+                  onClick={cats.shuffleScene}
+                  className="inline-flex items-center gap-1 hover:underline"
+                  title="Summon a cat or shuffle a new silly playtime scene"
+                >
+                  <span>🎲 Playtime</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={cats.requestToggle}
+                className="inline-flex items-center gap-1 hover:underline"
+                title={cats.enabled ? "Hide Luna, Whiskers & Socks" : "Invite Luna, Whiskers & Socks back"}
+              >
+                <span>🐾 {cats.enabled ? "Cats" : "Cats off"}</span>
+              </button>
+            </>
+          )}
           <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
           <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
         </footer>
       )}
+      {cats.active?.spot === "walk" && (
+        <IdeCatWalker
+          active={cats.active}
+          onPet={cats.petCat}
+          onNextTip={cats.nextTip}
+          onShuffle={cats.shuffleScene}
+          onDismiss={cats.dismissCat}
+          onRequestDisable={cats.requestToggle}
+          onHoverChange={cats.setHovered}
+        />
+      )}
+      {cats.active?.spot === "error" && (
+        <IdeErrorCat
+          active={cats.active}
+          onPet={cats.petCat}
+          onJumpToError={goTo}
+          onDismiss={cats.dismissCat}
+          onRequestDisable={cats.requestToggle}
+          onHoverChange={cats.setHovered}
+        />
+      )}
+      <IdeDisableCatsModal
+        open={cats.confirmOpen}
+        seed={cats.promptSeed}
+        onKeep={cats.cancelDisable}
+        onConfirm={cats.confirmDisable}
+      />
       {showShareModal && (
         <ShareModal
           fileName={file?.name ?? "untitled"}

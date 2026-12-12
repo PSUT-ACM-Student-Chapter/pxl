@@ -1,12 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
+import { PushToggle } from "@/components/PushToggle";
+import type { JudgeClarThread } from "@/lib/icpc-clarifications";
+import type { JudgeSubRow } from "@/lib/icpc-judge";
+import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import { MANUAL_VERDICTS, type IcpcJudgingMode, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import {
+  claimClarificationAction,
   inspectSubmissionAction,
+  releaseClarificationAction,
   runSubmissionOnTestcaseAction,
   sendJudgeClarificationAction,
   submitManualVerdictAction,
@@ -15,54 +20,44 @@ import {
   type TestcaseRunOutput,
 } from "./actions";
 
-export type JudgeClarRow = {
-  id: string;
-  fromTeamDjId: string | null;
-  fromTeamName: string | null;
-  toTeamDjId: string | null;
-  toTeamName: string | null;
-  problemId: string | null;
-  problemLetter: string | null;
-  text: string;
-  contestTime: string;
-  answered: boolean;
-};
-
-export type JudgeSubRow = {
-  id: string;
-  teamName: string;
-  lab: string | null;
-  seat: string | null;
-  problemLetter: string;
-  language: string;
-  autoVerdict: string;
-  manualVerdict: IcpcManualVerdict | null;
-  reviewNote: string | null;
-  reviewedByName: string | null;
-  verdict: string;
-  maxRunTimeMs: number | null;
-  contestTime: string;
-};
+const JUDGE_SOUND_KEY = "pxl-arena:icpc-judge-sound";
 
 export function JudgeConsoleClient({
   contest,
+  currentUserId,
   canManage,
   canBalloons,
-  domjudgeError,
+  pushPublicKey,
+  initialDomjudgeError,
   problems,
-  clarifications,
-  submissions,
+  initialThreads,
+  initialSubmissions,
+  initialUnclaimedBalloonsCount,
 }: {
-  contest: { slug: string; title: string; judgingMode: IcpcJudgingMode; ideRestrictions: IdeContestRestrictions };
+  contest: {
+    slug: string;
+    title: string;
+    status: string;
+    judgingMode: IcpcJudgingMode;
+    ideRestrictions: IdeContestRestrictions;
+  };
+  currentUserId: string;
   canManage: boolean;
   canBalloons: boolean;
-  domjudgeError: string | null;
+  pushPublicKey: string | null;
+  initialDomjudgeError: string | null;
   problems: Array<{ id: string; letter: string; title: string }>;
-  clarifications: JudgeClarRow[];
-  submissions: JudgeSubRow[];
+  initialThreads: JudgeClarThread[];
+  initialSubmissions: JudgeSubRow[];
+  initialUnclaimedBalloonsCount: number;
 }) {
-  const router = useRouter();
   const isHybrid = contest.judgingMode === "auto_manual";
+  const [threads, setThreads] = useState<JudgeClarThread[]>(initialThreads);
+  const [submissions, setSubmissions] = useState<JudgeSubRow[]>(initialSubmissions);
+  const [unclaimedBalloons, setUnclaimedBalloons] = useState<number>(initialUnclaimedBalloonsCount);
+  const [domjudgeError, setDomjudgeError] = useState<string | null>(initialDomjudgeError);
+  const [liveStatus, setLiveStatus] = useState<"live" | "syncing" | "error">("live");
+
   const [tab, setTab] = useState<"clarifications" | "submissions">(isHybrid ? "submissions" : "clarifications");
   const [clarFilter, setClarFilter] = useState<"unanswered" | "all" | "broadcasts">("unanswered");
   const [subProbFilter, setSubProbFilter] = useState<string>("ALL");
@@ -81,17 +76,160 @@ export function JudgeConsoleClient({
   const [ideRestrictions, setIdeRestrictions] = useState<IdeContestRestrictions>(contest.ideRestrictions);
   const [savingRestrictions, setSavingRestrictions] = useState(false);
   const [copiedFileId, setCopiedFileId] = useState<string | null>(null);
+  const [showPushSettings, setShowPushSettings] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const soundEnabledRef = useRef(true);
   const inspectSeqRef = useRef(0);
+  const pollSeqRef = useRef(0);
+  const seenUnclaimedIdsRef = useRef<Set<string>>(
+    new Set(
+      initialThreads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId).map((t) => t.id),
+    ),
+  );
+  const visualFlashCleanupRef = useRef<(() => void) | null>(null);
+  const baseTitleRef = useRef<string | null>(null);
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
   const [pending, start] = useTransition();
 
   useEffect(() => {
-    if (replyingId !== null || inspectingRow !== null || domjudgeError) return;
+    const t = setTimeout(() => {
+      try {
+        const pref = localStorage.getItem(JUDGE_SOUND_KEY) !== "0";
+        soundEnabledRef.current = pref;
+        setSoundEnabled(pref);
+      } catch {
+        // ignore storage errors
+      }
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      visualFlashCleanupRef.current?.();
+      visualFlashCleanupRef.current = null;
+    };
+  }, []);
+
+  const fetchLive = useCallback(async () => {
+    const seq = ++pollSeqRef.current;
+    setLiveStatus("syncing");
+    try {
+      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/judge/live`, {
+        cache: "no-store",
+      });
+      if (seq !== pollSeqRef.current) return;
+      if (!res.ok) {
+        setLiveStatus("error");
+        return;
+      }
+      const d = (await res.json()) as {
+        ok?: boolean;
+        threads?: JudgeClarThread[];
+        submissions?: JudgeSubRow[];
+        unclaimedBalloonsCount?: number;
+        domjudgeError?: string | null;
+        clarificationsOk?: boolean;
+        submissionsOk?: boolean;
+      };
+      if (seq !== pollSeqRef.current || !d?.ok) return;
+
+      if (d.clarificationsOk !== false && Array.isArray(d.threads)) {
+        const nextThreads = d.threads;
+        const nextUnclaimed = nextThreads.filter(
+          (t) => t.kind === "question" && !t.answered && !t.claimedByUserId,
+        );
+        const newlyUnclaimed = nextUnclaimed.filter((t) => !seenUnclaimedIdsRef.current.has(t.id));
+        seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((t) => t.id));
+        if (newlyUnclaimed.length > 0) {
+          visualFlashCleanupRef.current?.();
+          visualFlashCleanupRef.current = triggerHubVisualFlash("clar");
+          if (soundEnabledRef.current) playHubChime("clar");
+          const first = newlyUnclaimed[0];
+          const topic = first.problemLetter ? `Problem ${first.problemLetter}` : "General";
+          sendStaffOsNotification(
+            newlyUnclaimed.length === 1
+              ? `❓ New Clarification (${topic}) — ${first.fromTeamName ?? "Team"}`
+              : `❓ ${newlyUnclaimed.length} New Unclaimed Clarifications`,
+            first.text.length > 140 ? `${first.text.slice(0, 140)}…` : first.text,
+            `icpc-clar-${first.id}`,
+          );
+        }
+        setThreads(nextThreads);
+      }
+
+      if (d.submissionsOk !== false && Array.isArray(d.submissions)) {
+        setSubmissions(d.submissions);
+      }
+      if (typeof d.unclaimedBalloonsCount === "number") {
+        setUnclaimedBalloons(d.unclaimedBalloonsCount);
+      }
+      setDomjudgeError(d.domjudgeError ?? null);
+      setLiveStatus("live");
+    } catch {
+      if (seq === pollSeqRef.current) setLiveStatus("error");
+    }
+  }, [contest.slug]);
+
+  // Continuous live polling (4s active, 12s hidden) — never pauses while replying or inspecting!
+  useEffect(() => {
+    const seqRef = pollSeqRef;
+    let cancelled = false;
+    let loopGen = 0;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
+      timerId = setTimeout(async () => {
+        await fetchLive();
+        if (cancelled || gen !== loopGen) return;
+        schedule(document.hidden ? 12_000 : 4_000, gen);
+      }, delayMs);
+    };
+
+    const onVisChange = () => {
+      if (!document.hidden && !cancelled) {
+        schedule(0, ++loopGen);
+      }
+    };
+
+    schedule(4_000, ++loopGen);
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      cancelled = true;
+      loopGen++;
+      seqRef.current++;
+      if (timerId !== undefined) clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  }, [fetchLive]);
+
+  const unclaimedThreads = useMemo(
+    () => threads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId),
+    [threads],
+  );
+
+  // Persistent tab-title notification while unclaimed clarifications exist; clears automatically when taken!
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (baseTitleRef.current === null) {
+      baseTitleRef.current = document.title;
+    }
+    const base = baseTitleRef.current;
+    if (unclaimedThreads.length === 0) {
+      document.title = base;
+      return;
+    }
+    let toggle = false;
+    const alertTitle = `⚠ (${unclaimedThreads.length}) UNCLAIMED · Judge Console`;
+    document.title = alertTitle;
     const id = setInterval(() => {
-      if (!document.hidden) router.refresh();
-    }, 10_000);
-    return () => clearInterval(id);
-  }, [router, replyingId, inspectingRow, domjudgeError]);
+      toggle = !toggle;
+      document.title = toggle ? base : alertTitle;
+    }, 1_500);
+    return () => {
+      clearInterval(id);
+      document.title = base;
+    };
+  }, [unclaimedThreads.length]);
 
   async function openInspector(row: JudgeSubRow) {
     const seq = ++inspectSeqRef.current;
@@ -101,7 +239,7 @@ export function JudgeConsoleClient({
     setSelectedOrdinal(null);
     setRunOutputsByOrdinal({});
     setRunningOrdinal(null);
-    setManualNote(row.reviewNote ?? "");
+    setManualNote(row.manualNote ?? "");
     setInspectLoading(true);
     try {
       const res = await inspectSubmissionAction(contest.slug, row.id);
@@ -182,7 +320,7 @@ export function JudgeConsoleClient({
               }
             : prev,
         );
-        router.refresh();
+        void fetchLive();
       } else {
         setFlash({ ok: false, text: res.error });
       }
@@ -202,8 +340,8 @@ export function JudgeConsoleClient({
   }
 
   const unansweredCount = useMemo(
-    () => clarifications.filter((c) => c.fromTeamDjId && !c.answered).length,
-    [clarifications],
+    () => threads.filter((t) => t.kind === "question" && !t.answered).length,
+    [threads],
   );
 
   const awaitingReviewCount = useMemo(
@@ -211,11 +349,16 @@ export function JudgeConsoleClient({
     [isHybrid, submissions],
   );
 
-  const visibleClars = useMemo(() => {
-    if (clarFilter === "unanswered") return clarifications.filter((c) => c.fromTeamDjId && !c.answered);
-    if (clarFilter === "broadcasts") return clarifications.filter((c) => !c.fromTeamDjId && !c.toTeamDjId);
-    return clarifications;
-  }, [clarifications, clarFilter]);
+  const broadcastCount = useMemo(
+    () => threads.filter((t) => t.hasBroadcastReply).length,
+    [threads],
+  );
+
+  const visibleThreads = useMemo(() => {
+    if (clarFilter === "unanswered") return threads.filter((t) => t.kind === "question" && !t.answered);
+    if (clarFilter === "broadcasts") return threads.filter((t) => t.hasBroadcastReply);
+    return threads;
+  }, [threads, clarFilter]);
 
   const visibleSubs = useMemo(
     () =>
@@ -228,7 +371,33 @@ export function JudgeConsoleClient({
   );
 
   function notify(res: { ok: boolean; message?: string; error?: string }) {
-    setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Sent.") : (res.error ?? "Failed.") });
+    setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Done.") : (res.error ?? "Failed.") });
+  }
+
+  function handleClaim(clarificationId: string, openReply = false) {
+    start(async () => {
+      try {
+        const res = await claimClarificationAction(contest.slug, clarificationId);
+        notify(res);
+        if (res.ok && openReply) setReplyingId(clarificationId);
+        await fetchLive();
+      } catch (err) {
+        notify({ ok: false, error: err instanceof Error ? err.message : "Failed to claim clarification." });
+      }
+    });
+  }
+
+  function handleRelease(clarificationId: string) {
+    start(async () => {
+      try {
+        const res = await releaseClarificationAction(contest.slug, clarificationId);
+        notify(res);
+        if (res.ok && replyingId === clarificationId) setReplyingId(null);
+        await fetchLive();
+      } catch (err) {
+        notify({ ok: false, error: err instanceof Error ? err.message : "Failed to release clarification." });
+      }
+    });
   }
 
   return (
@@ -237,6 +406,15 @@ export function JudgeConsoleClient({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="font-term text-xs uppercase tracking-wider text-acm-dark">ICPC JUDGE CONSOLE</p>
+            <span
+              className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                liveStatus === "error"
+                  ? "border-signal bg-signal/15 text-signal"
+                  : "border-acm/60 bg-acm/10 text-acm-dark"
+              }`}
+            >
+              {liveStatus === "error" ? "● RETRYING" : "● LIVE"}
+            </span>
             {isHybrid && (
               <span className="border border-amber bg-amber/20 px-2 py-0.5 font-mono text-[11px] font-bold text-ink">
                 HYBRID: AUTOTEST + MANUAL VERDICT
@@ -253,12 +431,44 @@ export function JudgeConsoleClient({
           >
             ⚙ IDE LOCKS ({IDE_RESTRICTION_OPTIONS.filter((o) => ideRestrictions[o.key]).length})
           </button>
-          <button type="button" onClick={() => router.refresh()} className="btn btn-ghost text-xs">
-            ⟳ REFRESH
+          <button
+            type="button"
+            onClick={() => {
+              const next = !soundEnabled;
+              soundEnabledRef.current = next;
+              setSoundEnabled(next);
+              if (next) playHubChime("test");
+              try {
+                localStorage.setItem(JUDGE_SOUND_KEY, next ? "1" : "0");
+              } catch {
+                // ignore
+              }
+            }}
+            title={soundEnabled ? "Mute judge chime" : "Enable judge chime"}
+            className="btn btn-ghost text-xs px-2"
+          >
+            {soundEnabled ? "🔊" : "🔇"}
+          </button>
+          {pushPublicKey && (
+            <button
+              type="button"
+              onClick={() => setShowPushSettings((v) => !v)}
+              className="btn btn-ghost text-xs"
+            >
+              🔔 PUSH ALERTS
+            </button>
+          )}
+          <button type="button" onClick={() => void fetchLive()} className="btn btn-ghost text-xs">
+            ⟳ SYNC
           </button>
           {canBalloons && (
-            <Link href={`/icpc/${contest.slug}/balloons`} className="btn btn-ghost text-xs">
-              BALLOONS
+            <Link
+              href={`/icpc/${contest.slug}/balloons`}
+              className={`btn text-xs ${
+                unclaimedBalloons > 0 ? "border-amber bg-amber/20 text-ink font-bold animate-pulse" : "btn-ghost"
+              }`}
+            >
+              BALLOONS{unclaimedBalloons > 0 ? ` (${unclaimedBalloons}!)` : ""}
             </Link>
           )}
           {canManage && (
@@ -290,7 +500,7 @@ export function JudgeConsoleClient({
                   if (res.ok) {
                     setIdeRestrictions(res.restrictions);
                     setFlash({ ok: true, text: res.message });
-                    router.refresh();
+                    void fetchLive();
                   } else {
                     setFlash({ ok: false, text: res.error });
                   }
@@ -307,7 +517,7 @@ export function JudgeConsoleClient({
             {IDE_RESTRICTION_OPTIONS.map((opt) => (
               <label
                 key={opt.key}
-                className="flex items-start gap-2 border border-line/35 bg-paper p-2 text-xs cursor-pointer"
+                className="flex items-start gap-2 border border-line/35 bg-surface p-2 text-xs cursor-pointer"
               >
                 <input
                   type="checkbox"
@@ -322,6 +532,59 @@ export function JudgeConsoleClient({
                   <span className="block text-ink/70">{opt.hint}</span>
                 </span>
               </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {showPushSettings && pushPublicKey && <PushToggle publicKey={pushPublicKey} />}
+
+      {/* Persistent Unclaimed Clarification Alert — stays visible until someone takes every waiting question */}
+      {unclaimedThreads.length > 0 && (
+        <div
+          role="alert"
+          className="border-2 border-amber bg-amber/15 px-4 py-3 shadow-hard space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-mono text-xs font-black uppercase text-title">
+              🚨 {unclaimedThreads.length} UNCLAIMED CLARIFICATION{unclaimedThreads.length === 1 ? "" : "S"} WAITING FOR A JUDGE
+            </p>
+            {tab !== "clarifications" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("clarifications");
+                  setClarFilter("unanswered");
+                }}
+                className="btn btn-primary text-xs"
+              >
+                VIEW CLARIFICATIONS
+              </button>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            {unclaimedThreads.slice(0, 3).map((t) => (
+              <div
+                key={t.id}
+                className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-1.5"
+              >
+                <span className="font-term text-sm truncate max-w-xl">
+                  <strong>{t.fromTeamName}</strong>
+                  {t.problemLetter ? ` (Prob ${t.problemLetter})` : " (General)"}: {t.text}
+                </span>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    setTab("clarifications");
+                    setClarFilter("unanswered");
+                    handleClaim(t.id, true);
+                  }}
+                  className="border-2 border-line bg-acm px-2.5 py-0.5 font-mono text-[11px] font-bold text-white hover:brightness-110"
+                >
+                  ✋ TAKE &amp; REPLY
+                </button>
+              </div>
             ))}
           </div>
         </div>
@@ -352,10 +615,15 @@ export function JudgeConsoleClient({
           type="button"
           onClick={() => setTab("clarifications")}
           className={`border-2 px-4 py-2 font-term text-base font-semibold ${
-            tab === "clarifications" ? "border-line bg-acm text-white shadow-hard" : "border-line/40 bg-panel"
+            tab === "clarifications"
+              ? "border-line bg-acm text-white shadow-hard"
+              : unclaimedThreads.length > 0
+                ? "border-amber bg-amber/20 text-ink animate-pulse"
+                : "border-line/40 bg-panel"
           }`}
         >
-          Clarifications &amp; Broadcasts ({unansweredCount} pending)
+          Clarifications &amp; Broadcasts ({unansweredCount} pending
+          {unclaimedThreads.length > 0 ? ` · ${unclaimedThreads.length} unclaimed` : ""})
         </button>
         <button
           type="button"
@@ -382,7 +650,10 @@ export function JudgeConsoleClient({
                 try {
                   const res = await sendJudgeClarificationAction(contest.slug, fd);
                   notify(res);
-                  if (res.ok) form.reset();
+                  if (res.ok) {
+                    form.reset();
+                    await fetchLive();
+                  }
                 } catch (err) {
                   notify({ ok: false, error: err instanceof Error ? err.message : "Failed to send broadcast." });
                 }
@@ -392,9 +663,9 @@ export function JudgeConsoleClient({
           >
             <h2 className="font-pixel text-xs text-title">📢 BROADCAST TO ALL TEAMS</h2>
             <p className="font-term text-sm text-ink/75">
-              Appears immediately in every team&apos;s PXL IDE Clarifications drawer.
+              Appears immediately in every team&apos;s PXL IDE Clarifications drawer and Contest Hub.
             </p>
-            <select name="problemId" className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base">
+            <select name="problemId" className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base">
               <option value="">General Contest Announcement</option>
               {problems.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -407,21 +678,21 @@ export function JudgeConsoleClient({
               required
               rows={4}
               placeholder="e.g. Problem C constraints clarified: N <= 2e5."
-              className="w-full border-2 border-line bg-paper p-3 font-term text-base"
+              className="w-full border-2 border-line bg-surface p-3 font-term text-base"
             />
             <button type="submit" disabled={pending} className="btn btn-primary w-full">
               {pending ? "SENDING…" : "SEND BROADCAST"}
             </button>
           </form>
 
-          {/* Inbox */}
+          {/* Inbox (Q&A paired threads) */}
           <div className="lg:col-span-2 space-y-4">
             <div className="flex flex-wrap gap-2">
               {(
                 [
                   ["unanswered", `Unanswered (${unansweredCount})`],
-                  ["all", `All (${clarifications.length})`],
-                  ["broadcasts", "Broadcasts"],
+                  ["all", `All (${threads.length})`],
+                  ["broadcasts", `Broadcasts (${broadcastCount})`],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -437,83 +708,183 @@ export function JudgeConsoleClient({
               ))}
             </div>
 
-            {visibleClars.length === 0 ? (
+            {visibleThreads.length === 0 ? (
               <div className="border-2 border-line bg-panel p-6 text-center font-term text-base text-ink/70">
                 No clarifications in this view.
               </div>
             ) : (
               <div className="space-y-3">
-                {visibleClars.map((c) => (
-                  <div key={c.id} className="border-2 border-line bg-panel p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-ink/70">
-                      <span>
-                        {c.fromTeamName
-                          ? `TEAM: ${c.fromTeamName}`
-                          : c.toTeamName
-                            ? `JUDGE REPLY → ${c.toTeamName}`
-                            : "📢 JUDGE BROADCAST"}
-                        {c.problemLetter ? ` · Problem ${c.problemLetter}` : " · General"}
-                      </span>
-                      <span>{c.contestTime}</span>
-                    </div>
-                    <p className="whitespace-pre-wrap font-term text-base">{c.text}</p>
-
-                    {c.fromTeamDjId && (
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => setReplyingId(replyingId === c.id ? null : c.id)}
-                          className="btn btn-ghost text-xs"
-                        >
-                          {replyingId === c.id ? "CLOSE REPLY" : "REPLY TO TEAM"}
-                        </button>
+                {visibleThreads.map((t) => {
+                  const isClaimedByMe = t.claimedByUserId === currentUserId;
+                  const isUnclaimedQuestion = t.kind === "question" && !t.answered && !t.claimedByUserId;
+                  return (
+                    <div
+                      key={t.id}
+                      className={`border-2 p-4 space-y-3 ${
+                        isUnclaimedQuestion
+                          ? "border-amber bg-amber/5"
+                          : t.kind === "broadcast"
+                            ? "border-amber/70 bg-panel"
+                            : "border-line bg-panel"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-ink/70">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-ink">
+                            {t.kind === "question"
+                              ? `TEAM: ${t.fromTeamName ?? "Team"}`
+                              : t.toTeamName
+                                ? `💬 JUDGE → ${t.toTeamName}`
+                                : "📢 JUDGE BROADCAST"}
+                            {t.problemLetter ? ` · Problem ${t.problemLetter}` : " · General"}
+                          </span>
+                          {t.kind === "question" && !t.answered && !t.claimedByUserId && (
+                            <span className="border border-amber bg-amber/20 px-1.5 py-0.5 text-[10px] font-black text-ink">
+                              UNCLAIMED
+                            </span>
+                          )}
+                          {t.kind === "question" && !t.answered && t.claimedByName && (
+                            <span
+                              className={`border px-1.5 py-0.5 text-[10px] font-bold ${
+                                isClaimedByMe
+                                  ? "border-acm bg-acm/15 text-acm-dark"
+                                  : "border-sky bg-sky/20 text-ink"
+                              }`}
+                            >
+                              👤 {isClaimedByMe ? "You are handling this" : `Handling: ${t.claimedByName}`}
+                            </span>
+                          )}
+                          {t.kind === "question" && t.answered && (
+                            <span className="border border-acm/60 bg-acm/10 px-1.5 py-0.5 text-[10px] font-bold text-acm-dark">
+                              ✓ ANSWERED{t.claimedByName ? ` · ${t.claimedByName}` : ""}
+                            </span>
+                          )}
+                        </div>
+                        <span>{t.contestTime}</span>
                       </div>
-                    )}
 
-                    {replyingId === c.id && c.fromTeamDjId && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const form = e.currentTarget;
-                          const fd = new FormData(form);
-                          start(async () => {
-                            try {
-                              const res = await sendJudgeClarificationAction(contest.slug, fd);
-                              notify(res);
-                              if (res.ok) {
-                                form.reset();
+                      <p className="whitespace-pre-wrap font-term text-base">{t.text}</p>
+
+                      {/* Paired Judge Answer(s) inside the same card */}
+                      {t.replies.length > 0 && (
+                        <div className="space-y-2 border-l-4 border-acm bg-surface pl-3 py-2 pr-3">
+                          {t.replies.map((r) => (
+                            <div key={r.id} className="space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink/70">
+                                <span className="font-bold text-acm-dark">
+                                  {r.isBroadcast
+                                    ? "📢 JUDGE ANSWER (BROADCAST TO ALL)"
+                                    : `💬 JUDGE ANSWER → ${r.toTeamName ?? t.fromTeamName ?? "Team"}`}
+                                </span>
+                                <span>{r.contestTime}</span>
+                              </div>
+                              <p className="whitespace-pre-wrap font-term text-base">{r.text}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {t.kind === "question" && t.fromTeamDjId && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {!t.answered && !t.claimedByUserId && (
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() => handleClaim(t.id, true)}
+                              className="btn btn-primary text-xs"
+                            >
+                              ✋ TAKE &amp; REPLY
+                            </button>
+                          )}
+                          {!t.answered && !t.claimedByUserId && (
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() => handleClaim(t.id, false)}
+                              className="btn btn-ghost text-xs"
+                            >
+                              ✋ TAKE ONLY
+                            </button>
+                          )}
+                          {!t.answered && t.claimedByUserId && (isClaimedByMe || canManage) && (
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() => handleRelease(t.id)}
+                              className="btn btn-ghost text-xs"
+                            >
+                              ↩ RELEASE
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => {
+                              if (replyingId === t.id) {
                                 setReplyingId(null);
+                              } else if (!t.answered && !t.claimedByUserId) {
+                                handleClaim(t.id, true);
+                              } else {
+                                setReplyingId(t.id);
                               }
-                            } catch (err) {
-                              notify({ ok: false, error: err instanceof Error ? err.message : "Failed to send reply." });
-                            }
-                          });
-                        }}
-                        className="border-t border-line/30 pt-3 space-y-2"
-                      >
-                        <input type="hidden" name="replyToId" value={c.id} />
-                        <input type="hidden" name="toTeamDjId" value={c.fromTeamDjId} />
-                        {c.problemId && <input type="hidden" name="problemId" value={c.problemId} />}
-                        <textarea
-                          name="text"
-                          required
-                          rows={2}
-                          placeholder="Write judge answer (e.g. No response, read the statement carefully.)"
-                          className="w-full border-2 border-line bg-paper p-2 font-term text-base"
-                        />
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 font-term text-sm cursor-pointer">
-                            <input type="checkbox" name="broadcast" value="1" />
-                            <span>Broadcast answer to ALL teams</span>
-                          </label>
-                          <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                            SEND REPLY
+                            }}
+                            className="btn btn-ghost text-xs"
+                          >
+                            {replyingId === t.id
+                              ? "CLOSE REPLY"
+                              : t.answered
+                                ? "ADD FOLLOW-UP REPLY"
+                                : "REPLY TO TEAM"}
                           </button>
                         </div>
-                      </form>
-                    )}
-                  </div>
-                ))}
+                      )}
+
+                      {replyingId === t.id && t.fromTeamDjId && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const form = e.currentTarget;
+                            const fd = new FormData(form);
+                            start(async () => {
+                              try {
+                                const res = await sendJudgeClarificationAction(contest.slug, fd);
+                                notify(res);
+                                if (res.ok) {
+                                  form.reset();
+                                  setReplyingId(null);
+                                  await fetchLive();
+                                }
+                              } catch (err) {
+                                notify({ ok: false, error: err instanceof Error ? err.message : "Failed to send reply." });
+                              }
+                            });
+                          }}
+                          className="border-t border-line/30 pt-3 space-y-2"
+                        >
+                          <input type="hidden" name="replyToId" value={t.id} />
+                          <input type="hidden" name="toTeamDjId" value={t.fromTeamDjId} />
+                          {t.problemId && <input type="hidden" name="problemId" value={t.problemId} />}
+                          <textarea
+                            name="text"
+                            required
+                            rows={2}
+                            placeholder="Write judge answer (e.g. No response, read the statement carefully.)"
+                            className="w-full border-2 border-line bg-paper p-2 font-term text-base"
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="flex items-center gap-2 font-term text-sm cursor-pointer">
+                              <input type="checkbox" name="broadcast" value="1" />
+                              <span>Broadcast answer to ALL teams</span>
+                            </label>
+                            <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                              SEND REPLY
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -543,7 +914,7 @@ export function JudgeConsoleClient({
             <select
               value={subProbFilter}
               onChange={(e) => setSubProbFilter(e.target.value)}
-              className="border-2 border-line bg-paper px-3 py-1.5 font-mono text-xs"
+              className="border-2 border-line bg-surface px-3 py-1.5 font-mono text-xs"
             >
               <option value="ALL">All Problems</option>
               {problems.map((p) => (
@@ -555,7 +926,7 @@ export function JudgeConsoleClient({
             <select
               value={subVerdictFilter}
               onChange={(e) => setSubVerdictFilter(e.target.value)}
-              className="border-2 border-line bg-paper px-3 py-1.5 font-mono text-xs"
+              className="border-2 border-line bg-surface px-3 py-1.5 font-mono text-xs"
             >
               <option value="ALL">All Verdicts</option>
               {isHybrid && <option value="AWAITING_REVIEW">AWAITING REVIEW</option>}
@@ -585,7 +956,7 @@ export function JudgeConsoleClient({
               : null;
 
             return (
-              <div className="border-2 border-acm bg-paper p-4 space-y-4">
+              <div className="border-2 border-acm bg-surface p-4 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line/30 pb-3">
                   <div className="space-y-1">
                     <p className="font-mono text-xs uppercase text-acm-dark">
@@ -1012,7 +1383,7 @@ export function JudgeConsoleClient({
                         className={`border px-2 py-0.5 font-mono text-[11px] font-bold ${
                           isHybrid && s.verdict === "AWAITING_REVIEW"
                             ? "border-amber bg-amber/20 text-ink hover:bg-amber/30"
-                            : "border-line/50 bg-paper hover:border-line"
+                            : "border-line/50 bg-surface hover:border-line"
                         }`}
                       >
                         {isHybrid && s.verdict === "AWAITING_REVIEW" ? "REVIEW" : "INSPECT"}

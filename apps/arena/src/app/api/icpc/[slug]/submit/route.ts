@@ -5,7 +5,7 @@ import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
-import { resolveEffectiveVerdict } from "@/lib/icpc-rules";
+import { areIcpcStatementsOpen, resolveEffectiveVerdict } from "@/lib/icpc-rules";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -62,7 +62,10 @@ export async function POST(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Sign in to submit." }, 401);
 
-  if (!actor.isStaff && contest.status !== "running") {
+  if (
+    !actor.isStaff &&
+    (contest.status !== "running" || !areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt))
+  ) {
     return reply({ ok: false, error: "Submissions are only accepted while the contest is running." }, 403);
   }
   if (!actor.domjudgeTeamId) {

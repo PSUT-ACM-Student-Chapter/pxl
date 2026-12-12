@@ -1,8 +1,8 @@
 import { asc, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
-import { getIcpcContestBySlug } from "@/lib/icpc";
+import { getIcpcContestBySlug, hasProblemStatement } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
-import { resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import { areIcpcStatementsOpen, resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
@@ -56,7 +56,7 @@ export async function GET(
     touchTeamLastSeen(actor.teamId, Date.now());
   }
 
-  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
   const problems =
     actor.isStaff || contestStarted
       ? await db
@@ -64,6 +64,11 @@ export async function GET(
           .from(icpcProblems)
           .where(eq(icpcProblems.contestId, contest.id))
           .orderBy(asc(icpcProblems.letter))
+      : [];
+
+  const statementAvail =
+    problems.length > 0
+      ? await Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
       : [];
 
   const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
@@ -173,7 +178,7 @@ export async function GET(
       seat: actor.seat,
       isStaff: actor.isStaff,
     },
-    problems: problems.map((p) => ({
+    problems: problems.map((p, idx) => ({
       id: p.id,
       letter: p.letter,
       title: p.title,
@@ -183,6 +188,7 @@ export async function GET(
       memoryLimitMb: p.memoryLimitMb,
       statementVersion: p.statementVersion,
       hasStatementPdf: Boolean(p.statementPath),
+      hasStatementText: Boolean(statementAvail[idx]),
       samples: p.samples,
     })),
     problemVerdicts,

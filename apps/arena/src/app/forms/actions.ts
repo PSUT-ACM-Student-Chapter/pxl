@@ -13,6 +13,8 @@ import {
   formResponses,
   forms,
   formTemplates,
+  icpcContests,
+  icpcTeams,
   reminderRules,
   users,
 } from "@/db";
@@ -398,14 +400,29 @@ export async function deleteResponseAction(formData: FormData) {
   const actor = await requireFormManager();
   const responseId = uuid.parse(formData.get("responseId"));
   const slug = String(formData.get("slug") ?? "");
-  const [removed] = await db
-    .delete(formResponses)
-    .where(eq(formResponses.id, responseId))
-    .returning({ id: formResponses.id, respondentEmail: formResponses.respondentEmail });
+  const removed = await db.transaction(async (tx) => {
+    const linkedTeams = await tx
+      .select({ id: icpcTeams.id, contestSlug: icpcContests.slug })
+      .from(icpcTeams)
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(eq(icpcTeams.sourceResponseId, responseId), inArray(icpcContests.status, ["draft", "scheduled"])));
+    if (linkedTeams.length > 0) {
+      await tx.delete(icpcTeams).where(inArray(icpcTeams.id, linkedTeams.map((t) => t.id)));
+    }
+    const [row] = await tx
+      .delete(formResponses)
+      .where(eq(formResponses.id, responseId))
+      .returning({ id: formResponses.id, respondentEmail: formResponses.respondentEmail });
+    return row ? { ...row, affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))] } : null;
+  });
   if (removed) {
     await logAdmin(actor, "form.response.delete", slug || removed.id, removed.respondentEmail ?? "anonymous");
     if (slug) revalidatePath(`/forms/${slug}/responses`);
     revalidatePath("/forms");
+    for (const cSlug of removed.affectedContests) {
+      revalidatePath(`/icpc/${cSlug}/admin`);
+      revalidatePath(`/icpc/${cSlug}/print`);
+    }
   }
 }
 
@@ -423,6 +440,15 @@ export async function deleteOwnResponseAction(formData: FormData) {
       .limit(1);
 
     if (!target) return null;
+
+    const linkedTeams = await tx
+      .select({ id: icpcTeams.id, contestSlug: icpcContests.slug })
+      .from(icpcTeams)
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(eq(icpcTeams.sourceResponseId, target.id), inArray(icpcContests.status, ["draft", "scheduled"])));
+    if (linkedTeams.length > 0) {
+      await tx.delete(icpcTeams).where(inArray(icpcTeams.id, linkedTeams.map((t) => t.id)));
+    }
 
     await tx
       .delete(formResponses)
@@ -460,13 +486,17 @@ export async function deleteOwnResponseAction(formData: FormData) {
         });
     }
 
-    return target;
+    return { ...target, affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))] };
   });
 
   if (removed) {
     revalidatePath("/forms");
     revalidatePath(`/forms/${removed.slug}`);
     revalidatePath(`/forms/${removed.slug}/responses`);
+    for (const cSlug of removed.affectedContests) {
+      revalidatePath(`/icpc/${cSlug}/admin`);
+      revalidatePath(`/icpc/${cSlug}/print`);
+    }
   }
 }
 

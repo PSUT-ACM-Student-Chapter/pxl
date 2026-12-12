@@ -9,12 +9,22 @@ import {
   getIcpcContestBySlug,
   hasAnyIcpcPermission,
   hasIcpcPermission,
+  hasProblemStatement,
 } from "@/lib/icpc";
+import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
 import { ContestHubClient } from "./ContestHubClient";
 
 export const metadata: Metadata = { title: "ICPC Contest · PXL Arena" };
+
+const HUB_STATUS_STYLE: Record<string, string> = {
+  draft: "border-line/50 bg-ink/10 text-ink/75",
+  scheduled: "border-sky bg-sky/20 text-ink",
+  running: "border-line bg-phosphor text-console",
+  ended: "border-amber bg-amber/25 text-ink",
+  archived: "border-line/50 bg-console text-paper/80",
+};
 
 export default async function IcpcContestHubPage({
   params,
@@ -57,8 +67,10 @@ export default async function IcpcContestHubPage({
     if (linked) activeTeam = linked;
   }
 
-  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
-  const statementsOpen = isStaff || (contestStarted && Boolean(activeTeam));
+  // When an admin signs in via /c/[shortCode] (team cookie) to test, respect the contestant view.
+  const effectiveStaff = isStaff && !hasTeamCookie;
+  const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
+  const statementsOpen = effectiveStaff || (contestStarted && Boolean(activeTeam));
 
   const problems = statementsOpen
     ? await db
@@ -72,22 +84,30 @@ export default async function IcpcContestHubPage({
           memoryLimitMb: icpcProblems.memoryLimitMb,
           samples: icpcProblems.samples,
           statementPath: icpcProblems.statementPath,
+          statementVersion: icpcProblems.statementVersion,
         })
         .from(icpcProblems)
         .where(eq(icpcProblems.contestId, contest.id))
         .orderBy(asc(icpcProblems.letter))
     : [];
 
+  const statementAvail =
+    problems.length > 0
+      ? await Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
+      : [];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-xs uppercase border border-line/50 bg-paper px-2 py-0.5">
+            <span
+              className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${HUB_STATUS_STYLE[contest.status] ?? "border-line/50 bg-surface"}`}
+            >
               {contest.status}
             </span>
             {contest.isFrozen && (
-              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-console">
+              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-ink">
                 SCOREBOARD FROZEN
               </span>
             )}
@@ -119,7 +139,7 @@ export default async function IcpcContestHubPage({
               TEAM LOGIN
             </Link>
           )}
-          {(activeTeam || isStaff) && (
+          {(activeTeam || effectiveStaff) && (
             <a
               href={`/api/ide/launch?icpc=${encodeURIComponent(contest.slug)}`}
               target="_blank"
@@ -147,29 +167,14 @@ export default async function IcpcContestHubPage({
         </div>
       </div>
 
-      {(activeTeam || isStaff) && (contest.announcements?.length ?? 0) > 0 && (
-        <div className="space-y-2">
-          {contest.announcements.map((a) => (
-            <div
-              key={a.id}
-              className={`border-2 px-4 py-2.5 font-term text-base ${
-                a.severity === "urgent"
-                  ? "border-signal bg-signal/10 text-signal"
-                  : a.severity === "warning"
-                    ? "border-amber bg-amber/15 text-ink"
-                    : "border-acm bg-acm/10 text-ink"
-              }`}
-            >
-              <span className="mr-2 font-mono text-xs font-bold uppercase">
-                {a.severity === "urgent" ? "🚨 URGENT" : a.severity === "warning" ? "⚠ NOTICE" : "📢 ANNOUNCEMENT"}
-              </span>
-              <span>{a.text}</span>
-            </div>
-          ))}
+      {effectiveStaff && !contestStarted && (
+        <div className="border-2 border-amber bg-amber/15 px-4 py-2.5 font-term text-base text-ink">
+          <span className="mr-2 font-mono text-xs font-bold uppercase text-amber">STAFF PREVIEW</span>
+          Contest status is <strong className="uppercase">{contest.status}</strong> — problem statements and samples are hidden from teams until the contest is running.
         </div>
       )}
 
-      {!statementsOpen ? (
+      {!activeTeam && !effectiveStaff ? (
         <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
           <p className="font-pixel text-sm text-title">
             {contestStarted ? "SIGN IN WITH YOUR TEAM TO PARTICIPATE" : "CONTEST HAS NOT STARTED YET"}
@@ -177,7 +182,7 @@ export default async function IcpcContestHubPage({
           <p className="font-term text-base text-ink/70">
             {contestStarted
               ? "Use your desk credentials or linked Arena account via Team Login above to view problems, scoreboard, and clarifications."
-              : "Problem statements and sample test cases will unlock automatically when the contest begins."}
+              : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
           </p>
         </div>
       ) : (
@@ -185,9 +190,12 @@ export default async function IcpcContestHubPage({
           slug={contest.slug}
           idePolicy={contest.idePolicy}
           contestStatus={contest.status}
+          initialFrozen={contest.isFrozen}
+          initialAnnouncements={contest.announcements ?? []}
+          isStaff={effectiveStaff}
           canSubmit={Boolean(activeTeam)}
           blockPostAcSubmissions={contest.blockPostAcSubmissions}
-          problems={problems.map((p) => ({
+          problems={problems.map((p, idx) => ({
             id: p.id,
             letter: p.letter,
             title: p.title,
@@ -197,6 +205,7 @@ export default async function IcpcContestHubPage({
             memoryLimitMb: p.memoryLimitMb,
             sampleCount: p.samples.length,
             hasStatementPdf: Boolean(p.statementPath),
+            hasStatementText: Boolean(statementAvail[idx]),
           }))}
         />
       )}

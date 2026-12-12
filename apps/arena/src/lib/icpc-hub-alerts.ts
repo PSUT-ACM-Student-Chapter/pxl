@@ -18,7 +18,9 @@ export type HubClarification = {
   isBroadcast: boolean;
   problemLetter: string | null;
   text: string;
+  time?: string;
   contestTime: string;
+  replyToId?: string | null;
 };
 
 export type HubToastEvent = {
@@ -419,3 +421,28 @@ export function formatHubCountdown(ms: number): string {
   const s = clamped % 60;
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
+
+/**
+ * Fires a persistent (`requireInteraction: true`) OS notification for judges/runners when
+ * the console tab is backgrounded or unfocused, avoiding duplicates when the user is already
+ * looking at the in-page alert banner.
+ */
+export function sendStaffOsNotification(title: string, body: string, tag: string): void {
+  if (typeof window === "undefined" || typeof Notification === "undefined") return;
+  if (Notification.permission !== "granted") return;
+  if (typeof document !== "undefined" && !document.hidden && document.hasFocus()) return;
+  try {
+    const n = new Notification(title, { body, tag, requireInteraction: true });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch {
+        // ignore
+      }
+      n.close();
+    };
+  } catch {
+    // ignore OS notification errors
+  }
+}
+

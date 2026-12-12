@@ -295,13 +295,46 @@ summary.chip::-webkit-details-marker {
   }
 }
 
+/* PXL's cat companions: floating heart when petted & crisp bubble entrance. */
+.cat-heart {
+  animation: cat-heart-float 1.2s ease-out infinite;
+}
+@keyframes cat-heart-float {
+  0% {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.cat-bubble {
+  animation: cat-bubble-pop 160ms ease-out;
+}
+@keyframes cat-bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .blink-slow,
   .live-flash,
   .zzz,
   .blink,
   .pxl-eyes,
-  .pxl-bob {
+  .pxl-bob,
+  .cat-heart,
+  .cat-bubble {
     animation: none;
   }
 }

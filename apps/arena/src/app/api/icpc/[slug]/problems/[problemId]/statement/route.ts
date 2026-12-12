@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { db, icpcProblems } from "@/db";
-import { getIcpcContestBySlug, readProblemStatementPdf, UUID_RE } from "@/lib/icpc";
+import { getIcpcContestBySlug, readProblemStatement, readProblemStatementPdf, UUID_RE } from "@/lib/icpc";
+import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -10,8 +11,8 @@ export function OPTIONS(request: Request) {
 
 /**
  * GET /api/icpc/[slug]/problems/[problemId]/statement
- * Serves the cached PDF statement with versioned ETag (`private, no-cache` + `Vary: Origin, Authorization`)
- * so browsers revalidate cleanly on logout/switch while getting instant 304s during the contest.
+ * Serves the cached PDF statement (default) or structured JSON statement (`?format=json`)
+ * with versioned ETag (`private, no-cache` + `Vary: Origin, Authorization`).
  */
 export async function GET(
   request: Request,
@@ -28,7 +29,7 @@ export async function GET(
   if (!contest) return new Response("Contest not found", { status: 404, headers: cors });
 
   const actor = await resolveIcpcApiActor(request, contest.id);
-  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
 
   if (!actor) {
     return new Response("Sign in with a registered team to view problem statements.", { status: 401, headers: cors });
@@ -44,8 +45,36 @@ export async function GET(
     .limit(1);
   if (!problem) return new Response("Problem not found", { status: 404, headers: cors });
 
-  const etag = `"icpc-${problem.id}-v${problem.statementVersion}"`;
+  const format = new URL(request.url).searchParams.get("format");
   const vary = "Origin, Authorization";
+
+  if (format === "json") {
+    const etag = `"icpc-json-${problem.id}-v${problem.statementVersion}"`;
+    if (request.headers.get("if-none-match") === etag) {
+      return new Response(null, { status: 304, headers: { ...cors, ETag: etag, Vary: vary } });
+    }
+    const statement = await readProblemStatement(contest.id, problem.id);
+    if (!statement) {
+      return Response.json(
+        { ok: false, error: "No structured text statement available for this problem." },
+        { status: 404, headers: { ...cors, Vary: vary, "Cache-Control": "private, no-cache" } },
+      );
+    }
+    return Response.json(
+      { ok: true, statement },
+      {
+        status: 200,
+        headers: {
+          ...cors,
+          ETag: etag,
+          Vary: vary,
+          "Cache-Control": "private, no-cache",
+        },
+      },
+    );
+  }
+
+  const etag = `"icpc-${problem.id}-v${problem.statementVersion}"`;
   if (request.headers.get("if-none-match") === etag) {
     return new Response(null, { status: 304, headers: { ...cors, ETag: etag, Vary: vary } });
   }

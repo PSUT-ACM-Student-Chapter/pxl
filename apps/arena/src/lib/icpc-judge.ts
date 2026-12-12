@@ -1,0 +1,333 @@
+import "server-only";
+import { and, asc, count, eq } from "drizzle-orm";
+import {
+  db,
+  icpcBalloons,
+  icpcClarificationClaims,
+  icpcProblems,
+  icpcSubmissionReviews,
+  icpcTeams,
+  users,
+  type icpcContests,
+} from "@/db";
+import {
+  groupJudgeClarifications,
+  type ClarificationClaimInfo,
+  type JudgeClarThread,
+  type RawJudgeClarification,
+} from "./icpc-clarifications";
+import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
+import { resolveEffectiveVerdict, type IcpcManualVerdict } from "./icpc-rules";
+
+export type JudgeSubRow = {
+  id: string;
+  teamName: string;
+  lab: string | null;
+  seat: string | null;
+  problemLetter: string;
+  language: string;
+  verdict: string;
+  autoVerdict: string;
+  manualVerdict: IcpcManualVerdict | null;
+  manualNote: string | null;
+  reviewedByName: string | null;
+  maxRunTimeMs: number | null;
+  contestTime: string;
+};
+
+export type JudgeConsoleData = {
+  problems: Array<{ id: string; letter: string; title: string }>;
+  threads: JudgeClarThread[];
+  submissions: JudgeSubRow[];
+  unclaimedBalloonsCount: number;
+  domjudgeError: string | null;
+  clarificationsOk: boolean;
+  submissionsOk: boolean;
+};
+
+export async function loadJudgeConsoleData(
+  contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "domjudgeContestId" | "judgingMode">,
+  opts: { canManage: boolean },
+): Promise<JudgeConsoleData> {
+  const [problems, teams, claims, balloonRows, manualReviewRows] = await Promise.all([
+    db
+      .select({
+        id: icpcProblems.id,
+        letter: icpcProblems.letter,
+        title: icpcProblems.title,
+        domjudgeProblemId: icpcProblems.domjudgeProblemId,
+      })
+      .from(icpcProblems)
+      .where(eq(icpcProblems.contestId, contest.id))
+      .orderBy(asc(icpcProblems.letter)),
+    db
+      .select({
+        id: icpcTeams.id,
+        name: icpcTeams.name,
+        lab: icpcTeams.lab,
+        seat: icpcTeams.seat,
+        domjudgeTeamId: icpcTeams.domjudgeTeamId,
+      })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.contestId, contest.id)),
+    db
+      .select({
+        clarificationId: icpcClarificationClaims.clarificationId,
+        claimedByUserId: icpcClarificationClaims.claimedBy,
+        claimedAt: icpcClarificationClaims.claimedAt,
+        claimedByName: users.name,
+      })
+      .from(icpcClarificationClaims)
+      .innerJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
+      .where(eq(icpcClarificationClaims.contestId, contest.id)),
+    db
+      .select({ n: count() })
+      .from(icpcBalloons)
+      .where(and(eq(icpcBalloons.contestId, contest.id), eq(icpcBalloons.status, "unclaimed"))),
+    db
+      .select({
+        domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+        verdict: icpcSubmissionReviews.verdict,
+        note: icpcSubmissionReviews.note,
+        reviewerName: users.name,
+      })
+      .from(icpcSubmissionReviews)
+      .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
+      .where(eq(icpcSubmissionReviews.contestId, contest.id)),
+  ]);
+
+  const unclaimedBalloonsCount = Number(balloonRows[0]?.n ?? 0);
+  const teamByDjId = new Map(teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t]));
+  const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
+  const reviewBySubId = new Map(
+    manualReviewRows.map((r) => [
+      r.domjudgeSubmissionId,
+      { verdict: r.verdict, note: r.note ?? null, reviewerName: r.reviewerName ?? null },
+    ]),
+  );
+  const claimsByClarId = new Map<string, ClarificationClaimInfo>(
+    claims.map((c) => [
+      c.clarificationId,
+      {
+        claimedByUserId: c.claimedByUserId,
+        claimedByName: c.claimedByName,
+        claimedAt: c.claimedAt.toISOString(),
+      },
+    ]),
+  );
+
+  let threads: JudgeClarThread[] = [];
+  let submissions: JudgeSubRow[] = [];
+  let domjudgeError: string | null = null;
+  let clarificationsOk = false;
+  let submissionsOk = false;
+
+  const dj = getDomjudgeClient();
+  const djContestId = contest.domjudgeContestId?.trim() || null;
+
+  if (!dj) {
+    domjudgeError = opts.canManage
+      ? "Server integration is not configured yet. Ask an infrastructure admin to configure DOMjudge."
+      : "Server integration is not configured yet. Contact a contest admin.";
+  } else if (!djContestId) {
+    domjudgeError = opts.canManage
+      ? "This contest is not linked to a DOMjudge contest yet. Link or create one in Admin Studio → Overview."
+      : "This contest is not linked to a DOMjudge contest yet. Ask a contest admin to link it.";
+  } else {
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timerId = setTimeout(() => reject(new Error("timeout")), 4_000);
+    });
+    timeout.catch(() => {});
+
+    let clarsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listClarificationsCached>>>;
+    let subsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listSubmissionsCached>>>;
+    let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
+    try {
+      [clarsRes, subsRes, judgRes] = await Promise.allSettled([
+        Promise.race([dj.listClarificationsCached(djContestId, 3_000), timeout]),
+        Promise.race([dj.listSubmissionsCached(djContestId, 3_000), timeout]),
+        Promise.race([dj.listJudgementsCached(djContestId, 3_000), timeout]),
+      ]);
+    } finally {
+      if (timerId !== undefined) clearTimeout(timerId);
+    }
+
+    if (clarsRes.status === "fulfilled") {
+      clarificationsOk = true;
+      const raw: RawJudgeClarification[] = clarsRes.value.map((c) => {
+        const prob = c.problem_id ? probByDjId.get(c.problem_id) : null;
+        return {
+          id: c.id,
+          fromTeamDjId: c.from_team_id,
+          fromTeamName: c.from_team_id ? (teamByDjId.get(c.from_team_id)?.name ?? `Team ${c.from_team_id}`) : null,
+          toTeamDjId: c.to_team_id,
+          toTeamName: c.to_team_id ? (teamByDjId.get(c.to_team_id)?.name ?? `Team ${c.to_team_id}`) : null,
+          replyToId: c.reply_to_id,
+          problemId: prob?.id ?? null,
+          problemLetter: prob?.letter ?? null,
+          text: c.text,
+          time: c.time,
+          contestTime: c.contest_time,
+          answered: Boolean(c.answered),
+        };
+      });
+      threads = groupJudgeClarifications(raw, claimsByClarId);
+    }
+
+    if (subsRes.status === "fulfilled") {
+      submissionsOk = true;
+      const latestBySub = latestJudgementsBySubmission(judgRes.status === "fulfilled" ? judgRes.value : []);
+      submissions = [...subsRes.value]
+        .sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0))
+        .slice(0, 150)
+        .map((s) => {
+          const team = teamByDjId.get(s.team_id);
+          const prob = probByDjId.get(s.problem_id);
+          const j = latestBySub.get(s.id);
+          const autoVerdict = j?.verdict ?? "PENDING";
+          const rev = reviewBySubId.get(s.id);
+          const verdict = resolveEffectiveVerdict(contest.judgingMode, autoVerdict, rev?.verdict ?? null);
+          return {
+            id: s.id,
+            teamName: team?.name ?? `Team ${s.team_id}`,
+            lab: team?.lab ?? null,
+            seat: team?.seat ?? null,
+            problemLetter: prob?.letter ?? "?",
+            language: s.language_id,
+            verdict,
+            autoVerdict,
+            manualVerdict: (rev?.verdict as IcpcManualVerdict | undefined) ?? null,
+            manualNote: rev?.note ?? null,
+            reviewedByName: rev?.reviewerName ?? null,
+            maxRunTimeMs: j?.maxRunTimeMs ?? null,
+            contestTime: s.contest_time,
+          };
+        });
+    }
+
+    const firstRejected = [clarsRes, subsRes, judgRes].find(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    if (firstRejected) {
+      const err = firstRejected.reason;
+      console.error("[icpc/judge] DOMjudge fetch failed", {
+        slug: contest.slug,
+        domjudgeContestId: djContestId,
+        error: err instanceof Error ? { name: err.name, message: err.message, cause: err.cause } : String(err),
+      });
+      const linkHint = opts.canManage
+        ? "Check the linked DOMjudge Contest ID in Admin Studio → Overview."
+        : "Ask a contest admin to check the DOMjudge link.";
+      if (err instanceof RangeError) {
+        domjudgeError = `Linked contest ID "${djContestId}" is invalid. ${linkHint}`;
+      } else if (err instanceof DomjudgeApiError) {
+        if (err.status === 404) {
+          domjudgeError = `Contest "${djContestId}" was not found (HTTP 404). ${linkHint}`;
+        } else if (err.status === 401 || err.status === 403) {
+          domjudgeError = opts.canManage
+            ? `API credentials were rejected (HTTP ${err.status}). Check DOMjudge API user permissions.`
+            : `API credentials were rejected (HTTP ${err.status}). Ask a contest admin to check DOMjudge access.`;
+        } else {
+          domjudgeError = `Upstream returned HTTP ${err.status} for contest "${djContestId}".`;
+        }
+      } else if (err instanceof SyntaxError) {
+        domjudgeError = "Received an unexpected non-JSON response from the judge server.";
+      } else {
+        domjudgeError = "Unreachable (network error or timeout). Auto-retrying…";
+      }
+    }
+  }
+
+  return {
+    problems: problems.map((p) => ({ id: p.id, letter: p.letter, title: p.title })),
+    threads,
+    submissions,
+    unclaimedBalloonsCount,
+    domjudgeError,
+    clarificationsOk,
+    submissionsOk,
+  };
+}
+
+/**
+ * Atomically claim a clarification for a judge so other judges immediately see who is handling it
+ * and stop receiving unhandled alerts for this item.
+ */
+export async function claimClarificationAtomic(
+  contestId: string,
+  clarificationId: string,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const inserted = await db
+    .insert(icpcClarificationClaims)
+    .values({ contestId, clarificationId, claimedBy: userId })
+    .onConflictDoNothing()
+    .returning({ id: icpcClarificationClaims.id });
+
+  if (inserted.length > 0) return { ok: true };
+
+  const [existing] = await db
+    .select({
+      claimedBy: icpcClarificationClaims.claimedBy,
+      name: users.name,
+    })
+    .from(icpcClarificationClaims)
+    .innerJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
+    .where(
+      and(
+        eq(icpcClarificationClaims.contestId, contestId),
+        eq(icpcClarificationClaims.clarificationId, clarificationId),
+      ),
+    )
+    .limit(1);
+
+  if (existing?.claimedBy === userId) return { ok: true };
+  return {
+    ok: false,
+    error: existing ? `Already being handled by ${existing.name}.` : "Already taken by another judge.",
+  };
+}
+
+/** Record (upsert) which judge actually answered a clarification so attribution matches the responder. */
+export async function recordClarificationHandler(
+  contestId: string,
+  clarificationId: string,
+  userId: string,
+): Promise<void> {
+  await db
+    .insert(icpcClarificationClaims)
+    .values({ contestId, clarificationId, claimedBy: userId })
+    .onConflictDoUpdate({
+      target: [icpcClarificationClaims.contestId, icpcClarificationClaims.clarificationId],
+      set: { claimedBy: userId, claimedAt: new Date() },
+    });
+}
+
+export async function releaseClarificationClaim(
+  contestId: string,
+  clarificationId: string,
+  userId: string,
+  isManager: boolean,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const whereClause = isManager
+    ? and(
+        eq(icpcClarificationClaims.contestId, contestId),
+        eq(icpcClarificationClaims.clarificationId, clarificationId),
+      )
+    : and(
+        eq(icpcClarificationClaims.contestId, contestId),
+        eq(icpcClarificationClaims.clarificationId, clarificationId),
+        eq(icpcClarificationClaims.claimedBy, userId),
+      );
+
+  const deleted = await db
+    .delete(icpcClarificationClaims)
+    .where(whereClause)
+    .returning({ id: icpcClarificationClaims.id });
+
+  if (deleted.length === 0) {
+    return { ok: false, error: "Claim not found or held by another judge." };
+  }
+  return { ok: true };
+}

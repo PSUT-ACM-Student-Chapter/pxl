@@ -4,6 +4,13 @@
 
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import type { IcpcProblemSample } from "@/db/schema";
+import {
+  parseLatexStatement,
+  parsePolygonPropertiesJson,
+  sanitizeIcpcProblemStatement,
+  sanitizeStatementHtml,
+  type IcpcProblemStatement,
+} from "./icpc-statement";
 
 const MAX_ZIP_ENTRIES = 8000;
 const MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024; // 512 MB guard against zip bombs
@@ -60,6 +67,7 @@ export type ParsedProblemPackage = {
   balloonColor?: string;
   samples: IcpcProblemSample[];
   statementPdf: Uint8Array | null;
+  statement: IcpcProblemStatement | null;
   modelSolutions: ParsedModelSolution[];
   cdpZip: Uint8Array;
 };
@@ -509,6 +517,130 @@ export type ParseProblemOptions = {
   balloonColor?: string;
 };
 
+function extractStatementImages(
+  entries: Map<string, IndexedZipEntry>,
+  budget: InflateBudget,
+  dirPrefixes: string[],
+): Record<string, string> {
+  const images: Record<string, string> = {};
+  const MAX_IMAGE_BYTES = 512 * 1024;
+  const MAX_TOTAL_IMAGE_BYTES = 2 * 1024 * 1024;
+  let totalBytes = 0;
+
+  for (const [path, entry] of entries) {
+    const lower = path.toLowerCase();
+    if (!dirPrefixes.some((p) => lower.startsWith(p))) continue;
+    const ext = lower.endsWith(".png")
+      ? "image/png"
+      : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+        ? "image/jpeg"
+        : lower.endsWith(".gif")
+          ? "image/gif"
+          : lower.endsWith(".webp")
+            ? "image/webp"
+            : null;
+    if (!ext) continue;
+    if (entry.uncompSize > MAX_IMAGE_BYTES || totalBytes + entry.uncompSize > MAX_TOTAL_IMAGE_BYTES) continue;
+    const bytes = inflateIndexedEntry(entry, budget);
+    totalBytes += bytes.byteLength;
+    const base = path.split("/").pop()?.toLowerCase();
+    if (base && !images[base]) {
+      images[base] = `data:${ext};base64,${Buffer.from(bytes).toString("base64")}`;
+    }
+  }
+  return images;
+}
+
+function extractStructuredStatement(
+  entries: Map<string, IndexedZipEntry>,
+  budget: InflateBudget,
+  kind: "polygon" | "cdp",
+): IcpcProblemStatement | null {
+  if (kind === "polygon") {
+    const images = extractStatementImages(entries, budget, [
+      "statements/english/",
+      "statements/.html/english/",
+      "statements/",
+    ]);
+    // 1. Prefer Polygon's structured problem-properties.json (English first, then any language)
+    let propsEntry: IndexedZipEntry | null = null;
+    for (const [p, entry] of entries) {
+      if (/^statements\/english\/problem-properties\.json$/i.test(p)) {
+        propsEntry = entry;
+        break;
+      }
+    }
+    if (!propsEntry) {
+      for (const [p, entry] of entries) {
+        if (/^statements\/[^/]+\/problem-properties\.json$/i.test(p)) {
+          propsEntry = entry;
+          break;
+        }
+      }
+    }
+    if (propsEntry) {
+      const parsed = parsePolygonPropertiesJson(textOf(inflateIndexedEntry(propsEntry, budget)), images);
+      if (parsed) return parsed;
+    }
+
+    // 2. Fallback to Polygon .tex statement
+    let texEntry: IndexedZipEntry | null = null;
+    for (const [p, entry] of entries) {
+      if (/^statements\/english\/problem\.tex$/i.test(p) || /^statements\/[^/]+\/problem\.tex$/i.test(p)) {
+        texEntry = entry;
+        if (p.toLowerCase().includes("/english/")) break;
+      }
+    }
+    if (texEntry) {
+      const parsed = parseLatexStatement(textOf(inflateIndexedEntry(texEntry, budget)), images);
+      if (parsed) return parsed;
+    }
+
+    // 3. Fallback to Polygon pre-rendered HTML statement
+    for (const [p, entry] of entries) {
+      if (/^statements\/\.html\/english\/problem\.html$/i.test(p) || /^statements\/\.html\/[^/]+\/problem\.html$/i.test(p)) {
+        const html = sanitizeStatementHtml(textOf(inflateIndexedEntry(entry, budget)), images);
+        if (html) return { format: "html", html };
+      }
+    }
+    return null;
+  }
+
+  // CDP package
+  const images = extractStatementImages(entries, budget, ["problem_statement/"]);
+
+  const jsonEntry = entries.get("problem_statement/statement.json");
+  if (jsonEntry) {
+    try {
+      const sanitized = sanitizeIcpcProblemStatement(JSON.parse(textOf(inflateIndexedEntry(jsonEntry, budget))));
+      if (sanitized) return sanitized;
+    } catch {
+      // ignore malformed cached statement.json
+    }
+  }
+
+  let texEntry: IndexedZipEntry | null = null;
+  for (const [p, entry] of entries) {
+    if (/^problem_statement\/problem(?:\.en)?\.tex$/i.test(p)) {
+      texEntry = entry;
+      if (p.toLowerCase().endsWith(".en.tex")) break;
+    }
+  }
+  if (texEntry) {
+    const parsed = parseLatexStatement(textOf(inflateIndexedEntry(texEntry, budget)), images);
+    if (parsed) return parsed;
+  }
+
+  for (const [p, entry] of entries) {
+    if (/^problem_statement\/.*\.html?$/i.test(p)) {
+      const html = sanitizeStatementHtml(textOf(inflateIndexedEntry(entry, budget)), images);
+      if (html) return { format: "html", html };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Parse either a native ICPC/Kattis/DOMjudge CDP `.zip` OR a Codeforces Polygon Linux `.zip`.
  * Polygon zips are automatically converted into a valid DOMjudge CDP `.zip` while passing
@@ -653,6 +785,15 @@ function parseNormalizedEntries(
       cdpList.push({ path: "problem_statement/problem.pdf", raw: toRawPayload(statementEntry) });
     }
 
+    // Structured statement (problem-properties.json / .tex / .html) for native IDE reader & Print Packets
+    const statement = extractStructuredStatement(entries, budget, "polygon");
+    if (statement) {
+      cdpList.push({
+        path: "problem_statement/statement.json",
+        data: bytesOf(JSON.stringify(statement)),
+      });
+    }
+
     // Custom testlib.h checker: wrap with DOMjudge build + run adapter (stdin -> temp file, exit 0->42 / non-zero->43)
     if (hasCustomChecker) {
       cdpList.push({
@@ -737,6 +878,7 @@ function parseNormalizedEntries(
       balloonColor: opts?.balloonColor,
       samples,
       statementPdf,
+      statement,
       modelSolutions,
       cdpZip: buildZip(cdpList),
     };
@@ -752,6 +894,8 @@ function parseNormalizedEntries(
       break;
     }
   }
+
+  const statement = extractStructuredStatement(entries, budget, "cdp");
 
   const cdpList: ZipEntry[] = [];
   const rewriteIni = Boolean(opts?.shortName || opts?.balloonColor);
@@ -781,9 +925,23 @@ function parseNormalizedEntries(
     balloonColor: meta.balloonColor || opts?.balloonColor,
     samples: extractCdpSamplesFromIndexed(entries, budget),
     statementPdf,
+    statement,
     modelSolutions: extractCdpSolutionsFromIndexed(entries, budget),
     cdpZip: buildZip(cdpList),
   };
+}
+
+/**
+ * Extract structured statement data lazily from an already-cached problem ZIP on disk.
+ */
+export function extractStatementFromZip(zipBytes: Uint8Array): IcpcProblemStatement | null {
+  try {
+    const entries = stripSingleRootFolder(indexZipEntries(zipBytes));
+    const kind = entries.has("problem.xml") ? "polygon" : "cdp";
+    return extractStructuredStatement(entries, createInflateBudget(), kind);
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { computeBalloonAward } from "./icpc-rules";
+import { notifyIcpcRunnersNewBalloons } from "./icpc-staff-notify";
 
 export type EnrichedBalloon = {
   id: string;
@@ -71,6 +72,8 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
   const [contest] = await db
     .select({
       id: icpcContests.id,
+      slug: icpcContests.slug,
+      title: icpcContests.title,
       domjudgeContestId: icpcContests.domjudgeContestId,
       balloonRules: icpcContests.balloonRules,
       judgingMode: icpcContests.judgingMode,
@@ -114,7 +117,7 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
   if (acSubs.length === 0) return { added: 0 };
 
   // Serialize balloon creation per contest inside Postgres with a transaction-scoped advisory lock.
-  return db.transaction(async (tx) => {
+  const added = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${contestId}))`);
 
     const [problems, teams, existingBalloons] = await Promise.all([
@@ -182,7 +185,7 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
       if (isFirstSolve) firstSolvedProblems.add(problemId);
     }
 
-    if (toInsert.length === 0) return { added: 0 };
+    if (toInsert.length === 0) return 0;
 
     const inserted = await tx
       .insert(icpcBalloons)
@@ -190,8 +193,19 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
       .onConflictDoNothing()
       .returning({ id: icpcBalloons.id });
 
-    return { added: inserted.length };
+    return inserted.length;
   });
+
+  if (added > 0) {
+    void notifyIcpcRunnersNewBalloons({
+      contestId: contest.id,
+      slug: contest.slug,
+      contestTitle: contest.title,
+      addedCount: added,
+    });
+  }
+
+  return { added };
 }
 
 /**

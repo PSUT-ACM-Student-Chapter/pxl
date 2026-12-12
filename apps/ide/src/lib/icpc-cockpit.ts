@@ -3,6 +3,7 @@
 // problem verdict mapping, and resilient typed Arena ICPC API calls.
 
 import type { IdeContestRestrictions } from "./contest-mode";
+import type { IcpcProblemStatement } from "./icpc-statement";
 
 export const ICPC_SESSION_KEY = "pxl-ide:icpc-session";
 
@@ -27,6 +28,7 @@ export type IcpcProblemInfo = {
   memoryLimitMb: number;
   statementVersion: number;
   hasStatementPdf: boolean;
+  hasStatementText?: boolean;
   samples: IcpcSample[];
 };
 
@@ -221,6 +223,25 @@ export async function fetchIcpcStatementBlobUrl(
   }
 }
 
+export async function fetchIcpcStatementJson(
+  arenaOrigin: string,
+  creds: IcpcSessionCreds,
+  problemId: string,
+  version: number,
+): Promise<IcpcProblemStatement | null> {
+  try {
+    const res = await fetch(
+      `${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/problems/${encodeURIComponent(problemId)}/statement?format=json&v=${version}`,
+      { headers: authHeaders(creds.token) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; statement?: IcpcProblemStatement };
+    return data.ok && data.statement ? data.statement : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function submitIcpcSolution(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
@@ -295,3 +316,72 @@ export async function fetchIcpcScoreboard(
     return { ok: false };
   }
 }
+
+export type IcpcClarificationThread = {
+  id: string;
+  kind: "question" | "broadcast";
+  problemLetter: string | null;
+  text: string;
+  time: string;
+  contestTime: string;
+  isBroadcast: boolean;
+  replies: IcpcClarificationItem[];
+};
+
+function parseIsoMs(iso: string): number {
+  const n = Date.parse(iso);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Group team questions with their judge answer(s) into unified Q&A pairs + standalone broadcasts. */
+export function groupIcpcClarifications(
+  items: readonly IcpcClarificationItem[],
+): IcpcClarificationThread[] {
+  const questionsById = new Map<string, IcpcClarificationItem>();
+  for (const c of items) {
+    if (!c.fromJudge) questionsById.set(c.id, c);
+  }
+
+  const repliesByQ = new Map<string, IcpcClarificationItem[]>();
+  const standalone: IcpcClarificationItem[] = [];
+
+  for (const c of items) {
+    if (!c.fromJudge) continue;
+    if (c.replyToId && questionsById.has(c.replyToId)) {
+      const list = repliesByQ.get(c.replyToId) ?? [];
+      list.push(c);
+      repliesByQ.set(c.replyToId, list);
+    } else {
+      standalone.push(c);
+    }
+  }
+
+  const threads: IcpcClarificationThread[] = [];
+  for (const q of questionsById.values()) {
+    const replies = (repliesByQ.get(q.id) ?? []).sort((a, b) => parseIsoMs(a.time) - parseIsoMs(b.time));
+    threads.push({
+      id: q.id,
+      kind: "question",
+      problemLetter: q.problemLetter,
+      text: q.text,
+      time: q.time,
+      contestTime: q.contestTime,
+      isBroadcast: false,
+      replies,
+    });
+  }
+  for (const s of standalone) {
+    threads.push({
+      id: s.id,
+      kind: "broadcast",
+      problemLetter: s.problemLetter,
+      text: s.text,
+      time: s.time,
+      contestTime: s.contestTime,
+      isBroadcast: s.isBroadcast,
+      replies: [],
+    });
+  }
+  return threads.sort((a, b) => parseIsoMs(b.time) - parseIsoMs(a.time));
+}
+

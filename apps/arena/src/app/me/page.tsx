@@ -6,6 +6,7 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
+import { CatPreferenceToggle } from "@/components/CatCompanions";
 import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getSetupOrder } from "@/lib/admin";
@@ -143,6 +144,7 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
           <div className="space-y-4">
             <SettingsForm batch={user.batch ?? inferredBatch} batchInferred={inferredBatch != null} hidden={user.hidden} />
             <TipsPreferenceToggle />
+            <CatPreferenceToggle />
           </div>
         </Window>
       );

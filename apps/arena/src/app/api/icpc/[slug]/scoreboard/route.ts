@@ -5,7 +5,7 @@ import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
-import { computeManualScoreboard, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import { areIcpcStatementsOpen, computeManualScoreboard, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 export function OPTIONS(request: Request) {
@@ -52,7 +52,7 @@ export async function GET(
     }
   }
 
-  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
   const meta = {
     serverNowMs: Date.now(),
     status: contest.status,

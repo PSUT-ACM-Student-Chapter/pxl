@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { renderStatementLatexToHtml, type IcpcProblemStatement } from "@/lib/icpc-statement";
 
 export type PrintableTeam = {
   id: string;
@@ -23,7 +24,185 @@ export type PrintableProblem = {
   timeLimitMs: number;
   memoryLimitMb: number;
   samples: Array<{ name: string; input: string; output: string }>;
+  hasStatementPdf?: boolean;
+  statement?: IcpcProblemStatement | null;
 };
+
+type PreRenderedProblem = PrintableProblem & {
+  renderedHtml: {
+    rawHtml?: string;
+    legend?: string;
+    input?: string;
+    output?: string;
+    interaction?: string;
+    scoring?: string;
+    notes?: string;
+  } | null;
+};
+
+function PrintableProblemPages({
+  contestTitle,
+  problems,
+  watermark,
+  watermarkText,
+}: {
+  contestTitle: string;
+  problems: PreRenderedProblem[];
+  watermark: boolean;
+  watermarkText?: string;
+}) {
+  return (
+    <>
+      {problems.map((p) => (
+        <section
+          key={p.id}
+          className="relative break-after-page border-2 border-black bg-white p-10 text-black print:border-0 print:min-h-[95vh]"
+        >
+          {watermark && watermarkText && (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 overflow-hidden flex items-center justify-center opacity-[0.05] select-none"
+            >
+              <p className="-rotate-30 whitespace-nowrap font-mono text-4xl font-black tracking-widest">
+                {watermarkText}
+              </p>
+            </div>
+          )}
+
+          <div className="relative z-10 space-y-5">
+            {/* Problem Header */}
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-black pb-3">
+              <div>
+                <p className="font-mono text-xs uppercase tracking-wider text-neutral-600">
+                  {contestTitle} · PROBLEM {p.letter}
+                </p>
+                <h3 className="text-2xl font-bold tracking-tight">
+                  {p.letter}. {p.title}
+                </h3>
+              </div>
+              <div className="text-right font-mono text-xs space-y-0.5">
+                <p>
+                  <strong>Time limit:</strong> {(p.timeLimitMs / 1000).toFixed(1)}s
+                </p>
+                <p>
+                  <strong>Memory limit:</strong> {p.memoryLimitMb} MB
+                </p>
+                <p className="inline-flex items-center gap-1.5">
+                  <span
+                    className="inline-block h-2.5 w-2.5 rounded-full border border-black"
+                    style={{ backgroundColor: p.balloonColor }}
+                  />
+                  <span>{p.balloonLabel}</span>
+                </p>
+              </div>
+            </div>
+
+            {/* Full Statement Body (pre-rendered once via useMemo) */}
+            {p.renderedHtml ? (
+              p.renderedHtml.rawHtml ? (
+                <div
+                  className="space-y-3 text-sm leading-relaxed"
+                  dangerouslySetInnerHTML={{ __html: p.renderedHtml.rawHtml }}
+                />
+              ) : (
+                <div className="space-y-4 text-sm leading-relaxed">
+                  {p.renderedHtml.legend && (
+                    <div
+                      className="space-y-2"
+                      dangerouslySetInnerHTML={{ __html: p.renderedHtml.legend }}
+                    />
+                  )}
+                  {p.renderedHtml.input && (
+                    <div className="space-y-1">
+                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                        Input
+                      </h4>
+                      <div
+                        className="space-y-2"
+                        dangerouslySetInnerHTML={{ __html: p.renderedHtml.input }}
+                      />
+                    </div>
+                  )}
+                  {p.renderedHtml.output && (
+                    <div className="space-y-1">
+                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                        Output
+                      </h4>
+                      <div
+                        className="space-y-2"
+                        dangerouslySetInnerHTML={{ __html: p.renderedHtml.output }}
+                      />
+                    </div>
+                  )}
+                  {p.renderedHtml.interaction && (
+                    <div className="space-y-1">
+                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                        Interaction
+                      </h4>
+                      <div
+                        className="space-y-2"
+                        dangerouslySetInnerHTML={{ __html: p.renderedHtml.interaction }}
+                      />
+                    </div>
+                  )}
+                  {p.renderedHtml.scoring && (
+                    <div className="space-y-1">
+                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                        Scoring
+                      </h4>
+                      <div
+                        className="space-y-2"
+                        dangerouslySetInnerHTML={{ __html: p.renderedHtml.scoring }}
+                      />
+                    </div>
+                  )}
+                  {p.renderedHtml.notes && (
+                    <div className="space-y-1">
+                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                        Note
+                      </h4>
+                      <div
+                        className="space-y-2"
+                        dangerouslySetInnerHTML={{ __html: p.renderedHtml.notes }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )
+            ) : (
+              <p className="border border-dashed border-neutral-400 bg-neutral-50 p-3 text-xs text-neutral-600">
+                Full text statement was not included in this package (PDF-only). View or print the PDF statement in PXL IDE or Admin Studio.
+              </p>
+            )}
+
+            {/* Sample Tests Table */}
+            {p.samples.length > 0 && (
+              <div className="space-y-2 pt-2">
+                <h4 className="font-mono text-xs font-bold uppercase tracking-wider">Examples</h4>
+                <table className="w-full border-collapse border border-black font-mono text-xs">
+                  <thead>
+                    <tr className="bg-neutral-100 text-left">
+                      <th className="w-1/2 border border-black px-2.5 py-1">Standard Input</th>
+                      <th className="w-1/2 border border-black px-2.5 py-1">Standard Output</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {p.samples.map((s) => (
+                      <tr key={s.name} className="align-top">
+                        <td className="border border-black p-2 whitespace-pre-wrap break-all">{s.input}</td>
+                        <td className="border border-black p-2 whitespace-pre-wrap break-all">{s.output}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
 
 export function PrintPacketView({
   contest,
@@ -47,8 +226,36 @@ export function PrintPacketView({
   selectedTeamId: string | null;
 }) {
   const [includeProblemPages, setIncludeProblemPages] = useState(true);
+  const [includeFullStatements, setIncludeFullStatements] = useState(true);
+  const [problemsetOnly, setProblemsetOnly] = useState(false);
   const [duplexBlankBack, setDuplexBlankBack] = useState(true);
   const [watermark, setWatermark] = useState(true);
+
+  const renderedProblems = useMemo<PreRenderedProblem[]>(
+    () =>
+      problems.map((p) => {
+        const st = p.statement;
+        if (!st) return { ...p, renderedHtml: null };
+        if (st.format === "html" && st.html) {
+          return { ...p, renderedHtml: { rawHtml: st.html } };
+        }
+        return {
+          ...p,
+          renderedHtml: {
+            legend: st.legend ? renderStatementLatexToHtml(st.legend, st.images) : undefined,
+            input: st.input ? renderStatementLatexToHtml(st.input, st.images) : undefined,
+            output: st.output ? renderStatementLatexToHtml(st.output, st.images) : undefined,
+            interaction: st.interaction ? renderStatementLatexToHtml(st.interaction, st.images) : undefined,
+            scoring: st.scoring ? renderStatementLatexToHtml(st.scoring, st.images) : undefined,
+            notes: st.notes ? renderStatementLatexToHtml(st.notes, st.images) : undefined,
+          },
+        };
+      }),
+    [problems],
+  );
+
+  const canPrint = problemsetOnly ? problems.length > 0 : teams.length > 0;
+  const pdfOnlyProblems = problems.filter((p) => !p.statement && p.hasStatementPdf);
 
   useEffect(() => {
     if (!autoPrint || teams.length === 0) return;
@@ -101,8 +308,11 @@ export function PrintPacketView({
             <p className="font-term text-sm uppercase tracking-wider text-acm-dark">PRINTABLE CONTEST PACKETS</p>
             <h1 className="font-pixel text-base text-title sm:text-lg">{contest.title}</h1>
             <p className="font-term text-base text-ink/70">
-              Showing {teams.length} team packet{teams.length === 1 ? "" : "s"}
-              {selectedTeamId ? " (single team on-demand)" : selectedLab ? ` (Lab: ${selectedLab})` : " (all teams)"}
+              {problemsetOnly
+                ? `Printing Problemset Booklet only (${problems.length} problem${problems.length === 1 ? "" : "s"})`
+                : `Showing ${teams.length} team packet${teams.length === 1 ? "" : "s"}${
+                    selectedTeamId ? " (single team on-demand)" : selectedLab ? ` (Lab: ${selectedLab})` : " (all teams)"
+                  } · ${problems.length} problem${problems.length === 1 ? "" : "s"}`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -112,7 +322,7 @@ export function PrintPacketView({
             <button type="button" disabled={teams.length === 0} onClick={downloadCsv} className="btn btn-ghost">
               DOWNLOAD CSV
             </button>
-            <button type="button" disabled={teams.length === 0} onClick={() => window.print()} className="btn btn-primary">
+            <button type="button" disabled={!canPrint} onClick={() => window.print()} className="btn btn-primary">
               PRINT / SAVE PDF
             </button>
           </div>
@@ -123,34 +333,77 @@ export function PrintPacketView({
             <input
               type="checkbox"
               checked={includeProblemPages}
+              disabled={problemsetOnly}
               onChange={(e) => setIncludeProblemPages(e.target.checked)}
             />
-            <span>Include inside problem overview &amp; samples</span>
+            <span>Include problemset summary table</span>
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer font-semibold">
+            <input
+              type="checkbox"
+              checked={includeFullStatements}
+              disabled={problemsetOnly}
+              onChange={(e) => setIncludeFullStatements(e.target.checked)}
+            />
+            <span>Include full problem statements &amp; samples ({problems.length})</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={duplexBlankBack}
-              onChange={(e) => setDuplexBlankBack(e.target.checked)}
+              checked={problemsetOnly}
+              onChange={(e) => setProblemsetOnly(e.target.checked)}
             />
-            <span>Duplex blank page behind cover</span>
+            <span>Problemset booklet only (no team covers)</span>
           </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={watermark}
-              onChange={(e) => setWatermark(e.target.checked)}
-            />
-            <span>Watermark inside pages (Team · Lab · Seat)</span>
-          </label>
+          {!problemsetOnly && (
+            <>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={duplexBlankBack}
+                  onChange={(e) => setDuplexBlankBack(e.target.checked)}
+                />
+                <span>Duplex blank page behind cover</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={watermark}
+                  onChange={(e) => setWatermark(e.target.checked)}
+                />
+                <span>Watermark inside pages (Team · Lab · Seat)</span>
+              </label>
+            </>
+          )}
         </div>
 
-        {!selectedTeamId && labs.length > 0 && (
+        {pdfOnlyProblems.length > 0 && (includeFullStatements || problemsetOnly) && (
+          <div className="border-2 border-amber bg-amber/15 px-3 py-2 font-term text-sm text-ink space-y-1">
+            <p>
+              <strong>Note:</strong> {pdfOnlyProblems.length} problem(s) ({pdfOnlyProblems.map((p) => p.letter).join(", ")}) only have a PDF statement (no Polygon JSON / LaTeX source in the package). Their headers and samples are printed below; open their PDFs directly if needed:
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {pdfOnlyProblems.map((p) => (
+                <a
+                  key={p.id}
+                  href={`/api/icpc/${encodedSlug}/problems/${p.id}/statement`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono text-xs underline text-acm-dark"
+                >
+                  Problem {p.letter} PDF ↗
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {!problemsetOnly && !selectedTeamId && labs.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 pt-1 font-term text-sm">
             <span className="text-ink/70 uppercase">Filter by Lab:</span>
             <a
               href={`/icpc/${encodedSlug}/print`}
-              className={`border px-2.5 py-0.5 ${!selectedLab ? "border-acm bg-acm text-white" : "border-line/40 bg-paper"}`}
+              className={`border px-2.5 py-0.5 ${!selectedLab ? "border-acm bg-acm text-white" : "border-line/40 bg-surface"}`}
             >
               All ({totalTeamCount})
             </a>
@@ -158,7 +411,7 @@ export function PrintPacketView({
               <a
                 key={lab}
                 href={`/icpc/${encodedSlug}/print?lab=${encodeURIComponent(lab)}`}
-                className={`border px-2.5 py-0.5 ${selectedLab === lab ? "border-acm bg-acm text-white" : "border-line/40 bg-paper"}`}
+                className={`border px-2.5 py-0.5 ${selectedLab === lab ? "border-acm bg-acm text-white" : "border-line/40 bg-surface"}`}
               >
                 {lab}
               </a>
@@ -167,8 +420,22 @@ export function PrintPacketView({
         )}
       </div>
 
-      {/* Collated packets */}
-      {teams.length === 0 ? (
+      {/* Collated packets or Problemset-only booklet */}
+      {problemsetOnly ? (
+        problems.length === 0 ? (
+          <div className="print:hidden border-2 border-line bg-panel p-8 text-center font-term text-base text-ink/70">
+            No problems uploaded yet. Import problems in Admin Studio first.
+          </div>
+        ) : (
+          <div className="space-y-8 print:space-y-0">
+            <PrintableProblemPages
+              contestTitle={contest.title}
+              problems={renderedProblems}
+              watermark={false}
+            />
+          </div>
+        )
+      ) : teams.length === 0 ? (
         <div className="print:hidden border-2 border-line bg-panel p-8 text-center font-term text-base text-ink/70">
           No teams matched this filter. Add teams in Admin Studio or clear the lab filter above.
         </div>
@@ -212,7 +479,7 @@ export function PrintPacketView({
                     <span className="font-mono text-base font-bold">{loginUrl}</span>
                   </div>
                   <p className="text-xs text-neutral-600">
-                    DO NOT TURN THIS PAGE UNTIL THE CONTEST STARTS. Your login credentials and problem information are printed inside.
+                    DO NOT TURN THIS PAGE UNTIL THE CONTEST STARTS. Your login credentials and problem statements are printed inside.
                   </p>
                 </div>
               </section>
@@ -303,12 +570,22 @@ export function PrintPacketView({
                         </tbody>
                       </table>
                       <p className="text-xs text-neutral-600">
-                        Full PDF statements and sample test cases are also loaded automatically inside PXL IDE.
+                        Full statements and sample test cases are also loaded automatically inside PXL IDE.
                       </p>
                     </div>
                   )}
                 </div>
               </section>
+
+              {/* PAGES 3+: Full Problem Statements & Samples */}
+              {includeFullStatements && renderedProblems.length > 0 && (
+                <PrintableProblemPages
+                  contestTitle={contest.title}
+                  problems={renderedProblems}
+                  watermark={watermark}
+                  watermarkText={watermarkText}
+                />
+              )}
             </div>
           );
         })}

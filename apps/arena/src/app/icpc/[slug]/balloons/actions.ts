@@ -11,6 +11,7 @@ import {
   releaseBalloon,
   syncBalloonsFromDomjudge,
 } from "@/lib/icpc-balloons";
+import { notifyIcpcRunnersNewBalloons } from "@/lib/icpc-staff-notify";
 
 export type BalloonActionResult = { ok: true; message?: string } | { ok: false; error: string };
 
@@ -118,6 +119,14 @@ export async function adminCreateManualBalloonAction(slug: string, formData: For
     runnerNote,
     isManual: true,
     status: "unclaimed",
+  });
+
+  void notifyIcpcRunnersNewBalloons({
+    contestId: contest.id,
+    slug: contest.slug,
+    contestTitle: contest.title,
+    addedCount: 1,
+    summary: prizeLabel ? `Manual: ${prizeLabel}` : "Manual balloon added",
   });
 
   revalidatePath(`/icpc/${slug}/balloons`);
