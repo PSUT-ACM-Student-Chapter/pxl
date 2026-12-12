@@ -11,6 +11,7 @@ import {
   groupIcpcClarifications,
   postIcpcClarification,
   problemVerdictMap,
+  requestIcpcCodePrint,
   saveIcpcSession,
   submitIcpcSolution,
   type IcpcClarificationItem,
@@ -18,6 +19,7 @@ import {
   type IcpcScoreboardData,
   type IcpcSessionCreds,
 } from "@/lib/icpc-cockpit";
+import { loadIcpcDraft, saveIcpcDraft, type IcpcSavedDraft } from "@/lib/icpc-drafts";
 import { renderStatementLatexToHtml, type IcpcProblemStatement } from "@/lib/icpc-statement";
 import {
   detectNewJudgeClarifications,
@@ -82,6 +84,7 @@ export function IcpcCockpit({
   currentLanguage,
   currentFileName,
   onLoadSample,
+  onRestoreCode,
   onRestrictionsChange,
   onDisconnect,
 }: {
@@ -91,6 +94,7 @@ export function IcpcCockpit({
   currentLanguage: Language | null;
   currentFileName: string | null;
   onLoadSample: (input: string, expected: string, runNow?: boolean) => void;
+  onRestoreCode?: (code: string) => void;
   onRestrictionsChange?: (restrictions: Partial<IdeContestRestrictions> | null) => void;
   onDisconnect: () => void;
 }) {
@@ -242,6 +246,13 @@ export function IcpcCockpit({
     problemLetter?: string;
     language?: string;
   } | null>(null);
+
+  // PC² Code Printing state & Per-Problem Local Draft Auto-Save state
+  const [printing, setPrinting] = useState(false);
+  const [printCooldownUntilMs, setPrintCooldownUntilMs] = useState(0);
+  const [printNotice, setPrintNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [savedDraft, setSavedDraft] = useState<IcpcSavedDraft | null>(null);
+  const [draftJustSaved, setDraftJustSaved] = useState(false);
 
   // Clarifications & Scoreboard drawer data
   const [clarifications, setClarifications] = useState<IcpcClarificationItem[]>([]);
@@ -592,6 +603,95 @@ export function IcpcCockpit({
     };
   }, [drawer, arenaOrigin, creds, sessionExpired]);
 
+  // Per-problem local draft auto-save (keyed by contest + problem + language).
+  // Tracks the active (slug, problemId, language) key so switching problems never clobbers
+  // the newly selected problem's saved draft with the previous problem's editor buffer.
+  const activeProblemId = activeProblem?.id ?? null;
+  const draftContextKey =
+    activeProblemId && currentLanguage
+      ? `${creds.slug}:${activeProblemId}:${currentLanguage}`
+      : null;
+  const prevDraftKeyRef = useRef<string | null>(null);
+  const prevDraftCodeRef = useRef<string | null>(null);
+  const pendingDraftRef = useRef<{
+    slug: string;
+    problemId: string;
+    language: string;
+    code: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const flushPending = () => {
+      const pending = pendingDraftRef.current;
+      if (!pending) return;
+      pendingDraftRef.current = null;
+      saveIcpcDraft(pending.slug, pending.problemId, pending.language, pending.code);
+    };
+    window.addEventListener("pagehide", flushPending);
+    return () => {
+      window.removeEventListener("pagehide", flushPending);
+      flushPending();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!draftContextKey || !activeProblemId || !currentLanguage) {
+      if (pendingDraftRef.current) {
+        const p = pendingDraftRef.current;
+        pendingDraftRef.current = null;
+        saveIcpcDraft(p.slug, p.problemId, p.language, p.code);
+      }
+      prevDraftKeyRef.current = null;
+      prevDraftCodeRef.current = null;
+      const t = setTimeout(() => setSavedDraft(null), 0);
+      return () => clearTimeout(t);
+    }
+
+    const keyChanged = prevDraftKeyRef.current !== draftContextKey;
+    prevDraftKeyRef.current = draftContextKey;
+
+    if (keyChanged) {
+      if (pendingDraftRef.current) {
+        const p = pendingDraftRef.current;
+        pendingDraftRef.current = null;
+        saveIcpcDraft(p.slug, p.problemId, p.language, p.code);
+      }
+      prevDraftCodeRef.current = currentCode;
+      const t = setTimeout(() => {
+        setSavedDraft(loadIcpcDraft(creds.slug, activeProblemId, currentLanguage));
+        setDraftJustSaved(false);
+      }, 0);
+      return () => clearTimeout(t);
+    }
+
+    if (currentCode === null || currentCode === prevDraftCodeRef.current) return;
+    prevDraftCodeRef.current = currentCode;
+    if (!currentCode.trim()) return;
+
+    pendingDraftRef.current = {
+      slug: creds.slug,
+      problemId: activeProblemId,
+      language: currentLanguage,
+      code: currentCode,
+    };
+
+    let clearBadgeTimer: ReturnType<typeof setTimeout> | undefined;
+    const saveTimer = setTimeout(() => {
+      pendingDraftRef.current = null;
+      const ok = saveIcpcDraft(creds.slug, activeProblemId, currentLanguage, currentCode);
+      if (ok) {
+        setSavedDraft({ code: currentCode, updatedAtMs: Date.now() });
+        setDraftJustSaved(true);
+        clearBadgeTimer = setTimeout(() => setDraftJustSaved(false), 2000);
+      }
+    }, 600);
+
+    return () => {
+      clearTimeout(saveTimer);
+      if (clearBadgeTimer !== undefined) clearTimeout(clearBadgeTimer);
+    };
+  }, [draftContextKey, creds.slug, activeProblemId, currentLanguage, currentCode]);
+
   if (sessionExpired) {
     return (
       <div className="flex items-center justify-between border-b-2 border-line bg-signal/20 px-3 py-1.5 font-mono text-xs text-signal">
@@ -646,6 +746,52 @@ export function IcpcCockpit({
                 : "ENDED";
 
   const cooldownRemSec = cooldownUntilMs > nowMs ? Math.ceil((cooldownUntilMs - nowMs) / 1000) : 0;
+  const printCooldownRemSec =
+    printCooldownUntilMs > nowMs ? Math.ceil((printCooldownUntilMs - nowMs) / 1000) : 0;
+
+  const hasRestorableDraft = Boolean(
+    savedDraft &&
+      onRestoreCode &&
+      currentCode !== null &&
+      savedDraft.code !== currentCode &&
+      savedDraft.code.trim().length > 0,
+  );
+
+  async function handlePrintCode() {
+    if (printing || printCooldownRemSec > 0 || !currentLanguage || currentCode === null) return;
+    if (!currentCode.trim()) {
+      setPrintNotice({ tone: "err", text: "Editor is empty — write code before requesting a printout." });
+      return;
+    }
+    setPrinting(true);
+    setPrintNotice(null);
+    try {
+      const res = await requestIcpcCodePrint(arenaOrigin, creds, {
+        code: currentCode,
+        language: currentLanguage,
+        filename: currentFileName ?? undefined,
+      });
+      if (res.ok) {
+        const cd = res.cooldownSec ?? 60;
+        setPrintCooldownUntilMs(Date.now() + clockOffsetRef.current + cd * 1000);
+        const desk =
+          state?.actor.lab || state?.actor.seat
+            ? ` to ${[state.actor.lab, state.actor.seat].filter(Boolean).join(" · ")}`
+            : "";
+        setPrintNotice({
+          tone: "ok",
+          text: `🖨 Print queued: ${res.job.filename} (~${res.job.pages} ${res.job.pages === 1 ? "page" : "pages"}) — runner will deliver${desk}.`,
+        });
+      } else {
+        if (res.retryAfterSec && res.retryAfterSec > 0) {
+          setPrintCooldownUntilMs(Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000);
+        }
+        setPrintNotice({ tone: "err", text: res.error });
+      }
+    } finally {
+      setPrinting(false);
+    }
+  }
 
   async function handleSubmit() {
     if (!activeProblem || submitting || cooldownRemSec > 0 || !currentLanguage || currentCode === null) return;
@@ -852,6 +998,48 @@ export function IcpcCockpit({
             </button>
           )}
 
+          {hasRestorableDraft && activeProblem && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!savedDraft || !onRestoreCode) return;
+                prevDraftCodeRef.current = savedDraft.code;
+                onRestoreCode(savedDraft.code);
+              }}
+              title={`Restore locally saved draft for Problem ${activeProblem.letter}`}
+              className="h-7 border border-amber-400/70 bg-amber-500/20 px-2 font-mono text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
+            >
+              ↺ Draft {activeProblem.letter}
+            </button>
+          )}
+
+          {draftJustSaved && !hasRestorableDraft && (
+            <span
+              className="hidden font-mono text-[10px] text-emerald-300/90 sm:inline"
+              title="Draft auto-saved locally for this problem & language"
+            >
+              ✓ Draft
+            </span>
+          )}
+
+          <button
+            type="button"
+            disabled={!canSubmitNow || printing || printCooldownRemSec > 0}
+            onClick={() => void handlePrintCode()}
+            title={
+              !canSubmitNow
+                ? "Code printing is available while the contest is running with a linked team"
+                : "Send current editor code to the lab runner print queue (PC² style)"
+            }
+            className="h-7 border border-paper/40 bg-paper/10 px-2 font-mono text-xs font-semibold text-paper hover:bg-paper/20 disabled:opacity-45"
+          >
+            {printing
+              ? "PRINTING…"
+              : printCooldownRemSec > 0
+                ? `🖨 ${printCooldownRemSec}s`
+                : "🖨 PRINT"}
+          </button>
+
           {(() => {
             const activeIsAc = Boolean(activeProblem && verdicts.get(activeProblem.id) === "AC");
             const blockedByAc = Boolean(activeIsAc && state.contest.blockPostAcSubmissions && !state.actor.isStaff);
@@ -900,6 +1088,26 @@ export function IcpcCockpit({
           )}
         </div>
       </div>
+
+      {printNotice && (
+        <div
+          className={`flex items-center justify-between gap-2 border-b border-line/40 px-3 py-1 font-mono text-xs ${
+            printNotice.tone === "ok"
+              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+              : "bg-signal/15 text-signal"
+          }`}
+        >
+          <span>{printNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setPrintNotice(null)}
+            className="text-[11px] opacity-70 hover:opacity-100"
+            aria-label="Dismiss print notification"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Pinned Private Contest Announcements */}
       {(state.contest.announcements?.length ?? 0) > 0 && (

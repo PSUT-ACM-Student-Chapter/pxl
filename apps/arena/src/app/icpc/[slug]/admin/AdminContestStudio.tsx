@@ -1697,6 +1697,9 @@ export function AdminContestStudio({
                   <Link href={`/icpc/${contest.slug}/print`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
                     🖨 PRINT PACKETS &amp; PROBLEMS →
                   </Link>
+                  <Link href={`/icpc/${contest.slug}/print-queue`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line sm:col-span-2">
+                    🖨 CODE PRINTING QUEUE (PC² RUNNER QUEUE) →
+                  </Link>
                 </div>
               </section>
             </div>

@@ -1742,6 +1742,21 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           currentLanguage={file?.language ?? null}
           currentFileName={file?.name ?? null}
           onRestrictionsChange={setIcpcRestrictions}
+          onRestoreCode={(restoredCode) => {
+            if (!file) {
+              setNote({ text: "Open or create a file first to restore a saved draft." });
+              return;
+            }
+            const fileId = file.id;
+            const prevCode = file.code;
+            setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: restoredCode } : f)));
+            setNote({
+              text: "Restored saved problem draft into editor.",
+              onUndo: () => {
+                setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: prevCode } : f)));
+              },
+            });
+          }}
           onLoadSample={(input, expected, runNow) => {
             if (!file) {
               setNote({ text: "Open or create a file first to run sample tests." });
