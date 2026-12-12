@@ -28,7 +28,7 @@ export function generateContestShortCode(input: string): string {
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, "")
     .slice(0, 8);
-  return base.length >= 3 ? base : `ICPC${randomInt(100, 999)}`;
+  return base.length >= 3 ? base : `ICPC${randomInt(100, 1000)}`;
 }
 
 /** Slugify a team name into a DOMjudge-safe username ([a-z0-9_-], max 32 chars) and deduplicate. */

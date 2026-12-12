@@ -27,6 +27,7 @@ import {
   type PeerPresence,
   type RoomInfo,
 } from "@/lib/collab-doc";
+import { randomId } from "@/lib/contest-mode";
 import { downloadName, LANGUAGES, LIMITS, type Language, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
@@ -70,7 +71,7 @@ const VERDICT: Record<string, { label: string; tone: string }> = {
   "compile-error": { label: "COMPILE ERROR", tone: "bg-signal text-white" },
 };
 
-const newId = () => Math.random().toString(36).slice(2, 10);
+const newId = () => randomId();
 const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
 const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 280), (typeof window === "undefined" ? 1600 : window.innerWidth) * 0.6));
 const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 170), 380));

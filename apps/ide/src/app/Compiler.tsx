@@ -33,6 +33,7 @@ import {
   hashClipboardText,
   mergeIdeRestrictions,
   parseArenaAuthHash,
+  randomId,
   readCrossTabCopyRecords,
   recordCrossTabCopy,
   type ActiveContestSession,
@@ -98,7 +99,7 @@ const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 280), (typeof 
 const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 190), 380));
 const clampFont = (n: number) => Math.min(Math.max(Math.round(n), 16), 36);
 
-const newId = () => Math.random().toString(36).slice(2, 10);
+const newId = () => randomId();
 const blank = (language: Language = "cpp", name = "main", starter?: string, folder?: string): IdeFile => ({
   id: newId(),
   name,
@@ -560,7 +561,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   // Initial mount: load workspace, templates, Arena auth token, check Contest Mode FIRST, then optional share link.
   useEffect(() => {
     const t = setTimeout(async () => {
-      tabIdRef.current = `tab-${Math.random().toString(36).slice(2, 10)}`;
+      tabIdRef.current = `tab-${randomId()}`;
       clientInstanceRef.current = getOrCreateClientInstanceId();
       const saved = loadWorkspace();
       const savedTemplates = parseStoredTemplates(localStorage.getItem(CUSTOM_TEMPLATES));

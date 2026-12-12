@@ -188,7 +188,7 @@ let subSeq = 0;
 /** Negative submission IDs never collide with real Codeforces submission IDs. */
 function nextFakeSubId() {
   subSeq = (subSeq + 1) % 900;
-  return -(Date.now() * 1000 + subSeq + Math.floor(Math.random() * 90));
+  return -(Date.now() * 1000 + subSeq + crypto.randomInt(90));
 }
 
 function shortTag() {
@@ -969,7 +969,7 @@ export async function mutateTestAccount(
       .insert(ratingChanges)
       .values({
         userId: user.id,
-        contestId: 2500 + Math.floor(Math.random() * 400),
+        contestId: 2500 + crypto.randomInt(400),
         contestName: `Codeforces Sandbox Round (${delta > 0 ? "+" : ""}${delta})`,
         rank: delta > 0 ? 410 : 2800,
         oldRating,
@@ -982,7 +982,7 @@ export async function mutateTestAccount(
   }
 
   if (mutation === "add-gp") {
-    const p = pool[Math.floor(Math.random() * pool.length)];
+    const p = pool[crypto.randomInt(pool.length)];
     await db.insert(quests).values({
       userId: user.id,
       status: "solved",
@@ -1005,7 +1005,7 @@ export async function mutateTestAccount(
     const [sem] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true));
     const [tr] = await db.select({ slug: tracks.slug, name: tracks.name }).from(tracks).limit(1);
     if (!sem || !tr) return "No semester or track exists yet.";
-    const title = `[TEST] Live Lecture #${Math.floor(Math.random() * 90 + 10)}`;
+    const title = `[TEST] Live Lecture #${crypto.randomInt(10, 100)}`;
     await db.insert(trackItems).values({
       semesterId: sem.id,
       trackSlug: tr.slug,
@@ -1028,7 +1028,7 @@ export async function mutateTestAccount(
       .where(or(eq(coachings.coachId, user.id), eq(coachings.traineeId, user.id)))
       .limit(1);
     if (!pair) return "No active coaching pair on this test account.";
-    const p = pool[Math.floor(Math.random() * pool.length)];
+    const p = pool[crypto.randomInt(pool.length)];
     await db.insert(coachAssignments).values({
       coachingId: pair.id,
       problemKey: p.key,

@@ -1,6 +1,6 @@
 "use server";
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -1508,7 +1508,7 @@ export async function createWalkInTeamAction(
     return { ok: false, error: "Permission denied." };
   }
 
-  const name = String(formData.get("name") ?? "").trim() || `Walk-In ${Math.floor(Math.random() * 900 + 100)}`;
+  const name = String(formData.get("name") ?? "").trim() || `Walk-In ${randomInt(100, 1000)}`;
   const lab = String(formData.get("lab") ?? "").trim() || null;
   const seat = String(formData.get("seat") ?? "").trim() || null;
   const affiliation = String(formData.get("affiliation") ?? "").trim() || "PSUT";
