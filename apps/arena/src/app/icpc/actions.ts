@@ -111,6 +111,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const idePolicy = formData.get("idePolicy") === "open_ide" ? "open_ide" : "strict_ide";
   const judgingMode = formData.get("judgingMode") === "auto_manual" ? "auto_manual" : "auto";
   const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
+  const showSubmissionDetails = formData.get("showSubmissionDetails") === "on";
 
   if (!title || !slug) return { ok: false, error: "Title and valid slug are required." };
   const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
@@ -152,6 +153,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
       idePolicy,
       judgingMode,
       blockPostAcSubmissions,
+      showSubmissionDetails,
       createdBy: user.id,
     });
     invalidateIcpcCache();
@@ -267,6 +269,7 @@ const ContestSettingsPatchSchema = z.object({
     .optional(),
   judgingMode: z.enum(["auto", "auto_manual"]).optional(),
   blockPostAcSubmissions: z.boolean().optional(),
+  showSubmissionDetails: z.boolean().optional(),
   domjudgeContestId: z.string().trim().max(80).nullable().optional(),
   balloonRules: z
     .object({
@@ -300,6 +303,7 @@ export async function updateIcpcContestSettingsAction(
     ideRestrictions?: IdeContestRestrictions;
     judgingMode?: "auto" | "auto_manual";
     blockPostAcSubmissions?: boolean;
+    showSubmissionDetails?: boolean;
     domjudgeContestId?: string | null;
     balloonRules?: IcpcBalloonRules;
     submissionCooldownSec?: number;
@@ -400,6 +404,7 @@ export async function updateIcpcContestSettingsAction(
         ...(nextIdeRestrictions !== undefined ? { ideRestrictions: nextIdeRestrictions } : {}),
         ...(clean.judgingMode !== undefined ? { judgingMode: clean.judgingMode } : {}),
         ...(clean.blockPostAcSubmissions !== undefined ? { blockPostAcSubmissions: clean.blockPostAcSubmissions } : {}),
+        ...(clean.showSubmissionDetails !== undefined ? { showSubmissionDetails: clean.showSubmissionDetails } : {}),
         ...(clean.domjudgeContestId !== undefined ? { domjudgeContestId: clean.domjudgeContestId || null } : {}),
         ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
         ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
@@ -1146,6 +1151,150 @@ async function resolveOrCreateJuryTeamId(
   return created.id;
 }
 
+type ModelSolutionRunItem = {
+  sol: typeof icpcProblemSolutions.$inferSelect;
+  problemLetter: string;
+  domjudgeProblemId: string;
+};
+
+async function executeModelSolutionsBatch(opts: {
+  slug: string;
+  dj: NonNullable<ReturnType<typeof getDomjudgeClient>>;
+  djContestId: string;
+  items: ModelSolutionRunItem[];
+  heading: string;
+  pollCapMs: number;
+  unsyncedLetters?: string[];
+}): Promise<ActionResult> {
+  const { slug, dj, djContestId, items, heading, pollCapMs, unsyncedLetters = [] } = opts;
+
+  let juryTeamId: string;
+  try {
+    juryTeamId = await resolveOrCreateJuryTeamId(dj, djContestId);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not resolve hidden jury team in DOMjudge.",
+    };
+  }
+
+  // Clear stale cached verdicts before submitting fresh verification runs.
+  await db
+    .update(icpcProblemSolutions)
+    .set({ lastVerdict: null, lastMaxRuntimeMs: null })
+    .where(inArray(icpcProblemSolutions.id, items.map((r) => r.sol.id)));
+
+  // Submit in bounded chunks of 6 to avoid flooding DOMjudge with unbounded concurrent POSTs.
+  const submitted: Array<{ item: ModelSolutionRunItem; submissionId: string }> = [];
+  const submitErrors: string[] = [];
+  const CHUNK_SIZE = 6;
+  for (let start = 0; start < items.length; start += CHUNK_SIZE) {
+    const chunk = items.slice(start, start + CHUNK_SIZE);
+    const results = await Promise.allSettled(
+      chunk.map(async (item) => {
+        const langInfo = MODEL_LANG_MAP[item.sol.language] ?? MODEL_LANG_MAP.cpp;
+        const filename = modelSolutionFilename(item.sol.name, item.sol.language, item.sol.sourceCode);
+        const sub = await dj.submitSolution(djContestId, {
+          problemId: item.domjudgeProblemId,
+          languageId: langInfo.domjudgeLang,
+          code: item.sol.sourceCode,
+          filename,
+          teamId: juryTeamId,
+        });
+        return { item, submissionId: sub.id };
+      }),
+    );
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      if (r.status === "fulfilled") {
+        submitted.push(r.value);
+      } else {
+        const statusHint = r.reason instanceof DomjudgeApiError ? `HTTP ${r.reason.status}` : "rejected";
+        submitErrors.push(`${chunk[i].problemLetter}/${chunk[i].sol.name} (${statusHint})`);
+      }
+    }
+  }
+
+  if (submitted.length === 0) {
+    revalidatePath(`/icpc/${slug}/admin`);
+    return { ok: false, error: `DOMjudge rejected all model solutions (${submitErrors.join(", ")}).` };
+  }
+
+  // Poll until all submitted solutions finish judging (1 bulk call when > 3 pending, else per-sub).
+  const pendingIds = new Set(submitted.map((x) => x.submissionId));
+  const resolvedBySub = new Map<string, { verdict: string; maxRunTimeMs: number | null }>();
+  const deadlineMs = Date.now() + pollCapMs;
+
+  while (pendingIds.size > 0 && Date.now() < deadlineMs) {
+    await new Promise((r) => setTimeout(r, 1200));
+    if (pendingIds.size > 3) {
+      try {
+        const allJudgements = await dj.listJudgements(djContestId);
+        const latestBySub = latestJudgementsBySubmission(allJudgements);
+        for (const sid of Array.from(pendingIds)) {
+          const latest = latestBySub.get(sid);
+          if (latest && latest.verdict !== "PENDING") {
+            resolvedBySub.set(sid, { verdict: latest.verdict, maxRunTimeMs: latest.maxRunTimeMs });
+            pendingIds.delete(sid);
+          }
+        }
+      } catch {
+        // Retry on next tick until deadline
+      }
+    } else {
+      const batch = Array.from(pendingIds);
+      const results = await Promise.allSettled(
+        batch.map((sid) => dj.listJudgementsForSubmission(djContestId, sid)),
+      );
+      for (let i = 0; i < batch.length; i++) {
+        const r = results[i];
+        if (r.status !== "fulfilled") continue;
+        const latest = latestJudgementsBySubmission(r.value).get(batch[i]);
+        if (latest && latest.verdict !== "PENDING") {
+          resolvedBySub.set(batch[i], { verdict: latest.verdict, maxRunTimeMs: latest.maxRunTimeMs });
+          pendingIds.delete(batch[i]);
+        }
+      }
+    }
+  }
+
+  let matched = 0;
+  let mismatched = 0;
+  let stillPending = 0;
+  const dbUpdates: Array<Promise<unknown>> = [];
+
+  for (const { item, submissionId } of submitted) {
+    const j = resolvedBySub.get(submissionId);
+    if (j) {
+      dbUpdates.push(
+        db
+          .update(icpcProblemSolutions)
+          .set({ lastVerdict: j.verdict, lastMaxRuntimeMs: j.maxRunTimeMs })
+          .where(eq(icpcProblemSolutions.id, item.sol.id)),
+      );
+      if (j.verdict === item.sol.expectedVerdict) matched++;
+      else mismatched++;
+    } else {
+      stillPending++;
+    }
+  }
+  if (dbUpdates.length > 0) await Promise.all(dbUpdates);
+
+  revalidatePath(`/icpc/${slug}/admin`);
+  const parts = [heading.replace("{count}", String(submitted.length))];
+  if (matched > 0) parts.push(`${matched} matched`);
+  if (mismatched > 0) parts.push(`${mismatched} MISMATCHED`);
+  if (stillPending > 0) parts.push(`${stillPending} still judging (re-run in a moment)`);
+  if (unsyncedLetters.length > 0) parts.push(`skipped unsynced ${unsyncedLetters.join(", ")}`);
+  if (submitErrors.length > 0) parts.push(`${submitErrors.length} failed to submit`);
+  const summary = parts.join(" · ");
+
+  if (mismatched === 0 && stillPending === 0 && submitErrors.length === 0 && unsyncedLetters.length === 0) {
+    return { ok: true, message: summary };
+  }
+  return { ok: false, error: summary };
+}
+
 export async function runModelSolutionsAction(slug: string, problemId: string): Promise<ActionResult> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
@@ -1178,106 +1327,85 @@ export async function runModelSolutionsAction(slug: string, problemId: string): 
     return { ok: false, error: "No model solutions saved for this problem yet." };
   }
 
-  const djContestId = contest.domjudgeContestId;
-  const djProblemId = problem.domjudgeProblemId;
-  let juryTeamId: string;
-  try {
-    juryTeamId = await resolveOrCreateJuryTeamId(dj, djContestId);
-  } catch (err) {
+  return executeModelSolutionsBatch({
+    slug,
+    dj,
+    djContestId: contest.domjudgeContestId,
+    items: solutions.map((sol) => ({
+      sol,
+      problemLetter: problem.letter,
+      domjudgeProblemId: problem.domjudgeProblemId!,
+    })),
+    heading: `Submitted {count} model solution(s) for Problem ${problem.letter}:`,
+    pollCapMs: 12_000,
+  });
+}
+
+/**
+ * Submit and verify all attached model solutions across all DOMjudge-synced problems in a contest
+ * in a single click (under the hidden jury team).
+ */
+export async function runAllModelSolutionsAction(slug: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return { ok: false, error: "DOMjudge is not configured or contest is not linked." };
+  }
+
+  const problems = await db
+    .select()
+    .from(icpcProblems)
+    .where(eq(icpcProblems.contestId, contest.id));
+  if (problems.length === 0) {
+    return { ok: false, error: "No problems imported for this contest yet." };
+  }
+
+  const problemById = new Map(problems.map((p) => [p.id, p]));
+  const allSolutions = await db
+    .select()
+    .from(icpcProblemSolutions)
+    .where(inArray(icpcProblemSolutions.problemId, problems.map((p) => p.id)));
+  if (allSolutions.length === 0) {
+    return { ok: false, error: "No model solutions attached to any problem yet." };
+  }
+
+  const unsyncedLetters = new Set<string>();
+  const items: ModelSolutionRunItem[] = [];
+  const runnableProblemIds = new Set<string>();
+  for (const sol of allSolutions) {
+    const p = problemById.get(sol.problemId);
+    if (!p) continue;
+    if (!p.domjudgeProblemId) {
+      unsyncedLetters.add(p.letter);
+      continue;
+    }
+    runnableProblemIds.add(p.id);
+    items.push({ sol, problemLetter: p.letter, domjudgeProblemId: p.domjudgeProblemId });
+  }
+
+  if (items.length === 0) {
+    const list = Array.from(unsyncedLetters).sort().join(", ");
     return {
       ok: false,
-      error: err instanceof Error ? err.message : "Could not resolve hidden jury team in DOMjudge.",
+      error: `None of the problems with model solutions (${list}) are synced to DOMjudge yet. Sync them first.`,
     };
   }
 
-  // Clear stale cached verdicts before submitting a fresh verification run.
-  await db
-    .update(icpcProblemSolutions)
-    .set({ lastVerdict: null, lastMaxRuntimeMs: null })
-    .where(eq(icpcProblemSolutions.problemId, problem.id));
-
-  const submitResults = await Promise.allSettled(
-    solutions.map(async (sol) => {
-      const langInfo = MODEL_LANG_MAP[sol.language] ?? MODEL_LANG_MAP.cpp;
-      const filename = modelSolutionFilename(sol.name, sol.language, sol.sourceCode);
-      const sub = await dj.submitSolution(djContestId, {
-        problemId: djProblemId,
-        languageId: langInfo.domjudgeLang,
-        code: sol.sourceCode,
-        filename,
-        teamId: juryTeamId,
-      });
-      return { sol, submissionId: sub.id };
-    }),
-  );
-
-  const submitted: Array<{ sol: (typeof solutions)[number]; submissionId: string }> = [];
-  const submitErrors: string[] = [];
-  for (let i = 0; i < submitResults.length; i++) {
-    const r = submitResults[i];
-    if (r.status === "fulfilled") {
-      submitted.push(r.value);
-    } else {
-      const statusHint = r.reason instanceof DomjudgeApiError ? `HTTP ${r.reason.status}` : "rejected";
-      submitErrors.push(`${solutions[i].name} (${statusHint})`);
-    }
-  }
-
-  if (submitted.length === 0) {
-    return { ok: false, error: `DOMjudge rejected all model solutions (${submitErrors.join(", ")}).` };
-  }
-
-  // Poll only still-pending submission IDs (never the whole contest) with a 12s wall-clock cap.
-  const pendingIds = new Set(submitted.map((x) => x.submissionId));
-  const resolvedBySub = new Map<string, { verdict: string; maxRunTimeMs: number | null }>();
-  const deadlineMs = Date.now() + 12_000;
-
-  while (pendingIds.size > 0 && Date.now() < deadlineMs) {
-    await new Promise((r) => setTimeout(r, 1200));
-    const batch = Array.from(pendingIds);
-    const results = await Promise.allSettled(
-      batch.map((sid) => dj.listJudgementsForSubmission(djContestId, sid)),
-    );
-    for (let i = 0; i < batch.length; i++) {
-      const r = results[i];
-      if (r.status !== "fulfilled") continue;
-      const latest = latestJudgementsBySubmission(r.value).get(batch[i]);
-      if (latest && latest.verdict !== "PENDING") {
-        resolvedBySub.set(batch[i], { verdict: latest.verdict, maxRunTimeMs: latest.maxRunTimeMs });
-        pendingIds.delete(batch[i]);
-      }
-    }
-  }
-
-  let matched = 0;
-  let mismatched = 0;
-  let stillPending = 0;
-
-  for (const { sol, submissionId } of submitted) {
-    const j = resolvedBySub.get(submissionId);
-    if (j) {
-      await db
-        .update(icpcProblemSolutions)
-        .set({ lastVerdict: j.verdict, lastMaxRuntimeMs: j.maxRunTimeMs })
-        .where(eq(icpcProblemSolutions.id, sol.id));
-      if (j.verdict === sol.expectedVerdict) matched++;
-      else mismatched++;
-    } else {
-      stillPending++;
-    }
-  }
-
-  revalidatePath(`/icpc/${slug}/admin`);
-  const parts = [`Submitted ${submitted.length} model solution(s) for Problem ${problem.letter}:`];
-  if (matched > 0) parts.push(`${matched} matched`);
-  if (mismatched > 0) parts.push(`${mismatched} MISMATCHED`);
-  if (stillPending > 0) parts.push(`${stillPending} still judging (check Judge Console or re-run in a moment)`);
-  if (submitErrors.length > 0) parts.push(`${submitErrors.length} failed to submit`);
-  const summary = parts.join(" · ");
-  if (mismatched === 0 && submitErrors.length === 0) {
-    return { ok: true, message: summary };
-  }
-  return { ok: false, error: summary };
+  return executeModelSolutionsBatch({
+    slug,
+    dj,
+    djContestId: contest.domjudgeContestId,
+    items,
+    heading: `Submitted {count} model solution(s) across ${runnableProblemIds.size} problem(s):`,
+    pollCapMs: 20_000,
+    unsyncedLetters: Array.from(unsyncedLetters).sort(),
+  });
 }
 
 // ---------------------------------------------------------------------------

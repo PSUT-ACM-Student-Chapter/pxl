@@ -2391,6 +2391,7 @@ export const icpcContests = pgTable(
       .default(DEFAULT_IDE_CONTEST_RESTRICTIONS),
     judgingMode: text("judging_mode", { enum: ["auto", "auto_manual"] }).notNull().default("auto"),
     blockPostAcSubmissions: boolean("block_post_ac_submissions").notNull().default(false),
+    showSubmissionDetails: boolean("show_submission_details").notNull().default(true),
     submissionCooldownSec: integer("submission_cooldown_sec").notNull().default(10),
     announcements: jsonb("announcements").$type<IcpcAnnouncement[]>().notNull().default([]),
     projectorKey: text("projector_key"),

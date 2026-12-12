@@ -82,6 +82,8 @@ export type ClicsJudgement = {
   start_time: string;
   end_time: string | null;
   max_run_time: number | null; // seconds
+  max_memory?: number | null; // bytes or KB when exposed by DOMjudge
+  output_compile?: string | null; // base64-encoded compiler output when exposed
   valid?: boolean;
 };
 
@@ -157,6 +159,8 @@ export type ClicsRun = {
   time: string;
   contest_time: string;
   run_time: number | null; // seconds
+  memory?: number | null;
+  max_memory?: number | null;
 };
 
 export type ClicsLanguage = {

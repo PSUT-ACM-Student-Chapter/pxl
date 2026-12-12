@@ -547,6 +547,13 @@
       "when": 1797878400000,
       "tag": "0077_icpc_print_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797964800000,
+      "tag": "0078_icpc_submission_details",
+      "breakpoints": true
     }
   ]
 }

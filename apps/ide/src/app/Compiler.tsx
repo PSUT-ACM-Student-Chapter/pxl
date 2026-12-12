@@ -63,6 +63,7 @@ import {
   sameOutput,
   TEMPLATES,
   type Language,
+  type RunOutput,
   type RunResult,
 } from "@/lib/ide";
 import { parseDiagnostics, type Diagnostic } from "@/lib/ide-diagnostics";
@@ -216,6 +217,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const { arenaOrigin, isDevArena } = resolveArenaEndpoints(arenaTarget, DEFAULT_RUN_URL);
   const [arenaToken, setArenaToken] = useState<string | null>(null);
   const [icpcSession, setIcpcSession] = useState<IcpcSessionCreds | null>(null);
+  const [icpcProblemPaneHost, setIcpcProblemPaneHost] = useState<HTMLDivElement | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
@@ -1456,9 +1458,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     });
 
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
+  const runningRef = useRef(false);
 
   const run = useCallback(async (override?: unknown) => {
-    if (running || !file) return;
+    if (runningRef.current || running || !file) return;
     const sampleOverride =
       override && typeof override === "object" && ("input" in override || "expected" in override)
         ? (override as { input?: string; expected?: string })
@@ -1483,6 +1486,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       return;
     }
 
+    runningRef.current = true;
     setRunning(true);
     setNote(null);
     try {
@@ -1506,9 +1510,71 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     } catch {
       setResult({ language: file.language, data: { ok: false, error: "Couldn't reach the runner. Check your connection and try again." } });
     } finally {
+      runningRef.current = false;
       setRunning(false);
     }
   }, [running, file, showExpected, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents]);
+
+  const runSamples = useCallback(
+    async (samples: { input: string; expected: string }[]): Promise<RunResult> => {
+      if (!file) return { ok: false, error: "Open or create a file first to run sample tests." };
+      if (samples.length === 0) return { ok: true, compile: "", runs: [] };
+      if (runningRef.current) {
+        return { ok: false, error: "Another run is already in progress — wait for it to finish and try again." };
+      }
+
+      const bounded = samples.slice(0, LIMITS.tests);
+      captureIdeEvent("ide_run", { language: file.language, has_expected: true });
+      enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
+      enqueueContestSnapshot("run", file);
+      void flushContestEvents();
+
+      runningRef.current = true;
+      setRunning(true);
+      try {
+        if (file.language === "python") {
+          const { runPythonInBrowser } = await import("@/lib/pyodide-runner");
+          const pyRuns: (RunOutput & { expected?: string })[] = [];
+          let pyodideUnavailable = false;
+          for (const sample of bounded) {
+            const local = await runPythonInBrowser(file.code, sample.input, sample.expected);
+            if (!local) {
+              pyodideUnavailable = true;
+              break;
+            }
+            if (!local.ok) return local;
+            if (local.runs[0]) pyRuns.push(local.runs[0]);
+          }
+          if (!pyodideUnavailable && pyRuns.length === bounded.length) {
+            return { ok: true, compile: "", runs: pyRuns };
+          }
+        }
+
+        const res = await fetch(endpointsRef.current.runUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            language: file.language,
+            code: file.code,
+            inputs: bounded.map((s) => ({ input: s.input, expected: s.expected })),
+          }),
+        });
+        return (await res.json().catch(() => ({
+          ok: false,
+          error: `The runner answered ${res.status}.`,
+        }))) as RunResult;
+      } catch {
+        return {
+          ok: false,
+          error: "Couldn't reach the runner. Check your connection and try again.",
+        };
+      } finally {
+        runningRef.current = false;
+        setRunning(false);
+      }
+    },
+    [file, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents],
+  );
 
   const share = async () => {
     if (!file) return;
@@ -2016,6 +2082,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               void run({ input, expected });
             }
           }}
+          onRunSamples={runSamples}
+          problemPaneHost={icpcProblemPaneHost}
           onDisconnect={() => {
             saveIcpcSession(null);
             setIcpcSession(null);
@@ -2427,6 +2495,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             />
           </>
         )}
+
+        {/* Left-docked ICPC Problem & Samples split pane (portaled from IcpcCockpit so it never covers contest buttons or I/O) */}
+        {!presenting && icpcSession && <div ref={setIcpcProblemPaneHost} className="contents" />}
 
         {/* Editor with open tabs (closing a tab never deletes the file!) */}
         <section

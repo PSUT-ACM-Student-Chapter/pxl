@@ -516,6 +516,7 @@ export async function submitManualVerdictAction(
     revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}/scoreboard`);
     revalidatePath(`/icpc/${slug}/balloons`);
+    revalidatePath(`/icpc/${slug}/submissions/${cleanSubId}`);
 
     return {
       ok: true,

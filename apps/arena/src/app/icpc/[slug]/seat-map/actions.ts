@@ -6,6 +6,7 @@ import { db, icpcTeams } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, UUID_RE } from "@/lib/icpc";
 import {
+  checkSeatAssignableInBlueprints,
   labBlueprintsKvKey,
   normalizeSeatKey,
   parseLabBlueprints,
@@ -133,6 +134,10 @@ export async function assignTeamToSeatAction(
     if (!movingTeam) return { ok: false as const, error: "Team not found." };
 
     if (nextLab && nextSeat) {
+      const savedBlueprints = parseLabBlueprints(await getKv(labBlueprintsKvKey(contest.id)));
+      const assignable = checkSeatAssignableInBlueprints(savedBlueprints, nextLab, nextSeat);
+      if (!assignable.ok) return assignable;
+
       const [occupant] = await tx
         .select({ id: icpcTeams.id })
         .from(icpcTeams)
@@ -201,6 +206,7 @@ export async function bulkAssignSeatsAction(
   await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${SEAT_LOCK_NS}, hashtext(${contest.id}))`);
 
+    const savedBlueprints = parseLabBlueprints(await getKv(labBlueprintsKvKey(contest.id)));
     const currentTeams = await tx
       .select({ id: icpcTeams.id, lab: icpcTeams.lab, seat: icpcTeams.seat })
       .from(icpcTeams)
@@ -222,6 +228,7 @@ export async function bulkAssignSeatsAction(
       const lab = a.lab?.trim().slice(0, 60);
       const seat = a.seat?.trim().slice(0, 32);
       if (!lab || !seat) continue;
+      if (!checkSeatAssignableInBlueprints(savedBlueprints, lab, seat).ok) continue;
       const seatKey = `${normalizeSeatKey(lab)}\0${normalizeSeatKey(seat)}`;
       if (occupiedSeats.has(seatKey)) continue;
 

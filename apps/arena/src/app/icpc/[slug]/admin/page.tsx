@@ -257,6 +257,7 @@ export default async function IcpcAdminStudioPage({
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
         judgingMode: contest.judgingMode,
         blockPostAcSubmissions: contest.blockPostAcSubmissions,
+        showSubmissionDetails: contest.showSubmissionDetails,
         contestModeSession: linkedContestMode
           ? {
               id: linkedContestMode.id,

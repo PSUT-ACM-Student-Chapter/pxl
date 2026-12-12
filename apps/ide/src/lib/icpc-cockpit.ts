@@ -70,6 +70,7 @@ export type IcpcContestState = {
       note: string | null;
     };
     blockPostAcSubmissions?: boolean;
+    showSubmissionDetails?: boolean;
     submissionCooldownSec?: number;
     announcements?: IcpcAnnouncementItem[];
     startsAt: string;
@@ -81,6 +82,7 @@ export type IcpcContestState = {
     lab: string | null;
     seat: string | null;
     isStaff: boolean;
+    canViewSubmissionDetails?: boolean;
   };
   problems: IcpcProblemInfo[];
   problemVerdicts?: Record<string, "AC" | "PENDING" | "ATTEMPTED">;
