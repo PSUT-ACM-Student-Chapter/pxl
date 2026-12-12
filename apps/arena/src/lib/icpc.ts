@@ -27,6 +27,8 @@ import type { ArenaCapability } from "./policy-catalog";
 import { normalizePasscodeInput, resolveIcpcContestStatus } from "./icpc-rules";
 import { extractStatementFromZip } from "./icpc-package";
 import { sanitizeIcpcProblemStatement, type IcpcProblemStatement } from "./icpc-statement";
+import { endContestSessionForTarget, ensureIcpcContestModeSession } from "./ide-contest";
+import { normalizeIdeRestrictions } from "./ide-contest-rules";
 
 const scryptAsync = promisify(scryptCb);
 
@@ -434,12 +436,26 @@ export async function readProblemStatement(
 // Queries for Directory, Admin Contest Studio & Lightweight Printable Packets
 // ---------------------------------------------------------------------------
 
+const lifecycleSyncInflight = new Map<string, Promise<void>>();
+
 /**
  * Lazily persist schedule-driven contest status transitions (`scheduled` -> `running` -> `ended`)
  * so DB, Arena pages, APIs, and PXL IDE always agree with the contest clock.
+ * Only the single atomic CAS winner (`updated.length > 0`) starts/ends the linked
+ * IDE Contest Mode session, preventing kickoff thundering-herd duplicates.
  */
 async function syncContestStatusIfNeeded<
-  T extends { id: string; status: "draft" | "scheduled" | "running" | "ended" | "archived"; startsAt: Date; endsAt: Date },
+  T extends {
+    id: string;
+    title?: string;
+    status: "draft" | "scheduled" | "running" | "ended" | "archived";
+    startsAt: Date;
+    endsAt: Date;
+    idePolicy?: "strict_ide" | "open_ide";
+    ideRestrictions?: unknown;
+    ideContestSessionId?: string | null;
+    createdBy?: string | null;
+  },
 >(row: T, nowMs: number = Date.now()): Promise<T> {
   const effective = resolveIcpcContestStatus(row.status, row.startsAt, row.endsAt, nowMs);
   if (effective === row.status) return row;
@@ -449,8 +465,50 @@ async function syncContestStatusIfNeeded<
       .update(icpcContests)
       .set({ status: effective, updatedAt: new Date(nowMs) })
       .where(and(eq(icpcContests.id, row.id), eq(icpcContests.status, row.status)))
-      .returning({ id: icpcContests.id });
-    if (updated.length > 0) invalidateIcpcCache();
+      .returning({
+        id: icpcContests.id,
+        title: icpcContests.title,
+        startsAt: icpcContests.startsAt,
+        endsAt: icpcContests.endsAt,
+        idePolicy: icpcContests.idePolicy,
+        ideRestrictions: icpcContests.ideRestrictions,
+        ideContestSessionId: icpcContests.ideContestSessionId,
+        createdBy: icpcContests.createdBy,
+      });
+    if (updated.length > 0) {
+      invalidateIcpcCache();
+      const won = updated[0];
+      const syncKey = `${won.id}:${effective}`;
+      if (!lifecycleSyncInflight.has(syncKey)) {
+        const task = (async () => {
+          try {
+            if (effective === "running") {
+              await ensureIcpcContestModeSession(
+                {
+                  id: won.id,
+                  title: won.title,
+                  startsAt: won.startsAt,
+                  endsAt: won.endsAt,
+                  idePolicy: won.idePolicy,
+                  ideRestrictions: normalizeIdeRestrictions(won.ideRestrictions),
+                  ideContestSessionId: won.ideContestSessionId,
+                  createdBy: won.createdBy,
+                },
+                won.createdBy,
+              );
+            } else if (effective === "ended") {
+              await endContestSessionForTarget({ icpcContestId: won.id });
+            }
+          } catch (err) {
+            console.error("[icpc] auto-transition IDE Contest Mode sync failed:", err);
+          } finally {
+            lifecycleSyncInflight.delete(syncKey);
+          }
+        })();
+        lifecycleSyncInflight.set(syncKey, task);
+        await task;
+      }
+    }
   } catch {
     // Non-fatal: still return effective status for this request
   }

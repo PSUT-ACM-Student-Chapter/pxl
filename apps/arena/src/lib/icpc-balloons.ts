@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
+import { getEffectiveContestState } from "./icpc-control-plane";
 import { computeBalloonAward } from "./icpc-rules";
 import { notifyIcpcRunnersNewBalloons } from "./icpc-staff-notify";
 
@@ -35,8 +36,9 @@ export type EnrichedBalloon = {
 };
 
 // In-memory singleflight + 4s cooldown so N runners refreshing every 6s trigger at most 1 sync.
-const syncInflight = new Map<string, Promise<{ added: number }>>();
+const syncInflight = new Map<string, Promise<{ added: number; heldForFreeze?: boolean }>>();
 const lastSyncAt = new Map<string, number>();
+const lastHeldForFreeze = new Map<string, boolean>();
 const SYNC_COOLDOWN_MS = 4_000;
 
 /**
@@ -47,10 +49,10 @@ const SYNC_COOLDOWN_MS = 4_000;
 export async function syncBalloonsFromDomjudge(
   contestId: string,
   opts?: { force?: boolean },
-): Promise<{ added: number }> {
+): Promise<{ added: number; heldForFreeze?: boolean }> {
   const now = Date.now();
   if (!opts?.force && now - (lastSyncAt.get(contestId) ?? 0) < SYNC_COOLDOWN_MS) {
-    return { added: 0 };
+    return { added: 0, heldForFreeze: lastHeldForFreeze.get(contestId) ?? false };
   }
   const existing = syncInflight.get(contestId);
   if (existing) return existing;
@@ -58,6 +60,7 @@ export async function syncBalloonsFromDomjudge(
   const task = runBalloonSync(contestId)
     .then((res) => {
       lastSyncAt.set(contestId, Date.now());
+      lastHeldForFreeze.set(contestId, Boolean(res.heldForFreeze));
       return res;
     })
     .finally(() => {
@@ -68,12 +71,17 @@ export async function syncBalloonsFromDomjudge(
   return task;
 }
 
-async function runBalloonSync(contestId: string): Promise<{ added: number }> {
+async function runBalloonSync(contestId: string): Promise<{ added: number; heldForFreeze?: boolean }> {
   const [contest] = await db
     .select({
       id: icpcContests.id,
       slug: icpcContests.slug,
       title: icpcContests.title,
+      status: icpcContests.status,
+      startsAt: icpcContests.startsAt,
+      endsAt: icpcContests.endsAt,
+      isFrozen: icpcContests.isFrozen,
+      freezeMinutesBeforeEnd: icpcContests.freezeMinutesBeforeEnd,
       domjudgeContestId: icpcContests.domjudgeContestId,
       balloonRules: icpcContests.balloonRules,
       judgingMode: icpcContests.judgingMode,
@@ -82,6 +90,13 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
     .where(eq(icpcContests.id, contestId))
     .limit(1);
   if (!contest || !contest.domjudgeContestId) return { added: 0 };
+
+  // While the scoreboard is effectively frozen (Blind Hour or awaiting unfreeze approval),
+  // pause queueing new balloons so lab runners don't spoil the freeze.
+  const effective = await getEffectiveContestState(contest);
+  if (effective.isEffectivelyFrozen) {
+    return { added: 0, heldForFreeze: true };
+  }
 
   const dj = getDomjudgeClient();
   if (!dj) return { added: 0 };
@@ -101,6 +116,18 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
     return { added: 0 };
   }
 
+  const endsAtMs = contest.endsAt.getTime();
+  const freezeCutoffMs = effective.isEffectivelyFrozen ? effective.effectiveFreezeCutoffMs : null;
+  const isWithinBalloonWindow = (timeIso: string) => {
+    const ms = Date.parse(timeIso);
+    if (!Number.isFinite(ms)) return true;
+    // Never award live balloons for post-contest / upsolving submissions.
+    if (ms >= endsAtMs) return false;
+    // Never award live balloons for frozen Blind Hour submissions while still frozen.
+    if (freezeCutoffMs !== null && ms >= freezeCutoffMs) return false;
+    return true;
+  };
+
   let acSubs;
   if (contest.judgingMode === "auto_manual") {
     const approvedRows = await db
@@ -109,12 +136,12 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
       .where(and(eq(icpcSubmissionReviews.contestId, contestId), eq(icpcSubmissionReviews.verdict, "AC")));
     const approvedIds = new Set(approvedRows.map((r) => r.domjudgeSubmissionId));
     acSubs = allSubs
-      .filter((s) => approvedIds.has(s.id))
+      .filter((s) => approvedIds.has(s.id) && isWithinBalloonWindow(s.time))
       .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
   } else {
     const latestBySub = latestJudgementsBySubmission(allJudgements);
     acSubs = allSubs
-      .filter((s) => latestBySub.get(s.id)?.verdict === "AC")
+      .filter((s) => latestBySub.get(s.id)?.verdict === "AC" && isWithinBalloonWindow(s.time))
       .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
   }
 
@@ -130,7 +157,11 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
         .from(icpcProblems)
         .where(eq(icpcProblems.contestId, contestId)),
       tx
-        .select({ id: icpcTeams.id, domjudgeTeamId: icpcTeams.domjudgeTeamId })
+        .select({
+          id: icpcTeams.id,
+          domjudgeTeamId: icpcTeams.domjudgeTeamId,
+          isDisqualified: icpcTeams.isDisqualified,
+        })
         .from(icpcTeams)
         .where(eq(icpcTeams.contestId, contestId)),
       tx
@@ -146,7 +177,10 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
     ]);
 
     const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p.id]));
-    const teamByDjId = new Map(teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t.id]));
+    // Exclude disqualified teams so they can never steal First Blood / First-to-Solve balloons.
+    const teamByDjId = new Map(
+      teams.filter((t) => t.domjudgeTeamId && !t.isDisqualified).map((t) => [t.domjudgeTeamId!, t.id]),
+    );
 
     const existingAutoKeys = new Set(
       existingBalloons.filter((b) => !b.isManual && b.problemId).map((b) => `${b.teamId}:${b.problemId}`),

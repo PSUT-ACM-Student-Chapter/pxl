@@ -1,8 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcProblems } from "@/db";
+import { db, icpcProblems, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
+import { getEffectiveContestState, invalidateContestDomjudgeCaches } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
@@ -97,11 +98,23 @@ export async function POST(
 
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
-  if (!actor.isStaff && contest.status !== "running") {
+
+  const effective = await getEffectiveContestState(contest);
+  if (!actor.isStaff && !effective.isRunningWindow) {
     return reply({ ok: false, error: "Clarifications are only open while the contest is running." }, 403);
   }
   if (!actor.isStaff && !actor.domjudgeTeamId) {
     return reply({ ok: false, error: "Your team is not synced with DOMjudge yet. Ask a judge/admin." }, 409);
+  }
+  if (!actor.isStaff && actor.teamId) {
+    const [teamRow] = await db
+      .select({ isDisqualified: icpcTeams.isDisqualified })
+      .from(icpcTeams)
+      .where(and(eq(icpcTeams.id, actor.teamId), eq(icpcTeams.contestId, contest.id)))
+      .limit(1);
+    if (teamRow?.isDisqualified) {
+      return reply({ ok: false, error: "Your team has been disqualified from this contest." }, 403);
+    }
   }
 
   const parsed = ClarSchema.safeParse(await request.json().catch(() => null));
@@ -158,6 +171,7 @@ export async function POST(
       problem_id: djProbId,
       from_team_id: actor.isStaff ? null : actor.domjudgeTeamId,
     });
+    invalidateContestDomjudgeCaches(contest.domjudgeContestId);
     if (!actor.isStaff) {
       void notifyIcpcJudgesNewClarification({
         contestId: contest.id,

@@ -13,9 +13,14 @@ export type IcpcApiActor = {
   seat: string | null;
   isStaff: boolean;
   userId: string | null;
+  authSource?: "bearer" | "cookie";
 };
 
-async function loadTeamActor(contestId: string, teamId: string): Promise<IcpcApiActor | null> {
+async function loadTeamActor(
+  contestId: string,
+  teamId: string,
+  authSource: "bearer" | "cookie",
+): Promise<IcpcApiActor | null> {
   const [team] = await db
     .select({
       id: icpcTeams.id,
@@ -36,10 +41,15 @@ async function loadTeamActor(contestId: string, teamId: string): Promise<IcpcApi
     seat: team.seat,
     isStaff: false,
     userId: null,
+    authSource,
   };
 }
 
-async function resolveUserActor(userId: string, contestId: string): Promise<IcpcApiActor | null> {
+async function resolveUserActor(
+  userId: string,
+  contestId: string,
+  authSource: "bearer" | "cookie",
+): Promise<IcpcApiActor | null> {
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user) return null;
 
@@ -70,6 +80,7 @@ async function resolveUserActor(userId: string, contestId: string): Promise<Icpc
     seat: m?.seat ?? null,
     isStaff,
     userId: user.id,
+    authSource,
   };
 }
 
@@ -84,11 +95,11 @@ export async function resolveIcpcApiActor(request: Request, contestId: string): 
   if (bearer) {
     const teamToken = verifyTeamSessionToken(bearer);
     if (teamToken && teamToken.contestId === contestId) {
-      return loadTeamActor(contestId, teamToken.teamId);
+      return loadTeamActor(contestId, teamToken.teamId, "bearer");
     }
     const ideUser = await verifyIdeToken(bearer);
     if (ideUser?.id) {
-      return resolveUserActor(ideUser.id, contestId);
+      return resolveUserActor(ideUser.id, contestId, "bearer");
     }
     return null;
   }
@@ -96,10 +107,10 @@ export async function resolveIcpcApiActor(request: Request, contestId: string): 
   // Same-origin cookie fallback (no Authorization header sent)
   const teamCookie = await getCurrentIcpcTeamSession();
   if (teamCookie && teamCookie.contestId === contestId) {
-    return loadTeamActor(contestId, teamCookie.teamId);
+    return loadTeamActor(contestId, teamCookie.teamId, "cookie");
   }
 
   const user = await currentUser();
   if (!user) return null;
-  return resolveUserActor(user.id, contestId);
+  return resolveUserActor(user.id, contestId, "cookie");
 }

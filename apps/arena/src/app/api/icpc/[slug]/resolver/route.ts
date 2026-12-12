@@ -1,10 +1,9 @@
-import { asc, eq, inArray } from "drizzle-orm";
-import { db, icpcProblems, icpcTeamMembers, icpcTeams } from "@/db";
+import { eq, inArray } from "drizzle-orm";
+import { db, icpcTeamMembers, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
 import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
-import { getDomjudgeClient } from "@/lib/icpc-client";
-import { mapContestScoreboardRows, type ResolverTeamMeta } from "@/lib/icpc-resolver";
+import { computeContestResolverData, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { getKv } from "@/lib/kv";
 
 export const dynamic = "force-dynamic";
@@ -12,8 +11,9 @@ export const dynamic = "force-dynamic";
 /**
  * GET /api/icpc/[slug]/resolver
  * Strictly staff-only (`icpc.manage` or `icpc.judge`): returns both frozen and unfrozen
- * standings snapshots strictly scoped to teams registered in this contest, plus saved
- * closing-ceremony medal & special-prize settings.
+ * standings snapshots computed via Arena's unified scoreboard engine (strictly scoped to
+ * teams registered in this contest, working identically for `auto` and `auto_manual` modes,
+ * extensions, and freeze duration changes), plus saved closing-ceremony medal & prize settings.
  */
 export async function GET(
   _request: Request,
@@ -30,26 +30,13 @@ export async function GET(
   const allowed = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.judge"], contest.id);
   if (!allowed) return reply({ ok: false, error: "Forbidden." }, 403);
 
-  const [problems, teams, rawCeremony] = await Promise.all([
-    db
-      .select({
-        id: icpcProblems.id,
-        letter: icpcProblems.letter,
-        title: icpcProblems.title,
-        balloonColor: icpcProblems.balloonColor,
-        domjudgeProblemId: icpcProblems.domjudgeProblemId,
-      })
-      .from(icpcProblems)
-      .where(eq(icpcProblems.contestId, contest.id))
-      .orderBy(asc(icpcProblems.letter)),
+  const [effective, teams, rawCeremony] = await Promise.all([
+    getEffectiveContestState(contest),
     db
       .select({
         id: icpcTeams.id,
         name: icpcTeams.name,
         affiliation: icpcTeams.affiliation,
-        category: icpcTeams.category,
-        domjudgeTeamId: icpcTeams.domjudgeTeamId,
-        penaltyAdjustmentMin: icpcTeams.penaltyAdjustmentMin,
         isDisqualified: icpcTeams.isDisqualified,
       })
       .from(icpcTeams)
@@ -89,74 +76,35 @@ export async function GET(
 
   const durationMin = Math.max(
     1,
-    Math.round((contest.endsAt.getTime() - contest.startsAt.getTime()) / 60_000),
+    Math.round((effective.endsAtMs - effective.startsAtMs) / 60_000),
   );
   const meta = {
     slug: contest.slug,
     title: contest.title,
-    status: contest.status,
-    isFrozen: contest.isFrozen,
+    status: effective.status,
+    isFrozen: effective.isEffectivelyFrozen,
     durationMin,
     freezeMinutes: contest.freezeMinutesBeforeEnd,
   };
-  const publicProblems = problems.map((p) => ({
-    id: p.id,
-    letter: p.letter,
-    title: p.title,
-    balloonColor: p.balloonColor,
-  }));
-
-  const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) {
-    return reply({
-      ok: true,
-      contest: meta,
-      domjudgeConnected: false,
-      problems: publicProblems,
-      frozenRows: [],
-      finalRows: [],
-      hasFrozenPending: false,
-      ceremony,
-      contestTeams,
-    });
-  }
 
   try {
-    const [frozenBoard, finalBoard] = await Promise.all([
-      dj.getScoreboardCached(contest.domjudgeContestId, { publicOnly: true, ttlMs: 3_000 }),
-      dj.getScoreboardCached(contest.domjudgeContestId, { publicOnly: false, ttlMs: 3_000 }),
-    ]);
-
-    const teamByDjId = new Map<string, ResolverTeamMeta>(
-      teams
-        .filter((t) => t.domjudgeTeamId)
-        .map((t) => [
-          t.domjudgeTeamId!,
-          {
-            ...t,
-            members: membersByTeamId.get(t.id) ?? [],
-          },
-        ]),
-    );
-    const frozenRows = mapContestScoreboardRows(frozenBoard.rows, problems, teamByDjId);
-    const finalRows = mapContestScoreboardRows(finalBoard.rows, problems, teamByDjId);
-    const hasFrozenPending = frozenRows.some((r) =>
-      r.problems.some((c) => !c.solved && c.pending > 0),
-    );
+    const data = await computeContestResolverData(contest, effective);
+    const withMembers = <T extends { teamId: string }>(rows: T[]) =>
+      rows.map((r) => ({ ...r, members: membersByTeamId.get(r.teamId) ?? [] }));
 
     return reply({
       ok: true,
       contest: meta,
-      domjudgeConnected: true,
-      problems: publicProblems,
-      frozenRows,
-      finalRows,
-      hasFrozenPending,
+      domjudgeConnected: data.domjudgeConnected,
+      problems: data.problems,
+      frozenRows: withMembers(data.frozenRows),
+      finalRows: withMembers(data.finalRows),
+      hasFrozenPending: data.hasFrozenPending,
       ceremony,
       contestTeams,
     });
   } catch (err) {
-    console.error("[icpc/resolver] failed to fetch DOMjudge scoreboards:", (err as Error).message);
+    console.error("[icpc/resolver] failed to compute frozen & final standings:", (err as Error).message);
     return reply(
       {
         ok: false,

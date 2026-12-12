@@ -1,45 +1,84 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
-import { DomjudgeOpsAlertsBanner } from "@/components/DomjudgeOpsAlertsBanner";
-import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { PushToggle } from "@/components/PushToggle";
 import type { JudgeClarThread } from "@/lib/icpc-clarifications";
+import type { IcpcAuditEntry } from "@/lib/icpc-control-plane";
+import { playHubChime } from "@/lib/icpc-hub-alerts";
 import type { JudgeDomjudgeHealth, JudgeSubRow, JudgeTeamOption } from "@/lib/icpc-judge";
-import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import {
   computeJudgeBacklog,
-  formatWaitDuration,
   judgeVerdictBadgeClass,
+  manualVerdictButtonClass,
 } from "@/lib/icpc-judge-alerts";
-import type { IcpcJudgingMode } from "@/lib/icpc-rules";
+import type { ProblemHealthRow } from "@/lib/icpc-ops-alerts";
+import { MANUAL_VERDICTS, type IcpcJudgingMode, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import {
-  CANNED_CLAR_REPLIES,
-  formatDeskLabel,
-  formatWaitingAge,
-  type ProblemHealthRow,
-} from "@/lib/icpc-ops-alerts";
-import {
   claimClarificationAction,
+  inspectSubmissionAction,
+  promoteClarificationToAnnouncementAction,
   releaseClarificationAction,
+  runSubmissionOnTestcaseAction,
   sendJudgeClarificationAction,
+  submitManualVerdictAction,
   updateJudgeIdeRestrictionsAction,
+  type SubmissionInspection,
+  type TestcaseRunOutput,
 } from "./actions";
 
-const JUDGE_SOUND_KEY = "pxl-arena:icpc-judge-sound";
-const JUDGE_SUB_ALERT_KEY = "pxl-arena:icpc-judge-sub-alerts";
+const LIVE_POLL_MS = 5_000;
+const JUDGE_SOUND_KEY = "pxl:icpc:judge-sound";
 
-type SubAlertMode = "all" | "review" | "off";
+const QUICK_REPLIES = [
+  "Read the problem statement carefully.",
+  "No comment.",
+  "Yes.",
+  "No.",
+  "Check the constraints and sample I/O.",
+] as const;
 
-type NewSubToast = {
-  id: string;
-  teamName: string;
-  problemLetter: string;
-  verdict: string;
-  contestTime: string;
-};
+type QueueFilter = "action" | "submissions" | "clarifications" | "all";
+
+type QueueItem =
+  | {
+      kind: "submission";
+      key: string;
+      needsAction: boolean;
+      sortMs: number;
+      sub: JudgeSubRow;
+    }
+  | {
+      kind: "clarification";
+      key: string;
+      needsAction: boolean;
+      sortMs: number;
+      thread: JudgeClarThread;
+    };
+
+function clarNeedsReply(t: JudgeClarThread): boolean {
+  return t.kind === "question" && !t.answered;
+}
+
+function clarTeamLabel(t: JudgeClarThread): string {
+  return t.fromTeamName ?? t.toTeamName ?? "All Teams";
+}
+
+function formatDesk(lab: string | null, seat: string | null): string | null {
+  const parts = [lab, seat].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function formatAgeShort(isoOrMs: string | number, nowMs: number): string {
+  const ts = typeof isoOrMs === "number" ? isoOrMs : Date.parse(isoOrMs);
+  if (!Number.isFinite(ts) || nowMs <= 0) return "";
+  const sec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  return `${Math.floor(min / 60)}h ${min % 60}m`;
+}
 
 export function JudgeConsoleClient({
   contest,
@@ -79,144 +118,220 @@ export function JudgeConsoleClient({
   initialUnclaimedBalloonsCount: number;
 }) {
   const isHybrid = contest.judgingMode === "auto_manual";
+
+  // Live synced state
   const [threads, setThreads] = useState<JudgeClarThread[]>(initialThreads);
   const [submissions, setSubmissions] = useState<JudgeSubRow[]>(initialSubmissions);
-  const [problemHealth, setProblemHealth] = useState<ProblemHealthRow[]>(initialProblemHealth);
   const [domjudgeHealth, setDomjudgeHealth] = useState<JudgeDomjudgeHealth>(initialDomjudgeHealth);
-  const [serverNowMs, setServerNowMs] = useState<number>(initialServerNowMs);
-  const [unclaimedBalloons, setUnclaimedBalloons] = useState<number>(initialUnclaimedBalloonsCount);
   const [domjudgeError, setDomjudgeError] = useState<string | null>(initialDomjudgeError);
-  const [liveStatus, setLiveStatus] = useState<"live" | "syncing" | "error">("live");
+  const [unclaimedBalloons, setUnclaimedBalloons] = useState(initialUnclaimedBalloonsCount);
+  const [problemHealth, setProblemHealth] = useState<ProblemHealthRow[]>(initialProblemHealth);
+  const [serverNowMs, setServerNowMs] = useState(initialServerNowMs);
+  const [lastSyncedAtMs, setLastSyncedAtMs] = useState(initialServerNowMs);
+  const [syncing, setSyncing] = useState(false);
 
-  const [tab, setTab] = useState<"clarifications" | "submissions">(isHybrid ? "submissions" : "clarifications");
-  const [clarFilter, setClarFilter] = useState<"unanswered" | "all" | "broadcasts">("unanswered");
-  const [clarProbFilter, setClarProbFilter] = useState<string>("ALL");
-  const [clarQuery, setClarQuery] = useState<string>("");
-  const [composerMode, setComposerMode] = useState<"broadcast" | "direct">("broadcast");
-  const [directTeamDjId, setDirectTeamDjId] = useState<string>(
-    teams.find((t) => t.domjudgeTeamId)?.domjudgeTeamId ?? "",
-  );
-  const [subProbFilter, setSubProbFilter] = useState<string>("ALL");
-  const [subVerdictFilter, setSubVerdictFilter] = useState<string>("ALL");
-  const [subTeamQuery, setSubTeamQuery] = useState<string>("");
-  const [replyingId, setReplyingId] = useState<string | null>(null);
-  const [replyDraft, setReplyDraft] = useState<string>("");
-  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  // Queue & selection state
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>("action");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedKey, setSelectedKey] = useState<string | null>(() => {
+    const firstAwaiting = isHybrid ? initialSubmissions.find((s) => s.verdict === "AWAITING_REVIEW") : null;
+    if (firstAwaiting) return `sub:${firstAwaiting.id}`;
+    const firstClar = initialThreads.find((t) => clarNeedsReply(t) && !t.claimedByUserId);
+    if (firstClar) return `clar:${firstClar.id}`;
+    if (initialSubmissions[0]) return `sub:${initialSubmissions[0].id}`;
+    if (initialThreads[0]) return `clar:${initialThreads[0].id}`;
+    return null;
+  });
 
-  const [showRestrictions, setShowRestrictions] = useState(false);
-  const [ideRestrictions, setIdeRestrictions] = useState<IdeContestRestrictions>(contest.ideRestrictions);
-  const [savingRestrictions, setSavingRestrictions] = useState(false);
-  const [showPushSettings, setShowPushSettings] = useState(false);
-  const [showToolsMenu, setShowToolsMenu] = useState(false);
-  const [showProblemHealth, setShowProblemHealth] = useState(
-    initialProblemHealth.some((p) => Boolean(p.anomaly)),
-  );
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const soundEnabledRef = useRef(true);
-  const defaultSubAlert: SubAlertMode = isHybrid ? "review" : "all";
-  const [subAlertMode, setSubAlertMode] = useState<SubAlertMode>(defaultSubAlert);
-  const subAlertModeRef = useRef<SubAlertMode>(defaultSubAlert);
-  const [newSubIds, setNewSubIds] = useState<Set<string>>(() => new Set());
-  const [subToasts, setSubToasts] = useState<NewSubToast[]>([]);
-  const seenSubIdsRef = useRef<Set<string>>(new Set(initialSubmissions.map((s) => s.id)));
-  const seenAwaitingReviewIdsRef = useRef<Set<string>>(
-    new Set(initialSubmissions.filter((s) => s.verdict === "AWAITING_REVIEW").map((s) => s.id)),
-  );
-  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const pollSeqRef = useRef(0);
-  const seenUnclaimedIdsRef = useRef<Set<string>>(
-    new Set(
-      initialThreads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId).map((t) => t.id),
-    ),
-  );
-  const latestUnclaimedRef = useRef<{ id: string; time: string }[]>(
-    initialThreads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId),
-  );
-  const latestAwaitingRef = useRef<{ id: string }[]>(
-    isHybrid ? initialSubmissions.filter((s) => s.verdict === "AWAITING_REVIEW") : [],
-  );
-  const lastBulkAlertMsRef = useRef<number>(0);
-  const seenCriticalDjRef = useRef<Set<string>>(
-    new Set(initialDomjudgeHealth.alerts.filter((a) => a.severity === "critical").map((a) => a.code)),
-  );
-  const visualFlashCleanupRef = useRef<(() => void) | null>(null);
-  const baseTitleRef = useRef<string | null>(null);
+  // UI chrome state
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
-  const [pending, start] = useTransition();
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [showIdeLocks, setShowIdeLocks] = useState(false);
+  const [showPushPanel, setShowPushPanel] = useState(false);
+  const [showComposeModal, setShowComposeModal] = useState(false);
+  const [ideRestrictions, setIdeRestrictions] = useState<IdeContestRestrictions>(contest.ideRestrictions);
+  const [savingLocks, setSavingLocks] = useState(false);
+  const [pending, startTransition] = useTransition();
 
+  // Submission inspector state
+  const [inspection, setInspection] = useState<SubmissionInspection | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+  const [selectedOrdinal, setSelectedOrdinal] = useState<number | null>(null);
+  const [runOutputs, setRunOutputs] = useState<Record<number, TestcaseRunOutput>>({});
+  const [runningOrdinal, setRunningOrdinal] = useState<number | null>(null);
+  const [stagedVerdict, setStagedVerdict] = useState<IcpcManualVerdict | null>(null);
+  const [verdictNote, setVerdictNote] = useState("");
+  const [savingVerdict, setSavingVerdict] = useState(false);
+  const [verdictConflict, setVerdictConflict] = useState<string | null>(null);
+  const [showOverrideModal, setShowOverrideModal] = useState<{
+    sub: JudgeSubRow;
+    verdict: IcpcManualVerdict;
+    reason: string;
+    impact: string;
+  } | null>(null);
+  const [showAuditHistory, setShowAuditHistory] = useState(false);
+
+  // Clarification reply state
+  const [replyText, setReplyText] = useState("");
+  const [replyBroadcast, setReplyBroadcast] = useState(false);
+  const [pendingBroadcastConfirm, setPendingBroadcastConfirm] = useState<{
+    mode: "reply" | "compose" | "promote";
+    text: string;
+    replyToId?: string | null;
+    problemId?: string | null;
+    severity?: "info" | "warning" | "urgent";
+  } | null>(null);
+
+  // Compose modal state (proactive broadcast or direct team message)
+  const [composeMode, setComposeMode] = useState<"broadcast" | "direct">("broadcast");
+  const [composeTeamDjId, setComposeTeamDjId] = useState(teams.find((t) => t.domjudgeTeamId)?.domjudgeTeamId ?? "");
+  const [composeProblemId, setComposeProblemId] = useState("");
+  const [composeText, setComposeText] = useState("");
+
+  // Refs for race-free async operations
+  const soundEnabledRef = useRef(true);
+  const inspectSeqRef = useRef(0);
+  const savingVerdictRef = useRef(false);
+  const knownAwaitingRef = useRef<Set<string>>(
+    new Set(isHybrid ? initialSubmissions.filter((s) => s.verdict === "AWAITING_REVIEW").map((s) => s.id) : []),
+  );
+  const knownUnclaimedClarsRef = useRef<Set<string>>(
+    new Set(initialThreads.filter((t) => clarNeedsReply(t) && !t.claimedByUserId).map((t) => t.id)),
+  );
+  const autoClaimedRef = useRef<Set<string>>(new Set());
+  const baseTitleRef = useRef<string>("");
+
+  // Load sound preference once
   useEffect(() => {
-    const timers = toastTimersRef.current;
     const t = setTimeout(() => {
       try {
-        const pref = localStorage.getItem(JUDGE_SOUND_KEY) !== "0";
-        soundEnabledRef.current = pref;
-        setSoundEnabled(pref);
-        const savedAlert = localStorage.getItem(JUDGE_SUB_ALERT_KEY);
-        if (savedAlert === "all" || savedAlert === "off" || (savedAlert === "review" && isHybrid)) {
-          subAlertModeRef.current = savedAlert;
-          setSubAlertMode(savedAlert);
+        const stored = localStorage.getItem(JUDGE_SOUND_KEY);
+        if (stored === "0") {
+          soundEnabledRef.current = false;
+          setSoundEnabled(false);
         }
       } catch {
-        // ignore storage errors
+        // ignore
       }
+      baseTitleRef.current = document.title;
     }, 0);
-    return () => {
-      clearTimeout(t);
-      visualFlashCleanupRef.current?.();
-      visualFlashCleanupRef.current = null;
-      for (const id of timers.values()) clearTimeout(id);
-      timers.clear();
-    };
-  }, [isHybrid]);
+    return () => clearTimeout(t);
+  }, []);
 
-  const markSubSeen = useCallback((id: string) => {
-    setNewSubIds((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
+  const notify = useCallback((res: { ok: boolean; message?: string; error?: string }) => {
+    setFlash({
+      ok: res.ok,
+      text: res.ok ? (res.message ?? "Saved.") : (res.error ?? "Action failed."),
     });
-    const timer = toastTimersRef.current.get(id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      toastTimersRef.current.delete(id);
-    }
-    setSubToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const clearAllNewSubs = useCallback(() => {
-    setNewSubIds(new Set());
-    for (const timer of toastTimersRef.current.values()) clearTimeout(timer);
-    toastTimersRef.current.clear();
-    setSubToasts([]);
-  }, []);
+  // Build unified queue items
+  const allQueueItems = useMemo<QueueItem[]>(() => {
+    const subItems: QueueItem[] = submissions.map((s) => ({
+      kind: "submission",
+      key: `sub:${s.id}`,
+      needsAction: isHybrid && s.verdict === "AWAITING_REVIEW",
+      sortMs: 0,
+      sub: s,
+    }));
+    const clarItems: QueueItem[] = threads.map((t) => ({
+      kind: "clarification",
+      key: `clar:${t.id}`,
+      needsAction: Boolean(clarNeedsReply(t) && (!t.claimedByUserId || t.claimedByUserId === currentUserId)),
+      sortMs: Date.parse(t.time) || 0,
+      thread: t,
+    }));
 
-  const cycleSubAlertMode = useCallback(() => {
-    const order: SubAlertMode[] = isHybrid ? ["review", "all", "off"] : ["all", "off"];
-    const idx = order.indexOf(subAlertModeRef.current);
-    const next = order[(idx + 1) % order.length];
-    subAlertModeRef.current = next;
-    setSubAlertMode(next);
-    if (next === "off") clearAllNewSubs();
-    try {
-      localStorage.setItem(JUDGE_SUB_ALERT_KEY, next);
-    } catch {
-      // ignore
-    }
-  }, [isHybrid, clearAllNewSubs]);
-
-  const fetchLive = useCallback(async () => {
-    const seq = ++pollSeqRef.current;
-    setLiveStatus("syncing");
-    try {
-      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/judge/live`, {
-        cache: "no-store",
-      });
-      if (seq !== pollSeqRef.current) return;
-      if (!res.ok) {
-        setLiveStatus("error");
-        return;
+    // Order: Needs-action clarifications & awaiting submissions first, then recent history
+    return [...clarItems, ...subItems].sort((a, b) => {
+      if (a.needsAction !== b.needsAction) return a.needsAction ? -1 : 1;
+      if (a.kind !== b.kind) return a.kind === "clarification" ? -1 : 1;
+      if (a.kind === "clarification" && b.kind === "clarification") {
+        // Oldest waiting clarification first so nobody gets starved
+        return a.needsAction ? a.sortMs - b.sortMs : b.sortMs - a.sortMs;
       }
+      return 0;
+    });
+  }, [submissions, threads, isHybrid, currentUserId]);
+
+  const counts = useMemo(() => {
+    const awaitingSubs = isHybrid ? submissions.filter((s) => s.verdict === "AWAITING_REVIEW").length : 0;
+    const openClars = threads.filter(
+      (t) => clarNeedsReply(t) && (!t.claimedByUserId || t.claimedByUserId === currentUserId),
+    ).length;
+    return {
+      action: awaitingSubs + openClars,
+      awaitingSubs,
+      openClars,
+      submissions: submissions.length,
+      clarifications: threads.length,
+      all: submissions.length + threads.length,
+    };
+  }, [submissions, threads, isHybrid, currentUserId]);
+
+  const filteredQueue = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allQueueItems.filter((item) => {
+      if (queueFilter === "action" && !item.needsAction) return false;
+      if (queueFilter === "submissions" && item.kind !== "submission") return false;
+      if (queueFilter === "clarifications" && item.kind !== "clarification") return false;
+      if (!q) return true;
+      if (item.kind === "submission") {
+        const s = item.sub;
+        return (
+          s.id.toLowerCase().includes(q) ||
+          s.teamName.toLowerCase().includes(q) ||
+          s.problemLetter.toLowerCase().includes(q) ||
+          s.verdict.toLowerCase().includes(q) ||
+          (s.lab ?? "").toLowerCase().includes(q) ||
+          (s.seat ?? "").toLowerCase().includes(q)
+        );
+      }
+      const t = item.thread;
+      return (
+        clarTeamLabel(t).toLowerCase().includes(q) ||
+        (t.problemLetter ?? "").toLowerCase().includes(q) ||
+        t.text.toLowerCase().includes(q)
+      );
+    });
+  }, [allQueueItems, queueFilter, searchQuery]);
+
+  const activeItem = useMemo(
+    () => allQueueItems.find((i) => i.key === selectedKey) ?? filteredQueue[0] ?? null,
+    [allQueueItems, selectedKey, filteredQueue],
+  );
+
+  // Backlog badge in browser tab title
+  const backlog = useMemo(
+    () =>
+      computeJudgeBacklog({
+        awaitingReview: isHybrid
+          ? submissions
+              .filter((s) => s.verdict === "AWAITING_REVIEW")
+              .map((s) => ({ id: s.id, timestampMs: serverNowMs }))
+          : [],
+        unclaimedClars: threads
+          .filter((t) => clarNeedsReply(t) && !t.claimedByUserId)
+          .map((t) => ({ id: t.id, timestampMs: Date.parse(t.time) || serverNowMs })),
+        nowMs: serverNowMs,
+      }),
+    [threads, submissions, isHybrid, serverNowMs],
+  );
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const base = baseTitleRef.current || `Judge · ${contest.title}`;
+    document.title = backlog.totalCount > 0 ? `(${backlog.totalCount}!) ${base}` : base;
+  }, [backlog.totalCount, contest.title]);
+
+  // Live polling
+  const fetchLive = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/judge/live`, { cache: "no-store" });
+      if (!res.ok) return;
       const d = (await res.json()) as {
         ok?: boolean;
         serverNowMs?: number;
@@ -229,389 +344,421 @@ export function JudgeConsoleClient({
         clarificationsOk?: boolean;
         submissionsOk?: boolean;
       };
-      if (seq !== pollSeqRef.current || !d?.ok) return;
-
-      if (typeof d.serverNowMs === "number") {
-        setServerNowMs(d.serverNowMs);
-      }
-
-      if (d.clarificationsOk !== false && Array.isArray(d.threads)) {
-        const nextThreads = d.threads;
-        const nextUnclaimed = nextThreads.filter(
-          (t) => t.kind === "question" && !t.answered && !t.claimedByUserId,
-        );
-        latestUnclaimedRef.current = nextUnclaimed;
-        const newlyUnclaimed = nextUnclaimed.filter((t) => !seenUnclaimedIdsRef.current.has(t.id));
-        seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((t) => t.id));
-        if (newlyUnclaimed.length > 0) {
-          visualFlashCleanupRef.current?.();
-          visualFlashCleanupRef.current = triggerHubVisualFlash("clar");
-          if (soundEnabledRef.current) playHubChime("clar");
-          const first = newlyUnclaimed[0];
-          const topic = first.problemLetter ? `Problem ${first.problemLetter}` : "General";
-          const desk = formatDeskLabel(first.fromTeamLab, first.fromTeamSeat);
-          const teamTitle = desk ? `${first.fromTeamName ?? "Team"} (${desk})` : (first.fromTeamName ?? "Team");
-          sendStaffOsNotification(
-            newlyUnclaimed.length === 1
-              ? `❓ New Clarification (${topic}) — ${teamTitle}`
-              : `❓ ${newlyUnclaimed.length} New Unclaimed Clarifications`,
-            first.text.length > 140 ? `${first.text.slice(0, 140)}…` : first.text,
-            `icpc-clar-${first.id}`,
-          );
-        }
-        setThreads(nextThreads);
-      }
-
-      if (d.submissionsOk !== false && Array.isArray(d.submissions)) {
-        const nextSubs = d.submissions;
-        const newlyArrived = nextSubs.filter((s) => !seenSubIdsRef.current.has(s.id));
-        const newlyAwaitingReview = nextSubs.filter(
-          (s) => s.verdict === "AWAITING_REVIEW" && !seenAwaitingReviewIdsRef.current.has(s.id),
-        );
-        for (const s of nextSubs) {
-          seenSubIdsRef.current.add(s.id);
-          if (s.verdict === "AWAITING_REVIEW") seenAwaitingReviewIdsRef.current.add(s.id);
-        }
-
-        const alertMode = subAlertModeRef.current;
-        const alertable =
-          alertMode === "off"
-            ? []
-            : alertMode === "review"
-              ? newlyAwaitingReview
-              : newlyArrived;
-
-        if (alertable.length > 0) {
-          setNewSubIds((prev) => {
-            const next = new Set(prev);
-            for (const s of alertable) next.add(s.id);
-            return next;
-          });
-
-          if (soundEnabledRef.current) playHubChime("clar");
-          const first = alertable[0];
-          sendStaffOsNotification(
-            alertable.length === 1
-              ? `📥 New Submission #${first.id} (Prob ${first.problemLetter}) — ${first.teamName}`
-              : `📥 ${alertable.length} New Submissions`,
-            alertable.length === 1
-              ? `Verdict: ${first.verdict === "AWAITING_REVIEW" ? "Awaiting Review" : first.verdict} · ${first.language}`
-              : alertable
-                  .slice(0, 3)
-                  .map((s) => `#${s.id} ${s.teamName} (${s.problemLetter})`)
-                  .join(", "),
-            `icpc-sub-${first.id}`,
-          );
-          setSubToasts((prev) => {
-            const incoming: NewSubToast[] = alertable.map((s) => ({
-              id: s.id,
-              teamName: s.teamName,
-              problemLetter: s.problemLetter,
-              verdict: s.verdict,
-              contestTime: s.contestTime,
-            }));
-            const existingIds = new Set(incoming.map((t) => t.id));
-            return [...incoming, ...prev.filter((t) => !existingIds.has(t.id))].slice(0, 4);
-          });
-          for (const s of alertable) {
-            const prevTimer = toastTimersRef.current.get(s.id);
-            if (prevTimer !== undefined) clearTimeout(prevTimer);
-            const timer = setTimeout(() => {
-              toastTimersRef.current.delete(s.id);
-              setSubToasts((prev) => prev.filter((t) => t.id !== s.id));
-            }, 15_000);
-            toastTimersRef.current.set(s.id, timer);
-          }
-        }
-        if (isHybrid) {
-          latestAwaitingRef.current = nextSubs.filter((s) => s.verdict === "AWAITING_REVIEW");
-        }
-        setSubmissions(nextSubs);
-      }
-
-      // Escalated bulk backlog alert across both hybrid & auto-judged contests (debounced to at most once every 60s)
-      const pollNow = typeof d.serverNowMs === "number" ? d.serverNowMs : Date.now();
-      const nextBacklog = computeJudgeBacklog({
-        awaitingReview: isHybrid ? latestAwaitingRef.current : [],
-        unclaimedClars: latestUnclaimedRef.current,
-        nowMs: pollNow,
-      });
-      if (nextBacklog.isBulkAlert && Date.now() - lastBulkAlertMsRef.current > 60_000) {
-        lastBulkAlertMsRef.current = Date.now();
-        visualFlashCleanupRef.current?.();
-        visualFlashCleanupRef.current = triggerHubVisualFlash("wrong");
-        if (soundEnabledRef.current) playHubChime("wrong");
-        sendStaffOsNotification(
-          `🚨 Judge Queue Backlog (${nextBacklog.totalCount} items)`,
-          `${nextBacklog.awaitingCount} awaiting review · ${nextBacklog.unclaimedCount} unclaimed clars`,
-          `icpc-backlog-${contest.slug}`,
-        );
-      }
-      if (Array.isArray(d.problemHealth)) {
-        setProblemHealth(d.problemHealth);
-        if (d.problemHealth.some((p) => Boolean(p.anomaly))) {
-          setShowProblemHealth(true);
-        }
-      }
-      if (d.domjudgeHealth) {
-        const crit = d.domjudgeHealth.alerts.filter((a) => a.severity === "critical");
-        const newlyCrit = crit.filter((a) => !seenCriticalDjRef.current.has(a.code));
-        seenCriticalDjRef.current = new Set(crit.map((a) => a.code));
-        if (newlyCrit.length > 0) {
-          visualFlashCleanupRef.current?.();
-          visualFlashCleanupRef.current = triggerHubVisualFlash("wrong");
-          if (soundEnabledRef.current) playHubChime("wrong");
-          sendStaffOsNotification(
-            `🚨 DOMjudge Alert — ${newlyCrit[0].title}`,
-            newlyCrit[0].detail,
-            `icpc-dj-alert-${contest.slug}`,
-          );
-        }
-        setDomjudgeHealth(d.domjudgeHealth);
-      }
-      if (typeof d.unclaimedBalloonsCount === "number") {
-        setUnclaimedBalloons(d.unclaimedBalloonsCount);
-      }
+      if (!d.ok) return;
+      const now = d.serverNowMs ?? Date.now();
+      setServerNowMs(now);
+      setLastSyncedAtMs(now);
       setDomjudgeError(d.domjudgeError ?? null);
-      setLiveStatus("live");
-    } catch {
-      if (seq === pollSeqRef.current) setLiveStatus("error");
-    }
-  }, [contest.slug]);
+      if (d.domjudgeHealth) setDomjudgeHealth(d.domjudgeHealth);
+      if (typeof d.unclaimedBalloonsCount === "number") setUnclaimedBalloons(d.unclaimedBalloonsCount);
+      if (Array.isArray(d.problemHealth)) setProblemHealth(d.problemHealth);
 
-  // Continuous live polling (4s active, 12s hidden) — never pauses while replying!
-  useEffect(() => {
-    const seqRef = pollSeqRef;
-    let cancelled = false;
-    let loopGen = 0;
-    let timerId: ReturnType<typeof setTimeout> | undefined;
-
-    const schedule = (delayMs: number, gen: number) => {
-      if (cancelled || gen !== loopGen) return;
-      if (timerId !== undefined) clearTimeout(timerId);
-      timerId = setTimeout(async () => {
-        await fetchLive();
-        if (cancelled || gen !== loopGen) return;
-        schedule(document.hidden ? 12_000 : 4_000, gen);
-      }, delayMs);
-    };
-
-    const onVisChange = () => {
-      if (!document.hidden && !cancelled) {
-        schedule(0, ++loopGen);
+      let shouldChime = false;
+      if (d.clarificationsOk !== false && Array.isArray(d.threads)) {
+        const nextUnclaimed = d.threads.filter((t) => clarNeedsReply(t) && !t.claimedByUserId);
+        for (const t of nextUnclaimed) {
+          if (!knownUnclaimedClarsRef.current.has(t.id)) shouldChime = true;
+        }
+        knownUnclaimedClarsRef.current = new Set(nextUnclaimed.map((t) => t.id));
+        setThreads(d.threads);
       }
-    };
+      if (d.submissionsOk !== false && Array.isArray(d.submissions)) {
+        if (isHybrid) {
+          const nextAwaiting = d.submissions.filter((s) => s.verdict === "AWAITING_REVIEW");
+          for (const s of nextAwaiting) {
+            if (!knownAwaitingRef.current.has(s.id)) shouldChime = true;
+          }
+          knownAwaitingRef.current = new Set(nextAwaiting.map((s) => s.id));
+        }
+        setSubmissions(d.submissions);
+      }
+      if (shouldChime && soundEnabledRef.current) {
+        playHubChime("clar");
+      }
+    } catch {
+      // Transient network error — retry on next tick
+    } finally {
+      setSyncing(false);
+    }
+  }, [contest.slug, isHybrid]);
 
-    schedule(4_000, ++loopGen);
-    document.addEventListener("visibilitychange", onVisChange);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void fetchLive();
+    }, LIVE_POLL_MS);
+    const onFocus = () => void fetchLive();
+    window.addEventListener("focus", onFocus);
     return () => {
-      cancelled = true;
-      loopGen++;
-      seqRef.current++;
-      if (timerId !== undefined) clearTimeout(timerId);
-      document.removeEventListener("visibilitychange", onVisChange);
+      window.clearInterval(id);
+      window.removeEventListener("focus", onFocus);
     };
   }, [fetchLive]);
 
-  const unclaimedThreads = useMemo(
-    () => threads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId),
-    [threads],
+  // Run Piston sandbox preview on a testcase
+  const runOnTestcase = useCallback(
+    async (submissionId: string, ordinal: number, expectedSeq?: number) => {
+      const seq = expectedSeq ?? inspectSeqRef.current;
+      setRunningOrdinal(ordinal);
+      try {
+        const res = await runSubmissionOnTestcaseAction(contest.slug, submissionId, ordinal);
+        if (seq !== inspectSeqRef.current) return;
+        if (res.ok) {
+          setRunOutputs((prev) => ({ ...prev, [ordinal]: res.data }));
+        } else {
+          setRunOutputs((prev) => ({
+            ...prev,
+            [ordinal]: {
+              ordinal,
+              ok: false,
+              verdict: "ERROR",
+              stdout: "",
+              stderr: "",
+              compileOutput: "",
+              runtimeMs: null,
+              truncated: false,
+              error: res.error,
+            },
+          }));
+        }
+      } finally {
+        if (seq === inspectSeqRef.current) setRunningOrdinal(null);
+      }
+    },
+    [contest.slug],
   );
 
-  const awaitingReviewSubs = useMemo(
-    () => (isHybrid ? submissions.filter((s) => s.verdict === "AWAITING_REVIEW") : []),
-    [isHybrid, submissions],
+  // Load submission details whenever active submission changes
+  const loadSubmissionInspection = useCallback(
+    async (sub: JudgeSubRow) => {
+      const seq = ++inspectSeqRef.current;
+      setInspectLoading(true);
+      setInspectError(null);
+      setVerdictConflict(null);
+      setInspection(null);
+      setRunOutputs({});
+      setSelectedOrdinal(null);
+      setStagedVerdict(sub.manualVerdict ?? null);
+      setVerdictNote(sub.manualNote ?? "");
+      setShowAuditHistory(false);
+
+      try {
+        const res = await inspectSubmissionAction(contest.slug, sub.id);
+        if (seq !== inspectSeqRef.current) return;
+        if (!res.ok) {
+          setInspectError(res.error);
+          return;
+        }
+        setInspection(res.data);
+        setStagedVerdict(res.data.manualReview?.verdict ?? null);
+        setVerdictNote(res.data.manualReview?.note ?? "");
+        const firstOrd = res.data.firstFailingOrdinal ?? res.data.packageTestcases[0]?.ordinal ?? null;
+        setSelectedOrdinal(firstOrd);
+        if (res.data.firstFailingOrdinal != null) {
+          void runOnTestcase(res.data.submissionId, res.data.firstFailingOrdinal, seq);
+        }
+      } catch (err) {
+        if (seq === inspectSeqRef.current) {
+          setInspectError(err instanceof Error ? err.message : "Could not load submission.");
+        }
+      } finally {
+        if (seq === inspectSeqRef.current) setInspectLoading(false);
+      }
+    },
+    [contest.slug, runOnTestcase],
   );
 
-  const backlog = useMemo(
-    () =>
-      computeJudgeBacklog({
-        awaitingReview: awaitingReviewSubs,
-        unclaimedClars: unclaimedThreads,
-        nowMs: serverNowMs,
-      }),
-    [awaitingReviewSubs, unclaimedThreads, serverNowMs],
-  );
+  const activeSubId = activeItem?.kind === "submission" ? activeItem.sub.id : null;
+  const activeClarId = activeItem?.kind === "clarification" ? activeItem.thread.id : null;
 
-  // Persistent tab-title notification while unclaimed clarifications, unread submissions, or backlog exist.
   useEffect(() => {
-    if (typeof document === "undefined") return;
-    if (baseTitleRef.current === null) {
-      baseTitleRef.current = document.title;
+    if (!activeSubId) return;
+    const sub = submissions.find((s) => s.id === activeSubId);
+    if (!sub) return;
+    const t = setTimeout(() => {
+      void loadSubmissionInspection(sub);
+    }, 0);
+    return () => clearTimeout(t);
+    // Intentionally keyed only on activeSubId so live polling doesn't reset judge's staged draft
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSubId]);
+
+  // Advance local clock every 5s so the sync staleness indicator updates if live polling stalls
+  useEffect(() => {
+    const id = setInterval(() => {
+      setServerNowMs((prev) => prev + 5_000);
+    }, 5_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Auto-claim unclaimed clarification after judge dwells on it for 800ms (avoids claiming on J/K scans or StrictMode)
+  useEffect(() => {
+    if (!activeClarId) return;
+    const thread = threads.find((t) => t.id === activeClarId);
+    if (!thread || !clarNeedsReply(thread) || thread.claimedByUserId || autoClaimedRef.current.has(thread.id)) return;
+    const t = setTimeout(() => {
+      autoClaimedRef.current.add(thread.id);
+      startTransition(async () => {
+        const res = await claimClarificationAction(contest.slug, thread.id);
+        if (res.ok) void fetchLive();
+      });
+    }, 800);
+    return () => clearTimeout(t);
+  }, [activeClarId, threads, contest.slug, fetchLive]);
+
+  // Reset reply draft when switching clarifications
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setReplyText("");
+      setReplyBroadcast(false);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [activeClarId]);
+
+  // Keyboard navigation: J / K to move down/up the queue
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (showOverrideModal || pendingBroadcastConfirm || showComposeModal) return;
+      if (e.key !== "j" && e.key !== "k" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      if (filteredQueue.length === 0) return;
+      e.preventDefault();
+      const idx = filteredQueue.findIndex((i) => i.key === activeItem?.key);
+      const delta = e.key === "j" || e.key === "ArrowDown" ? 1 : -1;
+      const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(filteredQueue.length - 1, idx + delta));
+      setSelectedKey(filteredQueue[nextIdx].key);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filteredQueue, activeItem, showOverrideModal, pendingBroadcastConfirm, showComposeModal]);
+
+  // Execute manual verdict publish (with optimistic concurrency check)
+  async function commitManualVerdict(sub: JudgeSubRow, verdict: IcpcManualVerdict) {
+    if (savingVerdictRef.current) return;
+    savingVerdictRef.current = true;
+    setSavingVerdict(true);
+    setVerdictConflict(null);
+    const autoVerdict = inspection?.judgement?.verdict ?? sub.autoVerdict;
+    const expectedReviewedAt = inspection ? (inspection.manualReview?.reviewedAt ?? null) : undefined;
+
+    try {
+      const res = await submitManualVerdictAction(contest.slug, {
+        submissionId: sub.id,
+        verdict,
+        note: verdictNote.trim() || null,
+        expectedReviewedAt,
+        autoVerdict,
+      });
+      if (!res.ok) {
+        if (res.conflict) {
+          setVerdictConflict(res.error);
+        } else {
+          notify(res);
+        }
+        return;
+      }
+      setShowOverrideModal(null);
+      setInspection((prev) =>
+        prev && prev.submissionId === sub.id
+          ? {
+              ...prev,
+              manualReview: res.review,
+              auditHistory: [res.auditEntry, ...prev.auditHistory],
+            }
+          : prev,
+      );
+      setSubmissions((prev) =>
+        prev.map((row) =>
+          row.id === sub.id
+            ? {
+                ...row,
+                verdict: res.review.verdict,
+                manualVerdict: res.review.verdict,
+                manualNote: res.review.note,
+                reviewedByName: res.review.reviewedByName,
+              }
+            : row,
+        ),
+      );
+      notify({ ok: true, message: res.message });
+      // Auto-advance to the next needing-action item if we're in the Action Queue
+      if (queueFilter === "action") {
+        const nextItem = filteredQueue.find((i) => i.key !== `sub:${sub.id}` && i.needsAction);
+        if (nextItem) setSelectedKey(nextItem.key);
+      }
+    } finally {
+      savingVerdictRef.current = false;
+      setSavingVerdict(false);
     }
-    const base = baseTitleRef.current;
-    const parts: string[] = [];
-    if (backlog.isBulkAlert) parts.push(`🚨 ${backlog.totalCount} BACKLOG`);
-    else if (unclaimedThreads.length > 0) parts.push(`⚠ ${unclaimedThreads.length} CLAR`);
-    if (newSubIds.size > 0) parts.push(`📥 ${newSubIds.size} SUB`);
-    if (parts.length === 0) {
-      document.title = base;
+  }
+
+  function requestPublishVerdict(sub: JudgeSubRow) {
+    if (!stagedVerdict) return;
+    const autoVerdict = (inspection?.judgement?.verdict ?? sub.autoVerdict).toUpperCase();
+    const publishedVerdict = inspection?.manualReview?.verdict ?? sub.manualVerdict ?? null;
+
+    // Impact guard #1: changing an already-published verdict
+    if (publishedVerdict && publishedVerdict !== stagedVerdict) {
+      const impact =
+        publishedVerdict === "AC"
+          ? `This will downgrade ${sub.teamName} from AC to ${stagedVerdict} and revoke any undelivered balloon.`
+          : stagedVerdict === "AC"
+            ? `This will award Problem ${sub.problemLetter} (AC) to ${sub.teamName} and may queue a balloon.`
+            : `This will change ${sub.teamName}'s published verdict from ${publishedVerdict} to ${stagedVerdict}.`;
+      setShowOverrideModal({
+        sub,
+        verdict: stagedVerdict,
+        reason: `Changing published verdict (${publishedVerdict} → ${stagedVerdict})`,
+        impact,
+      });
       return;
     }
-    let toggle = false;
-    const alertTitle = `${parts.join(" · ")} · Judge Console`;
-    document.title = alertTitle;
-    const id = setInterval(() => {
-      toggle = !toggle;
-      document.title = toggle ? base : alertTitle;
-    }, 1_500);
-    return () => {
-      clearInterval(id);
-      document.title = base;
-    };
-  }, [backlog.isBulkAlert, backlog.totalCount, unclaimedThreads.length, newSubIds.size]);
 
-  const unansweredCount = useMemo(
-    () => threads.filter((t) => t.kind === "question" && !t.answered).length,
-    [threads],
-  );
+    // Impact guard #2: overriding DOMjudge's auto verdict
+    const autoIsManual = MANUAL_VERDICTS.includes(autoVerdict as IcpcManualVerdict);
+    if (autoIsManual && autoVerdict !== stagedVerdict) {
+      const impact =
+        stagedVerdict === "AC"
+          ? `DOMjudge judged this ${autoVerdict}. Overriding to AC will award Problem ${sub.problemLetter} to ${sub.teamName}.`
+          : autoVerdict === "AC"
+            ? `DOMjudge judged this AC. Overriding to ${stagedVerdict} will deny Problem ${sub.problemLetter} for ${sub.teamName}.`
+            : `DOMjudge judged this ${autoVerdict}. You are publishing ${stagedVerdict} instead.`;
+      setShowOverrideModal({
+        sub,
+        verdict: stagedVerdict,
+        reason: `Overriding DOMjudge auto-verdict (${autoVerdict} → ${stagedVerdict})`,
+        impact,
+      });
+      return;
+    }
 
-  const awaitingReviewCount = awaitingReviewSubs.length;
-
-  const broadcastCount = useMemo(
-    () => threads.filter((t) => t.hasBroadcastReply).length,
-    [threads],
-  );
-
-  const visibleThreads = useMemo(() => {
-    const q = clarQuery.trim().toLowerCase();
-    return threads.filter((t) => {
-      if (clarFilter === "unanswered" && !(t.kind === "question" && !t.answered)) return false;
-      if (clarFilter === "broadcasts" && !t.hasBroadcastReply) return false;
-      if (clarProbFilter === "GENERAL" && t.problemLetter !== null) return false;
-      if (clarProbFilter !== "ALL" && clarProbFilter !== "GENERAL" && t.problemLetter !== clarProbFilter) return false;
-      if (q) {
-        const hay = [
-          t.fromTeamName,
-          t.fromTeamLab,
-          t.fromTeamSeat,
-          t.toTeamName,
-          t.toTeamLab,
-          t.toTeamSeat,
-          t.text,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [threads, clarFilter, clarProbFilter, clarQuery]);
-
-  const visibleSubs = useMemo(() => {
-    const q = subTeamQuery.trim().toLowerCase();
-    return submissions.filter((s) => {
-      if (subProbFilter !== "ALL" && s.problemLetter !== subProbFilter) return false;
-      if (subVerdictFilter !== "ALL" && s.verdict !== subVerdictFilter) return false;
-      if (q) {
-        const hay = [s.teamName, s.lab, s.seat].filter(Boolean).join(" ").toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [submissions, subProbFilter, subVerdictFilter, subTeamQuery]);
-
-  const syncedTeams = useMemo(() => teams.filter((t) => Boolean(t.domjudgeTeamId)), [teams]);
-
-  function notify(res: { ok: boolean; message?: string; error?: string }) {
-    setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Done.") : (res.error ?? "Failed.") });
+    void commitManualVerdict(sub, stagedVerdict);
   }
 
-  function handleClaim(clarificationId: string, openReply = false) {
-    start(async () => {
-      try {
-        const res = await claimClarificationAction(contest.slug, clarificationId);
-        notify(res);
-        if (res.ok && openReply) setReplyingId(clarificationId);
-        await fetchLive();
-      } catch (err) {
-        notify({ ok: false, error: err instanceof Error ? err.message : "Failed to claim clarification." });
+  async function executeSendClarification(payload: {
+    text: string;
+    broadcast: boolean;
+    replyToId?: string | null;
+    toTeamDjId?: string | null;
+    problemId?: string | null;
+  }) {
+    const fd = new FormData();
+    fd.set("text", payload.text);
+    if (payload.broadcast) fd.set("broadcast", "1");
+    if (payload.replyToId) fd.set("replyToId", payload.replyToId);
+    if (payload.toTeamDjId) fd.set("toTeamDjId", payload.toTeamDjId);
+    if (payload.problemId) fd.set("problemId", payload.problemId);
+
+    startTransition(async () => {
+      const res = await sendJudgeClarificationAction(contest.slug, fd);
+      notify(res);
+      if (res.ok) {
+        setReplyText("");
+        setReplyBroadcast(false);
+        setComposeText("");
+        setShowComposeModal(false);
+        setPendingBroadcastConfirm(null);
+        void fetchLive();
       }
     });
   }
 
-  function handleRelease(clarificationId: string) {
-    start(async () => {
-      try {
-        const res = await releaseClarificationAction(contest.slug, clarificationId);
-        notify(res);
-        if (res.ok && replyingId === clarificationId) setReplyingId(null);
-        await fetchLive();
-      } catch (err) {
-        notify({ ok: false, error: err instanceof Error ? err.message : "Failed to release clarification." });
+  async function executePromoteAnnouncement(payload: {
+    text: string;
+    severity: "info" | "warning" | "urgent";
+    clarificationId?: string | null;
+    problemId?: string | null;
+  }) {
+    startTransition(async () => {
+      const res = await promoteClarificationToAnnouncementAction(contest.slug, payload);
+      notify(res);
+      if (res.ok) {
+        setPendingBroadcastConfirm(null);
+        setReplyText("");
+        void fetchLive();
       }
     });
   }
+
+  async function handleToggleIdeRestriction(key: keyof IdeContestRestrictions) {
+    const next = { ...ideRestrictions, [key]: !ideRestrictions[key] };
+    setIdeRestrictions(next);
+    setSavingLocks(true);
+    try {
+      const res = await updateJudgeIdeRestrictionsAction(contest.slug, next);
+      notify(res);
+      if (res.ok) setIdeRestrictions(res.restrictions);
+      else setIdeRestrictions(ideRestrictions);
+    } finally {
+      setSavingLocks(false);
+    }
+  }
+
+  const syncedAgoSec = Math.max(0, Math.round((serverNowMs - lastSyncedAtMs) / 1000));
+  const activeProblemAlerts = problemHealth.filter((p) => p.anomaly !== null);
+
+  // Hoisted derived values for the active right-pane item (avoids IIFEs in JSX)
+  const sub = activeItem?.kind === "submission" ? activeItem.sub : null;
+  const subDesk = sub ? formatDesk(sub.lab, sub.seat) : null;
+  const autoVerdict = sub ? (inspection?.judgement?.verdict ?? sub.autoVerdict).toUpperCase() : "";
+  const publishedVerdict = sub ? (inspection?.manualReview?.verdict ?? sub.manualVerdict ?? null) : null;
+  const autoSelectable = MANUAL_VERDICTS.includes(autoVerdict as IcpcManualVerdict)
+    ? (autoVerdict as IcpcManualVerdict)
+    : null;
+  const runs = inspection?.runs ?? [];
+  const tcs = inspection?.packageTestcases ?? [];
+  const tcByOrd = new Map(tcs.map((tc) => [tc.ordinal, tc]));
+  const selectedRun = runs.find((r) => r.ordinal === selectedOrdinal) ?? null;
+  const selectedTc = selectedOrdinal != null ? (tcByOrd.get(selectedOrdinal) ?? null) : null;
+  const activeOut = selectedOrdinal != null ? (runOutputs[selectedOrdinal] ?? null) : null;
+  const noteUnchanged = sub
+    ? verdictNote.trim() === (inspection?.manualReview?.note ?? sub.manualNote ?? "").trim()
+    : true;
+  const alreadyPublishedSame = Boolean(publishedVerdict && stagedVerdict === publishedVerdict && noteUnchanged);
+
+  const thread = activeItem?.kind === "clarification" ? activeItem.thread : null;
+  const teamName = thread ? clarTeamLabel(thread) : "";
+  const clarDesk = thread
+    ? formatDesk(thread.fromTeamLab ?? thread.toTeamLab, thread.fromTeamSeat ?? thread.toTeamSeat)
+    : null;
+  const needsReply = thread ? clarNeedsReply(thread) : false;
+  const claimedByMe = Boolean(thread && thread.claimedByUserId === currentUserId);
+  const claimedByOther = Boolean(thread && thread.claimedByUserId && !claimedByMe);
+  const matchedProblem = thread ? problems.find((p) => p.letter === thread.problemLetter) : undefined;
+  const targetTeamDjId = thread ? (thread.fromTeamDjId ?? thread.toTeamDjId) : null;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="font-term text-xs uppercase tracking-wider text-acm-dark">ICPC JUDGE CONSOLE</p>
+    <div className="space-y-3">
+      {/* Slim, Role-Isolated Judge Command Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5 shadow-hard">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <h1 className="font-pixel text-xs sm:text-sm text-title truncate">{contest.title}</h1>
+          <span className="border border-line/30 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-ink/80">
+            {isHybrid ? "Hybrid Judging" : "Auto Judging"}
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink/70">
             <span
-              className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                liveStatus === "error" || domjudgeHealth.pressure === "critical"
-                  ? "border-signal bg-signal/15 text-signal"
-                  : domjudgeHealth.pressure === "tight"
-                    ? "border-amber bg-amber/20 text-ink"
-                    : "border-acm/60 bg-acm/10 text-acm-dark"
+              className={`h-2 w-2 rounded-full ${
+                domjudgeError || !domjudgeHealth.ok
+                  ? "bg-signal"
+                  : syncing
+                    ? "bg-amber animate-pulse"
+                    : "bg-emerald-500"
               }`}
-            >
-              {liveStatus === "error" ? "● RETRYING" : "● LIVE"}
-            </span>
-            {isHybrid && (
-              <span className="border border-amber bg-amber/20 px-2 py-0.5 font-mono text-[11px] font-bold text-ink">
-                HYBRID: AUTOTEST + MANUAL VERDICT
-              </span>
-            )}
-            {domjudgeHealth.configured && (
-              <>
-                <span
-                  className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                    domjudgeHealth.hostsOk && domjudgeHealth.activeJudgehosts === 0
-                      ? "border-signal bg-signal/15 text-signal"
-                      : "border-line/40 bg-surface text-ink/80"
-                  }`}
-                >
-                  HOSTS: {domjudgeHealth.activeJudgehosts}/{domjudgeHealth.totalJudgehosts}
-                </span>
-                <span
-                  className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                    domjudgeHealth.pendingSubmissions >= 20 || domjudgeHealth.oldestPendingSec >= 60
-                      ? "border-signal bg-signal/15 text-signal animate-pulse"
-                      : domjudgeHealth.pendingSubmissions >= 8 || domjudgeHealth.oldestPendingSec >= 20
-                        ? "border-amber bg-amber/20 text-ink"
-                        : "border-line/40 bg-surface text-ink/80"
-                  }`}
-                >
-                  QUEUE: {domjudgeHealth.pendingSubmissions}
-                  {domjudgeHealth.pendingSubmissions > 0 && domjudgeHealth.oldestPendingSec > 0
-                    ? ` (${domjudgeHealth.oldestPendingSec}s)`
-                    : ""}
-                </span>
-              </>
-            )}
-          </div>
-          <h1 className="font-pixel text-lg text-title sm:text-xl">{contest.title}</h1>
+            />
+            {domjudgeError
+              ? "DOMjudge offline"
+              : `${domjudgeHealth.activeJudgehosts}/${domjudgeHealth.totalJudgehosts} hosts · ${syncedAgoSec < 2 ? "live" : `${syncedAgoSec}s ago`}`}
+          </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={cycleSubAlertMode}
-            title="Cycle new-submission notifications (All / Awaiting Review / Off)"
-            className={`btn text-xs ${
-              subAlertMode === "off"
-                ? "btn-ghost text-ink/60"
-                : "border-acm bg-acm/10 text-title font-bold"
-            }`}
+            onClick={() => setShowComposeModal(true)}
+            className="btn btn-primary text-xs"
           >
-            {subAlertMode === "off"
-              ? "🔕 SUB ALERTS: OFF"
-              : subAlertMode === "review"
-                ? "🔔 SUB ALERTS: REVIEW"
-                : "🔔 SUB ALERTS: ALL"}
+            + Message / Broadcast
           </button>
           <button
             type="button"
@@ -626,1075 +773,967 @@ export function JudgeConsoleClient({
                 // ignore
               }
             }}
-            title={soundEnabled ? "Mute judge chime" : "Enable judge chime"}
-            className="btn btn-ghost text-xs px-2"
+            title={soundEnabled ? "Mute new-item chime" : "Enable new-item chime"}
+            className="btn btn-ghost text-xs px-2.5"
           >
             {soundEnabled ? "🔊" : "🔇"}
           </button>
-          <button type="button" onClick={() => void fetchLive()} className="btn btn-ghost text-xs">
-            ⟳ SYNC
+          <button
+            type="button"
+            onClick={() => void fetchLive()}
+            disabled={syncing}
+            className="btn btn-ghost text-xs"
+          >
+            {syncing ? "Syncing…" : "⟳ Sync"}
           </button>
+
           <div className="relative">
             <button
               type="button"
               onClick={() => setShowToolsMenu((v) => !v)}
-              className={`btn text-xs ${showToolsMenu || showRestrictions || showPushSettings ? "btn-primary" : "btn-ghost"}`}
+              className="btn btn-ghost text-xs"
             >
-              ⚙ TOOLS{unclaimedBalloons > 0 && canBalloons ? ` (${unclaimedBalloons}🎈)` : ""} ▾
+              Tools ▾
             </button>
             {showToolsMenu && (
-              <div className="absolute right-0 z-30 mt-1.5 w-56 border-2 border-line bg-paper p-2 shadow-hard space-y-1">
+              <div className="absolute right-0 z-30 mt-1.5 w-52 border-2 border-line bg-surface p-1.5 shadow-hard space-y-0.5 font-mono text-xs">
                 <button
                   type="button"
                   onClick={() => {
-                    setShowRestrictions((v) => !v);
+                    setShowIdeLocks((v) => !v);
                     setShowToolsMenu(false);
                   }}
-                  className="flex w-full items-center justify-between px-2.5 py-1.5 text-left font-mono text-xs hover:bg-panel"
+                  className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-panel"
                 >
                   <span>IDE Locks</span>
-                  <span className="text-ink/65">
-                    {IDE_RESTRICTION_OPTIONS.filter((o) => ideRestrictions[o.key]).length} active
+                  <span className="text-ink/60">
+                    {IDE_RESTRICTION_OPTIONS.filter((o) => ideRestrictions[o.key]).length}
                   </span>
                 </button>
                 {pushPublicKey && (
                   <button
                     type="button"
                     onClick={() => {
-                      setShowPushSettings((v) => !v);
+                      setShowPushPanel((v) => !v);
                       setShowToolsMenu(false);
                     }}
-                    className="flex w-full items-center justify-between px-2.5 py-1.5 text-left font-mono text-xs hover:bg-panel"
+                    className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-panel"
                   >
                     <span>Push Alerts</span>
-                    <span className="text-ink/65">{showPushSettings ? "ON" : "CFG"}</span>
                   </button>
                 )}
+                <Link
+                  href={`/icpc/${contest.slug}/scoreboard`}
+                  target="_blank"
+                  className="block px-2.5 py-1.5 hover:bg-panel"
+                  onClick={() => setShowToolsMenu(false)}
+                >
+                  Scoreboard ↗
+                </Link>
                 {canBalloons && (
                   <Link
                     href={`/icpc/${contest.slug}/balloons`}
+                    className="flex items-center justify-between px-2.5 py-1.5 hover:bg-panel"
                     onClick={() => setShowToolsMenu(false)}
-                    className="flex w-full items-center justify-between px-2.5 py-1.5 font-mono text-xs hover:bg-panel"
                   >
-                    <span>Balloon Queue</span>
+                    <span>Balloons</span>
                     {unclaimedBalloons > 0 && (
-                      <span className="border border-amber bg-amber/20 px-1.5 text-[10px] font-bold">
-                        {unclaimedBalloons}!
-                      </span>
+                      <span className="font-bold text-amber">{unclaimedBalloons}</span>
                     )}
                   </Link>
                 )}
                 {canManage && (
                   <Link
                     href={`/icpc/${contest.slug}/admin`}
+                    className="block border-t border-line/15 pt-1.5 px-2.5 py-1.5 text-ink/75 hover:bg-panel"
                     onClick={() => setShowToolsMenu(false)}
-                    className="flex w-full items-center justify-between px-2.5 py-1.5 font-mono text-xs hover:bg-panel"
                   >
-                    <span>Admin Studio</span>
-                    <span className="text-ink/65">↗</span>
+                    Admin Studio →
                   </Link>
                 )}
               </div>
             )}
           </div>
         </div>
-      </div>
+      </header>
 
-      {showRestrictions && (
-        <div className="border-2 border-line bg-panel p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="font-mono text-xs font-bold uppercase text-title">
-                PXL IDE CONTEST MODE RESTRICTIONS
-              </p>
-              <p className="font-term text-sm text-ink/75">
-                Choose which features are disabled for contestants in PXL IDE. Changes take effect on their next poll.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={savingRestrictions}
-              onClick={async () => {
-                setSavingRestrictions(true);
-                try {
-                  const res = await updateJudgeIdeRestrictionsAction(contest.slug, ideRestrictions);
-                  if (res.ok) {
-                    setIdeRestrictions(res.restrictions);
-                    setFlash({ ok: true, text: res.message });
-                    void fetchLive();
-                  } else {
-                    setFlash({ ok: false, text: res.error });
-                  }
-                } finally {
-                  setSavingRestrictions(false);
-                }
-              }}
-              className="btn btn-primary text-xs"
-            >
-              {savingRestrictions ? "SAVING…" : "SAVE IDE LOCKS"}
+      {/* Collapsible Secondary Panels (IDE Locks / Push / Alerts) */}
+      {showIdeLocks && (
+        <div className="border border-line/30 bg-surface p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-xs font-bold uppercase text-title">PXL IDE Contest Locks</span>
+            <button type="button" onClick={() => setShowIdeLocks(false)} className="font-mono text-xs underline text-ink/70">
+              Close
             </button>
           </div>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {IDE_RESTRICTION_OPTIONS.map((opt) => (
-              <label
-                key={opt.key}
-                className="flex items-start gap-2 border border-line/35 bg-surface p-2 text-xs cursor-pointer"
-              >
+              <label key={opt.key} className="flex items-center gap-2 border border-line/15 bg-panel/50 px-2.5 py-1.5 text-xs">
                 <input
                   type="checkbox"
-                  checked={ideRestrictions[opt.key]}
-                  onChange={(e) =>
-                    setIdeRestrictions((prev) => ({ ...prev, [opt.key]: e.target.checked }))
-                  }
-                  className="mt-0.5 h-4 w-4 accent-signal"
+                  disabled={savingLocks}
+                  checked={Boolean(ideRestrictions[opt.key])}
+                  onChange={() => void handleToggleIdeRestriction(opt.key)}
+                  className="h-3.5 w-3.5 accent-acm"
                 />
-                <span>
-                  <strong className="font-mono text-title">{opt.label}</strong>
-                  <span className="block text-ink/70">{opt.hint}</span>
-                </span>
+                <span>{opt.label}</span>
               </label>
             ))}
           </div>
         </div>
       )}
 
-      {showPushSettings && pushPublicKey && <PushToggle publicKey={pushPublicKey} />}
-
-      {/* Live DOMjudge Health / Stuck Queue / Capacity Alert Banner */}
-      {backlog.shouldAlert && (
-        <div
-          role="alert"
-          className={`flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 font-mono text-xs ${
-            backlog.isBulkAlert
-              ? "border-rose-500 bg-rose-500/15 text-ink"
-              : "border-amber-500 bg-amber-500/15 text-ink"
-          }`}
-        >
-          <div className="space-y-0.5">
-            <p className={`font-bold ${backlog.isBulkAlert ? "text-rose-700 dark:text-rose-300" : "text-amber-800 dark:text-amber-200"}`}>
-              {backlog.isBulkAlert
-                ? `🚨 QUEUE BACKLOG ALERT — ${backlog.totalCount} items waiting for judge action`
-                : `⏳ STALE QUEUE ITEM — oldest waiting ${formatWaitDuration(backlog.oldestWaitMs)}`}
-            </p>
-            <p className="text-[11px] text-ink/80">
-              {backlog.awaitingCount} submission{backlog.awaitingCount === 1 ? "" : "s"} awaiting review ·{" "}
-              {backlog.unclaimedCount} unclaimed clarification{backlog.unclaimedCount === 1 ? "" : "s"}
-              {backlog.oldestWaitMs > 0 ? ` · oldest waiting ${formatWaitDuration(backlog.oldestWaitMs)}` : ""}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {backlog.oldestSubmissionId && (
-              <a
-                href={`/icpc/${encodeURIComponent(contest.slug)}/submissions/${encodeURIComponent(backlog.oldestSubmissionId)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="border-2 border-line bg-emerald-600 px-3 py-1 font-bold text-white hover:bg-emerald-500"
-              >
-                Inspect Oldest Submission ↗
-              </a>
-            )}
-            {backlog.unclaimedCount > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTab("clarifications");
-                  setClarFilter("unanswered");
-                }}
-                className="border-2 border-line bg-amber-500 px-3 py-1 font-bold text-navy hover:brightness-105"
-              >
-                View Unclaimed Clars ({backlog.unclaimedCount}) →
-              </button>
-            )}
-          </div>
+      {showPushPanel && pushPublicKey && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border border-line/30 bg-surface p-3">
+          <PushToggle publicKey={pushPublicKey} />
+          <button type="button" onClick={() => setShowPushPanel(false)} className="font-mono text-xs underline text-ink/70">
+            Close
+          </button>
         </div>
       )}
 
-      <DomjudgeOpsAlertsBanner
-        alerts={domjudgeHealth.alerts}
-        adminHref={canManage ? `/icpc/${contest.slug}/admin` : undefined}
-      />
-
-      {/* Collapsible Problem Health & Anomaly Strip */}
-      {problemHealth.length > 0 && (
-        <div className="border-2 border-line/40 bg-panel px-4 py-2.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setShowProblemHealth((v) => !v)}
-              className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase text-ink/75 hover:text-title"
-            >
-              <span>{showProblemHealth ? "▾" : "▸"}</span>
-              <span>Problem Health ({problemHealth.length} problems)</span>
-            </button>
-            <div className="flex items-center gap-2">
-              {problemHealth.some((p) => p.anomaly) && (
-                <span className="border border-signal bg-signal/15 px-2 py-0.5 font-mono text-[10px] font-bold text-signal">
-                  ⚠ {problemHealth.filter((p) => p.anomaly).length} ANOMALY DETECTED
-                </span>
-              )}
-              {!showProblemHealth && (
-                <span className="font-mono text-[10px] text-ink/60">
-                  Click to expand &amp; filter by problem
-                </span>
-              )}
-            </div>
-          </div>
-          {showProblemHealth && (
-            <>
-              <div className="flex flex-wrap gap-1.5">
-                {problemHealth.map((p) => (
-                  <button
-                    key={p.letter}
-                    type="button"
-                    onClick={() => {
-                      setTab("submissions");
-                      setSubProbFilter(p.letter);
-                      setSubVerdictFilter("ALL");
-                      setSubTeamQuery("");
-                    }}
-                    title={
-                      p.anomaly
-                        ? `Problem ${p.letter} (${p.title}): ${p.anomaly}`
-                        : `Problem ${p.letter} (${p.title}): ${p.acCount} AC / ${p.totalSubmissions} subs (${p.acRatePct}%) · ${p.uniqueTeamsSolved}/${p.uniqueTeamsAttempted} teams solved`
-                    }
-                    className={`border px-2 py-1 font-mono text-xs transition-colors ${
-                      p.anomaly
-                        ? "border-signal bg-signal/15 text-signal font-bold"
-                        : p.acCount > 0
-                          ? "border-acm/50 bg-acm/10 text-ink hover:border-line"
-                          : "border-line/40 bg-surface text-ink/75 hover:border-line"
-                    }`}
-                  >
-                    <span className="font-bold">{p.letter}</span>:{" "}
-                    <span>
-                      {p.acCount}/{p.totalSubmissions}
-                    </span>
-                    {p.pendingCount > 0 && <span className="ml-1 text-amber">({p.pendingCount}⏳)</span>}
-                    {p.anomaly && <span className="ml-1">⚠</span>}
-                  </button>
-                ))}
-              </div>
-              {problemHealth.some((p) => p.anomaly) && (
-                <div className="space-y-1 pt-1">
-                  {problemHealth
-                    .filter((p) => p.anomaly)
-                    .map((p) => (
-                      <p key={p.letter} className="font-mono text-[11px] text-signal">
-                        ⚠ <strong>Problem {p.letter}:</strong> {p.anomaly}
-                      </p>
-                    ))}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Persistent Unclaimed Clarification Alert — stays visible until someone takes every waiting question */}
-      {unclaimedThreads.length > 0 && (
-        <div
-          role="alert"
-          className="border-2 border-amber bg-amber/15 px-4 py-3 shadow-hard space-y-2"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="font-mono text-xs font-black uppercase text-title">
-              🚨 {unclaimedThreads.length} UNCLAIMED CLARIFICATION{unclaimedThreads.length === 1 ? "" : "S"} WAITING FOR A JUDGE
-            </p>
-            {tab !== "clarifications" && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTab("clarifications");
-                  setClarFilter("unanswered");
-                  setClarProbFilter("ALL");
-                  setClarQuery("");
-                }}
-                className="btn btn-primary text-xs"
-              >
-                VIEW CLARIFICATIONS
-              </button>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            {unclaimedThreads.slice(0, 3).map((t) => {
-              const desk = formatDeskLabel(t.fromTeamLab, t.fromTeamSeat);
-              const wait = formatWaitingAge(t.time, serverNowMs);
-              return (
-                <div
-                  key={t.id}
-                  className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-1.5"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5 font-term text-sm min-w-0 max-w-2xl">
-                    {t.fromTeamId ? (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTeamId(t.fromTeamId)}
-                        className="font-bold text-title hover:text-acm-dark hover:underline shrink-0"
-                      >
-                        {t.fromTeamName}
-                      </button>
-                    ) : (
-                      <strong className="shrink-0">{t.fromTeamName}</strong>
-                    )}
-                    {desk && (
-                      <span className="border border-line/40 bg-surface px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink shrink-0">
-                        📍 {desk}
-                      </span>
-                    )}
-                    {wait && (
-                      <span
-                        className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold shrink-0 ${
-                          wait.severity === "urgent"
-                            ? "border-signal bg-signal/15 text-signal"
-                            : wait.severity === "warn"
-                              ? "border-amber bg-amber/20 text-ink"
-                              : "border-line/30 bg-surface text-ink/70"
-                        }`}
-                      >
-                        ⏱ {wait.label}
-                      </span>
-                    )}
-                    <span className="truncate">
-                      {t.problemLetter ? `(Prob ${t.problemLetter})` : "(General)"}: {t.text}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={pending}
-                    onClick={() => {
-                      setTab("clarifications");
-                      setClarFilter("unanswered");
-                      setClarProbFilter("ALL");
-                      setClarQuery("");
-                      setReplyDraft("");
-                      handleClaim(t.id, true);
-                    }}
-                    className="border-2 border-line bg-acm px-2.5 py-0.5 font-mono text-[11px] font-bold text-white hover:brightness-110 shrink-0"
-                  >
-                    ✋ TAKE &amp; REPLY
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {domjudgeError && domjudgeHealth.alerts.length === 0 && (
-        <div className="border-2 border-signal bg-signal/10 px-4 py-3 font-term text-base text-signal">
-          <strong>DOMjudge unavailable:</strong> {domjudgeError}
+      {(domjudgeError || activeProblemAlerts.length > 0) && (
+        <div className="border-2 border-signal bg-signal/10 px-3.5 py-2 font-mono text-xs text-signal flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {domjudgeError
+              ? `DOMjudge warning: ${domjudgeError}`
+              : `Problem health alert: ${activeProblemAlerts.map((p) => `Problem ${p.letter} (${p.acCount}/${p.totalSubmissions} AC)`).join(" · ")}`}
+          </span>
         </div>
       )}
 
       {flash && (
         <div
-          className={`flex items-center justify-between border-2 px-4 py-2.5 font-term text-base ${
-            flash.ok ? "border-acm bg-acm/10 text-acm-dark" : "border-signal bg-signal/10 text-signal"
+          className={`flex items-center justify-between gap-2 border px-3.5 py-2 font-mono text-xs ${
+            flash.ok ? "border-emerald-600/50 bg-emerald-500/10 text-ink" : "border-signal bg-signal/10 text-signal"
           }`}
         >
           <span>{flash.text}</span>
-          <button type="button" onClick={() => setFlash(null)} className="font-mono text-xs underline">
-            OK
+          <button type="button" onClick={() => setFlash(null)} className="underline">
+            Dismiss
           </button>
         </div>
       )}
 
-      {/* Main Console Tabs */}
-      <div className="flex flex-wrap gap-2 border-b-2 border-line/40 pb-2">
-        <button
-          type="button"
-          onClick={() => setTab("clarifications")}
-          className={`border-2 px-4 py-2 font-term text-base font-semibold ${
-            tab === "clarifications"
-              ? "border-line bg-acm text-white shadow-hard"
-              : unclaimedThreads.length > 0
-                ? "border-amber bg-amber/20 text-ink animate-pulse"
-                : "border-line/40 bg-panel"
-          }`}
-        >
-          Clarifications &amp; Broadcasts ({unansweredCount} pending
-          {unclaimedThreads.length > 0 ? ` · ${unclaimedThreads.length} unclaimed` : ""})
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("submissions")}
-          className={`border-2 px-4 py-2 font-term text-base font-semibold ${
-            tab === "submissions"
-              ? "border-line bg-acm text-white shadow-hard"
-              : newSubIds.size > 0
-                ? "border-acm bg-acm/15 text-title"
-                : "border-line/40 bg-panel"
-          }`}
-        >
-          Live Submissions ({submissions.length}
-          {isHybrid && awaitingReviewCount > 0 ? ` · ${awaitingReviewCount} to review` : ""})
-          {newSubIds.size > 0 && (
-            <span className="ml-2 border border-line bg-phosphor px-1.5 py-0.5 font-mono text-[10px] font-black text-console">
-              +{newSubIds.size} NEW
-            </span>
-          )}
-        </button>
-      </div>
-
-      {tab === "clarifications" && (
-        <div className="grid gap-6 lg:grid-cols-3">
-          {/* Broadcast / Direct Team Message Composer */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const form = e.currentTarget;
-              const fd = new FormData(form);
-              if (composerMode === "broadcast") {
-                fd.set("broadcast", "1");
-                fd.delete("toTeamDjId");
-              } else {
-                fd.delete("broadcast");
-                fd.set("toTeamDjId", directTeamDjId);
-              }
-              start(async () => {
-                try {
-                  const res = await sendJudgeClarificationAction(contest.slug, fd);
-                  notify(res);
-                  if (res.ok) {
-                    form.reset();
-                    await fetchLive();
-                  }
-                } catch (err) {
-                  notify({ ok: false, error: err instanceof Error ? err.message : "Failed to send message." });
-                }
-              });
-            }}
-            className={`border-2 p-5 space-y-3 h-fit ${
-              composerMode === "broadcast" ? "border-amber bg-amber/10" : "border-acm bg-acm/5"
-            }`}
-          >
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => setComposerMode("broadcast")}
-                className={`border px-2 py-1 font-mono text-[11px] font-bold ${
-                  composerMode === "broadcast"
-                    ? "border-line bg-amber text-console"
-                    : "border-line/40 bg-surface text-ink/75"
-                }`}
-              >
-                📢 BROADCAST ALL
-              </button>
-              <button
-                type="button"
-                onClick={() => setComposerMode("direct")}
-                className={`border px-2 py-1 font-mono text-[11px] font-bold ${
-                  composerMode === "direct"
-                    ? "border-line bg-acm text-white"
-                    : "border-line/40 bg-surface text-ink/75"
-                }`}
-              >
-                💬 DIRECT TEAM
-              </button>
-            </div>
-
-            <h2 className="font-pixel text-xs text-title">
-              {composerMode === "broadcast" ? "📢 BROADCAST TO ALL TEAMS" : "💬 DIRECT MESSAGE 1 TEAM"}
-            </h2>
-            <p className="font-term text-sm text-ink/75">
-              {composerMode === "broadcast"
-                ? "Appears immediately in every team's PXL IDE Clarifications drawer and Contest Hub."
-                : "Send a private clarification directly to a specific team's desk without waiting for them to ask."}
-            </p>
-
-            {composerMode === "direct" && (
-              <select
-                value={directTeamDjId}
-                onChange={(e) => setDirectTeamDjId(e.target.value)}
-                required
-                className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
-              >
-                <option value="">Select recipient team…</option>
-                {syncedTeams.map((t) => {
-                  const desk = formatDeskLabel(t.lab, t.seat);
-                  return (
-                    <option key={t.id} value={t.domjudgeTeamId!}>
-                      {t.name}
-                      {desk ? ` (${desk})` : ""}
-                    </option>
-                  );
-                })}
-              </select>
-            )}
-
-            <select name="problemId" className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base">
-              <option value="">General Contest Announcement</option>
-              {problems.map((p) => (
-                <option key={p.id} value={p.id}>
-                  Problem {p.letter}: {p.title}
-                </option>
-              ))}
-            </select>
-            <textarea
-              name="text"
-              required
-              rows={4}
-              placeholder={
-                composerMode === "broadcast"
-                  ? "e.g. Problem C constraints clarified: N <= 2e5."
-                  : "e.g. Please check your compiler settings or raise your hand for a proctor."
-              }
-              className="w-full border-2 border-line bg-surface p-3 font-term text-base"
-            />
-            <button
-              type="submit"
-              disabled={pending || (composerMode === "direct" && !directTeamDjId)}
-              className="btn btn-primary w-full"
-            >
-              {pending
-                ? "SENDING…"
-                : composerMode === "broadcast"
-                  ? "SEND BROADCAST"
-                  : "SEND TO TEAM"}
-            </button>
-          </form>
-
-          {/* Inbox (Q&A paired threads) */}
-          <div className="lg:col-span-2 space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
+      {/* Main Master-Detail Split Pane */}
+      <div className="grid gap-4 lg:grid-cols-[340px_1fr] lg:items-start">
+        {/* LEFT RAIL: Unified Action Queue */}
+        <aside className="flex flex-col border-2 border-line bg-panel lg:h-[calc(100vh-170px)] lg:sticky lg:top-4">
+          <div className="border-b border-line/20 p-2.5 space-y-2">
+            <div className="grid grid-cols-2 gap-1 font-mono text-[11px]">
               {(
                 [
-                  ["unanswered", `Unanswered (${unansweredCount})`],
-                  ["all", `All (${threads.length})`],
-                  ["broadcasts", `Broadcasts (${broadcastCount})`],
+                  { id: "action", label: `Needs Action (${counts.action})` },
+                  { id: "submissions", label: `Submissions (${counts.submissions})` },
+                  { id: "clarifications", label: `Clarifications (${counts.clarifications})` },
+                  { id: "all", label: `All (${counts.all})` },
                 ] as const
-              ).map(([id, label]) => (
+              ).map((pill) => (
                 <button
-                  key={id}
+                  key={pill.id}
                   type="button"
-                  onClick={() => setClarFilter(id)}
-                  className={`border px-3 py-1 font-mono text-xs font-bold ${
-                    clarFilter === id ? "border-line bg-acm text-white" : "border-line/40 bg-panel"
+                  onClick={() => setQueueFilter(pill.id)}
+                  className={`border px-2 py-1 text-left font-semibold transition-colors ${
+                    queueFilter === pill.id
+                      ? "border-line bg-acm text-white"
+                      : "border-line/20 bg-surface text-ink/80 hover:border-line/50"
                   }`}
                 >
-                  {label}
+                  {pill.label}
                 </button>
               ))}
-              <select
-                value={clarProbFilter}
-                onChange={(e) => setClarProbFilter(e.target.value)}
-                className="border border-line/50 bg-surface px-2.5 py-1 font-mono text-xs"
-              >
-                <option value="ALL">All Problems</option>
-                <option value="GENERAL">General Only</option>
-                {problems.map((p) => (
-                  <option key={p.id} value={p.letter}>
-                    Problem {p.letter}
-                  </option>
-                ))}
-              </select>
-              <input
-                value={clarQuery}
-                onChange={(e) => setClarQuery(e.target.value)}
-                placeholder="Filter team, lab, seat, text…"
-                className="min-w-44 flex-1 border border-line/50 bg-surface px-2.5 py-1 font-term text-sm"
-              />
             </div>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter team, problem, #id… (J/K)"
+              className="w-full border border-line/30 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+            />
+          </div>
 
-            {visibleThreads.length === 0 ? (
-              <div className="border-2 border-line bg-panel p-6 text-center font-term text-base text-ink/70">
-                No clarifications in this view.
+          <div className="flex-1 overflow-y-auto divide-y divide-line/15">
+            {filteredQueue.length === 0 ? (
+              <div className="p-6 text-center space-y-1.5">
+                <p className="font-mono text-xs font-bold text-title">
+                  {queueFilter === "action" ? "Queue clear ✓" : "No matching items"}
+                </p>
+                <p className="text-xs text-ink/65">
+                  {queueFilter === "action"
+                    ? "No submissions awaiting review or open clarifications right now."
+                    : "Try clearing the search or switching filters."}
+                </p>
               </div>
             ) : (
-              <div className="space-y-3">
-                {visibleThreads.map((t) => {
-                  const isClaimedByMe = t.claimedByUserId === currentUserId;
-                  const isUnclaimedQuestion = t.kind === "question" && !t.answered && !t.claimedByUserId;
-                  const desk =
-                    t.kind === "question"
-                      ? formatDeskLabel(t.fromTeamLab, t.fromTeamSeat)
-                      : formatDeskLabel(t.toTeamLab, t.toTeamSeat);
-                  const linkedTeamId = t.kind === "question" ? t.fromTeamId : t.toTeamId;
-                  const wait = t.kind === "question" && !t.answered ? formatWaitingAge(t.time, serverNowMs) : null;
+              filteredQueue.map((item) => {
+                const isSelected = activeItem?.key === item.key;
+                if (item.kind === "submission") {
+                  const s = item.sub;
+                  const desk = formatDesk(s.lab, s.seat);
                   return (
-                    <div
-                      key={t.id}
-                      className={`border-2 p-4 space-y-3 ${
-                        isUnclaimedQuestion
-                          ? "border-amber bg-amber/5"
-                          : t.kind === "broadcast"
-                            ? "border-amber/70 bg-panel"
-                            : "border-line bg-panel"
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setSelectedKey(item.key)}
+                      className={`w-full px-3 py-2.5 text-left transition-colors ${
+                        isSelected
+                          ? "bg-acm/12 border-l-4 border-l-acm"
+                          : "bg-surface/60 hover:bg-surface"
                       }`}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-ink/70">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-ink">
-                            {t.kind === "question" ? (
-                              <>
-                                TEAM:{" "}
-                                {linkedTeamId ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedTeamId(linkedTeamId)}
-                                    className="text-title underline decoration-acm/60 hover:text-acm-dark"
-                                  >
-                                    {t.fromTeamName ?? "Team"}
-                                  </button>
-                                ) : (
-                                  (t.fromTeamName ?? "Team")
-                                )}
-                              </>
-                            ) : t.toTeamName ? (
-                              <>
-                                💬 JUDGE →{" "}
-                                {linkedTeamId ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedTeamId(linkedTeamId)}
-                                    className="text-title underline decoration-acm/60 hover:text-acm-dark"
-                                  >
-                                    {t.toTeamName}
-                                  </button>
-                                ) : (
-                                  t.toTeamName
-                                )}
-                              </>
-                            ) : (
-                              "📢 JUDGE BROADCAST"
-                            )}
-                            {t.problemLetter ? ` · Problem ${t.problemLetter}` : " · General"}
-                          </span>
-                          {desk && (
-                            <span className="border border-line/50 bg-surface px-1.5 py-0.5 text-[10px] font-bold text-ink">
-                              📍 {desk}
-                            </span>
-                          )}
-                          {wait && (
-                            <span
-                              className={`border px-1.5 py-0.5 text-[10px] font-bold ${
-                                wait.severity === "urgent"
-                                  ? "border-signal bg-signal/15 text-signal"
-                                  : wait.severity === "warn"
-                                    ? "border-amber bg-amber/20 text-ink"
-                                    : "border-line/40 bg-surface text-ink/75"
-                              }`}
-                            >
-                              ⏱ {wait.label} waiting
-                            </span>
-                          )}
-                          {t.kind === "question" && !t.answered && !t.claimedByUserId && (
-                            <span className="border border-amber bg-amber/20 px-1.5 py-0.5 text-[10px] font-black text-ink">
-                              UNCLAIMED
-                            </span>
-                          )}
-                          {t.kind === "question" && !t.answered && t.claimedByName && (
-                            <span
-                              className={`border px-1.5 py-0.5 text-[10px] font-bold ${
-                                isClaimedByMe
-                                  ? "border-acm bg-acm/15 text-acm-dark"
-                                  : "border-sky bg-sky/20 text-ink"
-                              }`}
-                            >
-                              👤 {isClaimedByMe ? "You are handling this" : `Handling: ${t.claimedByName}`}
-                            </span>
-                          )}
-                          {t.kind === "question" && t.answered && (
-                            <span className="border border-acm/60 bg-acm/10 px-1.5 py-0.5 text-[10px] font-bold text-acm-dark">
-                              ✓ ANSWERED{t.claimedByName ? ` · ${t.claimedByName}` : ""}
-                            </span>
-                          )}
-                        </div>
-                        <span>{t.contestTime}</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-bold text-title truncate">
+                          #{s.id} · Prob {s.problemLetter}
+                        </span>
+                        <span
+                          className={`shrink-0 border px-1.5 py-0.5 font-mono text-[10px] font-bold ${judgeVerdictBadgeClass(s.verdict)}`}
+                        >
+                          {s.verdict === "AWAITING_REVIEW" ? "AWAITING" : s.verdict}
+                        </span>
                       </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11px] text-ink/75">
+                        <span className="truncate">{s.teamName}</span>
+                        <span className="shrink-0 text-ink/55">{s.contestTime}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-ink/55">
+                        <span>{desk ?? s.language}</span>
+                        {isHybrid && (
+                          <span>Auto: {s.autoVerdict}</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                }
 
-                      <p className="whitespace-pre-wrap font-term text-base">{t.text}</p>
+                const t = item.thread;
+                const desk = formatDesk(t.fromTeamLab ?? t.toTeamLab, t.fromTeamSeat ?? t.toTeamSeat);
+                const needsReply = clarNeedsReply(t);
+                const claimedByMe = t.claimedByUserId === currentUserId;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setSelectedKey(item.key)}
+                    className={`w-full px-3 py-2.5 text-left transition-colors ${
+                      isSelected
+                        ? "bg-acm/12 border-l-4 border-l-acm"
+                        : "bg-surface/60 hover:bg-surface"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold text-title truncate">
+                        {t.problemLetter ? `Clar · Prob ${t.problemLetter}` : "Clar · General"}
+                      </span>
+                      <span
+                        className={`shrink-0 border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                          !needsReply
+                            ? "border-line/30 bg-panel text-ink/65"
+                            : claimedByMe
+                              ? "border-acm bg-acm/15 text-acm-dark"
+                              : t.claimedByUserId
+                                ? "border-line/40 bg-surface text-ink/75"
+                                : "border-amber bg-amber text-console"
+                        }`}
+                      >
+                        {!needsReply
+                          ? t.kind === "broadcast"
+                            ? "BROADCAST"
+                            : "ANSWERED"
+                          : claimedByMe
+                            ? "YOURS"
+                            : t.claimedByUserId
+                              ? "CLAIMED"
+                              : "UNCLAIMED"}
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-xs text-ink/85">{t.text}</p>
+                    <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[10px] text-ink/55">
+                      <span className="truncate">
+                        {clarTeamLabel(t)}
+                        {desk ? ` (${desk})` : ""}
+                      </span>
+                      <span className="shrink-0">{formatAgeShort(t.time, serverNowMs)}</span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
 
-                      {/* Paired Judge Answer(s) inside the same card */}
-                      {t.replies.length > 0 && (
-                        <div className="space-y-2 border-l-4 border-acm bg-surface pl-3 py-2 pr-3">
-                          {t.replies.map((r) => (
-                            <div key={r.id} className="space-y-1">
-                              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink/70">
-                                <span className="font-bold text-acm-dark">
-                                  {r.isBroadcast
-                                    ? "📢 JUDGE ANSWER (BROADCAST TO ALL)"
-                                    : `💬 JUDGE ANSWER → ${r.toTeamName ?? t.fromTeamName ?? "Team"}`}
-                                </span>
-                                <span>{r.contestTime}</span>
+        {/* RIGHT WORKSPACE: Active Submission or Clarification */}
+        <main className="flex flex-col border-2 border-line bg-surface lg:min-h-[calc(100vh-170px)]">
+          {!activeItem ? (
+            <div className="flex flex-1 flex-col items-center justify-center p-10 text-center space-y-2">
+              <p className="font-mono text-sm font-bold text-title">Select an item from the queue</p>
+              <p className="text-xs text-ink/65">
+                Use <kbd className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono">J</kbd> /{" "}
+                <kbd className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono">K</kbd> to step through items.
+              </p>
+            </div>
+          ) : sub ? (
+            <div className="flex flex-1 flex-col">
+              {/* Case Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line/20 bg-panel/60 px-4 py-3">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-mono text-sm font-bold text-title">
+                      Submission #{sub.id} · Problem {sub.problemLetter}
+                    </h2>
+                    <span className={`border px-1.5 py-0.5 font-mono text-[11px] font-bold ${judgeVerdictBadgeClass(sub.verdict)}`}>
+                      {sub.verdict === "AWAITING_REVIEW" ? "AWAITING REVIEW" : sub.verdict}
+                    </span>
+                    <span className="border border-line/25 bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink/75">
+                      DOMjudge: <strong>{autoVerdict}</strong>
+                      {inspection?.judgement?.maxRunTimeMs != null ? ` · ${inspection.judgement.maxRunTimeMs}ms` : ""}
+                    </span>
+                  </div>
+                  <p className="font-mono text-xs text-ink/70">
+                    {sub.teamName}
+                    {subDesk ? ` (${subDesk})` : ""} · {sub.language} · {sub.contestTime}
+                  </p>
+                </div>
+                    <button
+                      type="button"
+                      disabled={inspectLoading}
+                      onClick={() => void loadSubmissionInspection(sub)}
+                      className="btn btn-ghost text-xs"
+                    >
+                      {inspectLoading ? "Loading…" : "⟳ Reload"}
+                    </button>
+                  </div>
+
+                  {/* Scrollable Inspection Body */}
+                  <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                    {verdictConflict && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 p-3 font-mono text-xs text-signal">
+                        <span>⚠ Conflict: {verdictConflict}</span>
+                        <button
+                          type="button"
+                          onClick={() => void loadSubmissionInspection(sub)}
+                          className="border border-signal bg-signal px-2.5 py-1 font-bold text-white"
+                        >
+                          Reload Latest
+                        </button>
+                      </div>
+                    )}
+
+                    {inspectError && (
+                      <div className="border border-signal bg-signal/10 p-3 font-mono text-xs text-signal">
+                        {inspectError}
+                      </div>
+                    )}
+
+                    {inspectLoading && !inspection ? (
+                      <p className="py-8 text-center font-mono text-xs text-ink/65">Loading source code &amp; testcase runs…</p>
+                    ) : inspection ? (
+                      <>
+                        {/* Testcase Strip + Side-by-Side I/O Preview */}
+                        {(runs.length > 0 || tcs.length > 0) && (
+                          <section className="space-y-2.5 border border-line/20 bg-panel/30 p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-mono text-xs font-bold uppercase text-title">
+                                Testcases ({runs.length || tcs.length})
+                              </span>
+                              {selectedOrdinal != null && (
+                                <button
+                                  type="button"
+                                  disabled={runningOrdinal === selectedOrdinal}
+                                  onClick={() => void runOnTestcase(inspection.submissionId, selectedOrdinal)}
+                                  className="border border-line/40 bg-surface px-2.5 py-0.5 font-mono text-[11px] font-semibold hover:border-acm"
+                                >
+                                  {runningOrdinal === selectedOrdinal
+                                    ? `Running #${selectedOrdinal}…`
+                                    : `Run Sandbox Preview on #${selectedOrdinal}`}
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5">
+                              {(runs.length > 0
+                                ? runs.map((r) => ({ ordinal: r.ordinal, verdict: r.verdict }))
+                                : tcs.map((tc) => ({ ordinal: tc.ordinal, verdict: autoVerdict === "CE" ? "CE" : "CASE" }))
+                              ).map((item) => (
+                                <button
+                                  key={item.ordinal}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedOrdinal(item.ordinal);
+                                    if (!runOutputs[item.ordinal]) {
+                                      void runOnTestcase(inspection.submissionId, item.ordinal);
+                                    }
+                                  }}
+                                  className={`border px-2 py-0.5 font-mono text-[11px] font-bold transition-colors ${judgeVerdictBadgeClass(item.verdict)} ${
+                                    selectedOrdinal === item.ordinal ? "ring-2 ring-acm" : "opacity-85 hover:opacity-100"
+                                  }`}
+                                >
+                                  #{item.ordinal} {item.verdict}
+                                </button>
+                              ))}
+                            </div>
+
+                            {selectedOrdinal != null && (
+                              <div className="space-y-2 pt-1">
+                                <p className="border border-amber/50 bg-amber/10 px-2.5 py-1.5 font-mono text-[11px] text-ink/85">
+                                  <strong>Sandbox Preview Only:</strong> Runs on Piston with exact text diff — does not use DOMjudge&apos;s custom checker or exact TL/ML. Trust DOMjudge&apos;s verdict ({selectedRun?.verdict ?? autoVerdict}) for special-judge or tight-TL problems.
+                                </p>
+                                {activeOut?.compileOutput && (
+                                  <div>
+                                    <p className="font-mono text-[11px] font-bold text-signal">Compiler Output</p>
+                                    <pre className="mt-1 max-h-40 overflow-auto border border-line/20 bg-surface p-2 font-mono text-[11px] whitespace-pre-wrap">
+                                      {activeOut.compileOutput}
+                                    </pre>
+                                  </div>
+                                )}
+                                <div className="grid gap-2 md:grid-cols-3">
+                                  <div>
+                                    <p className="font-mono text-[11px] font-semibold text-ink/70">Input (#{selectedOrdinal})</p>
+                                    <pre className="mt-1 max-h-48 overflow-auto border border-line/20 bg-surface p-2 font-mono text-[11px] whitespace-pre-wrap">
+                                      {selectedTc?.input ?? "(not cached)"}
+                                    </pre>
+                                  </div>
+                                  <div>
+                                    <p className="font-mono text-[11px] font-semibold text-ink/70">Expected Output</p>
+                                    <pre className="mt-1 max-h-48 overflow-auto border border-line/20 bg-surface p-2 font-mono text-[11px] whitespace-pre-wrap">
+                                      {selectedTc?.expectedOutput ?? "(not cached)"}
+                                    </pre>
+                                  </div>
+                                  <div>
+                                    <p className="font-mono text-[11px] font-semibold text-ink/70">
+                                      Sandbox Actual{activeOut?.runtimeMs != null ? ` (${activeOut.runtimeMs}ms)` : ""}
+                                    </p>
+                                    <pre className="mt-1 max-h-48 overflow-auto border border-line/20 bg-surface p-2 font-mono text-[11px] whitespace-pre-wrap">
+                                      {runningOrdinal === selectedOrdinal
+                                        ? "Running…"
+                                        : activeOut?.error
+                                          ? `Error: ${activeOut.error}`
+                                          : activeOut?.stdout || activeOut?.stderr || "(empty)"}
+                                    </pre>
+                                  </div>
+                                </div>
                               </div>
-                              <p className="whitespace-pre-wrap font-term text-base">{r.text}</p>
+                            )}
+                          </section>
+                        )}
+
+                        {/* Source Code */}
+                        <section className="space-y-2">
+                          <span className="font-mono text-xs font-bold uppercase text-title">
+                            Source Code ({inspection.files.length} file{inspection.files.length === 1 ? "" : "s"})
+                          </span>
+                          {inspection.files.map((f) => (
+                            <div key={f.id} className="border border-line/20 bg-panel/25">
+                              <div className="border-b border-line/15 px-3 py-1.5 font-mono text-[11px] text-ink/70">
+                                {f.filename}
+                              </div>
+                              <pre className="max-h-96 overflow-auto p-3 font-mono text-xs leading-relaxed whitespace-pre text-ink">
+                                {f.source}
+                              </pre>
                             </div>
                           ))}
-                        </div>
-                      )}
+                        </section>
 
-                      {t.kind === "question" && t.fromTeamDjId && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          {!t.answered && !t.claimedByUserId && (
+                        {/* Append-only Verdict Audit History */}
+                        {inspection.auditHistory.length > 0 && (
+                          <section className="border border-line/20 bg-panel/25 p-3">
                             <button
                               type="button"
-                              disabled={pending}
-                              onClick={() => {
-                                setReplyDraft("");
-                                handleClaim(t.id, true);
-                              }}
-                              className="btn btn-primary text-xs"
+                              onClick={() => setShowAuditHistory((v) => !v)}
+                              className="flex w-full items-center justify-between font-mono text-xs font-bold text-title"
                             >
-                              ✋ TAKE &amp; REPLY
+                              <span>Audit Trail ({inspection.auditHistory.length})</span>
+                              <span className="text-ink/60">{showAuditHistory ? "Hide ▲" : "Show ▼"}</span>
                             </button>
-                          )}
-                          {!t.answered && !t.claimedByUserId && (
-                            <button
-                              type="button"
-                              disabled={pending}
-                              onClick={() => handleClaim(t.id, false)}
-                              className="btn btn-ghost text-xs"
-                            >
-                              ✋ TAKE ONLY
-                            </button>
-                          )}
-                          {!t.answered && t.claimedByUserId && (isClaimedByMe || canManage) && (
-                            <button
-                              type="button"
-                              disabled={pending}
-                              onClick={() => handleRelease(t.id)}
-                              className="btn btn-ghost text-xs"
-                            >
-                              ↩ RELEASE
-                            </button>
-                          )}
+                            {showAuditHistory && (
+                              <ul className="mt-2 space-y-1.5 border-t border-line/15 pt-2 font-mono text-[11px]">
+                                {inspection.auditHistory.map((ev: IcpcAuditEntry) => (
+                                  <li key={ev.id} className="flex flex-wrap items-baseline justify-between gap-2 text-ink/80">
+                                    <span>
+                                      <strong className="text-title">{ev.actorName}</strong> · {ev.summary}
+                                    </span>
+                                    <span className="text-ink/55">{formatAgeShort(ev.createdAt, serverNowMs)} ago</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </section>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+
+                  {/* Sticky 3-Step Verdict Decision Footer (Hybrid Mode Only) */}
+                  {isHybrid && (
+                    <div className="sticky bottom-0 border-t-2 border-line bg-panel p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-mono text-xs">
+                          <span className="font-bold uppercase text-title">Judge Decision</span>
+                          <span className="ml-2 text-ink/70">
+                            {publishedVerdict
+                              ? `Published: ${publishedVerdict}${inspection?.manualReview?.reviewedByName ? ` by ${inspection.manualReview.reviewedByName}` : ""}`
+                              : "Step 1: Select verdict · Step 2: Confirm & Publish"}
+                          </span>
+                        </div>
+                        {autoSelectable && stagedVerdict !== autoSelectable && (
                           <button
                             type="button"
-                            disabled={pending}
-                            onClick={() => {
-                              if (replyingId === t.id) {
-                                setReplyingId(null);
-                                setReplyDraft("");
-                              } else if (!t.answered && !t.claimedByUserId) {
-                                setReplyDraft("");
-                                handleClaim(t.id, true);
-                              } else {
-                                setReplyDraft("");
-                                setReplyingId(t.id);
-                              }
-                            }}
-                            className="btn btn-ghost text-xs"
+                            disabled={savingVerdict}
+                            onClick={() => setStagedVerdict(autoSelectable)}
+                            className="border border-line/40 bg-surface px-2.5 py-1 font-mono text-[11px] font-semibold hover:border-acm"
                           >
-                            {replyingId === t.id
-                              ? "CLOSE REPLY"
-                              : t.answered
-                                ? "ADD FOLLOW-UP REPLY"
-                                : "REPLY TO TEAM"}
+                            Select Auto ({autoSelectable})
                           </button>
-                        </div>
-                      )}
+                        )}
+                      </div>
 
-                      {replyingId === t.id && t.fromTeamDjId && (
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const form = e.currentTarget;
-                            const fd = new FormData(form);
-                            start(async () => {
-                              try {
-                                const res = await sendJudgeClarificationAction(contest.slug, fd);
-                                notify(res);
-                                if (res.ok) {
-                                  form.reset();
-                                  setReplyDraft("");
-                                  setReplyingId(null);
-                                  await fetchLive();
-                                }
-                              } catch (err) {
-                                notify({ ok: false, error: err instanceof Error ? err.message : "Failed to send reply." });
-                              }
-                            });
-                          }}
-                          className="border-t border-line/30 pt-3 space-y-2"
-                        >
-                          <input type="hidden" name="replyToId" value={t.id} />
-                          <input type="hidden" name="toTeamDjId" value={t.fromTeamDjId} />
-                          {t.problemId && <input type="hidden" name="problemId" value={t.problemId} />}
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-[10px] uppercase text-ink/60">Quick fill:</span>
-                            {CANNED_CLAR_REPLIES.map((preset) => (
-                              <button
-                                key={preset.label}
-                                type="button"
-                                onClick={() => setReplyDraft(preset.text)}
-                                className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-[10px] hover:border-line"
-                              >
-                                {preset.label}
-                              </button>
-                            ))}
-                          </div>
-                          <textarea
-                            name="text"
-                            required
-                            rows={2}
-                            value={replyDraft}
-                            onChange={(e) => setReplyDraft(e.target.value)}
-                            placeholder="Write judge answer (e.g. No response, read the statement carefully.)"
-                            className="w-full border-2 border-line bg-surface p-2 font-term text-base"
-                          />
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label className="flex items-center gap-2 font-term text-sm cursor-pointer">
-                              <input type="checkbox" name="broadcast" value="1" />
-                              <span>Broadcast answer to ALL teams</span>
-                            </label>
-                            <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                              SEND REPLY
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {MANUAL_VERDICTS.map((v) => {
+                          const isSelected = stagedVerdict === v;
+                          return (
+                            <button
+                              key={v}
+                              type="button"
+                              aria-pressed={isSelected}
+                              disabled={savingVerdict}
+                              onClick={() => setStagedVerdict(v)}
+                              className={`border-2 px-3 py-1.5 font-mono text-xs font-bold transition-colors disabled:opacity-50 ${manualVerdictButtonClass(v, isSelected)}`}
+                            >
+                              {isSelected ? `● ${v}` : v}
                             </button>
-                          </div>
-                        </form>
+                          );
+                        })}
+                        <input
+                          value={verdictNote}
+                          onChange={(e) => setVerdictNote(e.target.value)}
+                          placeholder="Optional internal judge note…"
+                          maxLength={500}
+                          className="min-w-48 flex-1 border border-line/40 bg-surface px-2.5 py-1.5 font-mono text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingVerdict || inspectLoading || !inspection || !stagedVerdict || alreadyPublishedSame}
+                          onClick={() => requestPublishVerdict(sub)}
+                          className="btn btn-primary text-xs disabled:opacity-45"
+                        >
+                          {savingVerdict
+                            ? "Publishing…"
+                            : inspectLoading || !inspection
+                              ? "Loading…"
+                              : alreadyPublishedSame
+                                ? `Published (${publishedVerdict})`
+                                : stagedVerdict
+                                  ? `Publish ${stagedVerdict} → ${sub.teamName}`
+                                  : "Select Verdict"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+          ) : thread ? (
+                <div className="flex flex-1 flex-col">
+                  {/* Clarification Header */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line/20 bg-panel/60 px-4 py-3">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-mono text-sm font-bold text-title">
+                          {thread.problemLetter ? `Problem ${thread.problemLetter}` : "General"} · {teamName}
+                        </h2>
+                        {clarDesk && <span className="font-mono text-xs text-ink/65">({clarDesk})</span>}
+                      </div>
+                      <p className="font-mono text-xs text-ink/65">
+                        {needsReply
+                          ? claimedByMe
+                            ? "Claimed by you — other judges see you are replying."
+                            : claimedByOther
+                              ? `Currently claimed by ${thread.claimedByName ?? "another judge"}.`
+                              : "Unclaimed clarification"
+                          : thread.kind === "broadcast"
+                            ? "Broadcast sent to all teams"
+                            : "Answered"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {needsReply && !thread.claimedByUserId && (
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() =>
+                            startTransition(async () => {
+                              const res = await claimClarificationAction(contest.slug, thread.id);
+                              notify(res);
+                              if (res.ok) void fetchLive();
+                            })
+                          }
+                          className="btn btn-ghost text-xs"
+                        >
+                          Claim
+                        </button>
+                      )}
+                      {thread.claimedByUserId && (claimedByMe || canManage) && (
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() =>
+                            startTransition(async () => {
+                              const res = await releaseClarificationAction(contest.slug, thread.id);
+                              notify(res);
+                              if (res.ok) {
+                                // Keep thread.id in autoClaimedRef so releasing does not immediately re-claim it.
+                                autoClaimedRef.current.add(thread.id);
+                                void fetchLive();
+                              }
+                            })
+                          }
+                          className="btn btn-ghost text-xs"
+                        >
+                          Release Claim
+                        </button>
                       )}
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+                  </div>
 
-      {tab === "submissions" && (
-        <div className="border-2 border-line bg-panel p-4 space-y-3">
-          {/* Quick filter bar */}
-          <div className="flex flex-wrap items-center gap-2">
-            {isHybrid && (
-              <button
-                type="button"
-                onClick={() =>
-                  setSubVerdictFilter((prev) => (prev === "AWAITING_REVIEW" ? "ALL" : "AWAITING_REVIEW"))
-                }
-                className={`border-2 px-2.5 py-1 font-mono text-xs font-bold ${
-                  subVerdictFilter === "AWAITING_REVIEW"
-                    ? "border-line bg-amber text-navy"
-                    : awaitingReviewCount > 0
-                      ? "border-amber bg-amber/15 text-ink hover:bg-amber/25"
-                      : "border-line/40 bg-surface text-ink/70"
-                }`}
-              >
-                Awaiting Review ({awaitingReviewCount})
-              </button>
-            )}
-            {(
-              [
-                { id: "ALL", label: "All" },
-                { id: "PENDING", label: "Pending" },
-                { id: "AC", label: "AC" },
-                { id: "WA", label: "WA" },
-                { id: "TLE", label: "TLE" },
-                { id: "RTE", label: "RTE" },
-                { id: "CE", label: "CE" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setSubVerdictFilter(opt.id)}
-                className={`border px-2.5 py-1 font-mono text-xs font-bold ${
-                  subVerdictFilter === opt.id
-                    ? "border-line bg-acm text-white"
-                    : "border-line/40 bg-surface text-ink/80 hover:border-line"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-            <select
-              value={subProbFilter}
-              onChange={(e) => setSubProbFilter(e.target.value)}
-              className="border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs"
-            >
-              <option value="ALL">All Problems</option>
-              {problems.map((p) => (
-                <option key={p.id} value={p.letter}>
-                  Problem {p.letter}
-                </option>
-              ))}
-            </select>
-            <input
-              value={subTeamQuery}
-              onChange={(e) => setSubTeamQuery(e.target.value)}
-              placeholder="Search team, lab, seat…"
-              className="min-w-48 flex-1 border-2 border-line bg-surface px-3 py-1 font-term text-sm"
-            />
-            {newSubIds.size > 0 && (
-              <button
-                type="button"
-                onClick={clearAllNewSubs}
-                className="border border-line/50 bg-paper px-2.5 py-1 font-mono text-xs font-bold text-ink hover:border-line"
-              >
-                ✓ Mark {newSubIds.size} seen
-              </button>
-            )}
-          </div>
+                  {/* Conversation Thread */}
+                  <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                    <div className="border border-line/25 bg-panel/40 p-3.5 space-y-1">
+                      <div className="flex items-center justify-between font-mono text-[11px] text-ink/65">
+                        <strong className="text-title">
+                          {thread.kind === "broadcast" ? "Judge Broadcast" : `${teamName} asked`}
+                        </strong>
+                        <span>{thread.contestTime || formatAgeShort(thread.time, serverNowMs)}</span>
+                      </div>
+                      <p className="whitespace-pre-wrap text-sm text-ink">{thread.text}</p>
+                    </div>
 
-          <p className="font-mono text-[11px] text-ink/65">
-            Showing {visibleSubs.length} of {submissions.length} submissions · Each submission opens in its own tab so you can compare multiple runs side-by-side.
-          </p>
+                    {thread.replies.map((r) => (
+                      <div
+                        key={r.id}
+                        className="ml-4 border-l-4 border-acm border-y border-r border-line/20 bg-surface p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between font-mono text-[11px] text-ink/65">
+                          <strong className="text-acm-dark">
+                            Judge {r.isBroadcast ? "· BROADCAST TO ALL" : "· Direct Reply"}
+                          </strong>
+                          <span>{r.contestTime || formatAgeShort(r.time, serverNowMs)}</span>
+                        </div>
+                        <p className="whitespace-pre-wrap text-sm text-ink">{r.text}</p>
+                      </div>
+                    ))}
+                  </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse font-mono text-xs">
-              <thead>
-                <tr className="border-b-2 border-line/40 text-left text-ink/70">
-                  <th className="py-2 pr-3">#</th>
-                  <th className="py-2 pr-3">Time</th>
-                  <th className="py-2 pr-3">Team</th>
-                  <th className="py-2 pr-3">Desk</th>
-                  <th className="py-2 pr-3">Prob</th>
-                  <th className="py-2 pr-3">Lang</th>
-                  {isHybrid && <th className="py-2 pr-3">Auto</th>}
-                  <th className="py-2 pr-3">{isHybrid ? "Final Verdict" : "Verdict"}</th>
-                  <th className="py-2 pr-3">Runtime</th>
-                  <th className="py-2 text-right">Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleSubs.map((s) => {
-                  const isNew = newSubIds.has(s.id);
-                  const detailHref = `/icpc/${encodeURIComponent(contest.slug)}/submissions/${encodeURIComponent(s.id)}`;
-                  return (
-                    <tr
-                      key={s.id}
-                      className={`border-b border-line/20 transition-colors hover:bg-surface/60 ${
-                        isNew
-                          ? "bg-phosphor/15"
-                          : isHybrid && s.verdict === "AWAITING_REVIEW"
-                            ? "bg-amber/10"
-                            : ""
-                      }`}
-                    >
-                      <td className="py-2 pr-3 whitespace-nowrap text-ink/75">
-                        <span>#{s.id}</span>
-                        {isNew && (
-                          <span className="ml-1.5 border border-line bg-phosphor px-1 py-0.5 text-[9px] font-black text-console">
-                            NEW
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 pr-3 whitespace-nowrap">{s.contestTime}</td>
-                      <td className="py-2 pr-3 font-semibold">
-                        {s.teamId ? (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedTeamId(s.teamId)}
-                            className="text-left text-title hover:text-acm-dark hover:underline"
-                          >
-                            {s.teamName}
-                          </button>
-                        ) : (
-                          s.teamName
-                        )}
-                      </td>
-                      <td className="py-2 pr-3 text-ink/70 whitespace-nowrap">
-                        {formatDeskLabel(s.lab, s.seat) ?? "—"}
-                      </td>
-                      <td className="py-2 pr-3 font-bold">{s.problemLetter}</td>
-                      <td className="py-2 pr-3 uppercase">{s.language}</td>
-                      {isHybrid && (
-                        <td className="py-2 pr-3 font-bold">
-                          <span className={`inline-block border px-1.5 py-0.5 text-[11px] font-bold ${judgeVerdictBadgeClass(s.autoVerdict)}`}>
-                            {s.autoVerdict}
-                          </span>
-                        </td>
-                      )}
-                      <td className="py-2 pr-3 font-bold">
-                        <span className={`inline-block border px-1.5 py-0.5 text-[11px] font-bold ${judgeVerdictBadgeClass(s.verdict)}`}>
-                          {s.verdict === "AWAITING_REVIEW" ? "AWAITING REVIEW" : s.verdict}
+                  {/* Sticky Clarification Reply Footer */}
+                  <div className="sticky bottom-0 border-t-2 border-line bg-panel p-3 space-y-2.5">
+                    {claimedByOther && (
+                      <p className="border border-amber bg-amber/15 px-2.5 py-1.5 font-mono text-xs text-ink">
+                        ⚠ {thread.claimedByName ?? "Another judge"} is currently handling this clarification.
+                      </p>
+                    )}
+
+                    {/* 1-Click ICPC Quick-Reply Presets */}
+                    <div className="flex flex-wrap gap-1.5">
+                      {QUICK_REPLIES.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setReplyText(preset)}
+                          className="border border-line/30 bg-surface px-2 py-0.5 font-mono text-[11px] text-ink/80 hover:border-acm hover:text-title"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+
+                    <textarea
+                      rows={3}
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      placeholder={`Write reply to ${teamName}…`}
+                      maxLength={2000}
+                      className="w-full border border-line/40 bg-surface p-2.5 font-mono text-xs text-ink"
+                    />
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 font-mono text-xs text-ink">
+                        <input
+                          type="checkbox"
+                          checked={replyBroadcast || !targetTeamDjId}
+                          disabled={!targetTeamDjId}
+                          onChange={(e) => setReplyBroadcast(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-signal"
+                        />
+                        <span className={replyBroadcast || !targetTeamDjId ? "font-bold text-signal" : ""}>
+                          Broadcast reply to ALL {teams.length} teams
                         </span>
-                      </td>
-                      <td className="py-2 pr-3 whitespace-nowrap">
-                        {s.maxRunTimeMs != null ? `${s.maxRunTimeMs}ms` : "—"}
-                      </td>
-                      <td className="py-2 text-right whitespace-nowrap">
-                        <a
-                          href={detailHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => markSubSeen(s.id)}
-                          className={`inline-block border px-2.5 py-0.5 font-mono text-[11px] font-bold ${
-                            isHybrid && s.verdict === "AWAITING_REVIEW"
-                              ? "border-amber bg-amber/25 text-ink hover:bg-amber hover:text-navy"
-                              : "border-line/60 bg-surface text-title hover:border-line hover:bg-acm hover:text-white"
+                      </label>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={pending || replyText.trim().length < 3 || replyText.trim().length > 500}
+                          title={replyText.trim().length > 500 ? "Announcements are limited to 500 characters." : undefined}
+                          onClick={() =>
+                            setPendingBroadcastConfirm({
+                              mode: "promote",
+                              text: replyText.trim(),
+                              replyToId: thread.id,
+                              problemId: matchedProblem?.id ?? null,
+                              severity: "info",
+                            })
+                          }
+                          className="btn btn-ghost text-xs disabled:opacity-45"
+                        >
+                          Pin as Announcement
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pending || replyText.trim().length < 2}
+                          onClick={() => {
+                            const text = replyText.trim();
+                            if (replyBroadcast || !targetTeamDjId) {
+                              setPendingBroadcastConfirm({
+                                mode: "reply",
+                                text,
+                                replyToId: thread.id,
+                                problemId: matchedProblem?.id ?? null,
+                              });
+                            } else {
+                              void executeSendClarification({
+                                text,
+                                broadcast: false,
+                                replyToId: thread.id,
+                                toTeamDjId: targetTeamDjId,
+                                problemId: matchedProblem?.id ?? null,
+                              });
+                            }
+                          }}
+                          className={`border-2 border-line px-3.5 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-45 ${
+                            replyBroadcast || !targetTeamDjId ? "bg-signal hover:brightness-110" : "bg-acm hover:brightness-110"
                           }`}
                         >
-                          {isHybrid && s.verdict === "AWAITING_REVIEW" ? "REVIEW ↗" : "OPEN ↗"}
-                        </a>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {visibleSubs.length === 0 && (
-                  <tr>
-                    <td colSpan={isHybrid ? 10 : 9} className="py-6 text-center text-ink/60">
-                      No submissions match the current filter.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                          {pending
+                            ? "Sending…"
+                            : replyBroadcast || !targetTeamDjId
+                              ? `Broadcast to All (${teams.length})…`
+                              : `Send to ${teamName}`}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+          ) : null}
+        </main>
+      </div>
+
+      {/* Override / Re-Verdict Impact Confirmation Modal */}
+      {showOverrideModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <div className="w-full max-w-md border-2 border-signal bg-surface p-5 shadow-hard space-y-3">
+            <p className="font-mono text-xs font-bold uppercase text-signal">Confirm Critical Verdict Action</p>
+            <h3 className="font-mono text-sm font-bold text-title">{showOverrideModal.reason}</h3>
+            <p className="text-sm text-ink/85">{showOverrideModal.impact}</p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingVerdict}
+                onClick={() => setShowOverrideModal(null)}
+                className="btn btn-ghost text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingVerdict}
+                onClick={() => void commitManualVerdict(showOverrideModal.sub, showOverrideModal.verdict)}
+                className="border-2 border-line bg-signal px-4 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+              >
+                {savingVerdict ? "Publishing…" : `Confirm & Publish ${showOverrideModal.verdict}`}
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Floating New-Submission Toast Stack (bottom-right) */}
-      {subToasts.length > 0 && (
-        <div
-          aria-live="polite"
-          className="fixed bottom-4 right-4 z-40 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
-        >
-          <div className="flex items-center justify-between border-2 border-line bg-console px-3 py-1 font-mono text-[10px] font-bold text-paper">
-            <span>📥 NEW SUBMISSIONS ({subToasts.length})</span>
-            <button
-              type="button"
-              onClick={() => setSubToasts([])}
-              className="underline text-paper/80 hover:text-white"
-            >
-              DISMISS ALL
-            </button>
+      {/* Broadcast / Promote Announcement Confirmation Modal */}
+      {pendingBroadcastConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <div className="w-full max-w-md border-2 border-amber bg-surface p-5 shadow-hard space-y-3">
+            <p className="font-mono text-xs font-bold uppercase text-amber">
+              {pendingBroadcastConfirm.mode === "promote"
+                ? "Confirm Pinned Announcement + Broadcast"
+                : `Confirm Broadcast to All ${teams.length} Teams`}
+            </p>
+            <p className="text-xs text-ink/75">
+              {pendingBroadcastConfirm.mode === "promote"
+                ? `This will pin a live banner on every team's hub & IDE AND broadcast it to all ${teams.length} teams.`
+                : `Every team (${teams.length}) in ${contest.title} will immediately see this message.`}
+            </p>
+            <blockquote className="border-l-4 border-amber bg-panel p-2.5 font-mono text-xs whitespace-pre-wrap text-ink">
+              {pendingBroadcastConfirm.text}
+            </blockquote>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => setPendingBroadcastConfirm(null)}
+                className="btn btn-ghost text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  if (pendingBroadcastConfirm.mode === "promote") {
+                    void executePromoteAnnouncement({
+                      text: pendingBroadcastConfirm.text,
+                      severity: pendingBroadcastConfirm.severity ?? "info",
+                      clarificationId: pendingBroadcastConfirm.replyToId ?? null,
+                      problemId: pendingBroadcastConfirm.problemId ?? null,
+                    });
+                  } else {
+                    void executeSendClarification({
+                      text: pendingBroadcastConfirm.text,
+                      broadcast: true,
+                      replyToId: pendingBroadcastConfirm.replyToId ?? null,
+                      problemId: pendingBroadcastConfirm.problemId ?? null,
+                    });
+                  }
+                }}
+                className="border-2 border-line bg-signal px-4 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+              >
+                {pending
+                  ? "Sending…"
+                  : pendingBroadcastConfirm.mode === "promote"
+                    ? "Confirm & Pin Announcement"
+                    : `Confirm Broadcast (${teams.length} teams)`}
+              </button>
+            </div>
           </div>
-          {subToasts.map((t) => (
-            <div
-              key={t.id}
-              className="flex items-center justify-between gap-2 border-2 border-line bg-paper px-3 py-2 shadow-hard"
-            >
-              <div className="min-w-0 font-mono text-xs">
-                <p className="truncate font-bold text-title">
-                  #{t.id} · Prob {t.problemLetter} · {t.teamName}
-                </p>
-                <p className="text-[11px] text-ink/70">
-                  {t.verdict === "AWAITING_REVIEW" ? "Awaiting Review" : t.verdict} · {t.contestTime}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <a
-                  href={`/icpc/${encodeURIComponent(contest.slug)}/submissions/${encodeURIComponent(t.id)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => markSubSeen(t.id)}
-                  className="border-2 border-line bg-acm px-2 py-0.5 font-mono text-[10px] font-bold text-white hover:brightness-110"
+        </div>
+      )}
+
+      {/* Proactive Compose Modal (New Broadcast or Direct Team Message) */}
+      {showComposeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <div className="w-full max-w-lg border-2 border-line bg-surface p-5 shadow-hard space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-mono text-sm font-bold text-title">New Judge Message</h3>
+              <button
+                type="button"
+                onClick={() => setShowComposeModal(false)}
+                className="font-mono text-xs underline text-ink/70"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 font-mono text-xs">
+              <button
+                type="button"
+                onClick={() => setComposeMode("broadcast")}
+                className={`border-2 py-1.5 font-bold ${
+                  composeMode === "broadcast" ? "border-signal bg-signal text-white" : "border-line/30 bg-panel text-ink"
+                }`}
+              >
+                Broadcast to All ({teams.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setComposeMode("direct")}
+                className={`border-2 py-1.5 font-bold ${
+                  composeMode === "direct" ? "border-acm bg-acm text-white" : "border-line/30 bg-panel text-ink"
+                }`}
+              >
+                Direct to 1 Team
+              </button>
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              {composeMode === "direct" && (
+                <div>
+                  <label className="block font-mono text-[11px] font-semibold text-ink/70">Recipient Team</label>
+                  <select
+                    value={composeTeamDjId}
+                    onChange={(e) => setComposeTeamDjId(e.target.value)}
+                    className="mt-1 w-full border border-line/40 bg-panel px-2 py-1.5 font-mono text-xs"
+                  >
+                    {teams
+                      .filter((t) => t.domjudgeTeamId)
+                      .map((t) => (
+                        <option key={t.id} value={t.domjudgeTeamId!}>
+                          {t.name}
+                          {t.lab ? ` (${t.lab})` : ""}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+              <div className={composeMode === "broadcast" ? "sm:col-span-2" : ""}>
+                <label className="block font-mono text-[11px] font-semibold text-ink/70">Related Problem (optional)</label>
+                <select
+                  value={composeProblemId}
+                  onChange={(e) => setComposeProblemId(e.target.value)}
+                  className="mt-1 w-full border border-line/40 bg-panel px-2 py-1.5 font-mono text-xs"
                 >
-                  OPEN ↗
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setSubToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                  aria-label="Dismiss notification"
-                  className="px-1 font-mono text-xs text-ink/60 hover:text-ink"
-                >
-                  ×
-                </button>
+                  <option value="">General / All problems</option>
+                  {problems.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Problem {p.letter}: {p.title}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
-          ))}
-        </div>
-      )}
 
-      {selectedTeamId && (
-        <IcpcTeamDetailsModal
-          key={selectedTeamId}
-          slug={contest.slug}
-          teamId={selectedTeamId}
-          onClose={() => setSelectedTeamId(null)}
-        />
+            <textarea
+              rows={4}
+              value={composeText}
+              onChange={(e) => setComposeText(e.target.value)}
+              placeholder={
+                composeMode === "broadcast"
+                  ? "Write clarification broadcast to all teams…"
+                  : "Write private message to selected team…"
+              }
+              maxLength={2000}
+              className="w-full border border-line/40 bg-panel p-2.5 font-mono text-xs"
+            />
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowComposeModal(false)}
+                className="btn btn-ghost text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={pending || composeText.trim().length < 2 || (composeMode === "direct" && !composeTeamDjId)}
+                onClick={() => {
+                  const text = composeText.trim();
+                  if (composeMode === "broadcast") {
+                    setPendingBroadcastConfirm({
+                      mode: "compose",
+                      text,
+                      problemId: composeProblemId || null,
+                    });
+                  } else {
+                    void executeSendClarification({
+                      text,
+                      broadcast: false,
+                      toTeamDjId: composeTeamDjId,
+                      problemId: composeProblemId || null,
+                    });
+                  }
+                }}
+                className={`border-2 border-line px-4 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-45 ${
+                  composeMode === "broadcast" ? "bg-signal" : "bg-acm"
+                }`}
+              >
+                {composeMode === "broadcast" ? `Review Broadcast (${teams.length})…` : "Send Direct Message"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

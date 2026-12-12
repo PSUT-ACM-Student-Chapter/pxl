@@ -6,12 +6,15 @@ export type IcpcBlindHourPolicy = {
   /** ISO timestamp of the latest explicit admin unfreeze approval (cleared if frozen again). */
   unfreezeApprovedAt: string | null;
   unfreezeApprovedBy: string | null;
+  /** ISO timestamp when an admin manually froze the scoreboard (cleared on unfreeze). */
+  manualFrozenAt?: string | null;
 };
 
 export const DEFAULT_BLIND_HOUR_POLICY: IcpcBlindHourPolicy = {
   requireUnfreezeApproval: true,
   unfreezeApprovedAt: null,
   unfreezeApprovedBy: null,
+  manualFrozenAt: null,
 };
 
 export function blindHourKvKey(contestId: string): string {
@@ -35,6 +38,10 @@ export function parseBlindHourPolicy(raw: string | null | undefined): IcpcBlindH
         typeof parsed.unfreezeApprovedBy === "string" && parsed.unfreezeApprovedBy
           ? parsed.unfreezeApprovedBy
           : null,
+      manualFrozenAt:
+        typeof parsed.manualFrozenAt === "string" && parsed.manualFrozenAt
+          ? parsed.manualFrozenAt
+          : null,
     };
   } catch {
     return { ...DEFAULT_BLIND_HOUR_POLICY };
@@ -43,6 +50,8 @@ export function parseBlindHourPolicy(raw: string | null | undefined): IcpcBlindH
 
 export type BlindHourEvaluation = {
   freezeStartsAtMs: number | null;
+  /** Effective cutoff timestamp (ms) for hiding verdicts while frozen; handles early manual freeze and 0-minute freeze contests. */
+  effectiveFreezeCutoffMs: number | null;
   inBlindHourWindow: boolean;
   approvedAfterFreeze: boolean;
   isEffectivelyFrozen: boolean;
@@ -93,6 +102,18 @@ export function evaluateBlindHourState(input: {
     }
   }
 
+  let effectiveFreezeCutoffMs: number | null = null;
+  if (isEffectivelyFrozen) {
+    const manualFrozenMs =
+      input.isFrozenFlag && input.policy.manualFrozenAt
+        ? Date.parse(input.policy.manualFrozenAt)
+        : Number.NaN;
+    const candidates: number[] = [];
+    if (freezeStartsAtMs !== null) candidates.push(freezeStartsAtMs);
+    if (Number.isFinite(manualFrozenMs)) candidates.push(manualFrozenMs);
+    effectiveFreezeCutoffMs = candidates.length > 0 ? Math.min(...candidates) : 0;
+  }
+
   const awaitingUnfreezeApproval =
     isEffectivelyFrozen &&
     input.nowMs >= input.endsAtMs &&
@@ -101,6 +122,7 @@ export function evaluateBlindHourState(input: {
 
   return {
     freezeStartsAtMs,
+    effectiveFreezeCutoffMs,
     inBlindHourWindow,
     approvedAfterFreeze,
     isEffectivelyFrozen,

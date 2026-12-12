@@ -22,13 +22,14 @@ export async function GET(
     return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
-  await syncBalloonsFromDomjudge(contest.id).catch(() => {});
+  const syncRes = await syncBalloonsFromDomjudge(contest.id).catch(() => ({ added: 0, heldForFreeze: false }));
   const data = await getBalloonQueuePageData(contest.id);
 
   return Response.json(
     {
       ok: true,
       serverNowMs: Date.now(),
+      heldForFreeze: Boolean(syncRes.heldForFreeze),
       balloons: data.balloons,
     },
     { headers: { "Cache-Control": "no-store" } },
