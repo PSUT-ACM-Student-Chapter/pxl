@@ -449,3 +449,53 @@ export function CatToy({ toy, size = 24 }: { toy: CatToyKind; size?: number }) {
     </svg>
   );
 }
+
+/** Crisp 14×14 pixel-art yellow rubber ducky — sits beside a cat or stars solo as Quackers! */
+export function RubberDuckSprite({
+  size = 28,
+  happy = false,
+  className = "",
+  decorative = true,
+}: {
+  size?: number;
+  happy?: boolean;
+  className?: string;
+  decorative?: boolean;
+}) {
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      width={size}
+      height={size}
+      shapeRendering="crispEdges"
+      overflow="visible"
+      role={decorative ? undefined : "img"}
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : "Quackers the pixel rubber duck"}
+      className={`select-none ${className}`}
+    >
+      {/* Crisp pixel outline */}
+      <path
+        d="M5 2h4v1h1v3h1v1h1v1h1v2h-1v2h-1v1h-8v-1h-1v-4h1v-1h1v-4h1z"
+        fill="#13162b"
+      />
+      {/* Bright yellow head & body */}
+      <path d="M5 3h4v4h-4zM3 7h8v4h-8zM4 11h7v1h-7z" fill="#ffd24d" />
+      {/* Warm gold belly & tail shading */}
+      <path d="M3 10h8v1h-8zM4 11h7v1h-7zM11 8h1v2h-1z" fill="#e5a419" />
+      {/* Wing detail */}
+      <path d="M6 8h3v2h-3z" fill="#f5b82e" />
+      <path d="M7 8h2v1h-2z" fill="#fff1a8" />
+      {/* Head shine */}
+      <path d="M6 3h2v1h-2z" fill="#fff6c7" />
+      {/* Orange pixel bill facing left */}
+      <path d="M2 5h3v2h-3z" fill="#f27c22" />
+      <path d="M2 6h2v1h-2z" fill="#d45e0d" />
+      {/* Cute dark eye + highlight */}
+      <path d="M5 4h1v2h-1z" fill="#13162b" />
+      <path d="M5 4h1v1h-1z" fill="#ffffff" />
+      {happy && <path d="M9 -1h1v1h1v-1h1v2h-1v1h-1v-1h-1z" fill="#e84565" className="cat-heart" />}
+    </svg>
+  );
+}
+
