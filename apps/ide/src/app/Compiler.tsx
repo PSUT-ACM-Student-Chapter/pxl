@@ -34,12 +34,16 @@ import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts"
 import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
+  buildEncodedJsonBody,
+  computeWorkspacePatch,
+  indexSyncedWorkspace,
   mergeWorkspaces,
   pruneWorkspaceToBudget,
   workspaceEndpointUrl,
   workspaceFingerprint,
   type CloudSyncStatus,
   type CloudWorkspaceData,
+  type SyncedWorkspaceIndex,
 } from "@/lib/cloud-sync";
 import {
   arenaLaunchUrl,
@@ -281,8 +285,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const cloudHydratedForRef = useRef<string | null>(null);
   const cloudVersionRef = useRef<number | undefined>(undefined);
   const lastSyncedFpRef = useRef<string>("");
+  const lastSyncedIndexRef = useRef<SyncedWorkspaceIndex | null>(null);
   const lastSyncAtRef = useRef<number>(0);
   const syncInFlightRef = useRef<boolean>(false);
+  const pushInFlightRef = useRef<boolean>(false);
+  const pendingPushRef = useRef<boolean>(false);
   const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] }>({
     files,
     folders,
@@ -305,8 +312,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     cloudHydratedForRef.current = null;
     cloudVersionRef.current = undefined;
     lastSyncedFpRef.current = "";
+    lastSyncedIndexRef.current = null;
     lastSyncAtRef.current = 0;
     syncInFlightRef.current = false;
+    pushInFlightRef.current = false;
+    pendingPushRef.current = false;
     setSyncStatus("idle");
     setLastSyncedAt(null);
   }, []);
@@ -326,107 +336,174 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] },
       keepalive = false,
     ): Promise<boolean> => {
-      const bounded = pruneWorkspaceToBudget(snapshot);
-      const fp = workspaceFingerprint(bounded.files, bounded.folders, bounded.templates, bounded.trash);
-      if (fp === lastSyncedFpRef.current) return true;
-      if (!keepalive) setSyncStatus("saving");
-      try {
-        const payload = JSON.stringify({
-          files: bounded.files,
-          folders: bounded.folders,
-          templates: bounded.templates,
-          trash: bounded.trash,
-          ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
-        });
-        const res = await fetch(workspaceEndpointUrl(endpointsRef.current.arenaOrigin), {
-          method: "PUT",
-          ...(keepalive && payload.length <= 60_000 ? { keepalive: true } : {}),
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${token}`,
-          },
-          body: payload,
-        });
-        if (res.status === 409) {
-          const conflictBody = (await res.json().catch(() => null)) as { workspace?: CloudWorkspaceData } | null;
-          if (conflictBody?.workspace) {
-            cloudVersionRef.current = conflictBody.workspace.version;
-            const merged = mergeWorkspaces(latestWorkspaceRef.current, conflictBody.workspace);
-            setFiles(merged.files);
-            setFolders(merged.folders);
-            setTemplates(merged.templates);
-            setTrash(merged.trash);
-            const validIds = new Set(merged.files.map((f) => f.id));
-            setOpenTabs((tabs) => {
-              const filtered = tabs.filter((id) => validIds.has(id));
-              return filtered.length > 0 ? filtered : merged.files[0] ? [merged.files[0].id] : [];
-            });
-            setActiveId((curr) => (curr && validIds.has(curr) ? curr : (merged.files[0]?.id ?? null)));
-            if (!keepalive && merged.conflictCount > 0) {
-              setNote({
-                text: `Synced with ${merged.conflictCount} conflict${merged.conflictCount === 1 ? "" : "s"} — older version saved in File History.`,
-              });
-            }
-            lastSyncedFpRef.current = "";
-            if (!keepalive) {
-              const retryBounded = pruneWorkspaceToBudget({
-                files: merged.files,
-                folders: merged.folders,
-                templates: merged.templates,
-                trash: merged.trash,
-              });
-              const retryRes = await fetch(workspaceEndpointUrl(endpointsRef.current.arenaOrigin), {
-                method: "PUT",
-                headers: {
-                  "content-type": "application/json",
-                  authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({
-                  files: retryBounded.files,
-                  folders: retryBounded.folders,
-                  templates: retryBounded.templates,
-                  trash: retryBounded.trash,
-                  expectedVersion: cloudVersionRef.current,
-                }),
-              });
-              if (retryRes.ok) {
-                const retryData = (await retryRes.json().catch(() => null)) as { version?: number } | null;
-                if (typeof retryData?.version === "number") cloudVersionRef.current = retryData.version;
-                lastSyncedFpRef.current = workspaceFingerprint(
-                  retryBounded.files,
-                  retryBounded.folders,
-                  retryBounded.templates,
-                  retryBounded.trash,
-                );
-                const now = Date.now();
-                lastSyncAtRef.current = now;
-                setLastSyncedAt(now);
-                setSyncStatus("synced");
-                return true;
-              }
-              setSyncStatus("offline");
-              return false;
-            }
-            return false;
-          }
-        }
-        if (res.ok) {
+      if (!keepalive && pushInFlightRef.current) {
+        pendingPushRef.current = true;
+        return true;
+      }
+      const pushOnce = async (
+        curToken: string,
+        curSnapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] },
+      ): Promise<boolean> => {
+        const bounded = pruneWorkspaceToBudget(curSnapshot);
+        const fp = workspaceFingerprint(bounded.files, bounded.folders, bounded.templates, bounded.trash);
+        if (fp === lastSyncedFpRef.current) return true;
+        if (!keepalive) setSyncStatus("saving");
+
+        const sendEncoded = async (method: "PUT" | "PATCH", payload: unknown, useKeepalive: boolean) => {
+          // Avoid async CompressionStream on pagehide/beforeunload keepalive requests so the browser never aborts the send.
+          const encoded = useKeepalive
+            ? (() => {
+                const json = JSON.stringify(payload);
+                return { body: json, contentEncoding: undefined, byteLength: json.length };
+              })()
+            : await buildEncodedJsonBody(payload);
+          return fetch(workspaceEndpointUrl(endpointsRef.current.arenaOrigin), {
+            method,
+            ...(useKeepalive && encoded.byteLength <= 60_000 ? { keepalive: true } : {}),
+            headers: {
+              "content-type": "application/json",
+              ...(encoded.contentEncoding ? { "content-encoding": encoded.contentEncoding } : {}),
+              authorization: `Bearer ${curToken}`,
+            },
+            body: encoded.body,
+          });
+        };
+
+        const markSynced = async (res: Response, syncedFp: string, syncedIdx: SyncedWorkspaceIndex) => {
           const data = (await res.json().catch(() => null)) as { version?: number } | null;
           if (typeof data?.version === "number") cloudVersionRef.current = data.version;
-          lastSyncedFpRef.current = fp;
+          lastSyncedFpRef.current = syncedFp;
+          lastSyncedIndexRef.current = syncedIdx;
           const now = Date.now();
           lastSyncAtRef.current = now;
           if (!keepalive) {
             setLastSyncedAt(now);
             setSyncStatus("synced");
           }
-          return true;
+        };
+
+        try {
+          const nextIndex = indexSyncedWorkspace(bounded);
+          const patchFiles =
+            cloudVersionRef.current !== undefined
+              ? computeWorkspacePatch(lastSyncedIndexRef.current, bounded, nextIndex)
+              : null;
+          const method: "PATCH" | "PUT" = patchFiles ? "PATCH" : "PUT";
+          const requestPayload = patchFiles
+            ? { upsertFiles: patchFiles, expectedVersion: cloudVersionRef.current }
+            : {
+                files: bounded.files,
+                folders: bounded.folders,
+                templates: bounded.templates,
+                trash: bounded.trash,
+                ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
+              };
+
+          const res = await sendEncoded(method, requestPayload, keepalive);
+          if (res.status === 409) {
+            const conflictBody = (await res.json().catch(() => null)) as { workspace?: CloudWorkspaceData | null } | null;
+            if (conflictBody?.workspace) {
+              cloudVersionRef.current = conflictBody.workspace.version;
+              const merged = mergeWorkspaces(latestWorkspaceRef.current, conflictBody.workspace);
+              setFiles(merged.files);
+              setFolders(merged.folders);
+              setTemplates(merged.templates);
+              setTrash(merged.trash);
+              const validIds = new Set(merged.files.map((f) => f.id));
+              setOpenTabs((tabs) => {
+                const filtered = tabs.filter((id) => validIds.has(id));
+                return filtered.length > 0 ? filtered : merged.files[0] ? [merged.files[0].id] : [];
+              });
+              setActiveId((curr) => (curr && validIds.has(curr) ? curr : (merged.files[0]?.id ?? null)));
+              if (!keepalive && merged.conflictCount > 0) {
+                setNote({
+                  text: `Synced with ${merged.conflictCount} conflict${merged.conflictCount === 1 ? "" : "s"} — older version saved in File History.`,
+                });
+              }
+              lastSyncedFpRef.current = "";
+              lastSyncedIndexRef.current = null;
+              if (!keepalive) {
+                const retryBounded = pruneWorkspaceToBudget({
+                  files: merged.files,
+                  folders: merged.folders,
+                  templates: merged.templates,
+                  trash: merged.trash,
+                });
+                const retryRes = await sendEncoded(
+                  "PUT",
+                  {
+                    files: retryBounded.files,
+                    folders: retryBounded.folders,
+                    templates: retryBounded.templates,
+                    trash: retryBounded.trash,
+                    expectedVersion: cloudVersionRef.current,
+                  },
+                  false,
+                );
+                if (retryRes.ok) {
+                  await markSynced(
+                    retryRes,
+                    workspaceFingerprint(retryBounded.files, retryBounded.folders, retryBounded.templates, retryBounded.trash),
+                    indexSyncedWorkspace(retryBounded),
+                  );
+                  return true;
+                }
+                setSyncStatus("offline");
+                return false;
+              }
+              return false;
+            }
+            // PATCH returned 409 with workspace: null (cloud row missing) — fall back to full PUT.
+            if (method === "PATCH" && !keepalive) {
+              cloudVersionRef.current = undefined;
+              lastSyncedFpRef.current = "";
+              lastSyncedIndexRef.current = null;
+              const fallbackRes = await sendEncoded(
+                "PUT",
+                {
+                  files: bounded.files,
+                  folders: bounded.folders,
+                  templates: bounded.templates,
+                  trash: bounded.trash,
+                },
+                false,
+              );
+              if (fallbackRes.ok) {
+                await markSynced(fallbackRes, fp, nextIndex);
+                return true;
+              }
+              setSyncStatus("offline");
+              return false;
+            }
+          }
+          if (res.ok) {
+            await markSynced(res, fp, nextIndex);
+            return true;
+          }
+          if (!keepalive) setSyncStatus("offline");
+          return false;
+        } catch {
+          if (!keepalive) setSyncStatus("offline");
+          return false;
         }
-        if (!keepalive) setSyncStatus("offline");
-        return false;
-      } catch {
-        if (!keepalive) setSyncStatus("offline");
-        return false;
+      };
+
+      if (keepalive) {
+        return pushOnce(token, snapshot);
+      }
+
+      pushInFlightRef.current = true;
+      try {
+        let ok = await pushOnce(token, snapshot);
+        while (pendingPushRef.current) {
+          pendingPushRef.current = false;
+          const latestToken = arenaTokenRef.current;
+          if (!latestToken) break;
+          ok = await pushOnce(latestToken, latestWorkspaceRef.current);
+        }
+        return ok;
+      } finally {
+        pushInFlightRef.current = false;
       }
     },
     [],
@@ -526,6 +603,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setActiveId((prev) => (prev && validIds.has(prev) ? prev : (cloud.files[0]?.id ?? null)));
           }
           lastSyncedFpRef.current = cloudFp;
+          lastSyncedIndexRef.current = indexSyncedWorkspace({
+            files: cloud.files,
+            folders: cloud.folders,
+            templates: cloud.templates,
+            trash: cloudTrash,
+          });
           const doneAt = Date.now();
           lastSyncAtRef.current = doneAt;
           setLastSyncedAt(doneAt);
@@ -569,6 +652,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         let pushOk = true;
         if (merged.needsUpload) {
           lastSyncedFpRef.current = "";
+          lastSyncedIndexRef.current = null;
           pushOk = await pushCloudWorkspace(token, {
             files: merged.files,
             folders: merged.folders,
@@ -577,6 +661,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           });
         } else {
           lastSyncedFpRef.current = mergedFp;
+          lastSyncedIndexRef.current = indexSyncedWorkspace({
+            files: merged.files,
+            folders: merged.folders,
+            templates: merged.templates,
+            trash: merged.trash,
+          });
           const doneAt = Date.now();
           lastSyncAtRef.current = doneAt;
           setLastSyncedAt(doneAt);

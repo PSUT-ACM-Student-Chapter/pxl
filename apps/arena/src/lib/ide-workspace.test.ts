@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  applyWorkspaceFilePatch,
   IDE_WORKSPACE_LIMITS,
   LEGACY_ARCHIVE_FOLDER,
   mergeLegacyArenaData,
   normalizeFolderPath,
+  parseWorkspacePatchPayload,
   parseWorkspacePayload,
 } from "./ide-workspace";
 
@@ -243,4 +245,92 @@ test("parseWorkspacePayload omits trash when absent so older IDE clients do not 
   assert.equal(res.ok, true);
   if (!res.ok) return;
   assert.equal(res.data.trash, undefined);
+});
+
+test("parseWorkspacePayload accepts delta-encoded history revisions and enforces unbroken anchor chains", () => {
+  const res = parseWorkspacePayload({
+    files: [
+      {
+        id: "f1",
+        name: "main.cpp",
+        language: "cpp",
+        code: "line1\nline2\nline3",
+        history: [
+          // Delta at index 0 must be rejected (no preceding anchor)
+          { id: "r0-bad", at: 1_700_000_003_000, code: "", delta: { s: 0, d: 1, i: ["x"] }, language: "cpp" },
+          { id: "r1", at: 1_700_000_002_000, code: "line1\nline2\nline3", language: "cpp", reason: "run" },
+          { id: "r2", at: 1_700_000_001_000, code: "", delta: { s: 1, d: 1, i: ["old_line2"] }, language: "cpp" },
+          // Malformed delta breaks the chain -> following dependent delta must also be dropped
+          { id: "r3-bad", at: 1_700_000_000_500, delta: { s: -1, d: 0, i: ["bad"] }, language: "cpp" },
+          { id: "r4-orphan", at: 1_700_000_000_200, code: "", delta: { s: 0, d: 1, i: ["orphan"] }, language: "cpp" },
+          // A later full anchor re-establishes the chain
+          { id: "r5-anchor", at: 1_700_000_000_100, code: "anchor", language: "cpp" },
+        ],
+      },
+    ],
+  });
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  const hist = res.data.files[0].history;
+  assert.deepEqual(
+    hist?.map((r) => r.id),
+    ["r1", "r2", "r5-anchor"],
+  );
+  assert.equal(hist?.[0].code, "line1\nline2\nline3");
+  assert.equal(hist?.[0].delta, undefined);
+  assert.equal(hist?.[1].code, "");
+  assert.deepEqual(hist?.[1].delta, { s: 1, d: 1, i: ["old_line2"] });
+  assert.equal(hist?.[2].code, "anchor");
+});
+
+test("parseWorkspacePatchPayload validates upsertFiles and expectedVersion", () => {
+  assert.equal(parseWorkspacePatchPayload(null).ok, false);
+  assert.equal(parseWorkspacePatchPayload({ upsertFiles: [], expectedVersion: 1 }).ok, false);
+  assert.equal(
+    parseWorkspacePatchPayload({ upsertFiles: [{ id: "f1", name: "a.cpp", language: "cpp", code: "" }] }).ok,
+    false,
+  );
+
+  const ok = parseWorkspacePatchPayload({
+    upsertFiles: [
+      { id: "f1", name: "a.cpp", language: "cpp", code: "int main(){}" },
+      { id: "f1", name: "dup.cpp", language: "cpp", code: "ignored" },
+    ],
+    expectedVersion: 5,
+  });
+  assert.equal(ok.ok, true);
+  if (!ok.ok) return;
+  assert.equal(ok.data.expectedVersion, 5);
+  assert.equal(ok.data.upsertFiles.length, 1);
+  assert.equal(ok.data.upsertFiles[0].name, "a.cpp");
+});
+
+test("applyWorkspaceFilePatch updates existing files in-place, appends new files, and enforces maxFiles", () => {
+  const existing = [
+    { id: "f1", name: "a.cpp", language: "cpp" as const, code: "// v1", input: "", expected: "" },
+    { id: "f2", name: "b.cpp", language: "cpp" as const, code: "// b", input: "", expected: "" },
+  ];
+  const patched = applyWorkspaceFilePatch(existing, [
+    { id: "f1", name: "a.cpp", language: "cpp", code: "// v2", input: "1", expected: "2" },
+    { id: "f3", name: "c.py", language: "python", code: "print(1)", input: "", expected: "" },
+  ]);
+  assert.equal(patched.ok, true);
+  if (!patched.ok) return;
+  assert.equal(patched.files.length, 3);
+  assert.equal(patched.files[0].code, "// v2");
+  assert.equal(patched.files[1].id, "f2");
+  assert.equal(patched.files[2].id, "f3");
+
+  const fullExisting = Array.from({ length: IDE_WORKSPACE_LIMITS.maxFiles }, (_, i) => ({
+    id: `f${i}`,
+    name: `f${i}.cpp`,
+    language: "cpp" as const,
+    code: "",
+    input: "",
+    expected: "",
+  }));
+  const overflow = applyWorkspaceFilePatch(fullExisting, [
+    { id: "overflow", name: "extra.cpp", language: "cpp", code: "", input: "", expected: "" },
+  ]);
+  assert.equal(overflow.ok, false);
 });
