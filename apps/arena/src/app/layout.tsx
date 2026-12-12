@@ -8,6 +8,7 @@ import { Avatar } from "@/components/Avatar";
 import { FallingGifts } from "@/components/FallingGifts";
 import { FormBanner } from "@/components/FormBanner";
 import { HelpLink } from "@/components/HelpLink";
+import { AccountMenu } from "@/components/nav/AccountMenu";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { Dropdown } from "@/components/nav/Dropdown";
 import { LoadingBar } from "@/components/nav/LoadingBar";
@@ -42,11 +43,12 @@ import { activeFormBanner } from "@/lib/forms";
 import { getNotifyConfig, listNotifications } from "@/lib/notify";
 import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
 import { isDevSite } from "@/lib/env";
-import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
+import { accountSections, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
 import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
 import { readPostHogConfig } from "@/lib/posthog";
+import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -233,7 +235,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     discordOAuthReady,
   };
   const groups = navGroups(viewer);
-  const account = accountItems(viewer);
+  const account = accountSections(viewer);
+  const pushPublicKey = pushConfigured() ? vapidPublicKey() : null;
   const section = (label: string) => groups.find((g) => g.label === label)?.match ?? [];
   const dev = isDevSite();
 
@@ -303,12 +306,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <div className="ml-auto flex shrink-0 items-center gap-2.5 font-term text-xl sm:gap-3">
               <SearchButton />
               {!user && <ThemeToggle initial={theme} />}
-              {user && (
+              {user && featureNav.notifications !== false && (
                 <NotificationBell
                   unread={unreadNotifications}
                   hasDiscord={Boolean(user.discordId)}
                   discordConnectHref={bellDiscordHref}
                   discordExternal={bellDiscordExternal}
+                  pushPublicKey={pushPublicKey}
                   items={recentNotifications.map((n) => ({
                     id: n.id,
                     category: n.category,
@@ -320,12 +324,12 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   }))}
                 />
               )}
-              {user ? (
-                <Dropdown
-                  tour="account"
-                  label="Your account"
-                  align="right"
-                  items={account}
+              {user && account ? (
+                <AccountMenu
+                  sections={account}
+                  handle={member?.cfHandle ?? null}
+                  theme={theme}
+                  avatar={member ? <Avatar seed={member.cfHandle} size={30} equipped={member.equipped} /> : undefined}
                   trigger={
                     <span className="flex items-center gap-2 text-glow">
                       {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
@@ -334,14 +338,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                       </span>
                       <span className="sr-only">: your account menu</span>
                     </span>
-                  }
-                  footer={
-                    <div className="border-t-2 border-ink/15">
-                      <ThemeToggle initial={theme} variant="menu" />
-                      <form key="logout" action="/auth/logout" method="post" className="border-t border-ink/10 px-3 py-2">
-                        <button className="font-sans text-sm font-semibold text-signal hover:underline">Log out</button>
-                      </form>
-                    </div>
                   }
                 />
               ) : (
@@ -456,9 +452,15 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
             { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
           ]}
-          moreDot={replies > 0 || unreadNotifications > 0}
+          moreDot={replies > 0 || (featureNav.notifications !== false && unreadNotifications > 0)}
         />
-        <MoreSheet groups={groups} account={account} theme={theme} />
+        <MoreSheet
+          groups={groups}
+          account={account}
+          notificationsEnabled={Boolean(user && featureNav.notifications !== false)}
+          unreadNotifications={unreadNotifications}
+          theme={theme}
+        />
         <CommandPalette pages={searchEntries(viewer)} />
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
