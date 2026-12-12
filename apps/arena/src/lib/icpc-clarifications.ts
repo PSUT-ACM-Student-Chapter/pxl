@@ -4,10 +4,16 @@
 
 export type RawJudgeClarification = {
   id: string;
+  fromTeamId?: string | null;
   fromTeamDjId: string | null;
   fromTeamName: string | null;
+  fromTeamLab?: string | null;
+  fromTeamSeat?: string | null;
+  toTeamId?: string | null;
   toTeamDjId: string | null;
   toTeamName: string | null;
+  toTeamLab?: string | null;
+  toTeamSeat?: string | null;
   replyToId: string | null;
   problemId: string | null;
   problemLetter: string | null;
@@ -37,10 +43,16 @@ export type JudgeClarThread = {
   /** Root clarification ID (the team's question ID, or the standalone broadcast ID). */
   id: string;
   kind: "question" | "broadcast";
+  fromTeamId: string | null;
   fromTeamDjId: string | null;
   fromTeamName: string | null;
+  fromTeamLab: string | null;
+  fromTeamSeat: string | null;
+  toTeamId: string | null;
   toTeamDjId: string | null;
   toTeamName: string | null;
+  toTeamLab: string | null;
+  toTeamSeat: string | null;
   problemId: string | null;
   problemLetter: string | null;
   text: string;
@@ -106,10 +118,16 @@ export function groupJudgeClarifications(
     threads.push({
       id: q.id,
       kind: "question",
+      fromTeamId: q.fromTeamId ?? null,
       fromTeamDjId: q.fromTeamDjId,
       fromTeamName: q.fromTeamName,
+      fromTeamLab: q.fromTeamLab ?? null,
+      fromTeamSeat: q.fromTeamSeat ?? null,
+      toTeamId: q.toTeamId ?? null,
       toTeamDjId: q.toTeamDjId,
       toTeamName: q.toTeamName,
+      toTeamLab: q.toTeamLab ?? null,
+      toTeamSeat: q.toTeamSeat ?? null,
       problemId: q.problemId,
       problemLetter: q.problemLetter,
       text: q.text,
@@ -128,10 +146,16 @@ export function groupJudgeClarifications(
     threads.push({
       id: b.id,
       kind: "broadcast",
+      fromTeamId: null,
       fromTeamDjId: null,
       fromTeamName: null,
+      fromTeamLab: null,
+      fromTeamSeat: null,
+      toTeamId: b.toTeamId ?? null,
       toTeamDjId: b.toTeamDjId,
       toTeamName: b.toTeamName,
+      toTeamLab: b.toTeamLab ?? null,
+      toTeamSeat: b.toTeamSeat ?? null,
       problemId: b.problemId,
       problemLetter: b.problemLetter,
       text: b.text,

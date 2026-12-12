@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
+import { serverNow } from "@/lib/clock";
 import { getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { loadJudgeConsoleData } from "@/lib/icpc-judge";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
@@ -26,6 +27,7 @@ export default async function IcpcJudgePage({
   ]);
 
   const data = await loadJudgeConsoleData(contest, { canManage });
+  const serverNowMs = await serverNow();
 
   return (
     <JudgeConsoleClient
@@ -40,10 +42,14 @@ export default async function IcpcJudgePage({
       canManage={canManage}
       canBalloons={canBalloons}
       pushPublicKey={vapidPublicKey()}
+      initialServerNowMs={serverNowMs}
       initialDomjudgeError={data.domjudgeError}
       problems={data.problems}
+      teams={data.teams}
       initialThreads={data.threads}
       initialSubmissions={data.submissions}
+      initialProblemHealth={data.problemHealth}
+      initialDomjudgeHealth={data.domjudgeHealth}
       initialUnclaimedBalloonsCount={data.unclaimedBalloonsCount}
     />
   );

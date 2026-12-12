@@ -165,6 +165,8 @@ export async function POST(
         contestTitle: contest.title,
         clarificationId: created.id,
         teamName: actor.teamName ?? `Team ${actor.domjudgeTeamId}`,
+        lab: actor.lab,
+        seat: actor.seat,
         problemLetter: probLetter,
         text: parsed.data.text,
       });

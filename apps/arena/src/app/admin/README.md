@@ -13,7 +13,7 @@ URLs continue to resolve via `ADMIN_LEGACY_SECTION` (`src/components/sections.ts
 
 | Group | Section (`?section=`) | Tabs (`?tab=`) & what it does | File |
 | --- | --- | --- | --- |
-| DASHBOARD | `overview` | `summary` (default: KPIs with WoW deltas, needs attention, recent actions) · `growth` (`?range=7d\|30d\|90d\|6m\|all`: signups & cumulative curve, activation funnel, batch/type cohorts, DAU/WAU/MAU & rolling 7d retention, rating spread & momentum, 12-feature adoption & club programs) | `sections/Overview.tsx`, `sections/Growth.tsx` |
+| DASHBOARD | `overview` | `summary` (default: KPIs with WoW deltas, pinned dashboard links, needs attention, recent actions) · `growth` (`?range=7d\|30d\|90d\|6m\|all`: signups & cumulative curve, activation funnel, batch/type cohorts, DAU/WAU/MAU & rolling 7d retention, rating spread & momentum, 12-feature adoption & club programs) · `links` (editable external dashboards & panels hub: PostHog, Cloudflare, Coolify, Reviews, etc., stored in `kv`) | `sections/Overview.tsx`, `sections/Growth.tsx`, `sections/Links.tsx` |
 | COMMUNITY | `people` | `members` (search, roles, ban, delete) · `access` (non-PSUT allowlist) · `kinds` (member types) | `sections/Members.tsx`, `sections/Access.tsx` |
 | COMMUNITY | `training` | Semesters, archive, **START THE NEXT SEMESTER**, head of training, track trainers, descriptions & Discord channels | `sections/Training.tsx` |
 | COMMUNITY | `feedback` | Add-on ideas and bug reports from `/help` (shows open-count badge in sidebar), status, replies, and **OPEN AS GITHUB ISSUE** | `sections/Feedback.tsx` |

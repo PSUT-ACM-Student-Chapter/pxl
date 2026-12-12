@@ -16,6 +16,7 @@ import { Feedback } from "./sections/Feedback";
 import { Growth } from "./sections/Growth";
 import { Ide } from "./sections/Ide";
 import { Judge } from "./sections/Judge";
+import { Links } from "./sections/Links";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
 import { Notifications } from "./sections/Notifications";
@@ -162,8 +163,10 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             )
           ) : tab === "growth" ? (
             <Growth range={range} />
+          ) : tab === "links" ? (
+            <Links isSuper={policy.isSuper} />
           ) : (
-            <Overview allowed={allowed} openFeedback={openFeedback} />
+            <Overview allowed={allowed} openFeedback={openFeedback} isSuper={policy.isSuper} />
           )}
         </section>
       </WithSideMenu>

@@ -17,10 +17,21 @@ import {
   type RawJudgeClarification,
 } from "./icpc-clarifications";
 import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
+import { listRealJudgehosts } from "./icpc-health";
+import {
+  analyzeProblemHealth,
+  countPendingSubmissions,
+  evaluateDomjudgeOpsAlerts,
+  type DomjudgeOpsAlert,
+  type DomjudgePressure,
+  type ProblemHealthRow,
+} from "./icpc-ops-alerts";
 import { resolveEffectiveVerdict, type IcpcManualVerdict } from "./icpc-rules";
+import { notifyIcpcStaffDomjudgeAlert } from "./icpc-staff-notify";
 
 export type JudgeSubRow = {
   id: string;
+  teamId: string | null;
   teamName: string;
   lab: string | null;
   seat: string | null;
@@ -35,10 +46,34 @@ export type JudgeSubRow = {
   contestTime: string;
 };
 
+export type JudgeTeamOption = {
+  id: string;
+  name: string;
+  lab: string | null;
+  seat: string | null;
+  domjudgeTeamId: string | null;
+};
+
+export type JudgeDomjudgeHealth = {
+  configured: boolean;
+  ok: boolean;
+  hostsOk: boolean;
+  activeJudgehosts: number;
+  totalJudgehosts: number;
+  pendingSubmissions: number;
+  oldestPendingSec: number;
+  telemetryError: boolean;
+  pressure: DomjudgePressure;
+  alerts: DomjudgeOpsAlert[];
+};
+
 export type JudgeConsoleData = {
   problems: Array<{ id: string; letter: string; title: string }>;
+  teams: JudgeTeamOption[];
   threads: JudgeClarThread[];
   submissions: JudgeSubRow[];
+  problemHealth: ProblemHealthRow[];
+  domjudgeHealth: JudgeDomjudgeHealth;
   unclaimedBalloonsCount: number;
   domjudgeError: string | null;
   clarificationsOk: boolean;
@@ -46,8 +81,8 @@ export type JudgeConsoleData = {
 };
 
 export async function loadJudgeConsoleData(
-  contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "domjudgeContestId" | "judgingMode">,
-  opts: { canManage: boolean },
+  contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode">,
+  opts: { canManage: boolean; notifyCritical?: boolean },
 ): Promise<JudgeConsoleData> {
   const [problems, teams, claims, balloonRows, manualReviewRows] = await Promise.all([
     db
@@ -69,7 +104,8 @@ export async function loadJudgeConsoleData(
         domjudgeTeamId: icpcTeams.domjudgeTeamId,
       })
       .from(icpcTeams)
-      .where(eq(icpcTeams.contestId, contest.id)),
+      .where(eq(icpcTeams.contestId, contest.id))
+      .orderBy(asc(icpcTeams.name)),
     db
       .select({
         clarificationId: icpcClarificationClaims.clarificationId,
@@ -118,9 +154,17 @@ export async function loadJudgeConsoleData(
 
   let threads: JudgeClarThread[] = [];
   let submissions: JudgeSubRow[] = [];
+  let problemHealth: ProblemHealthRow[] = analyzeProblemHealth(problems, []);
   let domjudgeError: string | null = null;
   let clarificationsOk = false;
   let submissionsOk = false;
+  let domjudgeOk = false;
+  let hostsOk = false;
+  let activeJudgehosts = 0;
+  let totalJudgehosts = 0;
+  let pendingSubmissions = 0;
+  let oldestPendingSec = 0;
+  let telemetryError = false;
 
   const dj = getDomjudgeClient();
   const djContestId = contest.domjudgeContestId?.trim() || null;
@@ -134,6 +178,7 @@ export async function loadJudgeConsoleData(
       ? "This contest is not linked to a DOMjudge contest yet. Link or create one in Admin Studio → Overview."
       : "This contest is not linked to a DOMjudge contest yet. Ask a contest admin to link it.";
   } else {
+    const nowMs = Date.now();
     let timerId: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timerId = setTimeout(() => reject(new Error("timeout")), 4_000);
@@ -143,26 +188,47 @@ export async function loadJudgeConsoleData(
     let clarsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listClarificationsCached>>>;
     let subsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listSubmissionsCached>>>;
     let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
+    let hostsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getJudgehostsCached>>>;
     try {
-      [clarsRes, subsRes, judgRes] = await Promise.allSettled([
+      [clarsRes, subsRes, judgRes, hostsRes] = await Promise.allSettled([
         Promise.race([dj.listClarificationsCached(djContestId, 3_000), timeout]),
         Promise.race([dj.listSubmissionsCached(djContestId, 3_000), timeout]),
         Promise.race([dj.listJudgementsCached(djContestId, 3_000), timeout]),
+        Promise.race([dj.getJudgehostsCached(3_000, 2_500), timeout]),
       ]);
     } finally {
       if (timerId !== undefined) clearTimeout(timerId);
     }
 
+    if (hostsRes.status === "fulfilled") {
+      domjudgeOk = true;
+      hostsOk = true;
+      const realHosts = listRealJudgehosts(hostsRes.value, nowMs / 1000);
+      activeJudgehosts = realHosts.filter((h) => h.online).length;
+      totalJudgehosts = realHosts.length;
+    } else {
+      telemetryError = true;
+    }
+
     if (clarsRes.status === "fulfilled") {
+      domjudgeOk = true;
       clarificationsOk = true;
       const raw: RawJudgeClarification[] = clarsRes.value.map((c) => {
         const prob = c.problem_id ? probByDjId.get(c.problem_id) : null;
+        const fromTeam = c.from_team_id ? teamByDjId.get(c.from_team_id) : null;
+        const toTeam = c.to_team_id ? teamByDjId.get(c.to_team_id) : null;
         return {
           id: c.id,
+          fromTeamId: fromTeam?.id ?? null,
           fromTeamDjId: c.from_team_id,
-          fromTeamName: c.from_team_id ? (teamByDjId.get(c.from_team_id)?.name ?? `Team ${c.from_team_id}`) : null,
+          fromTeamName: c.from_team_id ? (fromTeam?.name ?? `Team ${c.from_team_id}`) : null,
+          fromTeamLab: fromTeam?.lab ?? null,
+          fromTeamSeat: fromTeam?.seat ?? null,
+          toTeamId: toTeam?.id ?? null,
           toTeamDjId: c.to_team_id,
-          toTeamName: c.to_team_id ? (teamByDjId.get(c.to_team_id)?.name ?? `Team ${c.to_team_id}`) : null,
+          toTeamName: c.to_team_id ? (toTeam?.name ?? `Team ${c.to_team_id}`) : null,
+          toTeamLab: toTeam?.lab ?? null,
+          toTeamSeat: toTeam?.seat ?? null,
           replyToId: c.reply_to_id,
           problemId: prob?.id ?? null,
           problemLetter: prob?.letter ?? null,
@@ -175,9 +241,28 @@ export async function loadJudgeConsoleData(
       threads = groupJudgeClarifications(raw, claimsByClarId);
     }
 
-    if (subsRes.status === "fulfilled") {
+    if (subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
+      domjudgeOk = true;
       submissionsOk = true;
-      const latestBySub = latestJudgementsBySubmission(judgRes.status === "fulfilled" ? judgRes.value : []);
+      const latestBySub = latestJudgementsBySubmission(judgRes.value);
+      const counts = countPendingSubmissions(subsRes.value, latestBySub, nowMs);
+      pendingSubmissions = counts.pendingSubmissions;
+      oldestPendingSec = counts.oldestPendingSec;
+
+      const allMappedForHealth: Array<{ problemLetter: string; teamKey: string; verdict: string }> = subsRes.value.map(
+        (s) => {
+          const prob = probByDjId.get(s.problem_id);
+          const j = latestBySub.get(s.id);
+          return {
+            problemLetter: prob?.letter ?? "?",
+            teamKey: s.team_id,
+            verdict: j?.verdict ?? "PENDING",
+          };
+        },
+      );
+
+      problemHealth = analyzeProblemHealth(problems, allMappedForHealth);
+
       submissions = [...subsRes.value]
         .sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0))
         .slice(0, 150)
@@ -190,6 +275,7 @@ export async function loadJudgeConsoleData(
           const verdict = resolveEffectiveVerdict(contest.judgingMode, autoVerdict, rev?.verdict ?? null);
           return {
             id: s.id,
+            teamId: team?.id ?? null,
             teamName: team?.name ?? `Team ${s.team_id}`,
             lab: team?.lab ?? null,
             seat: team?.seat ?? null,
@@ -204,12 +290,16 @@ export async function loadJudgeConsoleData(
             contestTime: s.contest_time,
           };
         });
+    } else if (subsRes.status === "fulfilled" || judgRes.status === "fulfilled") {
+      domjudgeOk = true;
+      telemetryError = true;
     }
 
     const firstRejected = [clarsRes, subsRes, judgRes].find(
       (r): r is PromiseRejectedResult => r.status === "rejected",
     );
     if (firstRejected) {
+      telemetryError = true;
       const err = firstRejected.reason;
       console.error("[icpc/judge] DOMjudge fetch failed", {
         slug: contest.slug,
@@ -239,10 +329,52 @@ export async function loadJudgeConsoleData(
     }
   }
 
+  const evalRes = evaluateDomjudgeOpsAlerts({
+    configured: Boolean(dj),
+    ok: domjudgeOk,
+    hostsOk,
+    activeJudgehosts,
+    totalJudgehosts,
+    pendingSubmissions,
+    oldestPendingSec,
+    contestStatus: contest.status,
+    telemetryError,
+    domjudgeContestLinked: Boolean(djContestId),
+  });
+
+  if (opts.notifyCritical && evalRes.alerts.some((a) => a.severity === "critical")) {
+    void notifyIcpcStaffDomjudgeAlert({
+      contestId: contest.id,
+      slug: contest.slug,
+      contestTitle: contest.title,
+      alerts: evalRes.alerts,
+    });
+  }
+
   return {
     problems: problems.map((p) => ({ id: p.id, letter: p.letter, title: p.title })),
+    teams: teams.map((t) => ({
+      id: t.id,
+      name: t.name,
+      lab: t.lab,
+      seat: t.seat,
+      domjudgeTeamId: t.domjudgeTeamId,
+    })),
     threads,
     submissions,
+    problemHealth,
+    domjudgeHealth: {
+      configured: Boolean(dj),
+      ok: domjudgeOk,
+      hostsOk,
+      activeJudgehosts,
+      totalJudgehosts,
+      pendingSubmissions,
+      oldestPendingSec,
+      telemetryError,
+      pressure: evalRes.pressure,
+      alerts: evalRes.alerts,
+    },
     unclaimedBalloonsCount,
     domjudgeError,
     clarificationsOk,

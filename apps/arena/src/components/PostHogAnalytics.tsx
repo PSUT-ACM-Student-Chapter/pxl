@@ -5,6 +5,7 @@ import type { PostHog } from "posthog-js";
 import { Suspense, useEffect, useRef } from "react";
 
 let clientPromise: Promise<PostHog> | null = null;
+let loadedClient: PostHog | null = null;
 
 type Props = {
   apiKey: string;
@@ -38,10 +39,24 @@ function getClient(apiKey: string, uiHost: string): Promise<PostHog> {
           maskTextSelector: "*",
         },
       });
+      loadedClient = posthog;
       return posthog;
     });
   }
   return clientPromise;
+}
+
+/** Fire a named Arena interaction event (no-op when analytics is not configured or opted out). */
+export function captureArenaEvent(event: string, properties?: Record<string, string | number | boolean>) {
+  if (loadedClient) {
+    if (!loadedClient.has_opted_out_capturing()) loadedClient.capture(event, properties);
+    return;
+  }
+  if (clientPromise) {
+    void clientPromise.then((ph) => {
+      if (!ph.has_opted_out_capturing()) ph.capture(event, properties);
+    });
+  }
 }
 
 function Tracker({ apiKey, uiHost, signedIn, disabled = false }: Props) {

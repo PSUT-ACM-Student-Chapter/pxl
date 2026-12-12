@@ -73,8 +73,8 @@ describe("IDE cat companions", () => {
     assert.equal(pickRandomOutfit(0.5, () => 0.9), undefined);
     assert.ok(pickRandomOutfit(0.5, () => 0.1));
     assert.equal(pickIdeThemeReaction("luna", { id: "pxl-light", label: "PXL Light", dark: false }, () => 0).outfit, "shades");
-    assert.equal(pickIdeThemeReaction("whiskers", { id: "dracula", label: "Dracula", dark: true }, () => 0).outfit, "wizard");
+    assert.equal(pickIdeThemeReaction("whiskers", { id: "dracula", label: "Dracula", dark: true }, () => 0).outfit, "beanie");
     assert.equal(pickIdeThemeReaction("socks", { id: "nord", label: "Nord", dark: true }, () => 0).outfit, "scarf");
-    assert.equal(pickIdeThemeReaction("socks", { id: "pxl-dark", label: "PXL Dark", dark: true }, () => 0).outfit, "crown");
+    assert.equal(pickIdeThemeReaction("socks", { id: "pxl-dark", label: "PXL Dark", dark: true }, () => 0).outfit, "bowtie");
   });
 });

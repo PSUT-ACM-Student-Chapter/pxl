@@ -1367,6 +1367,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setCreatingRoom(false);
         return;
       }
+      captureIdeEvent("ide_room_created", { join_mode: opts.joinMode, default_role: opts.defaultRole });
       try {
         localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
       } catch {}

@@ -25,7 +25,7 @@ export async function GET(
     return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
-  const data = await loadJudgeConsoleData(contest, { canManage });
+  const data = await loadJudgeConsoleData(contest, { canManage, notifyCritical: true });
   return Response.json(
     {
       ok: true,
@@ -36,7 +36,14 @@ export async function GET(
         startsAt: contest.startsAt.toISOString(),
         endsAt: contest.endsAt.toISOString(),
       },
-      ...data,
+      threads: data.threads,
+      submissions: data.submissions,
+      problemHealth: data.problemHealth,
+      domjudgeHealth: data.domjudgeHealth,
+      unclaimedBalloonsCount: data.unclaimedBalloonsCount,
+      domjudgeError: data.domjudgeError,
+      clarificationsOk: data.clarificationsOk,
+      submissionsOk: data.submissionsOk,
     },
     { headers: { "Cache-Control": "no-store" } },
   );
