@@ -2,11 +2,13 @@ import { asc, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { blindHourKvKey, evaluateBlindHourState, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
 import { areIcpcStatementsOpen, computeManualScoreboard, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+import { getKv } from "@/lib/kv";
 
 export function OPTIONS(request: Request) {
   return ideOptionsResponse(request, "GET, OPTIONS");
@@ -53,18 +55,36 @@ export async function GET(
   }
 
   const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
+  const nowMs = Date.now();
+  const blindHourPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
+  const bh = evaluateBlindHourState({
+    contestStatus: contest.status,
+    isFrozenFlag: contest.isFrozen,
+    endsAtMs: contest.endsAt.getTime(),
+    freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+    policy: blindHourPolicy,
+    nowMs,
+  });
+  const freezeStartsAtMs = bh.freezeStartsAtMs;
+  const effectiveFrozen = bh.isEffectivelyFrozen;
+
   const meta = {
-    serverNowMs: Date.now(),
+    serverNowMs: nowMs,
     status: contest.status,
     startsAt: contest.startsAt.toISOString(),
     endsAt: contest.endsAt.toISOString(),
+    freezeMinutesBeforeEnd: Math.max(0, contest.freezeMinutesBeforeEnd),
+    freezeStartsAt: freezeStartsAtMs !== null ? new Date(freezeStartsAtMs).toISOString() : null,
+    requireUnfreezeApproval: blindHourPolicy.requireUnfreezeApproval,
+    awaitingUnfreezeApproval: bh.awaitingUnfreezeApproval,
   };
 
   if (!isStaff && !contestStarted) {
-    return reply({ ok: true, ...meta, isFrozen: contest.isFrozen, problems: [], rows: [] });
+    return reply({ ok: true, ...meta, isFrozen: effectiveFrozen, problems: [], rows: [] });
   }
 
-  const publicOnly = !isStaff;
+  const requestedView = new URL(request.url).searchParams.get("view");
+  const publicOnly = !isStaff || requestedView === "frozen";
 
   const [problems, teams] = await Promise.all([
     db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)).orderBy(asc(icpcProblems.letter)),
@@ -88,7 +108,7 @@ export async function GET(
     return reply({
       ok: true,
       ...meta,
-      isFrozen: contest.isFrozen,
+      isFrozen: effectiveFrozen,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: [],
     });
@@ -109,9 +129,7 @@ export async function GET(
       const manualVerdicts = new Map<string, IcpcManualVerdict>(
         manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]),
       );
-      const freezeCutoffMs = contest.isFrozen
-        ? contest.endsAt.getTime() - Math.max(0, contest.freezeMinutesBeforeEnd) * 60_000
-        : null;
+      const freezeCutoffMs = effectiveFrozen ? freezeStartsAtMs : null;
       const rows = computeManualScoreboard({
         submissions: allSubs.map((s) => ({
           id: s.id,
@@ -135,7 +153,7 @@ export async function GET(
       return reply({
         ok: true,
         ...meta,
-        isFrozen: contest.isFrozen,
+        isFrozen: effectiveFrozen,
         problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
         rows,
       });
@@ -197,7 +215,7 @@ export async function GET(
     return reply({
       ok: true,
       ...meta,
-      isFrozen: contest.isFrozen,
+      isFrozen: effectiveFrozen,
       contestTime: board.contest_time,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows,
@@ -206,7 +224,7 @@ export async function GET(
     return reply({
       ok: true,
       ...meta,
-      isFrozen: contest.isFrozen,
+      isFrozen: effectiveFrozen,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: [],
     });

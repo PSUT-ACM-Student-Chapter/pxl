@@ -2612,3 +2612,33 @@ export const icpcClarificationClaims = pgTable(
     index("icpc_clar_claims_contest_idx").on(t.contestId),
   ],
 );
+
+/** PC²-style contestant source-code print requests delivered by lab runners. */
+export const icpcPrintJobs = pgTable(
+  "icpc_print_jobs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => icpcTeams.id, { onDelete: "cascade" }),
+    filename: text("filename").notNull(),
+    language: text("language").notNull().default("cpp"),
+    code: text("code").notNull(),
+    lineCount: integer("line_count").notNull().default(0),
+    status: text("status", { enum: ["queued", "printing", "delivered", "cancelled"] })
+      .notNull()
+      .default("queued"),
+    claimedBy: uuid("claimed_by").references(() => users.id, { onDelete: "set null" }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    deliveredBy: uuid("delivered_by").references(() => users.id, { onDelete: "set null" }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_print_jobs_contest_status_idx").on(t.contestId, t.status, t.createdAt),
+    index("icpc_print_jobs_contest_team_idx").on(t.contestId, t.teamId, t.createdAt),
+  ],
+);

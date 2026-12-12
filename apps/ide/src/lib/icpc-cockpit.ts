@@ -385,3 +385,42 @@ export function groupIcpcClarifications(
   return threads.sort((a, b) => parseIsoMs(b.time) - parseIsoMs(a.time));
 }
 
+export async function requestIcpcCodePrint(
+  arenaOrigin: string,
+  creds: IcpcSessionCreds,
+  payload: { code: string; language: string; filename?: string },
+): Promise<
+  | {
+      ok: true;
+      cooldownSec?: number;
+      job: { id: string; filename: string; lineCount: number; pages: number; status: string };
+    }
+  | { ok: false; error: string; retryAfterSec?: number }
+> {
+  try {
+    const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/print-jobs`, {
+      method: "POST",
+      headers: authHeaders(creds.token, true),
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      cooldownSec?: number;
+      retryAfterSec?: number;
+      job?: { id: string; filename: string; lineCount: number; pages: number; status: string };
+    };
+    if (res.ok && data.ok && data.job) {
+      return { ok: true, cooldownSec: data.cooldownSec, job: data.job };
+    }
+    return {
+      ok: false,
+      error: data.error || `Print request failed (HTTP ${res.status}).`,
+      retryAfterSec: data.retryAfterSec,
+    };
+  } catch {
+    return { ok: false, error: "Network error sending print request." };
+  }
+}
+
+

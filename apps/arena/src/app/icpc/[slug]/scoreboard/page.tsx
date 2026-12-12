@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
+import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
+import { getKv } from "@/lib/kv";
 import { ProjectorScoreboardClient } from "./ProjectorScoreboardClient";
 
 export const metadata: Metadata = { title: "Projector Scoreboard · PXL Arena" };
@@ -21,6 +23,8 @@ export default async function IcpcProjectorScoreboardPage({
 
   const keyValid = verifyProjectorKey(contest.projectorKey, key);
   let canOpenResolver = false;
+  let canManageFreeze = false;
+  let isStaffViewer = false;
   if (!keyValid) {
     const user = await currentUser();
     const isStaff = await hasAnyIcpcPermission(
@@ -29,8 +33,12 @@ export default async function IcpcProjectorScoreboardPage({
       contest.id,
     );
     if (!isStaff) notFound();
+    isStaffViewer = true;
     canOpenResolver = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.judge"], contest.id);
+    canManageFreeze = await hasAnyIcpcPermission(user, ["icpc.manage"], contest.id);
   }
+
+  const blindHourPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
 
   return (
     <ProjectorScoreboardClient
@@ -38,8 +46,12 @@ export default async function IcpcProjectorScoreboardPage({
       title={contest.title}
       projectorKey={keyValid ? (key ?? null) : null}
       canOpenResolver={canOpenResolver}
+      canManageFreeze={canManageFreeze}
+      isStaffViewer={isStaffViewer}
       initialStatus={contest.status}
       initialFrozen={contest.isFrozen}
+      initialRequireUnfreezeApproval={blindHourPolicy.requireUnfreezeApproval}
+      freezeMinutesBeforeEnd={contest.freezeMinutesBeforeEnd}
       startsAt={contest.startsAt.toISOString()}
       endsAt={contest.endsAt.toISOString()}
     />

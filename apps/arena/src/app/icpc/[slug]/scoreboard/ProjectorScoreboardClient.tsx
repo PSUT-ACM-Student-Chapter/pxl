@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { detectNewScoreboardSolves, extractRecentSolves } from "@/lib/icpc-ticker";
+import { setBlindHourApprovalSettingAction, toggleScoreboardFreezeAction } from "./actions";
 
 type ScoreboardProblem = {
   id: string;
@@ -35,6 +36,10 @@ type ScoreboardApiResponse = {
   status?: string;
   startsAt?: string;
   endsAt?: string;
+  freezeMinutesBeforeEnd?: number;
+  freezeStartsAt?: string | null;
+  requireUnfreezeApproval?: boolean;
+  awaitingUnfreezeApproval?: boolean;
   isFrozen?: boolean;
   problems?: ScoreboardProblem[];
   rows?: ScoreboardRow[];
@@ -53,8 +58,12 @@ export function ProjectorScoreboardClient({
   title,
   projectorKey,
   canOpenResolver = false,
+  canManageFreeze = false,
+  isStaffViewer = false,
   initialStatus,
   initialFrozen,
+  initialRequireUnfreezeApproval = true,
+  freezeMinutesBeforeEnd = 60,
   startsAt,
   endsAt,
 }: {
@@ -62,8 +71,12 @@ export function ProjectorScoreboardClient({
   title: string;
   projectorKey: string | null;
   canOpenResolver?: boolean;
+  canManageFreeze?: boolean;
+  isStaffViewer?: boolean;
   initialStatus: string;
   initialFrozen: boolean;
+  initialRequireUnfreezeApproval?: boolean;
+  freezeMinutesBeforeEnd?: number;
   startsAt: string;
   endsAt: string;
 }) {
@@ -71,9 +84,16 @@ export function ProjectorScoreboardClient({
   const [rows, setRows] = useState<ScoreboardRow[]>([]);
   const [status, setStatus] = useState(initialStatus);
   const [isFrozen, setIsFrozen] = useState(initialFrozen);
+  const [requireApproval, setRequireApproval] = useState(initialRequireUnfreezeApproval);
+  const [awaitingApproval, setAwaitingApproval] = useState(false);
+  const [freezeMin, setFreezeMin] = useState(freezeMinutesBeforeEnd);
+  const [previewFrozen, setPreviewFrozen] = useState(false);
+  const [freezeFlash, setFreezeFlash] = useState<string | null>(null);
+  const [freezePending, startFreezeTransition] = useTransition();
   const [windowBounds, setWindowBounds] = useState({ startsAt, endsAt });
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [clockLabel, setClockLabel] = useState("--:--:--");
+  const [blindHourLabel, setBlindHourLabel] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(false);
   const [tickerOn, setTickerOn] = useState(true);
   const [freshKeys, setFreshKeys] = useState<Set<string>>(() => new Set());
@@ -92,7 +112,8 @@ export function ProjectorScoreboardClient({
     let stopped = false;
     let timerId: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | null = null;
-    const url = `/api/icpc/${encodeURIComponent(slug)}/scoreboard`;
+    const viewQs = isStaffViewer && !projectorKey && previewFrozen ? "?view=frozen" : "";
+    const url = `/api/icpc/${encodeURIComponent(slug)}/scoreboard${viewQs}`;
 
     async function load() {
       if (document.hidden || stopped) return;
@@ -147,6 +168,15 @@ export function ProjectorScoreboardClient({
           if (data.status === "archived") stopped = true;
         }
         if (typeof data.isFrozen === "boolean") setIsFrozen(data.isFrozen);
+        if (typeof data.requireUnfreezeApproval === "boolean") {
+          setRequireApproval(data.requireUnfreezeApproval);
+        }
+        if (typeof data.awaitingUnfreezeApproval === "boolean") {
+          setAwaitingApproval(data.awaitingUnfreezeApproval);
+        }
+        if (typeof data.freezeMinutesBeforeEnd === "number") {
+          setFreezeMin(data.freezeMinutesBeforeEnd);
+        }
         if (data.startsAt && data.endsAt) {
           setWindowBounds({ startsAt: data.startsAt, endsAt: data.endsAt });
         }
@@ -177,27 +207,42 @@ export function ProjectorScoreboardClient({
       for (const t of timers.values()) clearTimeout(t);
       timers.clear();
     };
-  }, [slug, projectorKey]);
+  }, [slug, projectorKey, isStaffViewer, previewFrozen]);
 
   const tickerItems = useMemo(
     () => extractRecentSolves(rows, problems, freshKeys, 12),
     [rows, problems, freshKeys],
   );
 
-  // 1-second synced contest clock
+  // 1-second synced contest clock + Blind Hour countdown
   useEffect(() => {
     const startMs = Date.parse(windowBounds.startsAt);
     const endMs = Date.parse(windowBounds.endsAt);
+    const freezeStartMs = freezeMin > 0 && !Number.isNaN(endMs) ? endMs - freezeMin * 60_000 : null;
     const tick = () => {
       if (document.hidden) return;
       const now = Date.now() + clockOffsetMs;
       if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
         setClockLabel("--:--:--");
+        setBlindHourLabel(null);
         return;
       }
-      if (now < startMs) setClockLabel(`T-${formatHms(startMs - now)}`);
-      else if (now < endMs) setClockLabel(formatHms(endMs - now));
-      else setClockLabel("00:00:00");
+      if (now < startMs) {
+        setClockLabel(`T-${formatHms(startMs - now)}`);
+        setBlindHourLabel(null);
+      } else if (now < endMs) {
+        setClockLabel(formatHms(endMs - now));
+        if (freezeStartMs !== null && now < freezeStartMs && !isFrozen) {
+          setBlindHourLabel(`BLIND HOUR IN ${formatHms(freezeStartMs - now)}`);
+        } else if (isFrozen || (freezeStartMs !== null && now >= freezeStartMs)) {
+          setBlindHourLabel("BLIND HOUR ACTIVE");
+        } else {
+          setBlindHourLabel(null);
+        }
+      } else {
+        setClockLabel("00:00:00");
+        setBlindHourLabel(isFrozen ? "FROZEN — AWAITING RESOLVER" : null);
+      }
     };
     const t = setTimeout(tick, 0);
     const id = setInterval(tick, 1_000);
@@ -205,7 +250,7 @@ export function ProjectorScoreboardClient({
       clearTimeout(t);
       clearInterval(id);
     };
-  }, [windowBounds.startsAt, windowBounds.endsAt, clockOffsetMs]);
+  }, [windowBounds.startsAt, windowBounds.endsAt, clockOffsetMs, freezeMin, isFrozen]);
 
   // Optional smooth auto-scroll for hall TVs / projectors (pauses when hidden or on manual scroll)
   useEffect(() => {
@@ -252,8 +297,19 @@ export function ProjectorScoreboardClient({
               {status}
             </span>
             {isFrozen && (
-              <span className="rounded border border-sky-400/40 bg-sky-500/20 px-2.5 py-0.5 font-mono text-xs font-bold uppercase text-sky-300">
-                FROZEN
+              <span className="rounded border border-sky-400/50 bg-sky-500/20 px-2.5 py-0.5 font-mono text-xs font-bold uppercase text-sky-200">
+                ❄ FROZEN
+              </span>
+            )}
+            {blindHourLabel && (
+              <span
+                className={`rounded border px-2.5 py-0.5 font-mono text-xs font-bold uppercase ${
+                  isFrozen
+                    ? "border-cyan-400/50 bg-cyan-500/20 text-cyan-200"
+                    : "border-amber-400/50 bg-amber-500/15 text-amber-200"
+                }`}
+              >
+                {blindHourLabel}
               </span>
             )}
           </div>
@@ -263,10 +319,88 @@ export function ProjectorScoreboardClient({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="rounded border border-slate-700 bg-slate-900/90 px-4 py-2 font-mono text-xl md:text-2xl font-bold tracking-wider text-amber-300">
             {clockLabel}
           </div>
+          {isStaffViewer && !projectorKey && (
+            <button
+              type="button"
+              onClick={() => setPreviewFrozen((v) => !v)}
+              className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
+                previewFrozen
+                  ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
+                  : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+              }`}
+              title="Toggle between staff live view and public/frozen hall view"
+            >
+              {previewFrozen ? "VIEW: PUBLIC FROZEN" : "VIEW: STAFF LIVE"}
+            </button>
+          )}
+          {canManageFreeze && !projectorKey && (
+            <>
+              <button
+                type="button"
+                disabled={freezePending}
+                onClick={() => {
+                  startFreezeTransition(async () => {
+                    try {
+                      const res = await setBlindHourApprovalSettingAction(slug, !requireApproval);
+                      if (res.ok) {
+                        setRequireApproval(res.requireUnfreezeApproval);
+                        setFreezeFlash(res.message);
+                      } else {
+                        setFreezeFlash(res.error);
+                      }
+                    } catch {
+                      setFreezeFlash("Network error updating Blind Hour approval setting.");
+                    }
+                  });
+                }}
+                title="When ON, the scoreboard stays frozen after Blind Hour ends until an admin explicitly approves unfreezing"
+                className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors disabled:opacity-45 ${
+                  requireApproval
+                    ? "border-violet-400/70 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30"
+                    : "border-slate-600 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {requireApproval ? "🔒 UNFREEZE APPROVAL: ON" : "🔓 UNFREEZE APPROVAL: OFF"}
+              </button>
+              <button
+                type="button"
+                disabled={freezePending}
+                onClick={() => {
+                  startFreezeTransition(async () => {
+                    try {
+                      const res = await toggleScoreboardFreezeAction(slug, !isFrozen);
+                      if (res.ok) {
+                        setIsFrozen(res.isFrozen);
+                        if (!res.isFrozen) setAwaitingApproval(false);
+                        setFreezeFlash(res.message);
+                      } else {
+                        setFreezeFlash(res.error);
+                      }
+                    } catch {
+                      setFreezeFlash("Network error updating Blind Hour freeze state.");
+                    }
+                  });
+                }}
+                className={`rounded border px-3 py-2 font-mono text-xs font-bold transition-colors disabled:opacity-45 ${
+                  isFrozen
+                    ? "border-amber-400 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35"
+                    : "border-sky-400 bg-sky-500/25 text-sky-100 hover:bg-sky-500/35"
+                }`}
+              >
+                {freezePending
+                  ? "SAVING…"
+                  : isFrozen
+                    ? awaitingApproval || requireApproval
+                      ? "☀ APPROVE & UNFREEZE"
+                      : "☀ UNFREEZE"
+                    : "❄ FREEZE NOW"}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setTickerOn((v) => !v)}
@@ -306,6 +440,19 @@ export function ProjectorScoreboardClient({
           </button>
         </div>
       </header>
+
+      {freezeFlash && (
+        <div className="mb-4 flex items-center justify-between gap-2 rounded border border-sky-400/50 bg-sky-500/15 px-4 py-2 font-mono text-xs text-sky-100">
+          <span>{freezeFlash}</span>
+          <button
+            type="button"
+            onClick={() => setFreezeFlash(null)}
+            className="opacity-70 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {tickerOn && tickerItems.length > 0 && !revoked && (
         <section

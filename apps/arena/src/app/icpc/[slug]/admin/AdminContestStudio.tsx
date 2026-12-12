@@ -1728,11 +1728,14 @@ export function AdminContestStudio({
                   <Link href={`/icpc/${contest.slug}/print`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
                     🖨 PRINT PACKETS &amp; PROBLEMS →
                   </Link>
+                  <Link href={`/icpc/${contest.slug}/print-queue`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
+                    🖨 CODE PRINTING QUEUE →
+                  </Link>
                   <Link
                     href={`/icpc/${contest.slug}/resolver`}
-                    className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line sm:col-span-2"
+                    className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line"
                   >
-                    🎬 CLOSING-CEREMONY RESOLVER (UNFREEZE ANIMATION) →
+                    🎬 CLOSING-CEREMONY RESOLVER →
                   </Link>
                 </div>
 
