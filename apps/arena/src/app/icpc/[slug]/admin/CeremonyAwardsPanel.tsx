@@ -67,7 +67,9 @@ export function CeremonyAwardsPanel({
 
   function addPrize(kind: SpecialPrizeKind) {
     if (config.specialPrizes.length >= 30) return;
-    const uid = `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const rand = new Uint32Array(1);
+    crypto.getRandomValues(rand);
+    const uid = `${kind}-${Date.now().toString(36)}-${rand[0].toString(36).slice(0, 6)}`;
     if (kind === "first_blood") {
       setConfig((prev) => ({
         ...prev,
