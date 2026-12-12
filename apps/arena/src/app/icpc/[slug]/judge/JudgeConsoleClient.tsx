@@ -826,7 +826,7 @@ export function JudgeConsoleClient({
               return (
                 <div
                   key={t.id}
-                  className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-1.5"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-1.5"
                 >
                   <div className="flex flex-wrap items-center gap-1.5 font-term text-sm min-w-0 max-w-2xl">
                     {t.fromTeamId ? (
@@ -1335,7 +1335,7 @@ export function JudgeConsoleClient({
                             value={replyDraft}
                             onChange={(e) => setReplyDraft(e.target.value)}
                             placeholder="Write judge answer (e.g. No response, read the statement carefully.)"
-                            className="w-full border-2 border-line bg-paper p-2 font-term text-base"
+                            className="w-full border-2 border-line bg-surface p-2 font-term text-base"
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <label className="flex items-center gap-2 font-term text-sm cursor-pointer">
@@ -1372,7 +1372,7 @@ export function JudgeConsoleClient({
                     ? "border-line bg-amber text-navy"
                     : awaitingReviewCount > 0
                       ? "border-amber bg-amber/15 text-ink hover:bg-amber/25"
-                      : "border-line/40 bg-paper text-ink/70"
+                      : "border-line/40 bg-surface text-ink/70"
                 }`}
               >
                 Awaiting Review ({awaitingReviewCount})

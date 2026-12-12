@@ -68,7 +68,7 @@ function statusBadge(status: FlowStepStatus): { label: string; cls: string; icon
     default:
       return {
         label: "TODO",
-        cls: "border-line/50 bg-paper text-ink/80",
+        cls: "border-line/50 bg-surface text-ink/80",
         icon: "○",
       };
   }
@@ -228,7 +228,7 @@ export function StudioFlowAssistant({
           <span className="border-2 border-line bg-acm px-2 py-0.5 font-pixel text-[9px] text-white">
             FLOW ASSISTANT
           </span>
-          <span className="border border-line/50 bg-paper px-2 py-0.5 font-mono text-xs font-bold uppercase text-ink">
+          <span className="border border-line/50 bg-panel px-2 py-0.5 font-mono text-xs font-bold uppercase text-ink">
             {report.stageLabel}
           </span>
           <span className="font-mono text-xs text-ink/75">
@@ -268,7 +268,7 @@ export function StudioFlowAssistant({
               className={`border px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors ${
                 mode === id
                   ? "border-line bg-acm text-white"
-                  : "border-line/40 bg-paper text-ink hover:border-line"
+                  : "border-line/40 bg-panel text-ink hover:border-line"
               }`}
             >
               {label}
@@ -351,7 +351,7 @@ export function StudioFlowAssistant({
                   }}
                   className={`border-2 px-3 py-2 text-left transition-colors ${
                     isCurrentPhase
-                      ? "border-line bg-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+                      ? "border-line bg-surface shadow-[2px_2px_0_0_var(--color-shadow)]"
                       : "border-line/30 bg-surface/70 hover:border-line/60"
                   }`}
                 >
@@ -413,7 +413,7 @@ export function StudioFlowAssistant({
                     className={`border px-2.5 py-1 font-term text-sm transition-colors ${
                       selected
                         ? "border-line bg-acm text-white font-semibold"
-                        : "border-line/40 bg-paper text-ink hover:border-line"
+                        : "border-line/40 bg-surface text-ink hover:border-line"
                     }`}
                   >
                     <span className="mr-1 font-mono text-xs">{badge.icon}</span>
@@ -424,7 +424,7 @@ export function StudioFlowAssistant({
           </div>
 
           {/* Focused Step Detail Card */}
-          <div className="border-2 border-line bg-paper p-4 space-y-3">
+          <div className="border-2 border-line bg-surface p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-48 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -518,7 +518,7 @@ export function StudioFlowAssistant({
       {mode === "checklist" && (
         <div className="grid gap-4 p-4 lg:grid-cols-2">
           {report.phases.map((phase) => (
-            <div key={phase.id} className="border-2 border-line/50 bg-paper p-3.5 space-y-2.5">
+            <div key={phase.id} className="border-2 border-line/50 bg-surface p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2 border-b border-line/20 pb-2">
                 <h3 className="font-pixel text-[11px] text-title">
                   {phase.number}. {phase.title.toUpperCase()}

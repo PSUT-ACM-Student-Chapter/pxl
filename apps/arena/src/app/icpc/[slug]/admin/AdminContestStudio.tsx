@@ -2962,7 +2962,7 @@ export function AdminContestStudio({
               <input
                 name="memberEmails"
                 placeholder="Member Arena emails (optional, comma-separated — auto-enrolls in IDE Contest Mode)"
-                className="sm:col-span-4 border-2 border-line/60 bg-paper px-3 py-1.5 font-mono text-xs"
+                className="sm:col-span-4 border-2 border-line/60 bg-surface px-3 py-1.5 font-mono text-xs"
               />
             </div>
           </form>

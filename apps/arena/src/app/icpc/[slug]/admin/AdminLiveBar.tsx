@@ -454,9 +454,9 @@ export function AdminLiveBar({
                   <span
                     className={
                       canary.overall === "pass"
-                        ? "text-emerald-600"
+                        ? "text-emerald-600 dark:text-emerald-400"
                         : canary.overall === "warn"
-                          ? "text-amber-600"
+                          ? "text-amber-600 dark:text-amber-400"
                           : "text-signal"
                     }
                   >

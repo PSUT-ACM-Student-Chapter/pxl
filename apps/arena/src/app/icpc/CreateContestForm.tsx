@@ -134,7 +134,7 @@ export function CreateContestForm() {
 
         <div className="space-y-1">
           <label className="block font-term text-sm uppercase text-ink/75">Judging Mode</label>
-          <select name="judgingMode" defaultValue="auto" className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base">
+          <select name="judgingMode" defaultValue="auto" className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base">
             <option value="auto">Autojudge (Instant DOMjudge Verdicts)</option>
             <option value="auto_manual">Autojudge + Manual Verdict (Hybrid Review)</option>
           </select>

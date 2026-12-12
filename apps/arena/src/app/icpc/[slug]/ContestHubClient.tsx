@@ -1133,7 +1133,7 @@ export function ContestHubClient({
                             </span>
                             {isPostAcNonAc && (
                               <span
-                                className="ml-1.5 border border-line/40 bg-paper px-1.5 py-0.5 text-[10px] font-normal text-ink/70"
+                                className="ml-1.5 border border-line/40 bg-surface px-1.5 py-0.5 text-[10px] font-normal text-ink/70"
                                 title="You already solved this problem earlier — this submission does not revoke your AC or add penalty."
                               >
                                 post-AC · no penalty
@@ -1607,7 +1607,7 @@ export function ContestHubClient({
                   Wrote your code in an offline editor? Drop your source file below — language and problem letter are auto-detected.
                 </p>
               </div>
-              <div className="inline-flex border-2 border-line bg-paper">
+              <div className="inline-flex border-2 border-line bg-surface">
                 <button
                   type="button"
                   onClick={() => setSubMode("upload")}
@@ -1654,7 +1654,7 @@ export function ContestHubClient({
                           ? "border-amber bg-amber/15 text-ink hover:bg-amber/25"
                           : pStatus === "ATTEMPTED"
                             ? "border-signal/70 bg-signal/10 text-signal hover:bg-signal/20"
-                            : "border-line/40 bg-paper text-ink hover:border-line";
+                            : "border-line/40 bg-surface text-ink hover:border-line";
                     return (
                       <button
                         key={p.id}
@@ -1698,7 +1698,7 @@ export function ContestHubClient({
                       className={`border-2 px-2 py-1.5 font-mono text-xs font-bold transition-all ${
                         subLang === id
                           ? "border-line bg-navy text-paper shadow-hard"
-                          : "border-line/40 bg-paper text-ink hover:border-line"
+                          : "border-line/40 bg-surface text-ink hover:border-line"
                       }`}
                     >
                       <span className="block">{label}</span>
@@ -1730,7 +1730,7 @@ export function ContestHubClient({
 
               {subMode === "upload" ? (
                 subFileName ? (
-                  <div className="border-2 border-acm bg-paper p-4 space-y-3">
+                  <div className="border-2 border-acm bg-surface p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <span className="grid h-10 w-10 shrink-0 place-items-center border-2 border-line bg-acm/15 font-mono text-sm font-bold text-acm-dark">
@@ -1798,7 +1798,7 @@ export function ContestHubClient({
                     className={`cursor-pointer border-2 border-dashed p-8 text-center transition-colors ${
                       subDragOver
                         ? "border-acm bg-acm/15"
-                        : "border-line/60 bg-paper hover:border-acm hover:bg-acm/5"
+                        : "border-line/60 bg-surface hover:border-acm hover:bg-acm/5"
                     }`}
                   >
                     <div className="mx-auto max-w-md space-y-2">
@@ -1845,7 +1845,7 @@ export function ContestHubClient({
                     rows={14}
                     spellCheck={false}
                     placeholder="Paste your solution source code here (or drag & drop a .cpp / .java / .py file)…"
-                    className={`w-full border-2 bg-paper p-3 font-mono text-xs leading-relaxed ${
+                    className={`w-full border-2 bg-surface p-3 font-mono text-xs leading-relaxed ${
                       subDragOver ? "border-acm bg-acm/5" : "border-line"
                     }`}
                   />
