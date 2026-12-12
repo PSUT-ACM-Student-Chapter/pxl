@@ -131,6 +131,10 @@ export type NotifyInput = {
   skipRateLimit?: boolean;
   /** Optional channel restriction from the sender. */
   onlyChannels?: NotifyChannel[];
+  /** Optional Web Push tag override (defaults to category). */
+  pushTag?: string;
+  /** Keep OS Web Push notification on screen until interacted with (for urgent judge/runner alerts). */
+  pushRequireInteraction?: boolean;
 };
 
 export type NotifyResult = {
@@ -183,6 +187,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
           discordId: users.discordId,
           notifyPrefs: users.notifyPrefs,
           banned: users.banned,
+          testExpiresAt: users.testExpiresAt,
         })
         .from(users)
         .where(inArray(users.id, uniqueIds)),
@@ -229,7 +234,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
         prefs: user.notifyPrefs,
         category: input.category,
         hasDiscord: Boolean(user.discordId) && hasDiscordBot,
-        hasEmail: Boolean(user.email) && hasEmailProvider,
+        hasEmail: Boolean(user.email) && !user.testExpiresAt && hasEmailProvider,
         trackSlug: input.trackSlug,
         critical: input.critical,
         forceEmail: input.forceEmail,
@@ -300,7 +305,8 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
         title: input.title,
         body: input.body,
         url: safeUrl ?? "/notifications",
-        tag: input.category,
+        tag: input.pushTag ?? input.category,
+        requireInteraction: input.pushRequireInteraction,
       });
     }
 
@@ -329,7 +335,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
 
     // 3. Flush Email queue (single vs batch)
     const emailTargets = eligible.filter(
-      (p) => p.user.email && (p.plan.email || emailFallbackUsers.has(p.user.id)),
+      (p) => !p.user.testExpiresAt && p.user.email && (p.plan.email || emailFallbackUsers.has(p.user.id)),
     );
     const emailQueue: NotificationEmailInput[] = emailTargets.map((p) => ({
       to: p.user.email,
@@ -418,8 +424,8 @@ export async function notifyUser(userId: string | null | undefined, input: Notif
 /** Notify all admins (and optionally developers) under `admin_ops`. */
 export async function notifyAdmins(input: Omit<NotifyInput, "category"> & { includeDevelopers?: boolean }) {
   const where = input.includeDevelopers
-    ? and(eq(users.banned, false), or(eq(users.isAdmin, true), eq(users.isDeveloper, true)))
-    : and(eq(users.banned, false), eq(users.isAdmin, true));
+    ? and(eq(users.banned, false), isNull(users.testExpiresAt), or(eq(users.isAdmin, true), eq(users.isDeveloper, true)))
+    : and(eq(users.banned, false), isNull(users.testExpiresAt), eq(users.isAdmin, true));
   const rows = await db.select({ id: users.id }).from(users).where(where);
   const ids = rows.map((r) => r.id).filter((id) => id !== input.actorId);
   return notifyMany(ids, { ...input, category: "admin_ops" });
@@ -612,29 +618,30 @@ export async function unsubscribeEmailCategory(userId: string, category: NotifyC
 // ---------------------------------------------------------------------------
 
 export async function resolveAudienceIds(scope: string): Promise<string[]> {
+  const realActiveUser = and(eq(users.banned, false), isNull(users.testExpiresAt));
   if (scope === "all") {
-    const rows = await db.select({ id: users.id }).from(users).where(eq(users.banned, false));
+    const rows = await db.select({ id: users.id }).from(users).where(realActiveUser);
     return rows.map((r) => r.id);
   }
   if (scope === "verified") {
     const rows = await db
       .select({ id: users.id })
       .from(users)
-      .where(and(eq(users.banned, false), isNotNull(users.cfHandle)));
+      .where(and(realActiveUser, isNotNull(users.cfHandle)));
     return rows.map((r) => r.id);
   }
   if (scope === "unverified") {
     const rows = await db
       .select({ id: users.id })
       .from(users)
-      .where(and(eq(users.banned, false), isNull(users.cfHandle)));
+      .where(and(realActiveUser, isNull(users.cfHandle)));
     return rows.map((r) => r.id);
   }
   if (scope === "unlinked_discord") {
     const rows = await db
       .select({ id: users.id })
       .from(users)
-      .where(and(eq(users.banned, false), isNull(users.testExpiresAt), isNull(users.discordId)));
+      .where(and(realActiveUser, isNull(users.discordId)));
     return rows.map((r) => r.id);
   }
   if (scope === "coaches") {
@@ -642,7 +649,7 @@ export async function resolveAudienceIds(scope: string): Promise<string[]> {
       .select({ id: coaches.userId })
       .from(coaches)
       .innerJoin(users, eq(users.id, coaches.userId))
-      .where(and(eq(users.banned, false), isNotNull(coaches.approvedAt), isNull(coaches.leftAt)));
+      .where(and(realActiveUser, isNotNull(coaches.approvedAt), isNull(coaches.leftAt)));
     return rows.map((r) => r.id);
   }
   if (scope === "trainers") {
@@ -653,12 +660,12 @@ export async function resolveAudienceIds(scope: string): Promise<string[]> {
         .select({ id: trackTrainers.userId })
         .from(trackTrainers)
         .innerJoin(users, eq(users.id, trackTrainers.userId))
-        .where(and(eq(trackTrainers.semesterId, current.id), eq(users.banned, false))),
+        .where(and(eq(trackTrainers.semesterId, current.id), realActiveUser)),
       db
         .select({ id: semesterHeads.userId })
         .from(semesterHeads)
         .innerJoin(users, eq(users.id, semesterHeads.userId))
-        .where(and(eq(semesterHeads.semesterId, current.id), eq(users.banned, false))),
+        .where(and(eq(semesterHeads.semesterId, current.id), realActiveUser)),
     ]);
     return [...new Set([...tRows.map((r) => r.id), ...hRows.map((r) => r.id)])];
   }
@@ -666,7 +673,7 @@ export async function resolveAudienceIds(scope: string): Promise<string[]> {
     const rows = await db
       .select({ id: users.id })
       .from(users)
-      .where(and(eq(users.banned, false), or(eq(users.isAdmin, true), eq(users.isDeveloper, true))));
+      .where(and(realActiveUser, or(eq(users.isAdmin, true), eq(users.isDeveloper, true))));
     return rows.map((r) => r.id);
   }
   if (scope.startsWith("batch:")) {
@@ -675,7 +682,7 @@ export async function resolveAudienceIds(scope: string): Promise<string[]> {
     const rows = await db
       .select({ id: users.id })
       .from(users)
-      .where(and(eq(users.banned, false), eq(users.batch, year)));
+      .where(and(realActiveUser, eq(users.batch, year)));
     return rows.map((r) => r.id);
   }
   if (scope.startsWith("track:")) {
@@ -686,7 +693,7 @@ export async function resolveAudienceIds(scope: string): Promise<string[]> {
       .select({ id: trackStudents.userId })
       .from(trackStudents)
       .innerJoin(users, eq(users.id, trackStudents.userId))
-      .where(and(eq(trackStudents.semesterId, current.id), eq(trackStudents.trackSlug, slug), eq(users.banned, false)));
+      .where(and(eq(trackStudents.semesterId, current.id), eq(trackStudents.trackSlug, slug), realActiveUser));
     return rows.map((r) => r.id);
   }
   return [];
@@ -848,6 +855,7 @@ export async function previewAudienceReach(
         discordId: users.discordId,
         notifyPrefs: users.notifyPrefs,
         banned: users.banned,
+        testExpiresAt: users.testExpiresAt,
       })
       .from(users)
       .where(inArray(users.id, uniqueIds)),
@@ -866,7 +874,7 @@ export async function previewAudienceReach(
       prefs: u.notifyPrefs,
       category: opts.category,
       hasDiscord: Boolean(u.discordId) && hasDiscordBot,
-      hasEmail: Boolean(u.email) && hasEmailProvider,
+      hasEmail: Boolean(u.email) && !u.testExpiresAt && hasEmailProvider,
       trackSlug: opts.trackSlug,
       critical: opts.critical,
       forceEmail: opts.forceEmail,

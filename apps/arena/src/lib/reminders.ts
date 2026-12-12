@@ -23,7 +23,11 @@ import {
   trackStudents,
   users,
 } from "@/db";
-import { formatEventSchedule } from "./form-schema";
+import {
+  collectRegisteredIdentifiers,
+  formatEventSchedule,
+  isUserRegisteredInForm,
+} from "./form-schema";
 import { notifyMany, notifyUser } from "./notify";
 import {
   buildBlockUnsolvedMessage,
@@ -522,13 +526,20 @@ async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: n
   if (hoursLeft > rule.threshold) return 0;
 
   const [responses, engagements, candidates] = await Promise.all([
-    db.select({ userId: formResponses.userId }).from(formResponses).where(eq(formResponses.formId, form.id)),
+    db
+      .select({
+        userId: formResponses.userId,
+        answers: formResponses.answers,
+        respondentEmail: formResponses.respondentEmail,
+      })
+      .from(formResponses)
+      .where(eq(formResponses.formId, form.id)),
     db
       .select({ userId: formEngagements.userId, stage: formEngagements.stage })
       .from(formEngagements)
       .where(eq(formEngagements.formId, form.id)),
     db
-      .select({ id: users.id })
+      .select({ id: users.id, email: users.email })
       .from(users)
       .where(and(eq(users.banned, false), isNull(users.testExpiresAt))),
   ]);
@@ -538,7 +549,7 @@ async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: n
     return 0;
   }
 
-  const submittedIds = new Set(responses.map((r) => r.userId).filter((id): id is string => Boolean(id)));
+  const registeredByResponse = collectRegisteredIdentifiers(form.schema, responses);
   const stageByUser = new Map<string, "opened" | "started" | "submitted" | "edited" | "deleted">();
   for (const e of engagements) stageByUser.set(e.userId, e.stage);
 
@@ -548,7 +559,7 @@ async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: n
     unopened: [],
   };
   for (const u of candidates) {
-    if (submittedIds.has(u.id)) continue;
+    if (isUserRegisteredInForm(u.id, u.email, registeredByResponse)) continue;
     const st = stageByUser.get(u.id);
     if (st === "deleted") continue;
     if (st === "started") buckets.started.push(u.id);

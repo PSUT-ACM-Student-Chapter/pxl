@@ -1,0 +1,642 @@
+import "server-only";
+import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { cookies } from "next/headers";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import {
+  db,
+  formEngagements,
+  formResponses,
+  forms,
+  icpcBalloons,
+  icpcContests,
+  icpcProblems,
+  icpcProblemSolutions,
+  icpcStaff,
+  icpcTeamMembers,
+  icpcTeams,
+  users,
+} from "@/db";
+import type { User } from "./auth";
+import { bustTag, cached } from "./cache";
+import { decrypt, encrypt, hmac, safeEqual } from "./crypto";
+import { policyForUser } from "./policy";
+import type { ArenaCapability } from "./policy-catalog";
+import { normalizePasscodeInput, resolveIcpcContestStatus } from "./icpc-rules";
+import { extractStatementFromZip } from "./icpc-package";
+import { sanitizeIcpcProblemStatement, type IcpcProblemStatement } from "./icpc-statement";
+
+const scryptAsync = promisify(scryptCb);
+
+export const ICPC_TAG = "icpc";
+export const ICPC_TEAM_COOKIE = "pxl_icpc_team";
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const TEAM_COOKIE_TTL_SEC = 12 * 3600;
+// Grace window after endsAt so forgetting to click "Ended" never permanently stalls crons or locks students out.
+const RUNNING_GRACE_MS = 15 * 60_000;
+
+// ---------------------------------------------------------------------------
+// Async Passcode Hashing (scrypt) + Encrypted Passcode for Desk Packet Printing
+// ---------------------------------------------------------------------------
+
+export async function hashPasscode(passcode: string): Promise<string> {
+  const salt = randomBytes(16).toString("hex");
+  const normalized = normalizePasscodeInput(passcode);
+  const key = (await scryptAsync(normalized, salt, 32)) as Buffer;
+  return `${salt}:${key.toString("hex")}`;
+}
+
+export async function verifyPasscode(passcode: string, storedHash: string): Promise<boolean> {
+  const [salt, expectedHex] = storedHash.split(":");
+  if (!salt || !expectedHex) return false;
+  const normalized = normalizePasscodeInput(passcode);
+  const actual = (await scryptAsync(normalized, salt, 32)) as Buffer;
+  const expected = Buffer.from(expectedHex, "hex");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+export function encryptPasscode(passcode: string): string {
+  return encrypt(normalizePasscodeInput(passcode));
+}
+
+export function decryptPasscode(box: string): string | null {
+  try {
+    return decrypt(box);
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Signed Standalone Team Session Cookie (`pxl_icpc_team`)
+// ---------------------------------------------------------------------------
+
+export type IcpcTeamSession = {
+  contestId: string;
+  teamId: string;
+  exp: number;
+};
+
+export function mintTeamSessionToken(contestId: string, teamId: string): string {
+  const payload: IcpcTeamSession = {
+    contestId,
+    teamId,
+    exp: Math.floor(Date.now() / 1000) + TEAM_COOKIE_TTL_SEC,
+  };
+  const b64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${b64}.${hmac(`icpc-team:${b64}`)}`;
+}
+
+export function verifyTeamSessionToken(token: string | undefined): IcpcTeamSession | null {
+  if (!token) return null;
+  const dot = token.indexOf(".");
+  if (dot <= 0) return null;
+  const b64 = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!safeEqual(sig, hmac(`icpc-team:${b64}`))) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")) as IcpcTeamSession;
+    if (!parsed.contestId || !parsed.teamId || typeof parsed.exp !== "number") return null;
+    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function getCurrentIcpcTeamSession(): Promise<IcpcTeamSession | null> {
+  const store = await cookies();
+  return verifyTeamSessionToken(store.get(ICPC_TEAM_COOKIE)?.value);
+}
+
+export async function setIcpcTeamSessionCookie(contestId: string, teamId: string): Promise<void> {
+  const store = await cookies();
+  store.set(ICPC_TEAM_COOKIE, mintTeamSessionToken(contestId, teamId), {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: TEAM_COOKIE_TTL_SEC,
+  });
+}
+
+export async function clearIcpcTeamSessionCookie(): Promise<void> {
+  const store = await cookies();
+  store.delete(ICPC_TEAM_COOKIE);
+}
+
+// ---------------------------------------------------------------------------
+// Permissions (Policy Engine + Per-Contest Volunteer Staff)
+// ---------------------------------------------------------------------------
+
+export async function hasAnyIcpcPermission(
+  user: User | null | undefined,
+  capabilities: readonly ArenaCapability[],
+  contestId?: string,
+): Promise<boolean> {
+  if (!user || capabilities.length === 0) return false;
+  const policy = await policyForUser(user);
+  if (capabilities.some((cap) => policy.can(cap))) return true;
+  if (!contestId) return false;
+
+  const staffRows = await db
+    .select({ role: icpcStaff.role })
+    .from(icpcStaff)
+    .where(and(eq(icpcStaff.contestId, contestId), eq(icpcStaff.userId, user.id)));
+
+  const roles = new Set(staffRows.map((r) => r.role));
+  if (roles.has("admin")) return true;
+  for (const cap of capabilities) {
+    if ((cap === "icpc.judge" || cap === "icpc.problems.edit") && roles.has("judge")) return true;
+    if (cap === "icpc.balloons.run" && (roles.has("balloon_runner") || roles.has("judge"))) return true;
+  }
+  return false;
+}
+
+export async function hasIcpcPermission(
+  user: User | null | undefined,
+  capability: ArenaCapability,
+  contestId?: string,
+): Promise<boolean> {
+  return hasAnyIcpcPermission(user, [capability], contestId);
+}
+
+// ---------------------------------------------------------------------------
+// Contest Priority Mode & Targeted Arena Contest Lockdown
+// ---------------------------------------------------------------------------
+
+/**
+ * Fast cached check (30s) whether any ICPC contest is currently running within its
+ * scheduled end time (+15m grace), triggering Contest Priority Mode.
+ */
+export const isIcpcContestPriorityActive = cached(
+  async (): Promise<boolean> => {
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - RUNNING_GRACE_MS);
+    const running = await db
+      .select({ id: icpcContests.id })
+      .from(icpcContests)
+      .where(
+        and(
+          or(
+            eq(icpcContests.status, "running"),
+            and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, now)),
+          ),
+          gt(icpcContests.endsAt, cutoff),
+        ),
+      )
+      .limit(1);
+    return running.length > 0;
+  },
+  ["icpc-priority-active"],
+  { revalidate: 30, tags: [ICPC_TAG] },
+);
+
+export function invalidateIcpcCache(): void {
+  bustTag(ICPC_TAG);
+}
+
+/**
+ * Returns the active locked contest if the visitor (standalone team cookie OR linked Arena member)
+ * is participating in a running `strict_ide` ICPC contest. Staff/admins are never locked out
+ * even when testing `/c/[shortCode]`.
+ */
+export async function getActiveLockedIcpcContest(
+  user: User | null,
+): Promise<{ id: string; slug: string; shortCode: string; title: string } | null> {
+  if (!(await isIcpcContestPriorityActive())) return null;
+  if (user && (await hasIcpcPermission(user, "icpc.manage"))) return null;
+
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - RUNNING_GRACE_MS);
+  const teamSession = await getCurrentIcpcTeamSession();
+  if (teamSession) {
+    const [row] = await db
+      .select({
+        id: icpcContests.id,
+        slug: icpcContests.slug,
+        shortCode: icpcContests.shortCode,
+        title: icpcContests.title,
+        status: icpcContests.status,
+        idePolicy: icpcContests.idePolicy,
+        startsAt: icpcContests.startsAt,
+        endsAt: icpcContests.endsAt,
+      })
+      .from(icpcTeams)
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(eq(icpcTeams.id, teamSession.teamId), eq(icpcTeams.contestId, teamSession.contestId)))
+      .limit(1);
+
+    const effective = row ? resolveIcpcContestStatus(row.status, row.startsAt, row.endsAt, now.getTime()) : null;
+    if (row && effective === "running" && row.idePolicy === "strict_ide" && row.endsAt > cutoff) {
+      if (user && (await hasAnyIcpcPermission(user, ["icpc.judge", "icpc.balloons.run"], row.id))) {
+        return null;
+      }
+      return { id: row.id, slug: row.slug, shortCode: row.shortCode, title: row.title };
+    }
+  }
+
+  if (!user) return null;
+
+  const memberships = await db
+    .select({
+      contestId: icpcContests.id,
+      slug: icpcContests.slug,
+      shortCode: icpcContests.shortCode,
+      title: icpcContests.title,
+    })
+    .from(icpcTeamMembers)
+    .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+    .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+    .where(
+      and(
+        eq(icpcTeamMembers.userId, user.id),
+        or(
+          eq(icpcContests.status, "running"),
+          and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, now)),
+        ),
+        eq(icpcContests.idePolicy, "strict_ide"),
+        gt(icpcContests.endsAt, now),
+      ),
+    )
+    .limit(1);
+
+  if (memberships.length === 0) return null;
+  const hit = memberships[0];
+  if (await hasAnyIcpcPermission(user, ["icpc.judge", "icpc.balloons.run"], hit.contestId)) return null;
+
+  return { id: hit.contestId, slug: hit.slug, shortCode: hit.shortCode, title: hit.title };
+}
+
+// ---------------------------------------------------------------------------
+// Package Disk Cache (Canonical CDP Zips + Statement PDFs)
+// ---------------------------------------------------------------------------
+
+// Bounded in-memory cache of whether a problem has a structured text statement (`${problemId}:v${version}` -> boolean).
+// Prevents /api/icpc/[slug]/state polls from reading/parsing JSON or inflating ZIPs on every poll.
+const statementAvailCache = new Map<string, boolean>();
+const MAX_STMT_AVAIL_CACHE = 2_000;
+
+function invalidateStatementAvailCache(problemId?: string): void {
+  if (!problemId) {
+    statementAvailCache.clear();
+    return;
+  }
+  const prefix = `${problemId}:`;
+  for (const key of statementAvailCache.keys()) {
+    if (key.startsWith(prefix)) statementAvailCache.delete(key);
+  }
+}
+
+function setStatementAvailCache(key: string, value: boolean): void {
+  statementAvailCache.delete(key);
+  statementAvailCache.set(key, value);
+  while (statementAvailCache.size > MAX_STMT_AVAIL_CACHE) {
+    const oldest = statementAvailCache.keys().next().value;
+    if (oldest === undefined) break;
+    statementAvailCache.delete(oldest);
+  }
+}
+
+export function icpcStorageRoot(): string {
+  return process.env.ICPC_STORAGE_DIR?.trim() || path.join(process.cwd(), ".icpc-data");
+}
+
+function problemDir(contestId: string, problemId: string): string {
+  if (!UUID_RE.test(contestId) || !UUID_RE.test(problemId)) {
+    throw new RangeError("Invalid contest or problem UUID for storage path");
+  }
+  return path.join(icpcStorageRoot(), contestId, problemId);
+}
+
+/** Remove all cached CDP zips and statement PDFs for a deleted contest (best-effort). */
+export async function deleteContestStorageDir(contestId: string): Promise<void> {
+  if (!UUID_RE.test(contestId)) return;
+  invalidateStatementAvailCache();
+  await rm(path.join(icpcStorageRoot(), contestId), { recursive: true, force: true }).catch(() => {});
+}
+
+/** Remove cached CDP zip and statement PDF for a single deleted problem (best-effort). */
+export async function deleteProblemStorageDir(contestId: string, problemId: string): Promise<void> {
+  if (!UUID_RE.test(contestId) || !UUID_RE.test(problemId)) return;
+  invalidateStatementAvailCache(problemId);
+  await rm(problemDir(contestId, problemId), { recursive: true, force: true }).catch(() => {});
+}
+
+export async function saveProblemPackageFiles(
+  contestId: string,
+  problemId: string,
+  files: { cdpZip?: Uint8Array; statementPdf?: Uint8Array | null; statement?: IcpcProblemStatement | null },
+): Promise<{ packagePath: string | null; statementPath: string | null }> {
+  const dir = problemDir(contestId, problemId);
+  await mkdir(dir, { recursive: true });
+
+  let packagePath: string | null = null;
+  if (files.cdpZip) {
+    packagePath = path.join(dir, "package.zip");
+    await writeFile(packagePath, files.cdpZip);
+  }
+
+  let statementPath: string | null = null;
+  if (files.statementPdf) {
+    statementPath = path.join(dir, "statement.pdf");
+    await writeFile(statementPath, files.statementPdf);
+  }
+
+  const jsonPath = path.join(dir, "statement.json");
+  if (files.statement) {
+    await writeFile(jsonPath, JSON.stringify(files.statement), "utf8");
+    invalidateStatementAvailCache(problemId);
+  } else if (files.statement === null || files.statementPdf) {
+    // Re-uploading a PDF-only package or swapping the statement PDF via Quick Tweaks invalidates
+    // any older text statement so teams never see stale text instead of the updated PDF.
+    await rm(jsonPath, { force: true }).catch(() => {});
+    invalidateStatementAvailCache(problemId);
+  }
+  return { packagePath, statementPath };
+}
+
+export async function readProblemZip(contestId: string, problemId: string): Promise<Uint8Array | null> {
+  try {
+    const buf = await readFile(path.join(problemDir(contestId, problemId), "package.zip"));
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+export async function readProblemStatementPdf(contestId: string, problemId: string): Promise<Uint8Array | null> {
+  try {
+    const buf = await readFile(path.join(problemDir(contestId, problemId), "statement.pdf"));
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fast, cached check for whether a problem has a structured text statement.
+ * Avoids reading/parsing JSON or inflating ZIPs on hot `/api/icpc/[slug]/state` polls.
+ */
+export async function hasProblemStatement(
+  contestId: string,
+  problemId: string,
+  statementVersion: number,
+): Promise<boolean> {
+  const cacheKey = `${problemId}:v${statementVersion}`;
+  const cachedVal = statementAvailCache.get(cacheKey);
+  if (cachedVal !== undefined) return cachedVal;
+
+  const jsonPath = path.join(problemDir(contestId, problemId), "statement.json");
+  try {
+    await access(jsonPath);
+    setStatementAvailCache(cacheKey, true);
+    return true;
+  } catch {
+    // Check once for legacy packages cached before statement.json existed, caching both true and false.
+    const extracted = await readProblemStatement(contestId, problemId);
+    const has = Boolean(extracted);
+    setStatementAvailCache(cacheKey, has);
+    return has;
+  }
+}
+
+/**
+ * Read cached structured problem statement (`statement.json`) from disk, falling back to
+ * lazy extraction from `package.zip` for already-uploaded problems.
+ */
+export async function readProblemStatement(
+  contestId: string,
+  problemId: string,
+): Promise<IcpcProblemStatement | null> {
+  const jsonPath = path.join(problemDir(contestId, problemId), "statement.json");
+  try {
+    const raw = await readFile(jsonPath, "utf8");
+    const sanitized = sanitizeIcpcProblemStatement(JSON.parse(raw));
+    if (sanitized) return sanitized;
+  } catch {
+    // fallback to lazy extraction from cached package.zip
+  }
+
+  const zip = await readProblemZip(contestId, problemId);
+  if (!zip) return null;
+  const extracted = extractStatementFromZip(zip);
+  if (extracted) {
+    void writeFile(jsonPath, JSON.stringify(extracted), "utf8").catch(() => {});
+  }
+  return extracted;
+}
+
+// ---------------------------------------------------------------------------
+// Queries for Directory, Admin Contest Studio & Lightweight Printable Packets
+// ---------------------------------------------------------------------------
+
+/**
+ * Lazily persist schedule-driven contest status transitions (`scheduled` -> `running` -> `ended`)
+ * so DB, Arena pages, APIs, and PXL IDE always agree with the contest clock.
+ */
+async function syncContestStatusIfNeeded<
+  T extends { id: string; status: "draft" | "scheduled" | "running" | "ended" | "archived"; startsAt: Date; endsAt: Date },
+>(row: T, nowMs: number = Date.now()): Promise<T> {
+  const effective = resolveIcpcContestStatus(row.status, row.startsAt, row.endsAt, nowMs);
+  if (effective === row.status) return row;
+
+  try {
+    const updated = await db
+      .update(icpcContests)
+      .set({ status: effective, updatedAt: new Date(nowMs) })
+      .where(and(eq(icpcContests.id, row.id), eq(icpcContests.status, row.status)))
+      .returning({ id: icpcContests.id });
+    if (updated.length > 0) invalidateIcpcCache();
+  } catch {
+    // Non-fatal: still return effective status for this request
+  }
+  return { ...row, status: effective };
+}
+
+export async function listIcpcContests() {
+  const rows = await db.select().from(icpcContests).orderBy(desc(icpcContests.startsAt));
+  const nowMs = Date.now();
+  return Promise.all(rows.map((r) => syncContestStatusIfNeeded(r, nowMs)));
+}
+
+export async function getIcpcContestBySlug(slug: string) {
+  const [row] = await db.select().from(icpcContests).where(eq(icpcContests.slug, slug)).limit(1);
+  return row ? syncContestStatusIfNeeded(row) : null;
+}
+
+export async function getIcpcContestByShortCode(shortCode: string) {
+  const [row] = await db
+    .select()
+    .from(icpcContests)
+    .where(eq(icpcContests.shortCode, shortCode.trim().toUpperCase()))
+    .limit(1);
+  return row ? syncContestStatusIfNeeded(row) : null;
+}
+
+export async function getContestStudioData(contestId: string, opts?: { includeForms?: boolean }) {
+  const [problems, teams, staff, balloonGroups, availableForms] = await Promise.all([
+    db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contestId)).orderBy(asc(icpcProblems.letter)),
+    db
+      .select()
+      .from(icpcTeams)
+      .where(eq(icpcTeams.contestId, contestId))
+      .orderBy(asc(icpcTeams.lab), asc(icpcTeams.seat), asc(icpcTeams.name)),
+    db
+      .select({
+        userId: icpcStaff.userId,
+        role: icpcStaff.role,
+        name: users.name,
+        email: users.email,
+      })
+      .from(icpcStaff)
+      .innerJoin(users, eq(icpcStaff.userId, users.id))
+      .where(eq(icpcStaff.contestId, contestId)),
+    db
+      .select({ status: icpcBalloons.status, n: count() })
+      .from(icpcBalloons)
+      .where(eq(icpcBalloons.contestId, contestId))
+      .groupBy(icpcBalloons.status),
+    opts?.includeForms
+      ? db
+          .select({ id: forms.id, title: forms.title, slug: forms.slug, category: forms.category, schema: forms.schema })
+          .from(forms)
+          .where(isNull(forms.deletedAt))
+          .orderBy(desc(forms.updatedAt))
+          .limit(40)
+      : Promise.resolve([]),
+  ]);
+
+  const problemIds = problems.map((p) => p.id);
+  const teamIds = teams.map((t) => t.id);
+
+  const [solutions, members] = await Promise.all([
+    problemIds.length > 0
+      ? db
+          .select()
+          .from(icpcProblemSolutions)
+          .where(inArray(icpcProblemSolutions.problemId, problemIds))
+          .orderBy(asc(icpcProblemSolutions.name))
+      : Promise.resolve([]),
+    teamIds.length > 0
+      ? db.select().from(icpcTeamMembers).where(inArray(icpcTeamMembers.teamId, teamIds))
+      : Promise.resolve([]),
+  ]);
+
+  const membersByTeam = new Map<string, typeof members>();
+  for (const m of members) {
+    const list = membersByTeam.get(m.teamId) ?? [];
+    list.push(m);
+    membersByTeam.set(m.teamId, list);
+  }
+
+  const solutionsByProblem = new Map<string, typeof solutions>();
+  for (const s of solutions) {
+    const list = solutionsByProblem.get(s.problemId) ?? [];
+    list.push(s);
+    solutionsByProblem.set(s.problemId, list);
+  }
+
+  const countByStatus = new Map(balloonGroups.map((g) => [g.status, Number(g.n)]));
+
+  return {
+    problems: problems.map((p) => ({
+      ...p,
+      solutions: solutionsByProblem.get(p.id) ?? [],
+    })),
+    teams: teams.map((t) => ({
+      ...t,
+      passcode: decryptPasscode(t.passcodeEncrypted) ?? "••••••••",
+      members: membersByTeam.get(t.id) ?? [],
+    })),
+    staff,
+    balloonSummary: {
+      unclaimed: countByStatus.get("unclaimed") ?? 0,
+      claimed: countByStatus.get("claimed") ?? 0,
+      delivered: countByStatus.get("delivered") ?? 0,
+    },
+    availableForms,
+  };
+}
+
+/** Lightweight loader for `/icpc/[slug]/print` — fetches only the requested team(s) and problems. */
+export async function getPrintablePacketData(
+  contestId: string,
+  opts?: { teamId?: string; lab?: string },
+) {
+  const teamWhere =
+    opts?.teamId && UUID_RE.test(opts.teamId)
+      ? and(eq(icpcTeams.contestId, contestId), eq(icpcTeams.id, opts.teamId))
+      : opts?.lab
+        ? and(eq(icpcTeams.contestId, contestId), eq(icpcTeams.lab, opts.lab))
+        : eq(icpcTeams.contestId, contestId);
+
+  const [teams, problems, allTeamLabs] = await Promise.all([
+    db
+      .select()
+      .from(icpcTeams)
+      .where(teamWhere)
+      .orderBy(asc(icpcTeams.lab), asc(icpcTeams.seat), asc(icpcTeams.name)),
+    db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contestId)).orderBy(asc(icpcProblems.letter)),
+    db.select({ lab: icpcTeams.lab }).from(icpcTeams).where(eq(icpcTeams.contestId, contestId)),
+  ]);
+
+  const teamIds = teams.map((t) => t.id);
+  const [members, statements] = await Promise.all([
+    teamIds.length > 0
+      ? db.select().from(icpcTeamMembers).where(inArray(icpcTeamMembers.teamId, teamIds))
+      : Promise.resolve([]),
+    Promise.all(problems.map((p) => readProblemStatement(contestId, p.id))),
+  ]);
+
+  const membersByTeam = new Map<string, typeof members>();
+  for (const m of members) {
+    const list = membersByTeam.get(m.teamId) ?? [];
+    list.push(m);
+    membersByTeam.set(m.teamId, list);
+  }
+
+  const allLabs = Array.from(new Set(allTeamLabs.map((r) => r.lab).filter((x): x is string => Boolean(x)))).sort();
+
+  return {
+    teams: teams.map((t) => ({
+      ...t,
+      passcode: decryptPasscode(t.passcodeEncrypted) ?? "••••••••",
+      members: membersByTeam.get(t.id) ?? [],
+    })),
+    problems: problems.map((p, idx) => ({
+      ...p,
+      hasStatementPdf: Boolean(p.statementPath),
+      statement: statements[idx] ?? null,
+    })),
+    allLabs,
+    totalTeamCount: allTeamLabs.length,
+  };
+}
+
+export async function loadFormResponsesForImport(formId: string) {
+  return db
+    .select({
+      id: formResponses.id,
+      respondentName: formResponses.respondentName,
+      respondentEmail: formResponses.respondentEmail,
+      answers: formResponses.answers,
+    })
+    .from(formResponses)
+    .innerJoin(forms, eq(formResponses.formId, forms.id))
+    .leftJoin(
+      formEngagements,
+      and(eq(formEngagements.formId, formResponses.formId), eq(formEngagements.userId, formResponses.userId)),
+    )
+    .where(
+      and(
+        eq(formResponses.formId, formId),
+        isNull(forms.deletedAt),
+        or(isNull(formEngagements.stage), ne(formEngagements.stage, "deleted")),
+      ),
+    )
+    .orderBy(asc(formResponses.submittedAt));
+}

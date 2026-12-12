@@ -13,6 +13,8 @@ import {
   formResponses,
   forms,
   formTemplates,
+  icpcContests,
+  icpcTeams,
   reminderRules,
   users,
 } from "@/db";
@@ -32,14 +34,18 @@ import {
 } from "@/lib/form-nudge-engine";
 import {
   allQuestions,
+  collectRegisteredIdentifiers,
   deriveTeamFinderStatusFromMode,
   describeDeadline,
   detectFlowIssues,
+  extractRespondentEmail,
   FORM_ACCESS,
   FORM_CATEGORIES,
   FORM_STATUSES,
   formatEventSchedule,
   formSchemaValidator,
+  isUserRegisteredInForm,
+  isValidEmailAddress,
   isValidSlug,
   questionSchema,
   resolveTeamPolicy,
@@ -394,14 +400,29 @@ export async function deleteResponseAction(formData: FormData) {
   const actor = await requireFormManager();
   const responseId = uuid.parse(formData.get("responseId"));
   const slug = String(formData.get("slug") ?? "");
-  const [removed] = await db
-    .delete(formResponses)
-    .where(eq(formResponses.id, responseId))
-    .returning({ id: formResponses.id, respondentEmail: formResponses.respondentEmail });
+  const removed = await db.transaction(async (tx) => {
+    const linkedTeams = await tx
+      .select({ id: icpcTeams.id, contestSlug: icpcContests.slug })
+      .from(icpcTeams)
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(eq(icpcTeams.sourceResponseId, responseId), inArray(icpcContests.status, ["draft", "scheduled"])));
+    if (linkedTeams.length > 0) {
+      await tx.delete(icpcTeams).where(inArray(icpcTeams.id, linkedTeams.map((t) => t.id)));
+    }
+    const [row] = await tx
+      .delete(formResponses)
+      .where(eq(formResponses.id, responseId))
+      .returning({ id: formResponses.id, respondentEmail: formResponses.respondentEmail });
+    return row ? { ...row, affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))] } : null;
+  });
   if (removed) {
     await logAdmin(actor, "form.response.delete", slug || removed.id, removed.respondentEmail ?? "anonymous");
     if (slug) revalidatePath(`/forms/${slug}/responses`);
     revalidatePath("/forms");
+    for (const cSlug of removed.affectedContests) {
+      revalidatePath(`/icpc/${cSlug}/admin`);
+      revalidatePath(`/icpc/${cSlug}/print`);
+    }
   }
 }
 
@@ -419,6 +440,15 @@ export async function deleteOwnResponseAction(formData: FormData) {
       .limit(1);
 
     if (!target) return null;
+
+    const linkedTeams = await tx
+      .select({ id: icpcTeams.id, contestSlug: icpcContests.slug })
+      .from(icpcTeams)
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(eq(icpcTeams.sourceResponseId, target.id), inArray(icpcContests.status, ["draft", "scheduled"])));
+    if (linkedTeams.length > 0) {
+      await tx.delete(icpcTeams).where(inArray(icpcTeams.id, linkedTeams.map((t) => t.id)));
+    }
 
     await tx
       .delete(formResponses)
@@ -456,13 +486,17 @@ export async function deleteOwnResponseAction(formData: FormData) {
         });
     }
 
-    return target;
+    return { ...target, affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))] };
   });
 
   if (removed) {
     revalidatePath("/forms");
     revalidatePath(`/forms/${removed.slug}`);
     revalidatePath(`/forms/${removed.slug}/responses`);
+    for (const cSlug of removed.affectedContests) {
+      revalidatePath(`/icpc/${cSlug}/admin`);
+      revalidatePath(`/icpc/${cSlug}/print`);
+    }
   }
 }
 
@@ -653,6 +687,7 @@ export async function submitFormResponseAction(
   slug: string,
   rawAnswers: Record<string, unknown>,
   editingResponseId?: string | null,
+  guestEmail?: string | null,
 ): Promise<SubmitFormResult> {
   const [form] = await db.select().from(forms).where(and(eq(forms.slug, slug), isNull(forms.deletedAt)));
   if (!form) return { ok: false, error: "This form could not be found." };
@@ -660,6 +695,17 @@ export async function submitFormResponseAction(
   const user = await currentUser();
   if (form.access === "signed_in" && !user) {
     return { ok: false, error: "Please sign in with your PSUT Google account to submit this form." };
+  }
+
+  const trimmedGuestEmail = typeof guestEmail === "string" ? guestEmail.trim() : "";
+  if (!user) {
+    const hasEmailQuestion = allQuestions(form.schema).some((q) => q.type === "email");
+    if (!hasEmailQuestion && !trimmedGuestEmail) {
+      return { ok: false, error: "Please enter your email address." };
+    }
+    if (trimmedGuestEmail && !isValidEmailAddress(trimmedGuestEmail)) {
+      return { ok: false, error: "Enter a valid email address." };
+    }
   }
 
   const isEdit = Boolean(editingResponseId);
@@ -851,11 +897,12 @@ export async function submitFormResponseAction(
         }
       }
 
+      const respondentEmail = user?.email ?? extractRespondentEmail(form.schema, validated.answers, trimmedGuestEmail || null);
       await tx.insert(formResponses).values({
         formId: form.id,
         userId: user?.id ?? null,
         respondentName: user?.name ?? null,
-        respondentEmail: user?.email ?? null,
+        respondentEmail,
         answers: validated.answers,
       });
     }
@@ -1338,15 +1385,24 @@ export async function nudgeUnfinishedFormUsersAction(input: {
 
   const [engRows, respRows] = await Promise.all([
     db
-      .select({ userId: formEngagements.userId })
+      .select({ userId: formEngagements.userId, userEmail: users.email })
       .from(formEngagements)
       .innerJoin(users, eq(users.id, formEngagements.userId))
       .where(and(eq(formEngagements.formId, formId), inArray(formEngagements.stage, stages), eq(users.banned, false))),
-    db.select({ userId: formResponses.userId }).from(formResponses).where(eq(formResponses.formId, formId)),
+    db
+      .select({
+        userId: formResponses.userId,
+        answers: formResponses.answers,
+        respondentEmail: formResponses.respondentEmail,
+      })
+      .from(formResponses)
+      .where(eq(formResponses.formId, formId)),
   ]);
 
-  const submittedIds = new Set(respRows.map((r) => r.userId).filter((id): id is string => Boolean(id)));
-  const targetIds = engRows.map((r) => r.userId).filter((id) => !submittedIds.has(id));
+  const registeredByResponse = collectRegisteredIdentifiers(form.schema, respRows);
+  const targetIds = engRows
+    .filter((r) => !isUserRegisteredInForm(r.userId, r.userEmail, registeredByResponse))
+    .map((r) => r.userId);
 
   if (targetIds.length === 0) {
     return { ok: false, error: "No unfinished students in that group right now." };

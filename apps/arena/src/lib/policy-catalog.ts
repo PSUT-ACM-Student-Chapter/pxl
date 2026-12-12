@@ -16,6 +16,7 @@ export const ARENA_CAPABILITIES = [
   { key: "admin.feedback", label: "Feedback & Reports", group: "POLICY & SYSTEM", description: "Read and reply to member bug reports and ideas" },
   { key: "admin.test_accounts", label: "Test Accounts", group: "POLICY & SYSTEM", description: "Create and impersonate ephemeral sandbox accounts" },
   { key: "admin.discord", label: "Discord Bot", group: "POLICY & SYSTEM", description: "Configure Discord channels, reminders, and bot actions" },
+  { key: "judge.access", label: "DOMjudge Jury Access", group: "POLICY & SYSTEM", description: "Open the DOMjudge Jury UI and manage contest judging" },
 
   // People & Access
   { key: "admin.members", label: "Manage Members", group: "PEOPLE & ACCESS", description: "Search, edit batch/type, hide, ban, unlink, or delete members" },
@@ -38,6 +39,13 @@ export const ARENA_CAPABILITIES = [
   { key: "coaching.manage", label: "Coaching Manager", group: "TRAINING & COMMUNITY", description: "Approve coaches, pair trainees, and monitor red flags" },
   { key: "forms.manage", label: "Forms & Events", group: "TRAINING & COMMUNITY", description: "Build event/registration forms, export responses, and send connection nudges" },
   { key: "tournaments.manage", label: "Tournaments", group: "TRAINING & COMMUNITY", description: "Create, seed, and moderate chapter tournaments" },
+
+  // ICPC Contests
+  { key: "icpc.manage", label: "ICPC Contest Admin", group: "ICPC CONTESTS", description: "Create/edit ICPC contests, manage teams & form imports, generate credentials & packets, and toggle freeze" },
+  { key: "icpc.problems.edit", label: "ICPC Problems & Rejudge", group: "ICPC CONTESTS", description: "Upload/replace problem packages, manage model solutions, tweak limits/tests/statements, and run shadow rejudges" },
+  { key: "icpc.judge", label: "ICPC Judge Console", group: "ICPC CONTESTS", description: "Inspect submission code & verdicts, answer/broadcast clarifications, and trigger single-submission rejudges" },
+  { key: "icpc.balloons.run", label: "ICPC Balloon Runner", group: "ICPC CONTESTS", description: "Open the mobile balloon queue to claim, release, and deliver balloons and special prizes" },
+  { key: "icpc.balloons.manage", label: "ICPC Balloon Manager", group: "ICPC CONTESTS", description: "Edit balloon colors & team seats live, override/reassign statuses, edit prize fields, and issue manual deliveries" },
 ] as const satisfies readonly CapabilityDefinition[];
 
 export type ArenaCapability = (typeof ARENA_CAPABILITIES)[number]["key"];
@@ -64,7 +72,9 @@ export const ADMIN_SECTION_CAPABILITY: Record<string, ArenaCapability> = {
   comms: "notifications.broadcast",
   notifications: "notifications.broadcast",
   games: "club.games",
+  icpc: "icpc.manage",
   discord: "admin.discord",
+  judge: "judge.access",
   system: "admin.overview",
   "test-accounts": "admin.test_accounts",
   data: "admin.data",
@@ -86,6 +96,7 @@ export const ARENA_FEATURES = [
   { key: "duels", label: "1v1 Duels", group: "COMPETE", description: "Head-to-head problem races", defaultMode: "enabled", supportsReadOnly: true },
   { key: "minidiv", label: "Mini Divs", group: "COMPETE", description: "Member-hosted mini contests", defaultMode: "enabled", supportsReadOnly: true },
   { key: "tournaments", label: "Tournaments", group: "COMPETE", description: "Knockout and Swiss Arena brackets", defaultMode: "enabled", supportsReadOnly: true },
+  { key: "icpc", label: "ICPC Contests", group: "COMPETE", description: "Hosted ICPC-style team contests backed by DOMjudge with IDE cockpit, judging, and balloon queues", defaultMode: "disabled", supportsReadOnly: true, navVisible: false },
 
   { key: "wrapped", label: "PXL Rewind (Wrapped)", group: "COMMUNITY", description: "Annual personal & club wrapped slideshows, PXL Champions, and trading cards", defaultMode: "enabled", supportsReadOnly: true },
   { key: "forms", label: "Forms & Events", group: "COMMUNITY", description: "Event registrations, memberships, and custom forms", defaultMode: "enabled", supportsReadOnly: true },

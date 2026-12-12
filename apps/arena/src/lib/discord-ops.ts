@@ -154,7 +154,10 @@ async function checkHttpHealth(baseUrl: string): Promise<string> {
   }
 }
 
-function formatRun(run: { status: string; conclusion: string | null; createdAt: string; url: string } | null): string {
+function formatRun(
+  run: { status: string; conclusion: string | null; createdAt: string; url: string; headSha?: string; headTitle?: string } | null,
+  showCommit = false,
+): string {
   if (!run) return "No runs yet";
   const icon =
     run.status !== "completed"
@@ -167,7 +170,8 @@ function formatRun(run: { status: string; conclusion: string | null; createdAt: 
   const label = run.status === "completed" ? (run.conclusion ?? "done") : run.status;
   const ts = run.createdAt ? Date.parse(run.createdAt) : NaN;
   const when = Number.isFinite(ts) ? ` · ${stamp(ts, "R")}` : "";
-  return `${icon} [${label}](${run.url})${when}`;
+  const commit = showCommit && run.headTitle ? `\n\`${run.headSha ?? ""}\` ${md(run.headTitle)}` : "";
+  return `${icon} [${label}](${run.url})${when}${commit}`;
 }
 
 /** Handle any button press whose custom_id starts with `ops:`. */
@@ -215,15 +219,32 @@ export async function pressOpsButton(
             ? "✅ Up to date"
             : `[${ahead.aheadBy} commit${ahead.aheadBy === 1 ? "" : "s"}](${ahead.compareUrl})`;
 
+    const pendingCommitsField =
+      ahead && !ahead.missing && ahead.commits.length > 0
+        ? [
+            {
+              name: "Pending Commits",
+              value: [
+                ...ahead.commits.map((c) => `• \`${c.sha}\` ${md(c.message)}`),
+                ...(ahead.aheadBy > ahead.commits.length
+                  ? [`…and ${ahead.aheadBy - ahead.commits.length} more ([view all](${ahead.compareUrl}))`]
+                  : []),
+              ].join("\n"),
+              inline: false,
+            },
+          ]
+        : [];
+
     const fields = [
       { name: "Arena DB", value: dbHealth, inline: true },
       ...(devHealth ? [{ name: "Dev Health", value: devHealth, inline: true }] : []),
       { name: "Scheduled Prod", value: paused === null ? (hasGh ? "Unknown" : "Not configured") : paused ? "⏸ Frozen" : "🟢 Active", inline: true },
       { name: "Pending on main", value: pendingValue, inline: true },
-      { name: "Last Prod Release", value: hasGh ? formatRun(prodRun) : "—", inline: true },
+      { name: "Last Prod Release", value: hasGh ? formatRun(prodRun, true) : "—", inline: true },
       { name: "Last CF Sync", value: `${lastSync}${hasGh && syncRun ? `\n${formatRun(syncRun)}` : ""}`, inline: true },
       { name: "Open Feedback", value: `[${openFeedback?.n ?? 0} new](${SITE}/admin?tab=feedback)`, inline: true },
       { name: "Homepage Banner", value: banner ? `${banner.tone}: ${md(banner.text.slice(0, 80))}` : "None", inline: true },
+      ...pendingCommitsField,
     ];
 
     return {
@@ -239,7 +260,12 @@ export async function pressOpsButton(
     const [ahead, paused] = await Promise.all([compareProdAhead().catch(() => null), getProdPaused().catch(() => false)]);
     const commitLines =
       ahead && !ahead.missing && ahead.commits.length
-        ? ahead.commits.map((c) => `• \`${c.sha}\` ${md(c.message)}`).join("\n")
+        ? [
+            ...ahead.commits.map((c) => `• \`${c.sha}\` ${md(c.message)}`),
+            ...(ahead.aheadBy > ahead.commits.length
+              ? [`…and ${ahead.aheadBy - ahead.commits.length} more ([view all](${ahead.compareUrl}))`]
+              : []),
+          ].join("\n")
         : ahead && !ahead.missing
           ? "_No commits ahead of `arena-prod` (use Force to redeploy anyway)._"
           : ahead?.missing

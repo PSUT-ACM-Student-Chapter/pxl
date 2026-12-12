@@ -9,6 +9,8 @@ export function ConfirmModal({
   message,
   confirmLabel = "CONFIRM",
   cancelLabel = "CANCEL",
+  secondaryLabel,
+  onSecondary,
   danger = true,
   onConfirm,
   onCancel,
@@ -18,6 +20,8 @@ export function ConfirmModal({
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
   danger?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -65,6 +69,11 @@ export function ConfirmModal({
             <button type="button" onClick={onCancel} className="btn btn-ghost !px-3 !py-1.5 !text-[9px]">
               {cancelLabel}
             </button>
+            {secondaryLabel && onSecondary && (
+              <button type="button" onClick={onSecondary} className="btn btn-ghost !px-3 !py-1.5 !text-[9px]">
+                {secondaryLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={onConfirm}

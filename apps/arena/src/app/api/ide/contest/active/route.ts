@@ -48,7 +48,8 @@ export async function GET(request: Request) {
           startsAt: session.startsAt,
           endsAt: session.endsAt,
           strictMode: session.strictMode,
-          disableUpload: true,
+          disableUpload: session.restrictions.disableUpload,
+          restrictions: session.restrictions,
         }
       : null,
     globalContestOpen: false,

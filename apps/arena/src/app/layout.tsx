@@ -14,10 +14,13 @@ import { LoadingBar } from "@/components/nav/LoadingBar";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { MoreSheet } from "@/components/nav/MoreSheet";
 import { NotificationBell } from "@/components/nav/NotificationBell";
+import { CatCompanions, CatFooterButton } from "@/components/CatCompanions";
 import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
+import { StaleActionGuard } from "@/components/StaleActionGuard";
 import { TestModeBanner } from "@/components/TestModeBanner";
+import { UndoToastHost } from "@/components/UndoToast";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser, hasReturnSession } from "@/lib/auth";
 import { adminPanelLabel, allowedAdminSections, ARENA_FEATURE_KEYS, currentPolicy } from "@/lib/policy";
@@ -41,7 +44,9 @@ import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournam
 import { isDevSite } from "@/lib/env";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
+import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
+import { readPostHogConfig } from "@/lib/posthog";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -129,6 +134,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
+  const posthog = readPostHogConfig();
   const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
@@ -156,6 +162,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
   const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
   const contestModeManager = Boolean(policy.isSuper || policy.can("forms.manage") || isTrainerOrHead);
+  const icpcStaff = Boolean(
+    policy.isSuper ||
+      policy.can("icpc.manage") ||
+      policy.can("icpc.problems.edit") ||
+      policy.can("icpc.judge") ||
+      policy.can("icpc.balloons.run") ||
+      policy.can("icpc.balloons.manage"),
+  );
   const tournamentCreator = Boolean(
     policy.can("tournaments.manage") ||
       (member && tournamentRoles.includes("members")) ||
@@ -176,6 +190,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     coaching: { hasCoach: false, trainees: [], pending: 0, ...coaching, manager: policy.can("coaching.manage") },
     formsManager: policy.can("forms.manage"),
     contestModeManager,
+    icpcStaff,
     activeContestModes: contestModeManager ? activeContestModes : 0,
     gifts,
     live: live.map((c) => c.name),
@@ -430,6 +445,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <HelpLink className="hover:text-paper hover:underline">Feedback &amp; bugs</HelpLink>
             <span aria-hidden>·</span>
             <TourFooterButton />
+            <span aria-hidden>·</span>
+            <CatFooterButton />
           </p>
         </footer>
         {/* Phones: consistent 4 sections + MORE (every page, in <MoreSheet>). */}
@@ -447,7 +464,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
         {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
+        <CatCompanions />
         <PxlTour context={tourContext} />
+        <UndoToastHost />
+        {posthog && (
+          <PostHogAnalytics
+            apiKey={posthog.apiKey}
+            uiHost={posthog.hosts.uiHost}
+            signedIn={Boolean(user)}
+            disabled={isTest}
+          />
+        )}
+        <StaleActionGuard />
       </body>
     </html>
   );
