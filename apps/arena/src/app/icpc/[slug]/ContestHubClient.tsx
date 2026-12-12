@@ -2,6 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { IcpcAnnouncement } from "@/db/schema";
+
+const FROZEN_SNOWFLAKES = [
+  { left: "6%", delay: "0s", duration: "7.5s", size: "13px", glyph: "❄" },
+  { left: "17%", delay: "1.8s", duration: "9.2s", size: "15px", glyph: "❅" },
+  { left: "29%", delay: "0.7s", duration: "8.1s", size: "12px", glyph: "❄" },
+  { left: "42%", delay: "2.9s", duration: "10.4s", size: "16px", glyph: "❆" },
+  { left: "55%", delay: "1.1s", duration: "7.8s", size: "13px", glyph: "❄" },
+  { left: "68%", delay: "3.4s", duration: "9.6s", size: "14px", glyph: "❅" },
+  { left: "80%", delay: "0.4s", duration: "8.6s", size: "12px", glyph: "❄" },
+  { left: "92%", delay: "2.2s", duration: "9.0s", size: "15px", glyph: "❆" },
+] as const;
 import { groupTeamClarifications } from "@/lib/icpc-clarifications";
 import {
   detectHubJudgeClarifications,
@@ -1415,77 +1426,118 @@ export function ContestHubClient({
         )
       )}
 
-      {tab === "scoreboard" && (
-        <div className="border-2 border-line bg-panel p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-pixel text-sm text-title">
-              LIVE SCOREBOARD {board?.isFrozen ? "(FROZEN)" : ""}
-            </h2>
-            {scoreboardError && <span className="font-mono text-xs text-signal">{scoreboardError}</span>}
-          </div>
-          {!board || board.rows.length === 0 ? (
-            <p className="font-term text-base text-ink/70">No scoreboard rows yet.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse font-mono text-xs">
-                <thead>
-                  <tr className="border-b-2 border-line/40 text-left text-ink/70">
-                    <th className="py-2 pr-2">#</th>
-                    <th className="py-2 pr-3">Team</th>
-                    <th className="py-2 pr-2">Solved</th>
-                    <th className="py-2 pr-3">Penalty</th>
-                    {board.problems.map((p) => (
-                      <th key={p.id} className="px-2 py-2 text-center">
-                        {p.letter}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {board.rows.map((r) => {
-                    const cellByLetter = new Map(r.problems.map((cell) => [cell.letter, cell]));
-                    return (
-                      <tr key={r.teamId} className={`border-b border-line/20 ${r.isMe ? "bg-acm/15 font-bold" : ""}`}>
-                        <td className="py-2 pr-2">{r.rank}</td>
-                        <td className="py-2 pr-3">{r.teamName}</td>
-                        <td className="py-2 pr-2 font-bold">{r.solved}</td>
-                        <td className="py-2 pr-3">{r.penalty}</td>
-                        {board.problems.map((hdr) => {
-                          const p = cellByLetter.get(hdr.letter);
-                          return (
-                            <td
-                              key={hdr.id}
-                              className={`px-2 py-2 text-center ${
-                                p?.solved
-                                  ? p.firstToSolve
-                                    ? "bg-phosphor/30 font-bold"
-                                    : "bg-acm/15 font-bold"
-                                  : (p?.pending ?? 0) > 0
-                                    ? "bg-amber/20"
-                                    : (p?.attempts ?? 0) > 0
-                                      ? "bg-signal/15 text-signal"
-                                      : ""
-                              }`}
-                            >
-                              {p?.solved
-                                ? `+${p.attempts > 1 ? p.attempts - 1 : ""}`
-                                : (p?.pending ?? 0) > 0
-                                  ? "?"
-                                  : (p?.attempts ?? 0) > 0
-                                    ? `-${p!.attempts}`
-                                    : ""}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+      {tab === "scoreboard" && (() => {
+        const isBoardFrozen = Boolean(board?.isFrozen || liveFrozen);
+        return (
+          <div
+            className={`relative overflow-hidden border-2 p-5 space-y-3 ${
+              isBoardFrozen
+                ? "border-sky-400/80 bg-gradient-to-b from-sky-500/15 via-cyan-500/5 to-panel"
+                : "border-line bg-panel"
+            }`}
+          >
+            {isBoardFrozen && (
+              <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+                {FROZEN_SNOWFLAKES.map((flake, i) => (
+                  <span
+                    key={i}
+                    className="icpc-snowflake text-sky-400/75 dark:text-sky-200/75"
+                    style={{
+                      left: flake.left,
+                      fontSize: flake.size,
+                      animationDelay: flake.delay,
+                      animationDuration: flake.duration,
+                    }}
+                  >
+                    {flake.glyph}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-pixel text-sm text-title">
+                  {isBoardFrozen ? "❄️ FROZEN STANDINGS" : "🏆 LIVE SCOREBOARD"}
+                </h2>
+                {isBoardFrozen && (
+                  <span className="border border-sky-400/80 bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-800 dark:text-sky-200">
+                    FROZEN · BLIND HOUR
+                  </span>
+                )}
+                {scoreboardError && <span className="font-mono text-xs text-signal">{scoreboardError}</span>}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold">
+                <span className="border border-emerald-600 bg-emerald-600 px-1.5 py-0.5 text-white">★ First AC</span>
+                <span className="border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 text-emerald-800 dark:text-emerald-200">+ AC</span>
+                <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">-1 WA</span>
+                <span className="border border-violet-500/70 bg-violet-500/20 px-1.5 py-0.5 text-violet-800 dark:text-violet-200">? Pending / Blind</span>
+              </div>
             </div>
-          )}
-        </div>
-      )}
+            {!board || board.rows.length === 0 ? (
+              <p className="relative z-10 font-term text-base text-ink/70">No scoreboard rows yet.</p>
+            ) : (
+              <div className="relative z-10 overflow-x-auto">
+                <table className="w-full border-collapse font-mono text-xs">
+                  <thead>
+                    <tr className="border-b-2 border-line/40 text-left text-ink/70">
+                      <th className="py-2 pr-2">#</th>
+                      <th className="py-2 pr-3">Team</th>
+                      <th className="py-2 pr-2 text-center">Solved</th>
+                      <th className="py-2 pr-3 text-center">Penalty</th>
+                      {board.problems.map((p) => (
+                        <th key={p.id} className="px-2 py-2 text-center font-bold">
+                          {p.letter}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {board.rows.map((r) => {
+                      const cellByLetter = new Map(r.problems.map((cell) => [cell.letter, cell]));
+                      return (
+                        <tr key={r.teamId} className={`border-b border-line/20 ${r.isMe ? "bg-acm/15 font-bold" : "hover:bg-surface/60"}`}>
+                          <td className="py-2 pr-2 tabular-nums">{r.rank}</td>
+                          <td className="py-2 pr-3">{r.teamName}</td>
+                          <td className="py-2 pr-2 text-center font-bold tabular-nums">{r.solved}</td>
+                          <td className="py-2 pr-3 text-center tabular-nums">{r.penalty}</td>
+                          {board.problems.map((hdr) => {
+                            const p = cellByLetter.get(hdr.letter);
+                            return (
+                              <td
+                                key={hdr.id}
+                                className={`border-l border-line/15 px-2 py-2 text-center tabular-nums ${
+                                  p?.solved
+                                    ? p.firstToSolve
+                                      ? "bg-emerald-600 font-bold text-white"
+                                      : "bg-emerald-500/25 font-bold text-emerald-800 dark:text-emerald-200"
+                                    : (p?.pending ?? 0) > 0
+                                      ? "bg-violet-500/25 font-bold text-violet-800 dark:text-violet-200"
+                                      : (p?.attempts ?? 0) > 0
+                                        ? "bg-rose-500/20 font-bold text-rose-700 dark:text-rose-300"
+                                        : ""
+                                }`}
+                              >
+                                {p?.solved
+                                  ? `${p.firstToSolve ? "★ " : ""}+${p.attempts > 1 ? p.attempts - 1 : ""}`
+                                  : (p?.pending ?? 0) > 0
+                                    ? `?${p!.pending > 1 ? p!.pending : ""}`
+                                    : (p?.attempts ?? 0) > 0
+                                      ? `-${p!.attempts}`
+                                      : ""}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {tab === "clarifications" && (
         <div className="border-2 border-line bg-panel p-5 space-y-4">

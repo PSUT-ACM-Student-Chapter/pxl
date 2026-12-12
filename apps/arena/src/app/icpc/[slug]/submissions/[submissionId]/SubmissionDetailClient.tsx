@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   runSubmissionOnTestcaseAction,
   submitManualVerdictAction,
   type TestcaseRunOutput,
 } from "../../judge/actions";
+import { judgeVerdictBadgeClass, manualVerdictButtonClass } from "@/lib/icpc-judge-alerts";
 import { formatDeskLabel } from "@/lib/icpc-ops-alerts";
 import { MANUAL_VERDICTS, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import type { SubmissionDetailPayload } from "@/lib/icpc-submission-policy";
@@ -14,24 +15,17 @@ import type { SubmissionDetailPayload } from "@/lib/icpc-submission-policy";
 function verdictTone(verdict: string): string {
   const v = verdict.toUpperCase();
   if (v === "AC") return "border-emerald-700 bg-emerald-600 text-white";
-  if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") {
-    return "border-sky bg-sky/25 text-ink";
+  if (v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW") {
+    return "border-violet-600 bg-violet-600 text-white";
   }
-  if (v === "AWAITING_REVIEW") return "border-amber bg-amber text-navy";
-  if (v === "CE") return "border-amber bg-amber/25 text-ink";
-  return "border-signal bg-signal text-white";
+  if (v === "TLE" || v === "MLE") return "border-amber-700 bg-amber-600 text-white";
+  if (v === "RTE" || v === "RE" || v === "CE") return "border-fuchsia-700 bg-fuchsia-600 text-white";
+  return "border-rose-700 bg-rose-600 text-white";
 }
 
 function runPillTone(verdict: string, selected: boolean): string {
-  const v = verdict.toUpperCase();
-  const ring = selected ? " ring-2 ring-acm ring-offset-1 ring-offset-paper" : "";
-  if (v === "AC") {
-    return `border-emerald-600/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300${ring}`;
-  }
-  if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") {
-    return `border-sky/70 bg-sky/15 text-ink${ring}`;
-  }
-  return `border-signal bg-signal/15 text-signal font-bold${ring}`;
+  const ring = selected ? " ring-2 ring-ink ring-offset-1 ring-offset-panel" : " opacity-85 hover:opacity-100";
+  return `font-bold ${judgeVerdictBadgeClass(verdict)}${ring}`;
 }
 
 function formatMemory(kb: number | null): string {
@@ -59,7 +53,11 @@ export function SubmissionDetailClient({
   const [runOutputsByOrdinal, setRunOutputsByOrdinal] = useState<Record<number, TestcaseRunOutput>>({});
   const [runningOrdinal, setRunningOrdinal] = useState<number | null>(null);
   const [manualNote, setManualNote] = useState(initialData.manualReview?.note ?? "");
+  const [draftManualVerdict, setDraftManualVerdict] = useState<IcpcManualVerdict | null>(
+    initialData.manualReview?.verdict ?? null,
+  );
   const [savingVerdict, setSavingVerdict] = useState(false);
+  const savingVerdictRef = useRef(false);
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
 
   const isStaff = data.scope === "staff";
@@ -125,7 +123,8 @@ export function SubmissionDetailClient({
   }
 
   async function handleManualVerdict(verdict: IcpcManualVerdict) {
-    if (!data.canReview) return;
+    if (!data.canReview || savingVerdictRef.current) return;
+    savingVerdictRef.current = true;
     setSavingVerdict(true);
     setFlash(null);
     try {
@@ -135,6 +134,7 @@ export function SubmissionDetailClient({
         note: manualNote.trim() || null,
       });
       if (res.ok) {
+        setDraftManualVerdict(res.review.verdict);
         setFlash({ ok: true, text: res.message });
         setData((prev) => ({
           ...prev,
@@ -145,6 +145,7 @@ export function SubmissionDetailClient({
         setFlash({ ok: false, text: res.error });
       }
     } finally {
+      savingVerdictRef.current = false;
       setSavingVerdict(false);
     }
   }
@@ -271,10 +272,19 @@ export function SubmissionDetailClient({
               <p className="font-mono text-xs font-black uppercase text-title">
                 HYBRID MANUAL VERDICT
               </p>
-              <p className="font-term text-sm text-ink/75">
-                {data.manualReview
-                  ? `Reviewed as ${data.manualReview.verdict} by ${data.manualReview.reviewedByName ?? "Judge"}`
-                  : "Confirm DOMjudge's auto-verdict or override it below."}
+              <p className="font-term text-sm text-ink/80">
+                {data.manualReview ? (
+                  <>
+                    Published as{" "}
+                    <span className={`inline-block border px-1.5 py-0.5 font-mono text-xs font-bold ${judgeVerdictBadgeClass(data.manualReview.verdict)}`}>
+                      {data.manualReview.verdict}
+                    </span>
+                    {data.manualReview.reviewedByName ? ` by ${data.manualReview.reviewedByName}` : ""}.
+                    Select a new verdict below and click Confirm to update.
+                  </>
+                ) : (
+                  "Step 1: Select a verdict below (nothing is sent yet). Step 2: Add an optional note and click Confirm & Send."
+                )}
               </p>
             </div>
             {autoConfirmable && (
@@ -282,37 +292,80 @@ export function SubmissionDetailClient({
                 type="button"
                 disabled={savingVerdict}
                 onClick={() => void handleManualVerdict(autoConfirmable)}
-                className="btn btn-primary text-xs"
+                className={`border-2 border-line px-3 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50 ${
+                  autoConfirmable === "AC"
+                    ? "bg-emerald-600 hover:bg-emerald-500"
+                    : "bg-acm hover:brightness-110"
+                }`}
               >
-                ✓ CONFIRM {autoConfirmable}
+                {savingVerdict ? "SAVING…" : `✓ CONFIRM AUTO (${autoConfirmable})`}
               </button>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {MANUAL_VERDICTS.map((v) => (
-              <button
-                key={v}
-                type="button"
-                disabled={savingVerdict}
-                onClick={() => void handleManualVerdict(v)}
-                className={`border-2 px-3 py-1 font-mono text-xs font-bold transition ${
-                  data.manualReview?.verdict === v
-                    ? "border-line bg-acm text-white"
-                    : "border-line/50 bg-surface text-ink hover:border-line"
-                }`}
-              >
-                {v}
-              </button>
-            ))}
+            {MANUAL_VERDICTS.map((v) => {
+              const selectedVerdict = draftManualVerdict ?? data.manualReview?.verdict ?? null;
+              const isSelected = selectedVerdict === v;
+              return (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={isSelected}
+                  disabled={savingVerdict}
+                  onClick={() => setDraftManualVerdict(v)}
+                  className={`border-2 px-3 py-1.5 font-mono text-xs font-bold transition-colors disabled:opacity-50 ${manualVerdictButtonClass(v, isSelected)}`}
+                >
+                  {isSelected ? `● ${v}` : v}
+                </button>
+              );
+            })}
           </div>
-          <input
-            type="text"
-            value={manualNote}
-            onChange={(e) => setManualNote(e.target.value)}
-            maxLength={500}
-            placeholder="Optional judge note (visible on review record)…"
-            className="w-full border-2 border-line/60 bg-paper px-3 py-1.5 font-term text-sm"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={manualNote}
+              onChange={(e) => setManualNote(e.target.value)}
+              maxLength={500}
+              placeholder="Optional judge note (visible on review record)…"
+              className="min-w-48 flex-1 border-2 border-line/60 bg-surface px-3 py-1.5 font-term text-sm"
+            />
+            {(() => {
+              const activeManual = data.manualReview?.verdict ?? null;
+              const targetVerdict = draftManualVerdict ?? activeManual;
+              const isDirty =
+                Boolean(targetVerdict) &&
+                (targetVerdict !== activeManual || manualNote.trim() !== (data.manualReview?.note ?? "").trim());
+              const alreadyPublishedUnchanged = Boolean(activeManual) && !isDirty;
+              const confirmBgCls = !targetVerdict
+                ? "bg-slate-600"
+                : targetVerdict === "AC"
+                  ? "bg-emerald-600 hover:bg-emerald-500"
+                  : targetVerdict === "TLE" || targetVerdict === "MLE"
+                    ? "bg-amber-600 hover:bg-amber-500"
+                    : targetVerdict === "RTE" || targetVerdict === "CE"
+                      ? "bg-fuchsia-600 hover:bg-fuchsia-500"
+                      : "bg-rose-600 hover:bg-rose-500";
+              return (
+                <button
+                  type="button"
+                  disabled={savingVerdict || !targetVerdict || alreadyPublishedUnchanged}
+                  onClick={() => {
+                    if (!targetVerdict || alreadyPublishedUnchanged) return;
+                    void handleManualVerdict(targetVerdict);
+                  }}
+                  className={`border-2 border-line px-4 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-45 ${confirmBgCls}`}
+                >
+                  {savingVerdict
+                    ? "SENDING…"
+                    : alreadyPublishedUnchanged
+                      ? `✓ PUBLISHED (${activeManual})`
+                      : targetVerdict
+                        ? `✓ CONFIRM & SEND (${targetVerdict})`
+                        : "SELECT VERDICT FIRST"}
+                </button>
+              );
+            })()}
+          </div>
         </div>
       )}
 
