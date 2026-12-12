@@ -11,6 +11,8 @@ import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { IcpcCockpit } from "@/components/IcpcCockpit";
 import { IdeCatNook, IdeCatWalker, IdeDisableCatsModal, IdeErrorCat, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
+import { IdeRubberDuckPanel, IdeRunReactionToast, type IdeRubberDuckSeed } from "@/components/IdeRubberDuck";
+import { pickRunFinishedReaction, type RunFinishedReaction } from "@/lib/rubber-duck";
 import { OutputDiff } from "@/components/OutputDiff";
 import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
 import { captureIdeEvent } from "@/components/PostHogAnalytics";
@@ -1449,13 +1451,43 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     blocked: Boolean(globalContestOpen && !arenaUser),
     firstError,
   });
+  const [duckOpen, setDuckOpen] = useState(false);
+  const [duckSeed, setDuckSeed] = useState<IdeRubberDuckSeed | null>(null);
+  const [runReaction, setRunReaction] = useState<RunFinishedReaction | null>(null);
+  const lastReactedResultRef = useRef<typeof result>(null);
+  const runReactionSeqRef = useRef(0);
+  const duckSeqRef = useRef(0);
+  const openDuck = useCallback((seed?: IdeRubberDuckSeed) => {
+    setDuckSeed({ ...seed, seq: ++duckSeqRef.current });
+    setDuckOpen(true);
+    setRunReaction(null);
+  }, []);
+  const dismissRunReaction = useCallback(() => setRunReaction(null), []);
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const out = result?.data.ok ? result.data.runs[0] : null;
   const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
   const currentLang: Language = file?.language ?? "cpp";
 
+  useEffect(() => {
+    if (!result || result === lastReactedResultRef.current) return;
+    lastReactedResultRef.current = result;
+    if (!cats.enabled || presenting || (globalContestOpen && !arenaUser) || duckOpen || firstError) return;
+    const verdict = result.data.ok ? result.data.runs[0]?.verdict : "compile-error";
+    const outcome = result.data.ok && (verdict === "ok" || verdict === "accepted") ? "success" : "retry";
+    const seq = ++runReactionSeqRef.current;
+    const picked = pickRunFinishedReaction(outcome, seq, { force: seq === 1 });
+    if (!picked) return;
+    const t = window.setTimeout(() => setRunReaction(picked), 350);
+    return () => window.clearTimeout(t);
+  }, [arenaUser, cats.enabled, duckOpen, firstError, globalContestOpen, presenting, result]);
+
   const output = !result ? (
-    <IdeWaitingCats enabled={cats.enabled} running={running} onSummon={cats.shuffleScene} />
+    <IdeWaitingCats
+      enabled={cats.enabled}
+      running={running}
+      onSummon={cats.shuffleScene}
+      onOpenDuck={() => openDuck()}
+    />
   ) : !result.data.ok ? (
     result.data.compile ? (
       <>
@@ -2275,6 +2307,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           <button type="button" onClick={() => setShowTrash(true)} className="ml-auto inline-flex items-center gap-1 hover:underline" title="Open Trash">
             <span>🗑 Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => (duckOpen ? setDuckOpen(false) : openDuck({ buddy: cats.enabled ? "luna" : "quackers" }))}
+            className="inline-flex items-center gap-1 hover:underline"
+            title="Rubber-duck debug your code with Luna, Whiskers, Socks, or Quackers"
+          >
+            <span>🦆 Rubber Duck</span>
+          </button>
           {cats.hydrated && (
             <>
               {cats.enabled && (
@@ -2317,11 +2357,25 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           active={cats.active}
           onPet={cats.petCat}
           onJumpToError={goTo}
+          onOpenDuck={(cat, context) => openDuck({ buddy: cat, context })}
           onDismiss={cats.dismissCat}
           onRequestDisable={cats.requestToggle}
           onHoverChange={cats.setHovered}
         />
       )}
+      {cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && runReaction && (
+        <IdeRunReactionToast
+          key={runReaction.id}
+          reaction={runReaction}
+          onDismiss={dismissRunReaction}
+          onOpenDuck={(buddy) => openDuck({ buddy })}
+        />
+      )}
+      <IdeRubberDuckPanel
+        open={duckOpen}
+        seed={duckSeed}
+        onClose={() => setDuckOpen(false)}
+      />
       <IdeDisableCatsModal
         open={cats.confirmOpen}
         seed={cats.promptSeed}
