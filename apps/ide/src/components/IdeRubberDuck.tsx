@@ -9,15 +9,24 @@ import {
   replyToDuckMessage,
   type DuckBuddyId,
   type RunFinishedReaction,
+  type RunReactionBuddyId,
   type RunReactionSpot,
 } from "@/lib/rubber-duck";
+import { BO_DUCK_PROFILE, matchesBoSecretQuery, replyAsBo } from "@/lib/panda";
 import { CatFace, CatSprite, RubberDuckSprite } from "./CatSprite";
+import { PandaFace, PandaSprite } from "./PandaSprite";
+
+type ActiveDuckBuddyId = RunReactionBuddyId;
 
 interface DuckMessage {
   id: number;
   sender: "user" | "buddy";
-  buddy?: DuckBuddyId;
+  buddy?: ActiveDuckBuddyId;
   text: string;
+}
+
+function duckProfileFor(id: ActiveDuckBuddyId) {
+  return id === "bo" ? BO_DUCK_PROFILE : DUCK_BUDDIES[id];
 }
 
 const MAX_DUCK_MESSAGES = 60;
@@ -48,27 +57,39 @@ function buildInitialMessages(buddy: DuckBuddyId, context?: string): DuckMessage
 export function IdeRubberDuckPanel({
   open,
   seed,
+  contestMode = false,
   onClose,
 }: {
   open: boolean;
   seed: IdeRubberDuckSeed | null;
+  contestMode?: boolean;
   onClose: () => void;
 }) {
   if (!open) return null;
   const sessionKey = `${seed?.seq ?? 0}:${seed?.buddy ?? "luna"}:${seed?.context ?? ""}`;
-  return <IdeRubberDuckBody key={sessionKey} initialBuddy={seed?.buddy ?? "luna"} initialContext={seed?.context} onClose={onClose} />;
+  return (
+    <IdeRubberDuckBody
+      key={sessionKey}
+      initialBuddy={seed?.buddy ?? "luna"}
+      initialContext={seed?.context}
+      contestMode={contestMode}
+      onClose={onClose}
+    />
+  );
 }
 
 function IdeRubberDuckBody({
   initialBuddy,
   initialContext,
+  contestMode,
   onClose,
 }: {
   initialBuddy: DuckBuddyId;
   initialContext?: string;
+  contestMode: boolean;
   onClose: () => void;
 }) {
-  const [buddy, setBuddy] = useState<DuckBuddyId>(initialBuddy);
+  const [buddy, setBuddy] = useState<ActiveDuckBuddyId>(initialBuddy);
   const [messages, setMessages] = useState<DuckMessage[]>(() => buildInitialMessages(initialBuddy, initialContext));
   const [draft, setDraft] = useState("");
   const [celebrating, setCelebrating] = useState(false);
@@ -100,7 +121,7 @@ function IdeRubberDuckBody({
     };
   }, [onClose]);
 
-  const profile = DUCK_BUDDIES[buddy];
+  const profile = duckProfileFor(buddy);
 
   const appendMessages = (...entries: DuckMessage[]) => {
     setMessages((prev) => [...prev, ...entries].slice(-MAX_DUCK_MESSAGES));
@@ -119,12 +140,20 @@ function IdeRubberDuckBody({
     if (!text) return;
     setCelebrating(false);
     const lastBuddyMsg = [...messages].reverse().find((m) => m.sender === "buddy")?.text;
-    const reply = replyToDuckMessage(buddy, text, turnRef.current++, lastBuddyMsg);
+    const summonBo = !contestMode && buddy !== "bo" && matchesBoSecretQuery(text);
+    const activeBuddy: ActiveDuckBuddyId = summonBo ? "bo" : buddy;
+    if (summonBo) setBuddy("bo");
+
+    const reply = summonBo
+      ? BO_DUCK_PROFILE.greeting
+      : activeBuddy === "bo"
+        ? replyAsBo(text, turnRef.current++, lastBuddyMsg)
+        : replyToDuckMessage(activeBuddy, text, turnRef.current++, lastBuddyMsg);
     const userId = nextIdRef.current++;
     const buddyId = nextIdRef.current++;
     appendMessages(
       { id: userId, sender: "user", text },
-      { id: buddyId, sender: "buddy", buddy, text: reply },
+      { id: buddyId, sender: "buddy", buddy: activeBuddy, text: reply },
     );
     setDraft("");
     inputRef.current?.focus();
@@ -159,7 +188,8 @@ function IdeRubberDuckBody({
     inputRef.current?.focus();
   };
 
-  const isCatBuddy = buddy !== "quackers";
+  const isBo = buddy === "bo";
+  const isCatBuddy = buddy !== "quackers" && buddy !== "bo";
   const catId = isCatBuddy ? (buddy as CatId) : null;
 
   return (
@@ -171,7 +201,17 @@ function IdeRubberDuckBody({
       <div className="flex shrink-0 items-center justify-between gap-2 border-b-2 border-line bg-surface px-2.5 py-2">
         <div className="flex items-center gap-2 min-w-0">
           <div className="flex shrink-0 items-end gap-0.5">
-            {catId ? (
+            {isBo ? (
+              <button
+                type="button"
+                onClick={handlePet}
+                className="cursor-pointer transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-amber"
+                title="Pet Bo (ICPC 2018 Beijing)"
+                aria-label="Pet Bo"
+              >
+                <PandaSprite pose={celebrating ? "celebrate" : petted ? "happy" : "duck_debug"} size={50} decorative />
+              </button>
+            ) : catId ? (
               <>
                 <button
                   type="button"
@@ -183,7 +223,6 @@ function IdeRubberDuckBody({
                   <CatSprite
                     cat={catId}
                     pose={celebrating || petted ? "happy" : "sit"}
-                    outfit={catId === "socks" ? "bowtie" : catId === "luna" ? "shades" : "beanie"}
                     size={46}
                     decorative
                   />
@@ -220,7 +259,7 @@ function IdeRubberDuckBody({
                 {profile.name}
               </span>
               <span className="border border-line/35 bg-panel px-1 font-mono text-[9px] font-semibold text-ink/75">
-                🦆 DUCK DEBUG
+                {isBo ? "🐼 SECRET GUEST" : "🦆 DUCK DEBUG"}
               </span>
             </div>
             <p className="truncate font-mono text-[10px] text-ink/65">{profile.role}</p>
@@ -264,7 +303,7 @@ function IdeRubberDuckBody({
       {/* Conversation Feed */}
       <div ref={logRef} className="flex max-h-56 min-h-20 flex-1 flex-col gap-2 overflow-y-auto px-2.5 py-2 font-mono text-[11px]">
         {messages.map((m) => {
-          const speaker = m.sender === "buddy" ? DUCK_BUDDIES[m.buddy ?? buddy] : null;
+          const speaker = m.sender === "buddy" ? duckProfileFor(m.buddy ?? buddy) : null;
           return (
             <div
               key={m.id}
@@ -334,7 +373,7 @@ function IdeRubberDuckBody({
         </button>
         <div className="flex items-center gap-2.5 text-ink/60">
           <button type="button" onClick={handleSqueak} className="cursor-pointer hover:text-ink">
-            🦆 Squeak
+            {isBo ? "🐼 Nod" : "🦆 Squeak"}
           </button>
           <button type="button" onClick={handleReset} className="cursor-pointer hover:text-ink">
             Reset
@@ -353,8 +392,8 @@ const SPOT_CLASSES: Record<RunReactionSpot, string> = {
 };
 
 /**
- * Random post-run popup placed somewhere in the IDE: either Quackers quacking
- * or Luna/Whiskers/Socks meowing with encouragement or a funny retry nudge.
+ * Random post-run popup placed somewhere in the IDE: either Quackers quacking,
+ * Luna/Whiskers/Socks meowing, or a rare unannounced cameo from Bo.
  */
 export function IdeRunReactionToast({
   reaction,
@@ -374,9 +413,10 @@ export function IdeRunReactionToast({
   }, [hovered, onDismiss, reaction]);
 
   if (!reaction) return null;
-  const profile = DUCK_BUDDIES[reaction.buddy];
+  const isBo = reaction.buddy === "bo";
+  const profile = duckProfileFor(reaction.buddy);
   const isDuck = reaction.buddy === "quackers";
-  const catId = isDuck ? null : (reaction.buddy as CatId);
+  const catId = isDuck || isBo ? null : (reaction.buddy as CatId);
 
   return (
     <div
@@ -388,7 +428,9 @@ export function IdeRunReactionToast({
     >
       <div className="flex items-start gap-2">
         <div className={`shrink-0 ${isDuck ? "cat-toy-bounce" : "cat-play-hop"}`}>
-          {catId ? (
+          {isBo ? (
+            <PandaFace happy size={44} decorative />
+          ) : catId ? (
             <CatFace cat={catId} happy={reaction.outcome === "success"} size={44} decorative />
           ) : (
             <RubberDuckSprite size={40} happy={reaction.outcome === "success"} decorative />
@@ -405,7 +447,7 @@ export function IdeRunReactionToast({
                   isDuck ? "bg-amber text-ink" : "bg-surface text-ink"
                 }`}
               >
-                {isDuck ? `🦆 ${reaction.sound}` : `🐾 ${reaction.sound}`}
+                {isBo ? `🐼 ${reaction.sound}` : isDuck ? `🦆 ${reaction.sound}` : `🐾 ${reaction.sound}`}
               </span>
             </span>
             <button
@@ -418,12 +460,12 @@ export function IdeRunReactionToast({
             </button>
           </div>
           <p className="font-mono text-[11px] leading-snug text-ink/90">{reaction.text}</p>
-          {reaction.outcome === "retry" && (
+          {reaction.outcome === "retry" && !isBo && (
             <button
               type="button"
               onClick={() => {
                 onDismiss();
-                onOpenDuck(reaction.buddy);
+                onOpenDuck(reaction.buddy as DuckBuddyId);
               }}
               className="cursor-pointer font-mono text-[10px] font-semibold text-acm hover:underline"
             >

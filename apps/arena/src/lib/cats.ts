@@ -287,8 +287,26 @@ export const DISABLE_CATS_PROMPTS: readonly DisablePrompt[] = [
   {
     title: "WAIT — THINK OF THE PAWS!",
     body: "Socks spent 20 minutes washing his white socks just to walk across your screen. Turning them off will result in three dramatic sighs from behind PXL's monitor.",
-    keepLabel: "Stay, kitties 🐾",
-    confirmLabel: "Turn cats off",
+    keepLabel: "Stay & Keep Coding 🐾",
+    confirmLabel: "Send to Nap",
+  },
+  {
+    title: "WHO WILL JUDGE YOUR VARIABLE NAMES?",
+    body: "Wait—who is going to judge your variable names if I leave? Are you sure? I was just about to find that missing semicolon.",
+    keepLabel: "Stay & Keep Coding 🐾",
+    confirmLabel: "Send to Nap",
+  },
+  {
+    title: "FINE… BACK TO THE CARDBOARD BOX",
+    body: "Fine, I'll go sleep in the cardboard box... call me if you hit a segfault.",
+    keepLabel: "Stay & Keep Coding 🐾",
+    confirmLabel: "Send to Nap",
+  },
+  {
+    title: "STATISTICALLY RISKY MOVE",
+    body: "Statistically, debugging speed drops 42% without emotional support kitties. Leaving already? Who's going to cheer when you finally pass that DP problem?",
+    keepLabel: "Stay & Keep Coding 🐾",
+    confirmLabel: "Send to Nap",
   },
 ];
 
@@ -362,6 +380,24 @@ export const ARENA_CAT_TIPS: readonly CatTip[] = [
     cat: "luna",
     kind: "joke",
     text: "What's a cat's favorite data structure? A purr-iority queue! (Luna is very proud of that one.)",
+  },
+  {
+    id: "luna-joke-3",
+    cat: "luna",
+    kind: "joke",
+    text: "I walked across your keyboard and fixed a regex. You're welcome.",
+  },
+  {
+    id: "luna-joke-4",
+    cat: "luna",
+    kind: "joke",
+    text: "It compiles! Ship it before I knock it off the desk.",
+  },
+  {
+    id: "luna-tip-overflow",
+    cat: "luna",
+    kind: "tip",
+    text: "Have you checked integer overflow on that accumulator? Off-by-one errors love hiding in `<` vs `<=`.",
   },
 
   // ── Whiskers: shortcuts/tips, thoughtful praises & nerdy jokes ───────────

@@ -198,6 +198,24 @@ export const DISABLE_CATS_PROMPTS: readonly DisablePrompt[] = [
     keepLabel: "Stay, kitties 🐾",
     confirmLabel: "Turn cats off",
   },
+  {
+    title: "WHO WILL JUDGE YOUR VARIABLE NAMES?",
+    body: "Wait — who is going to judge your variable names if we leave? Luna was just about to find that missing semicolon.",
+    keepLabel: "Stay & Keep Coding 🐾",
+    confirmLabel: "Send to Nap",
+  },
+  {
+    title: "CARDBOARD BOX DEPLOYED…",
+    body: "Fine, we'll go sleep in the cardboard box… call us if you hit a segfault. (Statistically, debugging speed drops 42% without emotional support kitties.)",
+    keepLabel: "Stay & Keep Coding 🐾",
+    confirmLabel: "Send to Nap",
+  },
+  {
+    title: "LEAVING ALREADY?",
+    body: "Wait — who's going to cheer when you finally pass that DP problem? Let Luna at least finish her catnip before you minimize us!",
+    keepLabel: "Stay & Keep Coding 🐾",
+    confirmLabel: "Send to Nap",
+  },
 ];
 
 export const IDE_CAT_TIPS: readonly IdeCatTip[] = [
@@ -219,6 +237,12 @@ export const IDE_CAT_TIPS: readonly IdeCatTip[] = [
     cat: "luna",
     kind: "tip",
     text: "Multiplying two 10⁹ ints? Use 1LL * a * b (or long long) before overflow bites!",
+  },
+  {
+    id: "luna-offbyone",
+    cat: "luna",
+    kind: "tip",
+    text: "Off-by-one errors love hiding in < vs <=. Double-check your loop bounds before hitting Run!",
   },
   {
     id: "luna-rubber-duck",
@@ -261,6 +285,18 @@ export const IDE_CAT_TIPS: readonly IdeCatTip[] = [
     cat: "luna",
     kind: "joke",
     text: "What's a cat's favorite sorting algorithm? Purr-ge sort — guaranteed O(n log n) naps!",
+  },
+  {
+    id: "luna-joke-3",
+    cat: "luna",
+    kind: "joke",
+    text: "I walked across your keyboard and fixed a regex. You're welcome.",
+  },
+  {
+    id: "luna-joke-4",
+    cat: "luna",
+    kind: "joke",
+    text: "It compiles! Ship it before I knock it off the desk.",
   },
 
   // ── Whiskers: IDE shortcuts, thoughtful praises & nerdy jokes ────────────
