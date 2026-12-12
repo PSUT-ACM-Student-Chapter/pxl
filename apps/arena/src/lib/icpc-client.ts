@@ -536,6 +536,10 @@ export class DomjudgeClient {
     return this.request<DomjudgeJudgehost[]>("/judgehosts", { timeoutMs });
   }
 
+  async getJudgehostsCached(ttlMs = 3_000, timeoutMs = 2_500): Promise<DomjudgeJudgehost[]> {
+    return this.cache.getOrLoad("judgehosts", ttlMs, () => this.getJudgehosts(timeoutMs));
+  }
+
   /** Enable or disable a judgehost via `PUT /api/v4/judgehosts/{hostname}` (form-urlencoded). */
   async setJudgehostEnabled(hostname: string, enabled: boolean): Promise<DomjudgeJudgehost[]> {
     const body = new URLSearchParams({ enabled: enabled ? "true" : "false" });

@@ -31,7 +31,7 @@ import {
   type IdePlayActivity,
 } from "@/lib/cats";
 import type { Diagnostic } from "@/lib/ide-diagnostics";
-import { CatSprite, CatToy } from "./CatSprite";
+import { CatFace, CatSprite, CatToy } from "./CatSprite";
 
 function readDisabled(): boolean {
   try {
@@ -115,9 +115,9 @@ export function IdeDisableCatsModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-end justify-center gap-4 border-b-2 border-line/20 pb-3">
-          <CatSprite cat="luna" pose="sit" size={50} decorative />
-          <CatSprite cat="whiskers" pose="sit" size={50} decorative />
-          <CatSprite cat="socks" pose="sleep" size={50} decorative />
+          <CatSprite cat="luna" pose="sit" size={64} decorative />
+          <CatSprite cat="whiskers" pose="sit" size={64} decorative />
+          <CatSprite cat="socks" pose="sleep" size={64} decorative />
         </div>
         <h2
           id="ide-disable-cats-title"
@@ -615,7 +615,8 @@ export function useIdeCatController({
         if (arrived && nextDrop === 0) return;
       } else {
         const vw = window.innerWidth;
-        const gone = cur.dir === 1 ? nextX > vw + 40 : nextX < -SPRITE_SIZE - 80;
+        const groupWidth = SPRITE_SIZE + (cur.activity.friend ? 94 : 36);
+        const gone = cur.dir === 1 ? nextX > vw + 40 : nextX < -groupWidth - 24;
         const next: ActiveIdeCat | null = gone ? null : { ...cur, x: nextX, dropY: 0, walkFrame: nextFrame };
         activeRef.current = next;
         setActive(next);
@@ -823,37 +824,58 @@ export function IdeCatNook({
           </div>
         </div>
 
-        {/* Mini pixel play stage: solo toy play OR two-cat playdate! */}
-        <button
-          type="button"
-          onClick={onPet}
-          className="mt-2 flex w-full cursor-pointer flex-col items-center justify-center gap-1 border-2 border-line/35 bg-panel px-2 py-2 text-center transition-colors hover:border-line focus-visible:outline-2 focus-visible:outline-amber"
-          aria-label={`Pet ${profile.name}${friendProfile ? ` and ${friendProfile.name}` : ""}`}
-          title="Click to pet!"
-        >
-          <div className="flex items-end justify-center gap-2">
-            <span className={pose === "play" ? "cat-play-hop" : ""}>
-              <CatSprite cat={active.cat} pose={pose} outfit={active.outfit} size={46} decorative />
-            </span>
-            <span className="mb-1">
-              <CatToy toy={active.activity.toy} size={22} />
-            </span>
-            {active.activity.friend && (
-              <span className={pose === "play" ? "cat-play-hop-alt" : ""}>
-                <CatSprite cat={active.activity.friend} pose={pose} outfit={active.friendOutfit} size={44} flip decorative />
-              </span>
-            )}
+        {/* Mini pixel stage: close-up CatFace on theme/solo tips, or playful full-body toy/playdate scene! */}
+        {!active.activity.friend && (active.reason === "theme" || active.visitId % 3 === 0) ? (
+          <div className="mt-2 flex items-start gap-2.5">
+            <button
+              type="button"
+              onClick={onPet}
+              className="shrink-0 cursor-pointer border-2 border-line/35 bg-panel p-1.5 transition-transform hover:-translate-y-0.5 hover:border-line focus-visible:outline-2 focus-visible:outline-amber"
+              aria-label={`Pet ${profile.name}`}
+              title={`Click to pet ${profile.name}!`}
+            >
+              <CatFace cat={active.cat} happy={active.petted} outfit={active.outfit} size={58} decorative />
+            </button>
+            <div className="min-w-0 flex-1 space-y-1">
+              {active.petMessage && (
+                <p className="font-mono text-[11px] font-semibold text-acm-dark">♥ {active.petMessage}</p>
+              )}
+              <p className="leading-snug text-ink/90">{active.tip.text}</p>
+            </div>
           </div>
-          <span className="font-mono text-[10px] italic text-ink/70">{active.activity.caption}</span>
-        </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={onPet}
+              className="mt-2 flex w-full cursor-pointer flex-col items-center justify-center gap-1 border-2 border-line/35 bg-panel px-2 py-2 text-center transition-colors hover:border-line focus-visible:outline-2 focus-visible:outline-amber"
+              aria-label={`Pet ${profile.name}${friendProfile ? ` and ${friendProfile.name}` : ""}`}
+              title="Click to pet!"
+            >
+              <div className="flex items-end justify-center gap-2">
+                <span className={pose === "play" ? "cat-play-hop" : ""}>
+                  <CatSprite cat={active.cat} pose={pose} outfit={active.outfit} size={48} decorative />
+                </span>
+                <span className="mb-1">
+                  <CatToy toy={active.activity.toy} size={22} />
+                </span>
+                {active.activity.friend && (
+                  <span className={pose === "play" ? "cat-play-hop-alt" : ""}>
+                    <CatSprite cat={active.activity.friend} pose={pose} outfit={active.friendOutfit} size={46} flip decorative />
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[10px] italic text-ink/70">{active.activity.caption}</span>
+            </button>
 
-        {/* Tip / praise / joke copy */}
-        <div className="mt-2 space-y-1">
-          {active.petMessage && (
-            <p className="font-mono text-[11px] font-semibold text-acm-dark">♥ {active.petMessage}</p>
-          )}
-          <p className="leading-snug text-ink/90">{active.tip.text}</p>
-        </div>
+            <div className="mt-2 space-y-1">
+              {active.petMessage && (
+                <p className="font-mono text-[11px] font-semibold text-acm-dark">♥ {active.petMessage}</p>
+              )}
+              <p className="leading-snug text-ink/90">{active.tip.text}</p>
+            </div>
+          </>
+        )}
 
         <div className="mt-2 flex items-center justify-between gap-2 border-t border-line/15 pt-1.5 font-mono text-[10px] text-ink/60">
           <span>Click stage to pet!</span>
@@ -1121,7 +1143,7 @@ export function IdeErrorCat({
 const DEFAULT_WAIT_OUTFITS: Record<CatId, CatOutfit | undefined> = {
   luna: "shades",
   whiskers: "scarf",
-  socks: "crown",
+  socks: "bowtie",
 };
 
 /**
@@ -1146,6 +1168,22 @@ export function IdeWaitingCats({
   useEffect(() => () => {
     if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
   }, []);
+
+  // Randomly swap one cat's outfit every ~14s so the crew keeps changing clothes.
+  useEffect(() => {
+    if (!enabled) return;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      const cat = CAT_IDS[Math.floor(Math.random() * CAT_IDS.length)];
+      setOutfits((prev) => {
+        const cur = prev[cat];
+        const choices: (CatOutfit | undefined)[] = [...CAT_OUTFIT_IDS, undefined].filter((o) => o !== cur);
+        const next = choices[Math.floor(Math.random() * choices.length)];
+        return { ...prev, [cat]: next };
+      });
+    }, 14_000);
+    return () => window.clearInterval(id);
+  }, [enabled]);
 
   if (!enabled) {
     return (
@@ -1181,7 +1219,7 @@ export function IdeWaitingCats({
               title={`Click ${c.name} to pet & swap outfits!`}
             >
               <span className={running ? (i % 2 === 0 ? "cat-play-hop" : "cat-play-hop-alt") : ""}>
-                <CatSprite cat={id} pose={pose} outfit={outfits[id]} size={46} decorative />
+                <CatSprite cat={id} pose={pose} outfit={outfits[id]} size={64} decorative />
               </span>
               <span className="font-mono text-[10px] font-semibold" style={{ color: c.accent }}>
                 {c.name}
