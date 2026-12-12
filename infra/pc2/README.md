@@ -22,15 +22,14 @@ Standalone **PC² v9.10.0** deployment with zero Arena integration, designed to 
    - `PC2_CONTEST_PASSWORD` — strong password for the contest profile.
    - `WTI_PUBLIC_URL` — `https://pc2.psutacm.com` (no trailing slash).
    - `VNC_PASSWORD` — 8-character VNC password (standard VNC auth truncates passwords to 8 chars).
+   - `PC2_ADMIN_BASIC_AUTH` — **required** Traefik Basic Auth hash for `pc2-admin` only. Generate with `htpasswd -nbB admin 'your-strong-password'` (or `docker run --rm httpd:2.4-alpine htpasswd -nbB admin 'your-strong-password'`) and check **Is Literal** in Coolify so `$2y$05$...` is not expanded.
    - `WTI_SCOREBOARD_ACCOUNT` / `WTI_SCOREBOARD_PASSWORD` — optional (default `scoreboard2` / `scoreboard2`).
    - `PC2_JUDGE_LOGIN` / `PC2_JUDGE_PASSWORD` — optional (default `judge1` / `judge1`).
 4. **Assign Domains in Coolify:**
    - `pc2-wti` → `https://pc2.psutacm.com:8080`
    - `pc2-admin` → `https://pc2-admin.psutacm.com:6080`
    - Leave `pc2-server` and `pc2-judge` with **no** public domain.
-5. **Enable HTTP Basic Auth on `pc2-admin` (Required):**
-   Because VNC passwords are limited to 8 characters, protect `https://pc2-admin.psutacm.com` with Coolify HTTP Basic Auth (or a Traefik basic-auth middleware) using a strong username/password.
-6. Click **Deploy**.
+5. Click **Deploy**.
    *(Tip: **Stop** this Coolify resource between contests so the 4 JVM containers don't hold ~1–2 GB of idle RAM on the shared VPS.)*
 
 ---
