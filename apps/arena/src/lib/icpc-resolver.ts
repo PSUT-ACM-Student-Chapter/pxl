@@ -1,6 +1,8 @@
 // Pure ICPC Closing-Ceremony Resolver state machine, synthetic freeze helper,
 // medal awards calculator, and rehearsal demo generator.
 
+import type { IcpcCeremonyConfig, SpecialPrizeAccent } from "./icpc-ceremony";
+
 export type ResolverProblem = {
   id: string;
   letter: string;
@@ -23,6 +25,7 @@ export type ResolverRowInput = {
   teamName: string;
   affiliation: string | null;
   category?: "official" | "unofficial" | "guest";
+  members?: string[];
   solved: number;
   penalty: number;
   problems: ResolverCellInput[];
@@ -138,6 +141,7 @@ export function createResolverState(frozenRows: readonly ResolverRowInput[]): Re
     teamName: row.teamName,
     affiliation: row.affiliation,
     category: row.category,
+    members: row.members,
     solved: row.solved,
     penalty: row.penalty,
     finalized: false,
@@ -312,6 +316,7 @@ export function revealAllResolver(finalRows: readonly ResolverRowInput[]): Resol
     teamName: row.teamName,
     affiliation: row.affiliation,
     category: row.category,
+    members: row.members,
     solved: row.solved,
     penalty: row.penalty,
     finalized: true,
@@ -509,3 +514,272 @@ export function buildDemoResolverDataset(): {
 
   return { problems, frozenRows, finalRows };
 }
+
+export type ResolverTeamMeta = {
+  id: string;
+  name: string;
+  affiliation: string | null;
+  category: "official" | "unofficial" | "guest";
+  domjudgeTeamId: string | null;
+  penaltyAdjustmentMin: number;
+  isDisqualified: boolean;
+  members?: string[];
+};
+
+export type ResolverProblemMeta = {
+  id: string;
+  letter: string;
+  title: string;
+  balloonColor: string;
+  domjudgeProblemId: string | null;
+};
+
+export type DomjudgeScoreboardRowLike = {
+  rank: number;
+  team_id: string;
+  score: { num_solved: number; total_time: number };
+  problems: Array<{
+    problem_id: string;
+    num_judged: number;
+    num_pending: number;
+    solved: boolean;
+    time?: number;
+    first_to_solve?: boolean;
+  }>;
+};
+
+/**
+ * Map DOMjudge CLICS scoreboard rows into ResolverRowInput, strictly scoped to teams
+ * registered in THIS contest (ignoring DOMjudge teams from other contests / built-in
+ * teams and disqualified teams).
+ */
+export function mapContestScoreboardRows(
+  boardRows: readonly DomjudgeScoreboardRowLike[],
+  problems: readonly ResolverProblemMeta[],
+  teamByDjId: ReadonlyMap<string, ResolverTeamMeta>,
+): ResolverRowInput[] {
+  const rows: ResolverRowInput[] = [];
+
+  for (const r of boardRows) {
+    const team = teamByDjId.get(r.team_id);
+    if (!team || team.isDisqualified) continue;
+    const byDjProbId = new Map(r.problems.map((p) => [p.problem_id, p]));
+    const adj = team.penaltyAdjustmentMin ?? 0;
+
+    rows.push({
+      rank: r.rank,
+      teamId: team.id,
+      teamName: team.name,
+      affiliation: team.affiliation,
+      category: team.category,
+      members: team.members,
+      solved: r.score.num_solved,
+      penalty: Math.max(0, r.score.total_time + adj),
+      problems: problems.map((prob) => {
+        const cell = prob.domjudgeProblemId ? byDjProbId.get(prob.domjudgeProblemId) : undefined;
+        return {
+          letter: prob.letter,
+          solved: Boolean(cell?.solved),
+          attempts: cell?.num_judged ?? 0,
+          pending: cell?.num_pending ?? 0,
+          time: cell?.time ?? null,
+          firstToSolve: Boolean(cell?.first_to_solve),
+        };
+      }),
+    });
+  }
+
+  return sortAndRankRows(rows);
+}
+
+export type CeremonySlide =
+  | {
+      id: string;
+      kind: "special_prize";
+      title: string;
+      subtitle: string | null;
+      accent: SpecialPrizeAccent;
+      winnerTeamId: string | null;
+      winnerName: string;
+      affiliation: string | null;
+      members: string[];
+      detail: string | null;
+      balloonColor: string | null;
+      problemLetter: string | null;
+    }
+  | {
+      id: string;
+      kind: "medal";
+      tier: "gold" | "silver" | "bronze";
+      rank: number;
+      isChampion: boolean;
+      teamId: string;
+      teamName: string;
+      affiliation: string | null;
+      members: string[];
+      solved: number;
+      penalty: number;
+    };
+
+export type CeremonyTeamLookup = {
+  id: string;
+  name: string;
+  affiliation: string | null;
+  members?: string[];
+};
+
+/**
+ * Build the ordered closing-ceremony award slideshow:
+ *  1. One dedicated slide per resolved Special Prize (First Blood, First-to-Solve, Custom).
+ *  2. One dedicated slide per medalist, ordered bottom-up (Bronze -> Silver -> Gold -> #1 Champion).
+ */
+export function buildCeremonySlides(
+  finalRows: readonly ResolverRowInput[],
+  problems: readonly ResolverProblem[],
+  ceremony: IcpcCeremonyConfig,
+  contestTeams: readonly CeremonyTeamLookup[] = [],
+): CeremonySlide[] {
+  const ranked = sortAndRankRows(finalRows);
+  const slides: CeremonySlide[] = [];
+  const rowByTeamId = new Map(ranked.map((r) => [r.teamId, r]));
+  const teamLookupById = new Map(contestTeams.map((t) => [t.id, t]));
+  const problemByLetter = new Map(problems.map((p) => [p.letter.toUpperCase(), p]));
+
+  if (ceremony.showSpecialPrizeSlides) {
+    for (const prize of ceremony.specialPrizes) {
+      if (prize.kind === "first_blood") {
+        let best: {
+          row: ResolverRowInput;
+          letter: string;
+          time: number;
+          firstToSolve: boolean;
+        } | null = null;
+        for (const row of ranked) {
+          for (const cell of row.problems) {
+            if (!cell.solved || cell.time === null) continue;
+            if (
+              !best ||
+              cell.time < best.time ||
+              (cell.time === best.time && cell.firstToSolve && !best.firstToSolve)
+            ) {
+              best = { row, letter: cell.letter, time: cell.time, firstToSolve: cell.firstToSolve };
+            }
+          }
+        }
+        if (!best) continue;
+        const prob = problemByLetter.get(best.letter.toUpperCase());
+        slides.push({
+          id: `prize:${prize.id}`,
+          kind: "special_prize",
+          title: prize.title,
+          subtitle: prize.subtitle,
+          accent: prize.accent,
+          winnerTeamId: best.row.teamId,
+          winnerName: best.row.teamName,
+          affiliation: best.row.affiliation,
+          members: best.row.members ?? [],
+          detail: `Problem ${best.letter}${prob?.title ? ` (${prob.title})` : ""} · solved at ${best.time}m`,
+          balloonColor: prob?.balloonColor ?? null,
+          problemLetter: best.letter,
+        });
+      } else if (prize.kind === "first_to_solve") {
+        const targetLetter = prize.problemLetter?.toUpperCase() ?? "";
+        if (!targetLetter) continue;
+        const prob = problemByLetter.get(targetLetter);
+        let winner: { row: ResolverRowInput; time: number | null } | null = null;
+        for (const row of ranked) {
+          const cell = row.problems.find((c) => c.letter.toUpperCase() === targetLetter && c.solved);
+          if (!cell) continue;
+          if (cell.firstToSolve) {
+            winner = { row, time: cell.time };
+            break;
+          }
+          if (
+            !winner ||
+            (cell.time !== null && (winner.time === null || cell.time < winner.time))
+          ) {
+            winner = { row, time: cell.time };
+          }
+        }
+        if (!winner) continue;
+        slides.push({
+          id: `prize:${prize.id}`,
+          kind: "special_prize",
+          title: prize.title,
+          subtitle: prize.subtitle,
+          accent: prize.accent,
+          winnerTeamId: winner.row.teamId,
+          winnerName: winner.row.teamName,
+          affiliation: winner.row.affiliation,
+          members: winner.row.members ?? [],
+          detail: `Problem ${targetLetter}${prob?.title ? ` (${prob.title})` : ""}${winner.time !== null ? ` · ${winner.time}m` : ""}`,
+          balloonColor: prob?.balloonColor ?? null,
+          problemLetter: targetLetter,
+        });
+      } else {
+        const rowMatch = prize.teamId ? rowByTeamId.get(prize.teamId) : undefined;
+        const teamMatch = prize.teamId ? teamLookupById.get(prize.teamId) : undefined;
+        const winnerName =
+          rowMatch?.teamName ?? teamMatch?.name ?? prize.winnerName?.trim() ?? "";
+        if (!winnerName) continue;
+        slides.push({
+          id: `prize:${prize.id}`,
+          kind: "special_prize",
+          title: prize.title,
+          subtitle: prize.subtitle,
+          accent: prize.accent,
+          winnerTeamId: rowMatch?.teamId ?? teamMatch?.id ?? null,
+          winnerName,
+          affiliation: rowMatch?.affiliation ?? teamMatch?.affiliation ?? null,
+          members: rowMatch?.members ?? teamMatch?.members ?? [],
+          detail: rowMatch
+            ? `Rank #${rowMatch.rank} · ${rowMatch.solved} solved · ${rowMatch.penalty} penalty`
+            : null,
+          balloonColor: null,
+          problemLetter: null,
+        });
+      }
+    }
+  }
+
+  if (ceremony.medals.enabled && ceremony.showMedalSlides) {
+    const medalRows: Array<{ row: ResolverRowInput; tier: "gold" | "silver" | "bronze" }> = [];
+    for (const row of ranked) {
+      const tier = medalForRank(row.rank, ceremony.medals);
+      if (tier) medalRows.push({ row, tier });
+    }
+    // Present medalists bottom-up so #1 Champion is the grand finale!
+    for (let i = medalRows.length - 1; i >= 0; i--) {
+      const { row, tier } = medalRows[i];
+      slides.push({
+        id: `medal:${row.teamId}`,
+        kind: "medal",
+        tier,
+        rank: row.rank,
+        isChampion: row.rank === 1,
+        teamId: row.teamId,
+        teamName: row.teamName,
+        affiliation: row.affiliation,
+        members: row.members ?? [],
+        solved: row.solved,
+        penalty: row.penalty,
+      });
+    }
+  }
+
+  return slides;
+}
+
+/**
+ * Return all ceremony slides (special prizes first, then medal) belonging to a team
+ * so the Resolver can present them live the moment that team locks during resolution.
+ */
+export function slidesForTeam(
+  slides: readonly CeremonySlide[],
+  teamId: string,
+): CeremonySlide[] {
+  return slides.filter((s) =>
+    s.kind === "medal" ? s.teamId === teamId : s.winnerTeamId === teamId,
+  );
+}
+

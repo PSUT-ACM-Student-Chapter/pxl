@@ -41,7 +41,9 @@ import {
   type IcpcExportPolicy,
 } from "@/lib/icpc-export-formats";
 import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
+import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
 import { evaluateStudioFlow, type StudioTab } from "@/lib/icpc-studio-flow";
+import { CeremonyAwardsPanel } from "./CeremonyAwardsPanel";
 import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
@@ -172,6 +174,8 @@ type DomjudgeStatus = {
 };
 
 export function AdminContestStudio({
+  initialTab = "overview",
+  ceremonyConfig = DEFAULT_CEREMONY_CONFIG,
   contest,
   problems,
   teams,
@@ -186,6 +190,8 @@ export function AdminContestStudio({
   canManageJudgePolicy = false,
   pushPublicKey = null,
 }: {
+  initialTab?: StudioTab;
+  ceremonyConfig?: IcpcCeremonyConfig;
   contest: StudioContest;
   problems: StudioProblem[];
   teams: StudioTeam[];
@@ -200,7 +206,23 @@ export function AdminContestStudio({
   canManageJudgePolicy?: boolean;
   pushPublicKey?: string | null;
 }) {
-  const [tab, setTab] = useState<StudioTab>("overview");
+  const [tab, setTab] = useState<StudioTab>(initialTab);
+  const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
+    problems.length === 0 ? "polygon" : "none",
+  );
+  const [teamsView, setTeamsView] = useState<"roster" | "import" | "checkin">(
+    teams.length === 0 ? "import" : "roster",
+  );
+  const [walkInOpen, setWalkInOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<"schedule" | "policy" | "adjustments">(
+    "schedule",
+  );
+  const [domjudgeOpsOpen, setDomjudgeOpsOpen] = useState(
+    !domjudge.ok ||
+      !contest.domjudgeContestId ||
+      domjudge.contestLinkStatus === "not_found" ||
+      domjudge.pressure !== "ok",
+  );
   const [exportFormat, setExportFormat] = useState<IcpcExportFormat>("ghost");
   const [expIncludeUnofficial, setExpIncludeUnofficial] = useState(
     initialExportPolicy.defaultIncludeUnofficial,
@@ -289,10 +311,18 @@ export function AdminContestStudio({
     highlightRef.current.timer = setTimeout(() => {
       clearHighlight();
     }, 1800);
-  }, [tab, pendingJump]);
+  }, [tab, problemDrawer, teamsView, settingsView, domjudgeOpsOpen, pendingJump]);
 
   function jumpToStudioSection(targetTab: StudioTab, anchorId?: string) {
     setTab(targetTab);
+    if (anchorId === "studio-problems-import") setProblemDrawer("polygon");
+    if (anchorId === "studio-teams-import") setTeamsView("import");
+    if (anchorId === "studio-teams-roster") setTeamsView("roster");
+    if (anchorId === "studio-checkin") setTeamsView("checkin");
+    if (anchorId === "studio-domjudge-ops") setDomjudgeOpsOpen(true);
+    if (anchorId === "studio-schedule") setSettingsView("schedule");
+    if (anchorId === "studio-domjudge-link") setSettingsView("policy");
+    if (anchorId === "studio-adjustments") setSettingsView("adjustments");
     if (anchorId) {
       setPendingJump((prev) => ({ anchorId, nonce: (prev?.nonce ?? 0) + 1 }));
     }
@@ -973,7 +1003,7 @@ export function AdminContestStudio({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-5">
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Link href="/icpc" className="font-term text-sm text-ink/60 hover:text-ink">
@@ -995,21 +1025,25 @@ export function AdminContestStudio({
             )}
           </div>
           <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">{contest.title}</h1>
-          <p className="font-term text-base text-ink/70">
+          <p className="font-term text-sm text-ink/70">
             {contest.startsAtLabel} → {contest.endsAtLabel}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Link href={`/icpc/${contest.slug}/balloons`} className="btn btn-ghost text-xs">
-            BALLOONS
-          </Link>
-          <Link href={`/icpc/${contest.slug}/judge`} className="btn btn-ghost text-xs">
-            JUDGE CONSOLE
-          </Link>
           <Link href={`/c/${contest.shortCode}`} target="_blank" className="btn btn-ghost text-xs">
             LAB LOGIN ↗
           </Link>
+          {canOpenDomjudge && (
+            <a
+              href="/api/judge-auth/login?next=/jury"
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-ghost text-xs"
+            >
+              JURY UI ↗
+            </a>
+          )}
           <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
             PRINT PACKETS
           </Link>
@@ -1049,112 +1083,28 @@ export function AdminContestStudio({
         </div>
       )}
 
-      {/* Key Insights Strip */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="border-2 border-line bg-panel p-4">
-          <div className="flex items-center justify-between gap-2">
-            <p className="font-term text-xs uppercase text-ink/60">DOMjudge Backend</p>
-            <button
-              type="button"
-              disabled={healthChecking}
-              onClick={() => void runHealthCheck()}
-              className="font-mono text-[11px] uppercase underline text-acm-dark disabled:opacity-50"
-            >
-              {healthChecking ? "CHECKING…" : "CHECK HEALTH"}
-            </button>
-          </div>
-          <p className="mt-1 font-pixel text-sm text-title">
-            {!domjudge.configured
-              ? "NOT CONFIGURED"
-              : !domjudge.ok
-                ? "UNREACHABLE"
-                : !contest.domjudgeContestId
-                  ? "ONLINE · UNLINKED"
-                  : domjudge.contestLinkStatus === "not_found"
-                    ? "ONLINE · ID NOT FOUND"
-                    : "ONLINE"}
-          </p>
-          <p className="mt-1 font-term text-sm text-ink/70">
-            {!domjudge.configured
-              ? "Set DOMJUDGE_API_URL / USER / PASS in Coolify"
-              : !domjudge.ok
-                ? "Check pxl-domjudge in Coolify"
-                : !contest.domjudgeContestId
-                  ? "No DOMjudge Contest ID linked yet (configure in Settings)"
-                  : domjudge.contestLinkStatus === "not_found"
-                    ? `Contest "${contest.domjudgeContestId}" not found in DOMjudge (fix in Settings)`
-                    : `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts${
-                        domjudge.queueTracked
-                          ? ` · ${domjudge.pendingSubmissions} pending${domjudge.oldestPendingSec > 0 ? ` (${domjudge.oldestPendingSec}s)` : ""}`
-                          : domjudge.telemetryError
-                            ? " · telemetry timed out"
-                            : ""
-                      }`}
-          </p>
-          {liveHealth && (
-            <p
-              className={`mt-1.5 border-t border-line/20 pt-1.5 font-mono text-[11px] ${
-                liveHealth.status === "ok"
-                  ? "text-acm-dark"
-                  : liveHealth.status === "degraded"
-                    ? "text-amber"
-                    : "text-signal"
-              }`}
-            >
-              {liveHealth.summary}
-            </p>
-          )}
-          {(canOpenDomjudge || canManageJudgePolicy) && (
-            <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-line/20 pt-2">
-              {canOpenDomjudge && (
-                <a
-                  href="/api/judge-auth/login?next=/jury"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-mono text-[11px] font-bold uppercase underline text-acm-dark"
-                >
-                  OPEN JURY UI ↗
-                </a>
-              )}
-              {canManageJudgePolicy && (
-                <Link href="/icpc?tab=domjudge" className="font-mono text-[11px] uppercase underline text-ink/70 hover:text-ink">
-                  ACCESS &amp; SYNC
-                </Link>
-              )}
-            </div>
-          )}
+      {liveHealth && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 border px-3 py-2 font-mono text-xs ${
+            liveHealth.status === "ok"
+              ? "border-acm/60 bg-acm/10 text-acm-dark"
+              : liveHealth.status === "degraded"
+                ? "border-amber bg-amber/15 text-ink"
+                : "border-signal bg-signal/10 text-signal"
+          }`}
+        >
+          <span>🩺 {liveHealth.summary}</span>
+          <button
+            type="button"
+            onClick={() => setLiveHealth(null)}
+            className="underline opacity-75 hover:opacity-100"
+          >
+            Dismiss
+          </button>
         </div>
+      )}
 
-        <div className="border-2 border-line bg-panel p-4">
-          <p className="font-term text-xs uppercase text-ink/60">Problemset</p>
-          <p className="mt-1 font-pixel text-sm text-title">{problems.length} PROBLEMS</p>
-          <p className="mt-1 font-term text-sm text-ink/70">
-            {problems.reduce((s, p) => s + p.samples.length, 0)} cached samples ·{" "}
-            {problems.reduce((s, p) => s + p.solutions.length, 0)} model solutions
-          </p>
-        </div>
-
-        <div className="border-2 border-line bg-panel p-4">
-          <p className="font-term text-xs uppercase text-ink/60">Registered Teams</p>
-          <p className="mt-1 font-pixel text-sm text-title">{teams.length} TEAMS</p>
-          <p className="mt-1 font-term text-sm text-ink/70">
-            {teams.filter((t) => t.lab && t.seat).length} seated ·{" "}
-            {teams.filter((t) => t.domjudgeTeamId).length} synced to judge
-          </p>
-        </div>
-
-        <div className="border-2 border-line bg-panel p-4">
-          <p className="font-term text-xs uppercase text-ink/60">Balloon Queue</p>
-          <p className="mt-1 font-pixel text-sm text-title">
-            {balloonSummary.unclaimed} WAITING
-          </p>
-          <p className="mt-1 font-term text-sm text-ink/70">
-            {balloonSummary.claimed} in progress · {balloonSummary.delivered} delivered
-          </p>
-        </div>
-      </div>
-
-      {/* Assisted Contest Flow Wizard & Readiness Checklist */}
+      {/* Assisted Contest Flow Wizard & Readiness Checklist (compact by default) */}
       <StudioFlowAssistant
         report={flowReport}
         mode={flowMode}
@@ -1240,10 +1190,11 @@ export function AdminContestStudio({
       <div className="flex flex-wrap gap-2 border-b-2 border-line/40 pb-2">
         {(
           [
-            ["overview", "1. Overview & Live Ops"],
-            ["problems", `2. Problems & Tweaks (${problems.length})`],
-            ["teams", `3. Teams, Forms & Printables (${teams.length})`],
-            ["settings", "4. Settings & Adjustments"],
+            ["overview", "Overview"],
+            ["problems", `Problems (${problems.length})`],
+            ["teams", `Teams (${teams.length})`],
+            ["ceremony", "Ceremony & Awards"],
+            ["settings", "Settings"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -1427,13 +1378,6 @@ export function AdminContestStudio({
                         ))}
                       </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setTab("settings")}
-                      className="btn btn-ghost text-xs"
-                    >
-                      ⚙ POLICY &amp; RULES
-                    </button>
                   </div>
                 </div>
 
@@ -1745,341 +1689,65 @@ export function AdminContestStudio({
                     🎬 CLOSING-CEREMONY RESOLVER →
                   </Link>
                 </div>
-
-                {/* Customizable Data Exports (Codeforces Ghost .dat, ICPC XML, JSON, CLICS Event Feed) */}
-                <div className="space-y-3 border-t border-line/25 pt-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="font-mono text-xs font-bold uppercase text-title">
-                        STANDINGS &amp; RESOLVER EXPORTS
-                      </h3>
-                      <p className="font-term text-sm text-ink/70">
-                        Export for Codeforces Gym ghosts, S4RIS / PC² / ICPC Tools Resolvers, or external scripts.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setExportPermOpen((v) => !v)}
-                      className="font-mono text-xs text-acm underline"
-                    >
-                      {exportPermOpen ? "Hide Export Permissions" : "⚙ Export Permissions"}
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="Export format"
-                      value={exportFormat}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (v === "xml" || v === "json" || v === "event-feed" || v === "ghost") {
-                          setExportFormat(v);
-                        }
-                      }}
-                      className="border border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
-                    >
-                      <option value="ghost">Ghost .dat (Codeforces / S4RIS / PC²)</option>
-                      <option value="xml">ICPC XML (.xml)</option>
-                      <option value="json">Structured JSON (.json)</option>
-                      <option value="event-feed">CLICS Event Feed (.ndjson)</option>
-                    </select>
-                    <a
-                      href={`/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`}
-                      download
-                      className="btn btn-primary text-xs"
-                    >
-                      ⬇ DOWNLOAD EXPORT
-                    </a>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const url = `/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`;
-                        try {
-                          const res = await fetch(url, { cache: "no-store" });
-                          if (!res.ok) {
-                            setFlash({ kind: "err", text: `Export failed (HTTP ${res.status}).` });
-                            return;
-                          }
-                          const text = await res.text();
-                          if (!navigator.clipboard?.writeText) {
-                            throw new Error("Clipboard unavailable");
-                          }
-                          await navigator.clipboard.writeText(text);
-                          setFlash({
-                            kind: "ok",
-                            text:
-                              exportFormat === "ghost"
-                                ? "Copied Ghost .dat to clipboard — ready to paste into Codeforces Ghosts."
-                                : `Copied ${exportFormat.toUpperCase()} export to clipboard.`,
-                          });
-                        } catch {
-                          setFlash({
-                            kind: "err",
-                            text: "Could not copy automatically — use DOWNLOAD EXPORT instead.",
-                          });
-                        }
-                      }}
-                      className="btn btn-ghost text-xs"
-                      title="Copy raw export text to clipboard"
-                    >
-                      {exportFormat === "ghost" ? "📋 COPY RAW (CF GHOSTS)" : "📋 COPY RAW"}
-                    </button>
-                  </div>
-
-                  {exportFormat !== "event-feed" && (
-                    <div className="flex flex-wrap items-center gap-4 font-mono text-xs text-ink/80">
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={expIncludeUnofficial}
-                          onChange={(e) => setExpIncludeUnofficial(e.target.checked)}
-                        />
-                        Include Unofficials
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={expIncludeGuests}
-                          onChange={(e) => setExpIncludeGuests(e.target.checked)}
-                        />
-                        Include Guests
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={expIncludeDisqualified}
-                          onChange={(e) => setExpIncludeDisqualified(e.target.checked)}
-                        />
-                        Include Disqualified
-                      </label>
-                    </div>
-                  )}
-
-                  {exportPermOpen && (
-                    <div className="space-y-3 border border-line/40 bg-surface p-4 font-mono text-xs">
-                      <p className="font-bold text-title">WHO CAN DOWNLOAD CONTEST EXPORTS</p>
-                      <p className="text-[11px] text-ink/70">
-                        Contest admins always have access. Participant and public access only unlocks after the contest ends and is unfrozen.
-                      </p>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <label className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={expAllowJudges}
-                            onChange={(e) => setExpAllowJudges(e.target.checked)}
-                          />
-                          Judges (anytime)
-                        </label>
-                        <label className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={expAllowRunners}
-                            onChange={(e) => setExpAllowRunners(e.target.checked)}
-                          />
-                          Balloon Runners (anytime)
-                        </label>
-                        <label className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={expAllowParticipants}
-                            onChange={(e) => setExpAllowParticipants(e.target.checked)}
-                          />
-                          Participants (after end &amp; unfreeze)
-                        </label>
-                        <label className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={expAllowPublic}
-                            onChange={(e) => setExpAllowPublic(e.target.checked)}
-                          />
-                          Public (after end &amp; unfreeze)
-                        </label>
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="block font-bold text-ink/80">
-                          Granted User Emails (comma or newline separated)
-                        </label>
-                        <input
-                          type="text"
-                          value={expGrantedEmails}
-                          onChange={(e) => setExpGrantedEmails(e.target.value)}
-                          placeholder="coach@psut.edu.jo, mc@acm.org"
-                          className="w-full border border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink"
-                        />
-                      </div>
-
-                      <div className="space-y-1.5 border-t border-line/20 pt-2">
-                        <p className="font-bold text-ink/80">DEFAULT EXPORT FILTERS</p>
-                        <div className="flex flex-wrap gap-4">
-                          <label className="flex items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              checked={expDefUnofficial}
-                              onChange={(e) => setExpDefUnofficial(e.target.checked)}
-                            />
-                            Default: Unofficials
-                          </label>
-                          <label className="flex items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              checked={expDefGuests}
-                              onChange={(e) => setExpDefGuests(e.target.checked)}
-                            />
-                            Default: Guests
-                          </label>
-                          <label className="flex items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              checked={expDefDq}
-                              onChange={(e) => setExpDefDq(e.target.checked)}
-                            />
-                            Default: Disqualified
-                          </label>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={pending}
-                        onClick={() =>
-                          runAction(async () => {
-                            const res = await updateIcpcExportPolicyAction(contest.slug, {
-                              allowJudges: expAllowJudges,
-                              allowBalloonRunners: expAllowRunners,
-                              allowParticipantsAfterEnd: expAllowParticipants,
-                              allowPublicAfterEnd: expAllowPublic,
-                              grantedUserEmails: expGrantedEmails,
-                              defaultIncludeUnofficial: expDefUnofficial,
-                              defaultIncludeGuests: expDefGuests,
-                              defaultIncludeDisqualified: expDefDq,
-                            });
-                            if (res.ok && res.data) {
-                              setExpGrantedEmails(res.data.policy.grantedUserEmails.join(", "));
-                            }
-                            return res;
-                          })
-                        }
-                        className="btn btn-primary text-xs"
-                      >
-                        SAVE EXPORT PERMISSIONS
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Post-Contest Practice / Upsolving Mode */}
-                <div className="border-t-2 border-line/30 pt-4 space-y-3">
-                  <div>
-                    <h3 className="font-mono text-xs font-bold uppercase text-title">
-                      🎓 POST-CONTEST PRACTICE / UPSOLVING MODE
-                    </h3>
-                    <p className="font-term text-sm text-ink/75">
-                      Keep contest problems open for practice submissions after the contest ends (official standings
-                      stay locked at contest end) and/or link a Codeforces Gym mirror for upsolving.
-                    </p>
-                  </div>
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const fd = new FormData(e.currentTarget);
-                      runAction(() => updateIcpcUpsolvingPolicyAction(contest.slug, fd));
-                    }}
-                    className="space-y-3 border border-line/40 bg-surface p-3 font-mono text-xs"
-                  >
-                    <label className="flex items-center gap-2 font-bold">
-                      <input
-                        type="checkbox"
-                        name="upsolvingEnabled"
-                        defaultChecked={upsolvingPolicy.enabled}
-                      />
-                      Keep problems open for post-contest upsolving after contest ends
-                    </label>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="block space-y-1">
-                        <span className="text-[11px] text-ink/75">
-                          Codeforces Gym / Polygon URL (optional, https://codeforces.com/…)
-                        </span>
-                        <input
-                          type="url"
-                          name="upsolvingCodeforcesUrl"
-                          defaultValue={upsolvingPolicy.codeforcesUrl ?? ""}
-                          placeholder="https://codeforces.com/gym/..."
-                          maxLength={300}
-                          className="w-full border border-line/50 bg-panel px-2.5 py-1.5 text-xs"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-[11px] text-ink/75">
-                          Upsolving Banner Note (optional — e.g. editorial info)
-                        </span>
-                        <input
-                          type="text"
-                          name="upsolvingNote"
-                          defaultValue={upsolvingPolicy.note ?? ""}
-                          placeholder="Solutions & editorial posted on Discord!"
-                          maxLength={300}
-                          className="w-full border border-line/50 bg-panel px-2.5 py-1.5 text-xs"
-                        />
-                      </label>
-                    </div>
-                    <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                      SAVE UPSOLVING SETTINGS
-                    </button>
-                  </form>
-                </div>
               </section>
             </div>
 
-            {/* Row 3: DOMjudge Live Operations Panel */}
+            {/* Row 3: DOMjudge Live Operations Panel (collapsible when healthy) */}
             {domjudge.configured && (
-              <section id="studio-domjudge-ops" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
+              <section id="studio-domjudge-ops" className="scroll-mt-6 border-2 border-line bg-panel p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <h2 className="font-pixel text-sm text-title">DOMJUDGE LIVE OPERATIONS</h2>
-                    <p className="font-term text-base text-ink/70">
-                      Monitor judgehosts, enabled languages, and DOMjudge contest state.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
+                    <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs text-ink/75">
+                      {domjudge.ok
+                        ? `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} hosts · ${domjudge.languages.length} langs`
+                        : "UNREACHABLE"}
+                    </span>
                     {domjudge.version && (
-                      <span className="border border-line/40 bg-surface px-2.5 py-1 font-mono text-xs text-ink/75">
-                        DOMjudge {domjudge.version}
-                      </span>
+                      <span className="font-mono text-xs text-ink/60">v{domjudge.version}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canManageJudgePolicy && (
+                      <Link href="/icpc?tab=domjudge" className="btn btn-ghost text-xs">
+                        ACCESS &amp; SYNC
+                      </Link>
                     )}
                     <button
                       type="button"
-                      onClick={() => setTab("settings")}
+                      onClick={() => setDomjudgeOpsOpen((v) => !v)}
                       className="btn btn-ghost text-xs"
                     >
-                      LINK / CONFIG IN SETTINGS →
+                      {domjudgeOpsOpen ? "HIDE DETAILS ▴" : "SHOW DETAILS ▾"}
                     </button>
                   </div>
                 </div>
 
-                {(!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && domjudge.ok && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-3.5 py-2.5 font-term text-sm text-ink">
-                    <span>
-                      {!contest.domjudgeContestId
-                        ? "This contest is not linked to a DOMjudge contest yet."
-                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge.`}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setTab("settings")}
-                      className="border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
-                    >
-                      FIX IN SETTINGS →
-                    </button>
-                  </div>
-                )}
+                {domjudgeOpsOpen && (
+                  <div className="space-y-4 border-t border-line/20 pt-4">
+                    {(!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && domjudge.ok && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-3.5 py-2.5 font-term text-sm text-ink">
+                        <span>
+                          {!contest.domjudgeContestId
+                            ? "This contest is not linked to a DOMjudge contest yet."
+                            : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge.`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
+                          className="border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
+                        >
+                          LINK IN SETTINGS →
+                        </button>
+                      </div>
+                    )}
 
-                {!domjudge.ok ? (
-                  <p className="font-term text-base text-signal">
-                    DOMjudge API is currently unreachable. Check <code>pxl-domjudge</code> in Coolify.
-                  </p>
-                ) : (
-                  <div className="grid gap-5 lg:grid-cols-3">
+                    {!domjudge.ok ? (
+                      <p className="font-term text-base text-signal">
+                        DOMjudge API is currently unreachable. Check <code>pxl-domjudge</code> in Coolify.
+                      </p>
+                    ) : (
+                      <div className="grid gap-5 lg:grid-cols-3">
                     {/* Judgehosts */}
                     <div className="space-y-2.5 lg:col-span-2">
                       <p className="font-mono text-xs font-bold uppercase text-ink/70">
@@ -2219,6 +1887,8 @@ export function AdminContestStudio({
                     </div>
                   </div>
                 )}
+                  </div>
+                )}
               </section>
             )}
           </div>
@@ -2227,9 +1897,40 @@ export function AdminContestStudio({
 
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
-        <div className="space-y-6">
+        <div className="space-y-5">
+          {/* Compact Import Bar (only open one importer at a time) */}
+          <div id="studio-problems-import" className="scroll-mt-6 flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
+            <div>
+              <p className="font-pixel text-xs text-title">PROBLEMSET ({problems.length})</p>
+              <p className="font-term text-sm text-ink/70">
+                Pull directly from Codeforces Polygon or upload ZIP packages.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setProblemDrawer((v) => (v === "polygon" ? "none" : "polygon"))
+                }
+                className={problemDrawer === "polygon" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+              >
+                {problemDrawer === "polygon" ? "✕ CLOSE POLYGON" : "⚡ PULL FROM POLYGON"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setProblemDrawer((v) => (v === "upload" ? "none" : "upload"))
+                }
+                className={problemDrawer === "upload" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+              >
+                {problemDrawer === "upload" ? "✕ CLOSE UPLOAD" : "📦 UPLOAD ZIP"}
+              </button>
+            </div>
+          </div>
+
           {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
-          <div id="studio-problems-import" className="scroll-mt-6 border-2 border-acm bg-panel p-6 space-y-4">
+          {problemDrawer === "polygon" && (
+          <div className="border-2 border-acm bg-panel p-6 space-y-4">
             <div>
               <h2 className="font-pixel text-sm text-title">⚡ PULL / SYNC DIRECTLY FROM CODEFORCES POLYGON</h2>
               <p className="font-term text-base text-ink/70 mt-1">
@@ -2360,8 +2061,10 @@ export function AdminContestStudio({
               </div>
             )}
           </div>
+          )}
 
           {/* Upload Polygon (Full Contest .zip or Multi-Problem .zips) or ICPC CDP .zip */}
+          {problemDrawer === "upload" && (
           <div className="border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">IMPORT POLYGON CONTEST OR PROBLEM PACKAGES</h2>
@@ -2522,6 +2225,7 @@ export function AdminContestStudio({
               </div>
             )}
           </div>
+          )}
 
           {/* Problem Cards */}
           <div id="studio-problems-list" className="scroll-mt-6 space-y-4">
@@ -2899,8 +2603,42 @@ export function AdminContestStudio({
 
       {/* TAB 3: TEAMS, FORMS & PRINTABLES */}
       {tab === "teams" && (
-        <div className="space-y-6">
-          {/* Quick Walk-In & Print */}
+        <div className="space-y-5">
+          {/* Sub-View Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ["roster", `Roster (${teams.length})`],
+                  ["import", "Import & Register"],
+                  ["checkin", "Lab Check-in"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTeamsView(id)}
+                  className={`border px-3 py-1 font-mono text-xs font-bold uppercase transition-colors ${
+                    teamsView === id
+                      ? "border-line bg-acm text-white"
+                      : "border-line/40 bg-surface text-ink hover:border-line"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setWalkInOpen((v) => !v)}
+              className={walkInOpen ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+            >
+              {walkInOpen ? "✕ CLOSE WALK-IN" : "+ 1-CLICK WALK-IN"}
+            </button>
+          </div>
+
+          {/* Quick Walk-In & Print (collapsible) */}
+          {walkInOpen && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -2965,8 +2703,10 @@ export function AdminContestStudio({
               />
             </div>
           </form>
+          )}
 
           {/* Forms Importer + CSV Importer */}
+          {teamsView === "import" && (
           <div id="studio-teams-import" className="scroll-mt-6 grid gap-6 lg:grid-cols-2">
             <form
               onSubmit={(e) => {
@@ -3274,18 +3014,26 @@ export function AdminContestStudio({
               )}
             </div>
           </div>
+          )}
 
           {/* Live Lab Check-In Desk Grid */}
-          {teams.length > 0 && (
-            <LabCheckInGrid
-              teams={teams}
-              serverNowMs={serverNowMs}
-              onRefresh={() => router.refresh()}
-              onSelectTeam={setSelectedTeamId}
-            />
+          {teamsView === "checkin" && (
+            teams.length > 0 ? (
+              <LabCheckInGrid
+                teams={teams}
+                serverNowMs={serverNowMs}
+                onRefresh={() => router.refresh()}
+                onSelectTeam={setSelectedTeamId}
+              />
+            ) : (
+              <div className="border-2 border-line bg-panel p-6 font-term text-base text-ink/70">
+                No teams registered yet. Import or add teams first to track lab check-ins.
+              </div>
+            )
           )}
 
           {/* Roster Table */}
+          {teamsView === "roster" && (
           <div id="studio-teams-roster" className="scroll-mt-6 border-2 border-line bg-panel p-5 space-y-4">
             {(!domjudge.configured ||
               !domjudge.ok ||
@@ -3519,13 +3267,429 @@ export function AdminContestStudio({
               </table>
             </div>
           </div>
+          )}
         </div>
       )}
 
-      {/* TAB 4: SETTINGS & ADJUSTMENTS */}
+      {/* TAB 4: CEREMONY, AWARDS, BALLOONS & POST-CONTEST */}
+      {tab === "ceremony" && (
+        <div className="space-y-6">
+          <CeremonyAwardsPanel
+            slug={contest.slug}
+            initialConfig={ceremonyConfig}
+            problems={problems.map((p) => ({
+              id: p.id,
+              letter: p.letter,
+              title: p.title,
+              balloonColor: p.balloonColor,
+            }))}
+            teams={teams
+              .filter((t) => !t.isDisqualified)
+              .map((t) => ({
+                id: t.id,
+                name: t.name,
+                affiliation: t.affiliation,
+              }))}
+            onNotify={(res) => {
+              notify(res);
+              if (res.ok) router.refresh();
+            }}
+          />
+
+          {/* Balloon Delivery Rules (moved from Settings) */}
+          <section id="studio-balloon-rules" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-pixel text-sm text-title">BALLOON DELIVERY RULES</h2>
+                <p className="font-term text-base text-ink/70">
+                  Configure automatic balloon counts &amp; runner badges for regular solves, First-to-Solve, and First Blood.
+                </p>
+              </div>
+              <Link href={`/icpc/${contest.slug}/balloons`} className="btn btn-ghost text-xs">
+                🎈 OPEN BALLOON RUNNER →
+              </Link>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="block space-y-1">
+                <span className="block font-term text-sm text-ink/75">Regular AC Balloons</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={rules.regularCount}
+                  onChange={(e) => setRules({ ...rules, regularCount: Math.max(1, Number(e.target.value) || 1) })}
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="block font-term text-sm text-ink/75">First-to-Solve Balloons</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={rules.firstProblemSolveCount}
+                  onChange={(e) =>
+                    setRules({ ...rules, firstProblemSolveCount: Math.max(1, Number(e.target.value) || 2) })
+                  }
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="block font-term text-sm text-ink/75">First Blood Balloons</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={rules.firstEverSolveCount}
+                  onChange={(e) =>
+                    setRules({ ...rules, firstEverSolveCount: Math.max(1, Number(e.target.value) || 3) })
+                  }
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="block font-term text-sm text-ink/75">First-to-Solve Badge</span>
+                <input
+                  value={rules.firstProblemBadge ?? ""}
+                  onChange={(e) => setRules({ ...rules, firstProblemBadge: e.target.value })}
+                  placeholder="First to Solve"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+                />
+              </label>
+
+              <label className="block space-y-1 sm:col-span-2">
+                <span className="block font-term text-sm text-ink/75">First Blood Badge</span>
+                <input
+                  value={rules.firstEverBadge ?? ""}
+                  onChange={(e) => setRules({ ...rules, firstEverBadge: e.target.value })}
+                  placeholder="First Blood"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+                />
+              </label>
+            </div>
+
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => runAction(() => updateIcpcContestSettingsAction(contest.slug, { balloonRules: rules }))}
+              className="btn btn-primary text-xs"
+            >
+              SAVE BALLOON RULES
+            </button>
+          </section>
+
+          {/* Post-Contest Exports & Upsolving (moved from Overview) */}
+          <div className="grid gap-6 lg:grid-cols-2">
+            {/* Customizable Data Exports */}
+            <section className="border-2 border-line bg-panel p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-pixel text-sm text-title">STANDINGS &amp; RESOLVER EXPORTS</h2>
+                  <p className="font-term text-sm text-ink/70">
+                    Export for Codeforces Gym ghosts, S4RIS / PC² / ICPC Tools Resolvers, or external scripts.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExportPermOpen((v) => !v)}
+                  className="font-mono text-xs text-acm underline"
+                >
+                  {exportPermOpen ? "Hide Permissions" : "⚙ Permissions"}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Export format"
+                  value={exportFormat}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === "xml" || v === "json" || v === "event-feed" || v === "ghost") {
+                      setExportFormat(v);
+                    }
+                  }}
+                  className="border border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+                >
+                  <option value="ghost">Ghost .dat (Codeforces / S4RIS / PC²)</option>
+                  <option value="xml">ICPC XML (.xml)</option>
+                  <option value="json">Structured JSON (.json)</option>
+                  <option value="event-feed">CLICS Event Feed (.ndjson)</option>
+                </select>
+                <a
+                  href={`/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`}
+                  download
+                  className="btn btn-primary text-xs"
+                >
+                  ⬇ DOWNLOAD
+                </a>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const url = `/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`;
+                    try {
+                      const res = await fetch(url, { cache: "no-store" });
+                      if (!res.ok) {
+                        setFlash({ kind: "err", text: `Export failed (HTTP ${res.status}).` });
+                        return;
+                      }
+                      const text = await res.text();
+                      if (!navigator.clipboard?.writeText) {
+                        throw new Error("Clipboard unavailable");
+                      }
+                      await navigator.clipboard.writeText(text);
+                      setFlash({
+                        kind: "ok",
+                        text:
+                          exportFormat === "ghost"
+                            ? "Copied Ghost .dat to clipboard — ready to paste into Codeforces Ghosts."
+                            : `Copied ${exportFormat.toUpperCase()} export to clipboard.`,
+                      });
+                    } catch {
+                      setFlash({
+                        kind: "err",
+                        text: "Could not copy automatically — use DOWNLOAD instead.",
+                      });
+                    }
+                  }}
+                  className="btn btn-ghost text-xs"
+                  title="Copy raw export text to clipboard"
+                >
+                  📋 COPY RAW
+                </button>
+              </div>
+
+              {exportFormat !== "event-feed" && (
+                <div className="flex flex-wrap items-center gap-4 font-mono text-xs text-ink/80">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={expIncludeUnofficial}
+                      onChange={(e) => setExpIncludeUnofficial(e.target.checked)}
+                    />
+                    Unofficials
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={expIncludeGuests}
+                      onChange={(e) => setExpIncludeGuests(e.target.checked)}
+                    />
+                    Guests
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={expIncludeDisqualified}
+                      onChange={(e) => setExpIncludeDisqualified(e.target.checked)}
+                    />
+                    Disqualified
+                  </label>
+                </div>
+              )}
+
+              {exportPermOpen && (
+                <div className="space-y-3 border border-line/40 bg-surface p-4 font-mono text-xs">
+                  <p className="font-bold text-title">WHO CAN DOWNLOAD CONTEST EXPORTS</p>
+                  <p className="text-[11px] text-ink/70">
+                    Contest admins always have access. Participant and public access unlocks after the contest ends and is unfrozen.
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={expAllowJudges}
+                        onChange={(e) => setExpAllowJudges(e.target.checked)}
+                      />
+                      Judges (anytime)
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={expAllowRunners}
+                        onChange={(e) => setExpAllowRunners(e.target.checked)}
+                      />
+                      Balloon Runners (anytime)
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={expAllowParticipants}
+                        onChange={(e) => setExpAllowParticipants(e.target.checked)}
+                      />
+                      Participants (after end)
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={expAllowPublic}
+                        onChange={(e) => setExpAllowPublic(e.target.checked)}
+                      />
+                      Public (after end)
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="block font-bold text-ink/80">Granted User Emails</span>
+                    <input
+                      type="text"
+                      value={expGrantedEmails}
+                      onChange={(e) => setExpGrantedEmails(e.target.value)}
+                      placeholder="coach@psut.edu.jo, mc@acm.org"
+                      className="w-full border border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink"
+                    />
+                  </label>
+
+                  <div className="space-y-1.5 border-t border-line/20 pt-2">
+                    <p className="font-bold text-ink/80">DEFAULT EXPORT FILTERS</p>
+                    <div className="flex flex-wrap gap-4">
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={expDefUnofficial}
+                          onChange={(e) => setExpDefUnofficial(e.target.checked)}
+                        />
+                        Unofficials
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={expDefGuests}
+                          onChange={(e) => setExpDefGuests(e.target.checked)}
+                        />
+                        Guests
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={expDefDq}
+                          onChange={(e) => setExpDefDq(e.target.checked)}
+                        />
+                        Disqualified
+                      </label>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() =>
+                      runAction(async () => {
+                        const res = await updateIcpcExportPolicyAction(contest.slug, {
+                          allowJudges: expAllowJudges,
+                          allowBalloonRunners: expAllowRunners,
+                          allowParticipantsAfterEnd: expAllowParticipants,
+                          allowPublicAfterEnd: expAllowPublic,
+                          grantedUserEmails: expGrantedEmails,
+                          defaultIncludeUnofficial: expDefUnofficial,
+                          defaultIncludeGuests: expDefGuests,
+                          defaultIncludeDisqualified: expDefDq,
+                        });
+                        if (res.ok && res.data) {
+                          setExpGrantedEmails(res.data.policy.grantedUserEmails.join(", "));
+                        }
+                        return res;
+                      })
+                    }
+                    className="btn btn-primary text-xs"
+                  >
+                    SAVE EXPORT PERMISSIONS
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Post-Contest Practice / Upsolving Mode */}
+            <section className="border-2 border-line bg-panel p-6 space-y-4">
+              <div>
+                <h2 className="font-pixel text-sm text-title">🎓 POST-CONTEST UPSOLVING</h2>
+                <p className="font-term text-sm text-ink/75">
+                  Keep contest problems open for practice submissions after the contest ends (official standings stay locked) and/or link a Codeforces Gym mirror.
+                </p>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const fd = new FormData(e.currentTarget);
+                  runAction(() => updateIcpcUpsolvingPolicyAction(contest.slug, fd));
+                }}
+                className="space-y-3 font-mono text-xs"
+              >
+                <label className="flex items-center gap-2 font-bold">
+                  <input
+                    type="checkbox"
+                    name="upsolvingEnabled"
+                    defaultChecked={upsolvingPolicy.enabled}
+                  />
+                  Keep problems open for post-contest upsolving
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-ink/75">
+                    Codeforces Gym / Polygon URL (optional)
+                  </span>
+                  <input
+                    type="url"
+                    name="upsolvingCodeforcesUrl"
+                    defaultValue={upsolvingPolicy.codeforcesUrl ?? ""}
+                    placeholder="https://codeforces.com/gym/..."
+                    maxLength={300}
+                    className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-ink/75">
+                    Upsolving Banner Note (optional)
+                  </span>
+                  <input
+                    type="text"
+                    name="upsolvingNote"
+                    defaultValue={upsolvingPolicy.note ?? ""}
+                    placeholder="Solutions & editorial posted on Discord!"
+                    maxLength={300}
+                    className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+                <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                  SAVE UPSOLVING SETTINGS
+                </button>
+              </form>
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: SETTINGS & ADJUSTMENTS */}
       {tab === "settings" && (
-        <div className="grid gap-6 lg:grid-cols-2">
+        <div className="space-y-5">
+          {/* Sub-View Bar (full-width spacious sections instead of cramped 2-col wall) */}
+          <div className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel px-4 py-2.5">
+            {(
+              [
+                ["schedule", "Schedule & Details"],
+                ["policy", "Judge & IDE Policy"],
+                ["adjustments", "Penalty Adjustments"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSettingsView(id)}
+                className={`border px-3 py-1 font-mono text-xs font-bold uppercase transition-colors ${
+                  settingsView === id
+                    ? "border-line bg-acm text-white"
+                    : "border-line/40 bg-surface text-ink hover:border-line"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           {/* Contest Details & Schedule */}
+          {settingsView === "schedule" && (
           <section id="studio-schedule" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">CONTEST DETAILS &amp; SCHEDULE</h2>
@@ -3655,8 +3819,10 @@ export function AdminContestStudio({
               </div>
             </div>
           </section>
+          )}
 
           {/* Team Penalty, Category & Disqualification Adjustments */}
+          {settingsView === "adjustments" && (
           <section id="studio-adjustments" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">TEAM PENALTY &amp; STANDINGS ADJUSTMENTS</h2>
@@ -3823,8 +3989,10 @@ export function AdminContestStudio({
               </div>
             )}
           </section>
+          )}
 
-          {/* Judge & Contest Policy (moved from Overview) */}
+          {/* Judge & Contest Policy */}
+          {settingsView === "policy" && (
           <section className="border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">JUDGE LINK &amp; CONTEST POLICY</h2>
@@ -4131,90 +4299,11 @@ export function AdminContestStudio({
               </div>
             </div>
           </section>
+          )}
 
-          {/* Balloon & Special Prize Rules (moved from Overview) */}
-          <section id="studio-balloon-rules" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
-            <div>
-              <h2 className="font-pixel text-sm text-title">BALLOON &amp; SPECIAL PRIZE RULES</h2>
-              <p className="font-term text-base text-ink/70">
-                Configure automatic balloon counts &amp; badges for regular solves, First-to-Solve, and First Blood.
-              </p>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Regular AC Balloons</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.regularCount}
-                  onChange={(e) => setRules({ ...rules, regularCount: Math.max(1, Number(e.target.value) || 1) })}
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">First-to-Solve Problem Balloons</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.firstProblemSolveCount}
-                  onChange={(e) =>
-                    setRules({ ...rules, firstProblemSolveCount: Math.max(1, Number(e.target.value) || 2) })
-                  }
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">First-to-Solve Badge</label>
-                <input
-                  value={rules.firstProblemBadge ?? ""}
-                  onChange={(e) => setRules({ ...rules, firstProblemBadge: e.target.value })}
-                  placeholder="First to Solve"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">First Ever Solve (First Blood) Balloons</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.firstEverSolveCount}
-                  onChange={(e) =>
-                    setRules({ ...rules, firstEverSolveCount: Math.max(1, Number(e.target.value) || 3) })
-                  }
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </div>
-
-              <div className="space-y-1 sm:col-span-2">
-                <label className="block font-term text-sm text-ink/75">First Ever Solve Badge</label>
-                <input
-                  value={rules.firstEverBadge ?? ""}
-                  onChange={(e) => setRules({ ...rules, firstEverBadge: e.target.value })}
-                  placeholder="First Blood"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
-                />
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => runAction(() => updateIcpcContestSettingsAction(contest.slug, { balloonRules: rules }))}
-              className="btn btn-primary"
-            >
-              SAVE BALLOON RULES
-            </button>
-          </section>
-
-          {/* Danger Zone · Delete Contest (moved from Overview) */}
-          <section className="border-2 border-signal bg-panel p-6 space-y-3 lg:col-span-2">
+          {/* Danger Zone · Delete Contest */}
+          {settingsView === "schedule" && (
+          <section className="border-2 border-signal bg-panel p-6 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
@@ -4293,6 +4382,7 @@ export function AdminContestStudio({
               </div>
             )}
           </section>
+          )}
         </div>
       )}
 

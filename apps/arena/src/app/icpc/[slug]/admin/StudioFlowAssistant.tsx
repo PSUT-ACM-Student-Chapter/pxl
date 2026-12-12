@@ -18,7 +18,7 @@ type FlowPrefsState = {
   manualChecks: Partial<Record<FlowManualStepKey, boolean>>;
 };
 
-const DEFAULT_PREFS: FlowPrefsState = { mode: "wizard", manualChecks: {} };
+const DEFAULT_PREFS: FlowPrefsState = { mode: "compact", manualChecks: {} };
 
 const STORAGE_PREFIX = "pxl:icpc-flow:";
 
@@ -31,7 +31,7 @@ function parseStoredFlowPrefs(raw: string | null): FlowPrefsState {
     const mode: AssistantMode =
       obj.mode === "wizard" || obj.mode === "checklist" || obj.mode === "compact"
         ? obj.mode
-        : "wizard";
+        : "compact";
     const rawChecks = obj.manualChecks;
     const manualChecks: Partial<Record<FlowManualStepKey, boolean>> = {};
     if (rawChecks && typeof rawChecks === "object" && !Array.isArray(rawChecks)) {

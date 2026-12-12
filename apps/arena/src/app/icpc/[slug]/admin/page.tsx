@@ -10,7 +10,9 @@ import { allQuestions, type FormSchema } from "@/lib/form-schema";
 import { findSessionForTarget } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
+import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
 import { parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
+import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
 import { policyForUser } from "@/lib/policy";
 import { vapidPublicKey } from "@/lib/web-push";
@@ -196,12 +198,26 @@ function currentServerMs() {
   return Date.now();
 }
 
+const VALID_STUDIO_TABS = new Set<StudioTab>([
+  "overview",
+  "problems",
+  "teams",
+  "ceremony",
+  "settings",
+]);
+
 export default async function IcpcAdminStudioPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ tab?: string }>;
 }) {
-  const { slug } = await params;
+  const [{ slug }, query] = await Promise.all([params, searchParams]);
+  const initialTab: StudioTab =
+    query.tab && VALID_STUDIO_TABS.has(query.tab as StudioTab)
+      ? (query.tab as StudioTab)
+      : "overview";
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
@@ -211,18 +227,23 @@ export default async function IcpcAdminStudioPage({
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
   ]);
-  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving] = await Promise.all([
-    getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
-    loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
-    getIcpcExportPolicy(contest.id),
-    findSessionForTarget({ icpcContestId: contest.id }),
-    getKv(upsolvingPolicyKvKey(contest.id)),
-  ]);
+  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving, rawCeremony] =
+    await Promise.all([
+      getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
+      loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
+      getIcpcExportPolicy(contest.id),
+      findSessionForTarget({ icpcContestId: contest.id }),
+      getKv(upsolvingPolicyKvKey(contest.id)),
+      getKv(ceremonyConfigKvKey(contest.id)),
+    ]);
   const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
+  const ceremonyConfig = parseCeremonyConfig(rawCeremony);
   const serverNowMs = currentServerMs();
 
   return (
     <AdminContestStudio
+      initialTab={initialTab}
+      ceremonyConfig={ceremonyConfig}
       upsolvingPolicy={upsolvingPolicy}
       contest={{
         id: contest.id,
