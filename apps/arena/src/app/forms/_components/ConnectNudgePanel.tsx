@@ -9,6 +9,7 @@ import {
   detectAnswerFilterOptions,
   formatActivityLabel,
   formHasTeamStructure,
+  isEligibleForTeamNudge,
   MATCH_STRATEGIES,
   pairKey,
   partyHeadcount,
@@ -129,8 +130,21 @@ export function ConnectNudgePanel({
 }) {
   const questions = useMemo(() => allQuestions(schema), [schema]);
 
+  const maxTeamSize = useMemo(() => resolveTeamPolicy(schema.teamFinder).maxTeamSize, [schema.teamFinder]);
+  const hasTeamForm = useMemo(() => formHasTeamStructure(schema) || hasTeamStructure, [schema, hasTeamStructure]);
+  const teamCap = hasTeamForm ? maxTeamSize : undefined;
+  const maxConnections = hasTeamForm ? maxTeamSize : 6;
+  const maxOneWayRecs = hasTeamForm ? Math.max(0, maxConnections - 1) : 5;
+
+  // Exclude respondents who already have a full / maxed-out team or are not looking for teammates
+  const eligibleRespondents = useMemo(
+    () => respondents.filter((r) => isEligibleForTeamNudge(r, teamCap)),
+    [respondents, teamCap],
+  );
+  const excludedFullCount = respondents.length - eligibleRespondents.length;
+
   // Workflow tabs: Smart (website recommendations) vs Manual Connect
-  const [workflow, setWorkflow] = useState<"auto" | "manual">(respondents.length >= 2 ? "auto" : "manual");
+  const [workflow, setWorkflow] = useState<"auto" | "manual">(eligibleRespondents.length >= 2 ? "auto" : "manual");
   const [autoView, setAutoView] = useState<"groups" | "person">(initialFocusUserId ? "person" : "groups");
   const [strategy, setStrategy] = useState<MatchStrategy>("well_rounded");
   const [groupSize, setGroupSize] = useState<2 | 3>(2);
@@ -141,7 +155,7 @@ export function ConnectNudgePanel({
 
   // Person focused in "Match One Person"
   const [focusedUserId, setFocusedUserId] = useState<string>(
-    initialFocusUserId ?? respondents[0]?.userId ?? "",
+    initialFocusUserId ?? eligibleRespondents[0]?.userId ?? "",
   );
 
   // Manual picker controls
@@ -168,22 +182,17 @@ export function ConnectNudgePanel({
     return map;
   }, [directory, respondents]);
 
-  // All Arena pool merging respondent answers onto directory entries
+  // All Arena pool: eligible respondents plus non-respondent directory members (full teams stay excluded)
   const mergedDirectory = useMemo(() => {
-    const seen = new Set<string>();
-    const list: NudgeCandidate[] = [];
-    for (const r of respondents) {
-      seen.add(r.userId);
-      list.push(r);
-    }
+    const respondentIds = new Set(respondents.map((r) => r.userId));
+    const list: NudgeCandidate[] = [...eligibleRespondents];
     for (const d of directory) {
-      if (!seen.has(d.userId)) {
-        seen.add(d.userId);
+      if (!respondentIds.has(d.userId) && isEligibleForTeamNudge(d, teamCap)) {
         list.push(d);
       }
     }
     return list;
-  }, [respondents, directory]);
+  }, [respondents, eligibleRespondents, directory, teamCap]);
 
   // Existing connected pairs from nudge history (to avoid recommending already-connected peers)
   const alreadyConnectedPairs = useMemo(() => {
@@ -196,27 +205,23 @@ export function ConnectNudgePanel({
     return set;
   }, [nudges]);
 
-  // Answer filter choices derived from the form's choice questions
+  // Answer filter choices derived from eligible respondents' choice questions
   const answerFilterOptions = useMemo(
-    () => detectAnswerFilterOptions(schema, respondents),
-    [schema, respondents],
+    () => detectAnswerFilterOptions(schema, eligibleRespondents),
+    [schema, eligibleRespondents],
   );
 
-  // Batch years present among respondents for quick filtering
+  // Batch years present among eligible respondents for quick filtering
   const batchFilterOptions = useMemo(() => {
     const counts = new Map<number, number>();
-    for (const r of respondents) {
+    for (const r of eligibleRespondents) {
       if (r.batch != null) counts.set(r.batch, (counts.get(r.batch) ?? 0) + 1);
     }
     return [...counts.entries()]
       .sort(([a], [b]) => b - a)
       .map(([batch, count]) => ({ batch, count }));
-  }, [respondents]);
+  }, [eligibleRespondents]);
 
-  const maxTeamSize = useMemo(() => resolveTeamPolicy(schema.teamFinder).maxTeamSize, [schema.teamFinder]);
-  const hasTeamForm = useMemo(() => formHasTeamStructure(schema) || hasTeamStructure, [schema, hasTeamStructure]);
-  const maxConnections = hasTeamForm ? maxTeamSize : 6;
-  const maxOneWayRecs = hasTeamForm ? Math.max(0, maxConnections - 1) : 5;
   const effectiveGroupSize: 2 | 3 = maxTeamSize < 3 ? 2 : groupSize;
 
   // Map Team Finder seeker profiles (notes, Member 2 partner info, Discord username) by userId
@@ -227,13 +232,6 @@ export function ConnectNudgePanel({
     }
     return map;
   }, [teamSeekers]);
-
-  // Exclude respondents who already have a full team or are not looking for teammates
-  const eligibleRespondents = useMemo(
-    () => respondents.filter((r) => r.lookingForTeammates !== false && r.teamStatus !== "full"),
-    [respondents],
-  );
-  const excludedFullCount = respondents.length - eligibleRespondents.length;
 
   // Filtered eligible respondents for Smart Suggestions
   const filteredAutoRespondents = useMemo(() => {
@@ -278,11 +276,11 @@ export function ConnectNudgePanel({
   // Website-generated matches for a single focused respondent (must be looking for teammates)
   const activeFocusedUser = useMemo(() => {
     const picked = focusedUserId ? candidateById.get(focusedUserId) : null;
-    if (picked && picked.lookingForTeammates !== false && picked.teamStatus !== "full") {
+    if (picked && isEligibleForTeamNudge(picked, teamCap)) {
       return picked;
     }
     return eligibleRespondents[0] ?? null;
-  }, [focusedUserId, candidateById, eligibleRespondents]);
+  }, [focusedUserId, candidateById, eligibleRespondents, teamCap]);
 
   const focusedAlreadyConnected = useMemo(() => {
     const set = new Set<string>();
@@ -320,9 +318,9 @@ export function ConnectNudgePanel({
     maxTeamSize,
   ]);
 
-  // Filtered list for Manual Connect
+  // Filtered list for Manual Connect (only teams/people looking for teammates — never full teams)
   const manualCandidates = useMemo(() => {
-    const base = manualPool === "respondents" ? respondents : mergedDirectory;
+    const base = manualPool === "respondents" ? eligibleRespondents : mergedDirectory;
     const q = manualQuery.trim().toLowerCase();
     return base
       .filter((c) => {
@@ -346,15 +344,15 @@ export function ConnectNudgePanel({
         return hay.includes(q);
       })
       .slice(0, 60);
-  }, [manualPool, respondents, mergedDirectory, manualOnlyUnnudged, manualQuery, seekerByUserId]);
+  }, [manualPool, eligibleRespondents, mergedDirectory, manualOnlyUnnudged, manualQuery, seekerByUserId]);
 
   // Stats for top overview strip
   const connectedRespondentCount = useMemo(
-    () => respondents.filter((r) => r.nudgeCount > 0).length,
-    [respondents],
+    () => eligibleRespondents.filter((r) => r.nudgeCount > 0).length,
+    [eligibleRespondents],
   );
   const connectedPct =
-    respondents.length > 0 ? Math.round((connectedRespondentCount / respondents.length) * 100) : 0;
+    eligibleRespondents.length > 0 ? Math.round((connectedRespondentCount / eligibleRespondents.length) * 100) : 0;
   const autoNudgeCount = nudges.filter((n) => n.source === "auto" || n.source === "mixed").length;
   const manualNudgeCount = nudges.length - autoNudgeCount;
 
@@ -415,7 +413,7 @@ export function ConnectNudgePanel({
 
   function toggleManualMember(userId: string) {
     const candidate = candidateById.get(userId);
-    if (hasTeamForm && candidate && (candidate.lookingForTeammates === false || candidate.teamStatus === "full")) {
+    if (hasTeamForm && candidate && !isEligibleForTeamNudge(candidate, teamCap)) {
       return;
     }
     setComposer((prev) => {
@@ -455,7 +453,7 @@ export function ConnectNudgePanel({
 
   function setOneWayRecipient(userId: string) {
     const rec = candidateById.get(userId);
-    if (hasTeamForm && rec && (rec.lookingForTeammates === false || rec.teamStatus === "full")) {
+    if (hasTeamForm && rec && !isEligibleForTeamNudge(rec, teamCap)) {
       return;
     }
     const recSize = rec ? partyHeadcount(rec) : 1;
@@ -468,7 +466,7 @@ export function ConnectNudgePanel({
           if (id === userId) return false;
           if (!hasTeamForm) return true;
           const peer = candidateById.get(id);
-          if (!peer || peer.lookingForTeammates === false || peer.teamStatus === "full") return false;
+          if (!peer || !isEligibleForTeamNudge(peer, teamCap)) return false;
           return recSize + partyHeadcount(peer) <= maxConnections;
         })
         .slice(0, maxOneWayRecs),
@@ -487,7 +485,7 @@ export function ConnectNudgePanel({
         let headcount = 0;
         for (const id of merged) {
           const c = candidateById.get(id);
-          if (hasTeamForm && c && (c.lookingForTeammates === false || c.teamStatus === "full")) continue;
+          if (hasTeamForm && c && !isEligibleForTeamNudge(c, teamCap)) continue;
           const sz = c ? partyHeadcount(c) : 1;
           if (headcount + sz <= maxConnections) {
             kept.push(id);
@@ -533,12 +531,10 @@ export function ConnectNudgePanel({
     selectedRecommended.length >= 1 &&
     selectedRecommended.length <= maxOneWayRecs &&
     (!hasTeamForm ||
-      (selectedRecipients[0].lookingForTeammates !== false &&
-        selectedRecipients[0].teamStatus !== "full" &&
+      (isEligibleForTeamNudge(selectedRecipients[0], teamCap) &&
         selectedRecommended.every(
           (peer) =>
-            peer.lookingForTeammates !== false &&
-            peer.teamStatus !== "full" &&
+            isEligibleForTeamNudge(peer, teamCap) &&
             partyHeadcount(selectedRecipients[0]) + partyHeadcount(peer) <= maxConnections,
         )));
 
@@ -641,7 +637,7 @@ export function ConnectNudgePanel({
           <p className="font-pixel text-[8px] text-ink/70">CONNECTED / NUDGED</p>
           <p className="mt-1.5 font-pixel text-lg text-acm-dark">
             {connectedRespondentCount}
-            <span className="text-xs text-ink/60"> / {respondents.length}</span>
+            <span className="text-xs text-ink/60"> / {eligibleRespondents.length}</span>
           </p>
           <div className="mt-2 h-2 w-full border border-line bg-panel">
             <div className="h-full bg-phosphor transition-all" style={{ width: `${connectedPct}%` }} />
@@ -891,16 +887,8 @@ export function ConnectNudgePanel({
 
                 {excludedFullCount > 0 && (
                   <p className="border-t border-ink/10 pt-2 text-[11px] text-ink/70">
-                    ℹ Skipping <strong>{excludedFullCount}</strong> full or non-seeking team
-                    {excludedFullCount === 1 ? "" : "s"} from smart recommendations (still searchable in{" "}
-                    <button
-                      type="button"
-                      onClick={() => setWorkflow("manual")}
-                      className="font-semibold text-acm-dark underline"
-                    >
-                      Manual Connect
-                    </button>
-                    ).
+                    ℹ Hiding <strong>{excludedFullCount}</strong> full or non-seeking team
+                    {excludedFullCount === 1 ? "" : "s"} — only teams and people looking for teammates are shown.
                   </p>
                 )}
               </div>
@@ -1133,7 +1121,7 @@ export function ConnectNudgePanel({
                         : "bg-panel text-ink hover:bg-sky/35"
                     }`}
                   >
-                    RESPONDENTS ({respondents.length})
+                    RESPONDENTS ({eligibleRespondents.length})
                   </button>
                   <button
                     type="button"
@@ -1174,16 +1162,25 @@ export function ConnectNudgePanel({
                   : `Pick 1 person to nudge (Recipient), then pick up to ${maxOneWayRecs} ${maxOneWayRecs === 1 ? "person" : "people"} to recommend to them.`}
               </p>
 
+              {excludedFullCount > 0 && (
+                <p className="text-[11px] text-ink/70">
+                  ℹ Hiding <strong>{excludedFullCount}</strong> full or non-seeking team
+                  {excludedFullCount === 1 ? "" : "s"} — only teams and people looking for teammates are shown.
+                </p>
+              )}
+
               {manualCandidates.length === 0 ? (
                 <p className="border-2 border-dashed border-ink/25 p-5 text-center text-xs text-ink/65">
-                  No people match your search.
+                  {manualPool === "respondents" && excludedFullCount > 0 && !manualQuery.trim() && !manualOnlyUnnudged
+                    ? "No teams or solo respondents are currently looking for teammates."
+                    : "No people match your search."}
                 </p>
               ) : (
                 <div className="max-h-[34rem] space-y-2 overflow-y-auto pr-1">
                   {manualCandidates.map((c) => {
                     const isRecipient = composer.recipientIds.includes(c.userId);
                     const isRecommended = composer.recommendedIds.includes(c.userId);
-                    const isFullOnTeamForm = hasTeamForm && (c.lookingForTeammates === false || c.teamStatus === "full");
+                    const isFullOnTeamForm = hasTeamForm && !isEligibleForTeamNudge(c, teamCap);
                     const mutualAtCap =
                       !isRecipient && (isFullOnTeamForm || selectedHeadcount + partyHeadcount(c) > maxConnections);
                     const oneWayAtCap =
