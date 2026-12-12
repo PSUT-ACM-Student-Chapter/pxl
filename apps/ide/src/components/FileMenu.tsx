@@ -267,11 +267,12 @@ export function PrefsMenu({
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>
             <div className="space-y-1 px-3 py-1 font-mono text-xs text-ink/80">
               <p className="flex justify-between"><span>Run code</span><span>Ctrl/⌘+↵</span></p>
+              <p className="flex justify-between"><span>Snapshot & sync</span><span>Ctrl/⌘+S</span></p>
               <p className="flex justify-between"><span>New file</span><span>Alt+N</span></p>
               <p className="flex justify-between"><span>Toggle files</span><span>Alt+B</span></p>
               <p className="flex justify-between"><span>Toggle I/O</span><span>Alt+J</span></p>
               <p className="flex justify-between"><span>Presentation</span><span>Alt+P</span></p>
-              <p className="flex justify-between"><span>Share / Save</span><span>Alt+S / D</span></p>
+              <p className="flex justify-between"><span>Share / Download</span><span>Alt+S / D</span></p>
             </div>
           </>
         );

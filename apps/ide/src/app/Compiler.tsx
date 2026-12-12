@@ -208,6 +208,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [arenaToken, setArenaToken] = useState<string | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
@@ -229,6 +230,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const cloudHydratedForRef = useRef<string | null>(null);
   const cloudVersionRef = useRef<number | undefined>(undefined);
   const lastSyncedFpRef = useRef<string>("");
+  const lastSyncAtRef = useRef<number>(0);
+  const syncInFlightRef = useRef<boolean>(false);
   const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[] }>({
     files,
     folders,
@@ -307,6 +310,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     const retryData = (await retryRes.json().catch(() => null)) as { version?: number } | null;
                     if (typeof retryData?.version === "number") cloudVersionRef.current = retryData.version;
                     lastSyncedFpRef.current = workspaceFingerprint(retryBounded.files, retryBounded.folders, retryBounded.templates);
+                    const now = Date.now();
+                    lastSyncAtRef.current = now;
+                    setLastSyncedAt(now);
                     setSyncStatus("synced");
                   } else {
                     setSyncStatus("offline");
@@ -321,7 +327,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           const data = (await res.json().catch(() => null)) as { version?: number } | null;
           if (typeof data?.version === "number") cloudVersionRef.current = data.version;
           lastSyncedFpRef.current = fp;
-          if (!keepalive) setSyncStatus("synced");
+          const now = Date.now();
+          lastSyncAtRef.current = now;
+          if (!keepalive) {
+            setLastSyncedAt(now);
+            setSyncStatus("synced");
+          }
         } else if (!keepalive) {
           setSyncStatus("offline");
         }
@@ -330,6 +341,84 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       }
     },
     [],
+  );
+
+  // Pull, merge, and push workspace on demand or on periodic/focus/reconnect triggers.
+  const syncNow = useCallback(
+    async ({ announce = false, skipIfRecentMs = 0 }: { announce?: boolean; skipIfRecentMs?: number } = {}): Promise<void> => {
+      const token = arenaTokenRef.current;
+      if (!token || !arenaUser) return;
+      if (syncInFlightRef.current) return;
+      if (skipIfRecentMs > 0 && Date.now() - lastSyncAtRef.current < skipIfRecentMs) return;
+
+      syncInFlightRef.current = true;
+      if (announce) setSyncStatus("loading");
+      try {
+        const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          setSyncStatus("offline");
+          if (announce) setNote({ text: "Cloud sync failed — changes are still saved locally." });
+          return;
+        }
+        const data = (await res.json()) as { ok?: boolean; workspace?: CloudWorkspaceData | null; legacyImported?: number };
+        const cloud = data.workspace ?? null;
+        cloudVersionRef.current = cloud?.version;
+        const merged = mergeWorkspaces(latestWorkspaceRef.current, cloud);
+        const curFp = workspaceFingerprint(
+          latestWorkspaceRef.current.files,
+          latestWorkspaceRef.current.folders,
+          latestWorkspaceRef.current.templates,
+        );
+        const mergedFp = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+
+        if (mergedFp !== curFp) {
+          setFiles(merged.files);
+          setFolders(merged.folders);
+          setTemplates(merged.templates);
+          setOpenTabs((prev) => {
+            const valid = prev.filter((id) => merged.files.some((f) => f.id === id));
+            return valid.length ? valid : merged.files[0] ? [merged.files[0].id] : [];
+          });
+          setActiveId((prev) => (merged.files.some((f) => f.id === prev) ? prev : merged.files[0]?.id ?? null));
+        }
+
+        if (data.legacyImported && data.legacyImported > 0) {
+          setNote({
+            text: `Imported ${data.legacyImported} old file${data.legacyImported === 1 ? "" : "s"} from Arena IDE into "Arena Archive".`,
+          });
+        } else if (merged.conflictCount > 0) {
+          setNote({
+            text: `Synced with ${merged.conflictCount} conflict${merged.conflictCount === 1 ? "" : "s"} — older version saved in File History.`,
+          });
+        }
+
+        if (merged.needsUpload || mergedFp !== lastSyncedFpRef.current) {
+          lastSyncedFpRef.current = "";
+          await pushCloudWorkspace(token, {
+            files: merged.files,
+            folders: merged.folders,
+            templates: merged.templates,
+          });
+        } else {
+          const now = Date.now();
+          lastSyncAtRef.current = now;
+          setLastSyncedAt(now);
+          setSyncStatus("synced");
+        }
+
+        if (announce && !merged.conflictCount && !(data.legacyImported && data.legacyImported > 0)) {
+          setNote({ text: "Workspace synced with your Arena account." });
+        }
+      } catch {
+        setSyncStatus("offline");
+        if (announce) setNote({ text: "Cloud sync offline — changes are still saved locally." });
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [arenaUser, pushCloudWorkspace],
   );
 
   // Pull & merge cloud workspace once per Arena sign-in. Anonymous visitors skip this completely.
@@ -386,6 +475,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             });
           } else {
             lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+            const now = Date.now();
+            lastSyncAtRef.current = now;
+            setLastSyncedAt(now);
             setSyncStatus("synced");
           }
         } catch {
@@ -399,6 +491,31 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       clearTimeout(timer);
     };
   }, [ready, arenaUser, arenaToken, pushCloudWorkspace]);
+
+  // Periodic background sync (every 60s when visible), plus sync on tab focus and network reconnect.
+  useEffect(() => {
+    if (!ready || !arenaUser || !arenaToken) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void syncNow({ skipIfRecentMs: 30_000 });
+      }
+    };
+    const onOnline = () => {
+      void syncNow({ skipIfRecentMs: 0 });
+    };
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void syncNow({ skipIfRecentMs: 45_000 });
+      }
+    }, 60_000);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [ready, arenaUser, arenaToken, syncNow]);
 
   // Debounced auto-save to Arena cloud whenever files, folders, or templates change while signed in.
   useEffect(() => {
@@ -1284,17 +1401,32 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const shortcuts = useRef({ addFile: () => addFile(), openShareModal, download, togglePresent });
+  const saveAndSync = () => {
+    snapshotActiveFile("auto");
+    if (arenaUser && arenaToken) {
+      void syncNow({ announce: true });
+    } else {
+      setNote({ text: "Saved snapshot locally (sign in with Arena to sync across devices)." });
+    }
+  };
+
+  const shortcuts = useRef({ addFile: () => addFile(), openShareModal, download, togglePresent, saveAndSync });
   useEffect(() => {
-    shortcuts.current = { addFile: () => addFile(), openShareModal, download, togglePresent };
+    shortcuts.current = { addFile: () => addFile(), openShareModal, download, togglePresent, saveAndSync };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setShowTrash(false);
+        setShowHistory(false);
         setShowShareModal(false);
         setPendingReset(false);
         setPendingDelete(null);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyS") {
+        e.preventDefault();
+        shortcuts.current.saveAndSync();
         return;
       }
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
@@ -1492,6 +1624,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 returnOrigin={returnOrigin}
                 user={arenaUser}
                 syncStatus={syncStatus}
+                lastSyncedAt={lastSyncedAt}
+                onSyncNow={() => void syncNow({ announce: true })}
                 activeSession={activeContest}
                 globalContestOpen={globalContestOpen}
                 onJoinWithCode={(code) => {
