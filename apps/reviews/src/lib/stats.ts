@@ -31,9 +31,9 @@ async function queryTrainerOverview(semesterId: string, trainerIds: string[]) {
       ...avgColumns,
     })
     .from(trainers)
-    .leftJoin(lectures, and(eq(lectures.trainerId, trainers.id), eq(lectures.semesterId, semesterId)))
-    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(and(inArray(trainers.id, trainerIds), isNull(trainers.testExpiresAt)))
+    .leftJoin(lectures, and(eq(lectures.trainerId, trainers.id), eq(lectures.semesterId, semesterId), isNull(lectures.deletedAt)))
+    .leftJoin(reviews, and(eq(reviews.lectureId, lectures.id), isNull(reviews.deletedAt)))
+    .where(and(inArray(trainers.id, trainerIds), isNull(trainers.testExpiresAt), isNull(trainers.deletedAt)))
     .groupBy(trainers.id)
     .orderBy(asc(trainers.name));
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
@@ -71,6 +71,8 @@ export async function flaggedLectures(semesterId: string) {
     .where(
       and(
         eq(lectures.semesterId, semesterId),
+        isNull(lectures.deletedAt),
+        isNull(trainers.deletedAt),
         sql`${lectures.attendance} is not null`,
         isNull(trainers.testExpiresAt),
         sql`(${lectures.reviewCount} > ${lectures.attendance} or ${lectures.blockedReviews} > 0)`,
@@ -96,8 +98,8 @@ async function queryLectureStats(trainerId: string, semesterId: string) {
       ...avgColumns,
     })
     .from(lectures)
-    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(and(eq(lectures.trainerId, trainerId), eq(lectures.semesterId, semesterId)))
+    .leftJoin(reviews, and(eq(reviews.lectureId, lectures.id), isNull(reviews.deletedAt)))
+    .where(and(eq(lectures.trainerId, trainerId), eq(lectures.semesterId, semesterId), isNull(lectures.deletedAt)))
     .groupBy(lectures.id)
     .orderBy(desc(lectures.heldOn));
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
@@ -138,8 +140,8 @@ export async function singleLectureStats(lectureId: string) {
       ...avgColumns,
     })
     .from(lectures)
-    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(eq(lectures.id, lectureId))
+    .leftJoin(reviews, and(eq(reviews.lectureId, lectures.id), isNull(reviews.deletedAt)))
+    .where(and(eq(lectures.id, lectureId), isNull(lectures.deletedAt)))
     .groupBy(lectures.id);
   return row ? { ...row, averages: toAverages(row) } : null;
 }
@@ -160,7 +162,12 @@ export async function lectureComments(lectureId: string, { includeHidden }: { in
     })
     .from(reviews)
     .where(
-      and(eq(reviews.lectureId, lectureId), hasComment, includeHidden ? undefined : eq(reviews.commentStatus, "visible")),
+      and(
+        eq(reviews.lectureId, lectureId),
+        isNull(reviews.deletedAt),
+        hasComment,
+        includeHidden ? undefined : eq(reviews.commentStatus, "visible"),
+      ),
     )
     // Random order so comment position can't be matched to submission order.
     .orderBy(sql`random()`);
@@ -171,7 +178,7 @@ export async function heldCommentCount(lectureId: string) {
   const [{ n }] = await db
     .select({ n: count() })
     .from(reviews)
-    .where(and(eq(reviews.lectureId, lectureId), hasComment, eq(reviews.commentStatus, "held")));
+    .where(and(eq(reviews.lectureId, lectureId), isNull(reviews.deletedAt), hasComment, eq(reviews.commentStatus, "held")));
   return n;
 }
 
@@ -192,7 +199,16 @@ export async function moderationQueue() {
     .from(reviews)
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
-    .where(and(hasComment, eq(reviews.commentStatus, "held"), isNull(trainers.testExpiresAt)))
+    .where(
+      and(
+        hasComment,
+        eq(reviews.commentStatus, "held"),
+        isNull(reviews.deletedAt),
+        isNull(lectures.deletedAt),
+        isNull(trainers.deletedAt),
+        isNull(trainers.testExpiresAt),
+      ),
+    )
     .orderBy(lectures.heldOn, sql`random()`);
 }
 
@@ -203,7 +219,16 @@ export const moderationCount = cache(async function moderationCount() {
     .from(reviews)
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
-    .where(and(hasComment, eq(reviews.commentStatus, "held"), isNull(trainers.testExpiresAt)));
+    .where(
+      and(
+        hasComment,
+        eq(reviews.commentStatus, "held"),
+        isNull(reviews.deletedAt),
+        isNull(lectures.deletedAt),
+        isNull(trainers.deletedAt),
+        isNull(trainers.testExpiresAt),
+      ),
+    );
   return n;
 });
 
@@ -230,8 +255,8 @@ async function queryOverallByLecture(semesterId: string) {
       overall: sql<string>`round(avg(${reviews.overall}), 2)`.mapWith(Number),
     })
     .from(lectures)
-    .innerJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(eq(lectures.semesterId, semesterId))
+    .innerJoin(reviews, and(eq(reviews.lectureId, lectures.id), isNull(reviews.deletedAt)))
+    .where(and(eq(lectures.semesterId, semesterId), isNull(lectures.deletedAt)))
     .groupBy(lectures.id)
     .orderBy(asc(lectures.heldOn));
   const byTrainer = new Map<string, { reviews: number; value: number }[]>();
@@ -263,7 +288,7 @@ async function queryAttendanceByWeek(semesterId: string) {
       lectures: count(),
     })
     .from(lectures)
-    .where(eq(lectures.semesterId, semesterId))
+    .where(and(eq(lectures.semesterId, semesterId), isNull(lectures.deletedAt)))
     .groupBy(sql`1`, lectures.level)
     .orderBy(sql`1`);
 }

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Flash } from "@/components/Flash";
 import { weekdayTimeFmt } from "@/components/format";
@@ -102,6 +103,12 @@ export default async function TodoPage({ searchParams }: PageProps<"/todo">) {
                 <SortForm sort={sort} />
               </div>
             </details>
+            <Link
+              href="/trash?cat=todo"
+              className="block border-2 border-line/25 bg-panel/70 px-3 py-2 font-mono text-xs text-ink/80 hover:border-acm hover:text-acm"
+            >
+              🗑 To-do Trash →
+            </Link>
           </>
         }
       >

@@ -22,13 +22,13 @@ export async function topics(pairId: string) {
     .select({ ...getTableColumns(coachTopics), statusBy: users.cfHandle, done: tied(true), total: tied(false) })
     .from(coachTopics)
     .leftJoin(users, eq(users.id, coachTopics.statusBy))
-    .where(eq(coachTopics.coachingId, pairId))
+    .where(and(eq(coachTopics.coachingId, pairId), isNull(coachTopics.deletedAt)))
     .orderBy(asc(coachTopics.position), asc(coachTopics.createdAt));
 }
 
 /** The item and its pair, if `user` is that pair's current coach. */
 async function topicOfCoach(user: Who, topicId: string) {
-  const [t] = await db.select().from(coachTopics).where(eq(coachTopics.id, topicId));
+  const [t] = await db.select().from(coachTopics).where(and(eq(coachTopics.id, topicId), isNull(coachTopics.deletedAt)));
   return t && (await pairOfCoach(user, t.coachingId)) ? t : null;
 }
 
@@ -117,11 +117,11 @@ export async function reorderTopics(coach: Who, pairId: string, orderedIds: stri
   });
 }
 
-/** The current coach deletes an item. */
+/** The current coach moves an item to Trash (kept for 30 days). */
 export async function deleteTopic(coach: Who, topicId: string): Promise<Result> {
   if (!(await topicOfCoach(coach, topicId))) return { error: "Only their current coach can delete topics." };
-  await db.delete(coachTopics).where(eq(coachTopics.id, topicId));
-  return { ok: "Deleted." };
+  await db.update(coachTopics).set({ deletedAt: new Date() }).where(eq(coachTopics.id, topicId));
+  return { ok: "Moved to Trash." };
 }
 
 /** The trainee or their current coach sets an item's status (any way, e.g. LEARNING back to TO LEARN). */

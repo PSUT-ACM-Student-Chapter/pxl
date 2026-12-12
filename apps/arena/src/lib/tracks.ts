@@ -55,7 +55,10 @@ async function viewerTestGroup() {
 }
 
 const itemVisible = (groupId: string | null) =>
-  groupId ? or(isNull(trackItems.testGroupId), eq(trackItems.testGroupId, groupId)) : isNull(trackItems.testGroupId);
+  and(
+    isNull(trackItems.deletedAt),
+    groupId ? or(isNull(trackItems.testGroupId), eq(trackItems.testGroupId, groupId)) : isNull(trackItems.testGroupId),
+  );
 
 const memberVisible = (groupId: string | null) =>
   groupId ? or(isNull(users.testExpiresAt), eq(users.testGroupId, groupId)) : isNull(users.testExpiresAt);
@@ -919,7 +922,11 @@ export async function templatesForTrainer(userId: string, isAdmin: boolean): Pro
     })
     .from(trackTemplates)
     .leftJoin(users, eq(users.id, trackTemplates.createdBy))
-    .where(isAdmin ? undefined : or(eq(trackTemplates.shared, true), eq(trackTemplates.createdBy, userId)))
+    .where(
+      isAdmin
+        ? isNull(trackTemplates.deletedAt)
+        : and(isNull(trackTemplates.deletedAt), or(eq(trackTemplates.shared, true), eq(trackTemplates.createdBy, userId))),
+    )
     .orderBy(desc(trackTemplates.createdAt));
 
   return rows.map((r) => ({

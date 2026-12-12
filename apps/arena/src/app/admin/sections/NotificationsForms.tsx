@@ -1,6 +1,7 @@
 "use client";
 
 import { startTransition, useActionState, useEffect, useState } from "react";
+import { ConfirmButton, ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -347,17 +348,14 @@ export function TrackedDiscordInvitesManager({
                           <form action={deleteTrackedDiscordInviteAction}>
                             <input type="hidden" name="code" value={inv.code} />
                             <input type="hidden" name="revoke" value="1" />
-                            <button
-                              type="submit"
-                              onClick={(e) => {
-                                if (!window.confirm(`Revoke "${inv.label}" (${inv.url}) on Discord and remove it from tracking?`)) {
-                                  e.preventDefault();
-                                }
-                              }}
+                            <ConfirmButton
+                              title="REVOKE DISCORD INVITE?"
+                              message={`Revoke "${inv.label}" (${inv.url}) on Discord and remove it from tracking?`}
+                              confirmLabel="REVOKE"
                               className="cursor-pointer border-2 border-signal bg-surface px-2 py-1 font-pixel text-[7px] text-signal hover:bg-signal/15"
                             >
                               REVOKE
-                            </button>
+                            </ConfirmButton>
                           </form>
                         </div>
                       </td>
@@ -465,6 +463,8 @@ export function BroadcastForm({
     };
   }, [loadingReach, queryKey, scope, category, critical, forceEmail, channelsParam]);
 
+  const [pendingBroadcast, setPendingBroadcast] = useState<{ form: FormData; message: string } | null>(null);
+
   const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
@@ -472,14 +472,30 @@ export function BroadcastForm({
     const form = new FormData(e.currentTarget, submitter);
     if (!isTest) {
       const emailWord = forceEmail ? "emails" : "backup emails";
-      if (!confirm(`Send this broadcast to "${scope}" now? (${effectiveReach.discord} Discord DMs, ${effectiveReach.emailBackup} ${emailWord})`)) {
-        return;
-      }
+      setPendingBroadcast({
+        form,
+        message: `Send this broadcast to "${scope}" now? (${effectiveReach.discord} Discord DMs, ${effectiveReach.emailBackup} ${emailWord})`,
+      });
+      return;
     }
     startTransition(() => action(form));
   };
 
   return (
+    <>
+    <ConfirmModal
+      open={pendingBroadcast !== null}
+      title="SEND BROADCAST?"
+      message={pendingBroadcast?.message ?? ""}
+      confirmLabel="SEND NOW"
+      danger={false}
+      onCancel={() => setPendingBroadcast(null)}
+      onConfirm={() => {
+        const f = pendingBroadcast?.form;
+        setPendingBroadcast(null);
+        if (f) startTransition(() => action(f));
+      }}
+    />
     <form onSubmit={onSubmit} className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
@@ -631,5 +647,6 @@ export function BroadcastForm({
       </div>
       <FormResult state={state} />
     </form>
+    </>
   );
 }

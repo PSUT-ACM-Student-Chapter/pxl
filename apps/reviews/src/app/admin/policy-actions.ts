@@ -54,7 +54,13 @@ export async function deleteRoleAction(form: FormData) {
   if (!slug) return;
   const res = await deleteCustomRole(slug);
   if (res.ok) {
-    await audit(asActor("admin", admin), "policy.role.delete", { type: "role", id: slug, label: slug });
+    await audit(asActor("admin", admin), "policy.role.trash", { type: "role", id: slug, label: res.name });
+    const { setUndoToast } = await import("@/lib/undo-toast");
+    await setUndoToast({
+      message: `Moved role "${res.name}" to Trash (kept for 30 days).`,
+      kind: "role",
+      id: slug,
+    });
     revalidatePath("/admin", "layout");
   }
 }

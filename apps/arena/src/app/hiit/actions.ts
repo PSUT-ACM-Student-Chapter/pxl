@@ -106,8 +106,20 @@ export async function deleteEdition(form: FormData) {
   const user = await requireManager();
   const id = uuid.safeParse(form.get("editionId"));
   if (!user || !id.success) return;
-  await db.delete(hiitEditions).where(eq(hiitEditions.id, id.data));
-  await logAdmin(user, "hiit.edition.delete", id.data);
+  const [trashed] = await db
+    .update(hiitEditions)
+    .set({ deletedAt: new Date() })
+    .where(eq(hiitEditions.id, id.data))
+    .returning({ name: hiitEditions.name });
+  if (trashed) {
+    await logAdmin(user, "hiit.edition.trash", id.data, trashed.name);
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    await setArenaUndoToast({
+      message: `Moved HIIT edition "${trashed.name}" to Trash (kept for 30 days).`,
+      kind: "hiit_edition",
+      id: id.data,
+    });
+  }
   refreshHiit();
 }
 
@@ -201,8 +213,20 @@ export async function deleteHiitDay(form: FormData) {
   const user = await requireManager();
   const dayId = uuid.safeParse(form.get("dayId"));
   if (!user || !dayId.success) return;
-  await db.delete(hiitDays).where(eq(hiitDays.id, dayId.data));
-  await logAdmin(user, "hiit.day.delete", dayId.data);
+  const [trashed] = await db
+    .update(hiitDays)
+    .set({ deletedAt: new Date() })
+    .where(eq(hiitDays.id, dayId.data))
+    .returning({ title: hiitDays.title, dayNumber: hiitDays.dayNumber });
+  if (trashed) {
+    await logAdmin(user, "hiit.day.trash", dayId.data, trashed.title);
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    await setArenaUndoToast({
+      message: `Moved Day ${trashed.dayNumber} ("${trashed.title}") to Trash (kept for 30 days).`,
+      kind: "hiit_day",
+      id: dayId.data,
+    });
+  }
   refreshHiit();
 }
 

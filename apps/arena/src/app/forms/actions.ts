@@ -316,6 +316,12 @@ export async function deleteFormAction(formData: FormData) {
     .returning({ slug: forms.slug, title: forms.title });
   if (trashed) {
     await logAdmin(actor, "form.trash", trashed.slug, trashed.title);
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    await setArenaUndoToast({
+      message: `Moved form "${trashed.title}" to Trash.`,
+      kind: "form",
+      id,
+    });
     revalidatePath("/", "layout");
     revalidatePath("/forms");
     revalidatePath(`/forms/${trashed.slug}`);

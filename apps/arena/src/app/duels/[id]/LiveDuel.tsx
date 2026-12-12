@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { Pxl } from "@/components/Pxl";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import type { DuelView } from "@/lib/duels";
@@ -206,14 +207,16 @@ export function LiveDuel({
 
       <div className="flex flex-wrap justify-center gap-3">
         {view.status === "active" && me && (
-          <form
-            action={actions.resign}
-            onSubmit={(ev) => {
-              if (!confirm(started ? "Resign this duel? It counts as a loss." : "Back out before it starts? (no rating change)")) ev.preventDefault();
-            }}
-          >
+          <form action={actions.resign}>
             {hidden("id", view.id)}
-            <button className="btn btn-danger">{started ? "⚑ RESIGN" : "✕ BACK OUT"}</button>
+            <ConfirmButton
+              title={started ? "RESIGN DUEL?" : "BACK OUT?"}
+              message={started ? "Resign this duel? It counts as a loss." : "Back out before it starts? (no rating change)"}
+              confirmLabel={started ? "RESIGN" : "BACK OUT"}
+              className="btn btn-danger"
+            >
+              {started ? "⚑ RESIGN" : "✕ BACK OUT"}
+            </ConfirmButton>
           </form>
         )}
         {view.status !== "active" && view.status !== "pending" && (

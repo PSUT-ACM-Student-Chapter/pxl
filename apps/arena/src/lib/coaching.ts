@@ -1177,8 +1177,8 @@ export async function tickGoal(coach: Who, goalId: string, done: boolean): Promi
 
 export async function deleteGoal(coach: Who, goalId: string): Promise<Result> {
   if (!(await goalOfCoach(coach, goalId))) return { error: "Only their current coach can delete goals." };
-  await db.delete(coachGoals).where(eq(coachGoals.id, goalId));
-  return { ok: "Deleted." };
+  await db.update(coachGoals).set({ deletedAt: new Date() }).where(eq(coachGoals.id, goalId));
+  return { ok: "Moved to Trash." };
 }
 
 /**
@@ -1204,7 +1204,7 @@ export async function goals(pairId: string, traineeId: string | null) {
       solvesSince: sql<number>`(select count(*)::int from ${solves} where ${solves.userId} = ${who} and ${solves.solvedAt} >= ${coachGoals.createdAt})`,
     })
     .from(coachGoals)
-    .where(eq(coachGoals.coachingId, pairId))
+    .where(and(eq(coachGoals.coachingId, pairId), isNull(coachGoals.deletedAt)))
     .orderBy(asc(coachGoals.createdAt));
 }
 
@@ -1216,10 +1216,13 @@ export async function addNote(coach: Who, pairId: string, body: string): Promise
 }
 
 export async function deleteNote(coach: Who, noteId: string): Promise<Result> {
-  const [n] = await db.select({ coachingId: coachNotes.coachingId }).from(coachNotes).where(eq(coachNotes.id, noteId));
+  const [n] = await db
+    .select({ coachingId: coachNotes.coachingId })
+    .from(coachNotes)
+    .where(and(eq(coachNotes.id, noteId), isNull(coachNotes.deletedAt)));
   if (!n || !(await pairOfCoach(coach, n.coachingId))) return { error: "Only their current coach can delete notes." };
-  await db.delete(coachNotes).where(eq(coachNotes.id, noteId));
-  return { ok: "Deleted." };
+  await db.update(coachNotes).set({ deletedAt: new Date() }).where(eq(coachNotes.id, noteId));
+  return { ok: "Moved to Trash." };
 }
 
 /**
@@ -1229,7 +1232,11 @@ export async function deleteNote(coach: Who, noteId: string): Promise<Result> {
  */
 export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coachingAccess>>>, pairId: string) {
   if (access.role === "self" || !access.pairs.some((p) => p.id === pairId)) return null;
-  return db.select().from(coachNotes).where(eq(coachNotes.coachingId, pairId)).orderBy(desc(coachNotes.createdAt));
+  return db
+    .select()
+    .from(coachNotes)
+    .where(and(eq(coachNotes.coachingId, pairId), isNull(coachNotes.deletedAt)))
+    .orderBy(desc(coachNotes.createdAt));
 }
 
 /** Everything the tracker's numbers come from: every solve (for coach-stats' activity and block reports) and the rating history. */

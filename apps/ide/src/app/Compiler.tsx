@@ -48,14 +48,22 @@ import {
 import { parseDiagnostics, type Diagnostic } from "@/lib/ide-diagnostics";
 import { decodeShare, encodeShare } from "@/lib/share";
 import {
+  MAX_TRASH,
+  TRASH_STORAGE_KEY,
+  TRASH_TTL_DAYS,
   defaultStarterFor,
   moveFileInList,
   normalizeFolder,
   parseStoredTemplates,
+  parseStoredTrash,
   renameFolderPath,
   type IdeFile,
   type IdeTemplate,
-  type TrashedFile,
+  type TrashItem,
+  type TrashedFileItem,
+  type TrashedFolderItem,
+  type TrashedRoomItem,
+  type TrashedTemplateItem,
 } from "@/lib/workspace";
 
 const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
@@ -73,13 +81,10 @@ const ARENA_ORIGIN = arenaOriginFromRunUrl(RUN_URL);
 const STORE = "pxl-ide:files";
 const FOLDERS_STORE = "pxl-ide:folders";
 const OPEN_TABS_STORE = "pxl-ide:open-tabs";
-const TRASH = "pxl-ide:trash";
+const TRASH = TRASH_STORAGE_KEY;
 const ACTIVE = "pxl-ide:active";
 const CUSTOM_TEMPLATES = "pxl-ide:templates";
 const MAX_FILES = 30;
-const MAX_TRASH = 20;
-const TRASH_TTL_DAYS = 30;
-const TRASH_TTL_MS = TRASH_TTL_DAYS * 86_400_000;
 const PANEL = "pxl-ide:panel";
 const EXPLORER_WIDTH = "pxl-ide:explorer-width";
 const EXPLORER_OPEN = "pxl-ide:explorer-open";
@@ -130,13 +135,9 @@ function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: strin
   }
 }
 
-function loadTrash(now = Date.now()): TrashedFile[] {
+function loadTrash(now = Date.now()): TrashItem[] {
   try {
-    const list = JSON.parse(localStorage.getItem(TRASH) ?? "[]") as TrashedFile[] | null;
-    if (!Array.isArray(list)) return [];
-    return list
-      .filter((f) => f && typeof f.id === "string" && isLanguage(f.language) && typeof f.deletedAt === "number" && now - f.deletedAt < TRASH_TTL_MS)
-      .slice(0, MAX_TRASH);
+    return parseStoredTrash(localStorage.getItem(TRASH), now);
   } catch {
     return [];
   }
@@ -159,7 +160,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [files, setFiles] = useState<IdeFile[]>(() => [blank()]);
   const [folders, setFolders] = useState<string[]>([]);
   const [openTabs, setOpenTabs] = useState<string[]>(() => [files[0].id]);
-  const [trash, setTrash] = useState<TrashedFile[]>([]);
+  const [trash, setTrash] = useState<TrashItem[]>([]);
   const [templates, setTemplates] = useState<IdeTemplate[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => files[0].id);
   const [ready, setReady] = useState(false);
@@ -173,6 +174,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [note, setNote] = useState<{ text: string; undoId?: string } | null>(null);
   const [pendingReset, setPendingReset] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<IdeFile | null>(null);
+  const [pendingDeleteFolder, setPendingDeleteFolder] = useState<string | null>(null);
+  const [trashFilter, setTrashFilter] = useState<"all" | TrashItem["kind"]>("all");
+  const [restoringRoomId, setRestoringRoomId] = useState<string | null>(null);
   const [autoTimer, setAutoTimer] = useState(false);
   const [timerStart, setTimerStart] = useState(0);
   const [timerPrompt, setTimerPrompt] = useState<string | null>(null);
@@ -215,10 +219,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const cloudHydratedForRef = useRef<string | null>(null);
   const cloudVersionRef = useRef<number | undefined>(undefined);
   const lastSyncedFpRef = useRef<string>("");
-  const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[] }>({
+  const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] }>({
     files,
     folders,
     templates,
+    trash,
   });
 
   useEffect(() => {
@@ -227,16 +232,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, [activeContest, arenaToken]);
 
   useEffect(() => {
-    latestWorkspaceRef.current = { files, folders, templates };
-  }, [files, folders, templates]);
+    latestWorkspaceRef.current = { files, folders, templates, trash };
+  }, [files, folders, templates, trash]);
 
   const pushCloudWorkspace = useCallback(
     async (
       token: string,
-      snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[] },
+      snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] },
       keepalive = false,
     ): Promise<void> => {
-      const fp = workspaceFingerprint(snapshot.files, snapshot.folders, snapshot.templates);
+      const fp = workspaceFingerprint(snapshot.files, snapshot.folders, snapshot.templates, snapshot.trash);
       if (fp === lastSyncedFpRef.current) return;
       if (!keepalive) setSyncStatus("saving");
       try {
@@ -251,6 +256,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             files: snapshot.files,
             folders: snapshot.folders,
             templates: snapshot.templates,
+            trash: snapshot.trash,
             ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
           }),
         });
@@ -262,6 +268,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setFiles(merged.files);
             setFolders(merged.folders);
             setTemplates(merged.templates);
+            setTrash(merged.trash);
             lastSyncedFpRef.current = "";
             if (!keepalive) {
               await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
@@ -274,6 +281,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   files: merged.files,
                   folders: merged.folders,
                   templates: merged.templates,
+                  trash: merged.trash,
                   expectedVersion: cloudVersionRef.current,
                 }),
               })
@@ -281,7 +289,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   if (retryRes.ok) {
                     const retryData = (await retryRes.json().catch(() => null)) as { version?: number } | null;
                     if (typeof retryData?.version === "number") cloudVersionRef.current = retryData.version;
-                    lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+                    lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates, merged.trash);
                     setSyncStatus("synced");
                   } else {
                     setSyncStatus("offline");
@@ -336,6 +344,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           setFiles(merged.files);
           setFolders(merged.folders);
           setTemplates(merged.templates);
+          setTrash(merged.trash);
           setOpenTabs((prev) => {
             const valid = prev.filter((id) => merged.files.some((f) => f.id === id));
             return valid.length ? valid : merged.files[0] ? [merged.files[0].id] : [];
@@ -348,9 +357,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               files: merged.files,
               folders: merged.folders,
               templates: merged.templates,
+              trash: merged.trash,
             });
           } else {
-            lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+            lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates, merged.trash);
             setSyncStatus("synced");
           }
         } catch {
@@ -365,15 +375,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
   }, [ready, arenaUser, arenaToken, pushCloudWorkspace]);
 
-  // Debounced auto-save to Arena cloud whenever files, folders, or templates change while signed in.
+  // Debounced auto-save to Arena cloud whenever files, folders, templates, or trash change while signed in.
   useEffect(() => {
     if (!ready || !arenaUser || !arenaToken) return;
     if (cloudHydratedForRef.current !== arenaUser.id) return;
-    const fp = workspaceFingerprint(files, folders, templates);
+    const fp = workspaceFingerprint(files, folders, templates, trash);
     if (fp === lastSyncedFpRef.current) return;
 
     const token = arenaToken;
-    const snapshot = { files, folders, templates };
+    const snapshot = { files, folders, templates, trash };
     const timer = setTimeout(() => {
       void pushCloudWorkspace(token, snapshot);
     }, 1500);
@@ -387,7 +397,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       clearTimeout(timer);
       window.removeEventListener("pagehide", flush);
     };
-  }, [ready, arenaUser, arenaToken, files, folders, templates, pushCloudWorkspace]);
+  }, [ready, arenaUser, arenaToken, files, folders, templates, trash, pushCloudWorkspace]);
 
   const file = useMemo(() => (activeId ? files.find((f) => f.id === activeId) ?? null : null), [files, activeId]);
   useEffect(() => {
@@ -950,18 +960,57 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setFolders(res.folders);
   };
 
+  const moveFolderToTrash = (path: string) => {
+    const clean = normalizeFolder(path);
+    if (!clean) return;
+    const isInside = (p: string | undefined) => {
+      const nf = normalizeFolder(p);
+      return nf === clean || Boolean(nf?.startsWith(`${clean}/`));
+    };
+    const folderFiles = files.filter((f) => isInside(f.folder));
+    const nestedSubfolders = folders.filter((p) => p.startsWith(`${clean}/`));
+    const trashed: TrashedFolderItem = {
+      kind: "folder",
+      id: `folder-${newId()}`,
+      path: clean,
+      ...(nestedSubfolders.length > 0 ? { subfolders: nestedSubfolders } : {}),
+      files: folderFiles,
+      deletedAt: Date.now(),
+    };
+    setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
+
+    const removedIds = new Set(folderFiles.map((f) => f.id));
+    const rest = files.filter((f) => !removedIds.has(f.id));
+    const fallbackLang = folderFiles[0]?.language ?? file?.language ?? "cpp";
+    const next = rest.length ? rest : [blank(fallbackLang, "main", starterFor(fallbackLang))];
+    setFiles(next);
+    setFolders((prev) => prev.filter((p) => p !== clean && !p.startsWith(`${clean}/`)));
+    setOpenTabs((tabs) => {
+      const filtered = tabs.filter((id) => !removedIds.has(id));
+      if (rest.length === 0) return [next[0].id];
+      return filtered;
+    });
+    if (activeId && removedIds.has(activeId)) {
+      const nextOpen = openTabs.filter((id) => !removedIds.has(id));
+      setActiveId(nextOpen[0] ?? (rest.length === 0 ? next[0].id : null));
+    }
+    setPendingDeleteFolder(null);
+    const fileLabel = folderFiles.length > 0 ? ` (${folderFiles.length} file${folderFiles.length === 1 ? "" : "s"})` : "";
+    setNote({ text: `Moved folder "${clean}"${fileLabel} to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
+  };
+
   const deleteFolder = (path: string) => {
     const clean = normalizeFolder(path);
     if (!clean) return;
-    setFiles((fs) =>
-      fs.map((f) => {
-        const nf = normalizeFolder(f.folder);
-        if (nf === clean || nf?.startsWith(`${clean}/`)) return { ...f, folder: undefined };
-        return f;
-      }),
-    );
-    setFolders((prev) => prev.filter((p) => p !== clean && !p.startsWith(`${clean}/`)));
-    setNote({ text: `Removed folder "${clean}" (its files were kept at root).` });
+    const count = files.filter((f) => {
+      const nf = normalizeFolder(f.folder);
+      return nf === clean || nf?.startsWith(`${clean}/`);
+    }).length;
+    if (count > 0) {
+      setPendingDeleteFolder(clean);
+    } else {
+      moveFolderToTrash(clean);
+    }
   };
 
   const moveFile = (fileId: string, targetFolder: string | undefined, beforeFileId?: string | null) => {
@@ -1009,7 +1058,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     });
   };
 
-  const deleteTemplate = (id: string) => setTemplates((prev) => prev.filter((t) => t.id !== id));
+  const deleteTemplate = (id: string) => {
+    const target = templates.find((t) => t.id === id);
+    if (!target) return;
+    const trashed: TrashedTemplateItem = { ...target, kind: "template", deletedAt: Date.now() };
+    setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
+    setTemplates((prev) => prev.filter((t) => t.id !== id));
+    setNote({ text: `Moved template "${target.name}" to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
+  };
 
   const importLocalFile = async (picked: globalThis.File) => {
     if (activeContest) {
@@ -1035,7 +1091,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const removeFile = (target: IdeFile) => {
-    const trashed: TrashedFile = { ...target, deletedAt: Date.now() };
+    const trashed: TrashedFileItem = { ...target, kind: "file", deletedAt: Date.now() };
     setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
     const rest = files.filter((f) => f.id !== target.id);
     const next = rest.length ? rest : [blank(target.language, "main", starterFor(target.language))];
@@ -1056,14 +1112,120 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const restoreFromTrash = (id: string) => {
     const item = trash.find((t) => t.id === id);
     if (!item) return;
-    if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
-    const { deletedAt: _, ...restoredBase } = item;
-    void _;
-    const restored: IdeFile = files.some((f) => f.id === restoredBase.id) ? { ...restoredBase, id: newId() } : restoredBase;
-    setTrash((t) => t.filter((x) => x.id !== id));
-    setFiles((fs) => [...fs, restored]);
-    openAndSelect(restored.id);
-    setNote({ text: `Restored "${restored.name || "untitled"}".` });
+
+    if (item.kind === "file") {
+      if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
+      const { deletedAt: _d, kind: _k, ...restoredBase } = item;
+      void _d;
+      void _k;
+      const restored: IdeFile = files.some((f) => f.id === restoredBase.id) ? { ...restoredBase, id: newId() } : restoredBase;
+      setTrash((t) => t.filter((x) => x.id !== id));
+      if (restored.folder) {
+        const folderPath = normalizeFolder(restored.folder);
+        if (folderPath) setFolders((prev) => (prev.includes(folderPath) ? prev : [...prev, folderPath]));
+      }
+      setFiles((fs) => [...fs, restored]);
+      openAndSelect(restored.id);
+      setNote({ text: `Restored "${restored.name || "untitled"}".` });
+      return;
+    }
+
+    if (item.kind === "template") {
+      const { deletedAt: _d, kind: _k, ...restoredTpl } = item;
+      void _d;
+      void _k;
+      const hasDefaultForLang = templates.some((t) => t.language === restoredTpl.language && t.isDefault);
+      const nextTpl: IdeTemplate = {
+        ...restoredTpl,
+        id: templates.some((t) => t.id === restoredTpl.id) ? newId() : restoredTpl.id,
+        isDefault: restoredTpl.isDefault && !hasDefaultForLang,
+      };
+      setTrash((t) => t.filter((x) => x.id !== id));
+      setTemplates((prev) => [nextTpl, ...prev].slice(0, 40));
+      setNote({ text: `Restored template "${nextTpl.name}".` });
+      return;
+    }
+
+    if (item.kind === "folder") {
+      if (files.length + item.files.length > MAX_FILES) {
+        return setNote({ text: `Restoring "${item.path}" needs ${item.files.length} file slots (limit is ${MAX_FILES}).` });
+      }
+      const existingIds = new Set(files.map((f) => f.id));
+      const restoredFiles: IdeFile[] = item.files.map((f) => {
+        const fid = existingIds.has(f.id) ? newId() : f.id;
+        existingIds.add(fid);
+        return { ...f, id: fid, folder: normalizeFolder(f.folder) ?? item.path };
+      });
+      const restoredFolders = [item.path, ...(item.subfolders ?? [])];
+      setTrash((t) => t.filter((x) => x.id !== id));
+      setFolders((prev) => Array.from(new Set([...prev, ...restoredFolders])));
+      if (restoredFiles.length > 0) {
+        setFiles((fs) => [...fs, ...restoredFiles]);
+        openAndSelect(restoredFiles[0].id);
+      }
+      setNote({
+        text: `Restored folder "${item.path}"${restoredFiles.length ? ` (${restoredFiles.length} file${restoredFiles.length === 1 ? "" : "s"})` : ""}.`,
+      });
+      return;
+    }
+
+    if (item.kind === "room") {
+      if (files.length + item.files.length > MAX_FILES) {
+        return setNote({ text: `Importing "${item.title}" needs ${item.files.length} file slots (limit is ${MAX_FILES}).` });
+      }
+      const targetFolder = normalizeFolder(`rooms/${item.title}`) ?? "rooms";
+      const existingIds = new Set(files.map((f) => f.id));
+      const importedFiles: IdeFile[] = item.files.map((f) => {
+        const fid = existingIds.has(f.id) ? newId() : f.id;
+        existingIds.add(fid);
+        return { ...f, id: fid, folder: targetFolder };
+      });
+      setTrash((t) => t.filter((x) => x.id !== id));
+      setFolders((prev) => (prev.includes(targetFolder) ? prev : [...prev, targetFolder]));
+      if (importedFiles.length > 0) {
+        setFiles((fs) => [...fs, ...importedFiles]);
+        openAndSelect(importedFiles[0].id);
+      }
+      setNote({ text: `Imported ${importedFiles.length} file${importedFiles.length === 1 ? "" : "s"} from "${item.title}" into "${targetFolder}".` });
+    }
+  };
+
+  const reopenTrashedRoom = async (item: TrashedRoomItem) => {
+    if (restoringRoomId) return;
+    setRestoringRoomId(item.id);
+    try {
+      const ownerName = arenaUser?.name || arenaUser?.handle || "Host";
+      const ownerArena = arenaUser?.handle
+        ? { handle: arenaUser.handle, kind: null, profileUrl: `${ARENA_ORIGIN}/u/${encodeURIComponent(arenaUser.handle)}` }
+        : undefined;
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: item.title,
+          ownerName,
+          ownerArena,
+          joinMode: "open",
+          defaultRole: "editor",
+          files: item.files.length > 0 ? item.files : undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { id?: string; ownerToken?: string; error?: string };
+      if (!res.ok || !data.id || !data.ownerToken) {
+        setNote({ text: data.error || "Could not reopen live room." });
+        setRestoringRoomId(null);
+        return;
+      }
+      try {
+        localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
+      } catch {}
+      setTrash((t) => t.filter((x) => x.id !== item.id));
+      setShowTrash(false);
+      router.push(`/r/${data.id}`);
+    } catch {
+      setNote({ text: "Could not reach the server to reopen room." });
+      setRestoringRoomId(null);
+    }
   };
 
   const purgeFromTrash = (id: string) => setTrash((t) => t.filter((x) => x.id !== id));
@@ -1567,7 +1729,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
       {showTrash && (
         <div role="dialog" aria-modal="true" aria-label="Trash" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setShowTrash(false)}>
-          <div className="max-h-[80dvh] w-full max-w-md overflow-y-auto border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[80dvh] w-full max-w-lg overflow-y-auto border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between gap-2 border-b-2 border-line/30 pb-2">
               <h2 className="font-pixel text-[10px] tracking-widest">TRASH ({trash.length})</h2>
               <div className="flex items-center gap-3 font-mono text-xs">
@@ -1581,25 +1743,124 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 </button>
               </div>
             </div>
-            <p className="pt-2 text-xs text-ink/70">Deleted files are kept for {TRASH_TTL_DAYS} days, then cleared automatically.</p>
-            {trash.length === 0 ? (
-              <p className="py-6 text-center font-mono text-sm text-ink/70">Trash is empty.</p>
-            ) : (
-              <ul className="divide-y divide-line/20 pt-2">
-                {trash.map((t) => (
-                  <li key={t.id} className="flex items-center gap-2 py-2 font-mono text-sm">
-                    <span className="w-8 shrink-0 font-term text-base text-acm">{langShort(t.language)}</span>
-                    <span className="min-w-0 flex-1 truncate">{t.name || "untitled"}</span>
-                    <button type="button" onClick={() => restoreFromTrash(t.id)} className="border-2 border-line bg-surface px-2 py-0.5 text-xs hover:bg-acm hover:text-white">
-                      restore
-                    </button>
-                    <button type="button" onClick={() => purgeFromTrash(t.id)} className="px-1 text-xs text-signal hover:underline" aria-label={`Delete ${t.name || "untitled"} forever`}>
-                      ✕
-                    </button>
-                  </li>
+            <p className="pt-2 text-xs text-ink/70">
+              Deleted files, folders, templates, and closed live rooms are kept for {TRASH_TTL_DAYS} days, then cleared automatically.
+              {arenaUser ? " Synced to your Arena account." : ""}
+            </p>
+            {trash.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1 font-mono text-[11px]">
+                {(
+                  [
+                    ["all", `All (${trash.length})`],
+                    ["file", `Files (${trash.filter((t) => t.kind === "file").length})`],
+                    ["folder", `Folders (${trash.filter((t) => t.kind === "folder").length})`],
+                    ["template", `Templates (${trash.filter((t) => t.kind === "template").length})`],
+                    ["room", `Live Rooms (${trash.filter((t) => t.kind === "room").length})`],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setTrashFilter(k)}
+                    className={`border px-1.5 py-0.5 ${
+                      trashFilter === k ? "border-line bg-navy text-paper" : "border-line/30 bg-surface text-ink/75 hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </button>
                 ))}
-              </ul>
+              </div>
             )}
+            {(() => {
+              const visibleTrash = trashFilter === "all" ? trash : trash.filter((t) => t.kind === trashFilter);
+              if (visibleTrash.length === 0) {
+                return (
+                  <p className="py-6 text-center font-mono text-sm text-ink/70">
+                    {trash.length === 0 ? "Trash is empty." : "No items in this category."}
+                  </p>
+                );
+              }
+              return (
+                <ul className="divide-y divide-line/20 pt-2">
+                  {visibleTrash.map((t) => {
+                    const badge =
+                      t.kind === "file"
+                        ? langShort(t.language)
+                        : t.kind === "template"
+                          ? `TPL·${langShort(t.language)}`
+                          : t.kind === "folder"
+                            ? "DIR"
+                            : "LIVE";
+                    const title =
+                      t.kind === "file"
+                        ? t.name || "untitled"
+                        : t.kind === "template"
+                          ? t.name
+                          : t.kind === "folder"
+                            ? t.path
+                            : t.title;
+                    const subtitle =
+                      t.kind === "file"
+                        ? t.folder
+                          ? `in ${t.folder}`
+                          : null
+                        : t.kind === "folder"
+                          ? `${t.files.length} file${t.files.length === 1 ? "" : "s"}`
+                          : t.kind === "template"
+                            ? t.isDefault
+                              ? "default starter"
+                              : "template"
+                            : `${t.files.length} file${t.files.length === 1 ? "" : "s"}`;
+                    return (
+                      <li key={t.id} className="flex items-center gap-2 py-2 font-mono text-sm">
+                        <span className="shrink-0 bg-acm/15 px-1.5 py-0.5 text-[10px] font-bold text-acm">{badge}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{title}</span>
+                          {subtitle && <span className="block truncate text-[11px] text-ink/60">{subtitle}</span>}
+                        </span>
+                        {t.kind === "room" ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={restoringRoomId === t.id}
+                              onClick={() => void reopenTrashedRoom(t)}
+                              className="border-2 border-line bg-acm px-2 py-0.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50"
+                              title="Create a fresh Live Room with these files"
+                            >
+                              {restoringRoomId === t.id ? "opening…" : "reopen"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => restoreFromTrash(t.id)}
+                              className="border-2 border-line bg-surface px-2 py-0.5 text-xs hover:bg-acm hover:text-white"
+                              title="Import these files into your local IDE"
+                            >
+                              import
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => restoreFromTrash(t.id)}
+                            className="border-2 border-line bg-surface px-2 py-0.5 text-xs hover:bg-acm hover:text-white"
+                          >
+                            restore
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => purgeFromTrash(t.id)}
+                          className="px-1 text-xs text-signal hover:underline"
+                          aria-label={`Delete ${title} forever`}
+                        >
+                          ✕
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -1622,6 +1883,33 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 type="button"
                 autoFocus
                 onClick={() => removeFile(pendingDelete)}
+                className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
+              >
+                Move to trash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteFolder && (
+        <div role="dialog" aria-modal="true" aria-label="Move folder to trash" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setPendingDeleteFolder(null)}>
+          <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-pixel text-[10px] tracking-widest text-title">MOVE FOLDER TO TRASH?</h2>
+            <p className="mt-3 text-sm leading-relaxed">
+              Move folder <strong className="font-mono">&ldquo;{pendingDeleteFolder}&rdquo;</strong> and all files inside it to Trash?
+            </p>
+            <p className="mt-1.5 text-xs text-ink/75">
+              You can restore the folder and its files together anytime from <strong>Trash</strong>.
+            </p>
+            <div className="mt-4 flex items-center justify-end gap-2 font-mono text-xs">
+              <button type="button" onClick={() => setPendingDeleteFolder(null)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => moveFolderToTrash(pendingDeleteFolder)}
                 className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
               >
                 Move to trash

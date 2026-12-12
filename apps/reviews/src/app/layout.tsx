@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { LookFx } from "@/components/LookFx";
+import { UndoToast } from "@/components/UndoToast";
+import { readUndoToast } from "@/lib/undo-toast";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -13,7 +15,8 @@ export const metadata: Metadata = {
   description: "Anonymous lecture reviews for the PSUT ACM Student Chapter problem-solving trainings.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const initialToast = await readUndoToast();
   return (
     <html lang="en" className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}>
       <body className="flex min-h-full flex-col font-sans antialiased">
@@ -38,6 +41,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           &gt; reviews are anonymous. no names, no emails, no IPs stored.<span className="blink">_</span>{" "}
           <Link href="/privacy" className="underline hover:text-paper">privacy</Link>
         </footer>
+        <UndoToast initial={initialToast} />
         <LookFx />
       </body>
     </html>

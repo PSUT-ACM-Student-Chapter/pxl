@@ -402,7 +402,11 @@ export async function deleteGoalAction(form: FormData) {
   const me = await requireMember();
   const id = uuid.safeParse(form.get("goal"));
   if (!id.success) return;
-  await deleteGoal(me, id.data);
+  const r = await deleteGoal(me, id.data);
+  if ("ok" in r) {
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    await setArenaUndoToast({ message: "Moved goal to Trash (kept for 30 days).", kind: "coach_goal", id: id.data });
+  }
   refresh();
 }
 
@@ -421,7 +425,11 @@ export async function deleteNoteAction(form: FormData) {
   const me = await requireMember();
   const id = uuid.safeParse(form.get("note"));
   if (!id.success) return;
-  await deleteNote(me, id.data);
+  const r = await deleteNote(me, id.data);
+  if ("ok" in r) {
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    await setArenaUndoToast({ message: "Moved coach note to Trash (kept for 30 days).", kind: "coach_note", id: id.data });
+  }
   refresh();
 }
 
@@ -445,7 +453,11 @@ export async function deleteTraineeNoteAction(form: FormData) {
   const me = await requireMember();
   const id = uuid.safeParse(form.get("note"));
   if (!id.success) return;
-  await deleteTraineeNote(me, id.data);
+  const r = await deleteTraineeNote(me, id.data);
+  if ("ok" in r) {
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    await setArenaUndoToast({ message: "Moved notebook note to Trash (kept for 30 days).", kind: "trainee_note", id: id.data });
+  }
   refresh();
 }
 
@@ -495,7 +507,11 @@ export async function deleteChartAction(form: FormData) {
   const me = await requireMember();
   const id = uuid.safeParse(form.get("chart"));
   if (!id.success) return;
-  await deleteChart(me, id.data);
+  const r = await deleteChart(me, id.data);
+  if ("ok" in r) {
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    await setArenaUndoToast({ message: "Moved chart to Trash (kept for 30 days).", kind: "coach_chart", id: id.data });
+  }
   refresh();
 }
 
@@ -572,7 +588,11 @@ export async function deleteTopicAction(form: FormData) {
   const me = await requireMember();
   const id = uuid.safeParse(form.get("topic"));
   if (!id.success) return;
-  await deleteTopic(me, id.data);
+  const r = await deleteTopic(me, id.data);
+  if ("ok" in r) {
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    await setArenaUndoToast({ message: "Moved topic to Trash (kept for 30 days).", kind: "coach_topic", id: id.data });
+  }
   refresh();
 }
 

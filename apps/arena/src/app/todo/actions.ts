@@ -135,8 +135,14 @@ export async function tidyAction(form: FormData) {
   if ("error" in who || !p.success) return;
   const { task, block, archived } = p.data;
   if (p.data.delete) {
-    if (task) await deleteTask(who, task);
-    else if (block) await deleteBlock(who, block);
+    const { setArenaUndoToast } = await import("@/lib/undo-toast");
+    if (task) {
+      const removed = await deleteTask(who, task);
+      if (removed) await setArenaUndoToast({ message: `Moved task "${removed.title}" to Trash (kept for 30 days).`, kind: "todo_task", id: task });
+    } else if (block) {
+      const removed = await deleteBlock(who, block);
+      if (removed) await setArenaUndoToast({ message: `Moved block "${removed.name}" to Trash (kept for 30 days).`, kind: "todo_block", id: block });
+    }
   } else if (archived) {
     if (task) await setTaskArchived(who, task, archived === "1");
     else if (block) await setBlockArchived(who, block, archived === "1");

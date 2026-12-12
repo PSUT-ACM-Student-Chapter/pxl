@@ -285,8 +285,8 @@ export function FileExplorer({
             <button
               type="button"
               onClick={() => onDeleteFolder(node.path)}
-              title="Ungroup folder (moves its files to root)"
-              aria-label={`Remove folder ${node.name}`}
+              title="Move folder and its files to trash"
+              aria-label={`Move folder ${node.name} to trash`}
               className="hidden h-5 w-5 items-center justify-center text-ink/50 hover:text-signal group-hover:inline-flex"
             >
               ×
@@ -482,7 +482,7 @@ export function FileExplorer({
                   ? "border-signal bg-signal text-white ring-2 ring-signal/50"
                   : "border-line/40 bg-surface text-ink/85 hover:border-acm hover:text-acm"
               }`}
-              aria-label={`Open trash (${trashCount} deleted files)`}
+              aria-label={`Open trash (${trashCount} deleted item${trashCount === 1 ? "" : "s"})`}
               title="View trash, or drag any file here to move it to trash"
             >
               <span>🗑</span>
@@ -582,8 +582,8 @@ export function FileExplorer({
                       type="button"
                       onClick={() => onDeleteTemplate(t.id)}
                       className="ml-auto px-1 text-ink/50 hover:text-signal"
-                      aria-label={`Delete template ${t.name}`}
-                      title="Delete template"
+                      aria-label={`Move template ${t.name} to trash`}
+                      title="Move template to trash"
                     >
                       ✕
                     </button>

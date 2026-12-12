@@ -16,6 +16,8 @@ import { MoreSheet } from "@/components/nav/MoreSheet";
 import { NotificationBell } from "@/components/nav/NotificationBell";
 import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
+import { UndoToast } from "@/components/UndoToast";
+import { readArenaUndoToast } from "@/lib/undo-toast";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { TestModeBanner } from "@/components/TestModeBanner";
 import { getAnnouncement } from "@/lib/admin";
@@ -443,6 +445,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         />
         <MoreSheet groups={groups} account={account} theme={theme} />
         <CommandPalette pages={searchEntries(viewer)} />
+        <UndoToast initial={await readArenaUndoToast()} />
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
         {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}

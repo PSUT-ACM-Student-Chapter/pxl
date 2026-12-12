@@ -1,6 +1,7 @@
 "use client";
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
+import { ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
@@ -295,6 +296,9 @@ export function ItemForm({
     return () => clearTimeout(t);
   }, [initialStatus]);
 
+  const [pendingTplApply, setPendingTplApply] = useState<{ label: string; body: string } | null>(null);
+  const [pendingTplDelete, setPendingTplDelete] = useState<SavedTemplate | null>(null);
+
   const showDiscordCheck = !initial && discord && ((kind === "lecture" && status !== "draft") || kind === "announcement");
 
   return (
@@ -450,11 +454,8 @@ export function ItemForm({
                   key={tpl.id}
                   type="button"
                   onClick={() => {
-                    if (!body.trim() || confirm(`Replace current notes with "${tpl.label}" template? (Cancel to append instead)`)) {
-                      setBody(tpl.body);
-                    } else {
-                      setBody((prev) => `${prev.trimEnd()}\n\n${tpl.body}`);
-                    }
+                    if (!body.trim()) setBody(tpl.body);
+                    else setPendingTplApply({ label: tpl.label, body: tpl.body });
                   }}
                   className="cursor-pointer border-2 border-line bg-surface px-2.5 py-0.5 text-xs font-semibold hover:bg-sky/50"
                 >
@@ -470,11 +471,8 @@ export function ItemForm({
                       type="button"
                       title={`${tpl.shared ? "Shared with all trainers" : "Private template"} · by ${tpl.authorLabel}`}
                       onClick={() => {
-                        if (!body.trim() || confirm(`Replace current notes with "${tpl.name}" template? (Cancel to append instead)`)) {
-                          setBody(tpl.body);
-                        } else {
-                          setBody((prev) => `${prev.trimEnd()}\n\n${tpl.body}`);
-                        }
+                        if (!body.trim()) setBody(tpl.body);
+                        else setPendingTplApply({ label: tpl.name, body: tpl.body });
                       }}
                       className="cursor-pointer px-2 py-0.5 text-xs font-semibold hover:bg-phosphor/50"
                     >
@@ -501,32 +499,68 @@ export function ItemForm({
                         </button>
                         <button
                           type="button"
-                          title={`Delete template "${tpl.name}"`}
-                          onClick={async () => {
-                            if (!confirm(`Delete template "${tpl.name}"?`)) return;
-                            const res = await deleteTrackTemplate({ track, semester, templateId: tpl.id });
-                            if (res.ok) {
-                              setCustomTemplates((prev) => prev.filter((x) => x.id !== tpl.id));
-                              if (editingTplId === tpl.id) {
-                                setEditingTplId(null);
-                                if (draftBodyBackup !== null) {
-                                  setBody(draftBodyBackup);
-                                  setDraftBodyBackup(null);
-                                }
-                              }
-                              setTplMsg(`Deleted "${tpl.name}".`);
-                            } else if (res.error) {
-                              setTplMsg(res.error);
-                            }
-                          }}
+                          title={`Move template "${tpl.name}" to Trash`}
+                          onClick={() => setPendingTplDelete(tpl)}
                           className="cursor-pointer border-l border-line px-1.5 text-xs text-signal hover:bg-signal hover:text-white"
                         >
-                          ×
+                          ✕
                         </button>
                       </>
                     )}
                   </span>
                 ))}
+              <ConfirmModal
+                open={pendingTplApply !== null}
+                title="APPLY TEMPLATE"
+                message={
+                  pendingTplApply
+                    ? `Replace current notes with "${pendingTplApply.label}"? Choose "APPEND INSTEAD" to keep existing notes and add the template below.`
+                    : ""
+                }
+                confirmLabel="REPLACE NOTES"
+                cancelLabel="APPEND INSTEAD"
+                danger={false}
+                onConfirm={() => {
+                  if (pendingTplApply) setBody(pendingTplApply.body);
+                  setPendingTplApply(null);
+                }}
+                onCancel={() => {
+                  if (pendingTplApply) setBody((prev) => `${prev.trimEnd()}\n\n${pendingTplApply.body}`);
+                  setPendingTplApply(null);
+                }}
+              />
+              <ConfirmModal
+                open={pendingTplDelete !== null}
+                title="MOVE TEMPLATE TO TRASH?"
+                message={
+                  pendingTplDelete
+                    ? `Move template "${pendingTplDelete.name}" to Trash? You can restore it for 30 days.`
+                    : ""
+                }
+                confirmLabel="MOVE TO TRASH"
+                onCancel={() => setPendingTplDelete(null)}
+                onConfirm={() => {
+                  const target = pendingTplDelete;
+                  setPendingTplDelete(null);
+                  if (!target) return;
+                  void (async () => {
+                    const res = await deleteTrackTemplate({ track, semester, templateId: target.id });
+                    if (res.ok) {
+                      setCustomTemplates((prev) => prev.filter((x) => x.id !== target.id));
+                      if (editingTplId === target.id) {
+                        setEditingTplId(null);
+                        if (draftBodyBackup !== null) {
+                          setBody(draftBodyBackup);
+                          setDraftBodyBackup(null);
+                        }
+                      }
+                      setTplMsg(`Moved "${target.name}" to Trash.`);
+                    } else if (res.error) {
+                      setTplMsg(res.error);
+                    }
+                  })();
+                }}
+              />
 
               <button
                 type="button"

@@ -1,6 +1,6 @@
 "use server";
 
-import { and, count, eq, gt, ne, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -231,10 +231,25 @@ export async function deleteTrainer(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
   if (await interceptTestAdmin(me, "admin", "trainer.delete", `Simulated deleting trainer ${id}`, { id })) return;
-  const [{ n }] = await db.select({ n: count() }).from(lectures).where(eq(lectures.trainerId, id));
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(lectures)
+    .where(and(eq(lectures.trainerId, id), isNull(lectures.deletedAt)));
   if (n > 0) throw new Error("This trainer has lectures. Deactivate them instead of deleting.");
-  const [removed] = await db.delete(trainers).where(eq(trainers.id, id)).returning({ name: trainers.name });
-  if (removed) await audit(asActor("admin", me), "trainer.delete", { type: "trainer", id, label: removed.name, trainerId: id });
+  const [removed] = await db
+    .update(trainers)
+    .set({ deletedAt: new Date(), active: false })
+    .where(and(eq(trainers.id, id), isNull(trainers.deletedAt)))
+    .returning({ name: trainers.name });
+  if (removed) {
+    await audit(asActor("admin", me), "trainer.trash", { type: "trainer", id, label: removed.name, trainerId: id });
+    const { setUndoToast } = await import("@/lib/undo-toast");
+    await setUndoToast({
+      message: `Moved trainer "${removed.name}" to Trash (kept for 30 days).`,
+      kind: "trainer",
+      id,
+    });
+  }
   redirect("/admin");
 }
 
@@ -327,18 +342,28 @@ export async function deleteReview(formData: FormData) {
     .select({ lectureId: reviews.lectureId, title: lectures.title, trainerId: lectures.trainerId })
     .from(reviews)
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
-    .where(eq(reviews.id, id));
+    .where(and(eq(reviews.id, id), isNull(reviews.deletedAt)));
   if (!before) return;
   await db.transaction(async (tx) => {
-    const deleted = await tx.delete(reviews).where(eq(reviews.id, id)).returning({ id: reviews.id });
-    if (deleted.length) {
+    const trashed = await tx
+      .update(reviews)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(reviews.id, id), isNull(reviews.deletedAt)))
+      .returning({ id: reviews.id });
+    if (trashed.length) {
       await tx
         .update(lectures)
         .set({ reviewCount: sql`greatest(0, ${lectures.reviewCount} - 1)` })
         .where(eq(lectures.id, before.lectureId));
     }
   });
-  await audit(asActor("admin", me), "review.delete", { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
+  await audit(asActor("admin", me), "review.trash", { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
+  const { setUndoToast } = await import("@/lib/undo-toast");
+  await setUndoToast({
+    message: `Moved review on "${before.title}" to Trash (kept for 30 days).`,
+    kind: "review",
+    id,
+  });
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath(`/trainer/lectures/${before.lectureId}`);
   revalidatePath("/admin", "layout");

@@ -361,8 +361,14 @@ export async function deleteItem(form: FormData) {
       return;
     }
   }
-  await db.delete(trackItems).where(eq(trackItems.id, item.id));
-  if (!isTestUser(ctx.user)) await logAdmin(ctx.user, "training.delete", ctx.track.slug, item.title);
+  await db.update(trackItems).set({ deletedAt: new Date(), updatedAt: new Date() }).where(eq(trackItems.id, item.id));
+  if (!isTestUser(ctx.user)) await logAdmin(ctx.user, "training.trash", ctx.track.slug, item.title);
+  const { setArenaUndoToast } = await import("@/lib/undo-toast");
+  await setArenaUndoToast({
+    message: `Moved "${item.title}" to Trash (kept for 30 days).`,
+    kind: "track_item",
+    id: item.id,
+  });
   refresh(ctx.track.slug, item.id);
 }
 
@@ -914,8 +920,14 @@ export async function deleteTrackTemplate(input: {
     return { ok: false, error: "Only the creator or an admin can delete this template." };
   }
 
-  await db.delete(trackTemplates).where(eq(trackTemplates.id, tpl.id));
-  await logAdmin(ctx.user, "training.template.delete", ctx.track.slug, tpl.name);
+  await db.update(trackTemplates).set({ deletedAt: new Date(), updatedAt: new Date() }).where(eq(trackTemplates.id, tpl.id));
+  await logAdmin(ctx.user, "training.template.trash", ctx.track.slug, tpl.name);
+  const { setArenaUndoToast } = await import("@/lib/undo-toast");
+  await setArenaUndoToast({
+    message: `Moved template "${tpl.name}" to Trash (kept for 30 days).`,
+    kind: "track_template",
+    id: tpl.id,
+  });
   refresh(ctx.track.slug);
   return { ok: true };
 }
