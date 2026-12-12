@@ -14,6 +14,7 @@ import {
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
+import { CollapsibleHubFallback } from "./CollapsibleHubFallback";
 import { ContestHubClient } from "./ContestHubClient";
 
 export const metadata: Metadata = { title: "ICPC Contest · PXL Arena" };
@@ -228,31 +229,34 @@ export default async function IcpcContestHubPage({
               : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
           </p>
         </div>
-      ) : (
-        <ContestHubClient
-          slug={contest.slug}
-          idePolicy={contest.idePolicy}
-          contestStatus={effective.status}
-          initialFrozen={effective.isEffectivelyFrozen}
-          initialAnnouncements={contest.announcements ?? []}
-          initialUpsolving={initialUpsolving}
-          isStaff={effectiveStaff}
-          canSubmit={Boolean(activeTeam)}
-          blockPostAcSubmissions={contest.blockPostAcSubmissions}
-          problems={problems.map((p, idx) => ({
-            id: p.id,
-            letter: p.letter,
-            title: p.title,
-            balloonColor: p.balloonColor,
-            balloonLabel: p.balloonLabel,
-            timeLimitMs: p.timeLimitMs,
-            memoryLimitMb: p.memoryLimitMb,
-            sampleCount: p.samples.length,
-            hasStatementPdf: Boolean(p.statementPath),
-            hasStatementText: Boolean(statementAvail[idx]),
-          }))}
-        />
-      )}
+      ) : (() => {
+        const hub = (
+          <ContestHubClient
+            slug={contest.slug}
+            idePolicy={contest.idePolicy}
+            contestStatus={effective.status}
+            initialFrozen={effective.isEffectivelyFrozen}
+            initialAnnouncements={contest.announcements ?? []}
+            initialUpsolving={initialUpsolving}
+            isStaff={effectiveStaff}
+            canSubmit={Boolean(activeTeam)}
+            blockPostAcSubmissions={contest.blockPostAcSubmissions}
+            problems={problems.map((p, idx) => ({
+              id: p.id,
+              letter: p.letter,
+              title: p.title,
+              balloonColor: p.balloonColor,
+              balloonLabel: p.balloonLabel,
+              timeLimitMs: p.timeLimitMs,
+              memoryLimitMb: p.memoryLimitMb,
+              sampleCount: p.samples.length,
+              hasStatementPdf: Boolean(p.statementPath),
+              hasStatementText: Boolean(statementAvail[idx]),
+            }))}
+          />
+        );
+        return showStrictIdeHero ? <CollapsibleHubFallback>{hub}</CollapsibleHubFallback> : hub;
+      })()}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import { findSessionForTarget } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
 import { blindHourKvKey, evaluateBlindHourState, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
+import { listContestAuditLog } from "@/lib/icpc-control-plane";
 import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
 import { parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
@@ -228,7 +229,7 @@ export default async function IcpcAdminStudioPage({
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
   ]);
-  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving, rawCeremony, rawBlindHour] =
+  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving, rawCeremony, rawBlindHour, auditLog] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
       loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
@@ -237,6 +238,7 @@ export default async function IcpcAdminStudioPage({
       getKv(upsolvingPolicyKvKey(contest.id)),
       getKv(ceremonyConfigKvKey(contest.id)),
       getKv(blindHourKvKey(contest.id)),
+      listContestAuditLog(contest.id, 50).catch(() => []),
     ]);
   const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
   const ceremonyConfig = parseCeremonyConfig(rawCeremony);
@@ -268,6 +270,15 @@ export default async function IcpcAdminStudioPage({
       initialTab={initialTab}
       ceremonyConfig={ceremonyConfig}
       upsolvingPolicy={upsolvingPolicy}
+      auditLog={auditLog.map(({ id, actorName, action, targetType, targetId, summary, createdAt }) => ({
+        id,
+        actorName,
+        action,
+        targetType,
+        targetId,
+        summary,
+        createdAt,
+      }))}
       contest={{
         id: contest.id,
         slug: contest.slug,

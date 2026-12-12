@@ -483,3 +483,29 @@ export async function listSubmissionAuditHistory(
     createdAt: r.createdAt.toISOString(),
   }));
 }
+
+export async function listContestAuditLog(
+  contestId: string,
+  limit = 50,
+): Promise<IcpcAuditEntry[]> {
+  const rows = await db
+    .select({
+      id: icpcJudgeAuditLog.id,
+      actorName: icpcJudgeAuditLog.actorName,
+      action: icpcJudgeAuditLog.action,
+      targetType: icpcJudgeAuditLog.targetType,
+      targetId: icpcJudgeAuditLog.targetId,
+      summary: icpcJudgeAuditLog.summary,
+      details: icpcJudgeAuditLog.details,
+      createdAt: icpcJudgeAuditLog.createdAt,
+    })
+    .from(icpcJudgeAuditLog)
+    .where(eq(icpcJudgeAuditLog.contestId, contestId))
+    .orderBy(desc(icpcJudgeAuditLog.createdAt))
+    .limit(limit);
+
+  return rows.map((r) => ({
+    ...r,
+    createdAt: r.createdAt.toISOString(),
+  }));
+}
