@@ -43,11 +43,11 @@ export async function toggleScoreboardFreezeAction(
   ]);
 
   let djNote = "";
-  if (!freeze && contest.domjudgeContestId) {
+  if (!freeze && approvedAt && contest.domjudgeContestId) {
     const dj = getDomjudgeClient();
     if (dj) {
       try {
-        await dj.thawContestScoreboard(contest.domjudgeContestId);
+        await dj.thawContestScoreboard(contest.domjudgeContestId, approvedAt);
       } catch {
         djNote = " (DOMjudge thaw failed — check Admin Studio)";
       }
