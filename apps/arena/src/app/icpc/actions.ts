@@ -2,7 +2,7 @@
 
 import { randomBytes, randomInt } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, ilike, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   db,
@@ -17,6 +17,7 @@ import {
 } from "@/db";
 import type { IcpcBalloonRules } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
+import { extractStudentIdFromEmail } from "@/lib/form-schema";
 import {
   deleteContestStorageDir,
   deleteProblemStorageDir,
@@ -1643,7 +1644,7 @@ async function insertTeamDrafts(
   contestId: string,
   drafts: ImportedTeamDraft[],
   opts: { usernameMode: "slug" | "prefix"; prefix?: string; labSpecText?: string },
-): Promise<{ createdCount: number; firstTeamId?: string }> {
+): Promise<{ createdCount: number; linkedUserCount: number; firstTeamId?: string }> {
   if (drafts.length > MAX_IMPORT_TEAMS) {
     throw new Error(`Cannot import more than ${MAX_IMPORT_TEAMS} teams at once.`);
   }
@@ -1699,7 +1700,14 @@ async function insertTeamDrafts(
     }
   }
 
-  // Look up existing Arena users by member emails in one case-insensitive batch query.
+  // Look up existing Arena users (non-banned, non-ephemeral test) and already-linked contest users in parallel.
+  const directUserIds = Array.from(
+    new Set(
+      drafts
+        .flatMap((d) => d.members.map((m) => m.userId))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
   const allEmails = Array.from(
     new Set(
       drafts
@@ -1707,14 +1715,83 @@ async function insertTeamDrafts(
         .filter((e): e is string => Boolean(e)),
     ),
   );
-  const matchedUsers =
+  const allStudentIds = Array.from(
+    new Set(
+      drafts
+        .flatMap((d) => d.members.map((m) => m.studentId))
+        .filter((sid): sid is string => Boolean(sid && /^\d{7,10}$/.test(sid))),
+    ),
+  );
+
+  const activeUserFilter = and(eq(users.banned, false), isNull(users.testExpiresAt));
+  const [existingLinkedRows, validDirectUsers, matchedByEmail, matchedBySid] = await Promise.all([
+    db
+      .select({ userId: icpcTeamMembers.userId })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeams.contestId, contestId), isNotNull(icpcTeamMembers.userId))),
+    directUserIds.length > 0
+      ? db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(activeUserFilter, inArray(users.id, directUserIds)))
+      : Promise.resolve([]),
     allEmails.length > 0
-      ? await db
+      ? db
           .select({ id: users.id, email: users.email })
           .from(users)
-          .where(inArray(sql`lower(${users.email})`, allEmails))
-      : [];
-  const userIdByEmail = new Map(matchedUsers.map((u) => [u.email.toLowerCase(), u.id]));
+          .where(and(activeUserFilter, inArray(sql`lower(${users.email})`, allEmails)))
+          .orderBy(asc(users.createdAt))
+      : Promise.resolve([]),
+    allStudentIds.length > 0
+      ? db
+          .select({ id: users.id, email: users.email })
+          .from(users)
+          .where(
+            and(
+              activeUserFilter,
+              ilike(users.email, "%@std.psut.edu.jo"),
+              sql`coalesce(
+                substring(lower(${users.email}) from '(?:^|[^0-9])(20[0-9]{6})(?:[^0-9]|@)'),
+                substring(lower(${users.email}) from '(?:^|[^0-9])([0-9]{7,10})(?:[^0-9]|@)')
+              ) in (${sql.join(
+                allStudentIds.map((sid) => sql`${sid}`),
+                sql`, `,
+              )})`,
+            ),
+          )
+          .orderBy(asc(users.createdAt))
+      : Promise.resolve([]),
+  ]);
+
+  const validDirectUserIds = new Set(validDirectUsers.map((u) => u.id));
+  const userIdByEmail = new Map<string, string>();
+  for (const u of matchedByEmail) {
+    const key = u.email.toLowerCase();
+    if (!userIdByEmail.has(key)) userIdByEmail.set(key, u.id);
+  }
+  const wantedSidSet = new Set(allStudentIds);
+  const userBySid = new Map<string, { id: string; email: string }>();
+  for (const u of matchedBySid) {
+    const sid = extractStudentIdFromEmail(u.email);
+    if (sid && wantedSidSet.has(sid) && !userBySid.has(sid)) {
+      userBySid.set(sid, u);
+    }
+  }
+
+  // Prevent linking the same Arena user to multiple teams in the same contest,
+  // prioritizing verified form submitters (m.userId) over untrusted typed Student IDs/emails.
+  const claimedUserIds = new Set(
+    existingLinkedRows.map((r) => r.userId).filter((id): id is string => Boolean(id)),
+  );
+  const reservedSubmitterIds = new Set<string>();
+  for (const d of drafts) {
+    for (const m of d.members) {
+      if (m.userId && validDirectUserIds.has(m.userId) && !claimedUserIds.has(m.userId)) {
+        reservedSubmitterIds.add(m.userId);
+      }
+    }
+  }
 
   // Pre-compute usernames synchronously, then hash passcodes in bounded batches so large imports never OOM scrypt.
   let seq = existingTeams.length + 1;
@@ -1757,6 +1834,7 @@ async function insertTeamDrafts(
     prepared.push(...batch);
   }
 
+  let linkedUserCount = 0;
   const firstTeamId = await db.transaction(async (tx) => {
     const inserted = await tx
       .insert(icpcTeams)
@@ -1764,12 +1842,33 @@ async function insertTeamDrafts(
       .returning({ id: icpcTeams.id });
 
     const memberRows = inserted.flatMap((team, idx) =>
-      prepared[idx].draft.members.map((m) => ({
-        teamId: team.id,
-        userId: m.email ? (userIdByEmail.get(m.email.toLowerCase()) ?? null) : null,
-        displayName: m.displayName,
-        email: m.email,
-      })),
+      prepared[idx].draft.members.map((m) => {
+        const emailLower = m.email?.toLowerCase() ?? null;
+        const sidMatch = m.studentId ? userBySid.get(m.studentId) : undefined;
+        const verifiedDirect = m.userId && validDirectUserIds.has(m.userId) ? m.userId : null;
+        const candidateUserId =
+          verifiedDirect ?? (emailLower ? userIdByEmail.get(emailLower) : undefined) ?? sidMatch?.id ?? null;
+
+        let resolvedUserId: string | null = null;
+        if (candidateUserId && !claimedUserIds.has(candidateUserId)) {
+          // Do not let an untrusted typed Student ID/email steal a userId reserved for a verified form submitter.
+          if (verifiedDirect === candidateUserId || !reservedSubmitterIds.has(candidateUserId)) {
+            resolvedUserId = candidateUserId;
+            claimedUserIds.add(candidateUserId);
+            linkedUserCount++;
+          }
+        }
+
+        const resolvedEmail = emailLower ?? sidMatch?.email.toLowerCase() ?? null;
+        const resolvedSid = m.studentId ?? extractStudentIdFromEmail(resolvedEmail);
+        return {
+          teamId: team.id,
+          userId: resolvedUserId,
+          displayName: m.displayName,
+          email: resolvedEmail,
+          studentId: resolvedSid,
+        };
+      }),
     );
     if (memberRows.length > 0) {
       await tx.insert(icpcTeamMembers).values(memberRows);
@@ -1779,7 +1878,7 @@ async function insertTeamDrafts(
 
   await enrollIcpcTeamUsersInContestMode(contestId).catch(() => {});
 
-  return { createdCount: drafts.length, firstTeamId };
+  return { createdCount: drafts.length, linkedUserCount, firstTeamId };
 }
 
 async function syncContestTeamsToDomjudgeInternal(
@@ -1883,12 +1982,17 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
     String(formData.get("member1NameFieldId") ?? "").trim(),
     String(formData.get("member2NameFieldId") ?? "").trim(),
     String(formData.get("member3NameFieldId") ?? "").trim(),
-  ].filter(Boolean);
+  ];
+  const memberStudentIdFieldIds = [
+    String(formData.get("member1StudentIdFieldId") ?? "").trim(),
+    String(formData.get("member2StudentIdFieldId") ?? "").trim(),
+    String(formData.get("member3StudentIdFieldId") ?? "").trim(),
+  ];
   const memberEmailFieldIds = [
     String(formData.get("member1EmailFieldId") ?? "").trim(),
     String(formData.get("member2EmailFieldId") ?? "").trim(),
     String(formData.get("member3EmailFieldId") ?? "").trim(),
-  ].filter(Boolean);
+  ];
 
   const usernameMode = formData.get("usernameMode") === "prefix" ? "prefix" : "slug";
   const prefix = String(formData.get("prefix") ?? "team").trim();
@@ -1916,22 +2020,37 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
 
     const drafts = extractTeamsFromFormResponses(
       responses,
-      { teamNameFieldId, affiliationFieldId, categoryFieldId, memberNameFieldIds, memberEmailFieldIds },
+      {
+        teamNameFieldId,
+        affiliationFieldId,
+        categoryFieldId,
+        memberNameFieldIds,
+        memberStudentIdFieldIds,
+        memberEmailFieldIds,
+      },
       already,
     );
     if (drafts.length === 0) {
       return { ok: true, message: "No new active form responses to import." };
     }
 
-    const { createdCount } = await insertTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
+    const { createdCount, linkedUserCount } = await insertTeamDrafts(contest.id, drafts, {
+      usernameMode,
+      prefix,
+      labSpecText,
+    });
     await db.update(icpcContests).set({ sourceFormId: formId, updatedAt: new Date() }).where(eq(icpcContests.id, contest.id));
 
     const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+    const linkedNote = linkedUserCount > 0 ? ` (${linkedUserCount} Arena account(s) linked)` : "";
 
     invalidateIcpcCache();
     revalidatePath(`/icpc/${slug}/admin`);
     revalidatePath(`/icpc/${slug}/print`);
-    return { ok: true, message: `Imported ${createdCount} new team(s) from active form responses.${syncNote}` };
+    return {
+      ok: true,
+      message: `Imported ${createdCount} new team(s) from active form responses${linkedNote}.${syncNote}`,
+    };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Form import failed." };
   }

@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { and, eq } from "drizzle-orm";
-import { db, icpcTeamMembers, icpcTeams } from "@/db";
+import { db, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import {
+  findOrLinkIcpcTeamForUser,
   getCurrentIcpcTeamSession,
   getIcpcContestBySlug,
   hasAnyIcpcPermission,
@@ -78,18 +79,7 @@ export default async function IcpcSubmissionDetailPage({
       userId: user.id,
     };
   } else if (user) {
-    const [linked] = await db
-      .select({
-        id: icpcTeams.id,
-        name: icpcTeams.name,
-        domjudgeTeamId: icpcTeams.domjudgeTeamId,
-        lab: icpcTeams.lab,
-        seat: icpcTeams.seat,
-      })
-      .from(icpcTeamMembers)
-      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-      .where(and(eq(icpcTeamMembers.userId, user.id), eq(icpcTeams.contestId, contest.id)))
-      .limit(1);
+    const linked = await findOrLinkIcpcTeamForUser(contest.id, user);
     if (linked) {
       actor = {
         teamId: linked.id,

@@ -1369,7 +1369,11 @@ export async function endContestSessionForTarget(target: {
  * Enroll all Arena-linked members of teams in an ICPC contest into its active IDE Contest Mode session.
  * Safe to call repeatedly whenever teams or walk-ins are added.
  */
-export async function enrollIcpcTeamUsersInContestMode(contestId: string, sessionId?: string): Promise<number> {
+export async function enrollIcpcTeamUsersInContestMode(
+  contestId: string,
+  sessionId?: string,
+  onlyUserIds?: string[],
+): Promise<number> {
   let targetSessionId = sessionId ?? null;
   if (!targetSessionId) {
     const [contest] = await db
@@ -1388,15 +1392,20 @@ export async function enrollIcpcTeamUsersInContestMode(contestId: string, sessio
     .limit(1);
   if (!session || session.status !== "active") return 0;
 
-  const memberRows = await db
-    .select({ userId: icpcTeamMembers.userId })
-    .from(icpcTeamMembers)
-    .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-    .where(and(eq(icpcTeams.contestId, contestId), isNotNull(icpcTeamMembers.userId)));
+  let uniqueUserIds: string[];
+  if (onlyUserIds) {
+    uniqueUserIds = Array.from(new Set(onlyUserIds.filter(Boolean)));
+  } else {
+    const memberRows = await db
+      .select({ userId: icpcTeamMembers.userId })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeams.contestId, contestId), isNotNull(icpcTeamMembers.userId)));
 
-  const uniqueUserIds = Array.from(
-    new Set(memberRows.map((m) => m.userId).filter((id): id is string => Boolean(id))),
-  );
+    uniqueUserIds = Array.from(
+      new Set(memberRows.map((m) => m.userId).filter((id): id is string => Boolean(id))),
+    );
+  }
   if (uniqueUserIds.length === 0) return 0;
 
   await db
