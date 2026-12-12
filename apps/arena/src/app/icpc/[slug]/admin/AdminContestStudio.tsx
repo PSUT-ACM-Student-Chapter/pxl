@@ -7,6 +7,7 @@ import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
+import { dateTimeSecFmt } from "@/components/format";
 import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import { AdminLiveBar } from "./AdminLiveBar";
@@ -188,6 +189,7 @@ export function AdminContestStudio({
   domjudge,
   initialExportPolicy = DEFAULT_ICPC_EXPORT_POLICY,
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
+  auditLog = [],
   canGlobalManage,
   canOpenDomjudge = false,
   canManageJudgePolicy = false,
@@ -204,6 +206,15 @@ export function AdminContestStudio({
   domjudge: DomjudgeStatus;
   initialExportPolicy?: IcpcExportPolicy;
   upsolvingPolicy?: IcpcUpsolvingPolicy;
+  auditLog?: Array<{
+    id: string;
+    actorName: string;
+    action: string;
+    targetType: string;
+    targetId: string;
+    summary: string;
+    createdAt: string;
+  }>;
   canGlobalManage: boolean;
   canOpenDomjudge?: boolean;
   canManageJudgePolicy?: boolean;
@@ -217,7 +228,7 @@ export function AdminContestStudio({
     teams.length === 0 ? "import" : "roster",
   );
   const [walkInOpen, setWalkInOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<"schedule" | "policy" | "adjustments">(
+  const [settingsView, setSettingsView] = useState<"schedule" | "policy" | "adjustments" | "audit">(
     "schedule",
   );
   const [domjudgeOpsOpen, setDomjudgeOpsOpen] = useState(
@@ -1606,6 +1617,27 @@ export function AdminContestStudio({
                     >
                       {contest.isFrozen ? "❄ UNFREEZE BOARD" : "❄ FREEZE BOARD"}
                     </button>
+                    {(contest.status === "draft" || contest.status === "scheduled") && (
+                      <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
+                        <span className="font-mono text-[10px] uppercase text-ink/60 pr-1">Delay Start:</span>
+                        {([15, 30] as const).map((delta) => (
+                          <button
+                            key={delta}
+                            type="button"
+                            disabled={pending}
+                            onClick={() =>
+                              runAction(() =>
+                                updateIcpcContestSettingsAction(contest.slug, { shiftStartMinutes: delta }),
+                              )
+                            }
+                            title={`Shift start and end times forward by +${delta} min (preserves duration & syncs DOMjudge)`}
+                            className="border border-line/40 bg-panel px-2 py-0.5 font-mono text-[11px] font-bold hover:border-line"
+                          >
+                            +{delta}m
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {(contest.status === "running" || contest.status === "scheduled") && (
                       <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
                         <span className="font-mono text-[10px] uppercase text-ink/60 pr-1">Extend:</span>
@@ -4046,6 +4078,7 @@ export function AdminContestStudio({
                 ["schedule", "Schedule & Details"],
                 ["policy", "Judge & IDE Policy"],
                 ["adjustments", "Penalty Adjustments"],
+                ["audit", `Audit Log (${auditLog.length})`],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -4062,6 +4095,53 @@ export function AdminContestStudio({
               </button>
             ))}
           </div>
+
+          {settingsView === "audit" && (
+            <section className="border-2 border-line bg-panel p-6 space-y-4">
+              <div>
+                <h2 className="font-pixel text-sm text-title">CONTEST AUDIT LOG (LATEST {auditLog.length})</h2>
+                <p className="font-term text-base text-ink/70">
+                  Append-only record of manual verdicts, overrides, freeze/unfreeze actions, clock shifts, status changes, and team penalty/DQ adjustments.
+                </p>
+              </div>
+              {auditLog.length === 0 ? (
+                <p className="border border-line/25 bg-surface px-4 py-6 text-center font-mono text-xs text-ink/65">
+                  No critical judge or admin actions recorded yet for this contest.
+                </p>
+              ) : (
+                <div className="overflow-x-auto border border-line/30 bg-surface">
+                  <table className="w-full text-left font-mono text-xs">
+                    <thead className="border-b border-line/25 bg-panel/70 text-[11px] uppercase text-ink/70">
+                      <tr>
+                        <th className="px-3 py-2">Time</th>
+                        <th className="px-3 py-2">Actor</th>
+                        <th className="px-3 py-2">Action</th>
+                        <th className="px-3 py-2">Summary</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line/15">
+                      {auditLog.map((entry) => (
+                        <tr key={entry.id} className="hover:bg-panel/40">
+                          <td className="px-3 py-2 whitespace-nowrap text-ink/65">
+                            {dateTimeSecFmt.format(new Date(entry.createdAt))}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap font-bold text-ink">
+                            {entry.actorName}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <span className="border border-line/30 bg-panel px-1.5 py-0.5 text-[10px] uppercase">
+                              {entry.action.replace(/_/g, " ")}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-ink/85">{entry.summary}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Contest Details & Schedule */}
           {settingsView === "schedule" && (

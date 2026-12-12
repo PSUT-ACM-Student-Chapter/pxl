@@ -879,20 +879,21 @@ export function SeatMapClient({
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
-      {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line pb-4">
-        <div>
-          <p className="font-mono text-xs uppercase tracking-wider text-ink/60">
-            {contest.title} · Physical Seating &amp; Runner Map
-          </p>
-          <h1 className="font-pixel text-lg text-title">VISUAL LAB SEAT MAP</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+      {/* Calm Ops Header */}
+      <header className="space-y-2 border-b-2 border-line/30 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">
+              {contest.title} · Physical Seating &amp; Runner Map
+            </p>
+            <h1 className="font-pixel text-base text-title sm:text-lg">VISUAL LAB SEAT MAP</h1>
+          </div>
           {canManage && (
-            <div className="inline-flex border-2 border-line">
+            <div className="inline-flex border-2 border-line font-mono text-xs">
               <button
                 type="button"
                 onClick={() => setMode("live")}
+                aria-pressed={mode === "live"}
                 className={`px-3 py-1.5 font-bold ${
                   mode === "live" ? "bg-ink text-paper" : "bg-surface text-ink/75"
                 }`}
@@ -902,6 +903,7 @@ export function SeatMapClient({
               <button
                 type="button"
                 onClick={() => setMode("edit")}
+                aria-pressed={mode === "edit"}
                 className={`px-3 py-1.5 font-bold ${
                   mode === "edit" ? "bg-acm text-paper" : "bg-surface text-ink/75"
                 }`}
@@ -910,29 +912,37 @@ export function SeatMapClient({
               </button>
             </div>
           )}
+        </div>
+        <nav aria-label="Contest operations" className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink/65">
           {canRunBalloons && (
-            <Link
-              href={`/icpc/${encodeURIComponent(contest.slug)}/balloons`}
-              className="btn btn-ghost text-xs"
-            >
-              🎈 BALLOON QUEUE
-            </Link>
+            <>
+              <Link
+                href={`/icpc/${encodeURIComponent(contest.slug)}/balloons`}
+                className="hover:text-ink hover:underline"
+              >
+                Balloon Queue
+              </Link>
+              <span aria-hidden="true">·</span>
+            </>
           )}
           <Link
             href={`/icpc/${encodeURIComponent(contest.slug)}/print-queue`}
-            className="btn btn-ghost text-xs"
+            className="hover:text-ink hover:underline"
           >
-            🖨 PRINT QUEUE
+            Print Queue
           </Link>
           {canManage && (
-            <Link
-              href={`/icpc/${encodeURIComponent(contest.slug)}/admin`}
-              className="btn btn-ghost text-xs"
-            >
-              ← ADMIN STUDIO
-            </Link>
+            <>
+              <span aria-hidden="true">·</span>
+              <Link
+                href={`/icpc/${encodeURIComponent(contest.slug)}/admin`}
+                className="hover:text-ink hover:underline"
+              >
+                Admin Studio
+              </Link>
+            </>
           )}
-        </div>
+        </nav>
       </header>
 
       {/* Lab Tabs */}

@@ -57,7 +57,13 @@ import {
   validateCeremonyConfig,
   type IcpcCeremonyConfig,
 } from "@/lib/icpc-ceremony";
-import { setKv } from "@/lib/kv";
+import { getKv, setKv } from "@/lib/kv";
+import {
+  getActiveBlueprintSeats,
+  labBlueprintsKvKey,
+  normalizeSeatKey,
+  parseLabBlueprints,
+} from "@/lib/icpc-seat-map";
 import { saveIcpcExportPolicy } from "@/lib/icpc-export-access";
 import { normalizeEmailList, type IcpcExportPolicy } from "@/lib/icpc-export-formats";
 import {
@@ -287,6 +293,7 @@ const ContestSettingsPatchSchema = z.object({
   startsAtIso: z.string().datetime({ offset: true }).optional(),
   durationMinutes: z.number().finite().min(15).max(1440).optional(),
   extendMinutes: z.number().finite().min(-120).max(240).optional(),
+  shiftStartMinutes: z.number().finite().min(-180).max(240).optional(),
   freezeMinutesBeforeEnd: z
     .number()
     .finite()
@@ -334,6 +341,7 @@ export async function updateIcpcContestSettingsAction(
     startsAtIso?: string;
     durationMinutes?: number;
     extendMinutes?: number;
+    shiftStartMinutes?: number;
     freezeMinutesBeforeEnd?: number;
     status?: "draft" | "scheduled" | "running" | "ended" | "archived";
     isFrozen?: boolean;
@@ -371,11 +379,38 @@ export async function updateIcpcContestSettingsAction(
 
   const now = new Date();
   const originalDurationMs = Math.max(15 * 60_000, contest.endsAt.getTime() - contest.startsAt.getTime());
-  let nextStartsAt = clean.startsAtIso ? new Date(clean.startsAtIso) : contest.startsAt;
+
+  if (clean.shiftStartMinutes !== undefined) {
+    if (contest.status !== "draft" && contest.status !== "scheduled") {
+      return { ok: false, error: "Delay Start is only allowed for draft or scheduled contests." };
+    }
+    const shiftMin = Math.round(clean.shiftStartMinutes);
+    if (shiftMin === 0) {
+      return { ok: false, error: "Start shift must be non-zero." };
+    }
+    if (
+      clean.startsAtIso !== undefined ||
+      clean.durationMinutes !== undefined ||
+      clean.extendMinutes !== undefined
+    ) {
+      return { ok: false, error: "Cannot combine shiftStartMinutes with other schedule fields." };
+    }
+  }
+
+  let nextStartsAt = clean.startsAtIso
+    ? new Date(clean.startsAtIso)
+    : clean.shiftStartMinutes !== undefined
+      ? new Date(
+          (clean.shiftStartMinutes > 0
+            ? Math.max(contest.startsAt.getTime(), now.getTime())
+            : contest.startsAt.getTime()) +
+            Math.round(clean.shiftStartMinutes) * 60_000,
+        )
+      : contest.startsAt;
   if (Number.isNaN(nextStartsAt.getTime())) {
     return { ok: false, error: "Invalid start time." };
   }
-  let startsAtChanged = clean.startsAtIso !== undefined;
+  let startsAtChanged = clean.startsAtIso !== undefined || clean.shiftStartMinutes !== undefined;
 
   let nextEndsAt: Date | undefined;
   if (clean.durationMinutes !== undefined) {
@@ -386,7 +421,7 @@ export async function updateIcpcContestSettingsAction(
       return { ok: false, error: "End time must remain at least 5 minutes after start time." };
     }
     nextEndsAt = candidate;
-  } else if (clean.startsAtIso) {
+  } else if (clean.startsAtIso || clean.shiftStartMinutes !== undefined) {
     // Preserve current duration when shifting start time without explicit durationMinutes
     nextEndsAt = new Date(nextStartsAt.getTime() + originalDurationMs);
   }
@@ -540,14 +575,17 @@ export async function updateIcpcContestSettingsAction(
           targetType: "contest",
           targetId: contest.id,
           summary:
-            clean.extendMinutes !== undefined
-              ? `Contest clock ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
-              : "Contest schedule / freeze duration updated.",
+            clean.shiftStartMinutes !== undefined
+              ? `Contest start shifted by ${clean.shiftStartMinutes >= 0 ? "+" : ""}${Math.round(clean.shiftStartMinutes)} min (duration preserved).`
+              : clean.extendMinutes !== undefined
+                ? `Contest clock ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
+                : "Contest schedule / freeze duration updated.",
           details: {
             startsAt: nextStartsAt.toISOString(),
             endsAt: finalEndsAtForClamp.toISOString(),
             ...(clampedFreezeMin !== undefined ? { freezeMinutesBeforeEnd: clampedFreezeMin } : {}),
             ...(clean.extendMinutes !== undefined ? { extendMinutes: clean.extendMinutes } : {}),
+            ...(clean.shiftStartMinutes !== undefined ? { shiftStartMinutes: clean.shiftStartMinutes } : {}),
           },
         });
       }
@@ -634,9 +672,11 @@ export async function updateIcpcContestSettingsAction(
   revalidatePath("/icpc");
 
   const baseMsg =
-    clean.extendMinutes !== undefined
-      ? `Contest time ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
-      : "Contest settings updated.";
+    clean.shiftStartMinutes !== undefined
+      ? `Contest start shifted by ${clean.shiftStartMinutes >= 0 ? "+" : ""}${Math.round(clean.shiftStartMinutes)} min (duration preserved).`
+      : clean.extendMinutes !== undefined
+        ? `Contest time ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
+        : "Contest settings updated.";
 
   if (djSyncErrors.length > 0) {
     return {
@@ -1616,9 +1656,48 @@ async function insertTeamDrafts(
   const occupied = new Set(
     existingTeams.filter((t) => t.lab && t.seat).map((t) => `${t.lab}::${t.seat}`),
   );
+  const occupiedNormalized = new Set(
+    existingTeams
+      .filter((t) => t.lab && t.seat)
+      .map((t) => `${normalizeSeatKey(t.lab)}::${normalizeSeatKey(t.seat)}`),
+  );
 
-  const labs = opts.labSpecText ? parseLabCapacities(opts.labSpecText) : [];
-  const autoSeats = labs.length > 0 ? assignLabSeats(drafts.length, labs, "PC-", occupied) : [];
+  const trimmedSpec = opts.labSpecText?.trim() ?? "";
+  let autoSeats: Array<{ lab: string; seat: string } | null | undefined> = [];
+  if (trimmedSpec) {
+    const labs = parseLabCapacities(trimmedSpec);
+    autoSeats = labs.length > 0 ? assignLabSeats(drafts.length, labs, "PC-", occupied) : [];
+  } else {
+    // Auto-reuse saved visual lab blueprints when no explicit lab spec was provided.
+    try {
+      const rawBp = await getKv(labBlueprintsKvKey(contestId));
+      const blueprints = parseLabBlueprints(rawBp);
+      if (blueprints.length > 0) {
+        const freeSlots: Array<{ lab: string; seat: string }> = [];
+        for (const lab of blueprints) {
+          const isFloorplan = Boolean(lab.floorPlanDataUrl);
+          const seats = getActiveBlueprintSeats(lab)
+            .filter((s) => s.kind === "seat" && !s.blocked)
+            .sort((a, b) =>
+              isFloorplan
+                ? Math.floor((a.yPct ?? 0) / 5) - Math.floor((b.yPct ?? 0) / 5) || (a.xPct ?? 0) - (b.xPct ?? 0)
+                : a.row - b.row || a.col - b.col,
+            );
+          const labKey = normalizeSeatKey(lab.name);
+          for (const s of seats) {
+            const key = `${labKey}::${normalizeSeatKey(s.label)}`;
+            if (!occupiedNormalized.has(key)) {
+              occupiedNormalized.add(key);
+              freeSlots.push({ lab: lab.name, seat: s.label });
+            }
+          }
+        }
+        autoSeats = freeSlots.slice(0, drafts.length);
+      }
+    } catch {
+      autoSeats = [];
+    }
+  }
 
   // Look up existing Arena users by member emails in one case-insensitive batch query.
   const allEmails = Array.from(
