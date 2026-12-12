@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useFormStatus } from "react-dom";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { UndoForm } from "@/components/UndoToast";
 
 export function CopyShareButton({
   path,
@@ -50,6 +51,10 @@ export function ConfirmActionButton({
   confirmTitle,
   confirmLabel,
   danger = false,
+  undoAction,
+  undoFields,
+  undoMessage,
+  undoLabel = "UNDO",
 }: {
   action: (formData: FormData) => void | Promise<void>;
   fields: Record<string, string>;
@@ -58,9 +63,13 @@ export function ConfirmActionButton({
   confirmTitle?: string;
   confirmLabel?: string;
   danger?: boolean;
+  undoAction?: (formData: FormData) => void | Promise<void>;
+  undoFields?: Record<string, string>;
+  undoMessage?: string;
+  undoLabel?: string;
 }) {
-  return (
-    <form action={action}>
+  const inner = (
+    <>
       {Object.entries(fields).map(([k, v]) => (
         <input key={k} type="hidden" name={k} value={v} />
       ))}
@@ -77,6 +86,26 @@ export function ConfirmActionButton({
       ) : (
         <PendingSubmitChip label={label} danger={danger} />
       )}
-    </form>
+    </>
   );
+
+  if (undoAction && undoFields && undoMessage) {
+    return (
+      <UndoForm
+        action={async (fd) => {
+          await action(fd);
+        }}
+        undoAction={async (fd) => {
+          await undoAction(fd);
+        }}
+        undoFields={undoFields}
+        undoMessage={undoMessage}
+        undoLabel={undoLabel}
+      >
+        {inner}
+      </UndoForm>
+    );
+  }
+
+  return <form action={action}>{inner}</form>;
 }

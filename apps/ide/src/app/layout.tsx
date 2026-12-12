@@ -1,6 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
+import { connection } from "next/server";
 import { LookFx } from "@/components/LookFx";
+import { PostHogAnalytics } from "@/components/PostHogAnalytics";
+import { readPostHogConfig } from "@/lib/posthog";
 import { themeScript } from "@/lib/themes";
 import "./globals.css";
 
@@ -22,7 +25,10 @@ export const viewport: Viewport = { themeColor: "#0b1f4b" };
 
 const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL?.trim() || "https://arena.psutacm.com/api/ide/public-run").origin;
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  await connection();
+  const posthog = readPostHogConfig();
+
   return (
     <html lang="en" className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`} suppressHydrationWarning>
       <head>
@@ -38,6 +44,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           {children}
         </main>
         <LookFx />
+        {posthog && <PostHogAnalytics apiKey={posthog.apiKey} uiHost={posthog.hosts.uiHost} />}
       </body>
     </html>
   );

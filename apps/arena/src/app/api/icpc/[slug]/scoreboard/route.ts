@@ -1,0 +1,96 @@
+import { currentUser } from "@/lib/auth";
+import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { verifyProjectorKey } from "@/lib/icpc-projector";
+import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+
+export function OPTIONS(request: Request) {
+  return ideOptionsResponse(request, "GET, OPTIONS");
+}
+
+/**
+ * GET /api/icpc/[slug]/scoreboard
+ * Single-source singleflight-cached scoreboard (gated by auth OR private projector key).
+ * Uses Arena's unified scoreboard engine for BOTH `auto` and `auto_manual` modes so
+ * clock extensions, freeze duration changes, manual freeze, blind-hour approval,
+ * disqualifications, and manual verdicts are 100% consistent everywhere.
+ */
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ slug: string }> },
+) {
+  const { slug } = await context.params;
+  const cors = ideCorsHeaders(request.headers.get("origin"), "GET, OPTIONS");
+  const reply = (data: unknown, status = 200) =>
+    Response.json(data, { status, headers: { ...cors, "Cache-Control": "no-store" } });
+
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
+
+  const providedKey =
+    request.headers.get("x-projector-key") ?? new URL(request.url).searchParams.get("key");
+
+  let isStaff = false;
+  let actorTeamId: string | null = null;
+
+  if (providedKey !== null) {
+    // Key-authenticated projector requests ALWAYS run in public/frozen mode — never fall back to staff cookies.
+    if (!verifyProjectorKey(contest.projectorKey, providedKey)) {
+      return reply({ ok: false, error: "Unauthorized." }, 401);
+    }
+  } else {
+    const actor = await resolveIcpcApiActor(request, contest.id);
+    if (actor) {
+      isStaff = actor.isStaff;
+      actorTeamId = actor.teamId;
+    } else {
+      const user = await currentUser();
+      const isBalloonRunner = await hasIcpcPermission(user, "icpc.balloons.run", contest.id);
+      if (!isBalloonRunner) return reply({ ok: false, error: "Unauthorized." }, 401);
+      isStaff = true;
+    }
+  }
+
+  const effective = await getEffectiveContestState(contest);
+
+  const meta = {
+    serverNowMs: effective.nowMs,
+    status: effective.status,
+    startsAt: contest.startsAt.toISOString(),
+    endsAt: contest.endsAt.toISOString(),
+    freezeMinutesBeforeEnd: Math.max(0, contest.freezeMinutesBeforeEnd),
+    freezeStartsAt: effective.freezeStartsAtMs !== null ? new Date(effective.freezeStartsAtMs).toISOString() : null,
+    requireUnfreezeApproval: effective.blindHourPolicy.requireUnfreezeApproval,
+    awaitingUnfreezeApproval: effective.blindHour.awaitingUnfreezeApproval,
+  };
+
+  if (!isStaff && !effective.statementsOpen) {
+    return reply({ ok: true, ...meta, isFrozen: effective.isEffectivelyFrozen, problems: [], rows: [] });
+  }
+
+  const requestedView = new URL(request.url).searchParams.get("view");
+  const publicOnly = !isStaff || requestedView === "frozen";
+
+  try {
+    const board = await computeCachedContestScoreboard(contest, effective, {
+      publicOnly,
+      actorTeamId,
+    });
+    return reply({
+      ok: true,
+      ...meta,
+      isFrozen: effective.isEffectivelyFrozen,
+      problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
+      rows: board.rows,
+    });
+  } catch {
+    return reply({
+      ok: true,
+      ...meta,
+      isFrozen: effective.isEffectivelyFrozen,
+      problems: [],
+      rows: [],
+    });
+  }
+}

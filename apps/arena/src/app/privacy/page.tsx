@@ -18,6 +18,10 @@ export default function PrivacyPage() {
             follow up. Only admins see them; you see their status and any reply.
           </li>
           <li>A login cookie for this site only.</li>
+          <li>
+            Anonymous usage metrics (page views, click heatmaps and masked session replays) so the committee can spot
+            broken flows and improve the site. Inputs and form answers are masked, and your name or email is never sent.
+          </li>
         </ul>
       </Window>
       <Window title="WHAT_IT_DOESNT.TXT">

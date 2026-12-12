@@ -89,14 +89,17 @@ export default async function FormViewPage({
   const userLookingForTeam = existingTfStatus === "solo" || existingTfStatus === "need_1";
   const canViewTeamFinder = Boolean(form.schema.teamFinder?.enabled && (isManager || userLookingForTeam));
   const viewerStudentId = user ? extractStudentIdFromEmail(user.email) : null;
-  const shouldTrackOpen = Boolean(user && state.open && (!existingResponse || form.allowMultiple) && !isEditing);
-  const [engagement, teamSeekers, listedByTeammate] = await Promise.all([
-    shouldTrackOpen && user ? recordFormOpen(form.id, user.id, allQuestions(form.schema).length) : Promise.resolve(null),
+  const [teamSeekers, listedByTeammate] = await Promise.all([
     canViewTeamFinder ? listTeamSeekers(form.id, { includeTeammateContacts: isManager }) : Promise.resolve([]),
-    !existingResponse && viewerStudentId && user
-      ? findResponseMentioningStudentId(form.id, form.schema, viewerStudentId, user.id)
+    !existingResponse && user && (viewerStudentId || user.email)
+      ? findResponseMentioningStudentId(form.id, form.schema, viewerStudentId, user.id, user.email)
       : Promise.resolve(null),
   ]);
+  const shouldTrackOpen = Boolean(
+    user && state.open && (!existingResponse || form.allowMultiple) && !isEditing && !listedByTeammate,
+  );
+  const engagement =
+    shouldTrackOpen && user ? await recordFormOpen(form.id, user.id, allQuestions(form.schema).length) : null;
   const spotsLeft = form.maxResponses != null ? Math.max(0, form.maxResponses - responseCount) : null;
   const deadlineLabel = form.closesAt ? dateTimeFmt.format(form.closesAt) : null;
   const closesAtIso = form.closesAt ? form.closesAt.toISOString() : null;
@@ -431,7 +434,7 @@ export default async function FormViewPage({
             <div className="mx-auto max-w-2xl border-2 border-acm bg-phosphor/25 px-4 py-3 text-xs text-ink shadow-[2px_2px_0_0_var(--color-shadow)]">
               <p className="font-pixel text-[9px] text-title">✔ YOU&apos;RE ALREADY REGISTERED ON A TEAM</p>
               <p className="mt-1">
-                Your Student ID ({viewerStudentId}) was already submitted for this form by{" "}
+                You were already registered for this form by{" "}
                 <strong>{listedByTeammate.submittedBy}</strong>
                 {listedByTeammate.teamName ? (
                   <>
@@ -455,6 +458,7 @@ export default async function FormViewPage({
             initialDraft={isEditing && existingResponse ? existingResponse.answers : (engagement?.draftAnswers ?? null)}
             editingResponseId={isEditing && existingResponse ? existingResponse.id : null}
             viewer={user ? { name: user.name, email: user.email, handle: user.cfHandle } : null}
+            disableDraftSave={Boolean(listedByTeammate)}
           />
           {user && form.allowMultiple && userResponses.length > 0 && (
             <div className="mx-auto max-w-2xl">

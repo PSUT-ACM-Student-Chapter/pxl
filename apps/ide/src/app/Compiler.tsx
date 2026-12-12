@@ -10,7 +10,28 @@ import { FileExplorer } from "@/components/FileExplorer";
 import { FileHistoryModal } from "@/components/FileHistoryModal";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
+import { IcpcCockpit } from "@/components/IcpcCockpit";
+import { IdeCatNook, IdeCatWalker, IdeDisableCatsModal, IdeErrorCat, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
+import { IdeRubberDuckPanel, IdeRunReactionToast, type IdeRubberDuckSeed } from "@/components/IdeRubberDuck";
+import { pickRunFinishedReaction, type RunFinishedReaction } from "@/lib/rubber-duck";
+import { matchesBoRunTrigger } from "@/lib/panda";
+import { PetToyOverlay } from "@/components/PetToyOverlay";
 import { OutputDiff } from "@/components/OutputDiff";
+import {
+  parseArenaTargetParam,
+  readSessionArenaTarget,
+  resolveArenaEndpoints,
+  resolveInitialArenaTarget,
+  storageKeysForTarget,
+  stripArenaSearchParam,
+  writeSessionArenaTarget,
+  type ArenaEndpoints,
+  type ArenaTarget,
+  type WorkspaceStorageKeys,
+} from "@/lib/arena-target";
+import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
+import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts";
+import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
   mergeWorkspaces,
@@ -21,13 +42,13 @@ import {
   type CloudWorkspaceData,
 } from "@/lib/cloud-sync";
 import {
-  ARENA_TOKEN_KEY,
   arenaLaunchUrl,
-  arenaOriginFromRunUrl,
   classifyPasteSource,
   getOrCreateClientInstanceId,
   hashClipboardText,
+  mergeIdeRestrictions,
   parseArenaAuthHash,
+  randomId,
   readCrossTabCopyRecords,
   recordCrossTabCopy,
   type ActiveContestSession,
@@ -35,6 +56,7 @@ import {
   type ContestEventPayload,
   type ContestPollResult,
   type ContestSnapshotPayload,
+  type IdeContestRestrictions,
 } from "@/lib/contest-mode";
 import {
   downloadName,
@@ -45,16 +67,20 @@ import {
   sameOutput,
   TEMPLATES,
   type Language,
+  type RunOutput,
   type RunResult,
 } from "@/lib/ide";
 import { parseDiagnostics, type Diagnostic } from "@/lib/ide-diagnostics";
 import { decodeShare, encodeShare } from "@/lib/share";
 import {
+  MAX_TRASH,
+  TRASH_TTL_DAYS,
   defaultStarterFor,
   exportWorkspaceBackup,
   moveFileInList,
   normalizeFolder,
   parseStoredTemplates,
+  parseStoredTrash,
   parseWorkspaceBackup,
   recordRevision,
   renameFolderPath,
@@ -65,7 +91,11 @@ import {
   type IdeFileRevision,
   type IdeRevisionReason,
   type IdeTemplate,
-  type TrashedFile,
+  type TrashItem,
+  type TrashedFileItem,
+  type TrashedFolderItem,
+  type TrashedRoomItem,
+  type TrashedTemplateItem,
 } from "@/lib/workspace";
 
 const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
@@ -78,18 +108,8 @@ const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor)
 });
 const MAX_UPLOAD_BYTES = 512_000;
 
-const RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
-const ARENA_ORIGIN = arenaOriginFromRunUrl(RUN_URL);
-const STORE = "pxl-ide:files";
-const FOLDERS_STORE = "pxl-ide:folders";
-const OPEN_TABS_STORE = "pxl-ide:open-tabs";
-const TRASH = "pxl-ide:trash";
-const ACTIVE = "pxl-ide:active";
-const CUSTOM_TEMPLATES = "pxl-ide:templates";
+const DEFAULT_RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
 const MAX_FILES = 50;
-const MAX_TRASH = 20;
-const TRASH_TTL_DAYS = 30;
-const TRASH_TTL_MS = TRASH_TTL_DAYS * 86_400_000;
 const PANEL = "pxl-ide:panel";
 const EXPLORER_WIDTH = "pxl-ide:explorer-width";
 const EXPLORER_OPEN = "pxl-ide:explorer-open";
@@ -100,7 +120,7 @@ const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 280), (typeof 
 const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 190), 380));
 const clampFont = (n: number) => Math.min(Math.max(Math.round(n), 16), 36);
 
-const newId = () => Math.random().toString(36).slice(2, 10);
+const newId = () => randomId();
 const blank = (language: Language = "cpp", name = "main", starter?: string, folder?: string): IdeFile => ({
   id: newId(),
   name,
@@ -111,9 +131,9 @@ const blank = (language: Language = "cpp", name = "main", starter?: string, fold
   ...(folder ? { folder } : {}),
 });
 
-function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: string[]; active: string | null } | null {
+function loadWorkspace(keys: WorkspaceStorageKeys): { files: IdeFile[]; folders: string[]; openTabs: string[]; active: string | null } | null {
   try {
-    const files = (JSON.parse(localStorage.getItem(STORE) ?? "null") as IdeFile[] | null)?.filter(
+    const files = (JSON.parse(localStorage.getItem(keys.files) ?? "null") as IdeFile[] | null)?.filter(
       (f) => f && typeof f.id === "string" && isLanguage(f.language),
     );
     if (!files?.length) return null;
@@ -131,16 +151,16 @@ function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: strin
         ...(timer ? { timer } : { timer: undefined }),
       };
     });
-    const rawFolders = JSON.parse(localStorage.getItem(FOLDERS_STORE) ?? "[]") as unknown;
+    const rawFolders = JSON.parse(localStorage.getItem(keys.folders) ?? "[]") as unknown;
     const folders = Array.isArray(rawFolders)
       ? Array.from(new Set(rawFolders.map((p) => normalizeFolder(typeof p === "string" ? p : "")).filter((x): x is string => Boolean(x))))
       : [];
     const fileIdSet = new Set(normalizedFiles.map((f) => f.id));
-    const rawTabs = JSON.parse(localStorage.getItem(OPEN_TABS_STORE) ?? "null") as unknown;
+    const rawTabs = JSON.parse(localStorage.getItem(keys.openTabs) ?? "null") as unknown;
     const openTabs = Array.isArray(rawTabs)
       ? rawTabs.filter((id): id is string => typeof id === "string" && fileIdSet.has(id))
       : normalizedFiles.map((f) => f.id);
-    const savedActive = localStorage.getItem(ACTIVE);
+    const savedActive = localStorage.getItem(keys.active);
     const active = savedActive && openTabs.includes(savedActive) ? savedActive : openTabs[0] ?? null;
     return { files: normalizedFiles, folders, openTabs, active };
   } catch {
@@ -148,13 +168,9 @@ function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: strin
   }
 }
 
-function loadTrash(now = Date.now()): TrashedFile[] {
+function loadTrash(keys: WorkspaceStorageKeys, now = Date.now()): TrashItem[] {
   try {
-    const list = JSON.parse(localStorage.getItem(TRASH) ?? "[]") as TrashedFile[] | null;
-    if (!Array.isArray(list)) return [];
-    return list
-      .filter((f) => f && typeof f.id === "string" && isLanguage(f.language) && typeof f.deletedAt === "number" && now - f.deletedAt < TRASH_TTL_MS)
-      .slice(0, MAX_TRASH);
+    return parseStoredTrash(localStorage.getItem(keys.trash), now);
   } catch {
     return [];
   }
@@ -177,7 +193,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [files, setFiles] = useState<IdeFile[]>(() => [blank()]);
   const [folders, setFolders] = useState<string[]>([]);
   const [openTabs, setOpenTabs] = useState<string[]>(() => [files[0].id]);
-  const [trash, setTrash] = useState<TrashedFile[]>([]);
+  const [trash, setTrash] = useState<TrashItem[]>([]);
   const [templates, setTemplates] = useState<IdeTemplate[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => files[0].id);
   const [ready, setReady] = useState(false);
@@ -188,9 +204,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // UI state
   const [jump, setJump] = useState<Jump | null>(null);
-  const [note, setNote] = useState<{ text: string; undoId?: string } | null>(null);
+  const [note, setNote] = useState<{ text: string; undoId?: string; onUndo?: () => void } | null>(null);
   const [pendingReset, setPendingReset] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<IdeFile | null>(null);
+  const [trashFilter, setTrashFilter] = useState<"all" | TrashItem["kind"]>("all");
+  const [restoringRoomId, setRestoringRoomId] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [autoTimer, setAutoTimer] = useState(false);
   const [timerStart, setTimerStart] = useState(0);
   const [timerPrompt, setTimerPrompt] = useState<string | null>(null);
@@ -201,6 +225,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [showHistory, setShowHistory] = useState(false);
   const [draggingOsFile, setDraggingOsFile] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
+  const backupImportRef = useRef<HTMLInputElement>(null);
+  const storageWarnedRef = useRef(false);
   const [presenting, setPresenting] = useState(false);
   const [presentSize, setPresentSize] = useState(DEFAULT_PRESENT_SIZE);
   const [showIo, setShowIo] = useState(true);
@@ -210,14 +236,33 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [panel, setPanel] = useState(420);
 
   // Contest Mode & Arena identity state
+  const [arenaTarget, setArenaTarget] = useState<ArenaTarget>("default");
+  const { arenaOrigin, isDevArena } = resolveArenaEndpoints(arenaTarget, DEFAULT_RUN_URL);
   const [arenaToken, setArenaToken] = useState<string | null>(null);
+  const [icpcSession, setIcpcSession] = useState<IcpcSessionCreds | null>(null);
+  const [icpcProblemPaneHost, setIcpcProblemPaneHost] = useState<HTMLDivElement | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
+  const [icpcRestrictions, setIcpcRestrictions] = useState<Partial<IdeContestRestrictions> | null>(null);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
 
+  const endpointsRef = useRef<ArenaEndpoints>(resolveArenaEndpoints("default", DEFAULT_RUN_URL));
+  const storageKeysRef = useRef<WorkspaceStorageKeys>(storageKeysForTarget("default"));
+
+  const ideRestrictions = useMemo(
+    () =>
+      mergeIdeRestrictions(
+        activeContest
+          ? (activeContest.restrictions ?? { disableUpload: activeContest.disableUpload, disableShare: true })
+          : null,
+        icpcSession ? icpcRestrictions : null,
+      ),
+    [activeContest, icpcSession, icpcRestrictions],
+  );
+  const ideRestrictionsRef = useRef<IdeContestRestrictions>(ideRestrictions);
   const tabIdRef = useRef("");
   const clientInstanceRef = useRef("");
   const ownCopyHashesRef = useRef<Set<string>>(new Set());
@@ -230,6 +275,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const joinedSessionRef = useRef<string | null>(null);
   const activeContestRef = useRef<ActiveContestSession | null>(null);
   const arenaTokenRef = useRef<string | null>(null);
+  const icpcTokenRef = useRef<string | null>(null);
   const pendingJoinCodeRef = useRef<string | null>(null);
   const pollSeqRef = useRef(0);
   const cloudHydratedForRef = useRef<string | null>(null);
@@ -237,9 +283,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const lastSyncedFpRef = useRef<string>("");
   const lastSyncAtRef = useRef<number>(0);
   const syncInFlightRef = useRef<boolean>(false);
-  const backupImportRef = useRef<HTMLInputElement>(null);
-  const storageWarnedRef = useRef(false);
-  const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashedFile[] }>({
+  const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] }>({
     files,
     folders,
     templates,
@@ -249,47 +293,75 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     activeContestRef.current = activeContest;
     arenaTokenRef.current = arenaToken;
-  }, [activeContest, arenaToken]);
+    icpcTokenRef.current = icpcSession?.token ?? null;
+    ideRestrictionsRef.current = ideRestrictions;
+  }, [activeContest, arenaToken, icpcSession, ideRestrictions]);
 
   useEffect(() => {
     latestWorkspaceRef.current = { files, folders, templates, trash };
   }, [files, folders, templates, trash]);
 
+  const resetCloudState = useCallback(() => {
+    cloudHydratedForRef.current = null;
+    cloudVersionRef.current = undefined;
+    lastSyncedFpRef.current = "";
+    lastSyncAtRef.current = 0;
+    syncInFlightRef.current = false;
+    setSyncStatus("idle");
+    setLastSyncedAt(null);
+  }, []);
+
+  const exitDevArena = useCallback(() => {
+    writeSessionArenaTarget("default");
+    const cleanSearch = stripArenaSearchParam(window.location.search);
+    if (cleanSearch !== window.location.search || parseArenaTargetParam("", window.location.hash) !== null) {
+      history.replaceState(null, "", window.location.pathname + cleanSearch);
+    }
+    window.location.reload();
+  }, []);
+
   const pushCloudWorkspace = useCallback(
     async (
       token: string,
-      snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashedFile[] },
+      snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] },
       keepalive = false,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const bounded = pruneWorkspaceToBudget(snapshot);
       const fp = workspaceFingerprint(bounded.files, bounded.folders, bounded.templates, bounded.trash);
-      if (fp === lastSyncedFpRef.current) return;
+      if (fp === lastSyncedFpRef.current) return true;
       if (!keepalive) setSyncStatus("saving");
       try {
-        const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+        const payload = JSON.stringify({
+          files: bounded.files,
+          folders: bounded.folders,
+          templates: bounded.templates,
+          trash: bounded.trash,
+          ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
+        });
+        const res = await fetch(workspaceEndpointUrl(endpointsRef.current.arenaOrigin), {
           method: "PUT",
-          keepalive,
+          ...(keepalive && payload.length <= 60_000 ? { keepalive: true } : {}),
           headers: {
             "content-type": "application/json",
             authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({
-            files: bounded.files,
-            folders: bounded.folders,
-            templates: bounded.templates,
-            trash: bounded.trash,
-            ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
-          }),
+          body: payload,
         });
         if (res.status === 409) {
           const conflictBody = (await res.json().catch(() => null)) as { workspace?: CloudWorkspaceData } | null;
           if (conflictBody?.workspace) {
             cloudVersionRef.current = conflictBody.workspace.version;
-            const merged = mergeWorkspaces(snapshot, conflictBody.workspace);
+            const merged = mergeWorkspaces(latestWorkspaceRef.current, conflictBody.workspace);
             setFiles(merged.files);
             setFolders(merged.folders);
             setTemplates(merged.templates);
             setTrash(merged.trash);
+            const validIds = new Set(merged.files.map((f) => f.id));
+            setOpenTabs((tabs) => {
+              const filtered = tabs.filter((id) => validIds.has(id));
+              return filtered.length > 0 ? filtered : merged.files[0] ? [merged.files[0].id] : [];
+            });
+            setActiveId((curr) => (curr && validIds.has(curr) ? curr : (merged.files[0]?.id ?? null)));
             if (!keepalive && merged.conflictCount > 0) {
               setNote({
                 text: `Synced with ${merged.conflictCount} conflict${merged.conflictCount === 1 ? "" : "s"} — older version saved in File History.`,
@@ -303,7 +375,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 templates: merged.templates,
                 trash: merged.trash,
               });
-              await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+              const retryRes = await fetch(workspaceEndpointUrl(endpointsRef.current.arenaOrigin), {
                 method: "PUT",
                 headers: {
                   "content-type": "application/json",
@@ -316,28 +388,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   trash: retryBounded.trash,
                   expectedVersion: cloudVersionRef.current,
                 }),
-              })
-                .then(async (retryRes) => {
-                  if (retryRes.ok) {
-                    const retryData = (await retryRes.json().catch(() => null)) as { version?: number } | null;
-                    if (typeof retryData?.version === "number") cloudVersionRef.current = retryData.version;
-                    lastSyncedFpRef.current = workspaceFingerprint(
-                      retryBounded.files,
-                      retryBounded.folders,
-                      retryBounded.templates,
-                      retryBounded.trash,
-                    );
-                    const now = Date.now();
-                    lastSyncAtRef.current = now;
-                    setLastSyncedAt(now);
-                    setSyncStatus("synced");
-                  } else {
-                    setSyncStatus("offline");
-                  }
-                })
-                .catch(() => setSyncStatus("offline"));
+              });
+              if (retryRes.ok) {
+                const retryData = (await retryRes.json().catch(() => null)) as { version?: number } | null;
+                if (typeof retryData?.version === "number") cloudVersionRef.current = retryData.version;
+                lastSyncedFpRef.current = workspaceFingerprint(
+                  retryBounded.files,
+                  retryBounded.folders,
+                  retryBounded.templates,
+                  retryBounded.trash,
+                );
+                const now = Date.now();
+                lastSyncAtRef.current = now;
+                setLastSyncedAt(now);
+                setSyncStatus("synced");
+                return true;
+              }
+              setSyncStatus("offline");
+              return false;
             }
-            return;
+            return false;
           }
         }
         if (res.ok) {
@@ -350,49 +420,52 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setLastSyncedAt(now);
             setSyncStatus("synced");
           }
-        } else if (!keepalive) {
-          setSyncStatus("offline");
+          return true;
         }
+        if (!keepalive) setSyncStatus("offline");
+        return false;
       } catch {
         if (!keepalive) setSyncStatus("offline");
+        return false;
       }
     },
     [],
   );
 
-  // Pull, merge, and push workspace on demand or on periodic/focus/reconnect triggers.
+  // Unified pull/merge/push for initial hydration, manual Sync now (Ctrl/⌘+S), periodic poll, focus, and reconnect.
   const syncNow = useCallback(
-    async ({ announce = false, skipIfRecentMs = 0 }: { announce?: boolean; skipIfRecentMs?: number } = {}): Promise<void> => {
+    async ({
+      announce = false,
+      skipIfRecentMs = 0,
+      initialHydration = false,
+    }: { announce?: boolean; skipIfRecentMs?: number; initialHydration?: boolean } = {}): Promise<void> => {
       const token = arenaTokenRef.current;
       if (!token || !arenaUser) return;
       if (syncInFlightRef.current) return;
 
-      const nowMs = Date.now();
-      const curFp = workspaceFingerprint(
-        latestWorkspaceRef.current.files,
-        latestWorkspaceRef.current.folders,
-        latestWorkspaceRef.current.templates,
-        latestWorkspaceRef.current.trash,
-      );
-      const hasLocalEdits = curFp !== lastSyncedFpRef.current;
-      const elapsed = nowMs - lastSyncAtRef.current;
+      const cur = latestWorkspaceRef.current;
+      const curFp = workspaceFingerprint(cur.files, cur.folders, cur.templates, cur.trash);
+      const hasLocalEdits = !initialHydration && lastSyncedFpRef.current !== "" && curFp !== lastSyncedFpRef.current;
+      const elapsed = Date.now() - lastSyncAtRef.current;
 
       if (announce) {
-        // Prevent spam-clicking "Sync now" or holding Ctrl/⌘+S from hitting the server repeatedly.
         if (!hasLocalEdits && elapsed < 10_000) {
           setNote({ text: "Already synced." });
           return;
         }
         if (elapsed < 3_000) return;
-      } else if (skipIfRecentMs > 0 && elapsed < skipIfRecentMs) {
+      } else if (!initialHydration && skipIfRecentMs > 0 && elapsed < skipIfRecentMs) {
         return;
       }
 
       syncInFlightRef.current = true;
-      if (announce) setSyncStatus("loading");
+      if (announce || initialHydration) setSyncStatus("loading");
       try {
-        const baseUrl = workspaceEndpointUrl(ARENA_ORIGIN);
-        const url = cloudVersionRef.current !== undefined ? `${baseUrl}?sinceVersion=${cloudVersionRef.current}` : baseUrl;
+        const baseUrl = workspaceEndpointUrl(endpointsRef.current.arenaOrigin);
+        const url =
+          !initialHydration && cloudVersionRef.current !== undefined
+            ? `${baseUrl}?sinceVersion=${cloudVersionRef.current}`
+            : baseUrl;
         const res = await fetch(url, {
           headers: { authorization: `Bearer ${token}` },
         });
@@ -416,32 +489,71 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
         if (data.unchanged) {
           if (hasLocalEdits) {
-            await pushCloudWorkspace(token, latestWorkspaceRef.current);
+            const ok = await pushCloudWorkspace(token, latestWorkspaceRef.current);
+            if (announce && ok) setNote({ text: "Workspace synced with your Arena account." });
           } else {
             const doneAt = Date.now();
             lastSyncAtRef.current = doneAt;
             setLastSyncedAt(doneAt);
             setSyncStatus("synced");
+            if (announce) setNote({ text: "Workspace synced with your Arena account." });
           }
-          if (announce) setNote({ text: "Workspace synced with your Arena account." });
           return;
         }
 
         const cloud = data.workspace ?? null;
         cloudVersionRef.current = cloud?.version;
-        const merged = mergeWorkspaces(latestWorkspaceRef.current, cloud);
+        cloudHydratedForRef.current = arenaUser.id;
+
+        const latest = latestWorkspaceRef.current;
+        const latestFp = workspaceFingerprint(latest.files, latest.folders, latest.templates, latest.trash);
+        const latestHasLocalEdits = !initialHydration && lastSyncedFpRef.current !== "" && latestFp !== lastSyncedFpRef.current;
+
+        // Clean pull (no local edits since last sync): adopt cloud directly so deletions on another device aren't resurrected.
+        if (!initialHydration && !latestHasLocalEdits && cloud) {
+          const cloudTrash = cloud.trash ?? [];
+          const cloudFp = workspaceFingerprint(cloud.files, cloud.folders, cloud.templates, cloudTrash);
+          if (cloudFp !== latestFp) {
+            setFiles(cloud.files);
+            setFolders(cloud.folders);
+            setTemplates(cloud.templates);
+            setTrash(cloudTrash);
+            const validIds = new Set(cloud.files.map((f) => f.id));
+            setOpenTabs((prev) => {
+              const valid = prev.filter((id) => validIds.has(id));
+              return valid.length ? valid : cloud.files[0] ? [cloud.files[0].id] : [];
+            });
+            setActiveId((prev) => (prev && validIds.has(prev) ? prev : (cloud.files[0]?.id ?? null)));
+          }
+          lastSyncedFpRef.current = cloudFp;
+          const doneAt = Date.now();
+          lastSyncAtRef.current = doneAt;
+          setLastSyncedAt(doneAt);
+          setSyncStatus("synced");
+          if (data.legacyImported && data.legacyImported > 0) {
+            setNote({
+              text: `Imported ${data.legacyImported} old file${data.legacyImported === 1 ? "" : "s"} from Arena IDE into "Arena Archive".`,
+            });
+          } else if (announce) {
+            setNote({ text: "Workspace synced with your Arena account." });
+          }
+          return;
+        }
+
+        const merged = mergeWorkspaces(latest, cloud);
         const mergedFp = workspaceFingerprint(merged.files, merged.folders, merged.templates, merged.trash);
 
-        if (mergedFp !== curFp) {
+        if (mergedFp !== latestFp) {
           setFiles(merged.files);
           setFolders(merged.folders);
           setTemplates(merged.templates);
           setTrash(merged.trash);
+          const validIds = new Set(merged.files.map((f) => f.id));
           setOpenTabs((prev) => {
-            const valid = prev.filter((id) => merged.files.some((f) => f.id === id));
+            const valid = prev.filter((id) => validIds.has(id));
             return valid.length ? valid : merged.files[0] ? [merged.files[0].id] : [];
           });
-          setActiveId((prev) => (merged.files.some((f) => f.id === prev) ? prev : merged.files[0]?.id ?? null));
+          setActiveId((prev) => (prev && validIds.has(prev) ? prev : (merged.files[0]?.id ?? null)));
         }
 
         if (data.legacyImported && data.legacyImported > 0) {
@@ -454,22 +566,24 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           });
         }
 
-        if (merged.needsUpload || mergedFp !== lastSyncedFpRef.current) {
+        let pushOk = true;
+        if (merged.needsUpload) {
           lastSyncedFpRef.current = "";
-          await pushCloudWorkspace(token, {
+          pushOk = await pushCloudWorkspace(token, {
             files: merged.files,
             folders: merged.folders,
             templates: merged.templates,
             trash: merged.trash,
           });
         } else {
+          lastSyncedFpRef.current = mergedFp;
           const doneAt = Date.now();
           lastSyncAtRef.current = doneAt;
           setLastSyncedAt(doneAt);
           setSyncStatus("synced");
         }
 
-        if (announce && !merged.conflictCount && !(data.legacyImported && data.legacyImported > 0)) {
+        if (announce && pushOk && !merged.conflictCount && !(data.legacyImported && data.legacyImported > 0)) {
           setNote({ text: "Workspace synced with your Arena account." });
         }
       } catch {
@@ -486,74 +600,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     if (!ready || !arenaUser || !arenaToken) return;
     if (cloudHydratedForRef.current === arenaUser.id) return;
-    let cancelled = false;
-    const userId = arenaUser.id;
-    const token = arenaToken;
-
     const timer = setTimeout(() => {
-      setSyncStatus("loading");
-      void (async () => {
-        try {
-          const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
-            headers: { authorization: `Bearer ${token}` },
-          });
-          if (cancelled) return;
-          if (!res.ok) {
-            setSyncStatus("offline");
-            return;
-          }
-          const data = (await res.json()) as { ok?: boolean; workspace?: CloudWorkspaceData | null; legacyImported?: number };
-          if (cancelled) return;
-          const cloud = data.workspace ?? null;
-          cloudVersionRef.current = cloud?.version;
-          const merged = mergeWorkspaces(latestWorkspaceRef.current, cloud);
-          cloudHydratedForRef.current = userId;
-          setFiles(merged.files);
-          setFolders(merged.folders);
-          setTemplates(merged.templates);
-          setTrash(merged.trash);
-          setOpenTabs((prev) => {
-            const valid = prev.filter((id) => merged.files.some((f) => f.id === id));
-            return valid.length ? valid : merged.files[0] ? [merged.files[0].id] : [];
-          });
-          setActiveId((prev) => (merged.files.some((f) => f.id === prev) ? prev : merged.files[0]?.id ?? null));
-
-          if (data.legacyImported && data.legacyImported > 0) {
-            setNote({
-              text: `Imported ${data.legacyImported} old file${data.legacyImported === 1 ? "" : "s"} from Arena IDE into "Arena Archive".`,
-            });
-          } else if (merged.conflictCount > 0) {
-            setNote({
-              text: `Synced with ${merged.conflictCount} conflict${merged.conflictCount === 1 ? "" : "s"} — older version saved in File History.`,
-            });
-          }
-
-          if (merged.needsUpload) {
-            lastSyncedFpRef.current = "";
-            await pushCloudWorkspace(token, {
-              files: merged.files,
-              folders: merged.folders,
-              templates: merged.templates,
-              trash: merged.trash,
-            });
-          } else {
-            lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates, merged.trash);
-            const now = Date.now();
-            lastSyncAtRef.current = now;
-            setLastSyncedAt(now);
-            setSyncStatus("synced");
-          }
-        } catch {
-          if (!cancelled) setSyncStatus("offline");
-        }
-      })();
+      void syncNow({ initialHydration: true });
     }, 0);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [ready, arenaUser, arenaToken, pushCloudWorkspace]);
+    return () => clearTimeout(timer);
+  }, [ready, arenaUser, arenaToken, syncNow]);
 
   // Periodic background sync (every 2 min when visible), plus sync on tab focus and network reconnect.
   useEffect(() => {
@@ -581,21 +632,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, [ready, arenaUser, arenaToken, syncNow]);
 
   // Debounced auto-save to Arena cloud whenever files, folders, templates, or trash change while signed in.
+  // Defers JSON.stringify fingerprinting until the 1.5s debounce fires so typing stays zero-jank.
   useEffect(() => {
     if (!ready || !arenaUser || !arenaToken) return;
     if (cloudHydratedForRef.current !== arenaUser.id) return;
-    const fp = workspaceFingerprint(files, folders, templates, trash);
-    if (fp === lastSyncedFpRef.current) return;
 
     const token = arenaToken;
-    const snapshot = { files, folders, templates, trash };
     const timer = setTimeout(() => {
-      void pushCloudWorkspace(token, snapshot);
+      if (syncInFlightRef.current) return;
+      void pushCloudWorkspace(token, latestWorkspaceRef.current);
     }, 1500);
 
     const flush = () => {
       clearTimeout(timer);
-      void pushCloudWorkspace(token, latestWorkspaceRef.current, true);
+      if (!syncInFlightRef.current) {
+        void pushCloudWorkspace(token, latestWorkspaceRef.current, true);
+      }
     };
     const warnUnload = (e: BeforeUnloadEvent) => {
       const latest = latestWorkspaceRef.current;
@@ -625,14 +677,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   );
 
   const enqueueContestEvent = useCallback((type: ContestEventPayload["type"], meta?: ContestEventPayload["meta"]) => {
-    if (!activeContestRef.current || !arenaTokenRef.current) return;
+    if (!activeContestRef.current || !(icpcTokenRef.current || arenaTokenRef.current)) return;
     eventQueueRef.current.push({ type, at: new Date().toISOString(), ...(meta ? { meta } : {}) });
     if (eventQueueRef.current.length > 100) eventQueueRef.current.splice(0, eventQueueRef.current.length - 100);
   }, []);
 
   const enqueueContestSnapshot = useCallback(
     (reason: ContestSnapshotPayload["reason"], overrideFile?: IdeFile | null) => {
-      if (!activeContestRef.current || !arenaTokenRef.current) return;
+      if (!activeContestRef.current || !(icpcTokenRef.current || arenaTokenRef.current)) return;
       const target = overrideFile ?? activeFileRef.current;
       if (!target) return;
       const trimmed = target.code.slice(0, 32_768);
@@ -657,13 +709,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const flushContestEvents = useCallback(async (keepalive = false) => {
     const session = activeContestRef.current;
-    const token = arenaTokenRef.current;
+    const token = arenaTokenRef.current || icpcTokenRef.current;
     if (!session || !token) return;
     const batch = eventQueueRef.current.splice(0, 50);
     const snapBatch = snapshotQueueRef.current.splice(0, 5);
     if (!batch.length && !snapBatch.length && !keepalive) return;
     try {
-      const res = await fetch(`${ARENA_ORIGIN}/api/ide/contest/events`, {
+      const res = await fetch(`${endpointsRef.current.arenaOrigin}/api/ide/contest/events`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({
@@ -700,66 +752,91 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const pollContestMode = useCallback(
-    async (tokenOverride?: string | null, codeOverride?: string | null) => {
+    async (tokenOverride?: string | null, codeOverride?: string | null): Promise<ContestPollResult | null> => {
       const seq = ++pollSeqRef.current;
-      const tok = tokenOverride !== undefined ? tokenOverride : arenaTokenRef.current;
+      const initialTok = tokenOverride !== undefined ? tokenOverride : (arenaTokenRef.current || icpcTokenRef.current);
       const code = codeOverride !== undefined ? codeOverride : pendingJoinCodeRef.current;
-      try {
-        const url = new URL(`${ARENA_ORIGIN}/api/ide/contest/active`);
-        if (code) url.searchParams.set("code", code);
-        const res = await fetch(url.toString(), {
-          headers: tok ? { authorization: `Bearer ${tok}` } : {},
-          cache: "no-store",
-        });
-        if (!res.ok || seq !== pollSeqRef.current) return null;
-        const data = (await res.json()) as ContestPollResult;
-        if (!data.ok || seq !== pollSeqRef.current) return null;
-        const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
-        if (tok && !isAuthed) {
-          try {
-            localStorage.removeItem(ARENA_TOKEN_KEY);
-          } catch {}
-          arenaTokenRef.current = null;
-          activeContestRef.current = null;
-          joinedSessionRef.current = null;
-          setArenaToken(null);
-          setArenaUser(null);
-          setActiveContest(null);
+
+      const run = async (tok: string | null): Promise<ContestPollResult | null> => {
+        const isIcpcLabToken = Boolean(icpcTokenRef.current && tok === icpcTokenRef.current && tok !== arenaTokenRef.current);
+        try {
+          const url = new URL(`${endpointsRef.current.arenaOrigin}/api/ide/contest/active`);
+          if (code) url.searchParams.set("code", code);
+          const res = await fetch(url.toString(), {
+            headers: tok ? { authorization: `Bearer ${tok}` } : {},
+            cache: "no-store",
+          });
+          if (!res.ok || seq !== pollSeqRef.current) return null;
+          const data = (await res.json()) as ContestPollResult;
+          if (!data.ok || seq !== pollSeqRef.current) return null;
+          const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
+          if (tok && !isAuthed) {
+            if (!isIcpcLabToken) {
+              try {
+                localStorage.removeItem(storageKeysRef.current.arenaToken);
+              } catch {}
+              arenaTokenRef.current = null;
+              setArenaToken(null);
+              setArenaUser(null);
+              resetCloudState();
+              if (icpcTokenRef.current) {
+                return run(icpcTokenRef.current);
+              }
+            }
+            activeContestRef.current = null;
+            joinedSessionRef.current = null;
+            setActiveContest(null);
+            setGlobalContestOpen(Boolean(data.globalContestOpen));
+            return data;
+          }
+          if (!isIcpcLabToken) {
+            setArenaUser(data.user);
+          }
           setGlobalContestOpen(Boolean(data.globalContestOpen));
+          setActiveContest((prev) => {
+            const next = data.activeSession;
+            if (!prev && !next) return prev;
+            if (prev && next && prev.id === next.id && prev.endsAt === next.endsAt) return prev;
+            return next;
+          });
+          if (data.activeSession && joinedSessionRef.current !== data.activeSession.id) {
+            joinedSessionRef.current = data.activeSession.id;
+            activeContestRef.current = data.activeSession;
+            if (!isIcpcLabToken) arenaTokenRef.current = tok ?? null;
+            enqueueContestEvent("session_join", { reason: code ? `code:${code}` : `scope:${data.activeSession.scope}` });
+            void flushContestEvents();
+            setNote({ text: `Contest Mode active: "${data.activeSession.title}". File uploads are locked.` });
+          }
+          if (code) pendingJoinCodeRef.current = null;
           return data;
+        } catch {
+          return null;
         }
-        setArenaUser(data.user);
-        setGlobalContestOpen(Boolean(data.globalContestOpen));
-        setActiveContest((prev) => {
-          const next = data.activeSession;
-          if (!prev && !next) return prev;
-          if (prev && next && prev.id === next.id && prev.endsAt === next.endsAt) return prev;
-          return next;
-        });
-        if (data.activeSession && joinedSessionRef.current !== data.activeSession.id) {
-          joinedSessionRef.current = data.activeSession.id;
-          activeContestRef.current = data.activeSession;
-          arenaTokenRef.current = tok ?? null;
-          enqueueContestEvent("session_join", { reason: code ? `code:${code}` : `scope:${data.activeSession.scope}` });
-          void flushContestEvents();
-          setNote({ text: `Contest Mode active: "${data.activeSession.title}". File uploads are locked.` });
-        }
-        if (code) pendingJoinCodeRef.current = null;
-        return data;
-      } catch {
-        return null;
-      }
+      };
+
+      return run(initialTok ?? null);
     },
-    [enqueueContestEvent, flushContestEvents],
+    [enqueueContestEvent, flushContestEvents, resetCloudState],
   );
 
-  // Initial mount: load workspace, templates, Arena auth token, check Contest Mode FIRST, then optional share link.
+  // Initial mount: resolve Arena target, load workspace/templates, Arena auth token, check Contest Mode FIRST, then optional share link.
   useEffect(() => {
     const t = setTimeout(async () => {
-      tabIdRef.current = `tab-${Math.random().toString(36).slice(2, 10)}`;
+      tabIdRef.current = `tab-${randomId()}`;
       clientInstanceRef.current = getOrCreateClientInstanceId();
-      const saved = loadWorkspace();
-      const savedTemplates = parseStoredTemplates(localStorage.getItem(CUSTOM_TEMPLATES));
+
+      const initialSearch = window.location.search;
+      const initialHash = window.location.hash;
+      const initialTarget = resolveInitialArenaTarget(initialSearch, initialHash, readSessionArenaTarget());
+      writeSessionArenaTarget(initialTarget);
+      const keys = storageKeysForTarget(initialTarget);
+      const endpoints = resolveArenaEndpoints(initialTarget, DEFAULT_RUN_URL);
+      endpointsRef.current = endpoints;
+      storageKeysRef.current = keys;
+      setArenaTarget(initialTarget);
+
+      const saved = loadWorkspace(keys);
+      const savedTemplates = parseStoredTemplates(localStorage.getItem(keys.templates));
       let list = saved?.files ?? [blank("cpp", "main", defaultStarterFor(savedTemplates, "cpp"))];
       const savedFolders = saved?.folders ?? [];
       let tabs = saved?.openTabs ?? [list[0].id];
@@ -768,27 +845,40 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       let token: string | null = null;
       let joinCode: string | null = null;
       try {
-        token = localStorage.getItem(ARENA_TOKEN_KEY);
+        token = localStorage.getItem(keys.arenaToken);
       } catch {}
-      const initialHash = window.location.hash;
+      const cleanSearch = stripArenaSearchParam(initialSearch);
       const authHash = parseArenaAuthHash(initialHash);
+      const hashOnlyArenaParam = !authHash && parseArenaTargetParam("", initialHash) !== null;
+      const icpcHash = parseIcpcHash(initialHash);
+      let icpcCreds = loadSavedIcpcSession();
+      if (icpcHash) {
+        icpcCreds = icpcHash;
+        saveIcpcSession(icpcHash);
+      }
       if (authHash) {
         token = authHash.token;
         joinCode = authHash.joinCode ?? null;
         try {
-          localStorage.setItem(ARENA_TOKEN_KEY, token);
+          localStorage.setItem(keys.arenaToken, token);
         } catch {}
-        history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+      if (authHash || icpcHash || hashOnlyArenaParam) {
+        history.replaceState(null, "", window.location.pathname + cleanSearch);
+      } else if (cleanSearch !== initialSearch) {
+        history.replaceState(null, "", window.location.pathname + cleanSearch + initialHash);
       }
 
       setFiles(list);
       setFolders(savedFolders);
       setOpenTabs(tabs);
-      setTrash(loadTrash());
+      setTrash(loadTrash(keys));
       setTemplates(savedTemplates);
       setActiveId(active);
       setArenaToken(token);
+      setIcpcSession(icpcCreds);
       arenaTokenRef.current = token;
+      icpcTokenRef.current = icpcCreds?.token ?? null;
       setReturnOrigin(window.location.origin);
       if (joinCode) pendingJoinCodeRef.current = joinCode;
 
@@ -806,14 +896,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setReady(true);
 
       // Check Contest Mode BEFORE importing any #share hash so students cannot bypass the lock on load.
-      const poll = await pollContestMode(token, joinCode);
+      const poll = await pollContestMode(token || icpcCreds?.token, joinCode);
       if (authHash) {
         notifyArenaSignIn(poll);
-      } else if (initialHash) {
+      } else if (initialHash && !icpcHash) {
         const shared = await decodeShare(initialHash);
         if (shared) {
-          history.replaceState(null, "", window.location.pathname + window.location.search);
-          if (poll?.activeSession || poll?.globalContestOpen) {
+          history.replaceState(null, "", window.location.pathname + cleanSearch);
+          if (poll?.activeSession || poll?.globalContestOpen || icpcCreds) {
             enqueueContestEvent("share_import", { reason: "hash-on-load", fileName: shared.name });
             void flushContestEvents();
             setNote({ text: "Importing shared links is blocked during Contest Mode." });
@@ -843,16 +933,37 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const flushId = setInterval(() => void flushContestEvents(), 8_000);
     const onPageHide = () => void flushContestEvents(true);
     const onAuthHashChange = () => {
+      const hashTarget = parseArenaTargetParam("", window.location.hash);
+      if (hashTarget && hashTarget !== endpointsRef.current.target) {
+        writeSessionArenaTarget(hashTarget);
+        window.location.reload();
+        return;
+      }
       const authHash = parseArenaAuthHash(window.location.hash);
-      if (!authHash) return;
-      try {
-        localStorage.setItem(ARENA_TOKEN_KEY, authHash.token);
-      } catch {}
-      history.replaceState(null, "", window.location.pathname + window.location.search);
-      setArenaToken(authHash.token);
-      arenaTokenRef.current = authHash.token;
-      if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
-      void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
+      const icpcHash = parseIcpcHash(window.location.hash);
+      if (!authHash && !icpcHash) {
+        if (hashTarget) {
+          history.replaceState(null, "", window.location.pathname + stripArenaSearchParam(window.location.search));
+        }
+        return;
+      }
+      if (icpcHash) {
+        saveIcpcSession(icpcHash);
+        setIcpcSession(icpcHash);
+        icpcTokenRef.current = icpcHash.token;
+      }
+      if (authHash) {
+        try {
+          localStorage.setItem(storageKeysRef.current.arenaToken, authHash.token);
+        } catch {}
+        setArenaToken(authHash.token);
+        arenaTokenRef.current = authHash.token;
+        if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
+        void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
+      } else if (icpcHash) {
+        void pollContestMode(icpcHash.token, null);
+      }
+      history.replaceState(null, "", window.location.pathname + stripArenaSearchParam(window.location.search));
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("hashchange", onAuthHashChange);
@@ -896,7 +1007,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
 
     const onHashChange = () => {
-      if (window.location.hash && !parseArenaAuthHash(window.location.hash)) {
+      if (window.location.hash && !parseArenaAuthHash(window.location.hash) && !parseArenaTargetParam("", window.location.hash)) {
         enqueueContestEvent("share_import", { reason: "hash-during-contest", fileName: file?.name });
         void flushContestEvents();
         history.replaceState(null, "", window.location.pathname);
@@ -943,13 +1054,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     if (!ready) return;
     const save = () => {
       try {
-        localStorage.setItem(STORE, JSON.stringify(files));
-        localStorage.setItem(FOLDERS_STORE, JSON.stringify(folders));
-        localStorage.setItem(OPEN_TABS_STORE, JSON.stringify(openTabs));
-        localStorage.setItem(TRASH, JSON.stringify(trash));
-        localStorage.setItem(CUSTOM_TEMPLATES, JSON.stringify(templates));
-        if (activeId) localStorage.setItem(ACTIVE, activeId);
-        else localStorage.removeItem(ACTIVE);
+        const keys = storageKeysRef.current;
+        localStorage.setItem(keys.files, JSON.stringify(files));
+        localStorage.setItem(keys.folders, JSON.stringify(folders));
+        localStorage.setItem(keys.openTabs, JSON.stringify(openTabs));
+        localStorage.setItem(keys.trash, JSON.stringify(trash));
+        localStorage.setItem(keys.templates, JSON.stringify(templates));
+        if (activeId) localStorage.setItem(keys.active, activeId);
+        else localStorage.removeItem(keys.active);
         localStorage.setItem(PANEL, String(Math.round(panel)));
         localStorage.setItem(EXPLORER_WIDTH, String(Math.round(explorerWidth)));
         localStorage.setItem(EXPLORER_OPEN, showExplorer ? "1" : "0");
@@ -974,7 +1086,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   useEffect(() => {
     if (!note) return;
-    const t = setTimeout(() => setNote(null), note.undoId ? 7000 : 4500);
+    const t = setTimeout(() => setNote(null), note.undoId || note.onUndo ? 10000 : 4500);
     return () => clearTimeout(t);
   }, [note]);
 
@@ -991,8 +1103,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const handleEditorPaste = useCallback(
-    (text: string) => {
-      if (!activeContestRef.current || !text) return;
+    (text: string): boolean | void => {
+      if (!text) return;
+      const shouldBlockExternal = ideRestrictionsRef.current.disableExternalPaste;
+      if (!activeContestRef.current && !shouldBlockExternal) return;
       const now = Date.now();
       const source = classifyPasteSource(text, {
         tabId: tabIdRef.current,
@@ -1000,21 +1114,27 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         crossTabRecords: readCrossTabCopyRecords(),
         now,
       });
-      const lines = text.split("\n").length;
-      const blurGapMs = lastReturnAtRef.current > 0 ? Math.max(0, now - lastReturnAtRef.current) : undefined;
-      enqueueContestEvent(source, {
-        chars: text.length,
-        lines,
-        snippet: source === "internal_paste" ? undefined : text.slice(0, 220),
-        ...(blurGapMs !== undefined && blurGapMs <= 120_000 ? { blurGapMs } : {}),
-        fileName: file?.name,
-        language: file?.language,
-      });
-      if (source !== "internal_paste") {
-        window.setTimeout(() => {
-          enqueueContestSnapshot("paste");
-          void flushContestEvents();
-        }, 250);
+      if (activeContestRef.current) {
+        const lines = text.split("\n").length;
+        const blurGapMs = lastReturnAtRef.current > 0 ? Math.max(0, now - lastReturnAtRef.current) : undefined;
+        enqueueContestEvent(source, {
+          chars: text.length,
+          lines,
+          snippet: source === "internal_paste" ? undefined : text.slice(0, 220),
+          ...(blurGapMs !== undefined && blurGapMs <= 120_000 ? { blurGapMs } : {}),
+          fileName: file?.name,
+          language: file?.language,
+        });
+        if (source !== "internal_paste") {
+          window.setTimeout(() => {
+            enqueueContestSnapshot("paste");
+            void flushContestEvents();
+          }, 250);
+        }
+      }
+      if (shouldBlockExternal && source === "external_paste") {
+        setNote({ text: "External paste is disabled during Contest Mode." });
+        return false;
       }
     },
     [enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, file?.name, file?.language],
@@ -1108,7 +1228,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     (reason: IdeRevisionReason, announce = false) => {
       if (!activeId) return;
       const now = Date.now();
-      setFiles((fs) => fs.map((f) => (f.id === activeId ? recordRevision(f, reason, now) : f)));
+      setFiles((fs) => {
+        const next = fs.map((f) => (f.id === activeId ? recordRevision(f, reason, now) : f));
+        latestWorkspaceRef.current = { ...latestWorkspaceRef.current, files: next };
+        return next;
+      });
       if (announce) setNote({ text: "Saved snapshot to File History." });
     },
     [activeId],
@@ -1166,20 +1290,21 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setNote({ text: `Unsupported extension ".${parsed.ext}". Use .cpp, .java, or .py (or no extension).` });
       return;
     }
+    const now = Date.now();
     const nextName = parsed.base.slice(0, 40) || "untitled";
     if (parsed.language && parsed.language !== target.language) {
       const untouched = !target.code.trim() || target.code === starterFor(target.language) || Object.values(TEMPLATES).includes(target.code);
       setFiles((fs) =>
         fs.map((f) =>
           f.id === target.id
-            ? { ...f, name: nextName, language: parsed.language!, ...(untouched ? { code: starterFor(parsed.language!) } : {}) }
+            ? { ...f, name: nextName, language: parsed.language!, updatedAt: now, ...(untouched ? { code: starterFor(parsed.language!) } : {}) }
             : f,
         ),
       );
       if (target.id === activeId) setResult(null);
       setNote({ text: `Switched "${nextName}" to ${LANGUAGES[parsed.language].label}.` });
     } else {
-      setFiles((fs) => fs.map((f) => (f.id === target.id ? { ...f, name: nextName } : f)));
+      setFiles((fs) => fs.map((f) => (f.id === target.id ? { ...f, name: nextName, updatedAt: now } : f)));
     }
   };
 
@@ -1210,31 +1335,80 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const renameFolder = (oldPath: string, newPath: string) => {
+    const now = Date.now();
     const res = renameFolderPath(files, folders, oldPath, newPath);
-    setFiles(res.files);
+    setFiles(res.files.map((f, i) => (f.folder !== files[i]?.folder ? { ...f, updatedAt: now } : f)));
     setFolders(res.folders);
+  };
+
+  const moveFolderToTrash = (path: string) => {
+    const clean = normalizeFolder(path);
+    if (!clean) return;
+    const isInside = (p: string | undefined) => {
+      const nf = normalizeFolder(p);
+      return nf === clean || Boolean(nf?.startsWith(`${clean}/`));
+    };
+    const folderFiles = files.filter((f) => isInside(f.folder));
+    const nestedSubfolders = folders.filter((p) => p.startsWith(`${clean}/`));
+    const trashed: TrashedFolderItem = {
+      kind: "folder",
+      id: `folder-${newId()}`,
+      path: clean,
+      ...(nestedSubfolders.length > 0 ? { subfolders: nestedSubfolders } : {}),
+      files: folderFiles,
+      deletedAt: Date.now(),
+    };
+    setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
+
+    const removedIds = new Set(folderFiles.map((f) => f.id));
+    const rest = files.filter((f) => !removedIds.has(f.id));
+    const fallbackLang = folderFiles[0]?.language ?? file?.language ?? "cpp";
+    const next = rest.length ? rest : [blank(fallbackLang, "main", starterFor(fallbackLang))];
+    setFiles(next);
+    setFolders((prev) => prev.filter((p) => p !== clean && !p.startsWith(`${clean}/`)));
+    setOpenTabs((tabs) => {
+      const filtered = tabs.filter((id) => !removedIds.has(id));
+      if (rest.length === 0) return [next[0].id];
+      return filtered;
+    });
+    if (activeId && removedIds.has(activeId)) {
+      const nextOpen = openTabs.filter((id) => !removedIds.has(id));
+      setActiveId(nextOpen[0] ?? (rest.length === 0 ? next[0].id : null));
+    }
+    const fileLabel = folderFiles.length > 0 ? ` (${folderFiles.length} file${folderFiles.length === 1 ? "" : "s"})` : "";
+    setNote({ text: `Moved folder "${clean}"${fileLabel} to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
   };
 
   const deleteFolder = (path: string) => {
     const clean = normalizeFolder(path);
     if (!clean) return;
-    setFiles((fs) =>
-      fs.map((f) => {
-        const nf = normalizeFolder(f.folder);
-        if (nf === clean || nf?.startsWith(`${clean}/`)) return { ...f, folder: undefined };
-        return f;
-      }),
-    );
-    setFolders((prev) => prev.filter((p) => p !== clean && !p.startsWith(`${clean}/`)));
-    setNote({ text: `Removed folder "${clean}" (its files were kept at root).` });
+    const count = files.filter((f) => {
+      const nf = normalizeFolder(f.folder);
+      return nf === clean || nf?.startsWith(`${clean}/`);
+    }).length;
+    if (count > 0) {
+      setPendingConfirm({
+        title: "MOVE FOLDER TO TRASH?",
+        message: `Move folder "${clean}" and ${count} file${count === 1 ? "" : "s"} inside it to Trash? You can restore them together anytime from Trash.`,
+        confirmLabel: "Move to trash",
+        onConfirm: () => {
+          setPendingConfirm(null);
+          moveFolderToTrash(clean);
+        },
+      });
+    } else {
+      moveFolderToTrash(clean);
+    }
   };
 
   const moveFile = (fileId: string, targetFolder: string | undefined, beforeFileId?: string | null) => {
-    setFiles((fs) => moveFileInList(fs, fileId, targetFolder, beforeFileId));
+    const now = Date.now();
+    setFiles((fs) => moveFileInList(fs, fileId, targetFolder, beforeFileId).map((f) => (f.id === fileId ? { ...f, updatedAt: now } : f)));
   };
 
   // Templates CRUD
   const saveAsTemplate = (name: string, setAsDefault: boolean) => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) return;
     const tpl: IdeTemplate = { id: newId(), name: name.trim().slice(0, 40) || "Template", language: file.language, code: file.code, isDefault: setAsDefault };
     setTemplates((prev) => {
@@ -1245,25 +1419,59 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const saveDefaultTemplate = () => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) return;
     saveAsTemplate(`Default ${LANGUAGES[file.language].label}`, true);
   };
 
   const resetDefaultTemplate = (lang?: Language) => {
+    if (ideRestrictions.disableTemplates) return;
     const targetLang = lang ?? file?.language ?? "cpp";
-    setTemplates((prev) => prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false } : t)));
-    setNote({ text: `Restored built-in ${LANGUAGES[targetLang].label} default starter.` });
+    let prevDefaultId: string | null = null;
+    setTemplates((prev) => {
+      prevDefaultId = prev.find((t) => t.language === targetLang && t.isDefault)?.id ?? null;
+      return prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false } : t));
+    });
+    setNote({
+      text: `Restored built-in ${LANGUAGES[targetLang].label} default starter.`,
+      onUndo: () => {
+        if (!prevDefaultId) return;
+        const restoreId = prevDefaultId;
+        setTemplates((prev) =>
+          prev.map((t) => (t.language === targetLang ? { ...t, isDefault: t.id === restoreId } : t)),
+        );
+        setNote({ text: `Restored previous ${LANGUAGES[targetLang].label} default template.` });
+      },
+    });
   };
 
   const insertTemplate = (tpl: IdeTemplate) => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) {
       addFile(undefined, tpl.language, tpl.code, tpl.name);
       return;
     }
-    snapshotActiveFile("template");
-    update({ language: tpl.language, code: tpl.code });
-    enqueueContestEvent("template_insert", { templateName: tpl.name, chars: tpl.code.length, language: tpl.language });
-    setNote({ text: `Applied template "${tpl.name}" to "${file.name}" (previous code saved in File History).` });
+    const targetFile = file;
+    setPendingConfirm({
+      title: "APPLY TEMPLATE?",
+      message: `Replace the code in "${targetFile.name || "untitled"}" with template "${tpl.name}" (${LANGUAGES[tpl.language].label})?`,
+      confirmLabel: "Apply template",
+      onConfirm: () => {
+        const prevLang = targetFile.language;
+        const prevCode = targetFile.code;
+        snapshotActiveFile("template");
+        update({ language: tpl.language, code: tpl.code });
+        enqueueContestEvent("template_insert", { templateName: tpl.name, chars: tpl.code.length, language: tpl.language });
+        setPendingConfirm(null);
+        setNote({
+          text: `Applied template "${tpl.name}" to "${targetFile.name || "untitled"}" (previous code saved in File History).`,
+          onUndo: () => {
+            setFiles((fs) => fs.map((f) => (f.id === targetFile.id ? { ...f, language: prevLang, code: prevCode, updatedAt: Date.now() } : f)));
+            setNote({ text: `Reverted "${targetFile.name || "untitled"}" to previous code.` });
+          },
+        });
+      },
+    });
   };
 
   const setDefaultTemplate = (id: string) => {
@@ -1275,12 +1483,29 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     });
   };
 
-  const deleteTemplate = (id: string) => setTemplates((prev) => prev.filter((t) => t.id !== id));
+  const deleteTemplate = (id: string) => {
+    const target = templates.find((t) => t.id === id);
+    if (!target) return;
+    setPendingConfirm({
+      title: "MOVE TEMPLATE TO TRASH?",
+      message: `Move template "${target.name}" to Trash? You can restore it anytime for ${TRASH_TTL_DAYS} days.`,
+      confirmLabel: "Move to trash",
+      onConfirm: () => {
+        const trashed: TrashedTemplateItem = { ...target, kind: "template", deletedAt: Date.now() };
+        setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
+        setTemplates((prev) => prev.filter((t) => t.id !== id));
+        setPendingConfirm(null);
+        setNote({ text: `Moved template "${target.name}" to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
+      },
+    });
+  };
 
   const importLocalFile = async (picked: globalThis.File) => {
-    if (activeContest) {
-      enqueueContestEvent("upload_attempt", { fileName: picked.name });
-      void flushContestEvents();
+    if (ideRestrictions.disableUpload) {
+      if (activeContest) {
+        enqueueContestEvent("upload_attempt", { fileName: picked.name });
+        void flushContestEvents();
+      }
       return setNote({ text: "File uploads are locked during Contest Mode." });
     }
     if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
@@ -1301,7 +1526,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const removeFile = (target: IdeFile) => {
-    const trashed: TrashedFile = { ...target, deletedAt: Date.now() };
+    const trashed: TrashedFileItem = { ...target, kind: "file", deletedAt: Date.now() };
     setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
     const rest = files.filter((f) => f.id !== target.id);
     const next = rest.length ? rest : [blank(target.language, "main", starterFor(target.language))];
@@ -1322,18 +1547,164 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const restoreFromTrash = (id: string) => {
     const item = trash.find((t) => t.id === id);
     if (!item) return;
-    if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
-    const { deletedAt: _, ...restoredBase } = item;
-    void _;
-    const restored: IdeFile = files.some((f) => f.id === restoredBase.id) ? { ...restoredBase, id: newId() } : restoredBase;
-    setTrash((t) => t.filter((x) => x.id !== id));
-    setFiles((fs) => [...fs, restored]);
-    openAndSelect(restored.id);
-    setNote({ text: `Restored "${restored.name || "untitled"}".` });
+
+    if (item.kind === "file") {
+      if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
+      const { deletedAt: _d, kind: _k, ...restoredBase } = item;
+      void _d;
+      void _k;
+      const restored: IdeFile = files.some((f) => f.id === restoredBase.id) ? { ...restoredBase, id: newId() } : restoredBase;
+      setTrash((t) => t.filter((x) => x.id !== id));
+      if (restored.folder) {
+        const folderPath = normalizeFolder(restored.folder);
+        if (folderPath) setFolders((prev) => (prev.includes(folderPath) ? prev : [...prev, folderPath]));
+      }
+      setFiles((fs) => [...fs, restored]);
+      openAndSelect(restored.id);
+      setNote({ text: `Restored "${restored.name || "untitled"}".` });
+      return;
+    }
+
+    if (item.kind === "template") {
+      const { deletedAt: _d, kind: _k, ...restoredTpl } = item;
+      void _d;
+      void _k;
+      const hasDefaultForLang = templates.some((t) => t.language === restoredTpl.language && t.isDefault);
+      const nextTpl: IdeTemplate = {
+        ...restoredTpl,
+        id: templates.some((t) => t.id === restoredTpl.id) ? newId() : restoredTpl.id,
+        isDefault: restoredTpl.isDefault && !hasDefaultForLang,
+      };
+      setTrash((t) => t.filter((x) => x.id !== id));
+      setTemplates((prev) => [nextTpl, ...prev].slice(0, 40));
+      setNote({ text: `Restored template "${nextTpl.name}".` });
+      return;
+    }
+
+    if (item.kind === "folder") {
+      if (files.length + item.files.length > MAX_FILES) {
+        return setNote({ text: `Restoring "${item.path}" needs ${item.files.length} file slots (limit is ${MAX_FILES}).` });
+      }
+      const existingIds = new Set(files.map((f) => f.id));
+      const restoredFiles: IdeFile[] = item.files.map((f) => {
+        const fid = existingIds.has(f.id) ? newId() : f.id;
+        existingIds.add(fid);
+        return { ...f, id: fid, folder: normalizeFolder(f.folder) ?? item.path };
+      });
+      const restoredFolders = [item.path, ...(item.subfolders ?? [])];
+      setTrash((t) => t.filter((x) => x.id !== id));
+      setFolders((prev) => Array.from(new Set([...prev, ...restoredFolders])));
+      if (restoredFiles.length > 0) {
+        setFiles((fs) => [...fs, ...restoredFiles]);
+        openAndSelect(restoredFiles[0].id);
+      }
+      setNote({
+        text: `Restored folder "${item.path}"${restoredFiles.length ? ` (${restoredFiles.length} file${restoredFiles.length === 1 ? "" : "s"})` : ""}.`,
+      });
+      return;
+    }
+
+    if (item.kind === "room") {
+      if (files.length + item.files.length > MAX_FILES) {
+        return setNote({ text: `Importing "${item.title}" needs ${item.files.length} file slots (limit is ${MAX_FILES}).` });
+      }
+      const targetFolder = normalizeFolder(`rooms/${item.title}`) ?? "rooms";
+      const existingIds = new Set(files.map((f) => f.id));
+      const importedFiles: IdeFile[] = item.files.map((f) => {
+        const fid = existingIds.has(f.id) ? newId() : f.id;
+        existingIds.add(fid);
+        return { ...f, id: fid, folder: targetFolder };
+      });
+      setTrash((t) => t.filter((x) => x.id !== id));
+      setFolders((prev) => (prev.includes(targetFolder) ? prev : [...prev, targetFolder]));
+      if (importedFiles.length > 0) {
+        setFiles((fs) => [...fs, ...importedFiles]);
+        openAndSelect(importedFiles[0].id);
+      }
+      setNote({ text: `Imported ${importedFiles.length} file${importedFiles.length === 1 ? "" : "s"} from "${item.title}" into "${targetFolder}".` });
+    }
   };
 
-  const purgeFromTrash = (id: string) => setTrash((t) => t.filter((x) => x.id !== id));
-  const emptyTrash = () => setTrash([]);
+  const reopenTrashedRoom = async (item: TrashedRoomItem) => {
+    if (restoringRoomId) return;
+    setRestoringRoomId(item.id);
+    try {
+      const ownerName = arenaUser?.name || arenaUser?.handle || "Host";
+      const ownerArena = arenaUser?.handle
+        ? { handle: arenaUser.handle, kind: null, profileUrl: `${endpointsRef.current.arenaOrigin}/u/${encodeURIComponent(arenaUser.handle)}` }
+        : undefined;
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: item.title,
+          ownerName,
+          ownerArena,
+          joinMode: "open",
+          defaultRole: "editor",
+          files: item.files.length > 0 ? item.files : undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { id?: string; ownerToken?: string; error?: string };
+      if (!res.ok || !data.id || !data.ownerToken) {
+        setNote({ text: data.error || "Could not reopen live room." });
+        setRestoringRoomId(null);
+        return;
+      }
+      const nextTrash = trash.filter((x) => x.id !== item.id);
+      try {
+        localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
+        localStorage.setItem(storageKeysRef.current.trash, JSON.stringify(nextTrash));
+      } catch {}
+      setTrash(nextTrash);
+      if (arenaUser && arenaToken) {
+        await pushCloudWorkspace(arenaToken, { ...latestWorkspaceRef.current, trash: nextTrash });
+      }
+      setShowTrash(false);
+      router.push(`/r/${data.id}`);
+    } catch {
+      setNote({ text: "Could not reach the server to reopen room." });
+      setRestoringRoomId(null);
+    }
+  };
+
+  const purgeFromTrash = (id: string) => {
+    const target = trash.find((x) => x.id === id);
+    if (!target) return;
+    const label =
+      target.kind === "file"
+        ? target.name || "untitled"
+        : target.kind === "folder"
+          ? target.path
+          : target.kind === "template"
+            ? target.name
+            : target.title;
+    setPendingConfirm({
+      title: "DELETE FOREVER?",
+      message: `Permanently delete "${label}" from Trash? This cannot be undone.`,
+      confirmLabel: "Delete forever",
+      onConfirm: () => {
+        setTrash((t) => t.filter((x) => x.id !== id));
+        setPendingConfirm(null);
+        setNote({ text: `Permanently deleted "${label}".` });
+      },
+    });
+  };
+
+  const emptyTrash = () => {
+    if (trash.length === 0) return;
+    const count = trash.length;
+    setPendingConfirm({
+      title: "EMPTY TRASH?",
+      message: `Permanently delete all ${count} file${count === 1 ? "" : "s"} in Trash? This cannot be undone.`,
+      confirmLabel: "Empty trash",
+      onConfirm: () => {
+        setTrash([]);
+        setPendingConfirm(null);
+        setNote({ text: `Emptied Trash (${count} file${count === 1 ? "" : "s"} permanently deleted).` });
+      },
+    });
+  };
 
   const changeLanguage = (language: Language) => {
     if (!file) return;
@@ -1343,6 +1714,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const togglePresent = useCallback(() => {
+    if (!presenting && ideRestrictionsRef.current.disablePresent) {
+      setNote({ text: "Presentation mode is disabled during Contest Mode." });
+      return;
+    }
     const next = !presenting;
     setPresenting(next);
     setShowIo(!next);
@@ -1362,17 +1737,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     });
 
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
+  const runningRef = useRef(false);
 
-  const run = useCallback(async () => {
-    if (running || !file) return;
+  const run = useCallback(async (override?: unknown) => {
+    if (runningRef.current || running || !file) return;
+    const sampleOverride =
+      override && typeof override === "object" && ("input" in override || "expected" in override)
+        ? (override as { input?: string; expected?: string })
+        : null;
+    const effectiveInput = sampleOverride?.input ?? file.input;
+    const effectiveExpectedRaw = sampleOverride?.expected !== undefined ? sampleOverride.expected : showExpected ? file.expected : "";
+    const expected = effectiveExpectedRaw.trim() ? effectiveExpectedRaw : undefined;
+
     setShowIo(true);
     snapshotActiveFile("run");
+    captureIdeEvent("ide_run", { language: file.language, has_expected: expected !== undefined });
     enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
     enqueueContestSnapshot("run", file);
     void flushContestEvents();
 
-    const expected = showExpected && file.expected.trim() ? file.expected : undefined;
-    const cacheKey = `${file.language}\0${file.code}\0${file.input}`;
+    const cacheKey = `${file.language}\0${file.code}\0${effectiveInput}`;
     const cachedRun = lastRunRef.current;
     if (cachedRun && cachedRun.key === cacheKey && cachedRun.data.ok && cachedRun.data.runs[0]) {
       const r0 = cachedRun.data.runs[0];
@@ -1382,22 +1766,23 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       return;
     }
 
+    runningRef.current = true;
     setRunning(true);
     setNote(null);
     try {
       if (file.language === "python") {
         const { runPythonInBrowser } = await import("@/lib/pyodide-runner");
-        const local = await runPythonInBrowser(file.code, file.input, expected);
+        const local = await runPythonInBrowser(file.code, effectiveInput, expected);
         if (local) {
           lastRunRef.current = { key: cacheKey, data: local };
           setResult({ language: file.language, data: local });
           return;
         }
       }
-      const res = await fetch(RUN_URL, {
+      const res = await fetch(endpointsRef.current.runUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
+        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }] }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
       if (data.ok) lastRunRef.current = { key: cacheKey, data };
@@ -1405,12 +1790,75 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     } catch {
       setResult({ language: file.language, data: { ok: false, error: "Couldn't reach the runner. Check your connection and try again." } });
     } finally {
+      runningRef.current = false;
       setRunning(false);
     }
   }, [running, file, showExpected, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents]);
 
+  const runSamples = useCallback(
+    async (samples: { input: string; expected: string }[]): Promise<RunResult> => {
+      if (!file) return { ok: false, error: "Open or create a file first to run sample tests." };
+      if (samples.length === 0) return { ok: true, compile: "", runs: [] };
+      if (runningRef.current) {
+        return { ok: false, error: "Another run is already in progress — wait for it to finish and try again." };
+      }
+
+      const bounded = samples.slice(0, LIMITS.tests);
+      captureIdeEvent("ide_run", { language: file.language, has_expected: true });
+      enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
+      enqueueContestSnapshot("run", file);
+      void flushContestEvents();
+
+      runningRef.current = true;
+      setRunning(true);
+      try {
+        if (file.language === "python") {
+          const { runPythonInBrowser } = await import("@/lib/pyodide-runner");
+          const pyRuns: (RunOutput & { expected?: string })[] = [];
+          let pyodideUnavailable = false;
+          for (const sample of bounded) {
+            const local = await runPythonInBrowser(file.code, sample.input, sample.expected);
+            if (!local) {
+              pyodideUnavailable = true;
+              break;
+            }
+            if (!local.ok) return local;
+            if (local.runs[0]) pyRuns.push(local.runs[0]);
+          }
+          if (!pyodideUnavailable && pyRuns.length === bounded.length) {
+            return { ok: true, compile: "", runs: pyRuns };
+          }
+        }
+
+        const res = await fetch(endpointsRef.current.runUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            language: file.language,
+            code: file.code,
+            inputs: bounded.map((s) => ({ input: s.input, expected: s.expected })),
+          }),
+        });
+        return (await res.json().catch(() => ({
+          ok: false,
+          error: `The runner answered ${res.status}.`,
+        }))) as RunResult;
+      } catch {
+        return {
+          ok: false,
+          error: "Couldn't reach the runner. Check your connection and try again.",
+        };
+      } finally {
+        runningRef.current = false;
+        setRunning(false);
+      }
+    },
+    [file, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents],
+  );
+
   const share = async () => {
     if (!file) return;
+    captureIdeEvent("ide_share", { language: file.language });
     const url = `${window.location.origin}/#${await encodeShare({ name: file.name, language: file.language, code: file.code, input: file.input })}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -1421,8 +1869,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const openShareModal = () => {
-    if (activeContest) {
-      setNote({ text: "Live rooms are disabled during Contest Mode." });
+    if (ideRestrictions.disableShare) {
+      setNote({ text: "Sharing & live rooms are disabled during Contest Mode." });
       return;
     }
     setCreateRoomError(null);
@@ -1435,7 +1883,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     try {
       saveDisplayName(opts.ownerName);
       const ownerArena = arenaUser?.handle
-        ? { handle: arenaUser.handle, kind: null, profileUrl: `${ARENA_ORIGIN}/u/${encodeURIComponent(arenaUser.handle)}` }
+        ? { handle: arenaUser.handle, kind: null, profileUrl: `${endpointsRef.current.arenaOrigin}/u/${encodeURIComponent(arenaUser.handle)}` }
         : undefined;
       const res = await fetch("/api/rooms", {
         method: "POST",
@@ -1456,6 +1904,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setCreatingRoom(false);
         return;
       }
+      captureIdeEvent("ide_room_created", { join_mode: opts.joinMode, default_role: opts.defaultRole });
       try {
         localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
       } catch {}
@@ -1471,6 +1920,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const download = () => {
     if (!file) return;
+    if (ideRestrictions.disableDownload) {
+      setNote({ text: "File downloads are disabled during Contest Mode." });
+      return;
+    }
     const url = URL.createObjectURL(new Blob([file.code], { type: "text/plain;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
@@ -1480,6 +1933,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const exportWorkspace = () => {
+    if (ideRestrictions.disableDownload) {
+      setNote({ text: "Workspace exports are disabled during Contest Mode." });
+      return;
+    }
     const json = exportWorkspaceBackup({ files, folders, templates, trash });
     const url = URL.createObjectURL(new Blob([json], { type: "application/json;charset=utf-8" }));
     const dateStamp = new Date().toISOString().slice(0, 10);
@@ -1492,7 +1949,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const importWorkspaceBackup = async (picked: globalThis.File) => {
-    if (activeContest) {
+    if (ideRestrictions.disableUpload) {
       enqueueContestEvent("upload_attempt", { fileName: picked.name });
       void flushContestEvents();
       return setNote({ text: "Workspace imports are locked during Contest Mode." });
@@ -1524,7 +1981,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const saveAndSync = () => {
-    snapshotActiveFile("auto");
+    // Synchronously update latestWorkspaceRef before syncNow reads it (avoids stale ref race).
+    if (activeId) {
+      const now = Date.now();
+      const nextFiles = latestWorkspaceRef.current.files.map((f) => (f.id === activeId ? recordRevision(f, "auto", now) : f));
+      latestWorkspaceRef.current = { ...latestWorkspaceRef.current, files: nextFiles };
+      setFiles(nextFiles);
+    }
     if (arenaUser && arenaToken) {
       void syncNow({ announce: true });
     } else {
@@ -1539,11 +2002,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setShowTrash(false);
-        setShowHistory(false);
-        setShowShareModal(false);
-        setPendingReset(false);
-        setPendingDelete(null);
+        setPendingConfirm((prev) => {
+          if (prev) return null;
+          setShowTrash(false);
+          setShowHistory(false);
+          setShowShareModal(false);
+          setPendingReset(false);
+          setPendingDelete(null);
+          return null;
+        });
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyS") {
@@ -1577,13 +2044,58 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
+  const firstError = useMemo(
+    () => diagnostics.find((d) => d.severity === "error") ?? null,
+    [diagnostics],
+  );
+  const inContestMode = Boolean(activeContest || globalContestOpen || icpcSession);
+  const cats = useIdeCatController({
+    showExplorer,
+    showIo,
+    presenting,
+    blocked: Boolean(globalContestOpen && !arenaUser),
+    contestMode: inContestMode,
+    firstError,
+  });
+  const [duckOpen, setDuckOpen] = useState(false);
+  const [duckSeed, setDuckSeed] = useState<IdeRubberDuckSeed | null>(null);
+  const [runReaction, setRunReaction] = useState<RunFinishedReaction | null>(null);
+  const lastReactedResultRef = useRef<typeof result>(null);
+  const runReactionSeqRef = useRef(0);
+  const duckSeqRef = useRef(0);
+  const openDuck = useCallback((seed?: IdeRubberDuckSeed) => {
+    setDuckSeed({ ...seed, seq: ++duckSeqRef.current });
+    setDuckOpen(true);
+    setRunReaction(null);
+  }, [setDuckOpen]);
+  const dismissRunReaction = useCallback(() => setRunReaction(null), []);
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const out = result?.data.ok ? result.data.runs[0] : null;
   const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
   const currentLang: Language = file?.language ?? "cpp";
 
+  useEffect(() => {
+    if (!result || result === lastReactedResultRef.current) return;
+    lastReactedResultRef.current = result;
+    if (!cats.enabled || presenting || (globalContestOpen && !arenaUser) || duckOpen || firstError) return;
+    const verdict = result.data.ok ? result.data.runs[0]?.verdict : "compile-error";
+    const outcome = result.data.ok && (verdict === "ok" || verdict === "accepted") ? "success" : "retry";
+    const seq = ++runReactionSeqRef.current;
+    const stdout = result.data.ok ? (result.data.runs[0]?.stdout ?? "") : "";
+    const boTrigger = !inContestMode && outcome === "success" && matchesBoRunTrigger(file?.code ?? "", stdout);
+    const picked = pickRunFinishedReaction(outcome, seq, { force: seq === 1, boTrigger });
+    if (!picked || (picked.buddy === "bo" && inContestMode)) return;
+    const t = window.setTimeout(() => setRunReaction(picked), 350);
+    return () => window.clearTimeout(t);
+  }, [arenaUser, cats.enabled, duckOpen, file?.code, firstError, globalContestOpen, inContestMode, presenting, result]);
+
   const output = !result ? (
-    <p className="px-1 py-4 text-center text-sm text-ink/60">Press ▶ Run (Ctrl/⌘+Enter) and the output shows up here.</p>
+    <IdeWaitingCats
+      enabled={cats.enabled && !cats.active && !duckOpen}
+      running={running}
+      onSummon={cats.shuffleScene}
+      onOpenDuck={() => openDuck()}
+    />
   ) : !result.data.ok ? (
     result.data.compile ? (
       <>
@@ -1664,28 +2176,34 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setExplorerTab("files");
           }}
           onUpload={() => {
-            if (activeContest) {
-              enqueueContestEvent("upload_attempt", { reason: "menu" });
+            if (ideRestrictions.disableUpload) {
+              if (activeContest) enqueueContestEvent("upload_attempt", { reason: "menu" });
               setNote({ text: "File uploads are locked during Contest Mode." });
               return;
             }
             uploadRef.current?.click();
           }}
-          uploadDisabled={Boolean(activeContest)}
+          uploadDisabled={ideRestrictions.disableUpload}
           onDownload={download}
+          downloadDisabled={ideRestrictions.disableDownload}
           onExportWorkspace={exportWorkspace}
           onImportWorkspace={() => {
-            if (activeContest) {
-              enqueueContestEvent("upload_attempt", { reason: "backup_import" });
+            if (ideRestrictions.disableUpload) {
+              if (activeContest) enqueueContestEvent("upload_attempt", { reason: "backup_import" });
               setNote({ text: "Workspace imports are locked during Contest Mode." });
               return;
             }
             backupImportRef.current?.click();
           }}
           onOpenTemplates={() => {
+            if (ideRestrictions.disableTemplates) {
+              setNote({ text: "Templates are disabled during Contest Mode." });
+              return;
+            }
             setShowExplorer(true);
             setExplorerTab("templates");
           }}
+          templatesDisabled={ideRestrictions.disableTemplates}
           onOpenHistory={() => file && setShowHistory(true)}
           historyCount={file?.history?.length ?? 0}
           onReset={() => file && setPendingReset(true)}
@@ -1698,9 +2216,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onSaveTemplate={saveDefaultTemplate}
           onResetTemplate={() => resetDefaultTemplate()}
           hasCustomTemplate={templates.some((t) => t.language === currentLang && t.isDefault)}
+          templatesDisabled={ideRestrictions.disableTemplates}
           languageLabel={langShort(currentLang)}
           autoTimer={autoTimer}
           onToggleAutoTimer={() => setAutoTimer((v) => !v)}
+          catsEnabled={cats.enabled}
+          onToggleCats={cats.requestToggle}
         />
         <input
           ref={uploadRef}
@@ -1761,8 +2282,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </>
           ) : (
             <>
+              {isDevArena && (
+                <span className="inline-flex h-8 shrink-0 items-center border-2 border-amber bg-amber/20 font-mono text-xs font-bold text-amber">
+                  <span className="px-2" title={`Connected to ${arenaOrigin} (this tab only)`}>
+                    DEV ARENA
+                  </span>
+                  {arenaTarget === "dev" && (
+                    <button
+                      type="button"
+                      onClick={exitDevArena}
+                      aria-label="Switch back to production Arena"
+                      title="Switch this tab back to arena.psutacm.com"
+                      className="h-full border-l border-amber/50 px-1.5 hover:bg-amber hover:text-navy"
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              )}
               <ContestModeBadge
-                arenaOrigin={ARENA_ORIGIN}
+                arenaOrigin={arenaOrigin}
                 returnOrigin={returnOrigin}
                 user={arenaUser}
                 syncStatus={syncStatus}
@@ -1775,21 +2314,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   void pollContestMode(arenaToken, code);
                 }}
                 onDisconnectArena={() => {
-                  pollSeqRef.current += 1;
-                  try {
-                    localStorage.removeItem(ARENA_TOKEN_KEY);
-                  } catch {}
-                  arenaTokenRef.current = null;
-                  activeContestRef.current = null;
-                  joinedSessionRef.current = null;
-                  pendingJoinCodeRef.current = null;
-                  cloudHydratedForRef.current = null;
-                  cloudVersionRef.current = undefined;
-                  lastSyncedFpRef.current = "";
-                  setSyncStatus("idle");
-                  setArenaToken(null);
-                  setArenaUser(null);
-                  setActiveContest(null);
+                  setPendingConfirm({
+                    title: "DISCONNECT ARENA ACCOUNT?",
+                    message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, but cloud sync will pause until you sign in again.",
+                    confirmLabel: "Disconnect",
+                    onConfirm: () => {
+                      pollSeqRef.current += 1;
+                      try {
+                        localStorage.removeItem(storageKeysRef.current.arenaToken);
+                      } catch {}
+                      arenaTokenRef.current = null;
+                      activeContestRef.current = null;
+                      joinedSessionRef.current = null;
+                      pendingJoinCodeRef.current = null;
+                      resetCloudState();
+                      setArenaToken(null);
+                      setArenaUser(null);
+                      setActiveContest(null);
+                      setPendingConfirm(null);
+                    },
+                  });
                 }}
               />
               {file && (
@@ -1812,34 +2356,122 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 <span>{running ? "⟳" : "▶"}</span>
                 <span>{running ? "RUNNING…" : "RUN"}</span>
               </button>
-              <button
-                type="button"
-                onClick={openShareModal}
-                disabled={!file}
-                className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
-                title="Share a live multi-user room or a static snapshot link (Alt+S)"
-              >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
-                  <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
-                  <circle cx="12" cy="4.5" r="1.75" />
-                  <circle cx="4" cy="8" r="1.75" />
-                  <circle cx="12" cy="11.5" r="1.75" />
-                </svg>
-                <span>share</span>
-              </button>
-              <button
-                type="button"
-                onClick={togglePresent}
-                className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
-                title="Presentation mode for projectors (Alt+P)"
-              >
-                present
-              </button>
-              <a href={ARENA_ORIGIN} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
+              {!ideRestrictions.disableShare && (
+                <button
+                  type="button"
+                  onClick={openShareModal}
+                  disabled={!file}
+                  className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
+                  title="Share a live multi-user room or a static snapshot link (Alt+S)"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                    <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
+                    <circle cx="12" cy="4.5" r="1.75" />
+                    <circle cx="4" cy="8" r="1.75" />
+                    <circle cx="12" cy="11.5" r="1.75" />
+                  </svg>
+                  <span>share</span>
+                </button>
+              )}
+              {!ideRestrictions.disablePresent && (
+                <button
+                  type="button"
+                  onClick={togglePresent}
+                  className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
+                  title="Presentation mode for projectors (Alt+P)"
+                >
+                  present
+                </button>
+              )}
+              <a href={arenaOrigin} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
             </>
           )}
         </span>
       </header>
+
+      {icpcSession && (
+        <IcpcCockpit
+          arenaOrigin={arenaOrigin}
+          creds={icpcSession}
+          currentCode={file?.code ?? null}
+          currentLanguage={file?.language ?? null}
+          currentFileName={file?.name ?? null}
+          onRestrictionsChange={setIcpcRestrictions}
+          onRestoreCode={(restoredCode) => {
+            if (!file) {
+              setNote({ text: "Open or create a file first to restore a saved draft." });
+              return;
+            }
+            const fileId = file.id;
+            const prevCode = file.code;
+            setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: restoredCode } : f)));
+            setNote({
+              text: "Restored saved problem draft into editor.",
+              onUndo: () => {
+                setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: prevCode } : f)));
+              },
+            });
+          }}
+          onSyncProblemFolders={(contestSlug, letters) => {
+            if (letters.length === 0) return;
+            const root = icpcContestRootFolder(contestSlug);
+            const needed = [root, ...letters.map((l) => icpcProblemFolderPath(contestSlug, l))];
+            setFolders((prev) => {
+              const existing = new Set(prev);
+              const missing = needed.filter((p) => !existing.has(p));
+              return missing.length > 0 ? [...prev, ...missing] : prev;
+            });
+          }}
+          onOpenProblemFolder={(contestSlug, letter) => {
+            const root = icpcContestRootFolder(contestSlug);
+            const folderPath = icpcProblemFolderPath(contestSlug, letter);
+            setFolders((prev) => {
+              const next = [...prev];
+              if (!next.includes(root)) next.push(root);
+              if (!next.includes(folderPath)) next.push(folderPath);
+              return next.length === prev.length ? prev : next;
+            });
+            const existingInFolder = files.find((f) => f.folder === folderPath);
+            if (existingInFolder) {
+              setActiveId(existingInFolder.id);
+              setOpenTabs((tabs) =>
+                tabs.includes(existingInFolder.id) ? tabs : [...tabs, existingInFolder.id],
+              );
+              return;
+            }
+            if (files.length >= MAX_FILES) return;
+            const lang: Language = file?.language ?? "cpp";
+            const created = blank(
+              lang,
+              letter.trim().toUpperCase() || "solution",
+              defaultStarterFor(templates, lang),
+              folderPath,
+            );
+            setFiles((prev) => [...prev, created]);
+            setOpenTabs((tabs) => [...tabs, created.id]);
+            setActiveId(created.id);
+          }}
+          onLoadSample={(input, expected, runNow) => {
+            if (!file) {
+              setNote({ text: "Open or create a file first to run sample tests." });
+              return;
+            }
+            setFiles((prev) => prev.map((f) => (f.id === file.id ? { ...f, input, expected } : f)));
+            setShowExpected(Boolean(expected.trim()));
+            setShowIo(true);
+            setNote({ text: runNow ? "Loaded sample into I/O — running…" : "Loaded sample into I/O." });
+            if (runNow) {
+              void run({ input, expected });
+            }
+          }}
+          onRunSamples={runSamples}
+          problemPaneHost={icpcProblemPaneHost}
+          onDisconnect={() => {
+            saveIcpcSession(null);
+            setIcpcSession(null);
+          }}
+        />
+      )}
 
       {timerPrompt && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b-2 border-line bg-phosphor/40 px-3 py-1.5 text-sm text-ink">
@@ -1877,13 +2509,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       {note && (
         <div
           role="status"
-          className="fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
+          className="ph-no-capture ph-mask fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
         >
           <span className="min-w-0 flex-1 break-words">{note.text}</span>
-          {note.undoId && (
+          {(note.undoId || note.onUndo) && (
             <button
               type="button"
-              onClick={() => restoreFromTrash(note.undoId!)}
+              onClick={() => {
+                if (note.onUndo) note.onUndo();
+                else if (note.undoId) restoreFromTrash(note.undoId);
+              }}
               className="shrink-0 border-2 border-phosphor px-2 py-0.5 font-mono text-xs font-semibold text-phosphor hover:bg-phosphor hover:text-navy"
             >
               Undo
@@ -1911,10 +2546,18 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 type="button"
                 autoFocus
                 onClick={() => {
+                  const targetFile = file;
+                  const prevCode = targetFile.code;
                   snapshotActiveFile("reset");
-                  update({ code: starterFor(file.language) });
+                  update({ code: starterFor(targetFile.language) });
                   setPendingReset(false);
-                  setNote({ text: `Reset "${file.name || "untitled"}" (previous code saved in File History).` });
+                  setNote({
+                    text: `Reset "${targetFile.name || "untitled"}" to starter template (previous code saved in File History).`,
+                    onUndo: () => {
+                      setFiles((fs) => fs.map((f) => (f.id === targetFile.id ? { ...f, code: prevCode, updatedAt: Date.now() } : f)));
+                      setNote({ text: `Reverted "${targetFile.name || "untitled"}" to previous code.` });
+                    },
+                  });
                 }}
                 className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
               >
@@ -1940,7 +2583,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
       {showTrash && (
         <div role="dialog" aria-modal="true" aria-label="Trash" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setShowTrash(false)}>
-          <div className="max-h-[80dvh] w-full max-w-md overflow-y-auto border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[80dvh] w-full max-w-lg overflow-y-auto border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between gap-2 border-b-2 border-line/30 pb-2">
               <h2 className="font-pixel text-[10px] tracking-widest">TRASH ({trash.length})</h2>
               <div className="flex items-center gap-3 font-mono text-xs">
@@ -1954,25 +2597,124 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 </button>
               </div>
             </div>
-            <p className="pt-2 text-xs text-ink/70">Deleted files are kept for {TRASH_TTL_DAYS} days, then cleared automatically.</p>
-            {trash.length === 0 ? (
-              <p className="py-6 text-center font-mono text-sm text-ink/70">Trash is empty.</p>
-            ) : (
-              <ul className="divide-y divide-line/20 pt-2">
-                {trash.map((t) => (
-                  <li key={t.id} className="flex items-center gap-2 py-2 font-mono text-sm">
-                    <span className="w-8 shrink-0 font-term text-base text-acm">{langShort(t.language)}</span>
-                    <span className="min-w-0 flex-1 truncate">{t.name || "untitled"}</span>
-                    <button type="button" onClick={() => restoreFromTrash(t.id)} className="border-2 border-line bg-surface px-2 py-0.5 text-xs hover:bg-acm hover:text-white">
-                      restore
-                    </button>
-                    <button type="button" onClick={() => purgeFromTrash(t.id)} className="px-1 text-xs text-signal hover:underline" aria-label={`Delete ${t.name || "untitled"} forever`}>
-                      ✕
-                    </button>
-                  </li>
+            <p className="pt-2 text-xs text-ink/70">
+              Deleted files, folders, templates, and closed live rooms are kept for {TRASH_TTL_DAYS} days, then cleared automatically.
+              {arenaUser ? " Synced to your Arena account." : ""}
+            </p>
+            {trash.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1 font-mono text-[11px]">
+                {(
+                  [
+                    ["all", `All (${trash.length})`],
+                    ["file", `Files (${trash.filter((t) => t.kind === "file").length})`],
+                    ["folder", `Folders (${trash.filter((t) => t.kind === "folder").length})`],
+                    ["template", `Templates (${trash.filter((t) => t.kind === "template").length})`],
+                    ["room", `Live Rooms (${trash.filter((t) => t.kind === "room").length})`],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setTrashFilter(k)}
+                    className={`border px-1.5 py-0.5 ${
+                      trashFilter === k ? "border-line bg-navy text-paper" : "border-line/30 bg-surface text-ink/75 hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </button>
                 ))}
-              </ul>
+              </div>
             )}
+            {(() => {
+              const visibleTrash = trashFilter === "all" ? trash : trash.filter((t) => t.kind === trashFilter);
+              if (visibleTrash.length === 0) {
+                return (
+                  <p className="py-6 text-center font-mono text-sm text-ink/70">
+                    {trash.length === 0 ? "Trash is empty." : "No items in this category."}
+                  </p>
+                );
+              }
+              return (
+                <ul className="divide-y divide-line/20 pt-2">
+                  {visibleTrash.map((t) => {
+                    const badge =
+                      t.kind === "file"
+                        ? langShort(t.language)
+                        : t.kind === "template"
+                          ? `TPL·${langShort(t.language)}`
+                          : t.kind === "folder"
+                            ? "DIR"
+                            : "LIVE";
+                    const title =
+                      t.kind === "file"
+                        ? t.name || "untitled"
+                        : t.kind === "template"
+                          ? t.name
+                          : t.kind === "folder"
+                            ? t.path
+                            : t.title;
+                    const subtitle =
+                      t.kind === "file"
+                        ? t.folder
+                          ? `in ${t.folder}`
+                          : null
+                        : t.kind === "folder"
+                          ? `${t.files.length} file${t.files.length === 1 ? "" : "s"}`
+                          : t.kind === "template"
+                            ? t.isDefault
+                              ? "default starter"
+                              : "template"
+                            : `${t.files.length} file${t.files.length === 1 ? "" : "s"}`;
+                    return (
+                      <li key={t.id} className="flex items-center gap-2 py-2 font-mono text-sm">
+                        <span className="shrink-0 bg-acm/15 px-1.5 py-0.5 text-[10px] font-bold text-acm">{badge}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{title}</span>
+                          {subtitle && <span className="block truncate text-[11px] text-ink/60">{subtitle}</span>}
+                        </span>
+                        {t.kind === "room" ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={restoringRoomId === t.id}
+                              onClick={() => void reopenTrashedRoom(t)}
+                              className="border-2 border-line bg-acm px-2 py-0.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50"
+                              title="Create a fresh Live Room with these files"
+                            >
+                              {restoringRoomId === t.id ? "opening…" : "reopen"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => restoreFromTrash(t.id)}
+                              className="border-2 border-line bg-surface px-2 py-0.5 text-xs hover:bg-acm hover:text-white"
+                              title="Import these files into your local IDE"
+                            >
+                              import
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => restoreFromTrash(t.id)}
+                            className="border-2 border-line bg-surface px-2 py-0.5 text-xs hover:bg-acm hover:text-white"
+                          >
+                            restore
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => purgeFromTrash(t.id)}
+                          className="px-1 text-xs text-signal hover:underline"
+                          aria-label={`Delete ${title} forever`}
+                        >
+                          ✕
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -2004,6 +2746,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         </div>
       )}
 
+      {pendingConfirm && (
+        <div role="dialog" aria-modal="true" aria-label={pendingConfirm.title} className="fixed inset-0 z-[60] grid place-items-center bg-navy/60 p-4" onClick={() => setPendingConfirm(null)}>
+          <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-pixel text-[10px] tracking-widest text-title">{pendingConfirm.title}</h2>
+            <p className="mt-3 text-sm leading-relaxed">{pendingConfirm.message}</p>
+            <div className="mt-4 flex items-center justify-end gap-2 font-mono text-xs">
+              <button type="button" onClick={() => setPendingConfirm(null)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={pendingConfirm.onConfirm}
+                className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
+              >
+                {pendingConfirm.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {globalContestOpen && !arenaUser && (
         <div
           role="dialog"
@@ -2024,7 +2788,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
               <a
-                href={arenaLaunchUrl(ARENA_ORIGIN, returnOrigin)}
+                href={arenaLaunchUrl(arenaOrigin, returnOrigin)}
                 className="inline-flex items-center gap-2 border-2 border-line bg-acm px-4 py-2 font-mono text-xs font-bold text-white shadow-[3px_3px_0_0_var(--color-shadow)] hover:brightness-110"
               >
                 <span>Sign in with Arena to continue</span>
@@ -2070,14 +2834,27 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onDeleteFolder={deleteFolder}
               onMoveFile={moveFile}
               onDeleteFile={(f) => setPendingDelete(f)}
-              onUpload={() => uploadRef.current?.click()}
-              uploadDisabled={Boolean(activeContest)}
+              onUpload={() => {
+                if (ideRestrictions.disableUpload) {
+                  if (activeContest) enqueueContestEvent("upload_attempt", { reason: "explorer" });
+                  setNote({ text: "File uploads are locked during Contest Mode." });
+                  return;
+                }
+                uploadRef.current?.click();
+              }}
+              uploadDisabled={ideRestrictions.disableUpload}
               onResetFile={() => file && setPendingReset(true)}
               onOpenHistory={() => file && setShowHistory(true)}
               onOpenTrash={() => setShowTrash(true)}
               onCollapse={() => setShowExplorer(false)}
-              explorerTab={explorerTab}
-              onExplorerTabChange={setExplorerTab}
+              explorerTab={ideRestrictions.disableTemplates ? "files" : explorerTab}
+              onExplorerTabChange={(nextTab) => {
+                if (nextTab === "templates" && ideRestrictions.disableTemplates) {
+                  setNote({ text: "Templates are disabled during Contest Mode." });
+                  return;
+                }
+                setExplorerTab(nextTab);
+              }}
               templates={templates}
               currentLanguage={currentLang}
               onSaveAsTemplate={saveAsTemplate}
@@ -2086,6 +2863,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onSetDefaultTemplate={setDefaultTemplate}
               onDeleteTemplate={deleteTemplate}
               onResetBuiltInDefault={resetDefaultTemplate}
+              catNook={
+                !duckOpen && cats.active?.spot === "files" ? (
+                  <IdeCatNook
+                    active={cats.active}
+                    onPet={cats.petCat}
+                    onNextTip={cats.nextTip}
+                    onShuffle={cats.shuffleScene}
+                    onDismiss={cats.dismissCat}
+                    onRequestDisable={cats.requestToggle}
+                    onHoverChange={cats.setHovered}
+                  />
+                ) : null
+              }
             />
             <div
               role="separator"
@@ -2102,6 +2892,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             />
           </>
         )}
+
+        {/* Left-docked ICPC Problem & Samples split pane (portaled from IcpcCockpit so it never covers contest buttons or I/O) */}
+        {!presenting && icpcSession && <div ref={setIcpcProblemPaneHost} className="contents" />}
 
         {/* Editor with open tabs (closing a tab never deletes the file!) */}
         <section
@@ -2182,7 +2975,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </div>
           )}
 
-          <div className="min-h-0 flex-1">
+          <div className="ph-no-capture ph-mask min-h-0 flex-1">
             {file ? (
               <Editor
                 docId={file.id}
@@ -2290,7 +3083,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 rows={6}
                 spellCheck={false}
                 placeholder="what your program reads (stdin)"
-                className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
               />
               {showExpected && (
                 <>
@@ -2303,15 +3096,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     rows={3}
                     spellCheck={false}
                     placeholder="expected output"
-                    className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                    className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
                   />
                 </>
               )}
             </div>
-            <div aria-live="polite" className="min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
+            <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
               <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
               {output}
             </div>
+            {!duckOpen && cats.active?.spot === "io" && (
+              <IdeCatNook
+                active={cats.active}
+                onPet={cats.petCat}
+                onNextTip={cats.nextTip}
+                onShuffle={cats.shuffleScene}
+                onDismiss={cats.dismissCat}
+                onRequestDisable={cats.requestToggle}
+                onHoverChange={cats.setHovered}
+              />
+            )}
           </section>
         )}
       </div>
@@ -2331,10 +3135,85 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           <button type="button" onClick={() => setShowTrash(true)} className="ml-auto inline-flex items-center gap-1 hover:underline" title="Open Trash">
             <span>🗑 Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => (duckOpen ? setDuckOpen(false) : openDuck({ buddy: cats.enabled ? "luna" : "quackers" }))}
+            className="inline-flex items-center gap-1 hover:underline"
+            title="Rubber-duck debug your code with Luna, Whiskers, Socks, or Quackers"
+          >
+            <span>🦆 Rubber Duck</span>
+          </button>
+          {cats.hydrated && (
+            <>
+              {cats.enabled && (
+                <button
+                  type="button"
+                  onClick={cats.shuffleScene}
+                  className="inline-flex items-center gap-1 hover:underline"
+                  title="Summon a cat or shuffle a new silly playtime scene"
+                >
+                  <span>🎲 Playtime</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={cats.requestToggle}
+                className="inline-flex items-center gap-1 hover:underline"
+                title={cats.enabled ? "Hide Luna, Whiskers & Socks" : "Invite Luna, Whiskers & Socks back"}
+              >
+                <span>🐾 {cats.enabled ? "Cats" : "Cats off"}</span>
+              </button>
+            </>
+          )}
           <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
           <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
         </footer>
       )}
+      {cats.active?.spot === "walk" && (
+        <IdeCatWalker
+          active={cats.active}
+          onPet={cats.petCat}
+          onNextTip={cats.nextTip}
+          onShuffle={cats.shuffleScene}
+          onDismiss={cats.dismissCat}
+          onRequestDisable={cats.requestToggle}
+          onHoverChange={cats.setHovered}
+        />
+      )}
+      {cats.active?.spot === "error" && (
+        <IdeErrorCat
+          active={cats.active}
+          onPet={cats.petCat}
+          onJumpToError={goTo}
+          onOpenDuck={(cat, context) => openDuck({ buddy: cat, context })}
+          onDismiss={cats.dismissCat}
+          onRequestDisable={cats.requestToggle}
+          onHoverChange={cats.setHovered}
+        />
+      )}
+      <PetToyOverlay
+        enabled={cats.enabled && !presenting && !inContestMode}
+      />
+      {cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && runReaction && (
+        <IdeRunReactionToast
+          key={runReaction.id}
+          reaction={runReaction}
+          onDismiss={dismissRunReaction}
+          onOpenDuck={(buddy) => openDuck({ buddy })}
+        />
+      )}
+      <IdeRubberDuckPanel
+        open={duckOpen}
+        seed={duckSeed}
+        contestMode={inContestMode}
+        onClose={() => setDuckOpen(false)}
+      />
+      <IdeDisableCatsModal
+        open={cats.confirmOpen}
+        seed={cats.promptSeed}
+        onKeep={cats.cancelDisable}
+        onConfirm={cats.confirmDisable}
+      />
       {showShareModal && (
         <ShareModal
           fileName={file?.name ?? "untitled"}

@@ -510,6 +510,9 @@ export function RoomPanelModal({
   const [nameDraft, setNameDraft] = useState(state.myName);
   const [titleDraft, setTitleDraft] = useState(state.room?.title || "Shared Workspace");
   const [newPasscode, setNewPasscode] = useState("");
+  const [confirmDenyHash, setConfirmDenyHash] = useState<string | null>(null);
+  const [confirmKickHash, setConfirmKickHash] = useState<string | null>(null);
+  const [confirmClearPasscode, setConfirmClearPasscode] = useState(false);
 
   const saveTitle = () => {
     const clean = titleDraft.trim();
@@ -595,13 +598,35 @@ export function RoomPanelModal({
                   >
                     Viewer
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeny(p.tokenHash)}
-                    className="border-2 border-line bg-signal px-2 py-0.5 text-white hover:brightness-110"
-                  >
-                    Deny
-                  </button>
+                  {confirmDenyHash === p.tokenHash ? (
+                    <span className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDenyHash(null);
+                          onDeny(p.tokenHash);
+                        }}
+                        className="border-2 border-line bg-signal px-2 py-0.5 font-semibold text-white hover:brightness-110"
+                      >
+                        Confirm deny
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDenyHash(null)}
+                        className="border border-line bg-surface px-1.5 py-0.5 hover:bg-ink/5"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDenyHash(p.tokenHash)}
+                      className="border-2 border-line bg-signal px-2 py-0.5 text-white hover:brightness-110"
+                    >
+                      Deny
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -672,14 +697,36 @@ export function RoomPanelModal({
                         <option value="editor">Editor</option>
                         <option value="viewer">Viewer</option>
                       </select>
-                      <button
-                        type="button"
-                        onClick={() => onKick(m.tokenHash!)}
-                        className="px-1 text-signal hover:underline"
-                        title={`Remove ${m.name}`}
-                      >
-                        remove
-                      </button>
+                      {confirmKickHash === m.tokenHash ? (
+                        <span className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmKickHash(null);
+                              onKick(m.tokenHash!);
+                            }}
+                            className="border border-line bg-signal px-1.5 py-0.5 font-semibold text-white hover:brightness-110"
+                          >
+                            Kick?
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmKickHash(null)}
+                            className="px-1 text-ink/70 hover:underline"
+                          >
+                            cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmKickHash(m.tokenHash!)}
+                          className="px-1 text-signal hover:underline"
+                          title={`Remove ${m.name}`}
+                        >
+                          remove
+                        </button>
+                      )}
                     </>
                   ) : (
                     <span className={`border px-1.5 py-0.5 text-[11px] font-medium ${badge.cls}`}>{badge.label}</span>
@@ -768,15 +815,36 @@ export function RoomPanelModal({
                   <div className="space-y-1.5 border-t border-line/20 pt-2">
                     <div className="flex items-center justify-between">
                       <span>Room passcode: {state.room.hasPassword ? "Enabled" : "None"}</span>
-                      {state.room.hasPassword && (
-                        <button
-                          type="button"
-                          onClick={() => onUpdateSettings({ password: null })}
-                          className="text-signal hover:underline"
-                        >
-                          Remove passcode
-                        </button>
-                      )}
+                      {state.room.hasPassword &&
+                        (confirmClearPasscode ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmClearPasscode(false);
+                                onUpdateSettings({ password: null });
+                              }}
+                              className="border border-line bg-signal px-1.5 py-0.5 font-semibold text-white hover:brightness-110"
+                            >
+                              Confirm remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearPasscode(false)}
+                              className="text-ink/70 hover:underline"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearPasscode(true)}
+                            className="text-signal hover:underline"
+                          >
+                            Remove passcode
+                          </button>
+                        ))}
                     </div>
                     <div className="flex items-center gap-2">
                       <input
@@ -839,7 +907,7 @@ export function RoomPanelModal({
 
           {isOwner && confirmDelete && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 p-2.5">
-              <span className="text-signal">Close &amp; delete for everyone?</span>
+              <span className="text-signal">Close for everyone? (A snapshot is saved to your Trash.)</span>
               <span className="flex items-center gap-2">
                 <button
                   type="button"

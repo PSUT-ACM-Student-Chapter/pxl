@@ -3,6 +3,7 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, markHelpSeen, myFeedback } from "@/lib/feedback";
+import { CatPreferenceToggle } from "@/components/CatCompanions";
 import { TourButton, TourHub } from "@/components/PxlTour";
 import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { HelpForm } from "./HelpForm";
@@ -38,6 +39,7 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
       <Window title="TOURS_WITH_PXL.EXE" tour="help-tours">
         <div className="space-y-4">
           <TipsPreferenceToggle />
+          <CatPreferenceToggle />
           <TourHub />
         </div>
       </Window>

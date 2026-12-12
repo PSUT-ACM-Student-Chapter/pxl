@@ -1,0 +1,835 @@
+"use server";
+
+import { randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { and, eq, ne } from "drizzle-orm";
+import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
+import type { IcpcAnnouncement } from "@/db/schema";
+import { requireUser } from "@/lib/auth";
+import { getIcpcContestBySlug, hasIcpcPermission, invalidateIcpcCache, readProblemZip, UUID_RE } from "@/lib/icpc";
+import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
+import { describeDomjudgeConfigError, getDomjudgeClient } from "@/lib/icpc-client";
+import {
+  invalidateContestDomjudgeCaches,
+  invalidateContestScoreboardCache,
+  listSubmissionAuditHistory,
+  logIcpcAudit,
+  type IcpcAuditEntry,
+} from "@/lib/icpc-control-plane";
+import { claimClarificationAtomic, recordClarificationHandler, releaseClarificationClaim } from "@/lib/icpc-judge";
+import {
+  extractAllTestcasesFromCdpZip,
+  extractTestcaseByOrdinal,
+  type ExtractedTestcasePreview,
+} from "@/lib/icpc-package";
+import { MANUAL_VERDICTS, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import type { Language } from "@/lib/ide";
+import { syncIcpcContestRestrictions } from "@/lib/ide-contest";
+import { normalizeIdeRestrictions, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
+import { timedRun } from "@/lib/ide-runner";
+
+export type JudgeActionResult = { ok: true; message?: string } | { ok: false; error: string };
+
+export async function claimClarificationAction(
+  slug: string,
+  clarificationId: string,
+): Promise<JudgeActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+  const cleanId = clarificationId.trim();
+  if (!cleanId || cleanId.length > 64) return { ok: false, error: "Invalid clarification ID." };
+
+  const res = await claimClarificationAtomic(contest.id, cleanId, user.id);
+  revalidatePath(`/icpc/${slug}/judge`);
+  return res.ok ? { ok: true, message: "Taken — other judges now see you are handling this." } : res;
+}
+
+export async function releaseClarificationAction(
+  slug: string,
+  clarificationId: string,
+): Promise<JudgeActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const [canJudge, canManage] = await Promise.all([
+    hasIcpcPermission(user, "icpc.judge", contest.id),
+    hasIcpcPermission(user, "icpc.manage", contest.id),
+  ]);
+  if (!canJudge) return { ok: false, error: "You need icpc.judge permission." };
+  const cleanId = clarificationId.trim();
+  if (!cleanId || cleanId.length > 64) return { ok: false, error: "Invalid clarification ID." };
+
+  const res = await releaseClarificationClaim(contest.id, cleanId, user.id, canManage);
+  revalidatePath(`/icpc/${slug}/judge`);
+  return res.ok ? { ok: true, message: "Released back to unclaimed queue." } : res;
+}
+
+export async function sendJudgeClarificationAction(slug: string, formData: FormData): Promise<JudgeActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+
+  const text = String(formData.get("text") ?? "").trim();
+  const replyToId = String(formData.get("replyToId") ?? "").trim() || null;
+  const toTeamDjId = String(formData.get("toTeamDjId") ?? "").trim() || null;
+  const problemIdRaw = String(formData.get("problemId") ?? "").trim() || null;
+  const broadcast = formData.get("broadcast") === "1";
+
+  if (text.length < 2 || text.length > 2000) {
+    return { ok: false, error: "Message must be between 2 and 2000 characters." };
+  }
+
+  if (!broadcast && !toTeamDjId) {
+    return { ok: false, error: "Recipient team is required for direct replies." };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj) {
+    return { ok: false, error: describeDomjudgeConfigError() };
+  }
+  const djContestId = contest.domjudgeContestId?.trim() || null;
+  if (!djContestId) {
+    return {
+      ok: false,
+      error: "This contest has no DOMjudge Contest ID linked yet. Link or create one in Admin Studio → Overview.",
+    };
+  }
+
+  if (!broadcast && toTeamDjId) {
+    const [team] = await db
+      .select({ id: icpcTeams.id })
+      .from(icpcTeams)
+      .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeams.domjudgeTeamId, toTeamDjId)))
+      .limit(1);
+    if (!team) {
+      return { ok: false, error: "Recipient team does not belong to this contest." };
+    }
+  }
+
+  let djProbId: string | null = null;
+  if (problemIdRaw) {
+    if (!UUID_RE.test(problemIdRaw)) {
+      return { ok: false, error: "Invalid problem selection." };
+    }
+    const [prob] = await db
+      .select({ domjudgeProblemId: icpcProblems.domjudgeProblemId })
+      .from(icpcProblems)
+      .where(and(eq(icpcProblems.id, problemIdRaw), eq(icpcProblems.contestId, contest.id)))
+      .limit(1);
+    if (!prob?.domjudgeProblemId) {
+      return { ok: false, error: "Selected problem is not synced to DOMjudge." };
+    }
+    djProbId = prob.domjudgeProblemId;
+  }
+
+  try {
+    const created = await dj.createClarification(djContestId, {
+      text,
+      problem_id: djProbId,
+      from_team_id: null,
+      to_team_id: broadcast ? null : toTeamDjId,
+      reply_to_id: replyToId,
+    });
+    invalidateContestDomjudgeCaches(djContestId);
+    if (replyToId) {
+      await recordClarificationHandler(contest.id, replyToId, user.id).catch(() => {});
+    }
+    if (broadcast) {
+      await logIcpcAudit(db, {
+        contestId: contest.id,
+        actorUserId: user.id,
+        actorName: user.name || user.email,
+        action: "clarification_broadcast",
+        targetType: "clarification",
+        targetId: created.id,
+        summary: `Broadcast clarification to ALL teams: "${text.slice(0, 140)}${text.length > 140 ? "…" : ""}"`,
+        details: { replyToId, problemId: problemIdRaw },
+      }).catch(() => {});
+    }
+    revalidatePath(`/icpc/${slug}/judge`);
+    return {
+      ok: true,
+      message: broadcast ? "Broadcast sent to all teams." : "Reply sent to team.",
+    };
+  } catch (err) {
+    console.error("[icpc] createClarification failed:", err);
+    return { ok: false, error: "DOMjudge rejected the clarification." };
+  }
+}
+
+export type TestcaseRunOutput = {
+  ordinal: number;
+  ok: boolean;
+  verdict: string;
+  stdout: string;
+  stderr: string;
+  compileOutput: string;
+  runtimeMs: number | null;
+  truncated: boolean;
+  error?: string;
+};
+
+export type SubmissionInspection = {
+  submissionId: string;
+  problemId: string | null;
+  language: string | null;
+  files: Array<{ id: string; filename: string; source: string }>;
+  judgement: {
+    id: string;
+    verdict: string;
+    maxRunTimeMs: number | null;
+    startTime: string;
+    endTime: string | null;
+  } | null;
+  runs: Array<{
+    id: string;
+    ordinal: number;
+    verdict: string;
+    runTimeMs: number | null;
+  }>;
+  /** Testcases from the problem package (single source of truth for testcase I/O previews). */
+  packageTestcases: ExtractedTestcasePreview[];
+  firstFailingOrdinal: number | null;
+  initialRunOutput: TestcaseRunOutput | null;
+  manualReview: {
+    verdict: IcpcManualVerdict;
+    note: string | null;
+    reviewedByName: string | null;
+    reviewedAt: string;
+  } | null;
+  auditHistory: IcpcAuditEntry[];
+};
+
+function mapDomjudgeLanguageToSandbox(lang: string | null | undefined): Language | null {
+  if (!lang) return null;
+  const l = lang.toLowerCase();
+  if (l === "cpp" || l === "c++" || l === "cxx" || l === "cc") return "cpp";
+  if (l === "java") return "java";
+  if (l === "python3" || l === "python" || l === "py" || l === "py3") return "python";
+  return null;
+}
+
+async function runCodeOnTestcase(
+  language: Language,
+  source: string,
+  ordinal: number,
+  input: string,
+  expectedOutput: string | null,
+): Promise<TestcaseRunOutput> {
+  try {
+    const { result } = await timedRun(language, source, [
+      { input, expected: expectedOutput ?? undefined },
+    ]);
+    if (!result.ok) {
+      return {
+        ordinal,
+        ok: false,
+        verdict: "ERROR",
+        stdout: "",
+        stderr: "",
+        compileOutput: "",
+        runtimeMs: null,
+        truncated: false,
+        error: result.error || "Sandbox runner unavailable.",
+      };
+    }
+    const r = result.runs[0];
+    return {
+      ordinal,
+      ok: true,
+      verdict: r?.verdict ?? "ok",
+      stdout: r?.stdout ?? "",
+      stderr: r?.stderr ?? "",
+      compileOutput: result.compile ?? "",
+      runtimeMs: r?.ms ?? null,
+      truncated: Boolean(r?.truncated),
+    };
+  } catch (err) {
+    return {
+      ordinal,
+      ok: false,
+      verdict: "ERROR",
+      stdout: "",
+      stderr: "",
+      compileOutput: "",
+      runtimeMs: null,
+      truncated: false,
+      error: err instanceof Error ? err.message : "Could not execute submission in sandbox.",
+    };
+  }
+}
+
+export async function inspectSubmissionAction(
+  slug: string,
+  submissionId: string,
+): Promise<{ ok: true; data: SubmissionInspection } | { ok: false; error: string }> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+
+  const cleanSubId = submissionId.trim();
+  if (!cleanSubId || cleanSubId.length > 64) {
+    return { ok: false, error: "Invalid submission ID." };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return { ok: false, error: "DOMjudge is not connected." };
+  }
+
+  try {
+    const [rawFiles, judgements, allSubs, reviewRows] = await Promise.all([
+      dj.getSubmissionSourceCode(contest.domjudgeContestId, cleanSubId),
+      dj.listJudgementsForSubmission(contest.domjudgeContestId, cleanSubId),
+      dj.listSubmissionsCached(contest.domjudgeContestId, 3_000).catch(() => []),
+      db
+        .select({
+          verdict: icpcSubmissionReviews.verdict,
+          note: icpcSubmissionReviews.note,
+          reviewedAt: icpcSubmissionReviews.reviewedAt,
+          reviewerName: users.name,
+        })
+        .from(icpcSubmissionReviews)
+        .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
+        .where(
+          and(
+            eq(icpcSubmissionReviews.contestId, contest.id),
+            eq(icpcSubmissionReviews.domjudgeSubmissionId, cleanSubId),
+          ),
+        )
+        .limit(1),
+    ]);
+
+    const subMeta = allSubs.find((s) => s.id === cleanSubId) ?? null;
+    const MAX_INSPECT_SOURCE_CHARS = 128 * 1024;
+    const files = rawFiles.map((f) => ({
+      id: f.id,
+      filename: f.filename,
+      source:
+        f.source.length > MAX_INSPECT_SOURCE_CHARS
+          ? `${f.source.slice(0, MAX_INSPECT_SOURCE_CHARS)}\n/* ... truncated (exceeds 128 KB display limit) ... */`
+          : f.source,
+    }));
+
+    const validJudgements = judgements
+      .filter((j) => j.valid !== false)
+      .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
+    const latest = validJudgements[0] ?? judgements[0] ?? null;
+
+    // Resolve local problem & cached CDP package so judges can inspect testcase inputs and expected outputs.
+    let problemId: string | null = null;
+    let packageZip: Uint8Array | null = null;
+    let packageTestcases: ExtractedTestcasePreview[] = [];
+    if (subMeta?.problem_id) {
+      const [prob] = await db
+        .select({ id: icpcProblems.id })
+        .from(icpcProblems)
+        .where(and(eq(icpcProblems.contestId, contest.id), eq(icpcProblems.domjudgeProblemId, subMeta.problem_id)))
+        .limit(1);
+      if (prob) {
+        problemId = prob.id;
+        packageZip = await readProblemZip(contest.id, prob.id);
+        if (packageZip) {
+          try {
+            packageTestcases = extractAllTestcasesFromCdpZip(packageZip, { maxPreviewChars: 12_000 });
+          } catch (err) {
+            console.error("[icpc] extractAllTestcasesFromCdpZip failed:", err);
+          }
+        }
+      }
+    }
+    let runs: SubmissionInspection["runs"] = [];
+    if (latest) {
+      const rawRuns = await dj.listRunsForJudgement(contest.domjudgeContestId, latest.id).catch(() => []);
+      runs = rawRuns
+        .filter((r) => r.judgement_id === latest.id)
+        .sort((a, b) => a.ordinal - b.ordinal)
+        .map((r) => ({
+          id: r.id,
+          ordinal: r.ordinal,
+          verdict: r.judgement_type_id ?? "PENDING",
+          runTimeMs: r.run_time != null ? Math.round(r.run_time * 1000) : null,
+        }));
+    }
+
+    const firstFailingRun = runs.find((r) => r.verdict !== "AC" && r.verdict !== "PENDING");
+    const firstFailingOrdinal =
+      firstFailingRun?.ordinal ?? (latest?.judgement_type_id === "CE" ? (packageTestcases[0]?.ordinal ?? null) : null);
+
+    // Return immediately so source code, DOMjudge runs, and testcase I/O render without waiting
+    // on Piston; JudgeConsoleClient auto-triggers `runSubmissionOnTestcaseAction` asynchronously.
+    const initialRunOutput: TestcaseRunOutput | null = null;
+
+    const rev = reviewRows[0] ?? null;
+    const auditHistory = await listSubmissionAuditHistory(contest.id, cleanSubId).catch(() => []);
+
+    return {
+      ok: true,
+      data: {
+        submissionId: cleanSubId,
+        problemId,
+        language: subMeta?.language_id ?? null,
+        files,
+        judgement: latest
+          ? {
+              id: latest.id,
+              verdict: latest.judgement_type_id ?? "PENDING",
+              maxRunTimeMs: latest.max_run_time != null ? Math.round(latest.max_run_time * 1000) : null,
+              startTime: latest.start_time,
+              endTime: latest.end_time,
+            }
+          : null,
+        runs,
+        packageTestcases,
+        firstFailingOrdinal,
+        initialRunOutput,
+        manualReview: rev
+          ? {
+              verdict: rev.verdict,
+              note: rev.note,
+              reviewedByName: rev.reviewerName ?? null,
+              reviewedAt: rev.reviewedAt.toISOString(),
+            }
+          : null,
+        auditHistory,
+      },
+    };
+  } catch (err) {
+    console.error("[icpc] inspectSubmissionAction failed:", err);
+    return {
+      ok: false,
+      error: "Could not load submission details from DOMjudge. Check DOMjudge connectivity and permissions.",
+    };
+  }
+}
+
+export async function runSubmissionOnTestcaseAction(
+  slug: string,
+  submissionId: string,
+  ordinal: number,
+): Promise<{ ok: true; data: TestcaseRunOutput } | { ok: false; error: string }> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+
+  const cleanSubId = submissionId.trim();
+  if (!cleanSubId || cleanSubId.length > 64 || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 10_000) {
+    return { ok: false, error: "Invalid submission or testcase ordinal." };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return { ok: false, error: "DOMjudge is not connected." };
+  }
+
+  try {
+    const [rawFiles, allSubs] = await Promise.all([
+      dj.getSubmissionSourceCode(contest.domjudgeContestId, cleanSubId),
+      dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
+    ]);
+    const subMeta = allSubs.find((s) => s.id === cleanSubId);
+    if (!subMeta) return { ok: false, error: "Submission not found in DOMjudge." };
+
+    const sandboxLang = mapDomjudgeLanguageToSandbox(subMeta.language_id);
+    if (!sandboxLang) {
+      return { ok: false, error: `Sandbox execution is not supported for language "${subMeta.language_id}".` };
+    }
+    const source = rawFiles[0]?.source;
+    if (!source) return { ok: false, error: "No source code found for this submission." };
+
+    const [prob] = await db
+      .select({ id: icpcProblems.id })
+      .from(icpcProblems)
+      .where(and(eq(icpcProblems.contestId, contest.id), eq(icpcProblems.domjudgeProblemId, subMeta.problem_id)))
+      .limit(1);
+    if (!prob) return { ok: false, error: "Problem package not linked in Arena." };
+
+    const zip = await readProblemZip(contest.id, prob.id);
+    if (!zip) return { ok: false, error: "Problem package ZIP is not cached on disk." };
+
+    const tc = extractTestcaseByOrdinal(zip, ordinal, 256 * 1024);
+    if (!tc) return { ok: false, error: `Testcase #${ordinal} not found in problem package.` };
+
+    const output = await runCodeOnTestcase(sandboxLang, source, ordinal, tc.input, tc.expectedOutput);
+    return { ok: true, data: output };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not execute submission on testcase.",
+    };
+  }
+}
+
+export async function submitManualVerdictAction(
+  slug: string,
+  payload: {
+    submissionId: string;
+    verdict: string;
+    note?: string | null;
+    expectedReviewedAt?: string | null;
+    autoVerdict?: string | null;
+  },
+): Promise<
+  | {
+      ok: true;
+      message: string;
+      review: { verdict: IcpcManualVerdict; note: string | null; reviewedByName: string; reviewedAt: string };
+      auditEntry: IcpcAuditEntry;
+    }
+  | { ok: false; error: string; conflict?: boolean }
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+  if (contest.judgingMode !== "auto_manual") {
+    return {
+      ok: false,
+      error: "Manual judge verdicts are only active in Hybrid (Auto + Manual Review) judging mode.",
+    };
+  }
+
+  const cleanSubId = payload.submissionId.trim();
+  if (!cleanSubId || cleanSubId.length > 64) {
+    return { ok: false, error: "Invalid submission ID." };
+  }
+
+  const upper = payload.verdict.trim().toUpperCase() as IcpcManualVerdict;
+  if (!MANUAL_VERDICTS.includes(upper)) {
+    return { ok: false, error: `Invalid verdict. Choose one of: ${MANUAL_VERDICTS.join(", ")}.` };
+  }
+
+  // Verify the submission belongs to this contest in DOMjudge when connected.
+  const dj = getDomjudgeClient();
+  if (dj && contest.domjudgeContestId) {
+    try {
+      const subs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
+      const exists = subs.some((s) => s.id === cleanSubId);
+      if (!exists) {
+        return { ok: false, error: `Submission #${cleanSubId} was not found in this contest.` };
+      }
+    } catch {
+      // If DOMjudge momentarily times out, allow saving review rather than blocking judging.
+    }
+  }
+
+  const note = payload.note?.trim().slice(0, 500) || null;
+  const now = new Date();
+  const actorName = user.name || user.email;
+  const autoUpper = payload.autoVerdict?.trim().toUpperCase() || null;
+
+  try {
+    const txRes = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({
+          verdict: icpcSubmissionReviews.verdict,
+          reviewedAt: icpcSubmissionReviews.reviewedAt,
+          reviewerName: users.name,
+        })
+        .from(icpcSubmissionReviews)
+        .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
+        .where(
+          and(
+            eq(icpcSubmissionReviews.contestId, contest.id),
+            eq(icpcSubmissionReviews.domjudgeSubmissionId, cleanSubId),
+          ),
+        )
+        .limit(1);
+
+      // Atomic optimistic concurrency check: prevent silent overwrite when two judges triage simultaneously.
+      if (payload.expectedReviewedAt === null) {
+        const inserted = await tx
+          .insert(icpcSubmissionReviews)
+          .values({
+            contestId: contest.id,
+            domjudgeSubmissionId: cleanSubId,
+            verdict: upper,
+            note,
+            reviewedBy: user.id,
+            reviewedAt: now,
+          })
+          .onConflictDoNothing()
+          .returning({ id: icpcSubmissionReviews.id });
+        if (inserted.length === 0) {
+          return {
+            conflict: true as const,
+            error: existing
+              ? `Already reviewed as ${existing.verdict} by ${existing.reviewerName ?? "another judge"} — reload to inspect before overriding.`
+              : "Another judge just published a verdict for this submission — reload to inspect before overriding.",
+          };
+        }
+      } else if (typeof payload.expectedReviewedAt === "string") {
+        const expectedDate = new Date(payload.expectedReviewedAt);
+        if (Number.isNaN(expectedDate.getTime())) {
+          return {
+            conflict: true as const,
+            error: "Review state changed concurrently — reload and try again.",
+          };
+        }
+        const updated = await tx
+          .update(icpcSubmissionReviews)
+          .set({
+            verdict: upper,
+            note,
+            reviewedBy: user.id,
+            reviewedAt: now,
+          })
+          .where(
+            and(
+              eq(icpcSubmissionReviews.contestId, contest.id),
+              eq(icpcSubmissionReviews.domjudgeSubmissionId, cleanSubId),
+              eq(icpcSubmissionReviews.reviewedAt, expectedDate),
+            ),
+          )
+          .returning({ id: icpcSubmissionReviews.id });
+        if (updated.length === 0) {
+          return {
+            conflict: true as const,
+            error: existing
+              ? `Already reviewed as ${existing.verdict} by ${existing.reviewerName ?? "another judge"} — reload to inspect before overriding.`
+              : "Review state changed concurrently — reload and try again.",
+          };
+        }
+      } else {
+        await tx
+          .insert(icpcSubmissionReviews)
+          .values({
+            contestId: contest.id,
+            domjudgeSubmissionId: cleanSubId,
+            verdict: upper,
+            note,
+            reviewedBy: user.id,
+            reviewedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [icpcSubmissionReviews.contestId, icpcSubmissionReviews.domjudgeSubmissionId],
+            set: {
+              verdict: upper,
+              note,
+              reviewedBy: user.id,
+              reviewedAt: now,
+            },
+          });
+      }
+
+      const isOverride =
+        Boolean(existing && existing.verdict !== upper) ||
+        Boolean(autoUpper && MANUAL_VERDICTS.includes(autoUpper as IcpcManualVerdict) && autoUpper !== upper);
+
+      const summary = existing
+        ? `Changed verdict for #${cleanSubId}: ${existing.verdict} -> ${upper}${note ? ` ("${note.slice(0, 80)}")` : ""}`
+        : autoUpper && autoUpper !== upper
+          ? `Overrode auto ${autoUpper} -> ${upper} for #${cleanSubId}${note ? ` ("${note.slice(0, 80)}")` : ""}`
+          : `Published ${upper} for #${cleanSubId}${note ? ` ("${note.slice(0, 80)}")` : ""}`;
+
+      await logIcpcAudit(tx, {
+        contestId: contest.id,
+        actorUserId: user.id,
+        actorName,
+        action: isOverride ? "verdict_override" : "verdict_publish",
+        targetType: "submission",
+        targetId: cleanSubId,
+        summary,
+        details: {
+          previousVerdict: existing?.verdict ?? null,
+          autoVerdict: autoUpper,
+          verdict: upper,
+          note,
+        },
+      });
+
+      if (upper !== "AC") {
+        // Atomically revoke any undelivered auto-balloon queued for this submission if downgraded from AC.
+        await tx
+          .delete(icpcBalloons)
+          .where(
+            and(
+              eq(icpcBalloons.contestId, contest.id),
+              eq(icpcBalloons.domjudgeSubmissionId, cleanSubId),
+              eq(icpcBalloons.isManual, false),
+              ne(icpcBalloons.status, "delivered"),
+            ),
+          );
+      }
+
+      return {
+        conflict: false as const,
+        auditEntry: {
+          id: randomUUID(),
+          actorName,
+          action: (isOverride ? "verdict_override" : "verdict_publish") as IcpcAuditEntry["action"],
+          targetType: "submission" as const,
+          targetId: cleanSubId,
+          summary,
+          details: { previousVerdict: existing?.verdict ?? null, autoVerdict: autoUpper, verdict: upper, note },
+          createdAt: now.toISOString(),
+        },
+      };
+    });
+
+    if (txRes.conflict) {
+      return { ok: false, error: txRes.error, conflict: true };
+    }
+
+    invalidateContestScoreboardCache(contest.id);
+    invalidateContestDomjudgeCaches(contest.domjudgeContestId);
+    void syncBalloonsFromDomjudge(contest.id, { force: true }).catch(() => {});
+
+    revalidatePath(`/icpc/${slug}/judge`);
+    revalidatePath(`/icpc/${slug}/scoreboard`);
+    revalidatePath(`/icpc/${slug}/resolver`);
+    revalidatePath(`/icpc/${slug}/balloons`);
+    revalidatePath(`/icpc/${slug}/submissions/${cleanSubId}`);
+
+    return {
+      ok: true,
+      message: `Final verdict for #${cleanSubId} set to ${upper}.`,
+      review: {
+        verdict: upper,
+        note,
+        reviewedByName: actorName,
+        reviewedAt: now.toISOString(),
+      },
+      auditEntry: txRes.auditEntry,
+    };
+  } catch (err) {
+    console.error("[icpc] submitManualVerdictAction failed:", err);
+    return { ok: false, error: "Could not save manual verdict." };
+  }
+}
+
+export async function promoteClarificationToAnnouncementAction(
+  slug: string,
+  payload: { text: string; severity?: "info" | "warning" | "urgent"; clarificationId?: string | null; problemId?: string | null },
+): Promise<JudgeActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+
+  const text = payload.text.trim();
+  if (text.length < 3 || text.length > 500) {
+    return { ok: false, error: "Announcement text must be between 3 and 500 characters." };
+  }
+  const severity: IcpcAnnouncement["severity"] =
+    payload.severity === "urgent" || payload.severity === "warning" ? payload.severity : "info";
+
+  const now = new Date();
+  const actorName = user.name || user.email;
+  const newItem: IcpcAnnouncement = {
+    id: randomUUID(),
+    text,
+    severity,
+    createdAt: now.toISOString(),
+  };
+
+  try {
+    await db.transaction(async (tx) => {
+      const [latest] = await tx
+        .select({ announcements: icpcContests.announcements })
+        .from(icpcContests)
+        .where(eq(icpcContests.id, contest.id))
+        .limit(1);
+      const nextList = [newItem, ...(latest?.announcements ?? [])].slice(0, 10);
+      await tx
+        .update(icpcContests)
+        .set({ announcements: nextList, updatedAt: now })
+        .where(eq(icpcContests.id, contest.id));
+      await logIcpcAudit(tx, {
+        contestId: contest.id,
+        actorUserId: user.id,
+        actorName,
+        action: "clarification_promote",
+        targetType: "clarification",
+        targetId: payload.clarificationId || newItem.id,
+        summary: `Promoted clarification to pinned ${severity.toUpperCase()} announcement: "${text.slice(0, 120)}${text.length > 120 ? "…" : ""}"`,
+        details: { severity, announcementId: newItem.id, problemId: payload.problemId ?? null },
+      });
+    });
+
+    // Also broadcast via DOMjudge so every team's clarification feed receives it.
+    const dj = getDomjudgeClient();
+    if (dj && contest.domjudgeContestId) {
+      let djProbId: string | null = null;
+      if (payload.problemId && UUID_RE.test(payload.problemId)) {
+        const [prob] = await db
+          .select({ domjudgeProblemId: icpcProblems.domjudgeProblemId })
+          .from(icpcProblems)
+          .where(and(eq(icpcProblems.id, payload.problemId), eq(icpcProblems.contestId, contest.id)))
+          .limit(1);
+        djProbId = prob?.domjudgeProblemId ?? null;
+      }
+      await dj
+        .createClarification(contest.domjudgeContestId, {
+          text,
+          problem_id: djProbId,
+          from_team_id: null,
+          to_team_id: null,
+          reply_to_id: payload.clarificationId || null,
+        })
+        .catch(() => {});
+      invalidateContestDomjudgeCaches(contest.domjudgeContestId);
+    }
+    if (payload.clarificationId) {
+      await recordClarificationHandler(contest.id, payload.clarificationId, user.id).catch(() => {});
+    }
+
+    invalidateIcpcCache();
+    revalidatePath(`/icpc/${slug}/judge`);
+    revalidatePath(`/icpc/${slug}`);
+    revalidatePath(`/icpc/${slug}/admin`);
+    return { ok: true, message: "Pinned as contest announcement and broadcast to all teams." };
+  } catch (err) {
+    console.error("[icpc] promoteClarificationToAnnouncementAction failed:", err);
+    return { ok: false, error: "Could not promote clarification to announcement." };
+  }
+}
+
+export async function updateJudgeIdeRestrictionsAction(
+  slug: string,
+  restrictions: Partial<IdeContestRestrictions>,
+): Promise<{ ok: true; message: string; restrictions: IdeContestRestrictions } | { ok: false; error: string }> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+
+  const clean = normalizeIdeRestrictions(restrictions);
+  try {
+    await db
+      .update(icpcContests)
+      .set({ ideRestrictions: clean, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+    await syncIcpcContestRestrictions(contest.id, clean);
+    invalidateIcpcCache();
+    revalidatePath(`/icpc/${slug}/judge`);
+    revalidatePath(`/icpc/${slug}/admin`);
+    return {
+      ok: true,
+      message: "IDE Contest Mode restrictions updated.",
+      restrictions: clean,
+    };
+  } catch (err) {
+    console.error("[icpc] updateJudgeIdeRestrictionsAction failed:", err);
+    return { ok: false, error: "Could not update IDE restrictions." };
+  }
+}

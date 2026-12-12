@@ -5,13 +5,13 @@ export const IDE_WORKSPACE_LIMITS = {
   maxFiles: 50,
   maxFolders: 30,
   maxTemplates: 20,
-  maxTrash: 20,
-  trashTtlDays: 30,
+  maxTrash: 30,
   maxRevisionsPerFile: 15,
   maxCodeChars: 64_000,
   maxIoChars: 16_000,
   maxNameChars: 64,
   maxTotalBytes: 1_536_000,
+  trashTtlMs: 30 * 86_400_000,
   maxGetsPerMinute: 20,
   maxPutsPerMinute: 15,
 } as const;
@@ -48,8 +48,14 @@ export type IdeCloudFile = {
   timer?: IdeCloudTimer;
 };
 
-export type IdeCloudTrashedFile = IdeCloudFile & {
-  deletedAt: number;
+export type LegacyCodeFileRow = {
+  id: string;
+  title: string;
+  language: IdeCloudLanguage;
+  code: string;
+  stdin: string;
+  tests: { input: string; expected: string }[];
+  updatedAt: Date;
 };
 
 export type IdeCloudTemplate = {
@@ -60,22 +66,45 @@ export type IdeCloudTemplate = {
   isDefault?: boolean;
 };
 
+export type IdeCloudTrashFile = IdeCloudFile & {
+  kind: "file";
+  deletedAt: number;
+};
+
+export type IdeCloudTrashFolder = {
+  kind: "folder";
+  id: string;
+  path: string;
+  subfolders?: string[];
+  files: IdeCloudFile[];
+  deletedAt: number;
+};
+
+export type IdeCloudTrashTemplate = IdeCloudTemplate & {
+  kind: "template";
+  deletedAt: number;
+};
+
+export type IdeCloudTrashRoom = {
+  kind: "room";
+  id: string;
+  title: string;
+  files: IdeCloudFile[];
+  deletedAt: number;
+};
+
+export type IdeCloudTrashItem =
+  | IdeCloudTrashFile
+  | IdeCloudTrashFolder
+  | IdeCloudTrashTemplate
+  | IdeCloudTrashRoom;
+
 export type IdeWorkspacePayload = {
   files: IdeCloudFile[];
   folders: string[];
   templates: IdeCloudTemplate[];
-  trash: IdeCloudTrashedFile[];
+  trash?: IdeCloudTrashItem[];
   expectedVersion?: number;
-};
-
-export type LegacyCodeFileRow = {
-  id: string;
-  title: string;
-  language: IdeCloudLanguage;
-  code: string;
-  stdin: string;
-  tests: { input: string; expected: string }[];
-  updatedAt: Date;
 };
 
 const VALID_LANGS = new Set<string>(["cpp", "java", "python"]);
@@ -139,12 +168,132 @@ export function normalizeFolderPath(raw: unknown): string | undefined {
   return parts.length ? parts.join("/") : undefined;
 }
 
+function sanitizeFile(item: unknown, seenIds?: Set<string>): IdeCloudFile | null {
+  if (!item || typeof item !== "object") return null;
+  const f = item as Record<string, unknown>;
+  const id = typeof f.id === "string" ? f.id.trim().slice(0, 64) : "";
+  const name = typeof f.name === "string" ? f.name.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) : "";
+  if (!id || !name || seenIds?.has(id)) return null;
+  seenIds?.add(id);
+
+  const language: IdeCloudLanguage = isLang(f.language) ? f.language : "cpp";
+  const code = typeof f.code === "string" ? f.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : "";
+  const input = typeof f.input === "string" ? f.input.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
+  const expected = typeof f.expected === "string" ? f.expected.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
+  const folder = normalizeFolderPath(f.folder);
+  const updatedAt = sanitizeTimestamp(f.updatedAt);
+  const history = sanitizeHistory(f.history, language);
+  const timer = sanitizeTimer(f.timer);
+
+  return {
+    id,
+    name,
+    language,
+    code,
+    input,
+    expected,
+    ...(folder ? { folder } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+    ...(history ? { history } : {}),
+    ...(timer ? { timer } : {}),
+  };
+}
+
+function sanitizeTrashItem(item: unknown, seenIds: Set<string>, now: number): IdeCloudTrashItem | null {
+  if (!item || typeof item !== "object") return null;
+  const t = item as Record<string, unknown>;
+  const deletedAt = typeof t.deletedAt === "number" && Number.isFinite(t.deletedAt) ? t.deletedAt : null;
+  if (deletedAt === null || now - deletedAt >= IDE_WORKSPACE_LIMITS.trashTtlMs) return null;
+
+  const rawKind = t.kind;
+  const kind = rawKind === undefined ? "file" : rawKind;
+
+  if (kind === "file") {
+    const file = sanitizeFile(t, seenIds);
+    if (!file) return null;
+    return { kind: "file", ...file, deletedAt };
+  }
+
+  const id = typeof t.id === "string" ? t.id.trim().slice(0, 80) : "";
+  if (!id || seenIds.has(id)) return null;
+
+  if (kind === "template") {
+    const name = typeof t.name === "string" ? t.name.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) : "";
+    if (!name) return null;
+    seenIds.add(id);
+    return {
+      kind: "template",
+      id,
+      name,
+      language: isLang(t.language) ? t.language : "cpp",
+      code: typeof t.code === "string" ? t.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : "",
+      ...(t.isDefault === true ? { isDefault: true } : {}),
+      deletedAt,
+    };
+  }
+
+  if (kind === "folder") {
+    const path = normalizeFolderPath(t.path);
+    if (!path) return null;
+    seenIds.add(id);
+    const subSet = new Set<string>();
+    if (Array.isArray(t.subfolders)) {
+      for (const rawSub of t.subfolders) {
+        if (subSet.size >= IDE_WORKSPACE_LIMITS.maxFolders) break;
+        const clean = normalizeFolderPath(rawSub);
+        if (clean && clean.startsWith(`${path}/`)) subSet.add(clean);
+      }
+    }
+    const innerSeen = new Set<string>();
+    const files: IdeCloudFile[] = [];
+    if (Array.isArray(t.files)) {
+      for (const rawFile of t.files) {
+        if (files.length >= IDE_WORKSPACE_LIMITS.maxFiles) break;
+        const clean = sanitizeFile(rawFile, innerSeen);
+        if (clean) files.push(clean);
+      }
+    }
+    return {
+      kind: "folder",
+      id,
+      path,
+      ...(subSet.size > 0 ? { subfolders: [...subSet] } : {}),
+      files,
+      deletedAt,
+    };
+  }
+
+  if (kind === "room") {
+    const title = typeof t.title === "string" ? t.title.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) || "Shared Workspace" : "Shared Workspace";
+    seenIds.add(id);
+    const innerSeen = new Set<string>();
+    const files: IdeCloudFile[] = [];
+    if (Array.isArray(t.files)) {
+      for (const rawFile of t.files) {
+        if (files.length >= IDE_WORKSPACE_LIMITS.maxFiles) break;
+        const clean = sanitizeFile(rawFile, innerSeen);
+        if (clean) files.push(clean);
+      }
+    }
+    return {
+      kind: "room",
+      id,
+      title,
+      files,
+      deletedAt,
+    };
+  }
+
+  return null;
+}
+
 /**
  * Validate and sanitize an untrusted PUT /api/ide/workspace request body.
  * Returns either a normalized payload or a human-readable error message.
  */
 export function parseWorkspacePayload(
   raw: unknown,
+  now = Date.now(),
 ): { ok: true; data: IdeWorkspacePayload } | { ok: false; error: string } {
   if (!raw || typeof raw !== "object") return { ok: false, error: "Invalid workspace payload." };
 
@@ -162,34 +311,8 @@ export function parseWorkspacePayload(
   const seenFileIds = new Set<string>();
   const files: IdeCloudFile[] = [];
   for (const item of obj.files) {
-    if (!item || typeof item !== "object") continue;
-    const f = item as Record<string, unknown>;
-    const id = typeof f.id === "string" ? f.id.trim().slice(0, 64) : "";
-    const name = typeof f.name === "string" ? f.name.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) : "";
-    if (!id || !name || seenFileIds.has(id)) continue;
-    seenFileIds.add(id);
-
-    const language: IdeCloudLanguage = isLang(f.language) ? f.language : "cpp";
-    const code = typeof f.code === "string" ? f.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : "";
-    const input = typeof f.input === "string" ? f.input.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
-    const expected = typeof f.expected === "string" ? f.expected.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
-    const folder = normalizeFolderPath(f.folder);
-    const updatedAt = sanitizeTimestamp(f.updatedAt);
-    const history = sanitizeHistory(f.history, language);
-    const timer = sanitizeTimer(f.timer);
-
-    files.push({
-      id,
-      name,
-      language,
-      code,
-      input,
-      expected,
-      ...(folder ? { folder } : {}),
-      ...(updatedAt !== undefined ? { updatedAt } : {}),
-      ...(history ? { history } : {}),
-      ...(timer ? { timer } : {}),
-    });
+    const clean = sanitizeFile(item, seenFileIds);
+    if (clean) files.push(clean);
   }
 
   const folderSet = new Set<string>();
@@ -222,43 +345,17 @@ export function parseWorkspacePayload(
     }
   }
 
-  const trashCutoff = Date.now() - IDE_WORKSPACE_LIMITS.trashTtlDays * 86_400_000;
-  const seenTrashIds = new Set<string>();
-  const trash: IdeCloudTrashedFile[] = [];
+  let trash: IdeCloudTrashItem[] | undefined;
   if (Array.isArray(obj.trash)) {
+    const seenTrashIds = new Set<string>();
+    const list: IdeCloudTrashItem[] = [];
     for (const item of obj.trash) {
-      if (trash.length >= IDE_WORKSPACE_LIMITS.maxTrash) break;
-      if (!item || typeof item !== "object") continue;
-      const f = item as Record<string, unknown>;
-      const id = typeof f.id === "string" ? f.id.trim().slice(0, 64) : "";
-      const name = typeof f.name === "string" ? f.name.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) : "";
-      const deletedAt = sanitizeTimestamp(f.deletedAt);
-      if (!id || !name || deletedAt === undefined || deletedAt < trashCutoff || seenTrashIds.has(id)) continue;
-      seenTrashIds.add(id);
-
-      const language: IdeCloudLanguage = isLang(f.language) ? f.language : "cpp";
-      const code = typeof f.code === "string" ? f.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : "";
-      const input = typeof f.input === "string" ? f.input.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
-      const expected = typeof f.expected === "string" ? f.expected.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
-      const folder = normalizeFolderPath(f.folder);
-      const updatedAt = sanitizeTimestamp(f.updatedAt);
-      const history = sanitizeHistory(f.history, language);
-      const timer = sanitizeTimer(f.timer);
-
-      trash.push({
-        id,
-        name,
-        language,
-        code,
-        input,
-        expected,
-        deletedAt,
-        ...(folder ? { folder } : {}),
-        ...(updatedAt !== undefined ? { updatedAt } : {}),
-        ...(history ? { history } : {}),
-        ...(timer ? { timer } : {}),
-      });
+      if (list.length >= IDE_WORKSPACE_LIMITS.maxTrash) break;
+      const clean = sanitizeTrashItem(item, seenTrashIds, now);
+      if (clean) list.push(clean);
     }
+    list.sort((a, b) => b.deletedAt - a.deletedAt);
+    trash = list;
   }
 
   const expectedVersion =
@@ -272,7 +369,7 @@ export function parseWorkspacePayload(
       files,
       folders: [...folderSet],
       templates,
-      trash,
+      ...(trash !== undefined ? { trash } : {}),
       ...(expectedVersion !== undefined ? { expectedVersion } : {}),
     },
   };
@@ -283,7 +380,7 @@ export function parseWorkspacePayload(
  * cloud workspace without overwriting any existing files or exceeding workspace limits.
  */
 export function mergeLegacyArenaData(
-  existing: { files: IdeCloudFile[]; folders: string[]; templates: IdeCloudTemplate[] } | null,
+  existing: { files: IdeCloudFile[]; folders: string[]; templates: IdeCloudTemplate[]; trash?: IdeCloudTrashItem[] } | null,
   legacyFiles: readonly LegacyCodeFileRow[],
   legacyTemplates: Partial<Record<IdeCloudLanguage, string>> | null | undefined,
 ): {
@@ -296,7 +393,9 @@ export function mergeLegacyArenaData(
   const files: IdeCloudFile[] = existing ? [...existing.files] : [];
   const folderSet = new Set<string>(existing?.folders ?? []);
   const templates: IdeCloudTemplate[] = existing ? [...existing.templates] : [];
+  const trash = existing?.trash ?? [];
 
+  let currentBytes = Buffer.byteLength(JSON.stringify({ files, folders: [...folderSet, LEGACY_ARCHIVE_FOLDER], templates, trash }), "utf8");
   const existingIds = new Set(files.map((f) => f.id));
   let importedFilesCount = 0;
 
@@ -321,11 +420,12 @@ export function mergeLegacyArenaData(
       updatedAt: row.updatedAt.getTime(),
     };
 
-    const nextBytes = Buffer.byteLength(JSON.stringify({ files: [...files, candidate], folders: [...folderSet, LEGACY_ARCHIVE_FOLDER], templates }), "utf8");
-    if (nextBytes > IDE_WORKSPACE_LIMITS.maxTotalBytes) break;
+    const candidateBytes = Buffer.byteLength(JSON.stringify(candidate), "utf8") + 1;
+    if (currentBytes + candidateBytes > IDE_WORKSPACE_LIMITS.maxTotalBytes) continue;
 
     files.push(candidate);
     existingIds.add(id);
+    currentBytes += candidateBytes;
     importedFilesCount++;
   }
 
@@ -342,14 +442,18 @@ export function mergeLegacyArenaData(
       const id = `legacy-arena-${lang}`;
       if (existingTplIds.has(id)) continue;
       const hasDefaultForLang = templates.some((t) => t.language === lang && t.isDefault);
-      templates.push({
+      const tpl: IdeCloudTemplate = {
         id,
         name: `Arena ${lang.toUpperCase()}`,
         language: lang,
         code: code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars),
         ...(!hasDefaultForLang ? { isDefault: true } : {}),
-      });
+      };
+      const tplBytes = Buffer.byteLength(JSON.stringify(tpl), "utf8") + 1;
+      if (currentBytes + tplBytes > IDE_WORKSPACE_LIMITS.maxTotalBytes) continue;
+      templates.push(tpl);
       existingTplIds.add(id);
+      currentBytes += tplBytes;
       importedTemplatesCount++;
     }
   }
@@ -389,7 +493,6 @@ export function createWorkspaceRateLimiter(maxEntries = 2_000) {
     active.push(now);
     buckets.set(key, active);
 
-    // Keep memory bounded under high cardinality by evicting expired/oldest buckets.
     if (buckets.size > maxEntries) {
       for (const [k, times] of buckets) {
         if (times.length === 0 || times[times.length - 1] <= cutoff) {

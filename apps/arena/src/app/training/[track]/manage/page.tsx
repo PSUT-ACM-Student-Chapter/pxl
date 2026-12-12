@@ -50,6 +50,7 @@ function toInitial(it: TrackItem): ItemInitial {
     evergreen: it.evergreen,
     lectureId: it.lectureId ?? "",
     liveCodeUrl: it.liveCodeUrl ?? "",
+    lectureCat: it.lectureCat ?? "",
     reviewUrl: it.reviewUrl ?? "",
     links: linksText(it.links),
     when: it.happensAt ? toAmmanInput(it.happensAt) : "",

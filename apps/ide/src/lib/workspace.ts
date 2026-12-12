@@ -33,7 +33,10 @@ export type IdeFile = {
   timer?: TimerState;
 };
 
-export type TrashedFile = IdeFile & { deletedAt: number };
+export const MAX_TRASH = 30;
+export const TRASH_TTL_DAYS = 30;
+export const TRASH_TTL_MS = TRASH_TTL_DAYS * 86_400_000;
+export const TRASH_STORAGE_KEY = "pxl-ide:trash";
 
 export type IdeTemplate = {
   id: string;
@@ -42,6 +45,37 @@ export type IdeTemplate = {
   code: string;
   isDefault?: boolean;
 };
+
+export type TrashedFileItem = IdeFile & {
+  kind: "file";
+  deletedAt: number;
+};
+
+export type TrashedFolderItem = {
+  kind: "folder";
+  id: string;
+  path: string;
+  subfolders?: string[];
+  files: IdeFile[];
+  deletedAt: number;
+};
+
+export type TrashedTemplateItem = IdeTemplate & {
+  kind: "template";
+  deletedAt: number;
+};
+
+export type TrashedRoomItem = {
+  kind: "room";
+  id: string;
+  title: string;
+  files: IdeFile[];
+  deletedAt: number;
+};
+
+export type TrashItem = TrashedFileItem | TrashedFolderItem | TrashedTemplateItem | TrashedRoomItem;
+/** Backwards-compatible alias for trashed files. */
+export type TrashedFile = TrashedFileItem;
 
 export type FolderNode = {
   path: string;
@@ -244,6 +278,21 @@ export function sanitizeFileHistory(raw: unknown, fallbackLang: Language): IdeFi
   return out.length ? out : undefined;
 }
 
+export function sanitizeFileTimer(raw: unknown): TimerState | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const t = raw as Record<string, unknown>;
+  const ms = typeof t.ms === "number" && Number.isFinite(t.ms) && t.ms >= 0 ? Math.floor(t.ms) : null;
+  if (ms === null) return undefined;
+  const since =
+    t.since === null
+      ? null
+      : typeof t.since === "number" && Number.isFinite(t.since) && t.since > 0
+        ? Math.floor(t.since)
+        : null;
+  if (ms === 0 && since === null) return undefined;
+  return { ms, since };
+}
+
 /**
  * Snapshot a file's current code into its newest-first `history` array.
  * Skips if code is blank or identical to the most recent snapshot.
@@ -311,26 +360,127 @@ export function mergeHistories(
   return deduped.length ? deduped : undefined;
 }
 
-export function sanitizeFileTimer(raw: unknown): TimerState | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const t = raw as Record<string, unknown>;
-  const ms = typeof t.ms === "number" && Number.isFinite(t.ms) && t.ms >= 0 ? Math.floor(t.ms) : null;
-  if (ms === null) return undefined;
-  const since =
-    t.since === null
-      ? null
-      : typeof t.since === "number" && Number.isFinite(t.since) && t.since > 0
-        ? Math.floor(t.since)
-        : null;
-  if (ms === 0 && since === null) return undefined;
-  return { ms, since };
+function parseIdeFileEntry(raw: unknown): IdeFile | null {
+  if (!raw || typeof raw !== "object") return null;
+  const f = raw as Record<string, unknown>;
+  if (typeof f.id !== "string" || !f.id || !isLanguage(f.language)) return null;
+  const folder = normalizeFolder(typeof f.folder === "string" ? f.folder : undefined);
+  const updatedAt = typeof f.updatedAt === "number" && Number.isFinite(f.updatedAt) && f.updatedAt > 0 ? Math.floor(f.updatedAt) : undefined;
+  const history = sanitizeFileHistory(f.history, f.language);
+  const timer = sanitizeFileTimer(f.timer);
+  return {
+    id: f.id,
+    name: typeof f.name === "string" ? f.name.slice(0, 64) || "untitled" : "untitled",
+    language: f.language,
+    code: typeof f.code === "string" ? f.code.slice(0, LIMITS.codeChars) : "",
+    input: typeof f.input === "string" ? f.input.slice(0, LIMITS.inputChars) : "",
+    expected: typeof f.expected === "string" ? f.expected.slice(0, LIMITS.inputChars) : "",
+    ...(folder ? { folder } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+    ...(history ? { history } : {}),
+    ...(timer ? { timer } : {}),
+  };
+}
+
+/**
+ * Parse stored Trash items from localStorage, supporting both the unified TrashItem
+ * format (`file` | `folder` | `template` | `room`) and legacy TrashedFile entries without `kind`.
+ */
+export function parseStoredTrash(raw: string | null, now = Date.now()): TrashItem[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: TrashItem[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== "object") continue;
+      const t = entry as Record<string, unknown>;
+      if (typeof t.deletedAt !== "number" || !Number.isFinite(t.deletedAt) || now - t.deletedAt >= TRASH_TTL_MS) {
+        continue;
+      }
+      const kind = t.kind === undefined ? "file" : t.kind;
+      if (kind === "file") {
+        const file = parseIdeFileEntry(t);
+        if (!file || seen.has(file.id)) continue;
+        seen.add(file.id);
+        out.push({ kind: "file", ...file, deletedAt: t.deletedAt });
+      } else if (kind === "template") {
+        if (typeof t.id !== "string" || !t.id || seen.has(t.id) || !isLanguage(t.language) || typeof t.name !== "string") continue;
+        seen.add(t.id);
+        out.push({
+          kind: "template",
+          id: t.id,
+          name: t.name.trim().slice(0, 40) || "Template",
+          language: t.language,
+          code: typeof t.code === "string" ? t.code.slice(0, LIMITS.codeChars) : "",
+          ...(t.isDefault === true ? { isDefault: true } : {}),
+          deletedAt: t.deletedAt,
+        });
+      } else if (kind === "folder") {
+        const path = normalizeFolder(typeof t.path === "string" ? t.path : undefined);
+        if (typeof t.id !== "string" || !t.id || !path || seen.has(t.id)) continue;
+        seen.add(t.id);
+        const subfolders = Array.isArray(t.subfolders)
+          ? Array.from(
+              new Set(
+                t.subfolders
+                  .map((s) => (typeof s === "string" ? normalizeFolder(s) : undefined))
+                  .filter((s): s is string => Boolean(s && s.startsWith(`${path}/`))),
+              ),
+            )
+          : [];
+        const files = Array.isArray(t.files)
+          ? t.files.map(parseIdeFileEntry).filter((f): f is IdeFile => Boolean(f))
+          : [];
+        out.push({
+          kind: "folder",
+          id: t.id,
+          path,
+          ...(subfolders.length > 0 ? { subfolders } : {}),
+          files,
+          deletedAt: t.deletedAt,
+        });
+      } else if (kind === "room") {
+        if (typeof t.id !== "string" || !t.id || seen.has(t.id)) continue;
+        seen.add(t.id);
+        const title = typeof t.title === "string" ? t.title.trim().slice(0, 60) || "Shared Workspace" : "Shared Workspace";
+        const files = Array.isArray(t.files)
+          ? t.files.map(parseIdeFileEntry).filter((f): f is IdeFile => Boolean(f))
+          : [];
+        out.push({
+          kind: "room",
+          id: t.id,
+          title,
+          files,
+          deletedAt: t.deletedAt,
+        });
+      }
+    }
+    out.sort((a, b) => b.deletedAt - a.deletedAt);
+    return out.slice(0, MAX_TRASH);
+  } catch {
+    return [];
+  }
+}
+
+/** Prepend a TrashItem into browser localStorage (`pxl-ide:trash`) and return the updated list. */
+export function appendTrashItemToLocalStorage(item: TrashItem, now = Date.now()): TrashItem[] {
+  try {
+    const existing = parseStoredTrash(localStorage.getItem(TRASH_STORAGE_KEY), now);
+    const next = [item, ...existing.filter((x) => x.id !== item.id)].slice(0, MAX_TRASH);
+    localStorage.setItem(TRASH_STORAGE_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return [item];
+  }
 }
 
 export type WorkspaceBackupData = {
   files: IdeFile[];
   folders: string[];
   templates: IdeTemplate[];
-  trash: TrashedFile[];
+  trash: TrashItem[];
 };
 
 /** Serialize the full IDE workspace into a portable JSON backup string. */
@@ -365,39 +515,11 @@ export function parseWorkspaceBackup(
   const obj = parsed as Record<string, unknown>;
   if (!Array.isArray(obj.files)) return { ok: false, error: "Backup file is missing a files list." };
 
-  const parseFile = (item: unknown): IdeFile | null => {
-    if (!item || typeof item !== "object") return null;
-    const f = item as Record<string, unknown>;
-    const id = typeof f.id === "string" && f.id.trim() ? f.id.trim().slice(0, 64) : "";
-    const name = typeof f.name === "string" && f.name.trim() ? f.name.trim().slice(0, 64) : "untitled";
-    const language: Language = isLanguage(f.language) ? f.language : "cpp";
-    const code = typeof f.code === "string" ? f.code.slice(0, LIMITS.codeChars) : "";
-    const input = typeof f.input === "string" ? f.input.slice(0, LIMITS.inputChars) : "";
-    const expected = typeof f.expected === "string" ? f.expected.slice(0, LIMITS.inputChars) : "";
-    if (!id) return null;
-    const folder = normalizeFolder(typeof f.folder === "string" ? f.folder : undefined);
-    const updatedAt = typeof f.updatedAt === "number" && Number.isFinite(f.updatedAt) && f.updatedAt > 0 ? Math.floor(f.updatedAt) : undefined;
-    const history = sanitizeFileHistory(f.history, language);
-    const timer = sanitizeFileTimer(f.timer);
-    return {
-      id,
-      name,
-      language,
-      code,
-      input,
-      expected,
-      ...(folder ? { folder } : {}),
-      ...(updatedAt !== undefined ? { updatedAt } : {}),
-      ...(history ? { history } : {}),
-      ...(timer ? { timer } : {}),
-    };
-  };
-
   const seenIds = new Set<string>();
   const files: IdeFile[] = [];
   for (const item of obj.files) {
     if (files.length >= 50) break;
-    const f = parseFile(item);
+    const f = parseIdeFileEntry(item);
     if (!f || seenIds.has(f.id)) continue;
     seenIds.add(f.id);
     files.push(f);
@@ -406,29 +528,11 @@ export function parseWorkspaceBackup(
   const folders = Array.isArray(obj.folders)
     ? Array.from(new Set(obj.folders.map((p) => normalizeFolder(typeof p === "string" ? p : "")).filter((x): x is string => Boolean(x)))).slice(0, 30)
     : [];
-
   const templates = Array.isArray(obj.templates) ? parseStoredTemplates(JSON.stringify(obj.templates)).slice(0, 20) : [];
-
-  const trashCutoff = now - 30 * 86_400_000;
-  const seenTrash = new Set<string>();
-  const trash: TrashedFile[] = [];
-  if (Array.isArray(obj.trash)) {
-    for (const item of obj.trash) {
-      if (trash.length >= 20) break;
-      const f = parseFile(item);
-      const deletedAt =
-        item && typeof item === "object" && typeof (item as Record<string, unknown>).deletedAt === "number"
-          ? Math.floor((item as Record<string, unknown>).deletedAt as number)
-          : 0;
-      if (!f || !deletedAt || deletedAt < trashCutoff || seenTrash.has(f.id)) continue;
-      seenTrash.add(f.id);
-      trash.push({ ...f, deletedAt });
-    }
-  }
+  const trash = Array.isArray(obj.trash) ? parseStoredTrash(JSON.stringify(obj.trash), now) : [];
 
   if (files.length === 0 && templates.length === 0 && trash.length === 0) {
     return { ok: false, error: "Backup file contains no valid files or templates." };
   }
-
   return { ok: true, data: { files, folders, templates, trash } };
 }

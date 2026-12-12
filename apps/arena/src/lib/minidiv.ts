@@ -3,7 +3,7 @@ import { and, asc, desc, eq, gte, inArray, lt, lte, notInArray, or, sql } from "
 import { contests, db, minidivEvents, minidivPlayers, minidivProblems, minidivs, problems, solves, users } from "@/db";
 import * as cf from "./cf";
 import { isFreeVerdict, PENALTY_SEC, UNRATED_BASE } from "./scoring";
-import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
+import { NEWEST_POOL, normalProblem, pickRandom, shuffle } from "./filters";
 import { DIVISIONS } from "./gitgud";
 
 // Mini Div: the TLE bot's ;mashup turned into a real timed contest. A host
@@ -196,7 +196,7 @@ async function pickByLetter(count: number, divs: typeof LETTER_DIVS, playerIds: 
   for (let i = 0; i < count; i++) {
     const letter = String.fromCharCode(65 + i);
     let pick: typeof problems.$inferSelect | null = null;
-    for (const div of [...divs].sort(() => Math.random() - 0.5)) {
+    for (const div of shuffle(divs)) {
       const newest = await db
         .select({ problem: problems })
         .from(problems)

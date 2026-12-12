@@ -145,7 +145,7 @@ export const currentTrainer = cache(async function currentTrainer() {
   const session = await readSession("trainer");
   if (!session) return null;
   const [trainer] = await db.select().from(trainers).where(eq(trainers.id, session.id));
-  return stillValid(trainer, session.version) ? trainer : null;
+  return stillValid(trainer, session.version) && !trainer.deletedAt ? trainer : null;
 });
 
 /** Like requireAdmin, for trainer portal pages and actions. */

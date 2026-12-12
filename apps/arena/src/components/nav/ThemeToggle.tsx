@@ -47,10 +47,21 @@ export function ThemeToggle({ initial, variant = "icon" }: { initial: Theme; var
         onClick={toggle}
         data-tour="theme"
         aria-pressed={dark}
-        className="flex w-full items-center justify-between px-3 py-2 font-sans text-sm font-semibold hover:bg-sky/60"
+        className="flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2 font-sans text-sm font-semibold hover:bg-sky/60 sm:min-h-0"
       >
-        <span>{dark ? "☀ Light mode" : "☾ Dark mode"}</span>
-        <span className="text-xs font-normal text-ink/60">{dark ? "on" : "off"}</span>
+        <span className="flex items-center gap-2">
+          <span aria-hidden className="w-4 text-center text-sm leading-none">
+            {dark ? "☾" : "☀"}
+          </span>
+          <span>Dark mode</span>
+        </span>
+        <span
+          className={`border border-line px-1.5 py-0.5 font-pixel text-[8px] leading-none uppercase ${
+            dark ? "bg-acm text-white" : "bg-panel text-ink/70"
+          }`}
+        >
+          {dark ? "ON" : "OFF"}
+        </span>
       </button>
     );
   }

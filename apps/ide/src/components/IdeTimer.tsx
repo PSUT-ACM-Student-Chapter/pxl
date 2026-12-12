@@ -102,13 +102,15 @@ export function IdeTimer({
 
   const reset = () => {
     const n = Date.now();
-    const key = timer?.key ?? timerKey(fileId, n);
+    const todayKey = timerKey(fileId, n);
+    const yesterdayKey = timerKey(fileId, n - 86_400_000);
     const fresh: TimerState = { ms: 0, since: null };
     try {
-      localStorage.setItem(key, JSON.stringify(fresh));
+      localStorage.setItem(todayKey, JSON.stringify(fresh));
+      localStorage.removeItem(yesterdayKey);
     } catch {}
     if (onChange) onChange(undefined);
-    setTimer({ key: timerKey(fileId, n), t: fresh });
+    setTimer({ key: todayKey, t: fresh });
     setNow(n);
     setConfirmReset(false);
   };

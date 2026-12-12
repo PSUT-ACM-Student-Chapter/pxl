@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
-export type NavItem = { href: string; label: string; hint?: string; dot?: boolean; badge?: number; external?: boolean; /** Fire this document event instead of navigating (e.g. "pxl:tour"). */ event?: string; /** "exact": current only on this very page; "never": a shortcut that doesn't mark its menu (e.g. a link into your profile). */ match?: "exact" | "never" };
+export type NavItem = { href: string; label: string; hint?: string; icon?: string; dot?: boolean; badge?: number; external?: boolean; /** Fire this document event instead of navigating (e.g. "pxl:tour"). */ event?: string; /** "exact": current only on this very page; "never": a shortcut that doesn't mark its menu (e.g. a link into your profile). */ match?: "exact" | "never" };
 
 export const isCurrent = (pathname: string, href: string, match?: NavItem["match"]) => {
   if (match === "never") return false;
@@ -13,23 +13,40 @@ export const isCurrent = (pathname: string, href: string, match?: NavItem["match
 };
 
 /**
- * One menu item (here and in the phone's MORE sheet): its label with a badge
- * or dot and its hint; a button for an `event`, a plain link out, or a page
- * link marked current. `onPick` runs on a click (to close the menu).
+ * One menu item (here and in the phone's MORE sheet): its label with an optional
+ * icon, badge or dot, and hint; a button for an `event`, a plain link out, or a
+ * page link marked current. `onPick` runs on a click (to close the menu).
  */
-export function MenuEntry({ item: i, className, onPick }: { item: NavItem; className: string; onPick: () => void }) {
+export function MenuEntry({
+  item: i,
+  className,
+  onPick,
+  hideHint = false,
+}: {
+  item: NavItem;
+  className: string;
+  onPick: () => void;
+  hideHint?: boolean;
+}) {
   const pathname = usePathname();
   const here = !i.external && isCurrent(pathname, i.href, i.match);
   const cls = `${className} ${here ? "bg-sky/70" : ""}`;
   const body = (
-    <>
-      <span className="flex items-center gap-2 font-sans text-sm font-semibold">
-        {i.label}
-        {i.badge ? <span className="border border-line bg-signal px-1 font-sans text-xs text-white">{i.badge}</span> : null}
-        {i.dot && !i.badge ? <span aria-hidden className="h-2 w-2 bg-signal" /> : null}
+    <span className="flex items-start gap-2.5">
+      {i.icon && (
+        <span aria-hidden className="mt-0.5 w-4 shrink-0 text-center text-sm leading-none">
+          {i.icon}
+        </span>
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2 font-sans text-sm font-semibold">
+          <span className="truncate">{i.label}</span>
+          {i.badge ? <span className="border border-line bg-signal px-1 font-sans text-xs text-white">{i.badge}</span> : null}
+          {i.dot && !i.badge ? <span aria-hidden className="h-2 w-2 shrink-0 bg-signal" /> : null}
+        </span>
+        {!hideHint && i.hint && <span className="block font-sans text-xs text-ink/70">{i.hint}</span>}
       </span>
-      {i.hint && <span className="block font-sans text-xs text-ink/70">{i.hint}</span>}
-    </>
+    </span>
   );
   if (i.event)
     return (
@@ -59,38 +76,18 @@ export function MenuEntry({ item: i, className, onPick }: { item: NavItem; class
 }
 
 /**
- * A top-bar menu: a button that opens a list of links. Closes on Escape, on a
- * click outside, and when the page changes. Marked current when you're on one
- * of its pages; a dot shows when something inside needs you.
+ * Shared popover state and keyboard/outside-click behavior for top-bar menus
+ * (`Dropdown`, `AccountMenu`, `NotificationBell`). Closes on Escape, pointerdown
+ * outside, and route change; supports ArrowDown/ArrowUp while focus is inside.
  */
-export function Dropdown({
-  label,
-  items,
-  align = "left",
-  trigger,
-  footer,
-  tour,
-  match = [],
-}: {
-  label: string;
-  items: NavItem[];
-  align?: "left" | "right";
-  /** Custom button content (the account menu shows the avatar); defaults to the label. */
-  trigger?: React.ReactNode;
-  footer?: React.ReactNode;
-  /** Marks the menu for PXL's tour (data-tour). */
-  tour?: string;
-  /** More paths that mark the menu current (e.g. any /coach/… page, not only the ones it links to). */
-  match?: string[];
-}) {
+export function usePopover({ arrows = true }: { arrows?: boolean } = {}) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [openedAt, setOpenedAt] = useState(pathname);
   const box = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const id = useId();
-  const current = items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) || match.some((m) => isCurrent(pathname, m));
-  const dot = items.some((i) => i.dot || i.badge);
-  // Navigating closes the menu.
+
   if (open && openedAt !== pathname) {
     setOpen(false);
     setOpenedAt(pathname);
@@ -100,9 +97,19 @@ export function Dropdown({
     if (!open) return;
     const onDown = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      setOpen(false);
-      box.current?.querySelector<HTMLButtonElement>("button")?.focus();
+      if (e.key === "Escape") {
+        setOpen(false);
+        box.current?.querySelector<HTMLButtonElement>("button")?.focus();
+        return;
+      }
+      if (!arrows || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+      if (!box.current?.contains(document.activeElement)) return;
+      const focusables = [...(panel.current?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)") ?? [])];
+      if (!focusables.length) return;
+      e.preventDefault();
+      const idx = focusables.indexOf(document.activeElement as HTMLElement);
+      const next = e.key === "ArrowDown" ? (idx + 1) % focusables.length : (idx <= 0 ? focusables.length - 1 : idx - 1);
+      focusables[next]?.focus();
     };
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
@@ -110,7 +117,38 @@ export function Dropdown({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, arrows]);
+
+  const toggle = () => {
+    setOpen((v) => !v);
+    setOpenedAt(pathname);
+  };
+  const close = () => setOpen(false);
+
+  return { pathname, open, box, panel, id, toggle, close };
+}
+
+/**
+ * A top-bar menu: a button that opens a list of links. Closes on Escape, on a
+ * click outside, and when the page changes. Marked current when you're on one
+ * of its pages; a dot shows when something inside needs you.
+ */
+export function Dropdown({
+  label,
+  items,
+  tour,
+  match = [],
+}: {
+  label: string;
+  items: NavItem[];
+  /** Marks the menu for PXL's tour (data-tour). */
+  tour?: string;
+  /** More paths that mark the menu current (e.g. any /coach/… page, not only the ones it links to). */
+  match?: string[];
+}) {
+  const { pathname, open, box, panel, id, toggle, close } = usePopover();
+  const current = items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) || match.some((m) => isCurrent(pathname, m));
+  const dot = items.some((i) => i.dot || i.badge);
 
   return (
     <div ref={box} className="relative" data-tour={tour}>
@@ -119,13 +157,10 @@ export function Dropdown({
         aria-expanded={open}
         aria-controls={id}
         aria-current={current ? "true" : undefined}
-        onClick={() => {
-          setOpen(!open);
-          setOpenedAt(pathname);
-        }}
+        onClick={toggle}
         className={`nav-link relative flex items-center gap-1 border-b-[3px] pb-0.5 whitespace-nowrap hover:text-phosphor ${current ? "border-phosphor text-phosphor" : "border-transparent"}`}
       >
-        {trigger ?? label}
+        {label}
         <span aria-hidden className="text-sm">
           ▾
         </span>
@@ -136,18 +171,18 @@ export function Dropdown({
         )}
       </button>
       <div
+        ref={panel}
         id={id}
         hidden={!open}
-        className={`absolute top-full z-40 mt-2 w-64 border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)] ${align === "right" ? "right-0" : "left-0"}`}
+        className="absolute top-full left-0 z-40 mt-2 max-h-[calc(100dvh-5rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)]"
       >
         <ul>
           {items.map((i) => (
             <li key={`${i.href}-${i.label}`}>
-              <MenuEntry item={i} className="block px-3 py-2 hover:bg-sky/60" onPick={() => setOpen(false)} />
+              <MenuEntry item={i} className="block px-3 py-2 hover:bg-sky/60" onPick={close} />
             </li>
           ))}
         </ul>
-        {footer}
       </div>
     </div>
   );

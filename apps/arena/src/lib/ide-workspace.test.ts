@@ -154,9 +154,13 @@ test("parseWorkspacePayload sanitizes file timers and trash entries", () => {
   if (!res.ok) return;
   assert.deepEqual(res.data.files[0].timer, { ms: 12_345, since: Math.floor(now - 5000) });
   assert.equal(res.data.files[1].timer, undefined);
-  assert.equal(res.data.trash.length, 1);
-  assert.equal(res.data.trash[0].id, "t1");
-  assert.deepEqual(res.data.trash[0].timer, { ms: 5000, since: null });
+  assert.equal(res.data.trash?.length, 1);
+  const firstTrash = res.data.trash?.[0];
+  assert.equal(firstTrash?.kind, "file");
+  if (firstTrash?.kind === "file") {
+    assert.equal(firstTrash.id, "t1");
+    assert.deepEqual(firstTrash.timer, { ms: 5000, since: null });
+  }
 });
 
 test("createWorkspaceRateLimiter enforces per-key window limits and recovers after window expires", async () => {
@@ -178,4 +182,65 @@ test("normalizeFolderPath strips leading/trailing slashes and dot-only segments"
   assert.equal(normalizeFolderPath("/a//b/"), "a/b");
   assert.equal(normalizeFolderPath("..."), undefined);
   assert.equal(normalizeFolderPath(""), undefined);
+});
+
+test("parseWorkspacePayload sanitizes file, folder, template, and room trash items and prunes expired", () => {
+  const now = 1_750_000_000_000;
+  const expired = now - IDE_WORKSPACE_LIMITS.trashTtlMs - 1000;
+  const res = parseWorkspacePayload(
+    {
+      files: [{ id: "f1", name: "main.cpp", language: "cpp", code: "int main(){}" }],
+      trash: [
+        // Legacy file trash without kind
+        { id: "tf1", name: "old.cpp", language: "cpp", code: "// old", input: "", expected: "", deletedAt: now - 1000 },
+        // Folder trash with nested subfolders & files
+        {
+          kind: "folder",
+          id: "folder-1",
+          path: "/dp//trees/",
+          subfolders: ["dp/trees/lca", "other/dir"],
+          files: [{ id: "in1", name: "lca.cpp", language: "cpp", code: "// lca", folder: "dp/trees/lca" }],
+          deletedAt: now - 500,
+        },
+        // Template trash
+        { kind: "template", id: "tpl-1", name: "DSU", language: "cpp", code: "struct DSU{};", isDefault: true, deletedAt: now - 200 },
+        // Live Room trash
+        {
+          kind: "room",
+          id: "room-abc",
+          title: "  ICPC Practice  ",
+          files: [{ id: "rf1", name: "a.py", language: "python", code: "print(1)" }],
+          deletedAt: now - 100,
+        },
+        // Expired item should be pruned
+        { kind: "file", id: "old", name: "expired.cpp", language: "cpp", code: "", deletedAt: expired },
+      ],
+    },
+    now,
+  );
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.ok(Array.isArray(res.data.trash));
+  assert.equal(res.data.trash.length, 4);
+  // Sorted newest deletedAt first
+  assert.equal(res.data.trash[0].kind, "room");
+  assert.equal(res.data.trash[0].title, "ICPC Practice");
+  assert.equal(res.data.trash[1].kind, "template");
+  assert.equal(res.data.trash[2].kind, "folder");
+  if (res.data.trash[2].kind === "folder") {
+    assert.equal(res.data.trash[2].path, "dp/trees");
+    assert.deepEqual(res.data.trash[2].subfolders, ["dp/trees/lca"]);
+    assert.equal(res.data.trash[2].files.length, 1);
+  }
+  assert.equal(res.data.trash[3].kind, "file");
+  assert.equal(res.data.trash[3].id, "tf1");
+});
+
+test("parseWorkspacePayload omits trash when absent so older IDE clients do not wipe cloud trash", () => {
+  const res = parseWorkspacePayload({
+    files: [{ id: "f1", name: "main.cpp", language: "cpp", code: "" }],
+  });
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.data.trash, undefined);
 });

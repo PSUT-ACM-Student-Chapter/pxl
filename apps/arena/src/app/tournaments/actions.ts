@@ -154,6 +154,26 @@ export async function withdrawAction(form: FormData) {
   redirect(flashUrl(`/tournaments/${id}`, "Withdrawn from tournament."));
 }
 
+export async function registerInlineAction(form: FormData): Promise<{ ok?: boolean; error?: string }> {
+  const me = await requireMember();
+  const id = uuidOrEmpty(form.get("tournamentId"));
+  if (!id) return { error: "Invalid tournament ID." };
+  const res = await registerPlayer(id, me.id);
+  revalidatePath(`/tournaments/${id}`);
+  revalidatePath("/tournaments");
+  return res.ok ? { ok: true } : { error: res.error };
+}
+
+export async function withdrawInlineAction(form: FormData): Promise<{ ok?: boolean; error?: string }> {
+  const me = await requireMember();
+  const id = uuidOrEmpty(form.get("tournamentId"));
+  if (!id) return { error: "Invalid tournament ID." };
+  const res = await withdrawPlayer(id, me.id);
+  revalidatePath(`/tournaments/${id}`);
+  revalidatePath("/tournaments");
+  return res.ok ? { ok: true } : { error: res.error };
+}
+
 export async function addProblemAction(form: FormData) {
   const tournamentId = uuidOrEmpty(form.get("tournamentId"));
   const manager = await requireTournamentManager(tournamentId);

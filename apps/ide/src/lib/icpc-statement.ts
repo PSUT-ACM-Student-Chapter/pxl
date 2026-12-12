@@ -1,0 +1,386 @@
+// Mirror of apps/arena/src/lib/icpc-statement.ts (keep in sync with Arena).
+// Zero-dependency structured ICPC problem statement types & XSS-safe LaTeX/HTML renderer.
+
+export type IcpcProblemStatement = {
+  format: "polygon-json" | "latex" | "html";
+  title?: string;
+  legend?: string;
+  input?: string;
+  output?: string;
+  interaction?: string;
+  scoring?: string;
+  notes?: string;
+  /** Strictly allowlist-sanitized HTML body when extracted from a pre-rendered HTML statement. */
+  html?: string;
+  /** Optional validated data URIs for referenced images, keyed by lowercase basename. */
+  images?: Record<string, string>;
+};
+
+const SAFE_IMAGE_DATA_URI_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+
+const LATEX_SYMBOLS: Record<string, string> = {
+  "\\le": "≤",
+  "\\leq": "≤",
+  "\\leqslant": "≤",
+  "\\ge": "≥",
+  "\\geq": "≥",
+  "\\geqslant": "≥",
+  "\\ne": "≠",
+  "\\neq": "≠",
+  "\\approx": "≈",
+  "\\equiv": "≡",
+  "\\sim": "∼",
+  "\\times": "×",
+  "\\cdot": "·",
+  "\\div": "÷",
+  "\\pm": "±",
+  "\\mp": "∓",
+  "\\dots": "…",
+  "\\ldots": "…",
+  "\\cdots": "⋯",
+  "\\vdots": "⋮",
+  "\\infty": "∞",
+  "\\sum": "∑",
+  "\\prod": "∏",
+  "\\int": "∫",
+  "\\to": "→",
+  "\\rightarrow": "→",
+  "\\leftarrow": "←",
+  "\\leftrightarrow": "↔",
+  "\\Rightarrow": "⇒",
+  "\\Leftarrow": "⇐",
+  "\\Leftrightarrow": "⇔",
+  "\\iff": "⇔",
+  "\\in": "∈",
+  "\\notin": "∉",
+  "\\subset": "⊂",
+  "\\subseteq": "⊆",
+  "\\supset": "⊃",
+  "\\supseteq": "⊇",
+  "\\cup": "∪",
+  "\\cap": "∩",
+  "\\emptyset": "∅",
+  "\\varnothing": "∅",
+  "\\forall": "∀",
+  "\\exists": "∃",
+  "\\neg": "¬",
+  "\\land": "∧",
+  "\\lor": "∨",
+  "\\oplus": "⊕",
+  "\\lfloor": "⌊",
+  "\\rfloor": "⌋",
+  "\\lceil": "⌈",
+  "\\rceil": "⌉",
+  "\\langle": "⟨",
+  "\\rangle": "⟩",
+  "\\alpha": "α",
+  "\\beta": "β",
+  "\\gamma": "γ",
+  "\\delta": "δ",
+  "\\epsilon": "ε",
+  "\\varepsilon": "ε",
+  "\\theta": "θ",
+  "\\lambda": "λ",
+  "\\mu": "μ",
+  "\\pi": "π",
+  "\\sigma": "σ",
+  "\\tau": "τ",
+  "\\phi": "φ",
+  "\\varphi": "φ",
+  "\\omega": "ω",
+  "\\Delta": "Δ",
+  "\\Sigma": "Σ",
+  "\\Omega": "Ω",
+  "\\Pi": "Π",
+  "\\bmod": " mod ",
+  "\\mod": " mod ",
+  "\\quad": "  ",
+  "\\qquad": "    ",
+  "\\,": " ",
+  "\\;": " ",
+  "\\:": " ",
+  "\\%": "%",
+  "\\$": "$",
+  "\\_": "_",
+  "\\{": "{",
+  "\\}": "}",
+  "\\#": "#",
+};
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function sanitizeStatementImages(
+  images: Record<string, unknown> | undefined,
+): Record<string, string> | undefined {
+  if (!images || typeof images !== "object") return undefined;
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(images)) {
+    const key = k.trim().toLowerCase();
+    if (key && typeof v === "string" && SAFE_IMAGE_DATA_URI_RE.test(v)) {
+      clean[key] = v;
+    }
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
+function readBraceGroup(str: string, openIdx: number): { content: string; endIdx: number } | null {
+  if (str[openIdx] !== "{") return null;
+  let depth = 0;
+  for (let i = openIdx; i < str.length; i++) {
+    if (str[i] === "\\" && i + 1 < str.length) {
+      i++;
+      continue;
+    }
+    if (str[i] === "{") depth++;
+    else if (str[i] === "}") {
+      depth--;
+      if (depth === 0) {
+        return { content: str.slice(openIdx + 1, i), endIdx: i };
+      }
+    }
+  }
+  return null;
+}
+
+function replaceUnaryCommand(input: string, cmd: string, wrap: (inner: string) => string): string {
+  const needle = `\\${cmd}{`;
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const idx = input.indexOf(needle, i);
+    if (idx === -1) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, idx);
+    const group = readBraceGroup(input, idx + needle.length - 1);
+    if (!group) {
+      out += needle;
+      i = idx + needle.length;
+      continue;
+    }
+    out += wrap(group.content);
+    i = group.endIdx + 1;
+  }
+  return out;
+}
+
+function replaceBinaryCommand(input: string, cmd: string, wrap: (a: string, b: string) => string): string {
+  const needle = `\\${cmd}{`;
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const idx = input.indexOf(needle, i);
+    if (idx === -1) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, idx);
+    const g1 = readBraceGroup(input, idx + needle.length - 1);
+    if (!g1) {
+      out += needle;
+      i = idx + needle.length;
+      continue;
+    }
+    let nextPos = g1.endIdx + 1;
+    while (nextPos < input.length && /\s/.test(input[nextPos])) nextPos++;
+    const g2 = readBraceGroup(input, nextPos);
+    if (!g2) {
+      out += input.slice(idx, g1.endIdx + 1);
+      i = g1.endIdx + 1;
+      continue;
+    }
+    out += wrap(g1.content, g2.content);
+    i = g2.endIdx + 1;
+  }
+  return out;
+}
+
+function formatMathSegment(escapedMath: string): string {
+  let s = escapedMath;
+  s = s.replace(/\\&amp;/g, "&amp;");
+  s = replaceBinaryCommand(s, "frac", (a, b) => `(${formatMathSegment(a)})/(${formatMathSegment(b)})`);
+  s = replaceBinaryCommand(s, "dfrac", (a, b) => `(${formatMathSegment(a)})/(${formatMathSegment(b)})`);
+  s = replaceBinaryCommand(s, "binom", (a, b) => `C(${formatMathSegment(a)}, ${formatMathSegment(b)})`);
+  s = replaceUnaryCommand(s, "sqrt", (inner) => `√(${formatMathSegment(inner)})`);
+  s = replaceUnaryCommand(s, "text", (inner) => `<span class="not-italic font-sans">${inner}</span>`);
+  s = replaceUnaryCommand(s, "textrm", (inner) => `<span class="not-italic font-sans">${inner}</span>`);
+  s = replaceUnaryCommand(s, "mathrm", (inner) => `<span class="not-italic">${inner}</span>`);
+  s = replaceUnaryCommand(s, "operatorname", (inner) => `<span class="not-italic">${inner}</span>`);
+  s = replaceUnaryCommand(s, "mathbf", (inner) => `<strong>${formatMathSegment(inner)}</strong>`);
+  s = replaceUnaryCommand(s, "mathbb", (inner) => `<strong>${inner}</strong>`);
+  s = replaceUnaryCommand(s, "mathcal", (inner) => `<em>${inner}</em>`);
+  s = replaceUnaryCommand(s, "pmod", (inner) => ` (mod ${formatMathSegment(inner)})`);
+  s = replaceUnaryCommand(s, "overline", (inner) => `<span style="text-decoration:overline">${formatMathSegment(inner)}</span>`);
+
+  s = s.replace(/\\(?:left|right|big|Big|bigg|Bigg)\b/g, "");
+  s = s.replace(/\\([a-zA-Z]+|[^a-zA-Z\s])/g, (match) => LATEX_SYMBOLS[match] ?? match);
+
+  let prev = "";
+  let guard = 0;
+  while (prev !== s && guard < 8) {
+    prev = s;
+    guard++;
+    s = s.replace(/\^\{([^{}]+)\}/g, "<sup>$1</sup>");
+    s = s.replace(/_\{([^{}]+)\}/g, "<sub>$1</sub>");
+  }
+  s = s.replace(/\^([a-zA-Z0-9])/g, "<sup>$1</sup>");
+  s = s.replace(/_([a-zA-Z0-9])/g, "<sub>$1</sub>");
+  s = s.replace(/[{}]/g, "");
+  return s.trim();
+}
+
+const FONT_SIZE_CLASSES: ReadonlyArray<[string, string]> = [
+  ["tiny", "text-[0.72em] opacity-85"],
+  ["scriptsize", "text-[0.78em] opacity-85"],
+  ["footnotesize", "text-[0.84em] opacity-85"],
+  ["small", "text-[0.88em] opacity-85"],
+  ["normalsize", "text-[1em]"],
+  ["large", "text-[1.12em]"],
+  ["Large", "text-[1.24em] font-semibold"],
+  ["LARGE", "text-[1.36em] font-semibold"],
+  ["huge", "text-[1.5em] font-bold"],
+  ["Huge", "text-[1.7em] font-bold"],
+];
+
+const FONT_SIZE_BRACE_REGEXES: ReadonlyArray<[RegExp, string]> = FONT_SIZE_CLASSES.map(([cmd, cls]) => [
+  new RegExp(`\\{\\\\${cmd}\\s+([^{}]+)\\}`, "g"),
+  cls,
+]);
+
+export function renderStatementLatexToHtml(
+  raw: string,
+  images?: Record<string, string>,
+): string {
+  if (!raw || !raw.trim()) return "";
+
+  const safeImages = sanitizeStatementImages(images);
+
+  const cleaned = raw
+    .replace(/\r\n/g, "\n")
+    .replace(/(^|[^\\])%[^\n]*/g, "$1")
+    .trim();
+
+  let s = escapeHtml(cleaned);
+
+  const slots: string[] = [];
+  const pushSlot = (rendered: string) => {
+    const idx = slots.length;
+    slots.push(rendered);
+    return `\u0000SLOT${idx}\u0000`;
+  };
+
+  s = s.replace(/\\begin\{verbatim\}([\s\S]*?)\\end\{verbatim\}/g, (_, b: string) =>
+    `\n\n${pushSlot(`<pre class="my-2 overflow-x-auto border border-current/20 p-2 font-mono text-xs">${b.trim()}</pre>`)}\n\n`,
+  );
+
+  const pushMath = (expr: string, display: boolean) => {
+    const rendered = formatMathSegment(expr);
+    return pushSlot(
+      display
+        ? `<div class="my-2 overflow-x-auto text-center font-serif italic text-[1.05em]">${rendered}</div>`
+        : `<span class="font-serif italic">${rendered}</span>`,
+    );
+  };
+
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, m: string) => pushMath(m, true));
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, m: string) => pushMath(m, true));
+  s = s.replace(/(^|[^\\])\$([^$\n]+?)\$/g, (_, lead: string, m: string) => `${lead}${pushMath(m, false)}`);
+
+  s = s.replace(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/g, (_, rawPath: string) => {
+    const base = rawPath.trim().split("/").pop()?.toLowerCase() ?? "";
+    const src = safeImages?.[base];
+    if (!src) return `<span class="font-mono text-xs opacity-60">[image: ${rawPath.trim()}]</span>`;
+    return pushSlot(
+      `<div class="my-3 flex justify-center"><img src="${src}" alt="${escapeHtml(base)}" class="max-h-80 max-w-full border border-current/20" /></div>`,
+    );
+  });
+
+  // Run formatting passes up to 3 times so nested commands like \small{\textit{...}} or {\bf {\small text}} resolve cleanly.
+  for (let pass = 0; pass < 3; pass++) {
+    const before = s;
+    s = replaceUnaryCommand(s, "textbf", (inner) => `<strong>${inner}</strong>`);
+    s = replaceUnaryCommand(s, "bf", (inner) => `<strong>${inner}</strong>`);
+    s = replaceUnaryCommand(s, "textit", (inner) => `<em>${inner}</em>`);
+    s = replaceUnaryCommand(s, "textsl", (inner) => `<em>${inner}</em>`);
+    s = replaceUnaryCommand(s, "emph", (inner) => `<em>${inner}</em>`);
+    s = replaceUnaryCommand(s, "texttt", (inner) => `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">${inner}</code>`);
+    s = replaceUnaryCommand(s, "t", (inner) => `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">${inner}</code>`);
+    s = replaceUnaryCommand(s, "underline", (inner) => `<u>${inner}</u>`);
+    s = replaceUnaryCommand(s, "sout", (inner) => `<s>${inner}</s>`);
+    s = replaceUnaryCommand(s, "textsc", (inner) => `<span class="uppercase tracking-wide text-[0.9em]">${inner}</span>`);
+    s = replaceUnaryCommand(s, "textrm", (inner) => `<span class="font-serif">${inner}</span>`);
+    s = replaceUnaryCommand(s, "textsf", (inner) => `<span class="font-sans">${inner}</span>`);
+    s = replaceUnaryCommand(s, "caption", (inner) => `<div class="mt-1 text-center text-[0.88em] italic opacity-80">${inner}</div>`);
+    s = replaceUnaryCommand(s, "url", (inner) => `<code class="font-mono text-[0.9em]">${inner}</code>`);
+    for (const [cmd, cls] of FONT_SIZE_CLASSES) {
+      s = replaceUnaryCommand(s, cmd, (inner) => `<span class="${cls}">${inner}</span>`);
+    }
+    s = s.replace(/\{\\bf\s+([^{}]+)\}/g, "<strong>$1</strong>");
+    s = s.replace(/\{\\(?:it|em)\s+([^{}]+)\}/g, "<em>$1</em>");
+    s = s.replace(/\{\\tt\s+([^{}]+)\}/g, `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">$1</code>`);
+    for (const [re, cls] of FONT_SIZE_BRACE_REGEXES) {
+      s = s.replace(re, `<span class="${cls}">$1</span>`);
+    }
+    if (s === before) break;
+  }
+
+  const renderList = (body: string, ordered: boolean) => {
+    const items = body
+      .split(/\\item\b/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    if (items.length === 0) return "";
+    const tag = ordered ? "ol" : "ul";
+    const cls = ordered ? "list-decimal" : "list-disc";
+    return `\n\n${pushSlot(`<${tag} class="${cls} pl-5 my-2 space-y-1">${items.map((it) => `<li>${it}</li>`).join("")}</${tag}>`)}\n\n`;
+  };
+  s = s.replace(/\\begin\{itemize\}([\s\S]*?)\\end\{itemize\}/g, (_, b: string) => renderList(b, false));
+  s = s.replace(/\\begin\{enumerate\}([\s\S]*?)\\end\{enumerate\}/g, (_, b: string) => renderList(b, true));
+
+  s = s.replace(/\\(?:vspace|hspace)\*?\{[^}]*\}/g, "");
+  s = s.replace(/\\(?:centering|smallskip|medskip|bigskip|hfill)\b/g, "");
+  s = s.replace(/\\&amp;/g, "&amp;");
+  s = s.replace(/``/g, "“").replace(/''/g, "”").replace(/---/g, "—").replace(/--/g, "–");
+  s = s.replace(/\\\\/g, "<br />");
+  s = s.replace(/~/g, "&nbsp;");
+  s = s.replace(/\\(?:noindent|newline|par)\b/g, "\n\n");
+  s = s.replace(/\\([%$_{}#])/g, "$1");
+
+  // Slot multi-line block environments after inline cleanup so paragraph splitting never splits them mid-tag.
+  s = replaceBinaryCommand(s, "epigraph", (quote, author) =>
+    `\n\n${pushSlot(`<blockquote class="my-2 border-l-2 border-current/30 pl-3 italic"><p>${quote.trim()}</p><footer class="mt-1 text-right text-[0.85em] not-italic opacity-75">— ${author.trim()}</footer></blockquote>`)}\n\n`,
+  );
+  s = s.replace(/\\begin\{center\}([\s\S]*?)\\end\{center\}/g, (_, b: string) =>
+    `\n\n${pushSlot(`<div class="text-center my-2">${b.trim().replace(/\n{2,}/g, "<br />")}</div>`)}\n\n`,
+  );
+  s = s.replace(/\\begin\{figure\}(?:\[[^\]]*\])?([\s\S]*?)\\end\{figure\}/g, (_, b: string) =>
+    `\n\n${pushSlot(`<div class="text-center my-3">${b.trim().replace(/\n{2,}/g, "<br />")}</div>`)}\n\n`,
+  );
+  s = s.replace(/\\begin\{quote\}([\s\S]*?)\\end\{quote\}/g, (_, b: string) =>
+    `\n\n${pushSlot(`<blockquote class="my-2 border-l-2 border-current/30 pl-3 italic">${b.trim().replace(/\n{2,}/g, "<br />")}</blockquote>`)}\n\n`,
+  );
+
+  const blocks = s
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean)
+    .map((b) => {
+      if (/^(?:<(?:ul|ol|div|pre|table|blockquote|h[1-6])\b|\u0000SLOT\d+\u0000$)/i.test(b)) return b;
+      return `<p class="leading-relaxed">${b.replace(/\n/g, " ")}</p>`;
+    });
+
+  let html = blocks.join("\n");
+  for (let pass = 0; pass < 3; pass++) {
+    const next = html.replace(/\u0000SLOT(\d+)\u0000/g, (_, idx: string) => slots[Number(idx)] ?? "");
+    if (next === html) break;
+    html = next;
+  }
+  return html;
+}

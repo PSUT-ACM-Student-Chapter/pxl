@@ -15,18 +15,20 @@ This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews
 
 Create one Coolify project (`pxl`) and add these resources on the **same Docker network** (replace `<owner>` with your lowercase GitHub org/username):
 
-| Coolify Resource | Type | Image / Source | Domain | Auto Deploy | Healthcheck Path |
-| --- | --- | --- | --- | --- | --- |
-| `pxl-postgres` | PostgreSQL 16 | — | *(internal only)* | — | — |
-| `pxl-piston` | Docker Compose | `infra/piston/docker-compose.yml` | *(internal only)* | — | — |
-| `arena-dev` | Docker Image | `ghcr.io/<owner>/pxl-arena:dev` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
-| `arena-prod` | Docker Image | `ghcr.io/<owner>/pxl-arena:prod` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
-| `reviews` | Docker Image | `ghcr.io/<owner>/pxl-reviews:latest` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
-| `site` | Docker Image | `ghcr.io/<owner>/pxl-site:latest` | `https://psutacm.com` | **OFF** | `/api/health` |
-| `ide` | Docker Image | `ghcr.io/<owner>/pxl-ide:latest` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
+| Coolify Resource | Type | Image / Source | Consistent Container Name | Domain | Auto Deploy | Healthcheck Path |
+| --- | --- | --- | --- | --- | --- | --- |
+| `pxl-postgres` | PostgreSQL 16 | — | `pxl-postgres` | *(internal only)* | — | — |
+| `pxl-piston` | Docker Compose | `infra/piston/docker-compose.yml` | `pxl-piston` *(alias)* | *(internal only)* | — | — |
+| `pxl-domjudge` | Docker Compose | `infra/domjudge/docker-compose.yml` | `pxl-domserver` *(alias)* | `https://judge.psutacm.com` *(Traefik labels)* | — | `/api/v4/version` |
+| `arena-dev` | Docker Image | `ghcr.io/<owner>/pxl-arena:dev` | `pxl-arena-dev` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
+| `arena-prod` | Docker Image | `ghcr.io/<owner>/pxl-arena:prod` | `pxl-arena-prod` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
+| `reviews` | Docker Image | `ghcr.io/<owner>/pxl-reviews:latest` | `pxl-reviews` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
+| `site` | Docker Image | `ghcr.io/<owner>/pxl-site:latest` | `pxl-site` | `https://psutacm.com` | **OFF** | `/api/health` |
+| `ide` | Docker Image | `ghcr.io/<owner>/pxl-ide:latest` | `pxl-ide` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
 
 > **Important:**
-> - In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, `reviews`, and `ide` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
+> - In Coolify, enable **Connect to Predefined Network** on all apps so containers can reach each other on the internal `coolify` network without exposing ports publicly.
+> - On each Docker Image app, enable **Configuration → Advanced → Consistent Container Name** and set the custom name from the table above (`pxl-arena-prod`, `pxl-arena-dev`, `pxl-reviews`, `pxl-site`, `pxl-ide`). That gives every container a clean, stable DNS hostname on the `coolify` network (required for `pxl-domjudge` ForwardAuth → `http://pxl-arena-prod:3000/api/judge-auth/verify`).
 > - **GHCR pull access:** Make the **4** packages public in GitHub (`pxl-arena`, `pxl-reviews`, `pxl-site`, `pxl-ide` — `arena-dev` and `arena-prod` share `pxl-arena`; go to **Packages → Package settings → Change visibility → Public** — images contain no secrets, only public `NEXT_PUBLIC_*` URLs; public packages also get free unlimited GHCR storage for immutable SHA tags). Alternatively, log in once on the VPS with a classic PAT (`read:packages`): `echo "<PAT>" | docker login ghcr.io -u <username> --password-stdin`.
 
 ---
@@ -49,6 +51,8 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 * `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` — optional Discord OAuth2 credentials for 1-click **Connect Discord** on the website (add `https://<domain>/auth/discord/callback` under **Developer Portal → OAuth2 → Redirects**)
 * `RESEND_API_KEY` — Resend API key for outbound notification emails (required for email delivery; verify your sending domain in Resend)
 * `EMAIL_FROM` — optional sender address matching a verified domain in Resend (defaults to `PXL Arena <arena@psutacm.com>`)
+* `POSTHOG_KEY` — optional PostHog project API key (`phc_...`) for click heatmaps, CTR, funnels, and masked session replays via `/ingest` (set on **`arena-prod` only** so `arena-dev` stays untracked)
+* `POSTHOG_HOST` — optional PostHog ingestion host (defaults to `https://us.i.posthog.com`; set `https://eu.i.posthog.com` for EU Cloud)
 
 ### `reviews`
 * `DATABASE_URL` — `postgres://reviews_prod:<pass>@<postgres-host>:5432/reviews_prod`
@@ -58,6 +62,7 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 
 ### `ide`
 * `DATABASE_URL` — `postgres://ide_prod:<pass>@<postgres-host>:5432/ide_prod` *(for persistent live collaborative rooms; auto-creates `ide_rooms` on startup; `NEXT_PUBLIC_RUN_URL` is baked into the image by GitHub Actions)*
+* `POSTHOG_KEY`, `POSTHOG_HOST` — optional PostHog project key & host for UI heatmaps/CTR/replays via `/ingest` (code editor, stdin/expected, output, and `#hash` share links are always masked/stripped)
 
 ---
 
@@ -168,3 +173,60 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
 
 * **Coolify → Notifications → Discord:** Enable Discord notifications with your webhook URL to receive container build/deploy failures, container restarts, scheduled task failures, DB backup failures, and server disk warnings directly from the VPS.
 * **GitHub Actions:** All app deploy workflows, `arena-prod.yml`, `arena-sync.yml`, and `uptime.yml` (external `/api/health` checks every 15 minutes) post to `DISCORD_ALERTS_WEBHOOK` / `DISCORD_DEPLOYS_WEBHOOK`. To test the webhook right away, run **Actions → uptime monitor → Run workflow** with `notify_ok` checked.
+
+---
+
+## 10. DOMjudge (ICPC Contest Judge) Setup on Coolify & VPS
+
+1. **Verify cgroup v2 & memory accounting on the VPS (one-time check):**
+   ```bash
+   stat -fc %T /sys/fs/cgroup/
+   # Must output: cgroup2fs
+   grep -E "unified_cgroup_hierarchy|cgroup_enable=memory|swapaccount=1" /etc/default/grub || true
+   ```
+   **Keep the VPS on pure cgroup v2** (`cgroup2fs`). Do **not** add `systemd.unified_cgroup_hierarchy=0` — Piston's `isolate` sandbox strictly requires cgroup v2 and will crash-loop with `Cgroup v2 not found` if cgroup v1 is forced. DOMjudge **9.0.1+** natively supports cgroup v2, so both Piston (`cgroup: private`, required so its entrypoint's `mkdir isolate/` gets a fresh per-container cgroup root) and DOMjudge (`cgroup: host` + `/sys/fs/cgroup:rw`) coexist cleanly on Ubuntu 22.04/24.04. If `judgehost-1` logs a swap/memory accounting warning on first boot, add only `cgroup_enable=memory swapaccount=1` (never `unified_cgroup_hierarchy=0`) to `GRUB_CMDLINE_LINUX_DEFAULT`, run `sudo update-grub`, and reboot once during off-peak hours.
+2. **Create the `pxl-domjudge` Docker Compose resource in Coolify:**
+   * **Recommended (Git-backed, auto-synced from GitHub):** Add Resource → **Public Repository** (or GitHub App) → Build Pack: **Docker Compose** → Branch: `main` → Docker Compose Location: `/infra/domjudge/docker-compose.yml` (same pattern for `pxl-piston` with `/infra/piston/docker-compose.yml`). That way Coolify pulls compose updates directly from GitHub on redeploy instead of manual YAML edits.
+   * Pulls official prebuilt `domjudge/domserver:9.0.1` and `domjudge/judgehost:9.0.1` directly — zero VPS builds.
+   * Enable **Connect to Predefined Network** and leave domains empty (internal only) unless exposing the Jury UI with Defense in Depth in Step 7 below.
+   * Set initial Coolify environment variables on `pxl-domjudge` (`openssl rand -base64 24` for each DB password):
+     * `DOMJUDGE_DB_PASSWORD`
+     * `DOMJUDGE_DB_ROOT_PASSWORD`
+     * `DOMJUDGE_JUDGEDAEMON_PASS=placeholder` *(updated in Step 3 after first boot)*
+3. **Read the generated DOMjudge passwords once after first boot:**
+   In Coolify → `pxl-domjudge` → `domserver` Terminal, run:
+   ```bash
+   cat /opt/domjudge/domserver/etc/initial_admin_password.secret
+   cat /opt/domjudge/domserver/etc/restapi.secret
+   ```
+   * Copy the `judgehost` password from `restapi.secret` into `DOMJUDGE_JUDGEDAEMON_PASS` on `pxl-domjudge` and redeploy so `judgehost-1` connects.
+4. **Connect Arena (`arena-dev` & `arena-prod`) to DOMjudge:**
+   Add these runtime environment variables in Coolify on `arena-prod` (and optionally `arena-dev`):
+   * `DOMJUDGE_API_URL=http://pxl-domserver/api/v4`
+   * `DOMJUDGE_API_USER=admin`
+   * `DOMJUDGE_API_PASS=<password from initial_admin_password.secret>`
+5. **Scaling for large contests (100+ teams):**
+   * For remote burst `judgehost` workers, expose `domserver` over **WireGuard/Tailscale or IP-allowlisted TLS** — do **not** place an outer HTTP Basic Auth proxy or Cloudflare Access in front of it (they collide with `judgedaemon`'s own Basic Auth header / non-browser requests). *(Internal `judgehost-1`/`judgehost-2` talk over `http://domserver/` on `domjudge-internal`, so they bypass Step 7's browser auth automatically.)*
+   * **Temporary Cloud VPS:** Boot a 4–16 core Ubuntu VPS with `infra/domjudge/burst-vps-cloud-init.yaml` in User Data (auto-installs Docker and runs `$(nproc)` workers in ~60s). Delete the VPS **and rotate the `judgehost` password** in DOMjudge right after the contest.
+   * **Committee Laptop (Linux / WSL2 with Docker):** Run `./infra/domjudge/burst-laptop.sh` with `DOMSERVER_BASEURL` and `JUDGEDAEMON_PASSWORD`.
+6. **Health checks & tight-resource alerts (recommended before any live contest):**
+   * `judgehost-1` includes a Docker `healthcheck` (`pgrep -f [j]udgedaemon`) so Coolify shows `Running (healthy)` and triggers Discord alerts if a judgehost crashes.
+   * In **Coolify → Servers → localhost → Notifications**, enable **CPU**, **Memory**, and **Disk** usage threshold alerts to Discord (e.g., Disk > 80%, Memory > 85%) so you know immediately if VPS resources get tight during a judging burst.
+   * Arena's Admin Studio (`/icpc/[slug]/admin`) also checks pending queue depth, oldest wait time, and active judgehost count on load/refresh while a contest is running, displaying a tight-resource warning banner whenever 0 judgehosts are active or the judging queue backs up.
+7. **Exposing the DOMjudge Jury UI (`judge.psutacm.com`) with Defense in Depth (Cloudflare Access + Arena ForwardAuth):**
+   * **Layer 1 (Edge — Cloudflare Zero Trust Access):**
+     * Point `judge.psutacm.com` to `domserver` (Proxied `A` record or `CNAME` to `arena.psutacm.com` with SSL **Full (strict)**; keep Coolify's Domains box on `domserver` empty — Layer 2's Traefik labels own the route).
+     * In **Cloudflare Zero Trust → Access controls → Policies**, create a **dedicated** Reusable Policy (e.g. `DOMjudgeJury`, Action: **Allow**, Include: **Emails**) — do **not** reuse a policy shared with Coolify (`panel.psutacm.com`). Attach it to a Self-Hosted Application for `judge.psutacm.com`.
+     * Create a scoped Cloudflare API token (`Account → Access: Apps and Policies → Edit`) and set on `arena-prod`:
+       * `DOMJUDGE_URL=https://judge.psutacm.com`
+       * `CF_ACCOUNT_ID=<your Cloudflare Account ID>`
+       * `CF_ACCESS_POLICY_ID=<Policy ID from Access controls → Policies>`
+       * `CF_API_TOKEN=<scoped API token>`
+     * Arena auto-syncs every non-banned, non-test user with `judge.access` (plus `ADMIN_EMAILS`) to that Reusable Policy whenever roles or bans change, and provides a manual **Sync to Cloudflare Now** button in `/icpc?tab=domjudge`.
+   * **Layer 2 (Origin — Traefik `ForwardAuth` → Arena Policy Engine):**
+     * `infra/domjudge/docker-compose.yml` already sets `TRUSTED_PROXIES` and self-contained Traefik `ForwardAuth` labels for `judge.psutacm.com` — **keep Coolify's Domains box on `domserver` empty** so Coolify doesn't create a second unprotected router, and **uncheck `Escape special characters in labels?`** on `pxl-domjudge` so `${JUDGE_FORWARDAUTH_SECRET}` interpolates.
+     * On **`arena-prod` → Configuration → Advanced**, enable **Consistent Container Name** with custom name `pxl-arena-prod` (and redeploy `arena-prod`) so Traefik calls `http://pxl-arena-prod:3000/api/judge-auth/verify` directly over the internal `coolify` network instead of hairpinning through Cloudflare (which strips `X-Forwarded-Uri` and causes redirect loops). Override via `JUDGE_FORWARDAUTH_URL` on `pxl-domjudge` if needed.
+     * Generate a random secret (`openssl rand -hex 24`) and set `JUDGE_FORWARDAUTH_SECRET` on **both** `arena-prod` and `pxl-domjudge` in Coolify (also ensure `NEXT_PUBLIC_APP_URL=https://arena.psutacm.com` is set at runtime on `arena-prod`), then redeploy `pxl-domjudge`.
+     * Arena mints a 60-second single-use signed handoff token at `/api/judge-auth/login` (linked from `/icpc?tab=domjudge` and `/icpc/[slug]/admin`) and sets a host-only `judge_session` cookie on `judge.psutacm.com` via `/__judge_auth/callback` — keeping `arena_session` host-only so `reviews.psutacm.com` stays strictly anonymous. Removing a role, banning, or signing out everywhere revokes DOMjudge access immediately.
+
+

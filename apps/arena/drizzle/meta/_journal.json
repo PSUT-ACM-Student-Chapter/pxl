@@ -496,7 +496,70 @@
       "idx": 70,
       "version": "7",
       "when": 1797273600000,
-      "tag": "0070_ide_workspace_trash",
+      "tag": "0070_icpc_contests",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797360000000,
+      "tag": "0071_icpc_cooldown_announcements",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797446400000,
+      "tag": "0072_icpc_team_adjustments",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797532800000,
+      "tag": "0073_icpc_clarification_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797619200000,
+      "tag": "0074_icpc_hybrid_judging_and_contest_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797705600000,
+      "tag": "0075_ide_and_arena_trash",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797792000000,
+      "tag": "0076_cat_shop_and_lectures",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1797878400000,
+      "tag": "0077_icpc_print_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797964800000,
+      "tag": "0078_icpc_submission_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1798051200000,
+      "tag": "0079_icpc_control_plane_and_team_audit",
       "breakpoints": true
     }
   ]

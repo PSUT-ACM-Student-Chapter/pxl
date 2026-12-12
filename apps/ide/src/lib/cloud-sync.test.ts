@@ -175,35 +175,38 @@ test("pruneWorkspaceToBudget trims oldest history snapshots while preserving act
       { id: "oldest", at: 1000, code: "o".repeat(400), language: "cpp", reason: "auto" },
     ],
   };
-  const pruned = pruneWorkspaceToBudget({ files: [f], folders: [], templates: [] }, 700);
+  const pruned = pruneWorkspaceToBudget({ files: [f], folders: [], templates: [], trash: [] }, 700);
   assert.equal(pruned.files[0].code, "// active code");
   assert.equal(pruned.files[0].history?.length, 1);
   assert.equal(pruned.files[0].history?.[0].id, "newest");
 });
 
-test("mergeWorkspaces syncs per-file timers and merges trash without resurrecting active files", () => {
+test("mergeWorkspaces syncs per-file timers, merges trash, and does not resurrect files deleted in cloud", () => {
   const now = 1_700_000_000_000;
   const localFile: IdeFile = { ...cloudFile, timer: { ms: 60_000, since: null } };
+  const deletedOnOtherDevice: IdeFile = { id: "del-cloud", name: "gone.cpp", language: "cpp", code: "// gone", input: "", expected: "", updatedAt: now - 5000 };
   const cloudWithSmallerTimer: IdeFile = { ...cloudFile, timer: { ms: 10_000, since: null } };
   const merged = mergeWorkspaces(
     {
-      files: [localFile],
+      files: [localFile, deletedOnOtherDevice],
       folders: ["dp"],
       templates: [],
       trash: [
-        { id: "del-local", name: "old.cpp", language: "cpp", code: "// del", input: "", expected: "", deletedAt: now - 5000 },
-        { id: "cloud-1", name: "dp.cpp", language: "cpp", code: "// stale", input: "", expected: "", deletedAt: now - 1000 },
+        { kind: "file", id: "del-local", name: "old.cpp", language: "cpp", code: "// del", input: "", expected: "", deletedAt: now - 5000 },
+        { kind: "file", id: "cloud-1", name: "dp.cpp", language: "cpp", code: "// stale", input: "", expected: "", deletedAt: now - 1000 },
       ],
     },
     {
       files: [cloudWithSmallerTimer],
       folders: ["dp"],
       templates: [],
-      trash: [{ id: "del-cloud", name: "gone.cpp", language: "cpp", code: "// gone", input: "", expected: "", deletedAt: now - 2000 }],
+      trash: [{ kind: "file", id: "del-cloud", name: "gone.cpp", language: "cpp", code: "// gone", input: "", expected: "", deletedAt: now - 2000 }],
       version: 3,
     },
     now,
   );
+  assert.equal(merged.files.length, 1);
+  assert.equal(merged.files[0].id, "cloud-1");
   assert.deepEqual(merged.files[0].timer, { ms: 60_000, since: null });
   assert.deepEqual(
     merged.trash.map((t) => t.id),
@@ -220,7 +223,7 @@ test("exportWorkspaceBackup and parseWorkspaceBackup round-trip files, folders, 
       files: [{ ...cloudFile, timer: { ms: 90_000, since: null } }],
       folders: ["dp"],
       templates: [{ id: "t1", name: "Fast", language: "cpp", code: "// fast", isDefault: true }],
-      trash: [{ id: "tr1", name: "old", language: "cpp", code: "// old", input: "", expected: "", deletedAt: now - 1000 }],
+      trash: [{ kind: "file", id: "tr1", name: "old", language: "cpp", code: "// old", input: "", expected: "", deletedAt: now - 1000 }],
     },
     now,
   );
@@ -235,4 +238,37 @@ test("exportWorkspaceBackup and parseWorkspaceBackup round-trip files, folders, 
 
   assert.equal(parseWorkspaceBackup("not json").ok, false);
   assert.equal(parseWorkspaceBackup("{}").ok, false);
+});
+
+test("mergeWorkspaces syncs trash across devices and does not resurrect restored items", () => {
+  const now = 1_750_000_000_000;
+  const localTrash = [
+    { kind: "file" as const, ...cloudFile, deletedAt: now - 4000 }, // already active in cloud -> should not resurrect into trash
+    { kind: "template" as const, id: "tpl-local", name: "DSU", language: "cpp" as const, code: "// dsu", deletedAt: now - 2000 },
+  ];
+  const cloudTrash = [
+    { kind: "room" as const, id: "room-1", title: "Practice", files: [], deletedAt: now - 1000 },
+  ];
+
+  // Blank second device pulls cloud trash without triggering upload
+  const onBlank = mergeWorkspaces(
+    { files: [blankFile], folders: [], templates: [], trash: [] },
+    { files: [cloudFile], folders: ["dp"], templates: [], trash: cloudTrash, version: 3 },
+    now,
+  );
+  assert.equal(onBlank.trash.length, 1);
+  assert.equal(onBlank.trash[0].id, "room-1");
+  assert.equal(onBlank.needsUpload, false);
+
+  // Device with local trash merges non-conflicting items and schedules upload
+  const merged = mergeWorkspaces(
+    { files: [blankFile], folders: [], templates: [], trash: localTrash },
+    { files: [cloudFile], folders: ["dp"], templates: [], trash: cloudTrash, version: 3 },
+    now,
+  );
+  assert.deepEqual(
+    merged.trash.map((t) => t.id),
+    ["room-1", "tpl-local"],
+  );
+  assert.equal(merged.needsUpload, true);
 });

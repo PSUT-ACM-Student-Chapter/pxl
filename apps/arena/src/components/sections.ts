@@ -74,6 +74,12 @@ export const PAIR_MENU = [
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
 
+// /icpc?tab=: CONTESTS (directory) and DOMJUDGE (jury UI, access policy & Cloudflare sync).
+export const ICPC_TABS = {
+  contests: { label: "CONTESTS", icon: "🎈", hint: "hosted ICPC team contests, lab login and admin studio" },
+  domjudge: { label: "DOMJUDGE", icon: "⚖", hint: "jury UI, access policy and Cloudflare sync" },
+} as const;
+
 // /admin?section=, grouped for its SideMenu (filtered by capabilities in policy-catalog.ts).
 export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
   {
@@ -109,6 +115,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
   overview: [
     { id: "summary", label: "SUMMARY", icon: "◉", hint: "key numbers, to-dos and recent actions" },
     { id: "growth", label: "GROWTH & ANALYTICS", icon: "↗", hint: "signups, funnel, retention, skill and platform adoption" },
+    { id: "links", label: "LINKS & DASHBOARDS", icon: "⊞", hint: "PostHog, Cloudflare, Coolify, Reviews and other panels" },
   ],
   people: [
     { id: "members", label: "MEMBERS", icon: "☺", hint: "search, edit, roles, ban, delete" },
@@ -120,6 +127,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
     { id: "announce", label: "ANNOUNCEMENT", icon: "!", hint: "a banner on every page" },
     { id: "home", label: "HOME LAYOUT", icon: "▤", hint: "global order and visibility of home blocks" },
     { id: "badges", label: "CLUB BADGES", icon: "★", hint: "create and award event badges" },
+    { id: "contests", label: "CONTESTS", icon: "▲", hint: "hide long or ignored contests" },
     { id: "games", label: "GAMES", icon: "⚔", hint: "daily gud, duels, mini divs" },
   ],
   comms: [
