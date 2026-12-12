@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { asc, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcTeams } from "@/db";
+import { db, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { JudgeConsoleClient, type JudgeClarRow, type JudgeSubRow } from "./JudgeConsoleClient";
 
 export const metadata: Metadata = { title: "ICPC Judge Console · PXL Arena" };
@@ -20,7 +22,7 @@ export default async function IcpcJudgePage({
   if (!contest) notFound();
   if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) notFound();
 
-  const [problems, teams, canManage, canBalloons] = await Promise.all([
+  const [problems, teams, canManage, canBalloons, manualReviewRows] = await Promise.all([
     db
       .select({
         id: icpcProblems.id,
@@ -43,10 +45,26 @@ export default async function IcpcJudgePage({
       .where(eq(icpcTeams.contestId, contest.id)),
     hasIcpcPermission(user, "icpc.manage", contest.id),
     hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id),
+    db
+      .select({
+        domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+        verdict: icpcSubmissionReviews.verdict,
+        note: icpcSubmissionReviews.note,
+        reviewerName: users.name,
+      })
+      .from(icpcSubmissionReviews)
+      .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
+      .where(eq(icpcSubmissionReviews.contestId, contest.id)),
   ]);
 
   const teamByDjId = new Map(teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t]));
   const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
+  const reviewBySubId = new Map(
+    manualReviewRows.map((r) => [
+      r.domjudgeSubmissionId,
+      { verdict: r.verdict as IcpcManualVerdict, note: r.note, reviewerName: r.reviewerName ?? null },
+    ]),
+  );
 
   let clarifications: JudgeClarRow[] = [];
   let submissions: JudgeSubRow[] = [];
@@ -120,6 +138,9 @@ export default async function IcpcJudgePage({
           const team = teamByDjId.get(s.team_id);
           const prob = probByDjId.get(s.problem_id);
           const j = latestBySub.get(s.id);
+          const autoVerdict = j?.verdict ?? "PENDING";
+          const rev = reviewBySubId.get(s.id) ?? null;
+          const verdict = resolveEffectiveVerdict(contest.judgingMode, autoVerdict, rev?.verdict ?? null);
           return {
             id: s.id,
             teamName: team?.name ?? `Team ${s.team_id}`,
@@ -127,7 +148,11 @@ export default async function IcpcJudgePage({
             seat: team?.seat ?? null,
             problemLetter: prob?.letter ?? "?",
             language: s.language_id,
-            verdict: j?.verdict ?? "PENDING",
+            autoVerdict,
+            manualVerdict: rev?.verdict ?? null,
+            reviewNote: rev?.note ?? null,
+            reviewedByName: rev?.reviewerName ?? null,
+            verdict,
             maxRunTimeMs: j?.maxRunTimeMs ?? null,
             contestTime: s.contest_time,
           };
@@ -169,7 +194,12 @@ export default async function IcpcJudgePage({
 
   return (
     <JudgeConsoleClient
-      contest={{ slug: contest.slug, title: contest.title }}
+      contest={{
+        slug: contest.slug,
+        title: contest.title,
+        judgingMode: contest.judgingMode,
+        ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
+      }}
       canManage={canManage}
       canBalloons={canBalloons}
       domjudgeError={domjudgeError}

@@ -186,6 +186,7 @@ export default async function IcpcContestHubPage({
           idePolicy={contest.idePolicy}
           contestStatus={contest.status}
           canSubmit={Boolean(activeTeam)}
+          blockPostAcSubmissions={contest.blockPostAcSubmissions}
           problems={problems.map((p) => ({
             id: p.id,
             letter: p.letter,

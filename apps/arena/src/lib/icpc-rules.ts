@@ -324,3 +324,222 @@ export function computeBalloonAward(
     prizeLabel: null,
   };
 }
+
+export type IcpcJudgingMode = "auto" | "auto_manual";
+export type IcpcManualVerdict = "AC" | "WA" | "TLE" | "MLE" | "RTE" | "CE";
+
+export const MANUAL_VERDICTS: readonly IcpcManualVerdict[] = ["AC", "WA", "TLE", "MLE", "RTE", "CE"] as const;
+
+export function isAutoPendingVerdict(verdict: string | null | undefined): boolean {
+  if (!verdict) return true;
+  const v = verdict.toUpperCase();
+  return v === "PENDING" || v === "QUEUED" || v === "RUNNING";
+}
+
+/**
+ * Resolve the contestant-visible verdict for a submission.
+ * - In `auto` mode: DOMjudge's verdict is shown immediately.
+ * - In `auto_manual` mode: once autotests finish, contestants see `AWAITING_REVIEW`
+ *   until a judge records a manual verdict (`AC`, `WA`, `TLE`, `MLE`, `RTE`, `CE`).
+ */
+export function resolveEffectiveVerdict(
+  judgingMode: IcpcJudgingMode,
+  autoVerdict: string | null | undefined,
+  manualVerdict: IcpcManualVerdict | null | undefined,
+): string {
+  const cleanAuto = (autoVerdict ?? "PENDING").toUpperCase();
+  if (judgingMode !== "auto_manual") return cleanAuto;
+  if (manualVerdict) return manualVerdict;
+  if (isAutoPendingVerdict(cleanAuto)) return "PENDING";
+  return "AWAITING_REVIEW";
+}
+
+export type ManualScoreboardSubmission = {
+  id: string;
+  teamDjId: string;
+  problemDjId: string;
+  timeIso: string;
+};
+
+export type ManualScoreboardProblem = {
+  id: string;
+  letter: string;
+  domjudgeProblemId: string | null;
+};
+
+export type ManualScoreboardTeam = {
+  id: string;
+  name: string;
+  affiliation: string | null;
+  domjudgeTeamId: string | null;
+  penaltyAdjustmentMin: number;
+  isDisqualified: boolean;
+};
+
+export type ComputedScoreboardRow = {
+  rank: number;
+  teamId: string;
+  teamName: string;
+  affiliation: string | null;
+  isMe: boolean;
+  isDisqualified: boolean;
+  penaltyAdjustmentMin: number;
+  solved: number;
+  penalty: number;
+  problems: Array<{
+    letter: string;
+    solved: boolean;
+    attempts: number;
+    pending: number;
+    time: number | null;
+    firstToSolve: boolean;
+  }>;
+};
+
+/**
+ * Pure ICPC scoreboard builder for `auto_manual` contests where final verdicts live
+ * in `icpc_submission_reviews`. Unreviewed submissions (and submissions after the
+ * freeze cutoff when `publicOnly` is true) are counted as `pending` so neither auto
+ * verdicts nor frozen results leak before judge approval.
+ */
+export function computeManualScoreboard(params: {
+  submissions: readonly ManualScoreboardSubmission[];
+  manualVerdicts: ReadonlyMap<string, IcpcManualVerdict>;
+  problems: readonly ManualScoreboardProblem[];
+  teams: readonly ManualScoreboardTeam[];
+  contestStartsAtMs: number;
+  freezeCutoffMs: number | null;
+  publicOnly: boolean;
+  actorTeamId: string | null;
+  penaltyPerWrongMin?: number;
+}): ComputedScoreboardRow[] {
+  const penaltyPerWrong = params.penaltyPerWrongMin ?? 20;
+  const probByDjId = new Map(
+    params.problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]),
+  );
+
+  // Sort submissions chronologically so first-to-solve & wrong-before-AC counts are deterministic.
+  const sortedSubs = [...params.submissions].sort(
+    (a, b) => (Date.parse(a.timeIso) || 0) - (Date.parse(b.timeIso) || 0),
+  );
+
+  type Cell = {
+    solved: boolean;
+    attempts: number;
+    pending: number;
+    time: number | null;
+    solvedAtMs: number | null;
+    firstToSolve: boolean;
+  };
+
+  const cellsByTeam = new Map<string, Map<string, Cell>>();
+  for (const t of params.teams) {
+    const pMap = new Map<string, Cell>();
+    for (const p of params.problems) {
+      pMap.set(p.id, { solved: false, attempts: 0, pending: 0, time: null, solvedAtMs: null, firstToSolve: false });
+    }
+    cellsByTeam.set(t.id, pMap);
+  }
+
+  const teamByDjId = new Map(
+    params.teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t]),
+  );
+
+  const firstSolveByProblem = new Map<string, { teamId: string; ms: number }>();
+
+  for (const sub of sortedSubs) {
+    const team = teamByDjId.get(sub.teamDjId);
+    const prob = probByDjId.get(sub.problemDjId);
+    if (!team || !prob) continue;
+    if (params.publicOnly && team.isDisqualified) continue;
+
+    const cell = cellsByTeam.get(team.id)?.get(prob.id);
+    if (!cell || cell.solved) continue;
+
+    const subMs = Date.parse(sub.timeIso) || params.contestStartsAtMs;
+    const isFrozenSub = params.publicOnly && params.freezeCutoffMs !== null && subMs >= params.freezeCutoffMs;
+    const manual = params.manualVerdicts.get(sub.id);
+
+    if (isFrozenSub || !manual) {
+      cell.pending++;
+      continue;
+    }
+
+    if (manual === "AC") {
+      const elapsedMin = Math.max(0, Math.floor((subMs - params.contestStartsAtMs) / 60_000));
+      cell.solved = true;
+      cell.attempts++;
+      cell.time = elapsedMin;
+      cell.solvedAtMs = subMs;
+      if (!team.isDisqualified && !firstSolveByProblem.has(prob.id)) {
+        firstSolveByProblem.set(prob.id, { teamId: team.id, ms: subMs });
+      }
+    } else if (manual !== "CE") {
+      // Standard ICPC rule: CE does not incur a penalty attempt.
+      cell.attempts++;
+    }
+  }
+
+  for (const [probId, winner] of firstSolveByProblem) {
+    const cell = cellsByTeam.get(winner.teamId)?.get(probId);
+    if (cell) cell.firstToSolve = true;
+  }
+
+  const rawRows: ComputedScoreboardRow[] = params.teams
+    .filter((t) => !params.publicOnly || !t.isDisqualified)
+    .map((t) => {
+      const pMap = cellsByTeam.get(t.id)!;
+      let solved = 0;
+      let penalty = 0;
+      const problemCells = params.problems.map((p) => {
+        const c = pMap.get(p.id)!;
+        if (c.solved) {
+          solved++;
+          const wrongBeforeAc = Math.max(0, c.attempts - 1);
+          penalty += (c.time ?? 0) + wrongBeforeAc * penaltyPerWrong;
+        }
+        return {
+          letter: p.letter,
+          solved: c.solved,
+          attempts: c.attempts,
+          pending: c.pending,
+          time: c.time,
+          firstToSolve: c.firstToSolve,
+        };
+      });
+
+      return {
+        rank: 0,
+        teamId: t.id,
+        teamName: t.name,
+        affiliation: t.affiliation,
+        isMe: Boolean(params.actorTeamId && t.id === params.actorTeamId),
+        isDisqualified: t.isDisqualified,
+        penaltyAdjustmentMin: t.penaltyAdjustmentMin,
+        solved,
+        penalty: Math.max(0, penalty + t.penaltyAdjustmentMin),
+        problems: problemCells,
+      };
+    });
+
+  rawRows.sort((a, b) => {
+    if (a.isDisqualified !== b.isDisqualified) return a.isDisqualified ? 1 : -1;
+    if (b.solved !== a.solved) return b.solved - a.solved;
+    if (a.penalty !== b.penalty) return a.penalty - b.penalty;
+    return a.teamName.localeCompare(b.teamName);
+  });
+
+  let lastRank = 0;
+  let lastSolved = -1;
+  let lastPenalty = -1;
+  return rawRows.map((row, idx) => {
+    if (row.isDisqualified) return { ...row, rank: 0 };
+    if (row.solved !== lastSolved || row.penalty !== lastPenalty) {
+      lastRank = idx + 1;
+      lastSolved = row.solved;
+      lastPenalty = row.penalty;
+    }
+    return { ...row, rank: lastRank };
+  });
+}
+

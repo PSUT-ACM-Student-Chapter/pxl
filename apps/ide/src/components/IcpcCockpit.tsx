@@ -31,6 +31,7 @@ import {
   triggerVisualAlertFlash,
   type VerdictToastEvent,
 } from "@/lib/icpc-alerts";
+import type { IdeContestRestrictions } from "@/lib/contest-mode";
 import type { Language } from "@/lib/ide";
 
 type DrawerTab = "statement" | "samples" | "submissions" | "clarifications" | "scoreboard";
@@ -43,6 +44,7 @@ export function IcpcCockpit({
   currentLanguage,
   currentFileName,
   onLoadSample,
+  onRestrictionsChange,
   onDisconnect,
 }: {
   arenaOrigin: string;
@@ -51,6 +53,7 @@ export function IcpcCockpit({
   currentLanguage: Language | null;
   currentFileName: string | null;
   onLoadSample: (input: string, expected: string, runNow?: boolean) => void;
+  onRestrictionsChange?: (restrictions: Partial<IdeContestRestrictions> | null) => void;
   onDisconnect: () => void;
 }) {
   const [state, setState] = useState<IcpcContestState | null>(null);
@@ -184,8 +187,15 @@ export function IcpcCockpit({
 
   // Submit state
   const [submitting, setSubmitting] = useState(false);
+  const [confirmResubmit, setConfirmResubmit] = useState(false);
   const [cooldownUntilMs, setCooldownUntilMs] = useState(0);
-  const [submitBanner, setSubmitBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [submitBanner, setSubmitBanner] = useState<{
+    tone: "pending" | "ac" | "wrong" | "error";
+    text: string;
+    submissionId?: string;
+    problemLetter?: string;
+    language?: string;
+  } | null>(null);
 
   // Clarifications & Scoreboard drawer data
   const [clarifications, setClarifications] = useState<IcpcClarificationItem[]>([]);
@@ -242,8 +252,34 @@ export function IcpcCockpit({
       pushEvents(events);
     }
 
+    // Keep the live submit banner in sync with the tracked submission's verdict.
+    setSubmitBanner((prev) => {
+      if (!prev?.submissionId) return prev;
+      const matched = next.submissions.find((s) => s.id === prev.submissionId);
+      if (!matched) return prev;
+      const v = matched.verdict.toUpperCase();
+      const label = `Problem ${prev.problemLetter ?? matched.problemLetter} (${prev.language ?? matched.language.toUpperCase()})`;
+      const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
+      if (v === "AWAITING_REVIEW") {
+        const text = `${label} — auto-tests done, awaiting judge review…`;
+        return prev.text === text && prev.tone === "pending" ? prev : { ...prev, tone: "pending", text };
+      }
+      if (isPendingVerdict(v)) return prev;
+      const isAc = v === "AC";
+      const text = isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`;
+      return {
+        ...prev,
+        tone: isAc ? "ac" : "wrong",
+        text,
+      };
+    });
+
     hasPendingRef.current = next.submissions.some((s) => isPendingVerdict(s.verdict));
     contestEndedRef.current = next.contest.status === "ended" || next.contest.status === "archived";
+
+    onRestrictionsChange?.(
+      next.contest.status === "running" && !next.actor.isStaff ? (next.contest.ideRestrictions ?? null) : null,
+    );
 
     setState(next);
     const localNow = Date.now();
@@ -253,7 +289,7 @@ export function IcpcCockpit({
       if (prev && next.problems.some((p) => p.id === prev)) return prev;
       return next.problems[0]?.id ?? null;
     });
-  }, [arenaOrigin, creds, pushEvents]);
+  }, [arenaOrigin, creds, pushEvents, onRestrictionsChange]);
 
   // Adaptive recursive-timeout polling: 3s while judging, 8s active, 15s background (so OS notifications fire!)
   useEffect(() => {
@@ -491,7 +527,7 @@ export function IcpcCockpit({
   async function handleSubmit() {
     if (!activeProblem || submitting || cooldownRemSec > 0 || !currentLanguage || currentCode === null) return;
     if (!currentCode.trim()) {
-      setSubmitBanner({ ok: false, text: "Editor is empty — write your solution before submitting." });
+      setSubmitBanner({ tone: "error", text: "Editor is empty — write your solution before submitting." });
       return;
     }
     setSubmitting(true);
@@ -506,8 +542,15 @@ export function IcpcCockpit({
       if (res.ok) {
         const cd = res.cooldownSec ?? state?.contest.submissionCooldownSec ?? 0;
         if (cd > 0) setCooldownUntilMs(Date.now() + clockOffsetRef.current + cd * 1000);
+        if (knownVerdictsRef.current && res.submission?.id) {
+          knownVerdictsRef.current.set(res.submission.id, "PENDING");
+        }
+        hasPendingRef.current = true;
         setSubmitBanner({
-          ok: true,
+          tone: "pending",
+          submissionId: res.submission?.id,
+          problemLetter: activeProblem.letter,
+          language: currentLanguage.toUpperCase(),
           text: `Submitted Problem ${activeProblem.letter} (${currentLanguage.toUpperCase()}) — judging…`,
         });
         void pollState();
@@ -515,7 +558,7 @@ export function IcpcCockpit({
         if (res.retryAfterSec && res.retryAfterSec > 0) {
           setCooldownUntilMs(Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000);
         }
-        setSubmitBanner({ ok: false, text: res.error });
+        setSubmitBanner({ tone: "error", text: res.error });
       }
     } finally {
       setSubmitting(false);
@@ -583,8 +626,11 @@ export function IcpcCockpit({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => setSelectedProblemId(p.id)}
-                  title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)`}
+                  onClick={() => {
+                    setSelectedProblemId(p.id);
+                    setConfirmResubmit(false);
+                  }}
+                  title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}`}
                   className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-xs font-bold transition-colors ${statusRing} ${
                     isActive ? "ring-2 ring-paper" : "opacity-80 hover:opacity-100"
                   }`}
@@ -594,6 +640,7 @@ export function IcpcCockpit({
                     style={{ backgroundColor: p.balloonColor }}
                   />
                   <span>{p.letter}</span>
+                  {v === "AC" && <span aria-label="Accepted">✓</span>}
                 </button>
               );
             })}
@@ -682,19 +729,41 @@ export function IcpcCockpit({
             </button>
           )}
 
-          <button
-            type="button"
-            disabled={!canSubmitNow || submitting || cooldownRemSec > 0}
-            onClick={() => void handleSubmit()}
-            title={!canSubmitNow ? "Submissions open while the contest is running with a linked team" : undefined}
-            className="h-7 border-2 border-line bg-acm px-2.5 font-mono text-xs font-bold text-white hover:brightness-110 disabled:opacity-50"
-          >
-            {submitting
-              ? "SUBMITTING…"
-              : cooldownRemSec > 0
-                ? `WAIT ${cooldownRemSec}s`
-                : `SUBMIT ${activeProblem?.letter ?? ""}`}
-          </button>
+          {(() => {
+            const activeIsAc = Boolean(activeProblem && verdicts.get(activeProblem.id) === "AC");
+            const blockedByAc = Boolean(activeIsAc && state.contest.blockPostAcSubmissions && !state.actor.isStaff);
+            return (
+              <button
+                type="button"
+                disabled={!canSubmitNow || submitting || cooldownRemSec > 0 || blockedByAc}
+                onClick={() => {
+                  if (blockedByAc) return;
+                  if (activeIsAc && !confirmResubmit) {
+                    setConfirmResubmit(true);
+                    return;
+                  }
+                  setConfirmResubmit(false);
+                  void handleSubmit();
+                }}
+                title={
+                  blockedByAc
+                    ? `Problem ${activeProblem?.letter ?? ""} is already Accepted — re-submissions after Accepted are disabled for this contest.`
+                    : !canSubmitNow
+                      ? "Submissions open while the contest is running with a linked team"
+                      : undefined
+                }
+                className="h-7 border-2 border-line bg-acm px-2.5 font-mono text-xs font-bold text-white hover:brightness-110 disabled:opacity-50"
+              >
+                {submitting
+                  ? "SUBMITTING…"
+                  : cooldownRemSec > 0
+                    ? `WAIT ${cooldownRemSec}s`
+                    : blockedByAc
+                      ? `SOLVED ${activeProblem?.letter ?? ""} ✓`
+                      : `SUBMIT ${activeProblem?.letter ?? ""}${activeIsAc ? " ✓" : ""}`}
+              </button>
+            );
+          })()}
 
           {!strictLocked && (
             <button
@@ -829,11 +898,47 @@ export function IcpcCockpit({
         </div>
       )}
 
+      {/* Already-Accepted Re-Submit Confirmation Bar */}
+      {confirmResubmit &&
+        activeProblem &&
+        verdicts.get(activeProblem.id) === "AC" &&
+        !(state.contest.blockPostAcSubmissions && !state.actor.isStaff) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber bg-amber/20 px-3 py-1.5 font-mono text-xs text-ink">
+          <span>
+            ⚠ <strong>Problem {activeProblem.letter} is already ACCEPTED!</strong> Re-submitting won&apos;t revoke your AC or add penalty. Submit anyway?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmResubmit(false)}
+              className="border border-line/50 bg-paper px-2 py-0.5 font-bold hover:border-line"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={submitting || cooldownRemSec > 0}
+              onClick={() => {
+                setConfirmResubmit(false);
+                void handleSubmit();
+              }}
+              className="border border-line bg-acm px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
+            >
+              Submit {activeProblem.letter} Anyway
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Submit Verdict Banner */}
       {submitBanner && (
         <div
           className={`flex items-center justify-between px-3 py-1 font-mono text-xs ${
-            submitBanner.ok ? "bg-phosphor/20 text-ink" : "bg-signal/15 text-signal"
+            submitBanner.tone === "ac"
+              ? "bg-phosphor/25 text-ink font-bold"
+              : submitBanner.tone === "pending"
+                ? "bg-amber/20 text-ink"
+                : "bg-signal/15 text-signal font-bold"
           }`}
         >
           <span>{submitBanner.text}</span>
@@ -949,25 +1054,60 @@ export function IcpcCockpit({
                     </tr>
                   </thead>
                   <tbody>
-                    {state.submissions.map((s) => (
-                      <tr key={s.id} className="border-b border-line/20">
-                        <td className="py-1 pr-3">{s.contestTime}</td>
-                        <td className="py-1 pr-3 font-bold">{s.problemLetter}</td>
-                        <td className="py-1 pr-3">{s.language}</td>
-                        <td
-                          className={`py-1 pr-3 font-bold ${
-                            s.verdict === "AC"
-                              ? "text-acm-dark"
-                              : s.verdict === "PENDING"
-                                ? "text-amber"
-                                : "text-signal"
-                          }`}
-                        >
-                          {s.verdict}
-                        </td>
-                        <td className="py-1">{s.maxRunTimeMs != null ? `${s.maxRunTimeMs}ms` : "—"}</td>
-                      </tr>
-                    ))}
+                    {(() => {
+                      const firstAcMsByProb = new Map<string, number>();
+                      for (const sub of state.submissions) {
+                        if (sub.verdict.toUpperCase() === "AC") {
+                          const ms = Date.parse(sub.time) || 0;
+                          const prev = firstAcMsByProb.get(sub.problemId);
+                          if (prev === undefined || ms < prev) firstAcMsByProb.set(sub.problemId, ms);
+                        }
+                      }
+                      return state.submissions.map((s) => {
+                        const isSolvedProb = verdicts.get(s.problemId) === "AC" || firstAcMsByProb.has(s.problemId);
+                        const firstAcMs = firstAcMsByProb.get(s.problemId);
+                        const subMs = Date.parse(s.time) || 0;
+                        const isPostAcNonAc =
+                          s.verdict.toUpperCase() !== "AC" &&
+                          !isPendingVerdict(s.verdict) &&
+                          firstAcMs !== undefined &&
+                          subMs > firstAcMs;
+                        return (
+                          <tr key={s.id} className="border-b border-line/20">
+                            <td className="py-1 pr-3">{s.contestTime}</td>
+                            <td className="py-1 pr-3 font-bold">
+                              <span>{s.problemLetter}</span>
+                              {isSolvedProb && (
+                                <span className="ml-1.5 border border-acm/60 bg-acm/15 px-1 py-0.5 text-[10px] font-bold text-acm-dark">
+                                  SOLVED ✓
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1 pr-3">{s.language}</td>
+                            <td
+                              className={`py-1 pr-3 font-bold ${
+                                s.verdict === "AC"
+                                  ? "text-acm-dark"
+                                  : isPendingVerdict(s.verdict)
+                                    ? "text-amber"
+                                    : "text-signal"
+                              }`}
+                            >
+                              <span>{s.verdict === "AWAITING_REVIEW" ? "AWAITING JUDGE" : s.verdict}</span>
+                              {isPostAcNonAc && (
+                                <span
+                                  className="ml-1.5 border border-line/40 bg-paper px-1 py-0.5 text-[10px] font-normal text-ink/70"
+                                  title="Already accepted earlier — no penalty added."
+                                >
+                                  post-AC · no penalty
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1">{s.maxRunTimeMs != null ? `${s.maxRunTimeMs}ms` : "—"}</td>
+                          </tr>
+                        );
+                      });
+                    })()}
                   </tbody>
                 </table>
               )}

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { arenaLaunchUrl, classifyPasteSource, hashClipboardText, parseArenaAuthHash } from "./contest-mode";
+import {
+  arenaLaunchUrl,
+  classifyPasteSource,
+  hashClipboardText,
+  mergeIdeRestrictions,
+  parseArenaAuthHash,
+} from "./contest-mode";
 
 test("parseArenaAuthHash extracts token and optional join code", () => {
   assert.deepEqual(parseArenaAuthHash("#arena-auth=abc.def&contest=xy1234"), {
@@ -56,5 +62,31 @@ test("classifyPasteSource distinguishes internal, cross-tab IDE, and external pa
       now,
     }),
     "external_paste",
+  );
+});
+
+test("mergeIdeRestrictions combines multiple restriction sources with logical OR", () => {
+  assert.deepEqual(mergeIdeRestrictions(null, undefined), {
+    disableShare: false,
+    disableUpload: false,
+    disableDownload: false,
+    disableTemplates: false,
+    disableExternalPaste: false,
+    disablePresent: false,
+  });
+
+  assert.deepEqual(
+    mergeIdeRestrictions(
+      { disableShare: true, disableUpload: false },
+      { disableUpload: true, disableExternalPaste: true },
+    ),
+    {
+      disableShare: true,
+      disableUpload: true,
+      disableDownload: false,
+      disableTemplates: false,
+      disableExternalPaste: true,
+      disablePresent: false,
+    },
   );
 });

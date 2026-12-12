@@ -21,7 +21,13 @@ import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
 import type { FormNudgeRecommendedSnapshot } from "../lib/form-nudge-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
-import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
+import {
+  DEFAULT_IDE_CONTEST_RESTRICTIONS,
+  type IdeContestEventMeta,
+  type IdeContestRestrictions,
+  type IdeContestVerdict,
+  type ParticipantAuditSummary,
+} from "../lib/ide-contest-rules";
 import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
 import type { DiscordBotAndPetsDetails } from "../lib/wrapped-bot-parse";
 import type { CfYearSummary, ClubWrappedPayload, DiscordReplyPartner, PersonalWrappedPayload, WrappedEditionStatus } from "../lib/wrapped-types";
@@ -1962,14 +1968,19 @@ export const ideContestSessions = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     title: text("title").notNull(),
     createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
-    scope: text("scope", { enum: ["global", "users", "track", "minidiv", "duel", "tournament"] }).notNull().default("users"),
+    scope: text("scope", { enum: ["global", "users", "track", "minidiv", "duel", "tournament", "icpc"] }).notNull().default("users"),
     targetUserIds: uuid("target_user_ids").array().notNull().default([]),
     targetTrackSlug: text("target_track_slug"),
     targetSemesterId: uuid("target_semester_id").references(() => semesters.id, { onDelete: "set null" }),
     targetMinidivId: uuid("target_minidiv_id").references(() => minidivs.id, { onDelete: "set null" }),
     targetDuelId: uuid("target_duel_id").references(() => duels.id, { onDelete: "set null" }),
     targetTournamentId: uuid("target_tournament_id").references(() => tournaments.id, { onDelete: "set null" }),
+    targetIcpcContestId: uuid("target_icpc_contest_id").references((): AnyPgColumn => icpcContests.id, { onDelete: "set null" }),
     strictMode: boolean("strict_mode").notNull().default(false),
+    restrictions: jsonb("restrictions")
+      .$type<IdeContestRestrictions>()
+      .notNull()
+      .default(DEFAULT_IDE_CONTEST_RESTRICTIONS),
     joinCode: text("join_code").notNull().unique(),
     status: text("status", { enum: ["active", "ended", "archived"] }).notNull().default("active"),
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1983,6 +1994,7 @@ export const ideContestSessions = pgTable(
     index("ide_contest_sessions_minidiv_idx").on(t.targetMinidivId),
     index("ide_contest_sessions_duel_idx").on(t.targetDuelId),
     index("ide_contest_sessions_tournament_idx").on(t.targetTournamentId),
+    index("ide_contest_sessions_icpc_idx").on(t.targetIcpcContestId),
   ],
 );
 
@@ -2309,6 +2321,12 @@ export const icpcContests = pgTable(
     freezeMinutesBeforeEnd: integer("freeze_minutes_before_end").notNull().default(60),
     isFrozen: boolean("is_frozen").notNull().default(false),
     idePolicy: text("ide_policy", { enum: ["strict_ide", "open_ide"] }).notNull().default("strict_ide"),
+    ideRestrictions: jsonb("ide_restrictions")
+      .$type<IdeContestRestrictions>()
+      .notNull()
+      .default(DEFAULT_IDE_CONTEST_RESTRICTIONS),
+    judgingMode: text("judging_mode", { enum: ["auto", "auto_manual"] }).notNull().default("auto"),
+    blockPostAcSubmissions: boolean("block_post_ac_submissions").notNull().default(false),
     submissionCooldownSec: integer("submission_cooldown_sec").notNull().default(10),
     announcements: jsonb("announcements").$type<IcpcAnnouncement[]>().notNull().default([]),
     projectorKey: text("projector_key"),
@@ -2490,4 +2508,25 @@ export const icpcStaff = pgTable(
     index("icpc_staff_user_idx").on(t.userId),
   ],
 );
+
+/** Manual judge verdicts for ICPC contests running in hybrid `auto_manual` judging mode. */
+export const icpcSubmissionReviews = pgTable(
+  "icpc_submission_reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    domjudgeSubmissionId: text("domjudge_submission_id").notNull(),
+    verdict: text("verdict", { enum: ["AC", "WA", "TLE", "MLE", "RTE", "CE"] }).notNull(),
+    note: text("note"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_submission_reviews_contest_sub_uniq").on(t.contestId, t.domjudgeSubmissionId),
+    index("icpc_submission_reviews_contest_idx").on(t.contestId),
+  ],
+);
+
 

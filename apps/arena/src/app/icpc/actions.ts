@@ -53,6 +53,13 @@ import {
   slugifyTeamUsername,
   type ImportedTeamDraft,
 } from "@/lib/icpc-rules";
+import {
+  endContestSessionForTarget,
+  enrollIcpcTeamUsersInContestMode,
+  ensureIcpcContestModeSession,
+  syncIcpcContestRestrictions,
+} from "@/lib/ide-contest";
+import { normalizeIdeRestrictions, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 
 export type ActionResult<T = undefined> =
   | { ok: true; message?: string; data?: T }
@@ -92,6 +99,8 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const startsAtRaw = startsAtIso || String(formData.get("startsAt") ?? "").trim();
   const durationHours = Math.max(0.5, Math.min(24, Number.parseFloat(String(formData.get("durationHours") ?? "5")) || 5));
   const idePolicy = formData.get("idePolicy") === "open_ide" ? "open_ide" : "strict_ide";
+  const judgingMode = formData.get("judgingMode") === "auto_manual" ? "auto_manual" : "auto";
+  const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
 
   if (!title || !slug) return { ok: false, error: "Title and valid slug are required." };
   const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
@@ -131,6 +140,8 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
       startsAt,
       endsAt,
       idePolicy,
+      judgingMode,
+      blockPostAcSubmissions,
       createdBy: user.id,
     });
     invalidateIcpcCache();
@@ -234,6 +245,18 @@ const ContestSettingsPatchSchema = z.object({
   status: z.enum(["draft", "scheduled", "running", "ended", "archived"]).optional(),
   isFrozen: z.boolean().optional(),
   idePolicy: z.enum(["strict_ide", "open_ide"]).optional(),
+  ideRestrictions: z
+    .object({
+      disableShare: z.boolean(),
+      disableUpload: z.boolean(),
+      disableDownload: z.boolean(),
+      disableTemplates: z.boolean(),
+      disableExternalPaste: z.boolean(),
+      disablePresent: z.boolean(),
+    })
+    .optional(),
+  judgingMode: z.enum(["auto", "auto_manual"]).optional(),
+  blockPostAcSubmissions: z.boolean().optional(),
   domjudgeContestId: z.string().trim().max(80).nullable().optional(),
   balloonRules: z
     .object({
@@ -264,6 +287,9 @@ export async function updateIcpcContestSettingsAction(
     status?: "draft" | "scheduled" | "running" | "ended" | "archived";
     isFrozen?: boolean;
     idePolicy?: "strict_ide" | "open_ide";
+    ideRestrictions?: IdeContestRestrictions;
+    judgingMode?: "auto" | "auto_manual";
+    blockPostAcSubmissions?: boolean;
     domjudgeContestId?: string | null;
     balloonRules?: IcpcBalloonRules;
     submissionCooldownSec?: number;
@@ -312,6 +338,7 @@ export async function updateIcpcContestSettingsAction(
   }
 
   const nextShortCode = clean.shortCode ? generateContestShortCode(clean.shortCode) : undefined;
+  const nextIdeRestrictions = clean.ideRestrictions ? normalizeIdeRestrictions(clean.ideRestrictions) : undefined;
 
   try {
     await db
@@ -326,6 +353,9 @@ export async function updateIcpcContestSettingsAction(
         ...(clean.status !== undefined ? { status: clean.status } : {}),
         ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
         ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
+        ...(nextIdeRestrictions !== undefined ? { ideRestrictions: nextIdeRestrictions } : {}),
+        ...(clean.judgingMode !== undefined ? { judgingMode: clean.judgingMode } : {}),
+        ...(clean.blockPostAcSubmissions !== undefined ? { blockPostAcSubmissions: clean.blockPostAcSubmissions } : {}),
         ...(clean.domjudgeContestId !== undefined ? { domjudgeContestId: clean.domjudgeContestId || null } : {}),
         ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
         ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
@@ -339,7 +369,41 @@ export async function updateIcpcContestSettingsAction(
     };
   }
 
+  // Automatically start, sync, or end the linked PXL IDE Contest Mode session with the contest.
+  const effectiveStatus = clean.status ?? contest.status;
+  const effectiveEndsAt = nextEndsAt ?? contest.endsAt;
+  const effectiveIdePolicy = clean.idePolicy ?? contest.idePolicy;
+  const effectiveIdeRestrictions = nextIdeRestrictions ?? normalizeIdeRestrictions(contest.ideRestrictions);
+  const effectiveTitle = clean.title ?? contest.title;
   const djSyncOkNotes: string[] = [];
+
+  try {
+    if (effectiveStatus === "running") {
+      const ensured = await ensureIcpcContestModeSession(
+        {
+          id: contest.id,
+          title: effectiveTitle,
+          startsAt: nextStartsAt,
+          endsAt: effectiveEndsAt,
+          idePolicy: effectiveIdePolicy,
+          ideRestrictions: effectiveIdeRestrictions,
+          ideContestSessionId: contest.ideContestSessionId,
+          createdBy: contest.createdBy,
+        },
+        user.id,
+      );
+      if (ensured.created) {
+        djSyncOkNotes.push(`IDE Contest Mode started (code ${ensured.joinCode}).`);
+      }
+    } else if (effectiveStatus === "ended" || effectiveStatus === "archived") {
+      await endContestSessionForTarget({ icpcContestId: contest.id });
+    } else if (nextIdeRestrictions !== undefined) {
+      await syncIcpcContestRestrictions(contest.id, nextIdeRestrictions);
+    }
+  } catch (err) {
+    console.error("[icpc] IDE Contest Mode sync failed:", err);
+  }
+
   const djSyncErrors: string[] = [];
   const effectiveDjId =
     clean.domjudgeContestId !== undefined ? (clean.domjudgeContestId || null) : contest.domjudgeContestId;
@@ -1248,6 +1312,8 @@ async function insertTeamDrafts(
     return inserted[0]?.id;
   });
 
+  await enrollIcpcTeamUsersInContestMode(contestId).catch(() => {});
+
   return { createdCount: drafts.length, firstTeamId };
 }
 
@@ -1358,11 +1424,20 @@ export async function createWalkInTeamAction(
   const seat = String(formData.get("seat") ?? "").trim() || null;
   const affiliation = String(formData.get("affiliation") ?? "").trim() || "PSUT";
   const usernameMode = formData.get("usernameMode") === "prefix" ? "prefix" : "slug";
+  const rawMemberEmails = String(formData.get("memberEmails") ?? "").trim();
+  const members = rawMemberEmails
+    ? rawMemberEmails
+        .split(/[\s,;]+/)
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e.includes("@"))
+        .slice(0, 5)
+        .map((email) => ({ displayName: email.split("@")[0] || email, email }))
+    : [];
 
   try {
     const { firstTeamId } = await insertTeamDrafts(
       contest.id,
-      [{ name, affiliation, category: "official", lab, seat, members: [] }],
+      [{ name, affiliation, category: "official", lab, seat, members }],
       { usernameMode, prefix: "walkin-" },
     );
 

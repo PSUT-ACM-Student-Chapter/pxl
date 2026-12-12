@@ -75,7 +75,9 @@ export function FileMenu({
   onUpload,
   uploadDisabled = false,
   onDownload,
+  downloadDisabled = false,
   onOpenTemplates,
+  templatesDisabled = false,
   onReset,
   onDelete,
   onOpenTrash,
@@ -86,7 +88,9 @@ export function FileMenu({
   onUpload: () => void;
   uploadDisabled?: boolean;
   onDownload: () => void;
+  downloadDisabled?: boolean;
   onOpenTemplates: () => void;
+  templatesDisabled?: boolean;
   onReset: () => void;
   onDelete: () => void;
   onOpenTrash: () => void;
@@ -110,9 +114,16 @@ export function FileMenu({
               <span className="w-3.5 shrink-0 text-center">📁</span>
               <span>New folder…</span>
             </button>
-            <button type="button" role="menuitem" onClick={pick(onOpenTemplates)} className={ITEM}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={templatesDisabled}
+              onClick={pick(onOpenTemplates)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={templatesDisabled ? "Templates are disabled during Contest Mode" : "Manage saved code templates"}
+            >
               <span className="w-3.5 shrink-0 text-center">★</span>
-              <span>Manage templates</span>
+              <span>{templatesDisabled ? "Templates (locked)" : "Manage templates"}</span>
             </button>
             <button
               type="button"
@@ -127,11 +138,18 @@ export function FileMenu({
               </svg>
               <span>{uploadDisabled ? "Upload (locked)" : "Upload file…"}</span>
             </button>
-            <button type="button" role="menuitem" onClick={pick(onDownload)} className={ITEM} title="Download this file">
+            <button
+              type="button"
+              role="menuitem"
+              disabled={downloadDisabled}
+              onClick={pick(onDownload)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={downloadDisabled ? "Downloads are disabled during Contest Mode" : "Download this file"}
+            >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
                 <path d="M8 2.5V10M4.5 6.5L8 10l3.5-3.5M2.5 11.5v2h11v-2" />
               </svg>
-              <span>Download</span>
+              <span>{downloadDisabled ? "Download (locked)" : "Download"}</span>
               <span className={KBD}>Alt+D</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
@@ -209,6 +227,7 @@ export function PrefsMenu({
   onSaveTemplate,
   onResetTemplate,
   hasCustomTemplate,
+  templatesDisabled = false,
   languageLabel,
   autoTimer,
   onToggleAutoTimer,
@@ -216,6 +235,7 @@ export function PrefsMenu({
   onSaveTemplate: () => void;
   onResetTemplate: () => void;
   hasCustomTemplate: boolean;
+  templatesDisabled?: boolean;
   languageLabel: string;
   autoTimer: boolean;
   onToggleAutoTimer: () => void;
@@ -239,12 +259,26 @@ export function PrefsMenu({
         return (
           <>
             <p className="px-3 pt-1.5 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">STARTER TEMPLATE</p>
-            <button type="button" role="menuitem" onClick={pick(onSaveTemplate)} className={ITEM} title={`Use this code whenever you create a new ${languageLabel} file`}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={templatesDisabled}
+              onClick={pick(onSaveTemplate)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={templatesDisabled ? "Templates are disabled during Contest Mode" : `Use this code whenever you create a new ${languageLabel} file`}
+            >
               <span className="w-3.5 shrink-0 text-center">★</span>
-              <span>Set as default {languageLabel}</span>
+              <span>{templatesDisabled ? `Default ${languageLabel} (locked)` : `Set as default ${languageLabel}`}</span>
             </button>
             {hasCustomTemplate && (
-              <button type="button" role="menuitem" onClick={pick(onResetTemplate)} className={`${ITEM} text-xs text-ink/80`} title={`Restore built-in ${languageLabel} starter`}>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={templatesDisabled}
+                onClick={pick(onResetTemplate)}
+                className={`${ITEM} text-xs text-ink/80 disabled:cursor-not-allowed disabled:opacity-45`}
+                title={templatesDisabled ? "Templates are disabled during Contest Mode" : `Restore built-in ${languageLabel} starter`}
+              >
                 <span className="w-3.5 shrink-0 text-center">↺</span>
                 <span>Reset default {languageLabel}</span>
               </button>

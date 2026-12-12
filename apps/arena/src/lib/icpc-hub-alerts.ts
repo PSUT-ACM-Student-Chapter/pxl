@@ -55,7 +55,7 @@ export function hubHexToRgba(hex: string, alpha: number, fallback = "#22C55E"): 
 export function isHubPendingVerdict(verdict: string | null | undefined): boolean {
   if (!verdict) return true;
   const v = verdict.toUpperCase();
-  return v === "PENDING" || v === "QUEUED" || v === "RUNNING";
+  return v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW";
 }
 
 export function detectHubVerdictTransitions(

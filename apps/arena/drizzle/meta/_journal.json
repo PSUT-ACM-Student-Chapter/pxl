@@ -512,6 +512,13 @@
       "when": 1797446400000,
       "tag": "0072_icpc_team_adjustments",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797532800000,
+      "tag": "0073_icpc_hybrid_judging_and_contest_mode",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
-import { db, icpcBalloons, icpcContests, icpcProblems, icpcTeams, users } from "@/db";
+import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { computeBalloonAward } from "./icpc-rules";
 
@@ -73,6 +73,7 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
       id: icpcContests.id,
       domjudgeContestId: icpcContests.domjudgeContestId,
       balloonRules: icpcContests.balloonRules,
+      judgingMode: icpcContests.judgingMode,
     })
     .from(icpcContests)
     .where(eq(icpcContests.id, contestId))
@@ -93,10 +94,22 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
     return { added: 0 };
   }
 
-  const latestBySub = latestJudgementsBySubmission(allJudgements);
-  const acSubs = allSubs
-    .filter((s) => latestBySub.get(s.id)?.verdict === "AC")
-    .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+  let acSubs;
+  if (contest.judgingMode === "auto_manual") {
+    const approvedRows = await db
+      .select({ domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId })
+      .from(icpcSubmissionReviews)
+      .where(and(eq(icpcSubmissionReviews.contestId, contestId), eq(icpcSubmissionReviews.verdict, "AC")));
+    const approvedIds = new Set(approvedRows.map((r) => r.domjudgeSubmissionId));
+    acSubs = allSubs
+      .filter((s) => approvedIds.has(s.id))
+      .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+  } else {
+    const latestBySub = latestJudgementsBySubmission(allJudgements);
+    acSubs = allSubs
+      .filter((s) => latestBySub.get(s.id)?.verdict === "AC")
+      .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+  }
 
   if (acSubs.length === 0) return { added: 0 };
 

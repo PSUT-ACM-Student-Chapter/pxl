@@ -1022,3 +1022,137 @@ export function patchCdpZip(
     samples,
   };
 }
+
+export type ExtractedTestcasePreview = {
+  ordinal: number;
+  group: "sample" | "secret";
+  name: string;
+  input: string;
+  expectedOutput: string;
+  inputBytes: number;
+  outputBytes: number;
+  inputTruncated: boolean;
+  outputTruncated: boolean;
+};
+
+type IndexedTestcasePair = {
+  ordinal: number;
+  group: "sample" | "secret";
+  name: string;
+  inEntry: IndexedZipEntry;
+  ansEntry: IndexedZipEntry | null;
+};
+
+function indexCdpTestcases(zipBytes: Uint8Array): IndexedTestcasePair[] {
+  const entries = indexZipEntries(zipBytes);
+  const sampleIn = new Map<string, IndexedZipEntry>();
+  const sampleAns = new Map<string, IndexedZipEntry>();
+  const secretIn = new Map<string, IndexedZipEntry>();
+  const secretAns = new Map<string, IndexedZipEntry>();
+
+  for (const [entryPath, entry] of entries) {
+    const m = entryPath.match(/^data\/(sample|secret)\/(.+)\.(in|ans|out)$/i);
+    if (!m) continue;
+    const bucket = m[1].toLowerCase();
+    const base = m[2];
+    const ext = m[3].toLowerCase();
+    if (bucket === "sample") {
+      if (ext === "in") sampleIn.set(base, entry);
+      else if (ext === "ans" || !sampleAns.has(base)) sampleAns.set(base, entry);
+    } else {
+      if (ext === "in") secretIn.set(base, entry);
+      else if (ext === "ans" || !secretAns.has(base)) secretAns.set(base, entry);
+    }
+  }
+
+  const ordered: IndexedTestcasePair[] = [];
+  let ordinal = 1;
+  for (const name of Array.from(sampleIn.keys()).sort()) {
+    ordered.push({
+      ordinal: ordinal++,
+      group: "sample",
+      name,
+      inEntry: sampleIn.get(name)!,
+      ansEntry: sampleAns.get(name) ?? null,
+    });
+  }
+  for (const name of Array.from(secretIn.keys()).sort()) {
+    ordered.push({
+      ordinal: ordinal++,
+      group: "secret",
+      name,
+      inEntry: secretIn.get(name)!,
+      ansEntry: secretAns.get(name) ?? null,
+    });
+  }
+  return ordered;
+}
+
+/**
+ * Extract all testcases from a canonical CDP zip in exact DOMjudge ordinal order
+ * (`data/sample/*` sorted lexicographically, then `data/secret/*` sorted lexicographically).
+ * Previews are capped at `maxPreviewChars` (default 16 KB) per input/output for fast UI transfer.
+ */
+export function extractAllTestcasesFromCdpZip(
+  zipBytes: Uint8Array,
+  opts?: { maxPreviewChars?: number; ordinals?: readonly number[] },
+): ExtractedTestcasePreview[] {
+  const maxChars = Math.max(256, opts?.maxPreviewChars ?? 16_384);
+  const filterSet = opts?.ordinals ? new Set(opts.ordinals) : null;
+  const pairs = indexCdpTestcases(zipBytes);
+  const budget = createInflateBudget();
+  const out: ExtractedTestcasePreview[] = [];
+
+  for (const pair of pairs) {
+    if (filterSet && !filterSet.has(pair.ordinal)) continue;
+    const inBuf = inflateIndexedEntry(pair.inEntry, budget);
+    const ansBuf = pair.ansEntry ? inflateIndexedEntry(pair.ansEntry, budget) : new Uint8Array(0);
+    const inText = textOf(inBuf);
+    const ansText = textOf(ansBuf);
+    const inputTruncated = inText.length > maxChars;
+    const outputTruncated = ansText.length > maxChars;
+    out.push({
+      ordinal: pair.ordinal,
+      group: pair.group,
+      name: pair.name,
+      input: inputTruncated ? inText.slice(0, maxChars) : inText,
+      expectedOutput: outputTruncated ? ansText.slice(0, maxChars) : ansText,
+      inputBytes: inBuf.byteLength,
+      outputBytes: ansBuf.byteLength,
+      inputTruncated,
+      outputTruncated,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Extract the full input & expected output for a single 1-based testcase ordinal
+ * so a judge can execute a submission against it in the sandbox.
+ */
+export function extractTestcaseByOrdinal(
+  zipBytes: Uint8Array,
+  ordinal: number,
+  maxBytes = 512 * 1024,
+): { ordinal: number; group: "sample" | "secret"; name: string; input: string; expectedOutput: string } | null {
+  const pairs = indexCdpTestcases(zipBytes);
+  const pair = pairs.find((p) => p.ordinal === ordinal);
+  if (!pair) return null;
+  if (pair.inEntry.uncompSize > maxBytes) {
+    throw new Error(`Testcase #${ordinal} input is too large to run in sandbox (${Math.round(pair.inEntry.uncompSize / 1024)} KB).`);
+  }
+  const budget = createInflateBudget();
+  const inText = textOf(inflateIndexedEntry(pair.inEntry, budget));
+  const ansText = pair.ansEntry && pair.ansEntry.uncompSize <= maxBytes
+    ? textOf(inflateIndexedEntry(pair.ansEntry, budget))
+    : "";
+  return {
+    ordinal: pair.ordinal,
+    group: pair.group,
+    name: pair.name,
+    input: inText,
+    expectedOutput: ansText,
+  };
+}
+
