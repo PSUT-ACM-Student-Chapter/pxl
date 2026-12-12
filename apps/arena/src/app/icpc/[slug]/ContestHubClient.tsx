@@ -127,6 +127,7 @@ export function ContestHubClient({
   initialAnnouncements = [],
   isStaff = false,
   canSubmit,
+  blockPostAcSubmissions: initialBlockPostAc = false,
   problems: initialProblems,
 }: {
   slug: string;
@@ -136,6 +137,7 @@ export function ContestHubClient({
   initialAnnouncements?: IcpcAnnouncement[];
   isStaff?: boolean;
   canSubmit: boolean;
+  blockPostAcSubmissions?: boolean;
   problems: HubProblem[];
 }) {
   const [liveStatus, setLiveStatus] = useState(contestStatus);
@@ -161,6 +163,9 @@ export function ContestHubClient({
 
   // Live submissions, synced contest clock & verdict/clarification alerts (SSR-safe defaults)
   const [submissions, setSubmissions] = useState<HubSubmission[]>([]);
+  const [problemVerdicts, setProblemVerdicts] = useState<Record<string, "AC" | "PENDING" | "ATTEMPTED">>({});
+  const [blockPostAc, setBlockPostAc] = useState(initialBlockPostAc);
+  const [confirmResubmit, setConfirmResubmit] = useState(false);
   const [clockBounds, setClockBounds] = useState<{ startsAtMs: number; endsAtMs: number } | null>(null);
   const clockOffsetRef = useRef(0);
   const [toasts, setToasts] = useState<HubToastEvent[]>([]);
@@ -176,6 +181,7 @@ export function ContestHubClient({
     clarsTabOpenRef.current = tab === "clarifications";
   }, [tab]);
   const pollSeqRef = useRef(0);
+  const kickStatePollRef = useRef<((delayMs?: number) => void) | null>(null);
   const hasPendingRef = useRef(false);
   const contestEndedRef = useRef(contestStatus === "ended" || contestStatus === "archived");
   const confettiCleanupRef = useRef<(() => void) | null>(null);
@@ -276,12 +282,25 @@ export function ContestHubClient({
     }
   }, []);
 
-  // Open-IDE quick submit state
+  // Open-IDE quick submit state (supports file upload from offline compilers & paste)
   const [subProbId, setSubProbId] = useState(problems[0]?.id ?? "");
   const effectiveSubProbId = subProbId || problems[0]?.id || "";
   const [subLang, setSubLang] = useState<"cpp" | "java" | "python">("cpp");
+  const [subMode, setSubMode] = useState<"upload" | "paste">("upload");
   const [subCode, setSubCode] = useState("");
-  const [subBanner, setSubBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [subFileName, setSubFileName] = useState<string | null>(null);
+  const [subFileSize, setSubFileSize] = useState<number | null>(null);
+  const [subDragOver, setSubDragOver] = useState(false);
+  const [subPreviewOpen, setSubPreviewOpen] = useState(false);
+  const subFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [subBanner, setSubBanner] = useState<{
+    ok: boolean;
+    tone?: "pending" | "ac" | "wrong" | "error";
+    text: string;
+    submissionId?: string;
+    problemLetter?: string;
+    language?: string;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [scoreboardError, setScoreboardError] = useState<string | null>(null);
   const [clarError, setClarError] = useState<string | null>(null);
@@ -316,6 +335,7 @@ export function ContestHubClient({
             announcements?: IcpcAnnouncement[];
             startsAt?: string;
             endsAt?: string;
+            blockPostAcSubmissions?: boolean;
           };
           problems?: Array<{
             id: string;
@@ -336,7 +356,18 @@ export function ContestHubClient({
 
         if (d.contest?.status) setLiveStatus(d.contest.status);
         if (typeof d.contest?.isFrozen === "boolean") setLiveFrozen(d.contest.isFrozen);
+        if (typeof d.contest?.blockPostAcSubmissions === "boolean") setBlockPostAc(d.contest.blockPostAcSubmissions);
         if (Array.isArray(d.contest?.announcements)) setLiveAnnouncements(d.contest.announcements);
+        if (d.problemVerdicts && Array.isArray(d.problems)) {
+          setProblemVerdicts(d.problemVerdicts as Record<string, "AC" | "PENDING" | "ATTEMPTED">);
+          const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+          for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+            if (v === "AC") {
+              const letter = letterById.get(pid);
+              if (letter) knownSolvedRef.current.add(letter);
+            }
+          }
+        }
         if (Array.isArray(d.problems)) {
           const nextProblems: HubProblem[] = d.problems.map((p) => ({
             id: p.id,
@@ -404,6 +435,27 @@ export function ContestHubClient({
           pushAlertEvents(events);
         }
 
+        setSubBanner((prev) => {
+          if (!prev?.submissionId) return prev;
+          const matched = nextSubs.find((s) => s.id === prev.submissionId);
+          if (!matched) return prev;
+          const v = matched.verdict.toUpperCase();
+          const label = `Problem ${prev.problemLetter ?? matched.problemLetter} (${prev.language ?? matched.language.toUpperCase()})`;
+          const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
+          if (v === "AWAITING_REVIEW") {
+            const text = `${label} — auto-tests done, awaiting judge review…`;
+            return prev.text === text && prev.tone === "pending" ? prev : { ...prev, ok: true, tone: "pending", text };
+          }
+          if (isHubPendingVerdict(v)) return prev;
+          const isAc = v === "AC";
+          return {
+            ...prev,
+            ok: isAc,
+            tone: isAc ? "ac" : "wrong",
+            text: isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`,
+          };
+        });
+
         hasPendingRef.current = nextSubs.some((s) => isHubPendingVerdict(s.verdict));
         contestEndedRef.current = d.contest?.status === "ended" || d.contest?.status === "archived";
         if (d.contest?.status) setLiveStatus(d.contest.status);
@@ -446,10 +498,17 @@ export function ContestHubClient({
       }
     };
 
+    kickStatePollRef.current = (delayMs = 1_500) => {
+      if (!cancelled && !authStopped) {
+        schedule(delayMs, ++loopGen);
+      }
+    };
+
     schedule(0, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
+      kickStatePollRef.current = null;
       loopGen++;
       seqRef.current++;
       if (timerId !== undefined) clearTimeout(timerId);
@@ -583,6 +642,73 @@ export function ContestHubClient({
     }
   }
 
+  async function handleLoadSubmissionFile(picked: File) {
+    setSubBanner(null);
+    const MAX_BYTES = 128_000;
+    if (picked.size > MAX_BYTES) {
+      setSubBanner({
+        ok: false,
+        tone: "error",
+        text: `File "${picked.name}" is too large (${Math.ceil(picked.size / 1024)} KB). Maximum size is 125 KB.`,
+      });
+      return;
+    }
+    const ext = picked.name.split(".").pop()?.toLowerCase() ?? "";
+    const detectedLang: "cpp" | "java" | "python" | null =
+      ext === "cpp" || ext === "cc" || ext === "cxx" || ext === "c" || ext === "hpp" || ext === "h"
+        ? "cpp"
+        : ext === "java"
+          ? "java"
+          : ext === "py" || ext === "py3"
+            ? "python"
+            : null;
+    if (!detectedLang) {
+      setSubBanner({
+        ok: false,
+        tone: "error",
+        text: `Unsupported file type ".${ext || "unknown"}". Please upload a .cpp, .cc, .java, or .py source file.`,
+      });
+      return;
+    }
+
+    try {
+      const text = await picked.text();
+      if (!text.trim()) {
+        setSubBanner({ ok: false, tone: "error", text: `File "${picked.name}" is empty.` });
+        return;
+      }
+      if (text.length > MAX_BYTES) {
+        setSubBanner({ ok: false, tone: "error", text: `File "${picked.name}" exceeds the 128,000-character limit.` });
+        return;
+      }
+
+      setSubCode(text);
+      setSubFileName(picked.name);
+      setSubFileSize(picked.size);
+      setSubLang(detectedLang);
+      setSubPreviewOpen(false);
+
+      // Convenience: if the base filename matches a problem letter (e.g. "A.cpp", "problem_L.py"), pre-select it.
+      const base = picked.name.replace(/\.[^.]+$/, "").trim();
+      const letterMatch = base.match(/^(?:prob(?:lem)?[_-\s]*)?([A-Za-z])$/i);
+      if (letterMatch) {
+        const wanted = letterMatch[1].toUpperCase();
+        const found = problems.find((p) => p.letter.toUpperCase() === wanted);
+        if (found) setSubProbId(found.id);
+      }
+    } catch {
+      setSubBanner({ ok: false, tone: "error", text: `Could not read "${picked.name}". Please try again.` });
+    }
+  }
+
+  function clearSubmissionFile() {
+    setSubCode("");
+    setSubFileName(null);
+    setSubFileSize(null);
+    setSubPreviewOpen(false);
+    if (subFileInputRef.current) subFileInputRef.current.value = "";
+  }
+
   async function handleOpenIdeSubmit() {
     if (!effectiveSubProbId || !subCode.trim() || submitting) return;
     setSubmitting(true);
@@ -591,20 +717,40 @@ export function ContestHubClient({
       const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ problemId: effectiveSubProbId, language: subLang, code: subCode }),
+        body: JSON.stringify({
+          problemId: effectiveSubProbId,
+          language: subLang,
+          code: subCode,
+          ...(subFileName ? { filename: subFileName } : {}),
+        }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: "Invalid response." }))) as {
         ok: boolean;
         error?: string;
+        submission?: { id: string; problemLetter: string; language: string };
       };
       if (data.ok) {
-        setSubCode("");
-        setSubBanner({ ok: true, text: "Submitted to DOMjudge — check verdicts in PXL IDE or Scoreboard." });
+        clearSubmissionFile();
+        const probLetter =
+          data.submission?.problemLetter ?? problems.find((p) => p.id === effectiveSubProbId)?.letter ?? "?";
+        if (knownVerdictsRef.current && data.submission?.id) {
+          knownVerdictsRef.current.set(data.submission.id, "PENDING");
+        }
+        hasPendingRef.current = true;
+        setSubBanner({
+          ok: true,
+          tone: "pending",
+          submissionId: data.submission?.id,
+          problemLetter: probLetter,
+          language: subLang.toUpperCase(),
+          text: `Submitted Problem ${probLetter} (${subLang.toUpperCase()}) — judging…`,
+        });
+        kickStatePollRef.current?.(1_500);
       } else {
-        setSubBanner({ ok: false, text: data.error ?? "Submission failed." });
+        setSubBanner({ ok: false, tone: "error", text: data.error ?? "Submission failed." });
       }
     } catch {
-      setSubBanner({ ok: false, text: "Network error." });
+      setSubBanner({ ok: false, tone: "error", text: "Network error." });
     } finally {
       setSubmitting(false);
     }
@@ -890,25 +1036,67 @@ export function ContestHubClient({
                   </tr>
                 </thead>
                 <tbody>
-                  {submissions.map((s) => (
-                    <tr key={s.id} className="border-b border-line/20">
-                      <td className="py-2 pr-3">{s.contestTime}</td>
-                      <td className="py-2 pr-3 font-bold">Problem {s.problemLetter}</td>
-                      <td className="py-2 pr-3 uppercase">{s.language}</td>
-                      <td
-                        className={`py-2 pr-3 font-bold ${
-                          s.verdict === "AC"
-                            ? "text-acm-dark"
-                            : s.verdict === "PENDING"
-                              ? "text-amber"
-                              : "text-signal"
-                        }`}
-                      >
-                        {s.verdict === "PENDING" ? "⟳ JUDGING…" : s.verdict}
-                      </td>
-                      <td className="py-2">{s.maxRunTimeMs !== null ? `${s.maxRunTimeMs}ms` : "—"}</td>
-                    </tr>
-                  ))}
+                  {(() => {
+                    // Find earliest AC time per problem so later non-AC attempts are clearly marked post-AC (no penalty).
+                    const firstAcMsByProb = new Map<string, number>();
+                    for (const sub of submissions) {
+                      if (sub.verdict.toUpperCase() === "AC") {
+                        const ms = Date.parse(sub.time) || 0;
+                        const prev = firstAcMsByProb.get(sub.problemId);
+                        if (prev === undefined || ms < prev) firstAcMsByProb.set(sub.problemId, ms);
+                      }
+                    }
+                    return submissions.map((s) => {
+                      const isSolvedProb = problemVerdicts[s.problemId] === "AC" || firstAcMsByProb.has(s.problemId);
+                      const firstAcMs = firstAcMsByProb.get(s.problemId);
+                      const subMs = Date.parse(s.time) || 0;
+                      const isPostAcNonAc =
+                        s.verdict.toUpperCase() !== "AC" &&
+                        !isHubPendingVerdict(s.verdict) &&
+                        firstAcMs !== undefined &&
+                        subMs > firstAcMs;
+                      return (
+                        <tr key={s.id} className="border-b border-line/20">
+                          <td className="py-2 pr-3">{s.contestTime}</td>
+                          <td className="py-2 pr-3 font-bold">
+                            <span>Problem {s.problemLetter}</span>
+                            {isSolvedProb && (
+                              <span className="ml-1.5 border border-acm/60 bg-acm/15 px-1.5 py-0.5 text-[10px] font-bold text-acm-dark">
+                                SOLVED ✓
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 pr-3 uppercase">{s.language}</td>
+                          <td
+                            className={`py-2 pr-3 font-bold ${
+                              s.verdict === "AC"
+                                ? "text-acm-dark"
+                                : isHubPendingVerdict(s.verdict)
+                                  ? "text-amber"
+                                  : "text-signal"
+                            }`}
+                          >
+                            <span>
+                              {s.verdict === "AWAITING_REVIEW"
+                                ? "⏳ AWAITING JUDGE"
+                                : isHubPendingVerdict(s.verdict)
+                                  ? "⟳ JUDGING…"
+                                  : s.verdict}
+                            </span>
+                            {isPostAcNonAc && (
+                              <span
+                                className="ml-1.5 border border-line/40 bg-paper px-1.5 py-0.5 text-[10px] font-normal text-ink/70"
+                                title="You already solved this problem earlier — this submission does not revoke your AC or add penalty."
+                              >
+                                post-AC · no penalty
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2">{s.maxRunTimeMs !== null ? `${s.maxRunTimeMs}ms` : "—"}</td>
+                        </tr>
+                      );
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -924,68 +1112,125 @@ export function ContestHubClient({
         ) : (
           <div className="space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
-              {problems.map((p) => (
-                <div key={p.id} className="border-2 border-line bg-panel p-5 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span
-                      className="flex h-10 w-10 shrink-0 items-center justify-center border-2 border-line font-pixel text-sm text-white"
-                      style={{ backgroundColor: p.balloonColor }}
-                    >
-                      {p.letter}
-                    </span>
-                    <div className="min-w-0">
-                      <h2 className="font-pixel text-sm text-title truncate">{p.title}</h2>
-                      <p className="font-term text-sm text-ink/70">
-                        {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.sampleCount} sample(s)
-                      </p>
+              {problems.map((p) => {
+                const status = problemVerdicts[p.id];
+                const cardCls =
+                  status === "AC"
+                    ? "border-acm bg-acm/10"
+                    : status === "PENDING"
+                      ? "border-amber bg-amber/10"
+                      : status === "ATTEMPTED"
+                        ? "border-signal/70 bg-signal/5"
+                        : "border-line bg-panel";
+                return (
+                  <div key={p.id} className={`border-2 p-5 flex items-center justify-between gap-4 transition-colors ${cardCls}`}>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`relative flex h-10 w-10 shrink-0 items-center justify-center border-2 font-pixel text-sm text-white ${
+                          status === "AC"
+                            ? "border-acm ring-2 ring-acm/50"
+                            : status === "PENDING"
+                              ? "border-amber ring-2 ring-amber/50"
+                              : status === "ATTEMPTED"
+                                ? "border-signal ring-2 ring-signal/40"
+                                : "border-line"
+                        }`}
+                        style={{ backgroundColor: p.balloonColor }}
+                      >
+                        {p.letter}
+                        {status === "AC" && (
+                          <span
+                            aria-label="Accepted"
+                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-acm font-mono text-[10px] font-bold text-white"
+                          >
+                            ✓
+                          </span>
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="font-pixel text-sm text-title truncate">{p.title}</h2>
+                          {status === "AC" && (
+                            <span className="border border-acm bg-acm/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-acm-dark">
+                              ✓ ACCEPTED
+                            </span>
+                          )}
+                          {status === "PENDING" && (
+                            <span className="border border-amber bg-amber/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
+                              ⟳ JUDGING
+                            </span>
+                          )}
+                          {status === "ATTEMPTED" && (
+                            <span className="border border-signal/70 bg-signal/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-signal">
+                              ✕ ATTEMPTED
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-term text-sm text-ink/70">
+                          {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.sampleCount} sample(s)
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                      {idePolicy === "open_ide" && canSubmit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubProbId(p.id);
+                            setConfirmResubmit(false);
+                            setTab("submit");
+                          }}
+                          className="btn btn-primary text-xs whitespace-nowrap"
+                        >
+                          SUBMIT
+                        </button>
+                      )}
+                      {p.hasStatementText && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const reqSeq = ++readerSeqRef.current;
+                            setReaderProb(p);
+                            setReaderData(null);
+                            setReaderError(null);
+                            setReaderLoading(true);
+                            try {
+                              const res = await fetch(
+                                `/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement?format=json`,
+                              );
+                              const data = (await res.json().catch(() => null)) as
+                                | { ok: true; statement: IcpcProblemStatement }
+                                | { ok: false; error?: string }
+                                | null;
+                              if (reqSeq !== readerSeqRef.current) return;
+                              if (res.ok && data?.ok) setReaderData(data.statement);
+                              else setReaderError((data && !data.ok && data.error) || "Could not load statement.");
+                            } catch {
+                              if (reqSeq !== readerSeqRef.current) return;
+                              setReaderError("Network error loading statement.");
+                            } finally {
+                              if (reqSeq === readerSeqRef.current) setReaderLoading(false);
+                            }
+                          }}
+                          className="btn btn-ghost text-xs whitespace-nowrap"
+                        >
+                          READ
+                        </button>
+                      )}
+                      {p.hasStatementPdf && (
+                        <a
+                          href={`/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn btn-ghost text-xs whitespace-nowrap"
+                        >
+                          PDF ↗
+                        </a>
+                      )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-                    {p.hasStatementText && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const reqSeq = ++readerSeqRef.current;
-                          setReaderProb(p);
-                          setReaderData(null);
-                          setReaderError(null);
-                          setReaderLoading(true);
-                          try {
-                            const res = await fetch(
-                              `/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement?format=json`,
-                            );
-                            const data = (await res.json().catch(() => null)) as
-                              | { ok: true; statement: IcpcProblemStatement }
-                              | { ok: false; error?: string }
-                              | null;
-                            if (reqSeq !== readerSeqRef.current) return;
-                            if (res.ok && data?.ok) setReaderData(data.statement);
-                            else setReaderError((data && !data.ok && data.error) || "Could not load statement.");
-                          } catch {
-                            if (reqSeq !== readerSeqRef.current) return;
-                            setReaderError("Network error loading statement.");
-                          } finally {
-                            if (reqSeq === readerSeqRef.current) setReaderLoading(false);
-                          }
-                        }}
-                        className="btn btn-primary text-xs whitespace-nowrap"
-                      >
-                        READ
-                      </button>
-                    )}
-                    {p.hasStatementPdf && (
-                      <a
-                        href={`/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-ghost text-xs whitespace-nowrap"
-                      >
-                        PDF ↗
-                      </a>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {readerProb && (
@@ -1281,56 +1526,380 @@ export function ContestHubClient({
         </div>
       )}
 
-      {tab === "submit" && idePolicy === "open_ide" && (
-        <div className="border-2 border-line bg-panel p-5 space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <select
-              value={effectiveSubProbId}
-              onChange={(e) => setSubProbId(e.target.value)}
-              className="border-2 border-line bg-surface px-3 py-2 font-term text-base"
-            >
-              {problems.map((p) => (
-                <option key={p.id} value={p.id}>
-                  Problem {p.letter}: {p.title}
-                </option>
-              ))}
-            </select>
-            <select
-              value={subLang}
-              onChange={(e) => setSubLang(e.target.value as "cpp" | "java" | "python")}
-              className="border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-            >
-              <option value="cpp">C++</option>
-              <option value="python">Python 3</option>
-              <option value="java">Java</option>
-            </select>
+      {tab === "submit" && idePolicy === "open_ide" && (() => {
+        const activeProb = problems.find((p) => p.id === effectiveSubProbId) ?? problems[0] ?? null;
+        const lineCount = subCode ? subCode.split(/\r?\n/).length : 0;
+        const sizeLabel =
+          subFileSize != null
+            ? subFileSize >= 1024
+              ? `${(subFileSize / 1024).toFixed(1)} KB`
+              : `${subFileSize} B`
+            : `${subCode.length.toLocaleString()} chars`;
+        const langLabel = subLang === "cpp" ? "C++" : subLang === "python" ? "Python 3" : "Java";
+
+        return (
+          <div className="border-2 border-line bg-panel p-5 shadow-hard space-y-5">
+            {/* Header + Upload/Paste Mode Switcher */}
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line/30 pb-4">
+              <div>
+                <h2 className="font-pixel text-sm text-title">SUBMIT SOLUTION</h2>
+                <p className="font-term text-sm text-ink/75">
+                  Wrote your code in an offline editor? Drop your source file below — language and problem letter are auto-detected.
+                </p>
+              </div>
+              <div className="inline-flex border-2 border-line bg-paper">
+                <button
+                  type="button"
+                  onClick={() => setSubMode("upload")}
+                  className={`px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
+                    subMode === "upload" ? "bg-acm text-white" : "text-ink/75 hover:bg-panel"
+                  }`}
+                >
+                  📄 UPLOAD FILE
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubMode("paste")}
+                  className={`border-l-2 border-line px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
+                    subMode === "paste" ? "bg-acm text-white" : "text-ink/75 hover:bg-panel"
+                  }`}
+                >
+                  ⌨ PASTE CODE
+                </button>
+              </div>
+            </div>
+
+            {/* Problem & Language Quick Selectors */}
+            <div className="grid gap-4 lg:grid-cols-3">
+              <div className="space-y-2 lg:col-span-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/70">
+                    1. Problem
+                  </span>
+                  {activeProb && (
+                    <span className="font-term text-sm text-ink/80 truncate">
+                      <strong>Problem {activeProb.letter}:</strong> {activeProb.title}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {problems.map((p) => {
+                    const selected = p.id === effectiveSubProbId;
+                    const pStatus = problemVerdicts[p.id];
+                    const statusCls = selected
+                      ? "border-line bg-acm text-white shadow-hard"
+                      : pStatus === "AC"
+                        ? "border-acm bg-acm/15 text-acm-dark hover:bg-acm/25"
+                        : pStatus === "PENDING"
+                          ? "border-amber bg-amber/15 text-ink hover:bg-amber/25"
+                          : pStatus === "ATTEMPTED"
+                            ? "border-signal/70 bg-signal/10 text-signal hover:bg-signal/20"
+                            : "border-line/40 bg-paper text-ink hover:border-line";
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setSubProbId(p.id);
+                          setConfirmResubmit(false);
+                        }}
+                        title={`Problem ${p.letter}: ${p.title}${pStatus ? ` (${pStatus})` : ""}`}
+                        className={`inline-flex items-center gap-1.5 border-2 px-2.5 py-1 font-mono text-xs font-bold transition-all ${statusCls}`}
+                      >
+                        <span
+                          className="inline-block h-2.5 w-2.5 rounded-full border border-black/40"
+                          style={{ backgroundColor: p.balloonColor }}
+                        />
+                        <span>{p.letter}</span>
+                        {pStatus === "AC" && <span aria-label="Accepted">✓</span>}
+                        {pStatus === "PENDING" && <span aria-label="Pending">⟳</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block font-mono text-[11px] font-bold uppercase tracking-wider text-ink/70">
+                  2. Language
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      ["cpp", "C++", ".cpp"],
+                      ["python", "Python 3", ".py"],
+                      ["java", "Java", ".java"],
+                    ] as const
+                  ).map(([id, label, ext]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSubLang(id)}
+                      className={`border-2 px-2 py-1.5 font-mono text-xs font-bold transition-all ${
+                        subLang === id
+                          ? "border-line bg-navy text-paper shadow-hard"
+                          : "border-line/40 bg-paper text-ink hover:border-line"
+                      }`}
+                    >
+                      <span className="block">{label}</span>
+                      <span className="block text-[10px] opacity-70">{ext}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Hidden Native File Input */}
+            <input
+              ref={subFileInputRef}
+              type="file"
+              accept=".cpp,.cc,.cxx,.c,.h,.hpp,.java,.py,.py3"
+              className="hidden"
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                if (picked) void handleLoadSubmissionFile(picked);
+                e.target.value = "";
+              }}
+            />
+
+            {/* Step 3: File Upload Dropzone OR Paste Code Editor */}
+            <div className="space-y-2">
+              <span className="block font-mono text-[11px] font-bold uppercase tracking-wider text-ink/70">
+                3. {subMode === "upload" ? "Source File" : "Source Code"}
+              </span>
+
+              {subMode === "upload" ? (
+                subFileName ? (
+                  <div className="border-2 border-acm bg-paper p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="grid h-10 w-10 shrink-0 place-items-center border-2 border-line bg-acm/15 font-mono text-sm font-bold text-acm-dark">
+                          {subLang === "cpp" ? "C++" : subLang === "java" ? "JV" : "PY"}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-mono text-sm font-bold text-title truncate">{subFileName}</p>
+                          <p className="font-mono text-xs text-ink/70">
+                            {langLabel} · {sizeLabel} · {lineCount} line{lineCount === 1 ? "" : "s"}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSubPreviewOpen((v) => !v)}
+                          className="btn btn-ghost text-xs"
+                        >
+                          {subPreviewOpen ? "HIDE PREVIEW" : "PREVIEW CODE"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => subFileInputRef.current?.click()}
+                          className="btn btn-ghost text-xs"
+                        >
+                          REPLACE FILE
+                        </button>
+                        <button
+                          type="button"
+                          onClick={clearSubmissionFile}
+                          className="border-2 border-signal/50 bg-signal/10 px-2.5 py-1 font-mono text-xs font-bold text-signal hover:bg-signal/20"
+                        >
+                          ✕ REMOVE
+                        </button>
+                      </div>
+                    </div>
+                    {subPreviewOpen && (
+                      <pre className="max-h-72 overflow-auto border-2 border-line/40 bg-console p-3 font-mono text-xs leading-relaxed text-paper whitespace-pre">
+                        {subCode}
+                      </pre>
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => subFileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        subFileInputRef.current?.click();
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setSubDragOver(true);
+                    }}
+                    onDragLeave={() => setSubDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setSubDragOver(false);
+                      const picked = e.dataTransfer.files?.[0];
+                      if (picked) void handleLoadSubmissionFile(picked);
+                    }}
+                    className={`cursor-pointer border-2 border-dashed p-8 text-center transition-colors ${
+                      subDragOver
+                        ? "border-acm bg-acm/15"
+                        : "border-line/60 bg-paper hover:border-acm hover:bg-acm/5"
+                    }`}
+                  >
+                    <div className="mx-auto max-w-md space-y-2">
+                      <p className="font-mono text-2xl">⬆</p>
+                      <p className="font-pixel text-xs text-title">
+                        {subDragOver ? "DROP SOURCE FILE HERE" : "DROP YOUR SOLUTION FILE OR CLICK TO BROWSE"}
+                      </p>
+                      <p className="font-term text-sm text-ink/75">
+                        Supports <span className="font-mono font-bold">.cpp</span>,{" "}
+                        <span className="font-mono font-bold">.cc</span>,{" "}
+                        <span className="font-mono font-bold">.java</span>, and{" "}
+                        <span className="font-mono font-bold">.py</span> (up to 125 KB).
+                        Naming your file <span className="font-mono">A.cpp</span> or <span className="font-mono">L.py</span> auto-selects the problem!
+                      </p>
+                      <span className="mt-2 inline-block border-2 border-line bg-panel px-3 py-1 font-mono text-xs font-bold">
+                        CHOOSE FILE…
+                      </span>
+                    </div>
+                  </div>
+                )
+              ) : (
+                <div className="space-y-1.5">
+                  <textarea
+                    value={subCode}
+                    onChange={(e) => {
+                      setSubCode(e.target.value);
+                      if (subFileName) {
+                        setSubFileName(null);
+                        setSubFileSize(null);
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setSubDragOver(true);
+                    }}
+                    onDragLeave={() => setSubDragOver(false)}
+                    onDrop={(e) => {
+                      const picked = e.dataTransfer.files?.[0];
+                      if (!picked) return;
+                      e.preventDefault();
+                      setSubDragOver(false);
+                      void handleLoadSubmissionFile(picked);
+                    }}
+                    rows={14}
+                    spellCheck={false}
+                    placeholder="Paste your solution source code here (or drag & drop a .cpp / .java / .py file)…"
+                    className={`w-full border-2 bg-paper p-3 font-mono text-xs leading-relaxed ${
+                      subDragOver ? "border-acm bg-acm/5" : "border-line"
+                    }`}
+                  />
+                  <div className="flex items-center justify-between font-mono text-[11px] text-ink/65">
+                    <span>
+                      {lineCount} line{lineCount === 1 ? "" : "s"} · {subCode.length.toLocaleString()} / 128,000 chars
+                    </span>
+                    {subCode && (
+                      <button type="button" onClick={clearSubmissionFile} className="underline hover:text-signal">
+                        Clear code
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Already-Accepted Warning / Lock Notice */}
+            {activeProb && problemVerdicts[activeProb.id] === "AC" && (
+              <div
+                className={`border-2 px-4 py-2.5 font-term text-sm text-ink space-y-1 ${
+                  blockPostAc && !isStaff ? "border-acm bg-acm/10" : "border-amber bg-amber/15"
+                }`}
+              >
+                <p className="font-mono text-xs font-bold text-title">
+                  {blockPostAc && !isStaff
+                    ? `✓ PROBLEM ${activeProb.letter} ALREADY ACCEPTED — RE-SUBMISSIONS DISABLED`
+                    : `⚠ ALREADY ACCEPTED ON PROBLEM ${activeProb.letter}`}
+                </p>
+                <p>
+                  {blockPostAc && !isStaff
+                    ? `Your team already has an ACCEPTED verdict on Problem ${activeProb.letter}. Further submissions on solved problems are disabled for this contest.`
+                    : `You already have an ACCEPTED submission for Problem ${activeProb.letter}. Double-check that you picked the right problem! (Re-submitting will not revoke your AC or add penalty.)`}
+                </p>
+              </div>
+            )}
+
+            {/* Live Submit / Verdict Banner */}
+            {subBanner && (
+              <div
+                className={`flex items-center justify-between gap-2 border-2 px-3 py-2 font-mono text-xs font-bold ${
+                  subBanner.tone === "ac"
+                    ? "border-acm bg-acm/15 text-acm-dark"
+                    : subBanner.tone === "pending"
+                      ? "border-amber bg-amber/15 text-ink"
+                      : "border-signal bg-signal/10 text-signal"
+                }`}
+              >
+                <span>{subBanner.text}</span>
+                <button type="button" onClick={() => setSubBanner(null)} className="underline font-normal">
+                  dismiss
+                </button>
+              </div>
+            )}
+
+            {/* Submit Bar (locked when blockPostAc is on, or 2-step confirmation when problem is already AC) */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
+              <p className="font-mono text-xs text-ink/70">
+                {activeProb
+                  ? `Submitting to Problem ${activeProb.letter} (${langLabel})${subFileName ? ` · ${subFileName}` : ""}`
+                  : "Select a problem to submit."}
+              </p>
+              {activeProb && problemVerdicts[activeProb.id] === "AC" && blockPostAc && !isStaff ? (
+                <button type="button" disabled className="btn btn-ghost text-xs opacity-60">
+                  ✓ PROBLEM {activeProb.letter} SOLVED (LOCKED)
+                </button>
+              ) : confirmResubmit && activeProb && problemVerdicts[activeProb.id] === "AC" ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs font-bold text-amber">
+                    Submit to already-solved Problem {activeProb.letter}?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResubmit(false)}
+                    className="btn btn-ghost text-xs"
+                  >
+                    CANCEL
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting || !effectiveSubProbId || !subCode.trim()}
+                    onClick={() => {
+                      setConfirmResubmit(false);
+                      void handleOpenIdeSubmit();
+                    }}
+                    className="btn btn-primary text-xs"
+                  >
+                    {submitting ? "SUBMITTING…" : `YES, SUBMIT ${activeProb.letter} ANYWAY`}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={submitting || !effectiveSubProbId || !subCode.trim()}
+                  onClick={() => {
+                    if (activeProb && problemVerdicts[activeProb.id] === "AC") {
+                      setConfirmResubmit(true);
+                      return;
+                    }
+                    void handleOpenIdeSubmit();
+                  }}
+                  className="btn btn-primary"
+                >
+                  {submitting
+                    ? "SUBMITTING…"
+                    : activeProb
+                      ? `▶ SUBMIT PROBLEM ${activeProb.letter} (${langLabel.toUpperCase()})`
+                      : "▶ SUBMIT SOLUTION"}
+                </button>
+              )}
+            </div>
           </div>
-          <textarea
-            value={subCode}
-            onChange={(e) => setSubCode(e.target.value)}
-            rows={12}
-            placeholder="Paste your solution source code here…"
-            className="w-full border-2 border-line bg-surface p-3 font-mono text-xs"
-          />
-          {subBanner && (
-            <p
-              className={`border-2 px-3 py-2 font-term text-base ${
-                subBanner.ok ? "border-acm bg-acm/10 text-acm-dark" : "border-signal bg-signal/10 text-signal"
-              }`}
-            >
-              {subBanner.text}
-            </p>
-          )}
-          <button
-            type="button"
-            disabled={submitting || !effectiveSubProbId || !subCode.trim()}
-            onClick={() => void handleOpenIdeSubmit()}
-            className="btn btn-primary"
-          >
-            {submitting ? "SUBMITTING…" : "SUBMIT SOLUTION"}
-          </button>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

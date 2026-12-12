@@ -4,14 +4,17 @@ import {
   areIcpcStatementsOpen,
   assignLabSeats,
   computeBalloonAward,
+  computeManualScoreboard,
   extractTeamsFromFormResponses,
   generateHumanPasscode,
   generateSequentialUsername,
   normalizePasscodeInput,
   parseLabCapacities,
   parseTeamsCsv,
+  resolveEffectiveVerdict,
   resolveIcpcContestStatus,
   slugifyTeamUsername,
+  type IcpcManualVerdict,
 } from "./icpc-rules";
 
 describe("username and passcode generation", () => {
@@ -151,6 +154,118 @@ describe("computeBalloonAward", () => {
   });
 });
 
+describe("hybrid judging mode (auto vs auto_manual)", () => {
+  it("resolves effective verdicts across auto and auto_manual modes", () => {
+    assert.equal(resolveEffectiveVerdict("auto", "WA", null), "WA");
+    assert.equal(resolveEffectiveVerdict("auto", "PENDING", null), "PENDING");
+    assert.equal(resolveEffectiveVerdict("auto_manual", "PENDING", null), "PENDING");
+    assert.equal(resolveEffectiveVerdict("auto_manual", "AC", null), "AWAITING_REVIEW");
+    assert.equal(resolveEffectiveVerdict("auto_manual", "WA", null), "AWAITING_REVIEW");
+    assert.equal(resolveEffectiveVerdict("auto_manual", "WA", "AC"), "AC");
+    assert.equal(resolveEffectiveVerdict("auto_manual", "AC", "WA"), "WA");
+  });
+
+  it("computes manual scoreboard with penalties, CE-free rule, pending unreviewed, and freeze cutoff", () => {
+    const startMs = Date.parse("2026-12-11T10:00:00Z");
+    const freezeMs = Date.parse("2026-12-11T12:00:00Z");
+    const problems = [
+      { id: "pA", letter: "A", domjudgeProblemId: "dj-a" },
+      { id: "pB", letter: "B", domjudgeProblemId: "dj-b" },
+    ];
+    const teams = [
+      { id: "t1", name: "Alpha", affiliation: "PSUT", domjudgeTeamId: "dj-1", penaltyAdjustmentMin: 0, isDisqualified: false },
+      { id: "t2", name: "Beta", affiliation: "PSUT", domjudgeTeamId: "dj-2", penaltyAdjustmentMin: 0, isDisqualified: false },
+    ];
+    const submissions = [
+      // Alpha: CE (free), WA (+20), AC at +30m -> penalty 50, first to solve A
+      { id: "s1", teamDjId: "dj-1", problemDjId: "dj-a", timeIso: "2026-12-11T10:05:00Z" },
+      { id: "s2", teamDjId: "dj-1", problemDjId: "dj-a", timeIso: "2026-12-11T10:15:00Z" },
+      { id: "s3", teamDjId: "dj-1", problemDjId: "dj-a", timeIso: "2026-12-11T10:30:00Z" },
+      // Alpha: unreviewed submission on B -> pending
+      { id: "s4", teamDjId: "dj-1", problemDjId: "dj-b", timeIso: "2026-12-11T11:00:00Z" },
+      // Beta: AC on A at +40m (after Alpha), AC on B at +130m (during freeze)
+      { id: "s5", teamDjId: "dj-2", problemDjId: "dj-a", timeIso: "2026-12-11T10:40:00Z" },
+      { id: "s6", teamDjId: "dj-2", problemDjId: "dj-b", timeIso: "2026-12-11T12:10:00Z" },
+    ];
+    const manualVerdicts = new Map<string, IcpcManualVerdict>([
+      ["s1", "CE"],
+      ["s2", "WA"],
+      ["s3", "AC"],
+      ["s5", "AC"],
+      ["s6", "AC"],
+    ]);
+
+    const publicBoard = computeManualScoreboard({
+      submissions,
+      manualVerdicts,
+      problems,
+      teams,
+      contestStartsAtMs: startMs,
+      freezeCutoffMs: freezeMs,
+      publicOnly: true,
+      actorTeamId: "t1",
+    });
+
+    // Under freeze, Beta's s6 is pending; both solved 1, Beta has lower penalty (40 vs 50)
+    assert.equal(publicBoard[0].teamName, "Beta");
+    assert.equal(publicBoard[0].solved, 1);
+    assert.equal(publicBoard[0].penalty, 40);
+    assert.equal(publicBoard[0].problems[1].pending, 1);
+    assert.equal(publicBoard[1].teamName, "Alpha");
+    assert.equal(publicBoard[1].penalty, 50);
+    assert.equal(publicBoard[1].problems[0].firstToSolve, true);
+    assert.equal(publicBoard[1].problems[1].pending, 1);
+
+    // Staff sees unfrozen scoreboard where Beta solved 2
+    const staffBoard = computeManualScoreboard({
+      submissions,
+      manualVerdicts,
+      problems,
+      teams,
+      contestStartsAtMs: startMs,
+      freezeCutoffMs: freezeMs,
+      publicOnly: false,
+      actorTeamId: null,
+    });
+    assert.equal(staffBoard[0].teamName, "Beta");
+    assert.equal(staffBoard[0].solved, 2);
+    assert.equal(staffBoard[0].problems[1].solved, true);
+  });
+
+  it("clears pending when solved out-of-order and ignores post-contest submissions", () => {
+    const startMs = Date.parse("2026-05-01T10:00:00Z");
+    const endMs = Date.parse("2026-05-01T15:00:00Z");
+    const manualVerdicts = new Map<string, IcpcManualVerdict>([
+      ["s2", "AC"],
+      ["s3", "AC"],
+    ]);
+    const rows = computeManualScoreboard({
+      submissions: [
+        { id: "s1", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:10:00Z" }, // unreviewed
+        { id: "s2", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:12:00Z" }, // reviewed AC first
+        { id: "s3", teamDjId: "t1", problemDjId: "p2", timeIso: "2026-05-01T15:05:00Z" }, // after contest end
+      ],
+      manualVerdicts,
+      problems: [
+        { id: "prob-a", letter: "A", domjudgeProblemId: "p1" },
+        { id: "prob-b", letter: "B", domjudgeProblemId: "p2" },
+      ],
+      teams: [
+        { id: "team-1", name: "Alpha", affiliation: null, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "t1" },
+      ],
+      contestStartsAtMs: startMs,
+      contestEndsAtMs: endMs,
+      freezeCutoffMs: null,
+      publicOnly: true,
+      actorTeamId: null,
+    });
+    assert.equal(rows[0].solved, 1);
+    assert.equal(rows[0].problems[0].solved, true);
+    assert.equal(rows[0].problems[0].pending, 0);
+    assert.equal(rows[0].problems[1].solved, false);
+  });
+});
+
 describe("contest status time sync & statement visibility", () => {
   const start = Date.parse("2026-12-11T10:00:00Z");
   const end = Date.parse("2026-12-11T15:00:00Z");
@@ -183,4 +298,3 @@ describe("contest status time sync & statement visibility", () => {
     assert.equal(areIcpcStatementsOpen("archived", start, end, before), true);
   });
 });
-

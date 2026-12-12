@@ -7,6 +7,8 @@ import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } fro
 import { listRealJudgehosts } from "@/lib/icpc-health";
 import { dateTimeFmt } from "@/components/format";
 import { allQuestions, type FormSchema } from "@/lib/form-schema";
+import { findSessionForTarget } from "@/lib/ide-contest";
+import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
 import { policyForUser } from "@/lib/policy";
 import { vapidPublicKey } from "@/lib/web-push";
@@ -207,10 +209,11 @@ export default async function IcpcAdminStudioPage({
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
   ]);
-  const [data, domjudge, exportPolicy] = await Promise.all([
+  const [data, domjudge, exportPolicy, linkedContestMode] = await Promise.all([
     getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
     loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
     getIcpcExportPolicy(contest.id),
+    findSessionForTarget({ icpcContestId: contest.id }),
   ]);
   const serverNowMs = currentServerMs();
 
@@ -225,6 +228,17 @@ export default async function IcpcAdminStudioPage({
         status: contest.status,
         isFrozen: contest.isFrozen,
         idePolicy: contest.idePolicy,
+        ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
+        judgingMode: contest.judgingMode,
+        blockPostAcSubmissions: contest.blockPostAcSubmissions,
+        contestModeSession: linkedContestMode
+          ? {
+              id: linkedContestMode.id,
+              status: linkedContestMode.status,
+              joinCode: linkedContestMode.joinCode,
+              strictMode: linkedContestMode.strictMode,
+            }
+          : null,
         submissionCooldownSec: contest.submissionCooldownSec,
         freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
         announcements: contest.announcements ?? [],

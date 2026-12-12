@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildZip,
+  extractAllTestcasesFromCdpZip,
+  extractTestcaseByOrdinal,
   normalizeZipPath,
   parseAndNormalizeProblemZip,
   parsePolygonContestOrProblemZip,
@@ -313,5 +315,38 @@ describe("parseAndNormalizeProblemZip", () => {
     assert.ok(namePos > cdStart);
     const externalAttrs = buf.readUInt32LE(namePos - 46 + 38);
     assert.notEqual((externalAttrs >>> 16) & 0o111, 0);
+  });
+
+  it("extracts all testcases in DOMjudge ordinal order (sample then secret) with preview truncation", () => {
+    const zip = buildZip([
+      { path: "data/secret/02.in", data: enc("secret-2-in\n") },
+      { path: "data/secret/02.ans", data: enc("secret-2-ans\n") },
+      { path: "data/sample/01.in", data: enc("sample-1-in\n") },
+      { path: "data/sample/01.ans", data: enc("sample-1-ans\n") },
+      { path: "data/secret/01.in", data: enc("x".repeat(500)) },
+      { path: "data/secret/01.ans", data: enc("ok\n") },
+    ]);
+
+    const all = extractAllTestcasesFromCdpZip(zip, { maxPreviewChars: 256 });
+    assert.equal(all.length, 3);
+    assert.deepEqual(
+      all.map((t) => [t.ordinal, t.group, t.name]),
+      [
+        [1, "sample", "01"],
+        [2, "secret", "01"],
+        [3, "secret", "02"],
+      ],
+    );
+    assert.equal(all[0].input, "sample-1-in\n");
+    assert.equal(all[0].expectedOutput, "sample-1-ans\n");
+    assert.equal(all[1].inputTruncated, true);
+    assert.equal(all[1].input.length, 256);
+    assert.equal(all[1].inputBytes, 500);
+
+    const tc3 = extractTestcaseByOrdinal(zip, 3);
+    assert.ok(tc3);
+    assert.equal(tc3.input, "secret-2-in\n");
+    assert.equal(tc3.expectedOutput, "secret-2-ans\n");
+    assert.equal(extractTestcaseByOrdinal(zip, 99), null);
   });
 });

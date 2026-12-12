@@ -1,5 +1,6 @@
 import { safeEqual } from "@/lib/crypto";
 import { checkRoundReminders } from "@/lib/discord";
+import { syncDueIcpcContests } from "@/lib/ide-contest";
 import { policyForUser } from "@/lib/policy";
 import { todoReminders } from "@/lib/todo";
 import { processDueTournamentSlots } from "@/lib/tournaments";
@@ -7,7 +8,7 @@ import { processDueTournamentSlots } from "@/lib/tournaments";
 export const dynamic = "force-dynamic";
 
 // Lightweight 5-minute scheduler for 1-hour contest reminders, scheduled
-// tournament slots and To-do list exam reminders (09:00 the day before). Hit by a Coolify scheduled task with `Authorization: Bearer $CRON_SECRET`.
+// tournament slots, ICPC contest auto-start/end + IDE Contest Mode, and To-do list exam reminders (09:00 the day before). Hit by a Coolify scheduled task with `Authorization: Bearer $CRON_SECRET`.
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   const auth = request.headers.get("authorization") ?? "";
@@ -16,6 +17,7 @@ export async function GET(request: Request) {
   const [checked] = await Promise.all([
     checkRoundReminders(),
     processDueTournamentSlots().catch((e) => console.error("[cron] tournaments failed", e)),
+    syncDueIcpcContests().catch((e) => console.error("[cron] icpc lifecycle failed", e)),
     todoReminders(new Date(), async (u) => (await policyForUser(u)).feature("todo").visible).catch((e) => console.error("[cron] todo reminders failed", e)),
   ]);
   return Response.json({ ok: true, checked });

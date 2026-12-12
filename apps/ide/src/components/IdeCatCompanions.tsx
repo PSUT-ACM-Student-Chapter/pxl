@@ -1044,6 +1044,7 @@ export function IdeErrorCat({
   active,
   onPet,
   onJumpToError,
+  onOpenDuck,
   onDismiss,
   onRequestDisable,
   onHoverChange,
@@ -1051,6 +1052,7 @@ export function IdeErrorCat({
   active: ActiveIdeCat;
   onPet: () => void;
   onJumpToError: (d: Diagnostic) => void;
+  onOpenDuck?: (cat: CatId, context: string) => void;
   onDismiss: () => void;
   onRequestDisable: () => void;
   onHoverChange: (hovered: boolean) => void;
@@ -1119,18 +1121,35 @@ export function IdeErrorCat({
           </div>
         </div>
 
-        <div className="mt-2 flex items-center justify-between gap-2 border-t border-line/15 pt-1.5 font-mono text-[10px]">
-          {active.errorDiag ? (
-            <button
-              type="button"
-              onClick={() => onJumpToError(active.errorDiag!)}
-              className="font-semibold text-acm-dark hover:underline"
-            >
-              Jump to line {active.errorAnchor.line} ▶
-            </button>
-          ) : (
-            <span className="text-ink/60">{active.activity.caption}</span>
-          )}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line/15 pt-1.5 font-mono text-[10px]">
+          <div className="flex items-center gap-2.5">
+            {active.errorDiag ? (
+              <button
+                type="button"
+                onClick={() => onJumpToError(active.errorDiag!)}
+                className="font-semibold text-acm-dark hover:underline"
+              >
+                Jump to line {active.errorAnchor.line} ▶
+              </button>
+            ) : (
+              <span className="text-ink/60">{active.activity.caption}</span>
+            )}
+            {onOpenDuck && (
+              <button
+                type="button"
+                onClick={() => {
+                  const ctx = active.errorDiag
+                    ? `Line ${active.errorDiag.line}: ${active.errorDiag.message}`
+                    : `Error on line ${active.errorAnchor!.line}`;
+                  onOpenDuck(active.cat, ctx);
+                }}
+                className="font-semibold text-ink/80 hover:text-acm hover:underline"
+                title="Talk this bug out with the cat & rubber ducky"
+              >
+                🦆 Talk it out
+              </button>
+            )}
+          </div>
           <button type="button" onClick={onRequestDisable} className="text-ink/60 underline hover:text-signal">
             Turn off cats
           </button>
@@ -1155,10 +1174,12 @@ export function IdeWaitingCats({
   enabled,
   running,
   onSummon,
+  onOpenDuck,
 }: {
   enabled: boolean;
   running: boolean;
   onSummon: () => void;
+  onOpenDuck?: () => void;
 }) {
   const [petted, setPetted] = useState<CatId | null>(null);
   const [outfits, setOutfits] = useState<Record<CatId, CatOutfit | undefined>>(DEFAULT_WAIT_OUTFITS);
@@ -1239,13 +1260,25 @@ export function IdeWaitingCats({
         <p className="font-mono text-[10px] text-ink/55">Click any kitty to pet &amp; try on cool outfits!</p>
       )}
       {!running && (
-        <button
-          type="button"
-          onClick={onSummon}
-          className="mt-0.5 border border-line/50 bg-panel px-2 py-0.5 font-mono text-[10px] text-ink/75 hover:border-acm hover:text-acm"
-        >
-          🎲 Playtime / tip
-        </button>
+        <div className="mt-0.5 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={onSummon}
+            className="border border-line/50 bg-panel px-2 py-0.5 font-mono text-[10px] text-ink/75 hover:border-acm hover:text-acm"
+          >
+            🎲 Playtime / tip
+          </button>
+          {onOpenDuck && (
+            <button
+              type="button"
+              onClick={onOpenDuck}
+              className="border border-line/50 bg-panel px-2 py-0.5 font-mono text-[10px] text-ink/75 hover:border-acm hover:text-acm"
+              title="Talk through a bug with a cat & rubber ducky"
+            >
+              🦆 Rubber Duck
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

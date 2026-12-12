@@ -123,4 +123,51 @@ describe("icpc-alerts", () => {
     assert.ok(next.some((t) => t.id === "clar:1"));
     assert.deepEqual(evictedIds, ["sub:5:WA"]);
   });
+
+  it("treats AWAITING_REVIEW as pending and fires toast once judge issues final verdict", () => {
+    const known = new Map<string, string>([["s1", "PENDING"]]);
+    const solved = new Set<string>();
+    const balloons = new Map([["L", "#3B82F6"]]);
+
+    const awaiting = detectVerdictTransitions(
+      known,
+      solved,
+      [
+        {
+          id: "s1",
+          problemId: "pL",
+          problemLetter: "L",
+          language: "cpp",
+          verdict: "AWAITING_REVIEW",
+          maxRunTimeMs: null,
+          contestTime: "00:10:00",
+          time: "2026-12-11T10:10:00Z",
+        },
+      ],
+      balloons,
+    );
+    assert.equal(awaiting.length, 0);
+    known.set("s1", "AWAITING_REVIEW");
+
+    const finalized = detectVerdictTransitions(
+      known,
+      solved,
+      [
+        {
+          id: "s1",
+          problemId: "pL",
+          problemLetter: "L",
+          language: "cpp",
+          verdict: "AC",
+          maxRunTimeMs: 42,
+          contestTime: "00:10:00",
+          time: "2026-12-11T10:10:00Z",
+        },
+      ],
+      balloons,
+    );
+    assert.equal(finalized.length, 1);
+    assert.equal(finalized[0].kind, "ac");
+    assert.equal(finalized[0].isFirstAc, true);
+  });
 });

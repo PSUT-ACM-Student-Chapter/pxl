@@ -1,11 +1,11 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcProblems, icpcTeams } from "@/db";
+import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
-import { getDomjudgeClient } from "@/lib/icpc-client";
+import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
-import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
+import { areIcpcStatementsOpen, resolveEffectiveVerdict } from "@/lib/icpc-rules";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -132,6 +132,50 @@ export async function POST(
   if (!dj || !contest.domjudgeContestId) {
     rollbackCooldown();
     return reply({ ok: false, error: "Judge backend is not connected." }, 503);
+  }
+
+  if (contest.blockPostAcSubmissions && !actor.isStaff) {
+    try {
+      const allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
+      const teamProbSubIds = allSubs
+        .filter((s) => s.team_id === actor.domjudgeTeamId && s.problem_id === problem.domjudgeProblemId)
+        .map((s) => s.id);
+      let alreadyAc = false;
+      if (teamProbSubIds.length > 0) {
+        if (contest.judgingMode === "auto_manual") {
+          const acRows = await db
+            .select({ id: icpcSubmissionReviews.id })
+            .from(icpcSubmissionReviews)
+            .where(
+              and(
+                eq(icpcSubmissionReviews.contestId, contest.id),
+                eq(icpcSubmissionReviews.verdict, "AC"),
+                inArray(icpcSubmissionReviews.domjudgeSubmissionId, teamProbSubIds),
+              ),
+            )
+            .limit(1);
+          alreadyAc = acRows.length > 0;
+        } else {
+          const allJudgements = await dj.listJudgementsCached(contest.domjudgeContestId, 3_000);
+          const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
+          alreadyAc = teamProbSubIds.some(
+            (subId) => resolveEffectiveVerdict("auto", latestJudgementBySub.get(subId)?.verdict, null) === "AC",
+          );
+        }
+      }
+      if (alreadyAc) {
+        rollbackCooldown();
+        return reply(
+          {
+            ok: false,
+            error: `Problem ${problem.letter} is already Accepted — re-submissions after Accepted are disabled for this contest.`,
+          },
+          409,
+        );
+      }
+    } catch {
+      // If DOMjudge list momentarily fails, don't block submission with a false positive.
+    }
   }
 
   const langInfo = LANG_MAP[parsed.data.language];

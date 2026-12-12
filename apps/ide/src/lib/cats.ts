@@ -221,6 +221,24 @@ export const IDE_CAT_TIPS: readonly IdeCatTip[] = [
     text: "Multiplying two 10⁹ ints? Use 1LL * a * b (or long long) before overflow bites!",
   },
   {
+    id: "luna-rubber-duck",
+    cat: "luna",
+    kind: "tip",
+    text: "Stuck on a sneaky bug? Click 🦆 Rubber Duck in the bottom bar and explain your code to me & my tiny ducky!",
+  },
+  {
+    id: "whiskers-rubber-duck",
+    cat: "whiskers",
+    kind: "tip",
+    text: "Pro tip: 80% of WA bugs vanish the second you explain your loop out loud. Open 🦆 Rubber Duck and walk Whiskers through it!",
+  },
+  {
+    id: "socks-rubber-duck",
+    cat: "socks",
+    kind: "tip",
+    text: "Socks brought a squeaky yellow ducky just for you. Click 🦆 Rubber Duck whenever your code refuses to cooperate.",
+  },
+  {
     id: "luna-praise-1",
     cat: "luna",
     kind: "praise",

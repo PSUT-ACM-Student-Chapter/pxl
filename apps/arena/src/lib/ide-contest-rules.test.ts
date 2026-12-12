@@ -5,9 +5,11 @@ import {
   compressAuditArchive,
   computeCodeSimilarity,
   decompressAuditArchive,
+  DEFAULT_IDE_CONTEST_RESTRICTIONS,
   evaluateParticipantAudit,
   findSimilarFinalCodes,
   isRealContestFile,
+  normalizeIdeRestrictions,
   type ArchivedAuditBundle,
 } from "./ide-contest-rules";
 
@@ -191,4 +193,19 @@ int main() {
   assert.equal(pairs[0].userA.handle, "alice");
   assert.equal(pairs[0].userB.handle, "bob");
   assert.ok(pairs[0].similarity >= 95);
+});
+
+test("normalizeIdeRestrictions fills missing fields from defaults and preserves overrides", () => {
+  assert.deepEqual(normalizeIdeRestrictions(null), DEFAULT_IDE_CONTEST_RESTRICTIONS);
+  assert.deepEqual(
+    normalizeIdeRestrictions({ disableShare: false, disableExternalPaste: true, disableDownload: true }),
+    {
+      disableShare: false,
+      disableUpload: true,
+      disableDownload: true,
+      disableTemplates: false,
+      disableExternalPaste: true,
+      disablePresent: false,
+    },
+  );
 });

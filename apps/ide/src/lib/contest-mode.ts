@@ -11,15 +11,51 @@ export type ArenaUser = {
   name: string;
 };
 
+export type IdeContestRestrictions = {
+  disableShare: boolean;
+  disableUpload: boolean;
+  disableDownload: boolean;
+  disableTemplates: boolean;
+  disableExternalPaste: boolean;
+  disablePresent: boolean;
+};
+
+export const NO_IDE_RESTRICTIONS: IdeContestRestrictions = {
+  disableShare: false,
+  disableUpload: false,
+  disableDownload: false,
+  disableTemplates: false,
+  disableExternalPaste: false,
+  disablePresent: false,
+};
+
+/** Combine zero or more active restriction sets (logical OR: if any active contest locks a feature, it is locked). */
+export function mergeIdeRestrictions(
+  ...sources: Array<Partial<IdeContestRestrictions> | null | undefined>
+): IdeContestRestrictions {
+  const out: IdeContestRestrictions = { ...NO_IDE_RESTRICTIONS };
+  for (const s of sources) {
+    if (!s) continue;
+    if (s.disableShare) out.disableShare = true;
+    if (s.disableUpload) out.disableUpload = true;
+    if (s.disableDownload) out.disableDownload = true;
+    if (s.disableTemplates) out.disableTemplates = true;
+    if (s.disableExternalPaste) out.disableExternalPaste = true;
+    if (s.disablePresent) out.disablePresent = true;
+  }
+  return out;
+}
+
 export type ActiveContestSession = {
   id: string;
   title: string;
-  scope: "global" | "users" | "track" | "minidiv" | "duel" | "tournament";
+  scope: "global" | "users" | "track" | "minidiv" | "duel" | "tournament" | "icpc";
   joinCode: string;
   startsAt: string;
   endsAt: string;
   strictMode?: boolean;
   disableUpload: boolean;
+  restrictions?: Partial<IdeContestRestrictions>;
 };
 
 export type ContestSnapshotPayload = {

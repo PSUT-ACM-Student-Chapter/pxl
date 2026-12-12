@@ -1,9 +1,10 @@
-import { asc, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcTeams } from "@/db";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, hasProblemStatement } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { areIcpcStatementsOpen, resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
-import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
+import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 // In-memory throttle: update icpc_teams.last_seen_at at most once per 60s per team.
@@ -97,16 +98,43 @@ export async function GET(
         .filter((s) => s.team_id === actor.domjudgeTeamId)
         .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
 
+      const teamSubIds = teamSubs.map((s) => s.id);
+      const manualRows =
+        contest.judgingMode === "auto_manual" && teamSubIds.length > 0
+          ? await db
+              .select({
+                domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+                verdict: icpcSubmissionReviews.verdict,
+              })
+              .from(icpcSubmissionReviews)
+              .where(
+                and(
+                  eq(icpcSubmissionReviews.contestId, contest.id),
+                  inArray(icpcSubmissionReviews.domjudgeSubmissionId, teamSubIds),
+                ),
+              )
+          : [];
+      const manualBySub = new Map<string, IcpcManualVerdict>(
+        manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]),
+      );
+
       // Aggregate per-problem verdicts across ALL team submissions before slicing display list to 50.
       for (const s of teamSubs) {
         const p = probByDjId.get(s.problem_id);
         const pid = p?.id ?? s.problem_id;
         const prev = problemVerdicts[pid];
         if (prev === "AC") continue;
-        const v = (latestJudgementBySub.get(s.id)?.verdict ?? "PENDING").toUpperCase();
+        const v = resolveEffectiveVerdict(
+          contest.judgingMode,
+          latestJudgementBySub.get(s.id)?.verdict,
+          manualBySub.get(s.id),
+        );
         if (v === "AC") problemVerdicts[pid] = "AC";
-        else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") problemVerdicts[pid] = "PENDING";
-        else if (!prev) problemVerdicts[pid] = "ATTEMPTED";
+        else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW") {
+          problemVerdicts[pid] = "PENDING";
+        } else if (!prev) {
+          problemVerdicts[pid] = "ATTEMPTED";
+        }
       }
 
       submissions = teamSubs
@@ -115,13 +143,14 @@ export async function GET(
         .map((s) => {
           const p = probByDjId.get(s.problem_id);
           const j = latestJudgementBySub.get(s.id);
+          const verdict = resolveEffectiveVerdict(contest.judgingMode, j?.verdict, manualBySub.get(s.id));
           return {
             id: s.id,
             problemId: p?.id ?? s.problem_id,
             problemLetter: p?.letter ?? "?",
             language: s.language_id,
-            verdict: j?.verdict ?? "PENDING",
-            maxRunTimeMs: j?.maxRunTimeMs ?? null,
+            verdict,
+            maxRunTimeMs: verdict === "AWAITING_REVIEW" ? null : (j?.maxRunTimeMs ?? null),
             contestTime: s.contest_time,
             time: s.time,
           };
@@ -142,6 +171,9 @@ export async function GET(
       status: contest.status,
       isFrozen: contest.isFrozen,
       idePolicy: contest.idePolicy,
+      ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
+      judgingMode: contest.judgingMode,
+      blockPostAcSubmissions: contest.blockPostAcSubmissions,
       submissionCooldownSec: contest.submissionCooldownSec,
       announcements: contest.announcements ?? [],
       startsAt: contest.startsAt.toISOString(),
