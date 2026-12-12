@@ -226,7 +226,10 @@ async function sendOne(
  * Push a notification to every subscribed device for `userIds`.
  * Automatically prunes expired (404/410) subscriptions. Never throws.
  */
-export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayload): Promise<{ sent: number; failed: number }> {
+export async function sendWebPushToUsers(
+  userIds: string[],
+  payload: WebPushPayload & { notificationIdsByUser?: ReadonlyMap<string, string> },
+): Promise<{ sent: number; failed: number }> {
   const pubKey = vapidPublicKey();
   const privKey = vapidPrivateKey();
   if (!pubKey || !privKey || !userIds.length) return { sent: 0, failed: 0 };
@@ -235,6 +238,7 @@ export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayl
     const subs = await db
       .select({
         id: pushSubscriptions.id,
+        userId: pushSubscriptions.userId,
         endpoint: pushSubscriptions.endpoint,
         p256dh: pushSubscriptions.p256dh,
         auth: pushSubscriptions.auth,
@@ -246,15 +250,25 @@ export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayl
 
     const keyObj = buildVapidKeyObject(pubKey, privKey);
     const urgent = Boolean(payload.requireInteraction);
-    const bodyJson = Buffer.from(
-      JSON.stringify({
-        title: payload.title.slice(0, 120),
-        body: payload.body.slice(0, 300),
-        url: safePushUrl(payload.url),
-        tag: (payload.tag ?? "pxl-arena").slice(0, 64),
-        ...(urgent ? { requireInteraction: true } : {}),
-      }),
-    );
+    const basePayload = {
+      title: payload.title.slice(0, 120),
+      body: payload.body.slice(0, 300),
+      url: safePushUrl(payload.url),
+      tag: (payload.tag ?? "pxl-arena").slice(0, 64),
+      ...(urgent ? { requireInteraction: true } : {}),
+    };
+    const defaultBodyJson = Buffer.from(JSON.stringify(basePayload));
+    const bodyByUserId = new Map<string, Buffer>();
+    const payloadForUser = (userId: string): Buffer => {
+      const notificationId = payload.notificationIdsByUser?.get(userId);
+      if (!notificationId) return defaultBodyJson;
+      let buf = bodyByUserId.get(userId);
+      if (!buf) {
+        buf = Buffer.from(JSON.stringify({ ...basePayload, notificationId }));
+        bodyByUserId.set(userId, buf);
+      }
+      return buf;
+    };
 
     let sent = 0;
     let failed = 0;
@@ -263,7 +277,10 @@ export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayl
     for (let i = 0; i < subs.length; i += PUSH_CONCURRENCY) {
       const chunk = subs.slice(i, i + PUSH_CONCURRENCY);
       const results = await Promise.all(
-        chunk.map(async (s) => ({ id: s.id, status: await sendOne(s, bodyJson, pubKey, privKey, keyObj, urgent) })),
+        chunk.map(async (s) => ({
+          id: s.id,
+          status: await sendOne(s, payloadForUser(s.userId), pubKey, privKey, keyObj, urgent),
+        })),
       );
       for (const r of results) {
         if (r.status === "ok") sent++;

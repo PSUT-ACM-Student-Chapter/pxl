@@ -129,6 +129,35 @@ function sanitizeStatementImages(
   return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
+const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"] as const;
+
+function resolveStatementImage(
+  rawPath: string,
+  safeImages: Record<string, string> | undefined,
+): { src: string; alt: string } | null {
+  if (!safeImages) return null;
+  const cleaned = rawPath.trim().replace(/[?#].*$/, "").replace(/^\.\/+/, "");
+  const base = cleaned.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (!base) return null;
+  if (Object.hasOwn(safeImages, base) && safeImages[base]) return { src: safeImages[base], alt: base };
+  for (const ext of IMAGE_EXTENSIONS) {
+    const candidate = `${base}${ext}`;
+    if (Object.hasOwn(safeImages, candidate) && safeImages[candidate]) {
+      return { src: safeImages[candidate], alt: candidate };
+    }
+  }
+  const stem = base.replace(/\.[a-z0-9]+$/i, "");
+  if (stem && stem !== base) {
+    for (const ext of IMAGE_EXTENSIONS) {
+      const candidate = `${stem}${ext}`;
+      if (Object.hasOwn(safeImages, candidate) && safeImages[candidate]) {
+        return { src: safeImages[candidate], alt: candidate };
+      }
+    }
+  }
+  return null;
+}
+
 function readBraceGroup(str: string, openIdx: number): { content: string; endIdx: number } | null {
   if (str[openIdx] !== "{") return null;
   let depth = 0;
@@ -294,11 +323,10 @@ export function renderStatementLatexToHtml(
   s = s.replace(/(^|[^\\])\$([^$\n]+?)\$/g, (_, lead: string, m: string) => `${lead}${pushMath(m, false)}`);
 
   s = s.replace(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/g, (_, rawPath: string) => {
-    const base = rawPath.trim().split("/").pop()?.toLowerCase() ?? "";
-    const src = safeImages?.[base];
-    if (!src) return `<span class="font-mono text-xs opacity-60">[image: ${rawPath.trim()}]</span>`;
+    const resolved = resolveStatementImage(rawPath, safeImages);
+    if (!resolved) return `<span class="font-mono text-xs opacity-60">[image: ${rawPath.trim()}]</span>`;
     return pushSlot(
-      `<div class="my-3 flex justify-center"><img src="${src}" alt="${escapeHtml(base)}" class="max-h-80 max-w-full border border-current/20" /></div>`,
+      `<div class="my-3 flex justify-center"><img src="${resolved.src}" alt="${escapeHtml(resolved.alt)}" class="max-h-80 max-w-full border border-current/20" /></div>`,
     );
   });
 

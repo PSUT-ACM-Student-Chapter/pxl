@@ -84,6 +84,7 @@ export async function getEffectiveContestState(
   const startsAtMs = contest.startsAt.getTime();
   const endsAtMs = contest.endsAt.getTime();
   const status = resolveIcpcContestStatus(contest.status, startsAtMs, endsAtMs, nowMs);
+
   const statementsOpen = areIcpcStatementsOpen(status, startsAtMs, endsAtMs, nowMs);
   const isRunningWindow = status === "running" && statementsOpen;
 
@@ -352,18 +353,18 @@ export async function computeContestResolverData(
     };
   }
 
-  const freezeCutoffMs = effective.effectiveFreezeCutoffMs ?? effective.freezeStartsAtMs;
-  const frozenComputed = computeContestScoreboard({
-    submissions: inputs.submissions,
-    verdicts: inputs.verdicts,
-    problems: inputs.problems,
-    teams: inputs.teams,
-    contestStartsAtMs: effective.startsAtMs,
-    contestEndsAtMs: effective.endsAtMs,
-    freezeCutoffMs,
-    publicOnly: true,
-    actorTeamId: null,
-  });
+  // Strictly anchor the resolver to the actual blind-hour start (never epoch 0 or pre-blind-hour submissions).
+  // If freezeMinutesBeforeEnd === 0, only use manualFrozenAt if an admin manually froze during the contest.
+  const manualFrozenMs = effective.blindHourPolicy.manualFrozenAt
+    ? Date.parse(effective.blindHourPolicy.manualFrozenAt)
+    : Number.NaN;
+  const freezeCutoffMs =
+    effective.freezeStartsAtMs !== null
+      ? effective.freezeStartsAtMs
+      : Number.isFinite(manualFrozenMs) && manualFrozenMs > effective.startsAtMs && manualFrozenMs < effective.endsAtMs
+        ? manualFrozenMs
+        : null;
+
   const finalComputed = computeContestScoreboard({
     submissions: inputs.submissions,
     verdicts: inputs.verdicts,
@@ -375,6 +376,49 @@ export async function computeContestResolverData(
     publicOnly: true,
     actorTeamId: null,
   });
+
+  // Track which (teamId, problemLetter) pairs actually have submissions during the frozen blind hour
+  const blindHourCells = new Set<string>();
+  if (freezeCutoffMs !== null) {
+    const teamIdByDjId = new Map(
+      inputs.teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t.id]),
+    );
+    const letterByDjId = new Map(
+      inputs.problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p.letter]),
+    );
+    for (const sub of inputs.submissions) {
+      const subMs = Date.parse(sub.timeIso);
+      if (!Number.isFinite(subMs) || subMs < freezeCutoffMs || subMs >= effective.endsAtMs) continue;
+      const tId = teamIdByDjId.get(sub.teamDjId);
+      const letter = letterByDjId.get(sub.problemDjId);
+      if (tId && letter) blindHourCells.add(`${tId}:${letter}`);
+    }
+  }
+
+  const frozenComputed =
+    freezeCutoffMs === null
+      ? finalComputed.map((row) => ({
+          ...row,
+          problems: row.problems.map((c) => ({ ...c, pending: 0 })),
+        }))
+      : computeContestScoreboard({
+          submissions: inputs.submissions,
+          verdicts: inputs.verdicts,
+          problems: inputs.problems,
+          teams: inputs.teams,
+          contestStartsAtMs: effective.startsAtMs,
+          contestEndsAtMs: effective.endsAtMs,
+          freezeCutoffMs,
+          publicOnly: true,
+          actorTeamId: null,
+        }).map((row) => ({
+          ...row,
+          problems: row.problems.map((c) =>
+            c.pending > 0 && !blindHourCells.has(`${row.teamId}:${c.letter}`)
+              ? { ...c, pending: 0 }
+              : c,
+          ),
+        }));
 
   const attachCategory = (rows: ComputedScoreboardRow[]) =>
     rows.map((r) => ({
