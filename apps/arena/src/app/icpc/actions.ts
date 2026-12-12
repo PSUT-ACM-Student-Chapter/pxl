@@ -106,6 +106,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const idePolicy = formData.get("idePolicy") === "open_ide" ? "open_ide" : "strict_ide";
   const judgingMode = formData.get("judgingMode") === "auto_manual" ? "auto_manual" : "auto";
   const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
+  const showSubmissionDetails = formData.get("showSubmissionDetails") === "on";
 
   if (!title || !slug) return { ok: false, error: "Title and valid slug are required." };
   const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
@@ -147,6 +148,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
       idePolicy,
       judgingMode,
       blockPostAcSubmissions,
+      showSubmissionDetails,
       createdBy: user.id,
     });
     invalidateIcpcCache();
@@ -262,6 +264,7 @@ const ContestSettingsPatchSchema = z.object({
     .optional(),
   judgingMode: z.enum(["auto", "auto_manual"]).optional(),
   blockPostAcSubmissions: z.boolean().optional(),
+  showSubmissionDetails: z.boolean().optional(),
   domjudgeContestId: z.string().trim().max(80).nullable().optional(),
   balloonRules: z
     .object({
@@ -295,6 +298,7 @@ export async function updateIcpcContestSettingsAction(
     ideRestrictions?: IdeContestRestrictions;
     judgingMode?: "auto" | "auto_manual";
     blockPostAcSubmissions?: boolean;
+    showSubmissionDetails?: boolean;
     domjudgeContestId?: string | null;
     balloonRules?: IcpcBalloonRules;
     submissionCooldownSec?: number;
@@ -395,6 +399,7 @@ export async function updateIcpcContestSettingsAction(
         ...(nextIdeRestrictions !== undefined ? { ideRestrictions: nextIdeRestrictions } : {}),
         ...(clean.judgingMode !== undefined ? { judgingMode: clean.judgingMode } : {}),
         ...(clean.blockPostAcSubmissions !== undefined ? { blockPostAcSubmissions: clean.blockPostAcSubmissions } : {}),
+        ...(clean.showSubmissionDetails !== undefined ? { showSubmissionDetails: clean.showSubmissionDetails } : {}),
         ...(clean.domjudgeContestId !== undefined ? { domjudgeContestId: clean.domjudgeContestId || null } : {}),
         ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
         ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),

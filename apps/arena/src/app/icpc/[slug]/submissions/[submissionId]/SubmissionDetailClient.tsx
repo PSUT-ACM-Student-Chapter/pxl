@@ -1,0 +1,643 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  runSubmissionOnTestcaseAction,
+  submitManualVerdictAction,
+  type TestcaseRunOutput,
+} from "../../judge/actions";
+import { formatDeskLabel } from "@/lib/icpc-ops-alerts";
+import { MANUAL_VERDICTS, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import type { SubmissionDetailPayload } from "@/lib/icpc-submission-policy";
+
+function verdictTone(verdict: string): string {
+  const v = verdict.toUpperCase();
+  if (v === "AC") return "border-emerald-700 bg-emerald-600 text-white";
+  if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") {
+    return "border-sky bg-sky/25 text-ink";
+  }
+  if (v === "AWAITING_REVIEW") return "border-amber bg-amber text-navy";
+  if (v === "CE") return "border-amber bg-amber/25 text-ink";
+  return "border-signal bg-signal text-white";
+}
+
+function runPillTone(verdict: string, selected: boolean): string {
+  const v = verdict.toUpperCase();
+  const ring = selected ? " ring-2 ring-acm ring-offset-1 ring-offset-paper" : "";
+  if (v === "AC") {
+    return `border-emerald-600/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300${ring}`;
+  }
+  if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") {
+    return `border-sky/70 bg-sky/15 text-ink${ring}`;
+  }
+  return `border-signal bg-signal/15 text-signal font-bold${ring}`;
+}
+
+function formatMemory(kb: number | null): string {
+  if (kb == null || kb <= 0) return "—";
+  if (kb >= 1024) return `${(kb / 1024).toFixed(1)} MB`;
+  return `${kb} KB`;
+}
+
+export function SubmissionDetailClient({
+  initialData,
+}: {
+  initialData: SubmissionDetailPayload;
+}) {
+  const [data, setData] = useState<SubmissionDetailPayload>(initialData);
+  const [selectedOrdinal, setSelectedOrdinal] = useState<number | null>(
+    initialData.firstFailingOrdinal ??
+      initialData.runs[0]?.ordinal ??
+      initialData.testcases[0]?.ordinal ??
+      null,
+  );
+  const [activeFileIdx, setActiveFileIdx] = useState(0);
+  const [copied, setCopied] = useState(false);
+
+  // Staff-only sandbox run & manual review state
+  const [runOutputsByOrdinal, setRunOutputsByOrdinal] = useState<Record<number, TestcaseRunOutput>>({});
+  const [runningOrdinal, setRunningOrdinal] = useState<number | null>(null);
+  const [manualNote, setManualNote] = useState(initialData.manualReview?.note ?? "");
+  const [savingVerdict, setSavingVerdict] = useState(false);
+  const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const isStaff = data.scope === "staff";
+  const isHybrid = data.judgingMode === "auto_manual";
+  const isUnreviewedHybrid = !isStaff && isHybrid && !data.manualReview;
+
+  const tcByOrdinal = useMemo(
+    () => new Map(data.testcases.map((tc) => [tc.ordinal, tc])),
+    [data.testcases],
+  );
+
+  const runItems = useMemo(() => {
+    if (isUnreviewedHybrid) return [];
+    if (data.runs.length > 0) return data.runs;
+    // Fallback to known testcases when DOMjudge has no per-run rows yet (e.g. CE)
+    return data.testcases.map((tc) => ({
+      id: `tc-${tc.ordinal}`,
+      ordinal: tc.ordinal,
+      verdict: data.verdict === "CE" ? "CE" : "PENDING",
+      runTimeMs: null,
+      memoryKb: null,
+      isSample: tc.group === "sample",
+    }));
+  }, [isUnreviewedHybrid, data.runs, data.testcases, data.verdict]);
+
+  const selectedRun = runItems.find((r) => r.ordinal === selectedOrdinal) ?? null;
+  const selectedTc = selectedOrdinal != null ? (tcByOrdinal.get(selectedOrdinal) ?? null) : null;
+  const activeRunOut = selectedOrdinal != null ? (runOutputsByOrdinal[selectedOrdinal] ?? null) : null;
+  const activeFile = data.files[activeFileIdx] ?? data.files[0] ?? null;
+
+  const autoConfirmable =
+    data.autoVerdict && MANUAL_VERDICTS.includes(data.autoVerdict as IcpcManualVerdict)
+      ? (data.autoVerdict as IcpcManualVerdict)
+      : null;
+  const desk = isStaff ? formatDeskLabel(data.team.lab, data.team.seat) : null;
+
+  async function handleRunSandbox(ordinal: number) {
+    if (!data.canRunSandbox) return;
+    setRunningOrdinal(ordinal);
+    try {
+      const res = await runSubmissionOnTestcaseAction(data.contestSlug, data.submissionId, ordinal);
+      if (res.ok) {
+        setRunOutputsByOrdinal((prev) => ({ ...prev, [ordinal]: res.data }));
+      } else {
+        setRunOutputsByOrdinal((prev) => ({
+          ...prev,
+          [ordinal]: {
+            ordinal,
+            ok: false,
+            verdict: "ERROR",
+            stdout: "",
+            stderr: "",
+            compileOutput: "",
+            runtimeMs: null,
+            truncated: false,
+            error: res.error,
+          },
+        }));
+      }
+    } finally {
+      setRunningOrdinal(null);
+    }
+  }
+
+  async function handleManualVerdict(verdict: IcpcManualVerdict) {
+    if (!data.canReview) return;
+    setSavingVerdict(true);
+    setFlash(null);
+    try {
+      const res = await submitManualVerdictAction(data.contestSlug, {
+        submissionId: data.submissionId,
+        verdict,
+        note: manualNote.trim() || null,
+      });
+      if (res.ok) {
+        setFlash({ ok: true, text: res.message });
+        setData((prev) => ({
+          ...prev,
+          verdict: res.review.verdict,
+          manualReview: res.review,
+        }));
+      } else {
+        setFlash({ ok: false, text: res.error });
+      }
+    } finally {
+      setSavingVerdict(false);
+    }
+  }
+
+  async function handleCopyCode() {
+    if (!activeFile) return;
+    try {
+      await navigator.clipboard.writeText(activeFile.source);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Header Bar */}
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`border-2 px-2.5 py-0.5 font-mono text-xs font-black uppercase ${verdictTone(data.verdict)}`}>
+              {data.verdict === "AWAITING_REVIEW" ? "AWAITING JUDGE REVIEW" : data.verdict}
+            </span>
+            <span className="border border-line/40 bg-panel px-2 py-0.5 font-mono text-xs font-bold text-title">
+              SUBMISSION #{data.submissionId}
+            </span>
+            <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs">
+              Problem {data.problem.letter}
+            </span>
+            {data.language && (
+              <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs uppercase">
+                {data.language}
+              </span>
+            )}
+            {isStaff && (
+              <span className="border border-acm bg-acm/15 px-2 py-0.5 font-mono text-[11px] font-bold text-acm">
+                STAFF VIEW
+              </span>
+            )}
+          </div>
+          <h1 className="font-pixel text-base text-title sm:text-lg">
+            {data.problem.letter}. {data.problem.title}
+          </h1>
+          <p className="font-term text-sm text-ink/75">
+            {data.contestTitle} · Team: <strong>{data.team.name}</strong>
+            {desk ? ` (${desk})` : ""}
+            {data.contestTime ? ` · Contest time ${data.contestTime}` : ""}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={isStaff ? `/icpc/${data.contestSlug}/judge` : `/icpc/${data.contestSlug}`}
+            className="btn btn-ghost text-xs"
+          >
+            ← {isStaff ? "JUDGE CONSOLE" : "CONTEST HUB"}
+          </Link>
+        </div>
+      </div>
+
+      {flash && (
+        <div
+          className={`border-2 px-4 py-2.5 font-mono text-xs font-bold ${
+            flash.ok ? "border-emerald-600 bg-emerald-500/15 text-ink" : "border-signal bg-signal/15 text-signal"
+          }`}
+        >
+          {flash.text}
+        </div>
+      )}
+
+      {/* Key Metrics Strip */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="border-2 border-line/40 bg-panel px-4 py-3">
+          <p className="font-mono text-[10px] uppercase text-ink/65">Final Verdict</p>
+          <p className="mt-1 font-mono text-lg font-black text-title">
+            {data.verdict === "AWAITING_REVIEW" ? "AWAITING REVIEW" : data.verdict}
+          </p>
+          {isStaff && isHybrid && data.autoVerdict && (
+            <p className="font-mono text-[11px] text-ink/70">DOMjudge auto: {data.autoVerdict}</p>
+          )}
+        </div>
+
+        <div className="border-2 border-line/40 bg-panel px-4 py-3">
+          <p className="font-mono text-[10px] uppercase text-ink/65">Max Time</p>
+          <p className="mt-1 font-mono text-lg font-black text-title">
+            {data.maxRunTimeMs != null ? `${data.maxRunTimeMs} ms` : "—"}
+          </p>
+          <p className="font-mono text-[11px] text-ink/70">
+            Limit: {data.problem.timeLimitMs != null ? `${data.problem.timeLimitMs} ms` : "—"}
+          </p>
+        </div>
+
+        <div className="border-2 border-line/40 bg-panel px-4 py-3">
+          <p className="font-mono text-[10px] uppercase text-ink/65">Peak Memory</p>
+          <p className="mt-1 font-mono text-lg font-black text-title">{formatMemory(data.maxMemoryKb)}</p>
+          <p className="font-mono text-[11px] text-ink/70">
+            Limit: {data.problem.memoryLimitMb != null ? `${data.problem.memoryLimitMb} MB` : "—"}
+          </p>
+        </div>
+
+        <div className="border-2 border-line/40 bg-panel px-4 py-3">
+          <p className="font-mono text-[10px] uppercase text-ink/65">Test Cases</p>
+          <p className="mt-1 font-mono text-lg font-black text-title">
+            {data.totalTestCount > 0 ? `${data.passedCount} / ${data.totalTestCount} AC` : "—"}
+          </p>
+          <p className="font-mono text-[11px] text-ink/70">
+            {data.firstFailingOrdinal != null
+              ? `First failing: Test #${data.firstFailingOrdinal}`
+              : data.verdict === "AC"
+                ? "All executed tests passed"
+                : data.verdict === "AWAITING_REVIEW"
+                  ? "Pending judge review"
+                  : "No failing test recorded"}
+          </p>
+        </div>
+      </div>
+
+      {/* Staff Manual Verdict Bar (Hybrid Judging Mode — requires icpc.judge) */}
+      {data.canReview && isHybrid && (
+        <div className="border-2 border-amber bg-amber/10 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-mono text-xs font-black uppercase text-title">
+                HYBRID MANUAL VERDICT
+              </p>
+              <p className="font-term text-sm text-ink/75">
+                {data.manualReview
+                  ? `Reviewed as ${data.manualReview.verdict} by ${data.manualReview.reviewedByName ?? "Judge"}`
+                  : "Confirm DOMjudge's auto-verdict or override it below."}
+              </p>
+            </div>
+            {autoConfirmable && (
+              <button
+                type="button"
+                disabled={savingVerdict}
+                onClick={() => void handleManualVerdict(autoConfirmable)}
+                className="btn btn-primary text-xs"
+              >
+                ✓ CONFIRM {autoConfirmable}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {MANUAL_VERDICTS.map((v) => (
+              <button
+                key={v}
+                type="button"
+                disabled={savingVerdict}
+                onClick={() => void handleManualVerdict(v)}
+                className={`border-2 px-3 py-1 font-mono text-xs font-bold transition ${
+                  data.manualReview?.verdict === v
+                    ? "border-line bg-acm text-white"
+                    : "border-line/50 bg-surface text-ink hover:border-line"
+                }`}
+              >
+                {v}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            value={manualNote}
+            onChange={(e) => setManualNote(e.target.value)}
+            maxLength={500}
+            placeholder="Optional judge note (visible on review record)…"
+            className="w-full border-2 border-line/60 bg-paper px-3 py-1.5 font-term text-sm"
+          />
+        </div>
+      )}
+
+      {/* Judge Note Banner (if reviewed) */}
+      {data.manualReview?.note && !isStaff && (
+        <div className="border-2 border-acm/60 bg-acm/10 px-4 py-3 font-term text-sm">
+          <span className="font-mono text-xs font-bold uppercase text-acm mr-2">JUDGE NOTE:</span>
+          {data.manualReview.note}
+        </div>
+      )}
+
+      {/* Compiler Output */}
+      {data.compileOutput && (
+        <div className="border-2 border-amber bg-panel p-4 space-y-2">
+          <p className="font-mono text-xs font-bold uppercase text-title">Compiler Output</p>
+          <pre className="max-h-60 overflow-auto border border-line/40 bg-console p-3 font-mono text-xs text-paper whitespace-pre-wrap">
+            {data.compileOutput}
+          </pre>
+        </div>
+      )}
+
+      {/* Main Split: Testcases + Source Code */}
+      <div className="grid gap-5 lg:grid-cols-12">
+        {/* Testcase Runs & Inspector */}
+        <div className="lg:col-span-5 border-2 border-line bg-panel p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-mono text-xs font-black uppercase text-title">
+              Test Cases ({runItems.length})
+            </h2>
+            {!data.canSeeSecretTestcases && (
+              <span className="font-mono text-[10px] text-ink/65">
+                Sample I/O only · Hidden tests locked
+              </span>
+            )}
+          </div>
+
+          {isUnreviewedHybrid ? (
+            <p className="font-term text-sm text-ink/75">
+              This submission is awaiting judge review. Per-testcase results will appear once a judge finalizes the verdict.
+            </p>
+          ) : runItems.length === 0 ? (
+            <p className="font-term text-sm text-ink/70">No per-testcase run data recorded yet.</p>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {runItems.map((item) => {
+                  const isSel = selectedOrdinal === item.ordinal;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSelectedOrdinal(item.ordinal)}
+                      className={`border px-2 py-1 font-mono text-[11px] transition ${runPillTone(item.verdict, isSel)}`}
+                    >
+                      #{item.ordinal}
+                      {item.isSample ? " ★" : ""} {item.verdict}
+                      {item.runTimeMs != null ? ` · ${item.runTimeMs}ms` : ""}
+                      {item.memoryKb != null ? ` · ${formatMemory(item.memoryKb)}` : ""}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedRun && (
+                <div className="border-t border-line/30 pt-3 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-mono text-xs">
+                      <strong>Test #{selectedRun.ordinal}</strong>
+                      {selectedRun.isSample && (
+                        <span className="ml-1.5 border border-acm/60 bg-acm/10 px-1.5 py-0.5 text-[10px] font-bold text-acm">
+                          SAMPLE
+                        </span>
+                      )}
+                      <span className="ml-2 font-bold">{selectedRun.verdict}</span>
+                      {selectedRun.runTimeMs != null && (
+                        <span className="ml-2 text-ink/75">{selectedRun.runTimeMs} ms</span>
+                      )}
+                      {selectedRun.memoryKb != null && (
+                        <span className="ml-2 text-ink/75">{formatMemory(selectedRun.memoryKb)}</span>
+                      )}
+                    </div>
+
+                    {data.canRunSandbox && selectedTc && (
+                      <button
+                        type="button"
+                        disabled={runningOrdinal === selectedRun.ordinal}
+                        onClick={() => void handleRunSandbox(selectedRun.ordinal)}
+                        className="btn btn-primary text-[11px] py-1 px-2.5"
+                      >
+                        {runningOrdinal === selectedRun.ordinal ? "RUNNING…" : "▶ RUN IN SANDBOX"}
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedTc ? (
+                    <div className="space-y-2.5">
+                      <div>
+                        <p className="font-mono text-[10px] font-bold uppercase text-ink/70">
+                          Input ({selectedTc.name})
+                        </p>
+                        <pre className="mt-1 max-h-40 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                          {selectedTc.input || "(empty)"}
+                        </pre>
+                      </div>
+                      <div>
+                        <p className="font-mono text-[10px] font-bold uppercase text-ink/70">
+                          Expected Output
+                        </p>
+                        <pre className="mt-1 max-h-40 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                          {selectedTc.expectedOutput || "(empty)"}
+                        </pre>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="border border-line/35 bg-surface px-3 py-2.5 font-term text-sm text-ink/75">
+                      {data.canSeeSecretTestcases
+                        ? "Testcase I/O preview is unavailable (problem package ZIP not cached on disk)."
+                        : "🔒 Hidden testcase — only sample testcase inputs and expected outputs are visible to contestants."}
+                    </div>
+                  )}
+
+                  {/* Staff Sandbox Output */}
+                  {data.canRunSandbox && activeRunOut && (
+                    <div className="border-2 border-line/50 bg-surface p-3 space-y-2">
+                      <div className="flex items-center justify-between font-mono text-[11px]">
+                        <strong>Sandbox Output ({activeRunOut.verdict})</strong>
+                        {activeRunOut.runtimeMs != null && <span>{activeRunOut.runtimeMs} ms</span>}
+                      </div>
+                      {activeRunOut.error && (
+                        <p className="font-mono text-xs text-signal">{activeRunOut.error}</p>
+                      )}
+                      {activeRunOut.compileOutput && (
+                        <pre className="max-h-32 overflow-auto border border-amber bg-console p-2 font-mono text-[11px] text-amber whitespace-pre-wrap">
+                          {activeRunOut.compileOutput}
+                        </pre>
+                      )}
+                      {activeRunOut.stdout && (
+                        <div>
+                          <p className="font-mono text-[10px] uppercase text-ink/65">Stdout</p>
+                          <pre className="max-h-36 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                            {activeRunOut.stdout}
+                          </pre>
+                        </div>
+                      )}
+                      {activeRunOut.stderr && (
+                        <div>
+                          <p className="font-mono text-[10px] uppercase text-signal">Stderr</p>
+                          <pre className="max-h-28 overflow-auto border border-signal/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                            {activeRunOut.stderr}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Source Code Viewer */}
+        <div className="lg:col-span-7 border-2 border-line bg-panel p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h2 className="font-mono text-xs font-black uppercase text-title mr-2">Source Code</h2>
+              {data.files.map((f, idx) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setActiveFileIdx(idx)}
+                  className={`border px-2 py-0.5 font-mono text-[11px] ${
+                    idx === activeFileIdx
+                      ? "border-line bg-acm text-white font-bold"
+                      : "border-line/40 bg-surface text-ink/80 hover:border-line"
+                  }`}
+                >
+                  {f.filename}
+                </button>
+              ))}
+            </div>
+            {activeFile && (
+              <button type="button" onClick={() => void handleCopyCode()} className="btn btn-ghost text-xs py-1">
+                {copied ? "✓ COPIED" : "📋 COPY CODE"}
+              </button>
+            )}
+          </div>
+
+          {activeFile ? (
+            <div className="max-h-[70vh] overflow-auto border-2 border-line/60 bg-console text-paper">
+              <table className="w-full border-collapse font-mono text-xs leading-relaxed">
+                <tbody>
+                  {activeFile.source.split("\n").map((line, i) => (
+                    <tr key={i} className="hover:bg-white/5">
+                      <td className="select-none border-r border-white/10 px-2.5 py-0 text-right text-paper/40 w-10 align-top">
+                        {i + 1}
+                      </td>
+                      <td className="px-3 py-0 whitespace-pre">{line}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="font-term text-sm text-ink/70">No source files available for this submission.</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Fallback loader when a standalone PXL IDE team opens a submission detail tab
+ * without an Arena cookie. Reads `#icpc-token=...` from the URL hash (never sent to
+ * servers/referrers), scrubs the hash immediately, and fetches the submission via Bearer auth.
+ */
+export function SubmissionTokenLoader({
+  slug,
+  shortCode,
+  submissionId,
+}: {
+  slug: string;
+  shortCode: string;
+  submissionId: string;
+}) {
+  const [state, setState] = useState<
+    | { status: "checking" }
+    | { status: "loaded"; data: SubmissionDetailPayload }
+    | { status: "unauth" }
+    | { status: "error"; message: string }
+  >({ status: "checking" });
+
+  useEffect(() => {
+    let cancelled = false;
+    const rawHash = window.location.hash.replace(/^#/, "");
+    const params = new URLSearchParams(rawHash);
+    const token = params.get("icpc-token")?.trim() || null;
+
+    if (!token) {
+      const t = setTimeout(() => {
+        if (!cancelled) setState({ status: "unauth" });
+      }, 0);
+      return () => {
+        cancelled = true;
+        clearTimeout(t);
+      };
+    }
+
+    // Scrub the token from the address bar & browser history immediately.
+    try {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    } catch {
+      // ignore history errors
+    }
+
+    fetch(`/api/icpc/${encodeURIComponent(slug)}/submissions/${encodeURIComponent(submissionId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          data?: SubmissionDetailPayload;
+          error?: string;
+        };
+        if (cancelled) return;
+        if (res.ok && json.ok && json.data) {
+          setState({ status: "loaded", data: json.data });
+        } else if (res.status === 401) {
+          setState({ status: "unauth" });
+        } else {
+          setState({ status: "error", message: json.error || "Could not load submission details." });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setState({ status: "error", message: "Network error loading submission details." });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, submissionId]);
+
+  if (state.status === "loaded") {
+    return <SubmissionDetailClient initialData={state.data} />;
+  }
+
+  if (state.status === "checking") {
+    return (
+      <div className="mx-auto max-w-xl border-2 border-line bg-panel p-8 text-center">
+        <p className="font-mono text-xs text-ink/75">Loading submission #{submissionId}…</p>
+      </div>
+    );
+  }
+
+  if (state.status === "error") {
+    return (
+      <div className="mx-auto max-w-xl border-2 border-line bg-panel p-8 text-center space-y-4">
+        <p className="font-pixel text-sm text-signal">SUBMISSION UNAVAILABLE</p>
+        <p className="font-term text-base text-ink/80">{state.message}</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Link href={`/icpc/${slug}`} className="btn btn-primary text-xs">
+            ← CONTEST HUB
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-xl border-2 border-line bg-panel p-8 text-center space-y-4">
+      <p className="font-pixel text-sm text-title">SIGN IN TO VIEW SUBMISSION</p>
+      <p className="font-term text-base text-ink/75">
+        Sign in with your team credentials or Arena judge account to inspect submission #{submissionId}.
+      </p>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Link href={`/c/${shortCode}`} className="btn btn-primary text-xs">
+          TEAM LOGIN
+        </Link>
+        <Link href={`/icpc/${slug}`} className="btn btn-ghost text-xs">
+          CONTEST HUB
+        </Link>
+      </div>
+    </div>
+  );
+}
