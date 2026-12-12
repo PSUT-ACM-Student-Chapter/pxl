@@ -7,6 +7,7 @@ import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
+import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { AdminLiveBar } from "./AdminLiveBar";
 import {
   createDomjudgeContestAction,
@@ -582,6 +583,7 @@ export function AdminContestStudio({
   const [selectedFormId, setSelectedFormId] = useState(availableForms[0]?.id ?? "");
   const [teamQuery, setTeamQuery] = useState("");
   const [revealPasscodes, setRevealPasscodes] = useState(false);
+  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
 
   const selectedForm = availableForms.find((f) => f.id === selectedFormId);
   const filteredTeams = teamQuery.trim()
@@ -591,7 +593,13 @@ export function AdminContestStudio({
           t.name.toLowerCase().includes(q) ||
           t.loginUsername.toLowerCase().includes(q) ||
           (t.lab ?? "").toLowerCase().includes(q) ||
-          (t.seat ?? "").toLowerCase().includes(q)
+          (t.seat ?? "").toLowerCase().includes(q) ||
+          (t.affiliation ?? "").toLowerCase().includes(q) ||
+          t.members.some(
+            (m) =>
+              m.displayName.toLowerCase().includes(q) ||
+              (m.email ?? "").toLowerCase().includes(q),
+          )
         );
       })
     : teams;
@@ -2923,7 +2931,12 @@ export function AdminContestStudio({
 
           {/* Live Lab Check-In Desk Grid */}
           {teams.length > 0 && (
-            <LabCheckInGrid teams={teams} serverNowMs={serverNowMs} onRefresh={() => router.refresh()} />
+            <LabCheckInGrid
+              teams={teams}
+              serverNowMs={serverNowMs}
+              onRefresh={() => router.refresh()}
+              onSelectTeam={setSelectedTeamId}
+            />
           )}
 
           {/* Roster Table */}
@@ -2963,8 +2976,8 @@ export function AdminContestStudio({
                 <input
                   value={teamQuery}
                   onChange={(e) => setTeamQuery(e.target.value)}
-                  placeholder="Search team, username, lab, seat…"
-                  className="min-w-48 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
+                  placeholder="Search team, member name, email, username, lab, seat…"
+                  className="min-w-56 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
                 />
                 <button
                   type="button"
@@ -3010,19 +3023,40 @@ export function AdminContestStudio({
               <table className="w-full border-collapse text-left font-term text-base">
                 <thead>
                   <tr className="border-b-2 border-line/40 text-xs uppercase text-ink/70">
-                    <th className="py-2 pr-3">Team</th>
+                    <th className="py-2 pr-3">Team &amp; Members</th>
                     <th className="py-2 pr-3">Username</th>
                     <th className="py-2 pr-3">Passcode</th>
                     <th className="py-2 pr-3">Lab / Seat</th>
-                    <th className="py-2 text-right">On-Demand Print</th>
+                    <th className="py-2 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredTeams.map((t) => (
                     <tr key={t.id} className="border-b border-line/20">
                       <td className="py-2.5 pr-3">
-                        <p className="font-semibold">{t.name}</p>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTeamId(t.id)}
+                          className="text-left font-semibold text-title hover:text-acm-dark hover:underline"
+                        >
+                          {t.name}
+                        </button>
                         {t.affiliation && <p className="text-xs text-ink/60">{t.affiliation}</p>}
+                        {t.members.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {t.members.map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => setSelectedTeamId(t.id)}
+                                title={m.email ?? m.displayName}
+                                className="border border-line/30 bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink/80 hover:border-acm hover:text-acm-dark"
+                              >
+                                👤 {m.displayName}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 pr-3 font-mono text-sm">{t.loginUsername}</td>
                       <td className="py-2.5 pr-3 font-mono text-sm">
@@ -3064,6 +3098,13 @@ export function AdminContestStudio({
                       </td>
                       <td className="py-2.5 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTeamId(t.id)}
+                            className="border border-acm/60 bg-acm/10 px-2 py-1 font-mono text-[11px] font-bold text-acm-dark hover:bg-acm hover:text-white"
+                          >
+                            DETAILS
+                          </button>
                           <Link
                             href={`/icpc/${contest.slug}/print?team=${t.id}`}
                             target="_blank"
@@ -3794,6 +3835,16 @@ export function AdminContestStudio({
           </section>
         </div>
       )}
+
+      {selectedTeamId && (
+        <IcpcTeamDetailsModal
+          key={selectedTeamId}
+          slug={contest.slug}
+          teamId={selectedTeamId}
+          onClose={() => setSelectedTeamId(null)}
+          onTeamUpdated={() => router.refresh()}
+        />
+      )}
     </div>
   );
 }
@@ -3888,28 +3939,54 @@ function LabCheckInGrid({
   teams,
   serverNowMs,
   onRefresh,
+  onSelectTeam,
 }: {
   teams: StudioTeam[];
   serverNowMs: number;
   onRefresh: () => void;
+  onSelectTeam: (teamId: string) => void;
 }) {
+  const [presenceFilter, setPresenceFilter] = useState<"all" | "missing" | "online" | "seen">("all");
+  const [labFilter, setLabFilter] = useState<string>("ALL");
+
   let onlineCount = 0;
   let seenEarlierCount = 0;
-  const byLab = new Map<string, StudioTeam[]>();
+  const allLabsSet = new Set<string>();
+  const statesByTeamId = new Map<string, { state: "online" | "seen" | "missing"; labName: string }>();
 
   for (const t of teams) {
     const seenMs = t.lastSeenAt ? Date.parse(t.lastSeenAt) : Number.NaN;
-    if (Number.isFinite(seenMs)) {
-      if (serverNowMs - seenMs <= CHECKIN_ONLINE_MS) onlineCount++;
-      else seenEarlierCount++;
-    }
+    const state: "online" | "seen" | "missing" = !Number.isFinite(seenMs)
+      ? "missing"
+      : serverNowMs - seenMs <= CHECKIN_ONLINE_MS
+        ? "online"
+        : "seen";
+    if (state === "online") onlineCount++;
+    else if (state === "seen") seenEarlierCount++;
+
     const labName = t.lab?.trim() || UNASSIGNED_LAB;
-    const list = byLab.get(labName) ?? [];
+    allLabsSet.add(labName);
+    statesByTeamId.set(t.id, { state, labName });
+  }
+
+  const effectiveLabFilter = labFilter !== "ALL" && allLabsSet.has(labFilter) ? labFilter : "ALL";
+  const byLab = new Map<string, StudioTeam[]>();
+  for (const t of teams) {
+    const meta = statesByTeamId.get(t.id)!;
+    if (presenceFilter !== "all" && meta.state !== presenceFilter) continue;
+    if (effectiveLabFilter !== "ALL" && meta.labName !== effectiveLabFilter) continue;
+    const list = byLab.get(meta.labName) ?? [];
     list.push(t);
-    byLab.set(labName, list);
+    byLab.set(meta.labName, list);
   }
 
   const notCheckedInCount = teams.length - onlineCount - seenEarlierCount;
+  const allLabs = Array.from(allLabsSet).sort((a, b) => {
+    if (a === UNASSIGNED_LAB) return 1;
+    if (b === UNASSIGNED_LAB) return -1;
+    return a.localeCompare(b, undefined, { numeric: true });
+  });
+
   const labEntries = Array.from(byLab.entries())
     .sort(([a], [b]) => {
       if (a === UNASSIGNED_LAB) return 1;
@@ -3934,75 +4011,130 @@ function LabCheckInGrid({
         <div>
           <h3 className="font-pixel text-sm text-title">LIVE LAB CHECK-IN DESK</h3>
           <p className="font-term text-sm text-ink/70">
-            Teams light up automatically as soon as their lab PC signs in to the Arena or IDE Cockpit.
+            Teams light up automatically on sign-in. Click any desk to inspect team details, submissions, and questions.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-          <span className="border border-phosphor/60 bg-phosphor/15 px-2 py-1 text-ink">
-            <span className="text-phosphor">●</span> {onlineCount} ONLINE (≤5m)
-          </span>
-          <span className="border border-amber/60 bg-amber/15 px-2 py-1 text-ink">
-            <span className="text-amber">●</span> {seenEarlierCount} SEEN EARLIER
-          </span>
-          <span className="border border-line/40 bg-surface px-2 py-1 text-ink/70">
+          <button
+            type="button"
+            onClick={() => setPresenceFilter("all")}
+            className={`border px-2 py-1 ${
+              presenceFilter === "all" ? "border-line bg-acm text-white font-bold" : "border-line/40 bg-surface text-ink"
+            }`}
+          >
+            ALL ({teams.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setPresenceFilter("online")}
+            className={`border px-2 py-1 ${
+              presenceFilter === "online"
+                ? "border-line bg-acm text-white font-bold"
+                : "border-phosphor/60 bg-phosphor/15 text-ink"
+            }`}
+          >
+            ● {onlineCount} ONLINE
+          </button>
+          <button
+            type="button"
+            onClick={() => setPresenceFilter("seen")}
+            className={`border px-2 py-1 ${
+              presenceFilter === "seen"
+                ? "border-line bg-acm text-white font-bold"
+                : "border-amber/60 bg-amber/15 text-ink"
+            }`}
+          >
+            ● {seenEarlierCount} SEEN
+          </button>
+          <button
+            type="button"
+            onClick={() => setPresenceFilter("missing")}
+            className={`border px-2 py-1 ${
+              presenceFilter === "missing"
+                ? "border-signal bg-signal text-white font-bold"
+                : "border-line/40 bg-surface text-ink/80"
+            }`}
+          >
             ○ {notCheckedInCount} NOT CHECKED IN
-          </span>
+          </button>
+          {allLabs.length > 1 && (
+            <select
+              value={effectiveLabFilter}
+              onChange={(e) => setLabFilter(e.target.value)}
+              className="border border-line/50 bg-surface px-2 py-1 font-mono text-xs"
+            >
+              <option value="ALL">All Labs</option>
+              {allLabs.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          )}
           <button type="button" onClick={onRefresh} className="btn btn-ghost text-xs">
             REFRESH
           </button>
         </div>
       </div>
 
-      <div className="space-y-4">
-        {labEntries.map(([labName, labTeams]) => (
-          <div key={labName} className="space-y-2">
-            <p className="font-mono text-xs font-bold uppercase text-ink/75">
-              {labName} ({labTeams.length})
-            </p>
-            <div className="grid gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-              {labTeams.map((t) => {
-                const seenMs = t.lastSeenAt ? Date.parse(t.lastSeenAt) : Number.NaN;
-                const state = !Number.isFinite(seenMs)
-                  ? "missing"
-                  : serverNowMs - seenMs <= CHECKIN_ONLINE_MS
-                    ? "online"
-                    : "seen";
-                const cardCls =
-                  state === "online"
-                    ? "border-phosphor/60 bg-phosphor/15"
-                    : state === "seen"
-                      ? "border-amber/60 bg-amber/15"
-                      : "border-line/30 bg-surface/60 opacity-80";
-                const dotCls =
-                  state === "online"
-                    ? "bg-phosphor"
-                    : state === "seen"
-                      ? "bg-amber"
-                      : "bg-ink/30";
-                return (
-                  <div
-                    key={t.id}
-                    className={`border-2 px-2.5 py-2 ${cardCls}`}
-                    title={
-                      Number.isFinite(seenMs)
-                        ? `${t.name} · Last seen ${new Date(seenMs).toLocaleTimeString()}`
-                        : `${t.name} · Not checked in yet`
-                    }
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-mono text-[11px] font-bold">
-                        {t.seat || "No seat"}
-                      </span>
-                      <span className={`inline-block h-2 w-2 rounded-full ${dotCls}`} />
-                    </div>
-                    <p className="truncate font-term text-sm font-semibold">{t.name}</p>
-                  </div>
-                );
-              })}
+      {labEntries.length === 0 ? (
+        <p className="py-4 text-center font-term text-sm text-ink/65">
+          No teams match this check-in filter.
+        </p>
+      ) : (
+        <div className="space-y-4">
+          {labEntries.map(([labName, labTeams]) => (
+            <div key={labName} className="space-y-2">
+              <p className="font-mono text-xs font-bold uppercase text-ink/75">
+                {labName} ({labTeams.length})
+              </p>
+              <div className="grid gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                {labTeams.map((t) => {
+                  const seenMs = t.lastSeenAt ? Date.parse(t.lastSeenAt) : Number.NaN;
+                  const state = !Number.isFinite(seenMs)
+                    ? "missing"
+                    : serverNowMs - seenMs <= CHECKIN_ONLINE_MS
+                      ? "online"
+                      : "seen";
+                  const cardCls =
+                    state === "online"
+                      ? "border-phosphor/60 bg-phosphor/15 hover:border-line"
+                      : state === "seen"
+                        ? "border-amber/60 bg-amber/15 hover:border-line"
+                        : "border-line/30 bg-surface/60 opacity-85 hover:border-line hover:opacity-100";
+                  const dotCls =
+                    state === "online"
+                      ? "bg-phosphor"
+                      : state === "seen"
+                        ? "bg-amber"
+                        : "bg-ink/30";
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onSelectTeam(t.id)}
+                      className={`border-2 px-2.5 py-2 text-left transition-colors ${cardCls}`}
+                      title={
+                        Number.isFinite(seenMs)
+                          ? `${t.name} · Last seen ${new Date(seenMs).toLocaleTimeString()} · Click for details`
+                          : `${t.name} · Not checked in yet · Click for details`
+                      }
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono text-[11px] font-bold">
+                          {t.seat || "No seat"}
+                        </span>
+                        <span className={`inline-block h-2 w-2 rounded-full ${dotCls}`} />
+                      </div>
+                      <p className="truncate font-term text-sm font-semibold">{t.name}</p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
