@@ -79,6 +79,7 @@ type StudioContest = {
   description: string;
   status: "draft" | "scheduled" | "running" | "ended" | "archived";
   isFrozen: boolean;
+  isEffectivelyFrozen?: boolean;
   idePolicy: "strict_ide" | "open_ide";
   ideRestrictions: IdeContestRestrictions;
   judgingMode: "auto" | "auto_manual";
@@ -1089,39 +1090,99 @@ export function AdminContestStudio({
     }
   }
 
+  const topModelsSummary = useMemo(() => summarizeModelSolutions(problems), [problems]);
+  const syncedProblemsCount = problems.filter((p) => Boolean(p.domjudgeProblemId)).length;
+  const syncedTeamsCount = teams.filter((t) => Boolean(t.domjudgeTeamId)).length;
+  const problemsStageReady =
+    problems.length > 0 &&
+    syncedProblemsCount === problems.length &&
+    topModelsSummary.mismatched === 0 &&
+    topModelsSummary.unranRunnable === 0;
+  const teamsStageReady = teams.length > 0 && syncedTeamsCount === teams.length;
+  const effectiveFrozen = Boolean(contest.isEffectivelyFrozen ?? contest.isFrozen);
+
+  function triggerPrimaryLifecycleCta() {
+    const nowMs = Date.now() + clockOffsetRef.current;
+    if (contest.status === "draft" || contest.status === "scheduled") {
+      jumpToStudioSection("overview", "studio-live-controls");
+      if (flowReport.launchBlockers.length > 0 || flowReport.launchWarnings.length > 0) {
+        setPendingStatusChange(null);
+        setLaunchGateOpen(true);
+      } else {
+        setLaunchGateOpen(false);
+        setPendingStatusChange({ target: "running", clickedAtMs: nowMs });
+      }
+      return;
+    }
+    if (contest.status === "running" && !effectiveFrozen) {
+      runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: true }));
+      return;
+    }
+    if (contest.status === "running" && effectiveFrozen) {
+      jumpToStudioSection("overview", "studio-live-controls");
+      setLaunchGateOpen(false);
+      setPendingStatusChange({ target: "ended", clickedAtMs: nowMs });
+      return;
+    }
+    const resolverHref = `/icpc/${encodeURIComponent(contest.slug)}/resolver`;
+    if (contest.status === "ended" && effectiveFrozen) {
+      start(async () => {
+        try {
+          const res = await updateIcpcContestSettingsAction(contest.slug, { isFrozen: false });
+          notify(res, res.ok ? { href: resolverHref, hrefLabel: "OPEN RESOLVER ↗" } : undefined);
+          if (res.ok) {
+            router.refresh();
+            window.open(resolverHref, "_blank", "noopener,noreferrer");
+          }
+        } catch (err) {
+          notify({ ok: false, error: err instanceof Error ? err.message : "Could not unfreeze scoreboard." });
+        }
+      });
+      return;
+    }
+    if (contest.status === "ended") {
+      window.open(resolverHref, "_blank", "noopener,noreferrer");
+    }
+  }
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-4">
-        <div className="space-y-1">
+    <div className="space-y-5">
+      {/* Slim Command Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3 shadow-hard">
+        <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <Link href="/icpc" className="font-term text-sm text-ink/60 hover:text-ink">
-              ← ICPC CONTESTS
+            <Link href="/icpc" className="font-mono text-xs text-ink/60 hover:text-ink">
+              ← ICPC
             </Link>
             <span className="text-ink/30">/</span>
-            <span className="font-mono text-xs uppercase border border-line/50 bg-surface px-2 py-0.5">
+            <span className="border border-line/40 bg-surface px-1.5 py-0.5 font-mono text-[11px] uppercase">
               /c/{contest.shortCode}
             </span>
             <span
-              className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${STATUS_BADGE_STYLE[contest.status]}`}
+              className={`border px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${STATUS_BADGE_STYLE[contest.status]}`}
             >
               {contest.status}
             </span>
-            {contest.isFrozen && (
-              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-ink">
-                FROZEN
+            {effectiveFrozen && (
+              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-[11px] font-bold text-console">
+                ❄ FROZEN
               </span>
             )}
           </div>
-          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">{contest.title}</h1>
-          <p className="font-term text-sm text-ink/70">
-            {contest.startsAtLabel} → {contest.endsAtLabel}
-          </p>
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <h1 className="font-pixel text-base leading-snug text-title sm:text-lg truncate">{contest.title}</h1>
+            <span className="font-mono text-xs text-ink/65">
+              {contest.startsAtLabel} → {contest.endsAtLabel}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Link href={`/c/${contest.shortCode}`} target="_blank" className="btn btn-ghost text-xs">
-            LAB LOGIN ↗
+            Lab Login ↗
+          </Link>
+          <Link href={`/icpc/${contest.slug}/print`} className="btn btn-ghost text-xs">
+            Print Packets
           </Link>
           {canOpenDomjudge && (
             <a
@@ -1130,14 +1191,37 @@ export function AdminContestStudio({
               rel="noreferrer"
               className="btn btn-ghost text-xs"
             >
-              JURY UI ↗
+              Jury UI ↗
             </a>
           )}
-          <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
-            PRINT PACKETS
-          </Link>
+          {contest.status !== "archived" && (
+            <button
+              type="button"
+              disabled={pending}
+              onClick={triggerPrimaryLifecycleCta}
+              className={`border-2 border-line px-3.5 py-1.5 font-mono text-xs font-bold uppercase shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50 ${
+                contest.status === "running" && effectiveFrozen
+                  ? "bg-signal text-white hover:brightness-110"
+                  : contest.status === "running"
+                    ? "bg-sky text-console hover:brightness-95"
+                    : "bg-acm text-white hover:brightness-110"
+              }`}
+            >
+              {pending
+                ? "WORKING…"
+                : contest.status === "draft" || contest.status === "scheduled"
+                  ? "PRE-FLIGHT & GO LIVE ▶"
+                  : contest.status === "running" && !effectiveFrozen
+                    ? "❄ FREEZE BOARD"
+                    : contest.status === "running"
+                      ? "END CONTEST"
+                      : effectiveFrozen
+                        ? "UNFREEZE & RESOLVER ▶"
+                        : "OPEN RESOLVER ▶"}
+            </button>
+          )}
         </div>
-      </div>
+      </header>
 
       <AdminLiveBar
         slug={contest.slug}
@@ -1277,31 +1361,102 @@ export function AdminContestStudio({
         </div>
       )}
 
-      {/* Spacious Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 border-b-2 border-line/40 pb-2">
-        {(
-          [
-            ["overview", "Overview"],
-            ["problems", `Problems (${problems.length})`],
-            ["teams", `Teams (${teams.length})`],
-            ["ceremony", "Ceremony & Awards"],
-            ["settings", "Settings"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`border-2 px-4 py-2 font-term text-base font-semibold transition-colors ${
-              tab === id
-                ? "border-line bg-acm text-white shadow-hard"
-                : "border-line/40 bg-panel text-ink hover:bg-surface"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {/* 4-Stage Horizontal Pipeline Stepper + Advanced & Recovery */}
+      <nav aria-label="Contest setup pipeline" className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              {
+                id: "problems" as const,
+                step: "1",
+                label: "Problems",
+                badge: problemsStageReady ? `✓ ${problems.length}` : `${problems.length}`,
+                done: problemsStageReady,
+              },
+              {
+                id: "teams" as const,
+                step: "2",
+                label: "Teams & Seats",
+                badge: teamsStageReady ? `✓ ${teams.length}` : `${teams.length}`,
+                done: teamsStageReady,
+              },
+              {
+                id: "overview" as const,
+                step: "3",
+                label: "Go Live",
+                badge:
+                  contest.status === "running"
+                    ? "LIVE"
+                    : contest.status === "ended" || contest.status === "archived"
+                      ? "✓"
+                      : flowReport.readyToLaunch
+                        ? "READY"
+                        : `${flowReport.launchBlockers.length} left`,
+                done: contest.status === "ended" || contest.status === "archived",
+              },
+              {
+                id: "ceremony" as const,
+                step: "4",
+                label: "Wrap-Up",
+                badge: contest.status === "ended" ? "OPEN" : undefined,
+                done: contest.status === "archived",
+              },
+            ]
+          ).map((stage) => {
+            const active = tab === stage.id;
+            return (
+              <button
+                key={stage.id}
+                type="button"
+                onClick={() => setTab(stage.id)}
+                className={`inline-flex items-center gap-2 border-2 px-3.5 py-2 font-mono text-xs font-bold transition-colors ${
+                  active
+                    ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                    : "border-line/30 bg-panel text-ink hover:border-line/60 hover:bg-surface"
+                }`}
+              >
+                <span
+                  className={`inline-flex h-5 w-5 items-center justify-center border text-[11px] ${
+                    active
+                      ? "border-white/40 bg-white/15 text-white"
+                      : stage.done
+                        ? "border-phosphor/60 bg-phosphor/15 text-ink"
+                        : "border-line/30 bg-surface text-ink/70"
+                  }`}
+                >
+                  {stage.done ? "✓" : stage.step}
+                </span>
+                <span>{stage.label}</span>
+                {stage.badge && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] uppercase ${
+                      active
+                        ? "bg-black/20 text-white"
+                        : stage.done
+                          ? "bg-phosphor/20 text-ink"
+                          : "bg-surface text-ink/70"
+                    }`}
+                  >
+                    {stage.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setTab("settings")}
+          className={`border px-3 py-2 font-mono text-xs font-bold transition-colors ${
+            tab === "settings"
+              ? "border-line bg-console text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+              : "border-line/30 bg-surface text-ink/75 hover:border-line hover:text-ink"
+          }`}
+        >
+          ⚙ Advanced &amp; Recovery
+        </button>
+      </nav>
 
       {/* TAB 1: OVERVIEW & LIVE OPS */}
       {tab === "overview" && (() => {
@@ -1989,12 +2144,12 @@ export function AdminContestStudio({
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
         <div className="space-y-5">
-          {/* Compact Import Bar (only open one importer at a time) */}
+          {/* Compact Import & Verify Bar */}
           <div id="studio-problems-import" className="scroll-mt-6 flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
             <div>
-              <p className="font-pixel text-xs text-title">PROBLEMSET ({problems.length})</p>
+              <p className="font-pixel text-xs text-title">STAGE 1 · PROBLEMSET ({problems.length})</p>
               <p className="font-term text-sm text-ink/70">
-                Pull directly from Codeforces Polygon or upload ZIP packages.
+                Pull from Polygon or upload ZIPs — packages auto-sync to DOMjudge and verify model solutions.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -2016,6 +2171,28 @@ export function AdminContestStudio({
               >
                 {problemDrawer === "upload" ? "✕ CLOSE UPLOAD" : "📦 UPLOAD ZIP"}
               </button>
+              {Boolean(contest.domjudgeContestId) &&
+                domjudge.ok &&
+                topModelsSummary.runnable > 0 &&
+                (topModelsSummary.unranRunnable > 0 || topModelsSummary.mismatchedRunnable > 0) && (
+                  <button
+                    type="button"
+                    disabled={runningAllModels || pending || runningModelProblemId !== null}
+                    onClick={() => void handleRunAllModels()}
+                    className="btn btn-primary text-xs"
+                  >
+                    {runningAllModels ? "VERIFYING…" : "▶ VERIFY ALL MODELS"}
+                  </button>
+                )}
+              {problems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTab("teams")}
+                  className="border border-line/40 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
+                >
+                  Next: 2. Teams →
+                </button>
+              )}
             </div>
           </div>
 
@@ -2798,13 +2975,29 @@ export function AdminContestStudio({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => setWalkInOpen((v) => !v)}
-              className={walkInOpen ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
-            >
-              {walkInOpen ? "✕ CLOSE WALK-IN" : "+ 1-CLICK WALK-IN"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setWalkInOpen((v) => !v)}
+                className={walkInOpen ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+              >
+                {walkInOpen ? "✕ CLOSE WALK-IN" : "+ 1-CLICK WALK-IN"}
+              </button>
+              {teams.length > 0 && (
+                <>
+                  <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
+                    PRINT ALL PACKETS ↗
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setTab("overview")}
+                    className="border border-line/40 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
+                  >
+                    Next: 3. Go Live →
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {/* Quick Walk-In & Print (collapsible) */}
@@ -3831,9 +4024,21 @@ export function AdminContestStudio({
         </div>
       )}
 
-      {/* TAB 5: SETTINGS & ADJUSTMENTS */}
+      {/* ADVANCED & RECOVERY DRAWER */}
       {tab === "settings" && (
         <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border border-line/30 bg-panel/60 px-4 py-2.5">
+            <p className="font-mono text-xs text-ink/75">
+              <strong>Advanced &amp; Recovery</strong> — Normal contests don&apos;t need this tab during setup. Use it for schedule fine-tuning, judgehost toggles, penalty/DQ overrides, or raw DOMjudge ID recovery.
+            </p>
+            <button
+              type="button"
+              onClick={() => setTab("overview")}
+              className="btn btn-ghost text-xs shrink-0"
+            >
+              ← Back to 3. Go Live
+            </button>
+          </div>
           {/* Sub-View Bar (full-width spacious sections instead of cramped 2-col wall) */}
           <div className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel px-4 py-2.5">
             {(

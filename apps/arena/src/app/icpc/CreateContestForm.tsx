@@ -85,25 +85,7 @@ export function CreateContestForm() {
         </div>
 
         <div className="space-y-1">
-          <label className="block font-term text-sm uppercase text-ink/75">URL Slug (optional)</label>
-          <input
-            name="slug"
-            placeholder="psut-winter-2026"
-            className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-          />
-        </div>
-
-        <div className="space-y-1">
-          <label className="block font-term text-sm uppercase text-ink/75">Short Lab Code (/c/CODE)</label>
-          <input
-            name="shortCode"
-            placeholder="PSUT26"
-            className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm uppercase"
-          />
-        </div>
-
-        <div className="space-y-1">
-          <label className="block font-term text-sm uppercase text-ink/75">Start Time (local)</label>
+          <label className="block font-term text-sm uppercase text-ink/75">Start Time (local, optional)</label>
           <input
             name="startsAt"
             type="datetime-local"
@@ -138,48 +120,64 @@ export function CreateContestForm() {
             <option value="auto">Autojudge (Instant DOMjudge Verdicts)</option>
             <option value="auto_manual">Autojudge + Manual Verdict (Hybrid Review)</option>
           </select>
-          <label className="flex items-center gap-2 pt-1 font-term text-xs text-ink/75">
-            <input type="checkbox" name="blockPostAcSubmissions" className="h-3.5 w-3.5 accent-acm" />
-            Block re-submissions after Accepted (otherwise allow with warning &amp; no penalty)
-          </label>
-          <label className="flex items-center gap-2 pt-1 font-term text-xs text-ink/75">
-            <input type="checkbox" name="showSubmissionDetails" defaultChecked className="h-3.5 w-3.5 accent-acm" />
-            Allow teams to open their own submission details (code, verdict, time/memory, sample I/O only)
-          </label>
         </div>
 
-        <div className="space-y-1.5">
-          <label className="block font-term text-sm uppercase text-ink/75">DOMjudge Contest</label>
-          {!linkExistingDj ? (
-            <>
-              <input type="hidden" name="autoCreateDomjudge" value="on" />
-              <p className="border-2 border-line/30 bg-surface/60 px-3 py-2 font-term text-sm text-ink/80">
-                A matching contest will be created &amp; linked in DOMjudge automatically.
-              </p>
-            </>
-          ) : (
-            <>
+        {!linkExistingDj && <input type="hidden" name="autoCreateDomjudge" value="on" />}
+        <input type="hidden" name="showSubmissionDetails" value="on" />
+
+        <details className="sm:col-span-2 border border-line/30 bg-surface/60 px-3.5 py-2.5">
+          <summary className="cursor-pointer font-mono text-xs font-bold uppercase text-ink/75 select-none">
+            Customize slug, short code &amp; advanced options
+          </summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label className="block font-term text-xs uppercase text-ink/75">URL Slug (auto-generated if blank)</label>
               <input
-                name="domjudgeContestId"
-                required
-                placeholder="Existing DOMjudge External ID or CID (e.g. pcpc25)"
-                className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                name="slug"
+                placeholder="psut-winter-2026"
+                className="w-full border border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs"
               />
-              <p className="font-term text-xs text-ink/70">
-                Must already exist in DOMjudge — Arena will link to it instead of creating a new one.
-              </p>
-            </>
-          )}
-          <label className="flex items-center gap-2 pt-1 font-term text-xs text-ink/75">
-            <input
-              type="checkbox"
-              checked={linkExistingDj}
-              onChange={(e) => setLinkExistingDj(e.target.checked)}
-              className="h-3.5 w-3.5 accent-acm"
-            />
-            <span>Link to an existing DOMjudge contest instead</span>
-          </label>
-        </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block font-term text-xs uppercase text-ink/75">Short Lab Code (/c/CODE)</label>
+              <input
+                name="shortCode"
+                placeholder="PSUT26"
+                className="w-full border border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs uppercase"
+              />
+            </div>
+
+            <div className="sm:col-span-2 space-y-2 border-t border-line/20 pt-2">
+              <label className="flex items-center gap-2 font-term text-xs text-ink/80">
+                <input type="checkbox" name="blockPostAcSubmissions" className="h-3.5 w-3.5 accent-acm" />
+                Block re-submissions after Accepted (otherwise allow with warning &amp; no penalty)
+              </label>
+
+              <label className="flex items-center gap-2 font-term text-xs text-ink/80">
+                <input
+                  type="checkbox"
+                  checked={linkExistingDj}
+                  onChange={(e) => setLinkExistingDj(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-acm"
+                />
+                <span>Link to an existing DOMjudge contest instead of auto-creating one</span>
+              </label>
+
+              {linkExistingDj && (
+                <input
+                  name="domjudgeContestId"
+                  placeholder="Existing DOMjudge External ID or CID (e.g. pcpc25)"
+                  className="w-full border border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
+                />
+              )}
+            </div>
+          </div>
+        </details>
+
+        <p className="sm:col-span-2 font-mono text-[11px] text-ink/65">
+          Auto-provisions DOMjudge contest (+2h headroom), short lab login URL, and Projector key in one step.
+        </p>
 
         {error && (
           <p className="sm:col-span-2 border-2 border-signal bg-signal/10 px-3 py-2 font-term text-base text-signal">
@@ -187,9 +185,9 @@ export function CreateContestForm() {
           </p>
         )}
 
-        <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+        <div className="sm:col-span-2 flex justify-end gap-2 pt-1">
           <button type="submit" disabled={pending} className="btn btn-primary">
-            {pending ? "CREATING..." : "CREATE & OPEN STUDIO →"}
+            {pending ? "PROVISIONING…" : "CREATE & AUTO-PROVISION ▶"}
           </button>
         </div>
       </form>

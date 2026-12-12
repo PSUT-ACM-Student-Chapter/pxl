@@ -10,6 +10,7 @@ import { allQuestions, type FormSchema } from "@/lib/form-schema";
 import { findSessionForTarget } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
+import { blindHourKvKey, evaluateBlindHourState, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
 import { parseUpsolvingPolicy, upsolvingPolicyKvKey } from "@/lib/icpc-upsolving";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
@@ -214,10 +215,10 @@ export default async function IcpcAdminStudioPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   const [{ slug }, query] = await Promise.all([params, searchParams]);
-  const initialTab: StudioTab =
+  const explicitTab: StudioTab | null =
     query.tab && VALID_STUDIO_TABS.has(query.tab as StudioTab)
       ? (query.tab as StudioTab)
-      : "overview";
+      : null;
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
@@ -227,7 +228,7 @@ export default async function IcpcAdminStudioPage({
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
   ]);
-  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving, rawCeremony] =
+  const [data, domjudge, exportPolicy, linkedContestMode, rawUpsolving, rawCeremony, rawBlindHour] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
       loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
@@ -235,10 +236,32 @@ export default async function IcpcAdminStudioPage({
       findSessionForTarget({ icpcContestId: contest.id }),
       getKv(upsolvingPolicyKvKey(contest.id)),
       getKv(ceremonyConfigKvKey(contest.id)),
+      getKv(blindHourKvKey(contest.id)),
     ]);
   const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
   const ceremonyConfig = parseCeremonyConfig(rawCeremony);
   const serverNowMs = currentServerMs();
+  const blindHourState = evaluateBlindHourState({
+    contestStatus: contest.status,
+    isFrozenFlag: contest.isFrozen,
+    endsAtMs: contest.endsAt.getTime(),
+    freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+    policy: parseBlindHourPolicy(rawBlindHour),
+    nowMs: serverNowMs,
+  });
+  const isEffectivelyFrozen =
+    blindHourState.isEffectivelyFrozen ||
+    Boolean(domjudge.state?.frozen && !domjudge.state?.thawed);
+
+  const initialTab: StudioTab =
+    explicitTab ??
+    (contest.status === "ended"
+      ? "ceremony"
+      : contest.status === "draft" && data.problems.length === 0
+        ? "problems"
+        : contest.status === "draft" && data.teams.length === 0
+          ? "teams"
+          : "overview");
 
   return (
     <AdminContestStudio
@@ -253,6 +276,7 @@ export default async function IcpcAdminStudioPage({
         description: contest.description ?? "",
         status: contest.status,
         isFrozen: contest.isFrozen,
+        isEffectivelyFrozen,
         idePolicy: contest.idePolicy,
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
         judgingMode: contest.judgingMode,
