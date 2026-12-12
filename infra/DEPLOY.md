@@ -15,18 +15,20 @@ This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews
 
 Create one Coolify project (`pxl`) and add these resources on the **same Docker network** (replace `<owner>` with your lowercase GitHub org/username):
 
-| Coolify Resource | Type | Image / Source | Domain | Auto Deploy | Healthcheck Path |
-| --- | --- | --- | --- | --- | --- |
-| `pxl-postgres` | PostgreSQL 16 | — | *(internal only)* | — | — |
-| `pxl-piston` | Docker Compose | `infra/piston/docker-compose.yml` | *(internal only)* | — | — |
-| `arena-dev` | Docker Image | `ghcr.io/<owner>/pxl-arena:dev` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
-| `arena-prod` | Docker Image | `ghcr.io/<owner>/pxl-arena:prod` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
-| `reviews` | Docker Image | `ghcr.io/<owner>/pxl-reviews:latest` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
-| `site` | Docker Image | `ghcr.io/<owner>/pxl-site:latest` | `https://psutacm.com` | **OFF** | `/api/health` |
-| `ide` | Docker Image | `ghcr.io/<owner>/pxl-ide:latest` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
+| Coolify Resource | Type | Image / Source | Consistent Container Name | Domain | Auto Deploy | Healthcheck Path |
+| --- | --- | --- | --- | --- | --- | --- |
+| `pxl-postgres` | PostgreSQL 16 | — | `pxl-postgres` | *(internal only)* | — | — |
+| `pxl-piston` | Docker Compose | `infra/piston/docker-compose.yml` | `pxl-piston` *(alias)* | *(internal only)* | — | — |
+| `pxl-domjudge` | Docker Compose | `infra/domjudge/docker-compose.yml` | `pxl-domserver` *(alias)* | `https://judge.psutacm.com` *(Traefik labels)* | — | `/api/v4/version` |
+| `arena-dev` | Docker Image | `ghcr.io/<owner>/pxl-arena:dev` | `pxl-arena-dev` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
+| `arena-prod` | Docker Image | `ghcr.io/<owner>/pxl-arena:prod` | `pxl-arena-prod` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
+| `reviews` | Docker Image | `ghcr.io/<owner>/pxl-reviews:latest` | `pxl-reviews` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
+| `site` | Docker Image | `ghcr.io/<owner>/pxl-site:latest` | `pxl-site` | `https://psutacm.com` | **OFF** | `/api/health` |
+| `ide` | Docker Image | `ghcr.io/<owner>/pxl-ide:latest` | `pxl-ide` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
 
 > **Important:**
-> - In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, `reviews`, and `ide` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
+> - In Coolify, enable **Connect to Predefined Network** on all apps so containers can reach each other on the internal `coolify` network without exposing ports publicly.
+> - On each Docker Image app, enable **Configuration → Advanced → Consistent Container Name** and set the custom name from the table above (`pxl-arena-prod`, `pxl-arena-dev`, `pxl-reviews`, `pxl-site`, `pxl-ide`). That gives every container a clean, stable DNS hostname on the `coolify` network (required for `pxl-domjudge` ForwardAuth → `http://pxl-arena-prod:3000/api/judge-auth/verify`).
 > - **GHCR pull access:** Make the **4** packages public in GitHub (`pxl-arena`, `pxl-reviews`, `pxl-site`, `pxl-ide` — `arena-dev` and `arena-prod` share `pxl-arena`; go to **Packages → Package settings → Change visibility → Public** — images contain no secrets, only public `NEXT_PUBLIC_*` URLs; public packages also get free unlimited GHCR storage for immutable SHA tags). Alternatively, log in once on the VPS with a classic PAT (`read:packages`): `echo "<PAT>" | docker login ghcr.io -u <username> --password-stdin`.
 
 ---
@@ -223,7 +225,7 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
      * Arena auto-syncs every non-banned, non-test user with `judge.access` (plus `ADMIN_EMAILS`) to that Reusable Policy whenever roles or bans change, and provides a manual **Sync to Cloudflare Now** button in `/icpc?tab=domjudge`.
    * **Layer 2 (Origin — Traefik `ForwardAuth` → Arena Policy Engine):**
      * `infra/domjudge/docker-compose.yml` already sets `TRUSTED_PROXIES` and self-contained Traefik `ForwardAuth` labels for `judge.psutacm.com` — **keep Coolify's Domains box on `domserver` empty** so Coolify doesn't create a second unprotected router, and **uncheck `Escape special characters in labels?`** on `pxl-domjudge` so `${JUDGE_FORWARDAUTH_SECRET}` interpolates.
-     * On **`arena-prod` → Configuration → Advanced → Custom Docker Options**, add `--network-alias pxl-arena-prod` (and redeploy `arena-prod`) so Traefik calls `http://pxl-arena-prod:3000/api/judge-auth/verify` directly over the internal `coolify` network instead of hairpinning through Cloudflare (which strips `X-Forwarded-Uri` and causes redirect loops). Override via `JUDGE_FORWARDAUTH_URL` on `pxl-domjudge` if needed.
+     * On **`arena-prod` → Configuration → Advanced**, enable **Consistent Container Name** with custom name `pxl-arena-prod` (and redeploy `arena-prod`) so Traefik calls `http://pxl-arena-prod:3000/api/judge-auth/verify` directly over the internal `coolify` network instead of hairpinning through Cloudflare (which strips `X-Forwarded-Uri` and causes redirect loops). Override via `JUDGE_FORWARDAUTH_URL` on `pxl-domjudge` if needed.
      * Generate a random secret (`openssl rand -hex 24`) and set `JUDGE_FORWARDAUTH_SECRET` on **both** `arena-prod` and `pxl-domjudge` in Coolify (also ensure `NEXT_PUBLIC_APP_URL=https://arena.psutacm.com` is set at runtime on `arena-prod`), then redeploy `pxl-domjudge`.
      * Arena mints a 60-second single-use signed handoff token at `/api/judge-auth/login` (linked from `/icpc?tab=domjudge` and `/icpc/[slug]/admin`) and sets a host-only `judge_session` cookie on `judge.psutacm.com` via `/__judge_auth/callback` — keeping `arena_session` host-only so `reviews.psutacm.com` stays strictly anonymous. Removing a role, banning, or signing out everywhere revokes DOMjudge access immediately.
 
