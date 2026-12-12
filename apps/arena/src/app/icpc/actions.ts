@@ -1310,6 +1310,85 @@ export async function resyncIcpcProblemAction(slug: string, problemId: string): 
   }
 }
 
+/**
+ * Batch-sync all unsynced problems in a contest to DOMjudge from their cached CDP ZIPs in one click.
+ */
+export async function resyncAllUnsyncedProblemsAction(slug: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return { ok: false, error: "DOMjudge is not configured or contest is not linked yet." };
+  }
+
+  const problems = await db
+    .select()
+    .from(icpcProblems)
+    .where(eq(icpcProblems.contestId, contest.id))
+    .orderBy(asc(icpcProblems.letter));
+
+  const unsynced = problems.filter((p) => !p.domjudgeProblemId);
+  if (unsynced.length === 0) {
+    return { ok: true, message: "All problems are already synced to DOMjudge." };
+  }
+
+  let synced = 0;
+  const failures: string[] = [];
+
+  for (const problem of unsynced) {
+    const cachedZip = await readProblemZip(contest.id, problem.id);
+    if (!cachedZip) {
+      failures.push(`${problem.letter} (no cached ZIP — re-upload or re-pull)`);
+      continue;
+    }
+    try {
+      const externalId = domjudgeProblemExternalId(
+        contest.domjudgeContestId,
+        problem.letter,
+        problem.domjudgeProblemId,
+      );
+      const uploaded = await dj.uploadProblemZip(contest.domjudgeContestId, cachedZip, {
+        problemId: problem.domjudgeProblemId ?? undefined,
+        filename: `${externalId}.zip`,
+      });
+      const nextDjId = uploaded.problem_id || problem.domjudgeProblemId;
+      await db
+        .update(icpcProblems)
+        .set({ domjudgeProblemId: nextDjId, updatedAt: new Date() })
+        .where(eq(icpcProblems.id, problem.id));
+      synced++;
+    } catch (err) {
+      console.error(`[icpc] resyncAllUnsyncedProblemsAction failed for ${problem.letter}:`, err);
+      const statusHint = err instanceof DomjudgeApiError ? ` (HTTP ${err.status})` : "";
+      failures.push(`${problem.letter}${statusHint}`);
+    }
+  }
+
+  invalidateIcpcCache();
+  invalidateContestDomjudgeCaches(contest.domjudgeContestId);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+
+  if (failures.length > 0 && synced === 0) {
+    return { ok: false, error: `Failed to sync problems: ${failures.join(", ")}.` };
+  }
+  if (failures.length > 0) {
+    return {
+      ok: true,
+      message: `Synced ${synced}/${unsynced.length} problem(s) to DOMjudge. Failed: ${failures.join(", ")}.`,
+    };
+  }
+  return {
+    ok: true,
+    message: `Synced all ${synced} problem${synced === 1 ? "" : "s"} to DOMjudge!`,
+  };
+}
+
 const MODEL_LANG_MAP: Record<"cpp" | "java" | "python", { domjudgeLang: string; ext: string }> = {
   cpp: { domjudgeLang: "cpp", ext: "cpp" },
   java: { domjudgeLang: "java", ext: "java" },

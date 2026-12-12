@@ -23,6 +23,7 @@ import {
   previewTimeLimitImpactAction,
   registerSingleTeamAction,
   removeIcpcAnnouncementAction,
+  resyncAllUnsyncedProblemsAction,
   resyncIcpcProblemAction,
   runAllModelSolutionsAction,
   runModelSolutionsAction,
@@ -2553,6 +2554,47 @@ export function AdminContestStudio({
           </div>
           )}
 
+          {/* Unsynced Problems 1-Click DOMjudge Sync Banner */}
+          {(() => {
+            const unsynced = problems.filter((p) => !p.domjudgeProblemId);
+            if (unsynced.length === 0) return null;
+            const letters = unsynced.map((p) => p.letter).join(", ");
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-amber bg-amber/10 px-4 py-3">
+                <div className="space-y-0.5">
+                  <p className="font-pixel text-xs text-title">
+                    ⚡ {unsynced.length} PROBLEM{unsynced.length === 1 ? "" : "S"} NOT YET SYNCED TO DOMJUDGE ({letters})
+                  </p>
+                  <p className="font-term text-sm text-ink/75">
+                    {contest.domjudgeContestId && domjudge.ok
+                      ? "Push all cached problem packages to DOMjudge in one click so submissions and model solutions can be judged."
+                      : !contest.domjudgeContestId && domjudge.configured
+                        ? "Link or auto-create a DOMjudge contest first, then push all cached problems in one click."
+                        : "DOMjudge is currently unreachable — check DOMjudge connection in Settings before syncing."}
+                  </p>
+                </div>
+                {contest.domjudgeContestId && domjudge.ok ? (
+                  <button
+                    type="button"
+                    disabled={pending || runningAllModels}
+                    onClick={() => runAction(() => resyncAllUnsyncedProblemsAction(contest.slug))}
+                    className="btn btn-primary text-xs"
+                  >
+                    {pending ? "SYNCING TO DOMJUDGE…" : `⚡ SYNC ALL UNSYNCED (${unsynced.length})`}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
+                    className="btn btn-primary text-xs"
+                  >
+                    LINK DOMJUDGE CONTEST →
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Model Solutions 1-Click Verification Bar */}
           {(() => {
             const summary = summarizeModelSolutions(problems);
@@ -2564,7 +2606,7 @@ export function AdminContestStudio({
                   summary.mismatched > 0
                     ? "border-signal bg-signal/10"
                     : allVerified
-                      ? "border-acm/60 bg-acm/10"
+                      ? "border-emerald-500/70 bg-emerald-500/15"
                       : "border-amber bg-amber/10"
                 }`}
               >
@@ -2582,7 +2624,7 @@ export function AdminContestStudio({
                       : allVerified
                         ? "Every attached model solution returned its expected verdict on DOMjudge."
                         : summary.runnable === 0
-                          ? "Sync problems to DOMjudge first, then run all model solutions in one click."
+                          ? "Sync problems to DOMjudge above first, then run all model solutions in one click."
                           : "Run every attached model solution across all synced problems at once under the hidden jury team."}
                   </p>
                 </div>
@@ -2629,7 +2671,7 @@ export function AdminContestStudio({
                           <span
                             className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
                               p.domjudgeProblemId
-                                ? "border-acm/60 bg-acm/10 text-acm-dark"
+                                ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                 : "border-amber bg-amber/15 text-ink"
                             }`}
                           >
@@ -2641,7 +2683,7 @@ export function AdminContestStudio({
                                 solMismatch > 0
                                   ? "border-signal bg-signal text-white"
                                   : solRan === solTotal
-                                    ? "border-acm/60 bg-acm/10 text-acm-dark"
+                                    ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                     : "border-line/40 bg-surface text-ink/70"
                               }`}
                             >
