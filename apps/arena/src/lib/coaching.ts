@@ -165,7 +165,7 @@ export async function dm(
   const discordText = text(who ? `**${md(who)}**` : "Someone");
   // Unescape Discord markdown backslashes and drop any trailing Arena URL + colon for clean Email / In-App copy.
   const plain = text(who ?? "Someone")
-    .replace(/\\([\\*_~`|>#\-[\]()])/g, "$1")
+    .replace(/\\([\\*_~`|>#\-[\]])/g, "$1")
     .replace(/[:\s]*https?:\/\/[^\s]+$/i, "")
     .trim();
   const testActor = fromRow?.testExpiresAt ? fromRow : targetRow?.testExpiresAt ? targetRow : null;
