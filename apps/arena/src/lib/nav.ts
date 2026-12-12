@@ -116,7 +116,6 @@ export function navGroups(v: Viewer): NavGroup[] {
       ? [{ href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" }]
       : []),
     ...(v.signedIn && featOn(v, "todo") ? [{ href: "/todo", label: "To-do list", hint: "your study list: blocks per exam, tasks, notes and links" }] : []),
-    ...(v.signedIn ? [{ href: "/trash", label: "Trash", hint: "recover deleted to-dos, forms, training, HIIT, coach & IDE items" }] : []),
   ];
 
   const groups: NavGroup[] = [
@@ -125,7 +124,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(competeItems.length
       ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", ...(v.features?.icpc === true && !v.icpcStaff ? ["/icpc"] : [])], items: competeItems }]
       : []),
-    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/trash", "/wrapped"], items: communityItems }] : []),
+    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/wrapped"], items: communityItems }] : []),
   ];
   return groups;
 }
@@ -168,6 +167,7 @@ export function accountSections(v: Viewer): AccountSections | null {
     : { href: "/me", label: "Link your handle", hint: "to get on the scoreboards", icon: "🔗", match: "never" };
   const personal: NavItem[] = [
     { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key", icon: "⚙", match: "exact" },
+    { href: "/trash", label: "Trash", hint: "recover deleted to-dos, forms, training, HIIT, coach & IDE items", icon: "🗑" },
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies, icon: "?" },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour", icon: "🗺" },
   ];

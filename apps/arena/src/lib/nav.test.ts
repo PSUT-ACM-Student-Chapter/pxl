@@ -108,9 +108,14 @@ test("accountSections separates personal and committee tools without duplicates"
   assert.equal(regular.profile.href, "/u/tourist");
   assert.deepEqual(
     regular.personal.map((i) => i.href),
-    ["/me", "/help", "#tour"],
+    ["/me", "/trash", "/help", "#tour"],
   );
   assert.deepEqual(regular.committee, []);
+  const community = navGroups(member).find((g) => g.label === "community")!;
+  assert.ok(!community.items.some((i) => i.href === "/trash"), "Trash is not in the community dropdown");
+  assert.ok(!community.match.includes("/trash"), "community tab does not highlight on /trash");
+  assert.ok(hrefs(member).has("/trash"), "Trash stays searchable via command palette");
+  assert.ok(!hrefs({ ...member, signedIn: false, handle: null }).has("/trash"), "signed out: no Trash in search");
   assert.ok(hrefs(member).has("/notifications"), "Notifications stays searchable via command palette");
 
   const staffViewer: Viewer = { ...admin, formsManager: true, icpcStaff: true, judgeAccess: true, contestModeManager: true, activeContestModes: 2 };
