@@ -228,7 +228,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     launchBlocker: djLinkStatus === "blocker",
     primaryAction: {
       kind: "tab",
-      tab: "overview",
+      tab: "settings",
       anchorId: "studio-domjudge-link",
       label: !contest.domjudgeContestId ? "LINK / CREATE CONTEST →" : "REVIEW LINK →",
     },
@@ -442,7 +442,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     },
     secondaryAction: {
       kind: "tab",
-      tab: "overview",
+      tab: "settings",
       anchorId: "studio-balloon-rules",
       label: "BALLOON RULES",
     },

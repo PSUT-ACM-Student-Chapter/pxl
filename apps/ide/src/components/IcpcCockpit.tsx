@@ -6,6 +6,7 @@ import {
   fetchIcpcScoreboard,
   fetchIcpcState,
   fetchIcpcStatementBlobUrl,
+  fetchIcpcStatementJson,
   formatCountdownMs,
   groupIcpcClarifications,
   postIcpcClarification,
@@ -17,6 +18,7 @@ import {
   type IcpcScoreboardData,
   type IcpcSessionCreds,
 } from "@/lib/icpc-cockpit";
+import { renderStatementLatexToHtml, type IcpcProblemStatement } from "@/lib/icpc-statement";
 import {
   detectNewJudgeClarifications,
   detectVerdictTransitions,
@@ -35,7 +37,42 @@ import {
 import type { Language } from "@/lib/ide";
 
 type DrawerTab = "statement" | "samples" | "submissions" | "clarifications" | "scoreboard";
+type StatementDock = "side" | "drawer" | "modal";
+type StatementFormat = "reader" | "pdf";
 const SOUND_PREF_KEY = "pxl-ide:icpc-sound";
+
+function IcpcStatementBody({ statement }: { statement: IcpcProblemStatement }) {
+  if (statement.format === "html" && statement.html) {
+    return <div className="space-y-3" dangerouslySetInnerHTML={{ __html: statement.html }} />;
+  }
+  const sections: Array<[string | null, string | undefined]> = [
+    [null, statement.legend],
+    ["Input", statement.input],
+    ["Output", statement.output],
+    ["Interaction", statement.interaction],
+    ["Scoring", statement.scoring],
+    ["Note", statement.notes],
+  ];
+  return (
+    <div className="space-y-4">
+      {sections.map(([heading, content], idx) =>
+        content ? (
+          <div key={heading ?? `legend-${idx}`} className="space-y-1.5">
+            {heading && (
+              <h3 className="border-b border-line/30 pb-0.5 font-mono text-xs font-bold uppercase tracking-wider text-acm-dark">
+                {heading}
+              </h3>
+            )}
+            <div
+              className="space-y-2"
+              dangerouslySetInnerHTML={{ __html: renderStatementLatexToHtml(content, statement.images) }}
+            />
+          </div>
+        ) : null,
+      )}
+    </div>
+  );
+}
 
 export function IcpcCockpit({
   arenaOrigin,
@@ -177,7 +214,15 @@ export function IcpcCockpit({
     [],
   );
 
-  // Statement PDF blob cache (revoked cleanly on change/unmount)
+  // Statement viewer state (Reader JSON + PDF blob cache, dock mode, font size)
+  const [stmtDock, setStmtDock] = useState<StatementDock>("side");
+  const [stmtFormatPref, setStmtFormatPref] = useState<StatementFormat | null>(null);
+  const [stmtWide, setStmtWide] = useState(false);
+  const [stmtFontSize, setStmtFontSize] = useState(14);
+  const [stmtJson, setStmtJson] = useState<IcpcProblemStatement | null>(null);
+  const [stmtJsonLoading, setStmtJsonLoading] = useState(false);
+  const loadedJsonKeyRef = useRef<string>("");
+
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
   const pdfUrlRef = useRef<string | null>(null);
@@ -327,10 +372,58 @@ export function IcpcCockpit({
   const activeProbId = activeProblem?.id ?? null;
   const activeProbVersion = activeProblem?.statementVersion ?? 0;
   const activeProbHasPdf = Boolean(activeProblem?.hasStatementPdf);
+  const activeProbHasText = Boolean(activeProblem?.hasStatementText);
 
-  // Load PDF statement blob when Statement drawer is open and primitive problem keys change
+  const effectiveStmtFormat: StatementFormat =
+    stmtFormatPref === "pdf" && activeProbHasPdf
+      ? "pdf"
+      : stmtFormatPref === "reader" && activeProbHasText
+        ? "reader"
+        : activeProbHasText
+          ? "reader"
+          : "pdf";
+
+  // Load structured statement JSON when Statement viewer is open in reader mode
   useEffect(() => {
-    if (drawer !== "statement") return;
+    if (drawer !== "statement" || effectiveStmtFormat !== "reader") return;
+    if (!activeProbId || !activeProbHasText) {
+      const t = setTimeout(() => {
+        loadedJsonKeyRef.current = "";
+        setStmtJson(null);
+        setStmtJsonLoading(false);
+      }, 0);
+      return () => clearTimeout(t);
+    }
+
+    const key = `${activeProbId}:v${activeProbVersion}`;
+    if (loadedJsonKeyRef.current === key) return;
+
+    let cancelled = false;
+    const t = setTimeout(() => {
+      loadedJsonKeyRef.current = "";
+      setStmtJson(null);
+      setStmtJsonLoading(true);
+
+      void fetchIcpcStatementJson(arenaOrigin, creds, activeProbId, activeProbVersion)
+        .then((data) => {
+          if (cancelled) return;
+          loadedJsonKeyRef.current = data ? key : "";
+          setStmtJson(data);
+        })
+        .finally(() => {
+          if (!cancelled) setStmtJsonLoading(false);
+        });
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [drawer, effectiveStmtFormat, activeProbId, activeProbVersion, activeProbHasText, arenaOrigin, creds]);
+
+  // Load PDF statement blob when Statement viewer is open in PDF mode (or when switching to PDF)
+  useEffect(() => {
+    if (drawer !== "statement" || effectiveStmtFormat !== "pdf") return;
     if (!activeProbId || !activeProbHasPdf) {
       const t = setTimeout(() => {
         if (pdfUrlRef.current) {
@@ -376,7 +469,7 @@ export function IcpcCockpit({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [drawer, activeProbId, activeProbVersion, activeProbHasPdf, arenaOrigin, creds]);
+  }, [drawer, effectiveStmtFormat, activeProbId, activeProbVersion, activeProbHasPdf, arenaOrigin, creds]);
 
   // Cleanup PDF blob URL on unmount
   useEffect(() => {
@@ -490,12 +583,23 @@ export function IcpcCockpit({
 
   const endMs = new Date(state.contest.endsAt).getTime();
   const startMs = new Date(state.contest.startsAt).getTime();
+  const cStatus = state.contest.status;
   const countdown =
-    nowMs === 0
-      ? "--:--:--"
-      : nowMs < startMs
-        ? `T-${formatCountdownMs(startMs - nowMs)}`
-        : formatCountdownMs(endMs - nowMs);
+    cStatus === "draft"
+      ? "DRAFT"
+      : cStatus === "ended" || cStatus === "archived"
+        ? "ENDED"
+        : nowMs === 0
+          ? "--:--:--"
+          : cStatus === "running"
+            ? nowMs < endMs
+              ? formatCountdownMs(endMs - nowMs)
+              : "ENDED"
+            : nowMs < startMs
+              ? `T-${formatCountdownMs(startMs - nowMs)}`
+              : nowMs < endMs
+                ? formatCountdownMs(endMs - nowMs)
+                : "ENDED";
 
   const cooldownRemSec = cooldownUntilMs > nowMs ? Math.ceil((cooldownUntilMs - nowMs) / 1000) : 0;
 
@@ -615,7 +719,7 @@ export function IcpcCockpit({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ["statement", "PDF"],
+              ["statement", "STATEMENT"],
               ["samples", `SAMPLES${activeProblem ? ` (${activeProblem.samples.length})` : ""}`],
               ["submissions", `SUBS (${state.submissions.length})`],
               ["clarifications", unreadClars > 0 ? `CLARS (${unreadClars}!)` : "CLARS"],
@@ -854,10 +958,275 @@ export function IcpcCockpit({
         </div>
       )}
 
-      {/* Collapsible Cockpit Drawer */}
-      {drawer && (
-        <div className="max-h-[46vh] overflow-y-auto border-t-2 border-line bg-panel p-3 text-sm">
-          {/* STATEMENT PDF VIEWER */}
+      {/* Statement Viewer: Side Split Panel / Centered Modal (renders outside top drawer for full-height reading) */}
+      {drawer === "statement" && (stmtDock === "side" || stmtDock === "modal") && (() => {
+        const activeIdx = activeProblem ? state.problems.findIndex((p) => p.id === activeProblem.id) : -1;
+        const prevProb = activeIdx > 0 ? state.problems[activeIdx - 1] : null;
+        const nextProb = activeIdx >= 0 && activeIdx < state.problems.length - 1 ? state.problems[activeIdx + 1] : null;
+
+        const panelContent = (
+          <div
+            className={
+              stmtDock === "modal"
+                ? "flex h-[88vh] w-[min(960px,94vw)] flex-col border-[3px] border-line bg-panel text-ink shadow-hard"
+                : `fixed right-0 top-12 bottom-0 z-40 flex flex-col border-l-[3px] border-line bg-panel text-ink shadow-hard ${
+                    stmtWide ? "w-[min(780px,62vw)]" : "w-[min(560px,44vw)]"
+                  } max-w-[96vw]`
+            }
+          >
+            {/* Statement Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line bg-console px-3 py-2 text-paper">
+              <div className="flex items-center gap-2 min-w-0">
+                {activeProblem && (
+                  <>
+                    <span
+                      className="flex h-6 w-6 shrink-0 items-center justify-center border border-paper/40 font-mono text-xs font-bold text-white"
+                      style={{ backgroundColor: activeProblem.balloonColor }}
+                    >
+                      {activeProblem.letter}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-mono text-xs font-bold truncate">
+                        {activeProblem.letter}. {activeProblem.title}
+                      </p>
+                      <p className="font-mono text-[10px] text-paper/65">
+                        {(activeProblem.timeLimitMs / 1000).toFixed(2)}s · {activeProblem.memoryLimitMb} MB ·{" "}
+                        {activeProblem.samples.length} sample{activeProblem.samples.length === 1 ? "" : "s"}
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* Prev / Next Problem */}
+                {state.problems.length > 1 && (
+                  <div className="inline-flex border border-paper/30">
+                    <button
+                      type="button"
+                      disabled={!prevProb}
+                      onClick={() => prevProb && setSelectedProblemId(prevProb.id)}
+                      title={prevProb ? `Previous: ${prevProb.letter}` : undefined}
+                      className="px-1.5 py-0.5 font-mono text-xs disabled:opacity-30 hover:bg-paper/15"
+                    >
+                      ‹
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!nextProb}
+                      onClick={() => nextProb && setSelectedProblemId(nextProb.id)}
+                      title={nextProb ? `Next: ${nextProb.letter}` : undefined}
+                      className="border-l border-paper/30 px-1.5 py-0.5 font-mono text-xs disabled:opacity-30 hover:bg-paper/15"
+                    >
+                      ›
+                    </button>
+                  </div>
+                )}
+
+                {/* Format Switcher: READER | PDF */}
+                {activeProbHasText && activeProbHasPdf && (
+                  <div className="inline-flex border border-paper/40 font-mono text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setStmtFormatPref("reader")}
+                      className={`px-2 py-0.5 ${
+                        effectiveStmtFormat === "reader" ? "bg-phosphor text-navy" : "text-paper/80 hover:text-paper"
+                      }`}
+                    >
+                      READER
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStmtFormatPref("pdf")}
+                      className={`border-l border-paper/40 px-2 py-0.5 ${
+                        effectiveStmtFormat === "pdf" ? "bg-phosphor text-navy" : "text-paper/80 hover:text-paper"
+                      }`}
+                    >
+                      PDF
+                    </button>
+                  </div>
+                )}
+
+                {/* Font Size Controls (Reader Mode) */}
+                {effectiveStmtFormat === "reader" && (
+                  <div className="inline-flex border border-paper/30 font-mono text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setStmtFontSize((n) => Math.max(12, n - 1))}
+                      title="Decrease text size"
+                      className="px-1.5 py-0.5 hover:bg-paper/15"
+                    >
+                      A-
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStmtFontSize((n) => Math.min(20, n + 1))}
+                      title="Increase text size"
+                      className="border-l border-paper/30 px-1.5 py-0.5 hover:bg-paper/15"
+                    >
+                      A+
+                    </button>
+                  </div>
+                )}
+
+                {/* Dock / Width Controls */}
+                {stmtDock === "side" && (
+                  <button
+                    type="button"
+                    onClick={() => setStmtWide((w) => !w)}
+                    title={stmtWide ? "Narrow side panel" : "Widen side panel"}
+                    className="hidden sm:inline-block border border-paper/30 px-1.5 py-0.5 font-mono text-[10px] hover:border-paper"
+                  >
+                    {stmtWide ? "⇥" : "⇤"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStmtDock(stmtDock === "side" ? "modal" : "side")}
+                  title={stmtDock === "side" ? "Expand to centered reader" : "Dock to right side"}
+                  className="border border-paper/30 px-1.5 py-0.5 font-mono text-[10px] hover:border-paper"
+                >
+                  {stmtDock === "side" ? "⛶" : "◫"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStmtDock("drawer")}
+                  title="Dock as top drawer"
+                  className="border border-paper/30 px-1.5 py-0.5 font-mono text-[10px] hover:border-paper"
+                >
+                  ⬓
+                </button>
+
+                {effectiveStmtFormat === "pdf" && pdfUrl && (
+                  <a
+                    href={pdfUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="border border-paper/30 px-1.5 py-0.5 font-mono text-[10px] text-phosphor hover:border-phosphor"
+                  >
+                    TAB ↗
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setDrawer(null)}
+                  aria-label="Close statement"
+                  className="border border-paper/30 px-1.5 py-0.5 font-mono text-xs text-paper/80 hover:text-paper"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {/* Statement Body */}
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              {!activeProblem ? (
+                <p className="font-mono text-xs text-ink/70">No problems published yet.</p>
+              ) : effectiveStmtFormat === "reader" ? (
+                stmtJsonLoading ? (
+                  <p className="font-mono text-xs text-ink/70">Loading problem statement…</p>
+                ) : stmtJson ? (
+                  <div className="space-y-5 font-sans leading-relaxed" style={{ fontSize: `${stmtFontSize}px` }}>
+                    <IcpcStatementBody statement={stmtJson} />
+
+                    {/* Inline Sample Tests right inside the Statement Reader */}
+                    {activeProblem.samples.length > 0 && (
+                      <div className="space-y-2.5 border-t-2 border-line/30 pt-4">
+                        <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-acm-dark">
+                          Examples ({activeProblem.samples.length})
+                        </h3>
+                        <div className="space-y-3">
+                          {activeProblem.samples.map((s) => (
+                            <div key={s.name} className="border-2 border-line/50 bg-surface p-2.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-xs font-bold">Sample {s.name}</span>
+                                <div className="flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => onLoadSample(s.input, s.output, false)}
+                                    className="border border-line/60 bg-panel px-2 py-0.5 font-mono text-[11px] hover:border-acm"
+                                  >
+                                    Load I/O
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onLoadSample(s.input, s.output, true)}
+                                    className="border border-line bg-phosphor px-2 py-0.5 font-mono text-[11px] font-bold text-navy"
+                                  >
+                                    ▶ Load &amp; Run
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="grid gap-2 sm:grid-cols-2 font-mono text-xs">
+                                <div>
+                                  <p className="mb-0.5 text-[10px] uppercase text-ink/60">Input</p>
+                                  <pre className="max-h-36 overflow-auto border border-line/30 bg-panel p-2">{s.input}</pre>
+                                </div>
+                                <div>
+                                  <p className="mb-0.5 text-[10px] uppercase text-ink/60">Output</p>
+                                  <pre className="max-h-36 overflow-auto border border-line/30 bg-panel p-2">{s.output}</pre>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2 font-mono text-xs text-ink/70">
+                    <p>No structured text statement available for Problem {activeProblem.letter}.</p>
+                    {activeProbHasPdf && (
+                      <button
+                        type="button"
+                        onClick={() => setStmtFormatPref("pdf")}
+                        className="border border-line bg-acm px-2.5 py-1 font-bold text-white"
+                      >
+                        SWITCH TO PDF VIEW
+                      </button>
+                    )}
+                  </div>
+                )
+              ) : !activeProbHasPdf ? (
+                <p className="font-mono text-xs text-ink/70">No PDF statement uploaded for Problem {activeProblem.letter}.</p>
+              ) : pdfLoading ? (
+                <p className="font-mono text-xs text-ink/70">Loading cached statement PDF…</p>
+              ) : pdfUrl ? (
+                <iframe
+                  src={pdfUrl}
+                  title={`Problem ${activeProblem.letter} Statement`}
+                  className="h-full min-h-[70vh] w-full border-2 border-line bg-white"
+                />
+              ) : (
+                <p className="font-mono text-xs text-signal">Could not load PDF statement.</p>
+              )}
+            </div>
+          </div>
+        );
+
+        if (stmtDock === "modal") {
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Problem Statement"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setDrawer(null);
+              }}
+            >
+              {panelContent}
+            </div>
+          );
+        }
+        return panelContent;
+      })()}
+
+      {/* Collapsible Top Cockpit Drawer (samples, submissions, clarifications, scoreboard, or statement when docked top) */}
+      {drawer && (drawer !== "statement" || stmtDock === "drawer") && (
+        <div className="max-h-[48vh] overflow-y-auto border-t-2 border-line bg-panel p-3 text-sm">
+          {/* STATEMENT VIEWER (TOP DRAWER DOCK) */}
           {drawer === "statement" && (
             !activeProblem ? (
               <p className="font-mono text-xs text-ink/70">No problems published yet.</p>
@@ -866,15 +1235,59 @@ export function IcpcCockpit({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-mono text-xs font-bold">
                   Problem {activeProblem.letter}: {activeProblem.title} · {(activeProblem.timeLimitMs / 1000).toFixed(2)}s ·{" "}
-                  {activeProblem.memoryLimitMb} MB · PDF v{activeProblem.statementVersion}
+                  {activeProblem.memoryLimitMb} MB
                 </p>
-                {activeProblem.hasStatementPdf && !pdfLoading && pdfUrl && (
-                  <a href={pdfUrl} target="_blank" rel="noreferrer" className="font-mono text-xs underline text-acm-dark">
-                    Open PDF in new tab ↗
-                  </a>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeProbHasText && activeProbHasPdf && (
+                    <div className="inline-flex border border-line font-mono text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setStmtFormatPref("reader")}
+                        className={`px-2 py-0.5 ${effectiveStmtFormat === "reader" ? "bg-acm text-white" : "bg-surface"}`}
+                      >
+                        READER
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStmtFormatPref("pdf")}
+                        className={`border-l border-line px-2 py-0.5 ${effectiveStmtFormat === "pdf" ? "bg-acm text-white" : "bg-surface"}`}
+                      >
+                        PDF
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setStmtDock("side")}
+                    className="border border-line/60 bg-surface px-2 py-0.5 font-mono text-[11px] hover:border-acm"
+                  >
+                    ◫ Dock Side
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStmtDock("modal")}
+                    className="border border-line/60 bg-surface px-2 py-0.5 font-mono text-[11px] hover:border-acm"
+                  >
+                    ⛶ Expand
+                  </button>
+                  {effectiveStmtFormat === "pdf" && activeProbHasPdf && pdfUrl && (
+                    <a href={pdfUrl} target="_blank" rel="noreferrer" className="font-mono text-xs underline text-acm-dark">
+                      Open PDF ↗
+                    </a>
+                  )}
+                </div>
               </div>
-              {!activeProblem.hasStatementPdf ? (
+              {effectiveStmtFormat === "reader" ? (
+                stmtJsonLoading ? (
+                  <p className="font-mono text-xs text-ink/70">Loading problem statement…</p>
+                ) : stmtJson ? (
+                  <div className="space-y-3 font-sans text-sm leading-relaxed">
+                    <IcpcStatementBody statement={stmtJson} />
+                  </div>
+                ) : (
+                  <p className="font-mono text-xs text-ink/70">No text statement available.</p>
+                )
+              ) : !activeProbHasPdf ? (
                 <p className="font-mono text-xs text-ink/70">No PDF statement uploaded for Problem {activeProblem.letter}.</p>
               ) : pdfLoading ? (
                 <p className="font-mono text-xs text-ink/70">Loading cached statement PDF…</p>
@@ -882,7 +1295,7 @@ export function IcpcCockpit({
                 <iframe
                   src={pdfUrl}
                   title={`Problem ${activeProblem.letter} Statement`}
-                  className="h-[38vh] w-full border-2 border-line bg-white"
+                  className="h-[40vh] w-full border-2 border-line bg-white"
                 />
               ) : (
                 <p className="font-mono text-xs text-signal">Could not load PDF statement.</p>

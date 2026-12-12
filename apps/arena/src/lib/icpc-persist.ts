@@ -201,6 +201,7 @@ export async function persistIcpcProblem(opts: {
   const saved = await saveProblemPackageFiles(contestId, problemId, {
     cdpZip: normalizedCdpZip,
     statementPdf: parsed.statementPdf,
+    statement: parsed.statement,
   });
   await db
     .update(icpcProblems)

@@ -5,6 +5,7 @@ import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
+import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewClarification } from "@/lib/icpc-staff-notify";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
@@ -36,7 +37,7 @@ export async function GET(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
 
-  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
   if (!actor.isStaff && !contestStarted) {
     return reply({ ok: true, clarifications: [] });
   }

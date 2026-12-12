@@ -6,6 +6,7 @@ import Link from "next/link";
 import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
+import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { AdminLiveBar } from "./AdminLiveBar";
 import {
   createDomjudgeContestAction,
@@ -17,6 +18,7 @@ import {
   importTeamsFromFormAction,
   pinIcpcAnnouncementAction,
   previewTimeLimitImpactAction,
+  registerSingleTeamAction,
   removeIcpcAnnouncementAction,
   resyncIcpcProblemAction,
   runModelSolutionsAction,
@@ -31,6 +33,30 @@ import {
 } from "../../actions";
 import { evaluateStudioFlow, type StudioTab } from "@/lib/icpc-studio-flow";
 import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
+
+const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
+  draft: "border-line/50 bg-ink/10 text-ink/75",
+  scheduled: "border-sky bg-sky/25 text-ink",
+  running: "border-line bg-phosphor text-console",
+  ended: "border-amber bg-amber/25 text-ink",
+  archived: "border-line/60 bg-console text-paper/85",
+};
+
+const STATUS_BTN_ACTIVE: Record<StudioContest["status"], string> = {
+  draft: "border-line bg-ink/25 text-ink font-bold shadow-hard",
+  scheduled: "border-line bg-sky text-console font-bold shadow-hard",
+  running: "border-line bg-phosphor text-console font-bold shadow-hard",
+  ended: "border-line bg-amber text-console font-bold shadow-hard",
+  archived: "border-line bg-console text-paper font-bold shadow-hard",
+};
+
+const STATUS_BTN_INACTIVE: Record<StudioContest["status"], string> = {
+  draft: "border-line/40 bg-surface text-ink/75 hover:border-line hover:bg-ink/10",
+  scheduled: "border-sky/60 bg-sky/10 text-ink hover:border-sky hover:bg-sky/20",
+  running: "border-phosphor/70 bg-phosphor/10 text-ink hover:border-line hover:bg-phosphor/25",
+  ended: "border-amber/70 bg-amber/10 text-ink hover:border-amber hover:bg-amber/25",
+  archived: "border-line/40 bg-surface text-ink/70 hover:border-line hover:bg-console/10",
+};
 
 type StudioContest = {
   id: string;
@@ -231,7 +257,7 @@ export function AdminContestStudio({
     text: string;
     href?: string;
     hrefLabel?: string;
-    goToOverview?: boolean;
+    goToSettings?: boolean;
   } | null>(null);
   const [pending, start] = useTransition();
   const [healthChecking, setHealthChecking] = useState(false);
@@ -239,6 +265,16 @@ export function AdminContestStudio({
     status: "ok" | "degraded" | "down";
     summary: string;
   } | null>(null);
+
+  // Clock offset ref (used on demand for status confirmations; live ticking is isolated in StudioLiveClock)
+  const clockOffsetRef = useRef(0);
+  const router = useRouter();
+  const contestStartsAtMs = Date.parse(contest.startsAtIso);
+  const contestEndsAtMs = Date.parse(contest.endsAtIso);
+
+  useEffect(() => {
+    clockOffsetRef.current = serverNowMs - Date.now();
+  }, [serverNowMs]);
 
   async function runHealthCheck() {
     if (healthChecking) return;
@@ -278,6 +314,10 @@ export function AdminContestStudio({
   }
 
   // Overview & Settings state
+  const [pendingStatusChange, setPendingStatusChange] = useState<{
+    target: StudioContest["status"];
+    clickedAtMs: number;
+  } | null>(null);
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
   const [confirmCreateDj, setConfirmCreateDj] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -287,20 +327,56 @@ export function AdminContestStudio({
   const [annText, setAnnText] = useState("");
   const [rules, setRules] = useState<IcpcBalloonRules>(contest.balloonRules);
 
-  // Settings tab editable details & schedule
-  const [editTitle, setEditTitle] = useState(contest.title);
-  const [editDescription, setEditDescription] = useState(contest.description);
-  const [editShortCode, setEditShortCode] = useState(contest.shortCode);
-  const [editStartsAtLocal, setEditStartsAtLocal] = useState(() => {
-    const d = new Date(contest.startsAtIso);
+  // Teams swipeable card mode ("bulk" CSV/Sheets vs "single" 1-team registration)
+  const [teamAddCardMode, setTeamAddCardMode] = useState<"bulk" | "single">("bulk");
+  const teamSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const formatLocalDatetime = (iso: string) => {
+    const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
     const pad = (n: number) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  });
-  const [editDurationMin, setEditDurationMin] = useState(() =>
-    Math.max(15, Math.round((Date.parse(contest.endsAtIso) - Date.parse(contest.startsAtIso)) / 60_000) || 300),
+  };
+  const currentDurationMin = Math.max(
+    15,
+    Math.round((Date.parse(contest.endsAtIso) - Date.parse(contest.startsAtIso)) / 60_000) || 300,
   );
+  const currentStartsAtLocal = formatLocalDatetime(contest.startsAtIso);
+
+  // Settings tab editable details & schedule (resynced whenever server contest props change)
+  const [editTitle, setEditTitle] = useState(contest.title);
+  const [editDescription, setEditDescription] = useState(contest.description);
+  const [editShortCode, setEditShortCode] = useState(contest.shortCode);
+  const [editStartsAtLocal, setEditStartsAtLocal] = useState(currentStartsAtLocal);
+  const [editDurationMin, setEditDurationMin] = useState(currentDurationMin);
   const [editFreezeMin, setEditFreezeMin] = useState(contest.freezeMinutesBeforeEnd);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setEditTitle(contest.title);
+      setEditDescription(contest.description);
+      setEditShortCode(contest.shortCode);
+      setEditStartsAtLocal(formatLocalDatetime(contest.startsAtIso));
+      setEditDurationMin(
+        Math.max(15, Math.round((Date.parse(contest.endsAtIso) - Date.parse(contest.startsAtIso)) / 60_000) || 300),
+      );
+      setEditFreezeMin(contest.freezeMinutesBeforeEnd);
+      setDjContestId(contest.domjudgeContestId ?? "");
+      setCooldownSec(contest.submissionCooldownSec);
+      setRules(contest.balloonRules);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [
+    contest.title,
+    contest.description,
+    contest.shortCode,
+    contest.startsAtIso,
+    contest.endsAtIso,
+    contest.freezeMinutesBeforeEnd,
+    contest.domjudgeContestId,
+    contest.submissionCooldownSec,
+    contest.balloonRules,
+  ]);
 
   // Team penalty / disqualification adjustments state
   const [adjTeamId, setAdjTeamId] = useState(teams[0]?.id ?? "");
@@ -322,8 +398,6 @@ export function AdminContestStudio({
     teamImpact: TimeLimitImpactReport | null;
     modelCheck: ReturnType<typeof evaluateModelSolutions>;
   } | null>(null);
-
-  const router = useRouter();
 
   // Multi-file & full Polygon contest upload state
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
@@ -524,24 +598,24 @@ export function AdminContestStudio({
 
   function notify(
     res: { ok: boolean; message?: string; error?: string },
-    extra?: { href?: string; hrefLabel?: string; goToOverview?: boolean },
+    extra?: { href?: string; hrefLabel?: string; goToSettings?: boolean },
   ) {
     if (res.ok) {
       setFlash({ kind: "ok", text: res.message ?? "Saved.", href: extra?.href, hrefLabel: extra?.hrefLabel });
     } else {
-      setFlash({ kind: "err", text: res.error ?? "Action failed.", goToOverview: extra?.goToOverview });
+      setFlash({ kind: "err", text: res.error ?? "Action failed.", goToSettings: extra?.goToSettings });
     }
   }
 
   function runAction<T extends { ok: boolean; message?: string; error?: string }>(
     fn: () => Promise<T>,
     onSuccess?: (res: T) => void,
-    goToOverviewOnError?: boolean,
+    goToSettingsOnError?: boolean,
   ) {
     start(async () => {
       try {
         const res = await fn();
-        notify(res, goToOverviewOnError ? { goToOverview: true } : undefined);
+        notify(res, goToSettingsOnError ? { goToSettings: true } : undefined);
         if (res.ok) {
           onSuccess?.(res);
           router.refresh();
@@ -549,7 +623,7 @@ export function AdminContestStudio({
       } catch (err) {
         notify(
           { ok: false, error: err instanceof Error ? err.message : "Action failed. Please try again." },
-          goToOverviewOnError ? { goToOverview: true } : undefined,
+          goToSettingsOnError ? { goToSettings: true } : undefined,
         );
       }
     });
@@ -856,11 +930,7 @@ export function AdminContestStudio({
               /c/{contest.shortCode}
             </span>
             <span
-              className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${
-                contest.status === "running"
-                  ? "bg-phosphor text-console border-line"
-                  : "bg-panel text-ink/80 border-line/50"
-              }`}
+              className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${STATUS_BADGE_STYLE[contest.status]}`}
             >
               {contest.status}
             </span>
@@ -956,9 +1026,9 @@ export function AdminContestStudio({
               : !domjudge.ok
                 ? "Check pxl-domjudge in Coolify"
                 : !contest.domjudgeContestId
-                  ? "No DOMjudge Contest ID linked yet (set in Overview)"
+                  ? "No DOMjudge Contest ID linked yet (configure in Settings)"
                   : domjudge.contestLinkStatus === "not_found"
-                    ? `Contest "${contest.domjudgeContestId}" not found in DOMjudge (fix in Overview)`
+                    ? `Contest "${contest.domjudgeContestId}" not found in DOMjudge (fix in Settings)`
                     : `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts${
                         domjudge.queueTracked
                           ? ` · ${domjudge.pendingSubmissions} pending${domjudge.oldestPendingSec > 0 ? ` (${domjudge.oldestPendingSec}s)` : ""}`
@@ -1069,18 +1139,18 @@ export function AdminContestStudio({
                   {flash.text}
                 </p>
               </div>
-              {((flash.goToOverview && tab !== "overview") || flash.href) && (
+              {((flash.goToSettings && tab !== "settings") || flash.href) && (
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  {flash.goToOverview && tab !== "overview" && (
+                  {flash.goToSettings && tab !== "settings" && (
                     <button
                       type="button"
                       onClick={() => {
-                        setTab("overview");
+                        setTab("settings");
                         setFlash(null);
                       }}
                       className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold uppercase text-paper hover:bg-amber hover:text-console"
                     >
-                      GO TO OVERVIEW →
+                      OPEN SETTINGS →
                     </button>
                   )}
                   {flash.href && (
@@ -1116,7 +1186,7 @@ export function AdminContestStudio({
       <div className="flex flex-wrap gap-2 border-b-2 border-line/40 pb-2">
         {(
           [
-            ["overview", "1. Overview & Live Controls"],
+            ["overview", "1. Overview & Live Ops"],
             ["problems", `2. Problems & Tweaks (${problems.length})`],
             ["teams", `3. Teams, Forms & Printables (${teams.length})`],
             ["settings", "4. Settings & Adjustments"],
@@ -1137,126 +1207,194 @@ export function AdminContestStudio({
         ))}
       </div>
 
-      {/* TAB 1: OVERVIEW & LIVE CONTROLS */}
-      {tab === "overview" && (
-        <div className="grid gap-6 lg:grid-cols-2">
-          <section id="studio-live-controls" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
-            <div>
-              <h2 className="font-pixel text-sm text-title">LIVE CONTEST CONTROLS</h2>
-              <p className="font-term text-base text-ink/70">
-                Setting status to <strong>Running</strong> activates Contest Priority Mode and targeted lockdown for Strict IDE contests.
-              </p>
-            </div>
+      {/* TAB 1: OVERVIEW & LIVE OPS */}
+      {tab === "overview" && (() => {
+        const confirmPromptFor = (target: StudioContest["status"], nowMs: number): { title: string; body: string; tone: string } | null => {
+          if (target === "running") {
+            const early = nowMs < contestStartsAtMs;
+            const afterEnd = nowMs >= contestEndsAtMs;
+            return {
+              title: early ? "START CONTEST EARLY?" : afterEnd ? "RESTART CONTEST NOW?" : "SET CONTEST TO RUNNING?",
+              body: early
+                ? `Scheduled start is in ${formatHubCountdown(contestStartsAtMs - nowMs)}. Confirming will shift Start Time to NOW (preserving duration), unlock problem statements for all teams, activate Contest Priority Mode, and sync DOMjudge.`
+                : afterEnd
+                  ? "The scheduled window has already passed. Confirming will shift Start Time to NOW (preserving duration), unlock submissions, and sync DOMjudge."
+                  : "This unlocks problem statements for all registered teams and activates Contest Priority Mode.",
+              tone: "border-phosphor bg-phosphor/15",
+            };
+          }
+          if (target === "ended") {
+            const early = nowMs < contestEndsAtMs && nowMs > contestStartsAtMs;
+            return {
+              title: early ? "END CONTEST EARLY?" : "MARK CONTEST AS ENDED?",
+              body: early
+                ? "This will immediately close submissions, lift strict IDE lockdown, and set End Time to NOW."
+                : "This will close submissions and lift strict IDE lockdown.",
+              tone: "border-amber bg-amber/15",
+            };
+          }
+          if (target === "archived") {
+            return {
+              title: "ARCHIVE THIS CONTEST?",
+              body: "Archived contests are read-only for upsolving and no longer accept submissions.",
+              tone: "border-line bg-surface",
+            };
+          }
+          if (target === "draft" && (contest.status === "running" || contest.status === "scheduled")) {
+            return {
+              title: "REVERT CONTEST TO DRAFT?",
+              body: "Teams will immediately lose access to problem statements and the contest will be hidden from the public listing.",
+              tone: "border-signal bg-signal/10",
+            };
+          }
+          return null;
+        };
 
-            <div className="space-y-2">
-              <p className="font-term text-sm uppercase text-ink/70">Contest Status</p>
-              <div className="flex flex-wrap gap-2">
-                {(["draft", "scheduled", "running", "ended", "archived"] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    disabled={pending}
-                    onClick={() => {
-                      if (
-                        s === "running" &&
-                        contest.status !== "running" &&
-                        (flowReport.launchBlockers.length > 0 || flowReport.launchWarnings.length > 0)
-                      ) {
-                        setLaunchGateOpen(true);
-                        return;
-                      }
-                      setLaunchGateOpen(false);
-                      runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: s }));
-                    }}
-                    className={`border-2 px-3 py-1.5 font-mono text-xs uppercase ${
-                      contest.status === s
-                        ? "border-line bg-acm text-white font-bold"
-                        : "border-line/40 bg-surface text-ink hover:border-line"
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
+        const activeConfirm = pendingStatusChange
+          ? confirmPromptFor(pendingStatusChange.target, pendingStatusChange.clickedAtMs)
+          : null;
+
+        return (
+          <div className="space-y-6">
+            {/* Hero Live Status & Clock Control Center */}
+            <section id="studio-live-controls" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5 shadow-hard">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-pixel text-sm text-title">LIVE CONTEST CONTROL CENTER</h2>
+                    <span className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${STATUS_BADGE_STYLE[contest.status]}`}>
+                      {contest.status}
+                    </span>
+                    <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs text-ink/75">
+                      {contest.idePolicy === "strict_ide" ? "STRICT IDE" : "OPEN IDE"} · {contest.submissionCooldownSec}s COOLDOWN
+                    </span>
+                  </div>
+                  <p className="font-term text-base text-ink/70">
+                    Status syncs automatically with your schedule ({contest.startsAtLabel} → {contest.endsAtLabel}).
+                    {" "}Manual overrides adjust start/end times and sync DOMjudge.
+                  </p>
+                </div>
+
+                {/* Isolated Live Clock Readout (only ticks on scheduled/running) */}
+                <StudioLiveClock
+                  status={contest.status}
+                  startsAtIso={contest.startsAtIso}
+                  endsAtIso={contest.endsAtIso}
+                  serverNowMs={serverNowMs}
+                  onBoundaryCrossed={() => router.refresh()}
+                />
               </div>
 
-              {launchGateOpen &&
-                contest.status !== "running" &&
-                (flowReport.launchBlockers.length > 0 || flowReport.launchWarnings.length > 0) && (
-                  <div
-                    role="alert"
-                    className={`mt-2 space-y-3 border-2 p-4 ${
-                      flowReport.launchBlockers.length > 0
-                        ? "border-signal bg-signal/10"
-                        : "border-amber bg-amber/15"
-                    }`}
-                  >
-                    <div>
-                      <p className="font-pixel text-[10px] uppercase text-title">
-                        {flowReport.launchBlockers.length > 0
-                          ? `⚠ PRE-LAUNCH CHECK · ${flowReport.launchBlockers.length} BLOCKER${flowReport.launchBlockers.length === 1 ? "" : "S"}`
-                          : `⚠ PRE-LAUNCH CHECK · ${flowReport.launchWarnings.length} WARNING${flowReport.launchWarnings.length === 1 ? "" : "S"}`}
-                      </p>
-                      <p className="mt-1 font-term text-sm text-ink/85">
-                        Review these items before switching to <strong>RUNNING</strong> so teams don&apos;t hit broken judging or missing problems:
-                      </p>
+              {/* Color-Coded Status Switcher */}
+              <div className="space-y-3 border-t border-line/25 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <p className="font-mono text-xs font-bold uppercase text-ink/70">Contest Status</p>
+                    <div className="flex flex-wrap gap-2">
+                      {(["draft", "scheduled", "running", "ended", "archived"] as const).map((s) => {
+                        const isCurrent = contest.status === s;
+                        return (
+                          <button
+                            key={s}
+                            type="button"
+                            disabled={pending || isCurrent}
+                            onClick={() => {
+                              const nowMs = Date.now() + clockOffsetRef.current;
+                              if (s === "scheduled" && nowMs >= contestStartsAtMs) {
+                                setPendingStatusChange(null);
+                                setLaunchGateOpen(false);
+                                setFlash({
+                                  kind: "err",
+                                  text: "Start time is already in the past — set a future Start Time in Settings first to schedule.",
+                                  goToSettings: true,
+                                });
+                                return;
+                              }
+                              if (
+                                s === "running" &&
+                                contest.status !== "running" &&
+                                (flowReport.launchBlockers.length > 0 || flowReport.launchWarnings.length > 0)
+                              ) {
+                                setPendingStatusChange(null);
+                                setLaunchGateOpen(true);
+                                return;
+                              }
+                              setLaunchGateOpen(false);
+                              const prompt = confirmPromptFor(s, nowMs);
+                              if (prompt) {
+                                setPendingStatusChange({ target: s, clickedAtMs: nowMs });
+                              } else {
+                                setPendingStatusChange(null);
+                                runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: s }));
+                              }
+                            }}
+                            className={`border-2 px-3.5 py-1.5 font-mono text-xs uppercase transition-colors ${
+                              isCurrent ? STATUS_BTN_ACTIVE[s] : STATUS_BTN_INACTIVE[s]
+                            } disabled:cursor-default`}
+                          >
+                            {isCurrent ? `● ${s}` : s}
+                          </button>
+                        );
+                      })}
                     </div>
-                    <ul className="space-y-2">
-                      {[...flowReport.launchBlockers, ...flowReport.launchWarnings].map((item) => (
-                        <li
-                          key={item.id}
-                          className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-2"
-                        >
-                          <div className="min-w-40 flex-1">
-                            <span
-                              className={`mr-2 inline-block border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                                item.launchBlocker
-                                  ? "border-signal bg-signal text-white"
-                                  : "border-amber bg-amber/20 text-ink"
-                              }`}
-                            >
-                              {item.launchBlocker ? "BLOCKER" : "WARNING"}
-                            </span>
-                            <span className="font-term text-sm font-semibold">{item.title}</span>
-                            <p className="font-term text-xs text-ink/75">{item.detail}</p>
-                          </div>
-                          {(() => {
-                            const action = item.primaryAction;
-                            if (action.kind === "tab") {
-                              return (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setLaunchGateOpen(false);
-                                    jumpToStudioSection(action.tab, action.anchorId);
-                                  }}
-                                  className="border-2 border-line bg-panel px-2.5 py-1 font-mono text-[11px] font-bold uppercase hover:bg-amber"
-                                >
-                                  FIX →
-                                </button>
-                              );
+                  </div>
+
+                  {/* Quick Live Controls: Scoreboard Freeze + Quick Extend */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() =>
+                        runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: !contest.isFrozen }))
+                      }
+                      className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
+                        contest.isFrozen
+                          ? "border-line bg-sky text-console"
+                          : "border-line/50 bg-surface text-ink hover:border-line"
+                      }`}
+                    >
+                      {contest.isFrozen ? "❄ UNFREEZE BOARD" : "❄ FREEZE BOARD"}
+                    </button>
+                    {(contest.status === "running" || contest.status === "scheduled") && (
+                      <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
+                        <span className="font-mono text-[10px] uppercase text-ink/60 pr-1">Extend:</span>
+                        {([15, 30, 60] as const).map((delta) => (
+                          <button
+                            key={delta}
+                            type="button"
+                            disabled={pending}
+                            onClick={() =>
+                              runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }))
                             }
-                            if (action.kind === "health") {
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={healthChecking}
-                                  onClick={() => void runHealthCheck()}
-                                  className="border-2 border-line bg-panel px-2.5 py-1 font-mono text-[11px] font-bold uppercase hover:bg-amber disabled:opacity-50"
-                                >
-                                  {healthChecking ? "CHECKING…" : action.label}
-                                </button>
-                              );
-                            }
-                            return null;
-                          })()}
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                            className="border border-line/40 bg-panel px-2 py-0.5 font-mono text-[11px] font-bold hover:border-line hover:bg-acm hover:text-white"
+                          >
+                            +{delta}m
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setTab("settings")}
+                      className="btn btn-ghost text-xs"
+                    >
+                      ⚙ POLICY &amp; RULES
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Confirmation Banner for Status Changes */}
+                {pendingStatusChange && activeConfirm && (
+                  <div className={`flex flex-wrap items-center justify-between gap-3 border-2 p-3.5 ${activeConfirm.tone}`}>
+                    <div className="space-y-0.5">
+                      <p className="font-mono text-xs font-bold uppercase text-ink">{activeConfirm.title}</p>
+                      <p className="font-term text-sm text-ink/85">{activeConfirm.body}</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={pending}
-                        onClick={() => setLaunchGateOpen(false)}
+                        onClick={() => setPendingStatusChange(null)}
                         className="btn btn-ghost text-xs"
                       >
                         CANCEL
@@ -1265,688 +1403,478 @@ export function AdminContestStudio({
                         type="button"
                         disabled={pending}
                         onClick={() => {
-                          setLaunchGateOpen(false);
-                          runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: "running" }));
+                          const target = pendingStatusChange.target;
+                          setPendingStatusChange(null);
+                          runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: target }));
                         }}
-                        className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
-                          flowReport.launchBlockers.length > 0
-                            ? "border-signal bg-signal text-white"
-                            : "border-line bg-acm text-white"
+                        className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${STATUS_BTN_ACTIVE[pendingStatusChange.target]}`}
+                      >
+                        {pending ? "UPDATING…" : `CONFIRM ${pendingStatusChange.target.toUpperCase()}`}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {launchGateOpen &&
+                  contest.status !== "running" &&
+                  (flowReport.launchBlockers.length > 0 || flowReport.launchWarnings.length > 0) && (
+                    <div
+                      role="alert"
+                      className={`mt-2 space-y-3 border-2 p-4 ${
+                        flowReport.launchBlockers.length > 0
+                          ? "border-signal bg-signal/10"
+                          : "border-amber bg-amber/15"
+                      }`}
+                    >
+                      <div>
+                        <p className="font-pixel text-[10px] uppercase text-title">
+                          {flowReport.launchBlockers.length > 0
+                            ? `⚠ PRE-LAUNCH CHECK · ${flowReport.launchBlockers.length} BLOCKER${flowReport.launchBlockers.length === 1 ? "" : "S"}`
+                            : `⚠ PRE-LAUNCH CHECK · ${flowReport.launchWarnings.length} WARNING${flowReport.launchWarnings.length === 1 ? "" : "S"}`}
+                        </p>
+                        <p className="mt-1 font-term text-sm text-ink/85">
+                          Review these items before switching to <strong>RUNNING</strong> so teams don&apos;t hit broken judging or missing problems:
+                        </p>
+                      </div>
+                      <ul className="space-y-2">
+                        {[...flowReport.launchBlockers, ...flowReport.launchWarnings].map((item) => (
+                          <li
+                            key={item.id}
+                            className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2"
+                          >
+                            <div className="min-w-40 flex-1">
+                              <span
+                                className={`mr-2 inline-block border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                  item.launchBlocker
+                                    ? "border-signal bg-signal text-white"
+                                    : "border-amber bg-amber/20 text-ink"
+                                }`}
+                              >
+                                {item.launchBlocker ? "BLOCKER" : "WARNING"}
+                              </span>
+                              <span className="font-term text-sm font-semibold">{item.title}</span>
+                              <p className="font-term text-xs text-ink/75">{item.detail}</p>
+                            </div>
+                            {(() => {
+                              const action = item.primaryAction;
+                              if (action.kind === "tab") {
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLaunchGateOpen(false);
+                                      jumpToStudioSection(action.tab, action.anchorId);
+                                    }}
+                                    className="border-2 border-line bg-panel px-2.5 py-1 font-mono text-[11px] font-bold uppercase hover:bg-amber hover:text-console"
+                                  >
+                                    FIX →
+                                  </button>
+                                );
+                              }
+                              if (action.kind === "health") {
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={healthChecking}
+                                    onClick={() => void runHealthCheck()}
+                                    className="border-2 border-line bg-panel px-2.5 py-1 font-mono text-[11px] font-bold uppercase hover:bg-amber hover:text-console disabled:opacity-50"
+                                  >
+                                    {healthChecking ? "CHECKING…" : action.label}
+                                  </button>
+                                );
+                              }
+                              return null;
+                            })()}
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => setLaunchGateOpen(false)}
+                          className="btn btn-ghost text-xs"
+                        >
+                          CANCEL
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => {
+                            setLaunchGateOpen(false);
+                            runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: "running" }));
+                          }}
+                          className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
+                            flowReport.launchBlockers.length > 0
+                              ? "border-signal bg-signal text-white"
+                              : "border-line bg-acm text-white"
+                          }`}
+                        >
+                          {flowReport.launchBlockers.length > 0 ? "LAUNCH ANYWAY" : "PROCEED & LAUNCH"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+              </div>
+            </section>
+
+            {/* Row 2: Live Announcements + Private Projector & Quick Links */}
+            <div className="grid gap-6 lg:grid-cols-2">
+              <section className="border-2 border-line bg-panel p-6 space-y-4">
+                <div>
+                  <h2 className="font-pixel text-sm text-title">PINNED PRIVATE ANNOUNCEMENTS</h2>
+                  <p className="font-term text-base text-ink/70">
+                    Broadcast live banners inside PXL IDE Cockpit and Contest Hub for authenticated teams &amp; staff.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={annSeverity}
+                    onChange={(e) => setAnnSeverity(e.target.value as "info" | "warning" | "urgent")}
+                    className="border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
+                  >
+                    <option value="info">INFO</option>
+                    <option value="warning">WARNING</option>
+                    <option value="urgent">URGENT</option>
+                  </select>
+                  <input
+                    value={annText}
+                    onChange={(e) => setAnnText(e.target.value)}
+                    maxLength={500}
+                    placeholder="e.g. Contest extended by 15 minutes · Lunch in Hall B"
+                    className="min-w-48 flex-1 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
+                  />
+                  <button
+                    type="button"
+                    disabled={pending || !annText.trim()}
+                    onClick={() =>
+                      start(async () => {
+                        const res = await pinIcpcAnnouncementAction(contest.slug, annSeverity, annText.trim());
+                        notify(res);
+                        if (res.ok) {
+                          setAnnText("");
+                          router.refresh();
+                        }
+                      })
+                    }
+                    className="btn btn-primary text-xs"
+                  >
+                    PIN
+                  </button>
+                </div>
+                {contest.announcements.length === 0 ? (
+                  <p className="border border-dashed border-line/35 bg-surface px-3 py-2.5 font-term text-sm text-ink/60">
+                    No active announcements pinned.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {contest.announcements.map((a) => (
+                      <div
+                        key={a.id}
+                        className={`flex items-center justify-between gap-2 border px-3 py-2 text-sm ${
+                          a.severity === "urgent"
+                            ? "border-signal bg-signal/10"
+                            : a.severity === "warning"
+                              ? "border-amber bg-amber/15"
+                              : "border-line/40 bg-surface"
                         }`}
                       >
-                        {flowReport.launchBlockers.length > 0 ? "LAUNCH ANYWAY" : "PROCEED & LAUNCH"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
-              <div>
-                <p className="font-term text-base font-semibold">Scoreboard Freeze</p>
-                <p className="font-term text-sm text-ink/70">Hide new verdicts on public scoreboard until unfreeze.</p>
-              </div>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() =>
-                  runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: !contest.isFrozen }))
-                }
-                className={`btn ${contest.isFrozen ? "btn-primary" : "btn-ghost"}`}
-              >
-                {contest.isFrozen ? "UNFREEZE SCOREBOARD" : "FREEZE SCOREBOARD"}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
-              <div>
-                <p className="font-term text-base font-semibold">IDE &amp; Proctoring Policy</p>
-                <p className="font-term text-sm text-ink/70">
-                  {contest.idePolicy === "strict_ide"
-                    ? "Strict PXL IDE Only: participating teams are locked to contest + IDE."
-                    : "Open IDE: teams can submit from PXL IDE or upload from local editors."}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => {
-                  const next = contest.idePolicy === "strict_ide" ? "open_ide" : "strict_ide";
-                  runAction(() => updateIcpcContestSettingsAction(contest.slug, { idePolicy: next }));
-                }}
-                className="btn btn-ghost text-xs"
-              >
-                SWITCH TO {contest.idePolicy === "strict_ide" ? "OPEN IDE" : "STRICT IDE"}
-              </button>
-            </div>
-
-            <div id="studio-domjudge-link" className="scroll-mt-6 space-y-2 border-t border-line/30 pt-4">
-              <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
-              {!canGlobalManage ? (
-                <p className="font-mono text-sm text-ink/80">
-                  {contest.domjudgeContestId ?? "Not linked (requires global ICPC manager)"}
-                </p>
-              ) : (
-                <>
-                  {domjudge.contests.length > 0 && (
-                    <select
-                      value={domjudge.contests.some((c) => c.id === djContestId) ? djContestId : ""}
-                      onChange={(e) => {
-                        if (e.target.value) setDjContestId(e.target.value);
-                      }}
-                      className="w-full border-2 border-line bg-surface px-3 py-1.5 font-mono text-xs"
-                    >
-                      <option value="">— Pick existing DOMjudge contest —</option>
-                      {domjudge.contests.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.id} · {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      value={djContestId}
-                      onChange={(e) => setDjContestId(e.target.value)}
-                      placeholder="Existing DOMjudge ID (or leave blank & click + Create)"
-                      className="min-w-48 flex-1 border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
-                    />
-                    <button
-                      type="button"
-                      disabled={pending}
-                      onClick={() => {
-                        const trimmed = djContestId.trim();
-                        runAction(async () => {
-                          const res = await updateIcpcContestSettingsAction(contest.slug, {
-                            domjudgeContestId: trimmed || null,
-                          });
-                          if (res.ok) setDjContestId(trimmed);
-                          return res;
-                        });
-                      }}
-                      className="btn btn-primary text-xs"
-                    >
-                      SAVE ID
-                    </button>
-                    {!contest.domjudgeContestId && !confirmCreateDj && (
-                      <button
-                        type="button"
-                        disabled={pending || !domjudge.ok}
-                        title={!domjudge.ok ? "DOMjudge backend must be online first" : undefined}
-                        onClick={() => setConfirmCreateDj(true)}
-                        className="btn btn-ghost text-xs"
-                      >
-                        + CREATE IN DOMJUDGE
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
-              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "not_found" && (
-                <div className="border-2 border-signal bg-signal/10 px-3 py-2 font-term text-sm text-signal">
-                  <strong>Contest &ldquo;{contest.domjudgeContestId}&rdquo; does not exist in DOMjudge (or is invalid).</strong>{" "}
-                  Clear the ID and click <strong>SAVE ID</strong>, then click <strong>+ CREATE IN DOMJUDGE</strong> — or enter an existing DOMjudge Contest ID.
-                </div>
-              )}
-              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "ok" && (
-                <p className="font-term text-xs text-acm-dark">
-                  ✓ Verified in DOMjudge (<span className="font-mono">{contest.domjudgeContestId}</span>).
-                </p>
-              )}
-              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "error" && (
-                <p className="font-term text-xs text-amber">
-                  Could not verify contest <span className="font-mono">{contest.domjudgeContestId}</span> in DOMjudge right now.
-                </p>
-              )}
-              {!contest.domjudgeContestId && (
-                <p className="font-term text-xs text-ink/70">
-                  Not linked to DOMjudge yet. Click <strong>+ CREATE IN DOMJUDGE</strong> to create one automatically, or paste an existing DOMjudge Contest ID.
-                </p>
-              )}
-              {!contest.domjudgeContestId && confirmCreateDj && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-acm bg-acm/10 px-3 py-2">
-                  <p className="font-term text-sm text-ink">
-                    Create contest <span className="font-mono font-bold">{contest.slug}</span> in DOMjudge using this contest&apos;s title &amp; schedule and link it automatically?
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={pending}
-                      onClick={() => setConfirmCreateDj(false)}
-                      className="btn btn-ghost text-xs"
-                    >
-                      CANCEL
-                    </button>
-                    <button
-                      type="button"
-                      disabled={pending}
-                      onClick={() => {
-                        setConfirmCreateDj(false);
-                        runAction(async () => {
-                          const res = await createDomjudgeContestAction(contest.slug);
-                          if (res.ok && res.data?.domjudgeContestId) {
-                            setDjContestId(res.data.domjudgeContestId);
+                        <span className="font-term">
+                          <strong className="mr-1.5 font-mono text-xs uppercase">[{a.severity}]</strong>
+                          {a.text}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() =>
+                            start(async () => {
+                              const res = await removeIcpcAnnouncementAction(contest.slug, a.id);
+                              notify(res);
+                              if (res.ok) router.refresh();
+                            })
                           }
-                          return res;
-                        });
-                      }}
-                      className="btn btn-primary text-xs"
-                    >
-                      {pending ? "CREATING..." : "CONFIRM CREATE IN DOMJUDGE"}
-                    </button>
+                          className="font-mono text-xs text-signal underline shrink-0"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-2 border-t border-line/30 pt-4">
-              <label className="block font-term text-sm uppercase text-ink/70">Submission Cooldown (seconds)</label>
-              <p className="font-term text-sm text-ink/65">
-                Minimum wait time between submissions per team (0s disables cooldown; helps prevent judgehost spam).
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  max={300}
-                  value={cooldownSec}
-                  onChange={(e) => setCooldownSec(Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))))}
-                  className="w-28 border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
-                />
-                {[0, 10, 30, 60].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setCooldownSec(preset)}
-                    className={`border px-2.5 py-1 font-mono text-xs ${
-                      cooldownSec === preset ? "border-line bg-acm text-white" : "border-line/40 bg-surface"
-                    }`}
-                  >
-                    {preset}s
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() =>
-                    start(async () => {
-                      notify(
-                        await updateIcpcContestSettingsAction(contest.slug, {
-                          submissionCooldownSec: cooldownSec,
-                        }),
-                      );
-                    })
-                  }
-                  className="btn btn-primary text-xs"
-                >
-                  SAVE COOLDOWN
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-3 border-t border-line/30 pt-4">
-              <div>
-                <p className="font-term text-base font-semibold">Pinned Private Announcements</p>
-                <p className="font-term text-sm text-ink/70">
-                  Shown live in PXL IDE Cockpit and on Contest Hub (on load/refresh) for authenticated teams and staff only.
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <select
-                  value={annSeverity}
-                  onChange={(e) => setAnnSeverity(e.target.value as "info" | "warning" | "urgent")}
-                  className="border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
-                >
-                  <option value="info">INFO</option>
-                  <option value="warning">WARNING</option>
-                  <option value="urgent">URGENT</option>
-                </select>
-                <input
-                  value={annText}
-                  onChange={(e) => setAnnText(e.target.value)}
-                  maxLength={500}
-                  placeholder="e.g. Contest extended by 15 minutes · Lunch in Hall B"
-                  className="min-w-48 flex-1 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
-                />
-                <button
-                  type="button"
-                  disabled={pending || !annText.trim()}
-                  onClick={() =>
-                    start(async () => {
-                      const res = await pinIcpcAnnouncementAction(contest.slug, annSeverity, annText.trim());
-                      notify(res);
-                      if (res.ok) setAnnText("");
-                    })
-                  }
-                  className="btn btn-primary text-xs"
-                >
-                  PIN ANNOUNCEMENT
-                </button>
-              </div>
-              {contest.announcements.length > 0 && (
-                <div className="space-y-1.5">
-                  {contest.announcements.map((a) => (
-                    <div
-                      key={a.id}
-                      className="flex items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2 text-sm"
-                    >
-                      <span className="font-term">
-                        <strong className="mr-1.5 font-mono text-xs uppercase">[{a.severity}]</strong>
-                        {a.text}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={pending}
-                        onClick={() =>
-                          start(async () => {
-                            notify(await removeIcpcAnnouncementAction(contest.slug, a.id));
-                          })
-                        }
-                        className="font-mono text-xs text-signal underline shrink-0"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div id="studio-projector" className="scroll-mt-6 space-y-2 border-t border-line/30 pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-term text-base font-semibold">Private Projector Scoreboard</p>
-                  <p className="font-term text-sm text-ink/70">
-                    TV / hall display URL protected by a secret key (never public without the link).
-                  </p>
-                </div>
-                <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs">
-                  {contest.projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() =>
-                    start(async () => {
-                      notify(await setProjectorKeyAction(contest.slug, "rotate"));
-                    })
-                  }
-                  className="btn btn-primary text-xs"
-                >
-                  {contest.projectorKey ? "ROTATE SECRET KEY" : "GENERATE SECRET LINK"}
-                </button>
-                {contest.projectorKey && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const url = `${window.location.origin}/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(contest.projectorKey!)}`;
-                        try {
-                          if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-                          await navigator.clipboard.writeText(url);
-                          setFlash({ kind: "ok", text: "Private projector URL copied to clipboard." });
-                        } catch {
-                          setFlash({ kind: "err", text: "Could not copy automatically — use OPEN PROJECTOR and copy the address bar." });
-                        }
-                      }}
-                      className="btn btn-ghost text-xs"
-                    >
-                      COPY PRIVATE LINK
-                    </button>
-                    <Link
-                      href={`/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(contest.projectorKey)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-ghost text-xs"
-                    >
-                      OPEN PROJECTOR ↗
-                    </Link>
-                    <button
-                      type="button"
-                      disabled={pending}
-                      onClick={() =>
-                        start(async () => {
-                          notify(await setProjectorKeyAction(contest.slug, "revoke"));
-                        })
-                      }
-                      className="font-mono text-xs text-signal underline"
-                    >
-                      Revoke
-                    </button>
-                  </>
                 )}
-              </div>
-            </div>
+              </section>
 
-            <div className="space-y-3 border-t-2 border-signal/40 pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
-                  <p className="font-term text-sm text-ink/70">
-                    Permanently removes this contest, its teams, passcodes, balloons, and uploaded problem files from Arena.
-                    {contest.domjudgeContestId
-                      ? ` (DOMjudge's API does not expose contest deletion, so "${contest.domjudgeContestId}" remains archived in DOMjudge.)`
-                      : ""}
-                  </p>
+              <section id="studio-projector" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-pixel text-sm text-title">PROJECTOR &amp; CONTEST DAY LINKS</h2>
+                    <p className="font-term text-base text-ink/70">
+                      Private hall display URL and quick-launch stations for judges &amp; runners.
+                    </p>
+                  </div>
+                  <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs">
+                    {contest.projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
+                  </span>
                 </div>
-                {!confirmDeleteOpen && (
+
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={pending}
-                    onClick={() => {
-                      setDeleteSlugInput("");
-                      setConfirmDeleteOpen(true);
-                    }}
-                    className="border-2 border-signal bg-signal/10 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
+                    onClick={() =>
+                      runAction(() => setProjectorKeyAction(contest.slug, "rotate"))
+                    }
+                    className="btn btn-primary text-xs"
                   >
-                    DELETE CONTEST
+                    {contest.projectorKey ? "ROTATE PROJECTOR KEY" : "GENERATE PROJECTOR LINK"}
                   </button>
-                )}
-              </div>
+                  {contest.projectorKey && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const url = `${window.location.origin}/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(contest.projectorKey!)}`;
+                          try {
+                            if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+                            await navigator.clipboard.writeText(url);
+                            setFlash({ kind: "ok", text: "Private projector URL copied to clipboard." });
+                          } catch {
+                            setFlash({ kind: "err", text: "Could not copy automatically — use OPEN PROJECTOR and copy the address bar." });
+                          }
+                        }}
+                        className="btn btn-ghost text-xs"
+                      >
+                        COPY LINK
+                      </button>
+                      <Link
+                        href={`/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(contest.projectorKey)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-ghost text-xs"
+                      >
+                        OPEN PROJECTOR ↗
+                      </Link>
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() => runAction(() => setProjectorKeyAction(contest.slug, "revoke"))}
+                        className="font-mono text-xs text-signal underline"
+                      >
+                        Revoke
+                      </button>
+                    </>
+                  )}
+                </div>
 
-              {confirmDeleteOpen && (
-                <div className="space-y-2 border-2 border-signal bg-signal/10 p-3">
-                  <p className="font-term text-sm text-ink">
-                    Type <span className="font-mono font-bold text-signal">{contest.slug}</span> to confirm permanent deletion:
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      value={deleteSlugInput}
-                      onChange={(e) => setDeleteSlugInput(e.target.value)}
-                      placeholder={contest.slug}
-                      autoComplete="off"
-                      className="min-w-48 flex-1 border-2 border-signal bg-surface px-3 py-1.5 font-mono text-sm"
-                    />
+                <div className="grid gap-2 border-t border-line/25 pt-4 sm:grid-cols-2">
+                  <Link href={`/icpc/${contest.slug}`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
+                    🏆 CONTEST HUB →
+                  </Link>
+                  <Link href={`/icpc/${contest.slug}/judge`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
+                    ⚖ JUDGE CONSOLE →
+                  </Link>
+                  <Link href={`/icpc/${contest.slug}/balloons`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
+                    🎈 BALLOON RUNNER →
+                  </Link>
+                  <Link href={`/icpc/${contest.slug}/print`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
+                    🖨 PRINT PACKETS &amp; PROBLEMS →
+                  </Link>
+                </div>
+              </section>
+            </div>
+
+            {/* Row 3: DOMjudge Live Operations Panel */}
+            {domjudge.configured && (
+              <section id="studio-domjudge-ops" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-pixel text-sm text-title">DOMJUDGE LIVE OPERATIONS</h2>
+                    <p className="font-term text-base text-ink/70">
+                      Monitor judgehosts, enabled languages, and DOMjudge contest state.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {domjudge.version && (
+                      <span className="border border-line/40 bg-surface px-2.5 py-1 font-mono text-xs text-ink/75">
+                        DOMjudge {domjudge.version}
+                      </span>
+                    )}
                     <button
                       type="button"
-                      disabled={pending}
-                      onClick={() => {
-                        setConfirmDeleteOpen(false);
-                        setDeleteSlugInput("");
-                      }}
+                      onClick={() => setTab("settings")}
                       className="btn btn-ghost text-xs"
                     >
-                      CANCEL
+                      LINK / CONFIG IN SETTINGS →
                     </button>
+                  </div>
+                </div>
+
+                {(!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && domjudge.ok && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-3.5 py-2.5 font-term text-sm text-ink">
+                    <span>
+                      {!contest.domjudgeContestId
+                        ? "This contest is not linked to a DOMjudge contest yet."
+                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge.`}
+                    </span>
                     <button
                       type="button"
-                      disabled={pending || deleteSlugInput.trim() !== contest.slug}
-                      onClick={() =>
-                        start(async () => {
-                          try {
-                            const res = await deleteIcpcContestAction(contest.slug, deleteSlugInput);
-                            if (res.ok) {
-                              router.push("/icpc");
-                              router.refresh();
-                            } else {
-                              setFlash({ kind: "err", text: res.error });
-                            }
-                          } catch (err) {
-                            setFlash({
-                              kind: "err",
-                              text: err instanceof Error ? err.message : "Could not delete contest.",
-                            });
-                          }
-                        })
-                      }
-                      className="border-2 border-signal bg-signal px-3 py-1.5 font-mono text-xs font-bold text-white disabled:opacity-40"
+                      onClick={() => setTab("settings")}
+                      className="border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
                     >
-                      {pending ? "DELETING..." : "CONFIRM PERMANENT DELETE"}
+                      FIX IN SETTINGS →
                     </button>
                   </div>
-                </div>
-              )}
-            </div>
-          </section>
-
-          <section id="studio-balloon-rules" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
-            <div>
-              <h2 className="font-pixel text-sm text-title">BALLOON &amp; SPECIAL PRIZE RULES</h2>
-              <p className="font-term text-base text-ink/70">
-                Configure automatic balloon counts &amp; badges for regular solves, First-to-Solve, and First Blood.
-              </p>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Regular AC Balloons</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.regularCount}
-                  onChange={(e) => setRules({ ...rules, regularCount: Math.max(1, Number(e.target.value) || 1) })}
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">First-to-Solve Problem Balloons</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.firstProblemSolveCount}
-                  onChange={(e) =>
-                    setRules({ ...rules, firstProblemSolveCount: Math.max(1, Number(e.target.value) || 2) })
-                  }
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">First-to-Solve Badge</label>
-                <input
-                  value={rules.firstProblemBadge ?? ""}
-                  onChange={(e) => setRules({ ...rules, firstProblemBadge: e.target.value })}
-                  placeholder="First to Solve"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">First Ever Solve (First Blood) Balloons</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.firstEverSolveCount}
-                  onChange={(e) =>
-                    setRules({ ...rules, firstEverSolveCount: Math.max(1, Number(e.target.value) || 3) })
-                  }
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </div>
-
-              <div className="space-y-1 sm:col-span-2">
-                <label className="block font-term text-sm text-ink/75">First Ever Solve Badge</label>
-                <input
-                  value={rules.firstEverBadge ?? ""}
-                  onChange={(e) => setRules({ ...rules, firstEverBadge: e.target.value })}
-                  placeholder="First Blood"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
-                />
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => runAction(() => updateIcpcContestSettingsAction(contest.slug, { balloonRules: rules }))}
-              className="btn btn-primary"
-            >
-              SAVE BALLOON RULES
-            </button>
-          </section>
-
-          {/* DOMjudge Operations Panel: Judgehosts, State & Languages */}
-          {domjudge.configured && (
-            <section id="studio-domjudge-ops" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5 lg:col-span-2">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-pixel text-sm text-title">DOMJUDGE OPERATIONS</h2>
-                  <p className="font-term text-base text-ink/70">
-                    Manage judgehosts, verify enabled languages, and inspect live DOMjudge contest state without opening DOMjudge UI.
-                  </p>
-                </div>
-                {domjudge.version && (
-                  <span className="border border-line/40 bg-surface px-2.5 py-1 font-mono text-xs text-ink/75">
-                    DOMjudge {domjudge.version}
-                  </span>
                 )}
-              </div>
 
-              {!domjudge.ok ? (
-                <p className="font-term text-base text-signal">
-                  DOMjudge API is currently unreachable. Check <code>pxl-domjudge</code> in Coolify.
-                </p>
-              ) : (
-                <div className="grid gap-5 lg:grid-cols-3">
-                  {/* Judgehosts */}
-                  <div className="space-y-2.5 lg:col-span-2">
-                    <p className="font-mono text-xs font-bold uppercase text-ink/70">
-                      Judgehosts ({domjudge.activeJudgehosts}/{domjudge.totalJudgehosts} active)
-                    </p>
-                    {domjudge.judgehosts.length === 0 ? (
-                      <p className="border border-line/30 bg-surface px-3 py-2 font-term text-sm text-ink/60">
-                        No judgehosts registered yet.
+                {!domjudge.ok ? (
+                  <p className="font-term text-base text-signal">
+                    DOMjudge API is currently unreachable. Check <code>pxl-domjudge</code> in Coolify.
+                  </p>
+                ) : (
+                  <div className="grid gap-5 lg:grid-cols-3">
+                    {/* Judgehosts */}
+                    <div className="space-y-2.5 lg:col-span-2">
+                      <p className="font-mono text-xs font-bold uppercase text-ink/70">
+                        Judgehosts ({domjudge.activeJudgehosts}/{domjudge.totalJudgehosts} active)
                       </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {domjudge.judgehosts.map((h) => {
-                          const ageSec =
-                            h.polltime != null ? Math.max(0, Math.round(serverNowMs / 1000 - h.polltime)) : null;
-                          return (
-                            <div
-                              key={h.hostname}
-                              className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2"
-                            >
-                              <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                                <span className="font-bold">{h.hostname}</span>
-                                <span
-                                  className={`border px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                                    !h.enabled
-                                      ? "border-signal/60 bg-signal/10 text-signal"
-                                      : h.online
-                                        ? "border-acm/60 bg-acm/10 text-acm-dark"
-                                        : "border-amber bg-amber/15 text-ink"
-                                  }`}
-                                >
-                                  {!h.enabled ? "DISABLED" : h.online ? "ONLINE" : "OFFLINE"}
-                                </span>
-                                <span className="text-ink/60">
-                                  {ageSec != null ? `polled ${ageSec}s ago` : "never polled"}
-                                </span>
-                              </div>
-                              {canGlobalManage && (
-                                <button
-                                  type="button"
-                                  disabled={pending}
-                                  onClick={() =>
-                                    runAction(() =>
-                                      setJudgehostEnabledAction(contest.slug, h.hostname, !h.enabled),
-                                    )
-                                  }
-                                  className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
-                                    h.enabled
-                                      ? "border-signal/50 bg-signal/10 text-signal hover:bg-signal hover:text-white"
-                                      : "border-acm bg-acm/10 text-acm-dark hover:bg-acm hover:text-white"
-                                  }`}
-                                >
-                                  {h.enabled ? "DISABLE" : "ENABLE"}
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Contest State & Languages */}
-                  <div className="space-y-4">
-                    <div className="space-y-1.5">
-                      <p className="font-mono text-xs font-bold uppercase text-ink/70">DOMjudge Contest State</p>
-                      {!contest.domjudgeContestId ? (
-                        <p className="font-term text-sm text-ink/60">Not linked to a DOMjudge contest yet.</p>
-                      ) : !domjudge.state ? (
-                        <p className="font-term text-sm text-ink/60">State unavailable.</p>
+                      {domjudge.judgehosts.length === 0 ? (
+                        <p className="border border-line/30 bg-surface px-3 py-2 font-term text-sm text-ink/60">
+                          No judgehosts registered yet.
+                        </p>
                       ) : (
                         <div className="space-y-2">
-                          <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
-                            <span className="border border-line/40 bg-surface px-2 py-0.5">
-                              Started: {domjudge.state.started ? "YES" : "NO"}
-                            </span>
-                            <span className="border border-line/40 bg-surface px-2 py-0.5">
-                              Frozen: {domjudge.state.frozen ? "YES" : "NO"}
-                            </span>
-                            <span className="border border-line/40 bg-surface px-2 py-0.5">
-                              Thawed: {domjudge.state.thawed ? "YES" : "NO"}
-                            </span>
-                            <span className="border border-line/40 bg-surface px-2 py-0.5">
-                              Ended: {domjudge.state.ended ? "YES" : "NO"}
-                            </span>
-                          </div>
-                          {domjudge.state.frozen && !domjudge.state.thawed && (
-                            <button
-                              type="button"
-                              disabled={pending}
-                              onClick={() =>
-                                runAction(() =>
-                                  updateIcpcContestSettingsAction(contest.slug, { isFrozen: false }),
-                                )
-                              }
-                              className="btn btn-primary text-xs"
-                            >
-                              UNFREEZE IN DOMJUDGE
-                            </button>
-                          )}
+                          {domjudge.judgehosts.map((h) => {
+                            const ageSec =
+                              h.polltime != null ? Math.max(0, Math.round(serverNowMs / 1000 - h.polltime)) : null;
+                            return (
+                              <div
+                                key={h.hostname}
+                                className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2"
+                              >
+                                <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                                  <span className="font-bold">{h.hostname}</span>
+                                  <span
+                                    className={`border px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                      !h.enabled
+                                        ? "border-signal/60 bg-signal/10 text-signal"
+                                        : h.online
+                                          ? "border-acm/60 bg-acm/10 text-acm-dark"
+                                          : "border-amber bg-amber/15 text-ink"
+                                    }`}
+                                  >
+                                    {!h.enabled ? "DISABLED" : h.online ? "ONLINE" : "OFFLINE"}
+                                  </span>
+                                  <span className="text-ink/60">
+                                    {ageSec != null ? `polled ${ageSec}s ago` : "never polled"}
+                                  </span>
+                                </div>
+                                {canGlobalManage && (
+                                  <button
+                                    type="button"
+                                    disabled={pending}
+                                    onClick={() =>
+                                      runAction(() =>
+                                        setJudgehostEnabledAction(contest.slug, h.hostname, !h.enabled),
+                                      )
+                                    }
+                                    className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
+                                      h.enabled
+                                        ? "border-signal/50 bg-signal/10 text-signal hover:bg-signal hover:text-white"
+                                        : "border-acm bg-acm/10 text-acm-dark hover:bg-acm hover:text-white"
+                                    }`}
+                                  >
+                                    {h.enabled ? "DISABLE" : "ENABLE"}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
 
-                    <div className="space-y-1.5">
-                      <p className="font-mono text-xs font-bold uppercase text-ink/70">
-                        Enabled Languages ({domjudge.languages.length})
-                      </p>
-                      {domjudge.languages.length === 0 ? (
-                        <p className="font-term text-sm text-ink/60">
-                          {contest.domjudgeContestId ? "No languages returned." : "Link contest to inspect languages."}
-                        </p>
-                      ) : (
-                        <>
-                          <div className="flex flex-wrap gap-1.5">
-                            {domjudge.languages.map((l) => (
-                              <span
-                                key={l.id}
-                                className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-[11px]"
-                              >
-                                {l.id}
+                    {/* Contest State & Languages */}
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <p className="font-mono text-xs font-bold uppercase text-ink/70">DOMjudge Contest State</p>
+                        {!contest.domjudgeContestId ? (
+                          <p className="font-term text-sm text-ink/60">Not linked to a DOMjudge contest yet.</p>
+                        ) : !domjudge.state ? (
+                          <p className="font-term text-sm text-ink/60">State unavailable.</p>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                              <span className="border border-line/40 bg-surface px-2 py-0.5">
+                                Started: {domjudge.state.started ? "YES" : "NO"}
                               </span>
-                            ))}
+                              <span className="border border-line/40 bg-surface px-2 py-0.5">
+                                Frozen: {domjudge.state.frozen ? "YES" : "NO"}
+                              </span>
+                              <span className="border border-line/40 bg-surface px-2 py-0.5">
+                                Thawed: {domjudge.state.thawed ? "YES" : "NO"}
+                              </span>
+                              <span className="border border-line/40 bg-surface px-2 py-0.5">
+                                Ended: {domjudge.state.ended ? "YES" : "NO"}
+                              </span>
+                            </div>
+                            {domjudge.state.frozen && !domjudge.state.thawed && (
+                              <button
+                                type="button"
+                                disabled={pending}
+                                onClick={() =>
+                                  runAction(() =>
+                                    updateIcpcContestSettingsAction(contest.slug, { isFrozen: false }),
+                                  )
+                                }
+                                className="btn btn-primary text-xs"
+                              >
+                                UNFREEZE IN DOMJUDGE
+                              </button>
+                            )}
                           </div>
-                          {(() => {
-                            const ids = new Set(domjudge.languages.map((l) => l.id));
-                            const missing = ["cpp", "java", "python3"].filter((id) => !ids.has(id));
-                            if (missing.length === 0) return null;
-                            return (
-                              <p className="font-term text-xs text-signal">
-                                Missing Arena submit language(s): <strong>{missing.join(", ")}</strong>
-                              </p>
-                            );
-                          })()}
-                        </>
-                      )}
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <p className="font-mono text-xs font-bold uppercase text-ink/70">
+                          Enabled Languages ({domjudge.languages.length})
+                        </p>
+                        {domjudge.languages.length === 0 ? (
+                          <p className="font-term text-sm text-ink/60">
+                            {contest.domjudgeContestId ? "No languages returned." : "Link contest in Settings to inspect languages."}
+                          </p>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap gap-1.5">
+                              {domjudge.languages.map((l) => (
+                                <span
+                                  key={l.id}
+                                  className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-[11px]"
+                                >
+                                  {l.id}
+                                </span>
+                              ))}
+                            </div>
+                            {(() => {
+                              const ids = new Set(domjudge.languages.map((l) => l.id));
+                              const missing = ["cpp", "java", "python3"].filter((id) => !ids.has(id));
+                              if (missing.length === 0) return null;
+                              return (
+                                <p className="font-term text-xs text-signal">
+                                  Missing Arena submit language(s): <strong>{missing.join(", ")}</strong>
+                                </p>
+                              );
+                            })()}
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
-            </section>
-          )}
-        </div>
-      )}
+                )}
+              </section>
+            )}
+          </div>
+        );
+      })()}
 
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
@@ -2795,45 +2723,202 @@ export function AdminContestStudio({
               )}
             </form>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const fd = new FormData(form);
-                runAction(() => importTeamsCsvAction(contest.slug, fd), () => form.reset());
+            <div
+              onTouchStart={(e) => {
+                if ((e.target as HTMLElement | null)?.closest("input,textarea,select")) {
+                  teamSwipeStartRef.current = null;
+                  return;
+                }
+                const t = e.touches[0];
+                if (t) teamSwipeStartRef.current = { x: t.clientX, y: t.clientY };
               }}
-              className="border-2 border-line bg-panel p-5 space-y-3"
+              onTouchEnd={(e) => {
+                const startPt = teamSwipeStartRef.current;
+                teamSwipeStartRef.current = null;
+                const t = e.changedTouches[0];
+                if (!startPt || !t) return;
+                const dx = t.clientX - startPt.x;
+                const dy = t.clientY - startPt.y;
+                if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) {
+                  setTeamAddCardMode(dx < 0 ? "single" : "bulk");
+                }
+              }}
+              className="border-2 border-line bg-panel p-5 space-y-4"
             >
-              <h3 className="font-pixel text-xs text-title">BULK PASTE CSV / SHEETS TEAMS</h3>
-              <textarea
-                name="csvText"
-                rows={4}
-                required
-                placeholder={"Paste 1 team per line, CSV, or copy-paste from Excel / Google Sheets:\nTeam Name,Affiliation,Category,Lab,Seat,Member 1,Email 1\nBit Wizards,PSUT,Official,Lab 301,PC-01,Ahmad,ahmad@psut.edu.jo"}
-                className="w-full border-2 border-line bg-surface p-2 font-mono text-xs"
-              />
-              <div className="grid gap-2 sm:grid-cols-2">
-                <select name="usernameMode" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
-                  <option value="slug">Usernames from Team Name (slug)</option>
-                  <option value="prefix">Sequential Prefix (team01…)</option>
-                </select>
-                <input
-                  name="prefix"
-                  defaultValue="team"
-                  placeholder="Prefix"
-                  className="border border-line bg-surface px-2.5 py-1.5 font-mono text-sm"
-                />
+              {/* Card Mode Switcher (Click or Swipe) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/30 pb-3">
+                <div className="inline-flex border-2 border-line bg-surface p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setTeamAddCardMode("bulk")}
+                    className={`px-2.5 py-1 font-pixel text-[10px] transition-colors ${
+                      teamAddCardMode === "bulk" ? "bg-acm text-white" : "text-ink/75 hover:text-ink"
+                    }`}
+                  >
+                    BULK CSV / SHEETS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTeamAddCardMode("single")}
+                    className={`px-2.5 py-1 font-pixel text-[10px] transition-colors ${
+                      teamAddCardMode === "single" ? "bg-acm text-white" : "text-ink/75 hover:text-ink"
+                    }`}
+                  >
+                    + REGISTER 1 TEAM
+                  </button>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Switch to Bulk CSV / Sheets"
+                    onClick={() => setTeamAddCardMode("bulk")}
+                    disabled={teamAddCardMode === "bulk"}
+                    className="border border-line/50 bg-surface px-2 py-0.5 font-mono text-xs disabled:opacity-35 hover:border-line"
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Switch to Register Single Team"
+                    onClick={() => setTeamAddCardMode("single")}
+                    disabled={teamAddCardMode === "single"}
+                    className="border border-line/50 bg-surface px-2 py-0.5 font-mono text-xs disabled:opacity-35 hover:border-line"
+                  >
+                    ›
+                  </button>
+                </div>
               </div>
-              <textarea
-                name="labSpecText"
-                rows={2}
-                placeholder={"Auto-assign labs if omitted in CSV (optional):\nLab 301: 20\nLab 302: 25"}
-                className="w-full border border-line bg-surface p-2 font-mono text-xs"
-              />
-              <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                {pending ? "GENERATING…" : "GENERATE TEAMS & PASSCODES"}
-              </button>
-            </form>
+
+              {teamAddCardMode === "bulk" ? (
+                <form
+                  key="bulk-team-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const form = e.currentTarget;
+                    const fd = new FormData(form);
+                    runAction(() => importTeamsCsvAction(contest.slug, fd), () => form.reset());
+                  }}
+                  className="space-y-3"
+                >
+                  <h3 className="font-pixel text-xs text-title">BULK PASTE CSV / SHEETS TEAMS</h3>
+                  <textarea
+                    name="csvText"
+                    rows={4}
+                    required
+                    placeholder={"Paste 1 team per line, CSV, or copy-paste from Excel / Google Sheets:\nTeam Name,Affiliation,Category,Lab,Seat,Member 1,Email 1\nBit Wizards,PSUT,Official,Lab 301,PC-01,Ahmad,ahmad@psut.edu.jo"}
+                    className="w-full border-2 border-line bg-surface p-2 font-mono text-xs"
+                  />
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <select name="usernameMode" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
+                      <option value="slug">Usernames from Team Name (slug)</option>
+                      <option value="prefix">Sequential Prefix (team01…)</option>
+                    </select>
+                    <input
+                      name="prefix"
+                      defaultValue="team"
+                      placeholder="Prefix"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                  <textarea
+                    name="labSpecText"
+                    rows={2}
+                    placeholder={"Auto-assign labs if omitted in CSV (optional):\nLab 301: 20\nLab 302: 25"}
+                    className="w-full border border-line bg-surface p-2 font-mono text-xs"
+                  />
+                  <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                    {pending ? "GENERATING…" : "GENERATE TEAMS & PASSCODES"}
+                  </button>
+                </form>
+              ) : (
+                <form
+                  key="single-team-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const form = e.currentTarget;
+                    const fd = new FormData(form);
+                    runAction(() => registerSingleTeamAction(contest.slug, fd), () => form.reset());
+                  }}
+                  className="space-y-3"
+                >
+                  <div>
+                    <h3 className="font-pixel text-xs text-title">REGISTER SINGLE TEAM</h3>
+                    <p className="font-term text-sm text-ink/70">
+                      Add one team with optional members, desk assignment, and automatic passcode generation.
+                    </p>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      name="name"
+                      required
+                      maxLength={80}
+                      placeholder="Team Name *"
+                      className="sm:col-span-2 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
+                    />
+                    <input
+                      name="affiliation"
+                      maxLength={80}
+                      placeholder="Affiliation (e.g. PSUT)"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                    />
+                    <select name="category" defaultValue="official" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
+                      <option value="official">Official</option>
+                      <option value="unofficial">Unofficial</option>
+                      <option value="guest">Guest</option>
+                    </select>
+                    <input
+                      name="lab"
+                      maxLength={40}
+                      placeholder="Lab (optional, e.g. Lab 301)"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                    />
+                    <input
+                      name="seat"
+                      maxLength={24}
+                      placeholder="Seat (optional, e.g. PC-05)"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
+                    />
+                    <select name="usernameMode" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
+                      <option value="slug">Username from Team Name (slug)</option>
+                      <option value="prefix">Sequential Prefix (team01…)</option>
+                    </select>
+                    <input
+                      name="prefix"
+                      defaultValue="team"
+                      placeholder="Prefix (if sequential)"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
+
+                  <details className="border border-line/40 bg-surface p-2.5">
+                    <summary className="cursor-pointer font-term text-xs font-semibold uppercase text-ink/80">
+                      + Team Members (Optional · up to 3)
+                    </summary>
+                    <div className="mt-2 space-y-1.5">
+                      {[1, 2, 3].map((n) => (
+                        <div key={n} className="grid gap-1.5 sm:grid-cols-2">
+                          <input
+                            name={`member${n}Name`}
+                            placeholder={`Member ${n} Name`}
+                            className="border border-line/60 bg-panel px-2 py-1 font-term text-sm"
+                          />
+                          <input
+                            name={`member${n}Email`}
+                            type="email"
+                            placeholder={`Member ${n} Email (optional)`}
+                            className="border border-line/60 bg-panel px-2 py-1 font-mono text-xs"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+
+                  <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                    {pending ? "REGISTERING…" : "REGISTER & ADD TEAM"}
+                  </button>
+                </form>
+              )}
+            </div>
           </div>
 
           {/* Live Lab Check-In Desk Grid */}
@@ -2858,17 +2943,17 @@ export function AdminContestStudio({
                       ? "DOMjudge backend is currently unreachable — check pxl-domjudge in Coolify before syncing teams."
                       : !contest.domjudgeContestId
                         ? "No DOMjudge Contest ID is linked to this contest yet — teams cannot sync to DOMjudge until you link or create one."
-                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge — clear & recreate or update the ID in Overview before syncing.`}
+                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge — clear & recreate or update the ID in Settings before syncing.`}
                 </span>
                 {domjudge.configured &&
                   domjudge.ok &&
                   (!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && (
                     <button
                       type="button"
-                      onClick={() => setTab("overview")}
+                      onClick={() => setTab("settings")}
                       className="shrink-0 border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
                     >
-                      {!contest.domjudgeContestId ? "LINK IN OVERVIEW →" : "FIX IN OVERVIEW →"}
+                      {!contest.domjudgeContestId ? "LINK IN SETTINGS →" : "FIX IN SETTINGS →"}
                     </button>
                   )}
               </div>
@@ -2899,9 +2984,9 @@ export function AdminContestStudio({
                       : !domjudge.ok
                         ? "DOMjudge backend is currently unreachable"
                         : !contest.domjudgeContestId
-                          ? "Link or create a DOMjudge Contest ID in Overview first"
+                          ? "Link or create a DOMjudge Contest ID in Settings first"
                           : domjudge.contestLinkStatus === "not_found"
-                            ? "Linked DOMjudge Contest ID was not found — fix in Overview first"
+                            ? "Linked DOMjudge Contest ID was not found — fix in Settings first"
                             : undefined
                   }
                   onClick={() =>
@@ -3065,7 +3150,9 @@ export function AdminContestStudio({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                const parsedStart = editStartsAtLocal ? new Date(editStartsAtLocal) : null;
+                const startChanged = editStartsAtLocal !== currentStartsAtLocal;
+                const durationChanged = editDurationMin !== currentDurationMin;
+                const parsedStart = startChanged && editStartsAtLocal ? new Date(editStartsAtLocal) : null;
                 runAction(() =>
                   updateIcpcContestSettingsAction(contest.slug, {
                     title: editTitle.trim(),
@@ -3074,7 +3161,7 @@ export function AdminContestStudio({
                     ...(parsedStart && !Number.isNaN(parsedStart.getTime())
                       ? { startsAtIso: parsedStart.toISOString() }
                       : {}),
-                    durationMinutes: editDurationMin,
+                    ...(durationChanged ? { durationMinutes: editDurationMin } : {}),
                     freezeMinutesBeforeEnd: editFreezeMin,
                   }),
                 );
@@ -3349,8 +3436,447 @@ export function AdminContestStudio({
               </div>
             )}
           </section>
+
+          {/* Judge & Contest Policy (moved from Overview) */}
+          <section className="border-2 border-line bg-panel p-6 space-y-5">
+            <div>
+              <h2 className="font-pixel text-sm text-title">JUDGE LINK &amp; CONTEST POLICY</h2>
+              <p className="font-term text-base text-ink/70">
+                Link this contest to DOMjudge, choose IDE proctoring mode, and tune submission cooldown.
+              </p>
+            </div>
+
+            <div id="studio-domjudge-link" className="scroll-mt-6 space-y-2">
+              <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
+              {!canGlobalManage ? (
+                <p className="font-mono text-sm text-ink/80">
+                  {contest.domjudgeContestId ?? "Not linked (requires global ICPC manager)"}
+                </p>
+              ) : (
+                <>
+                  {domjudge.contests.length > 0 && (
+                    <select
+                      value={domjudge.contests.some((c) => c.id === djContestId) ? djContestId : ""}
+                      onChange={(e) => {
+                        if (e.target.value) setDjContestId(e.target.value);
+                      }}
+                      className="w-full border-2 border-line bg-surface px-3 py-1.5 font-mono text-xs"
+                    >
+                      <option value="">— Pick existing DOMjudge contest —</option>
+                      {domjudge.contests.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.id} · {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      value={djContestId}
+                      onChange={(e) => setDjContestId(e.target.value)}
+                      placeholder="Existing DOMjudge ID (or leave blank & click + Create)"
+                      className="min-w-48 flex-1 border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        const trimmed = djContestId.trim();
+                        runAction(async () => {
+                          const res = await updateIcpcContestSettingsAction(contest.slug, {
+                            domjudgeContestId: trimmed || null,
+                          });
+                          if (res.ok) setDjContestId(trimmed);
+                          return res;
+                        });
+                      }}
+                      className="btn btn-primary text-xs"
+                    >
+                      SAVE ID
+                    </button>
+                    {!contest.domjudgeContestId && !confirmCreateDj && (
+                      <button
+                        type="button"
+                        disabled={pending || !domjudge.ok}
+                        title={!domjudge.ok ? "DOMjudge backend must be online first" : undefined}
+                        onClick={() => setConfirmCreateDj(true)}
+                        className="btn btn-ghost text-xs"
+                      >
+                        + CREATE IN DOMJUDGE
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "not_found" && (
+                <div className="border-2 border-signal bg-signal/10 px-3 py-2 font-term text-sm text-signal">
+                  <strong>Contest &ldquo;{contest.domjudgeContestId}&rdquo; does not exist in DOMjudge (or is invalid).</strong>{" "}
+                  Clear the ID and click <strong>SAVE ID</strong>, then click <strong>+ CREATE IN DOMJUDGE</strong> — or enter an existing DOMjudge Contest ID.
+                </div>
+              )}
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "ok" && (
+                <p className="font-term text-xs text-acm-dark">
+                  ✓ Verified in DOMjudge (<span className="font-mono">{contest.domjudgeContestId}</span>).
+                </p>
+              )}
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "error" && (
+                <p className="font-term text-xs text-amber">
+                  Could not verify contest <span className="font-mono">{contest.domjudgeContestId}</span> in DOMjudge right now.
+                </p>
+              )}
+              {!contest.domjudgeContestId && (
+                <p className="font-term text-xs text-ink/70">
+                  Not linked to DOMjudge yet. Click <strong>+ CREATE IN DOMJUDGE</strong> to create one automatically, or paste an existing DOMjudge Contest ID.
+                </p>
+              )}
+              {!contest.domjudgeContestId && confirmCreateDj && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-acm bg-acm/10 px-3 py-2">
+                  <p className="font-term text-sm text-ink">
+                    Create contest <span className="font-mono font-bold">{contest.slug}</span> in DOMjudge using this contest&apos;s title &amp; schedule and link it automatically?
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => setConfirmCreateDj(false)}
+                      className="btn btn-ghost text-xs"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        setConfirmCreateDj(false);
+                        runAction(async () => {
+                          const res = await createDomjudgeContestAction(contest.slug);
+                          if (res.ok && res.data?.domjudgeContestId) {
+                            setDjContestId(res.data.domjudgeContestId);
+                          }
+                          return res;
+                        });
+                      }}
+                      className="btn btn-primary text-xs"
+                    >
+                      {pending ? "CREATING..." : "CONFIRM CREATE IN DOMJUDGE"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
+              <div>
+                <p className="font-term text-base font-semibold">IDE &amp; Proctoring Policy</p>
+                <p className="font-term text-sm text-ink/70">
+                  {contest.idePolicy === "strict_ide"
+                    ? "Strict PXL IDE Only: participating teams are locked to contest + IDE."
+                    : "Open IDE: teams can submit from PXL IDE or upload from local editors."}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  const next = contest.idePolicy === "strict_ide" ? "open_ide" : "strict_ide";
+                  runAction(() => updateIcpcContestSettingsAction(contest.slug, { idePolicy: next }));
+                }}
+                className="btn btn-ghost text-xs"
+              >
+                SWITCH TO {contest.idePolicy === "strict_ide" ? "OPEN IDE" : "STRICT IDE"}
+              </button>
+            </div>
+
+            <div className="space-y-2 border-t border-line/30 pt-4">
+              <label className="block font-term text-sm uppercase text-ink/70">Submission Cooldown (seconds)</label>
+              <p className="font-term text-sm text-ink/65">
+                Minimum wait time between submissions per team (0s disables cooldown; helps prevent judgehost spam).
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={300}
+                  value={cooldownSec}
+                  onChange={(e) => setCooldownSec(Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))))}
+                  className="w-28 border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
+                />
+                {[0, 10, 30, 60].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setCooldownSec(preset)}
+                    className={`border px-2.5 py-1 font-mono text-xs ${
+                      cooldownSec === preset ? "border-line bg-acm text-white" : "border-line/40 bg-surface"
+                    }`}
+                  >
+                    {preset}s
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    runAction(() =>
+                      updateIcpcContestSettingsAction(contest.slug, {
+                        submissionCooldownSec: cooldownSec,
+                      }),
+                    )
+                  }
+                  className="btn btn-primary text-xs"
+                >
+                  SAVE COOLDOWN
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Balloon & Special Prize Rules (moved from Overview) */}
+          <section id="studio-balloon-rules" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
+            <div>
+              <h2 className="font-pixel text-sm text-title">BALLOON &amp; SPECIAL PRIZE RULES</h2>
+              <p className="font-term text-base text-ink/70">
+                Configure automatic balloon counts &amp; badges for regular solves, First-to-Solve, and First Blood.
+              </p>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">Regular AC Balloons</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={rules.regularCount}
+                  onChange={(e) => setRules({ ...rules, regularCount: Math.max(1, Number(e.target.value) || 1) })}
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">First-to-Solve Problem Balloons</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={rules.firstProblemSolveCount}
+                  onChange={(e) =>
+                    setRules({ ...rules, firstProblemSolveCount: Math.max(1, Number(e.target.value) || 2) })
+                  }
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">First-to-Solve Badge</label>
+                <input
+                  value={rules.firstProblemBadge ?? ""}
+                  onChange={(e) => setRules({ ...rules, firstProblemBadge: e.target.value })}
+                  placeholder="First to Solve"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">First Ever Solve (First Blood) Balloons</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={rules.firstEverSolveCount}
+                  onChange={(e) =>
+                    setRules({ ...rules, firstEverSolveCount: Math.max(1, Number(e.target.value) || 3) })
+                  }
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                />
+              </div>
+
+              <div className="space-y-1 sm:col-span-2">
+                <label className="block font-term text-sm text-ink/75">First Ever Solve Badge</label>
+                <input
+                  value={rules.firstEverBadge ?? ""}
+                  onChange={(e) => setRules({ ...rules, firstEverBadge: e.target.value })}
+                  placeholder="First Blood"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => runAction(() => updateIcpcContestSettingsAction(contest.slug, { balloonRules: rules }))}
+              className="btn btn-primary"
+            >
+              SAVE BALLOON RULES
+            </button>
+          </section>
+
+          {/* Danger Zone · Delete Contest (moved from Overview) */}
+          <section className="border-2 border-signal bg-panel p-6 space-y-3 lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
+                <p className="font-term text-sm text-ink/70">
+                  Permanently removes this contest, its teams, passcodes, balloons, and uploaded problem files from Arena.
+                  {contest.domjudgeContestId
+                    ? ` (DOMjudge's API does not expose contest deletion, so "${contest.domjudgeContestId}" remains archived in DOMjudge.)`
+                    : ""}
+                </p>
+              </div>
+              {!confirmDeleteOpen && (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    setDeleteSlugInput("");
+                    setConfirmDeleteOpen(true);
+                  }}
+                  className="border-2 border-signal bg-signal/10 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
+                >
+                  DELETE CONTEST
+                </button>
+              )}
+            </div>
+
+            {confirmDeleteOpen && (
+              <div className="space-y-2 border-2 border-signal bg-signal/10 p-3">
+                <p className="font-term text-sm text-ink">
+                  Type <span className="font-mono font-bold text-signal">{contest.slug}</span> to confirm permanent deletion:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={deleteSlugInput}
+                    onChange={(e) => setDeleteSlugInput(e.target.value)}
+                    placeholder={contest.slug}
+                    autoComplete="off"
+                    className="min-w-48 flex-1 border-2 border-signal bg-surface px-3 py-1.5 font-mono text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => {
+                      setConfirmDeleteOpen(false);
+                      setDeleteSlugInput("");
+                    }}
+                    className="btn btn-ghost text-xs"
+                  >
+                    CANCEL
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pending || deleteSlugInput.trim() !== contest.slug}
+                    onClick={() =>
+                      start(async () => {
+                        try {
+                          const res = await deleteIcpcContestAction(contest.slug, deleteSlugInput);
+                          if (res.ok) {
+                            router.push("/icpc");
+                            router.refresh();
+                          } else {
+                            setFlash({ kind: "err", text: res.error });
+                          }
+                        } catch (err) {
+                          setFlash({
+                            kind: "err",
+                            text: err instanceof Error ? err.message : "Could not delete contest.",
+                          });
+                        }
+                      })
+                    }
+                    className="border-2 border-signal bg-signal px-3 py-1.5 font-mono text-xs font-bold text-white disabled:opacity-40"
+                  >
+                    {pending ? "DELETING..." : "CONFIRM PERMANENT DELETE"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
         </div>
       )}
+    </div>
+  );
+}
+
+function StudioLiveClock({
+  status,
+  startsAtIso,
+  endsAtIso,
+  serverNowMs,
+  onBoundaryCrossed,
+}: {
+  status: StudioContest["status"];
+  startsAtIso: string;
+  endsAtIso: string;
+  serverNowMs: number;
+  onBoundaryCrossed: () => void;
+}) {
+  const [nowMs, setNowMs] = useState(serverNowMs);
+  const offsetRef = useRef(0);
+  const refreshedKeyRef = useRef("");
+  const startMs = Date.parse(startsAtIso);
+  const endMs = Date.parse(endsAtIso);
+
+  useEffect(() => {
+    offsetRef.current = serverNowMs - Date.now();
+    const t = setTimeout(() => setNowMs(serverNowMs), 0);
+    return () => clearTimeout(t);
+  }, [serverNowMs]);
+
+  useEffect(() => {
+    if (status !== "scheduled" && status !== "running") return;
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      const now = Date.now() + offsetRef.current;
+      setNowMs(now);
+      if (status === "scheduled" && now >= startMs) {
+        const key = `start:${startsAtIso}`;
+        if (refreshedKeyRef.current !== key) {
+          refreshedKeyRef.current = key;
+          onBoundaryCrossed();
+        }
+      } else if (status === "running" && now >= endMs) {
+        const key = `end:${endsAtIso}`;
+        if (refreshedKeyRef.current !== key) {
+          refreshedKeyRef.current = key;
+          onBoundaryCrossed();
+        }
+      }
+    }, 1_000);
+    return () => clearInterval(id);
+  }, [status, startsAtIso, endsAtIso, startMs, endMs, onBoundaryCrossed]);
+
+  const label =
+    status === "draft"
+      ? "DRAFT · NOT SCHEDULED"
+      : status === "ended"
+        ? "CONTEST ENDED"
+        : status === "archived"
+          ? "ARCHIVED"
+          : status === "running"
+            ? nowMs < endMs
+              ? `REMAINING ${formatHubCountdown(endMs - nowMs)}`
+              : "CONTEST ENDED"
+            : nowMs < startMs
+              ? `STARTS IN ${formatHubCountdown(startMs - nowMs)}`
+              : nowMs < endMs
+                ? `REMAINING ${formatHubCountdown(endMs - nowMs)}`
+                : "CONTEST ENDED";
+
+  return (
+    <div
+      className={`border-2 border-line px-4 py-2.5 text-right font-mono ${
+        status === "running"
+          ? "bg-console text-phosphor"
+          : status === "scheduled"
+            ? "bg-sky/20 text-ink"
+            : status === "ended"
+              ? "bg-amber/20 text-ink"
+              : "bg-surface text-ink/75"
+      }`}
+    >
+      <p className="text-[10px] uppercase tracking-wider opacity-75">Contest Clock</p>
+      <p className="text-base font-bold tracking-tight">⏱ {label}</p>
     </div>
   );
 }

@@ -22,11 +22,18 @@ import {
   type HubToastEvent,
 } from "@/lib/icpc-hub-alerts";
 
+import {
+  renderStatementLatexToHtml,
+  type IcpcProblemStatement,
+} from "@/lib/icpc-statement";
+
 function ContestCountdown({
+  contestStatus,
   startsAtMs,
   endsAtMs,
   offsetMsRef,
 }: {
+  contestStatus: string;
   startsAtMs: number;
   endsAtMs: number;
   offsetMsRef: React.RefObject<number>;
@@ -36,7 +43,21 @@ function ContestCountdown({
   useEffect(() => {
     const tick = () => {
       if (document.hidden) return;
+      if (contestStatus === "draft") {
+        setLabel("Draft");
+        return;
+      }
+      if (contestStatus === "ended" || contestStatus === "archived") {
+        setLabel("Contest Ended");
+        return;
+      }
       const now = Date.now() + offsetMsRef.current;
+      if (contestStatus === "running") {
+        if (now < endsAtMs) setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
+        else setLabel("Contest Ended");
+        return;
+      }
+      // scheduled
       if (now < startsAtMs) setLabel(`Starts in ${formatHubCountdown(startsAtMs - now)}`);
       else if (now < endsAtMs) setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
       else setLabel("Contest Ended");
@@ -47,11 +68,17 @@ function ContestCountdown({
       clearTimeout(t);
       clearInterval(id);
     };
-  }, [startsAtMs, endsAtMs, offsetMsRef]);
+  }, [contestStatus, startsAtMs, endsAtMs, offsetMsRef]);
 
   if (!label) return null;
+  const toneCls =
+    contestStatus === "running"
+      ? "bg-console text-phosphor"
+      : contestStatus === "scheduled"
+        ? "bg-sky/20 text-ink"
+        : "bg-panel text-ink/75";
   return (
-    <span className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold text-phosphor">
+    <span className={`border-2 border-line px-2.5 py-1 font-mono text-xs font-bold ${toneCls}`}>
       ⏱ {label}
     </span>
   );
@@ -67,6 +94,7 @@ type HubProblem = {
   memoryLimitMb: number;
   sampleCount: number;
   hasStatementPdf: boolean;
+  hasStatementText?: boolean;
 };
 
 type ScoreboardRow = {
@@ -115,6 +143,11 @@ export function ContestHubClient({
   const [liveAnnouncements, setLiveAnnouncements] = useState<IcpcAnnouncement[]>(initialAnnouncements);
   const [problems, setProblems] = useState<HubProblem[]>(initialProblems);
   const [tab, setTab] = useState<"problems" | "submissions" | "scoreboard" | "clarifications" | "submit">("problems");
+  const [readerProb, setReaderProb] = useState<HubProblem | null>(null);
+  const [readerData, setReaderData] = useState<IcpcProblemStatement | null>(null);
+  const [readerLoading, setReaderLoading] = useState(false);
+  const [readerError, setReaderError] = useState<string | null>(null);
+  const readerSeqRef = useRef(0);
   const [board, setBoard] = useState<{
     isFrozen: boolean;
     problems: Array<{ id: string; letter: string }>;
@@ -287,13 +320,14 @@ export function ContestHubClient({
           problems?: Array<{
             id: string;
             letter: string;
-            title: string;
-            balloonColor: string;
-            balloonLabel: string;
-            timeLimitMs: number;
-            memoryLimitMb: number;
+            title?: string;
+            balloonColor?: string;
+            balloonLabel?: string;
+            timeLimitMs?: number;
+            memoryLimitMb?: number;
             samples?: unknown[];
             hasStatementPdf?: boolean;
+            hasStatementText?: boolean;
           }>;
           problemVerdicts?: Record<string, string>;
           submissions?: HubSubmission[];
@@ -304,18 +338,29 @@ export function ContestHubClient({
         if (typeof d.contest?.isFrozen === "boolean") setLiveFrozen(d.contest.isFrozen);
         if (Array.isArray(d.contest?.announcements)) setLiveAnnouncements(d.contest.announcements);
         if (Array.isArray(d.problems)) {
-          setProblems(
-            d.problems.map((p) => ({
-              id: p.id,
-              letter: p.letter,
-              title: p.title,
-              balloonColor: p.balloonColor,
-              balloonLabel: p.balloonLabel,
-              timeLimitMs: p.timeLimitMs,
-              memoryLimitMb: p.memoryLimitMb,
-              sampleCount: Array.isArray(p.samples) ? p.samples.length : 0,
-              hasStatementPdf: Boolean(p.hasStatementPdf),
-            })),
+          const nextProblems: HubProblem[] = d.problems.map((p) => ({
+            id: p.id,
+            letter: p.letter,
+            title: p.title ?? `Problem ${p.letter}`,
+            balloonColor: p.balloonColor ?? "#3B82F6",
+            balloonLabel: p.balloonLabel ?? "Blue",
+            timeLimitMs: p.timeLimitMs ?? 2000,
+            memoryLimitMb: p.memoryLimitMb ?? 256,
+            sampleCount: Array.isArray(p.samples) ? p.samples.length : 0,
+            hasStatementPdf: Boolean(p.hasStatementPdf),
+            hasStatementText: Boolean(p.hasStatementText),
+          }));
+          setProblems((prev) =>
+            prev.length === nextProblems.length &&
+            prev.every(
+              (x, i) =>
+                x.id === nextProblems[i].id &&
+                x.title === nextProblems[i].title &&
+                x.hasStatementPdf === nextProblems[i].hasStatementPdf &&
+                x.hasStatementText === nextProblems[i].hasStatementText,
+            )
+              ? prev
+              : nextProblems,
           );
         }
 
@@ -361,6 +406,7 @@ export function ContestHubClient({
 
         hasPendingRef.current = nextSubs.some((s) => isHubPendingVerdict(s.verdict));
         contestEndedRef.current = d.contest?.status === "ended" || d.contest?.status === "archived";
+        if (d.contest?.status) setLiveStatus(d.contest.status);
         setSubmissions(nextSubs);
 
         if (typeof d.serverNowMs === "number" && d.contest?.startsAt && d.contest?.endsAt) {
@@ -596,6 +642,7 @@ export function ContestHubClient({
           <div className="flex justify-center">
             {clockBounds && (
               <ContestCountdown
+                contestStatus={liveStatus}
                 startsAtMs={clockBounds.startsAtMs}
                 endsAtMs={clockBounds.endsAtMs}
                 offsetMsRef={clockOffsetRef}
@@ -770,6 +817,7 @@ export function ContestHubClient({
         <div className="flex flex-wrap items-center gap-2">
           {clockBounds && (
             <ContestCountdown
+              contestStatus={liveStatus}
               startsAtMs={clockBounds.startsAtMs}
               endsAtMs={clockBounds.endsAtMs}
               offsetMsRef={clockOffsetRef}
@@ -874,35 +922,190 @@ export function ContestHubClient({
             No problems have been published for this contest yet.
           </div>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            {problems.map((p) => (
-              <div key={p.id} className="border-2 border-line bg-panel p-5 flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <span
-                    className="flex h-10 w-10 shrink-0 items-center justify-center border-2 border-line font-pixel text-sm text-white"
-                    style={{ backgroundColor: p.balloonColor }}
-                  >
-                    {p.letter}
-                  </span>
-                  <div>
-                    <h2 className="font-pixel text-sm text-title">{p.title}</h2>
-                    <p className="font-term text-sm text-ink/70">
-                      {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.sampleCount} sample(s)
-                    </p>
+          <div className="space-y-4">
+            <div className="grid gap-4 md:grid-cols-2">
+              {problems.map((p) => (
+                <div key={p.id} className="border-2 border-line bg-panel p-5 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className="flex h-10 w-10 shrink-0 items-center justify-center border-2 border-line font-pixel text-sm text-white"
+                      style={{ backgroundColor: p.balloonColor }}
+                    >
+                      {p.letter}
+                    </span>
+                    <div className="min-w-0">
+                      <h2 className="font-pixel text-sm text-title truncate">{p.title}</h2>
+                      <p className="font-term text-sm text-ink/70">
+                        {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.sampleCount} sample(s)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                    {p.hasStatementText && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const reqSeq = ++readerSeqRef.current;
+                          setReaderProb(p);
+                          setReaderData(null);
+                          setReaderError(null);
+                          setReaderLoading(true);
+                          try {
+                            const res = await fetch(
+                              `/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement?format=json`,
+                            );
+                            const data = (await res.json().catch(() => null)) as
+                              | { ok: true; statement: IcpcProblemStatement }
+                              | { ok: false; error?: string }
+                              | null;
+                            if (reqSeq !== readerSeqRef.current) return;
+                            if (res.ok && data?.ok) setReaderData(data.statement);
+                            else setReaderError((data && !data.ok && data.error) || "Could not load statement.");
+                          } catch {
+                            if (reqSeq !== readerSeqRef.current) return;
+                            setReaderError("Network error loading statement.");
+                          } finally {
+                            if (reqSeq === readerSeqRef.current) setReaderLoading(false);
+                          }
+                        }}
+                        className="btn btn-primary text-xs whitespace-nowrap"
+                      >
+                        READ
+                      </button>
+                    )}
+                    {p.hasStatementPdf && (
+                      <a
+                        href={`/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-ghost text-xs whitespace-nowrap"
+                      >
+                        PDF ↗
+                      </a>
+                    )}
                   </div>
                 </div>
-                {p.hasStatementPdf && (
-                  <a
-                    href={`/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn btn-ghost text-xs whitespace-nowrap"
-                  >
-                    STATEMENT PDF ↗
-                  </a>
-                )}
+              ))}
+            </div>
+
+            {readerProb && (
+              <div className="border-2 border-line bg-panel p-6 space-y-4 shadow-hard">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-3">
+                  <div className="flex items-center gap-3">
+                    <span
+                      className="flex h-8 w-8 items-center justify-center border-2 border-line font-pixel text-xs text-white"
+                      style={{ backgroundColor: readerProb.balloonColor }}
+                    >
+                      {readerProb.letter}
+                    </span>
+                    <div>
+                      <h3 className="font-pixel text-sm text-title">{readerProb.title}</h3>
+                      <p className="font-mono text-xs text-ink/70">
+                        Time: {(readerProb.timeLimitMs / 1000).toFixed(2)}s · Memory: {readerProb.memoryLimitMb} MB
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {readerProb.hasStatementPdf && (
+                      <a
+                        href={`/api/icpc/${encodeURIComponent(slug)}/problems/${readerProb.id}/statement`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-ghost text-xs"
+                      >
+                        OPEN PDF ↗
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setReaderProb(null)}
+                      className="btn btn-ghost text-xs"
+                    >
+                      CLOSE ✕
+                    </button>
+                  </div>
+                </div>
+
+                {readerLoading ? (
+                  <p className="font-mono text-xs text-ink/70">Loading problem statement…</p>
+                ) : readerError ? (
+                  <p className="font-mono text-xs text-signal">{readerError}</p>
+                ) : readerData ? (
+                  readerData.format === "html" && readerData.html ? (
+                    <div
+                      className="space-y-3 font-sans text-sm leading-relaxed"
+                      dangerouslySetInnerHTML={{ __html: readerData.html }}
+                    />
+                  ) : (
+                    <div className="space-y-4 font-sans text-sm leading-relaxed">
+                      {readerData.legend && (
+                        <div
+                          className="space-y-2"
+                          dangerouslySetInnerHTML={{
+                            __html: renderStatementLatexToHtml(readerData.legend, readerData.images),
+                          }}
+                        />
+                      )}
+                      {readerData.input && (
+                        <div className="space-y-1">
+                          <h4 className="font-pixel text-xs text-title uppercase">Input</h4>
+                          <div
+                            className="space-y-2"
+                            dangerouslySetInnerHTML={{
+                              __html: renderStatementLatexToHtml(readerData.input, readerData.images),
+                            }}
+                          />
+                        </div>
+                      )}
+                      {readerData.output && (
+                        <div className="space-y-1">
+                          <h4 className="font-pixel text-xs text-title uppercase">Output</h4>
+                          <div
+                            className="space-y-2"
+                            dangerouslySetInnerHTML={{
+                              __html: renderStatementLatexToHtml(readerData.output, readerData.images),
+                            }}
+                          />
+                        </div>
+                      )}
+                      {readerData.interaction && (
+                        <div className="space-y-1">
+                          <h4 className="font-pixel text-xs text-title uppercase">Interaction</h4>
+                          <div
+                            className="space-y-2"
+                            dangerouslySetInnerHTML={{
+                              __html: renderStatementLatexToHtml(readerData.interaction, readerData.images),
+                            }}
+                          />
+                        </div>
+                      )}
+                      {readerData.scoring && (
+                        <div className="space-y-1">
+                          <h4 className="font-pixel text-xs text-title uppercase">Scoring</h4>
+                          <div
+                            className="space-y-2"
+                            dangerouslySetInnerHTML={{
+                              __html: renderStatementLatexToHtml(readerData.scoring, readerData.images),
+                            }}
+                          />
+                        </div>
+                      )}
+                      {readerData.notes && (
+                        <div className="space-y-1">
+                          <h4 className="font-pixel text-xs text-title uppercase">Note</h4>
+                          <div
+                            className="space-y-2"
+                            dangerouslySetInnerHTML={{
+                              __html: renderStatementLatexToHtml(readerData.notes, readerData.images),
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )
+                ) : null}
               </div>
-            ))}
+            )}
           </div>
         )
       )}
