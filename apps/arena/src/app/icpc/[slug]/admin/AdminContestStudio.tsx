@@ -1760,7 +1760,12 @@ export function AdminContestStudio({
                     <select
                       aria-label="Export format"
                       value={exportFormat}
-                      onChange={(e) => setExportFormat(e.target.value as IcpcExportFormat)}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === "xml" || v === "json" || v === "event-feed" || v === "ghost") {
+                          setExportFormat(v);
+                        }
+                      }}
                       className="border border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
                     >
                       <option value="ghost">Ghost .dat (Codeforces / S4RIS / PC²)</option>
@@ -1769,7 +1774,7 @@ export function AdminContestStudio({
                       <option value="event-feed">CLICS Event Feed (.ndjson)</option>
                     </select>
                     <a
-                      href={`/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${exportFormat}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`}
+                      href={`/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`}
                       download
                       className="btn btn-primary text-xs"
                     >
@@ -1778,7 +1783,7 @@ export function AdminContestStudio({
                     <button
                       type="button"
                       onClick={async () => {
-                        const url = `/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${exportFormat}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`;
+                        const url = `/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`;
                         try {
                           const res = await fetch(url, { cache: "no-store" });
                           if (!res.ok) {
