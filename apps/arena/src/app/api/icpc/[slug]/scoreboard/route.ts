@@ -127,6 +127,7 @@ export async function GET(
         })),
         teams,
         contestStartsAtMs: contest.startsAt.getTime(),
+        contestEndsAtMs: contest.endsAt.getTime(),
         freezeCutoffMs,
         publicOnly,
         actorTeamId,

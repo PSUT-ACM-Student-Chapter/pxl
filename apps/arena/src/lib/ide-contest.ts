@@ -1286,9 +1286,12 @@ export async function enrollIcpcTeamUsersInContestMode(contestId: string, sessio
   return uniqueUserIds.length;
 }
 
+const icpcSessionEnsureInFlight = new Map<string, Promise<{ id: string; joinCode: string; created: boolean }>>();
+
 /**
  * Ensure an active IDE Contest Mode session exists and is synced for a running ICPC contest.
  * Automatically creates/links the session, syncs its window & strictMode, and enrolls all team users.
+ * Serialized per contest and guarded by a partial unique index to prevent concurrent start-time stampedes.
  */
 export async function ensureIcpcContestModeSession(
   contest: {
@@ -1303,71 +1306,96 @@ export async function ensureIcpcContestModeSession(
   },
   actorUserId?: string | null,
 ): Promise<{ id: string; joinCode: string; created: boolean }> {
-  const strictMode = contest.idePolicy === "strict_ide";
-  const restrictions = normalizeIdeRestrictions(contest.ideRestrictions);
-  const now = new Date();
-  const effectiveStart = contest.startsAt.getTime() > now.getTime() ? now : contest.startsAt;
-  const effectiveEnd =
-    contest.endsAt.getTime() > now.getTime() + 5 * 60_000
-      ? contest.endsAt
-      : new Date(now.getTime() + 60 * 60_000);
+  const pending = icpcSessionEnsureInFlight.get(contest.id);
+  if (pending) return pending;
 
-  // Check if an active session is already linked (either via contest.ideContestSessionId or targetIcpcContestId).
-  const existing = contest.ideContestSessionId
-    ? (
+  const task = (async () => {
+    const strictMode = contest.idePolicy === "strict_ide";
+    const restrictions = normalizeIdeRestrictions(contest.ideRestrictions);
+    const now = new Date();
+    const effectiveStart = contest.startsAt.getTime() > now.getTime() ? now : contest.startsAt;
+    const effectiveEnd =
+      contest.endsAt.getTime() > now.getTime() + 5 * 60_000
+        ? contest.endsAt
+        : new Date(now.getTime() + 60 * 60_000);
+
+    // Check if an active session is already linked (either via contest.ideContestSessionId or targetIcpcContestId).
+    const existing = contest.ideContestSessionId
+      ? (
+          await db
+            .select({
+              id: ideContestSessions.id,
+              status: ideContestSessions.status,
+              joinCode: ideContestSessions.joinCode,
+            })
+            .from(ideContestSessions)
+            .where(eq(ideContestSessions.id, contest.ideContestSessionId))
+            .limit(1)
+        )[0] ?? null
+      : await findSessionForTarget({ icpcContestId: contest.id });
+
+    if (existing && existing.status === "active") {
+      await db
+        .update(ideContestSessions)
+        .set({
+          title: contest.title.slice(0, 80),
+          startsAt: effectiveStart,
+          endsAt: effectiveEnd,
+          strictMode,
+          restrictions,
+        })
+        .where(eq(ideContestSessions.id, existing.id));
+      if (contest.ideContestSessionId !== existing.id) {
         await db
-          .select({
-            id: ideContestSessions.id,
-            status: ideContestSessions.status,
-            joinCode: ideContestSessions.joinCode,
-          })
-          .from(ideContestSessions)
-          .where(eq(ideContestSessions.id, contest.ideContestSessionId))
-          .limit(1)
-      )[0] ?? null
-    : await findSessionForTarget({ icpcContestId: contest.id });
+          .update(icpcContests)
+          .set({ ideContestSessionId: existing.id })
+          .where(eq(icpcContests.id, contest.id));
+      }
+      bustTag("ide-contests");
+      await enrollIcpcTeamUsersInContestMode(contest.id, existing.id);
+      return { id: existing.id, joinCode: existing.joinCode, created: false };
+    }
 
-  if (existing && existing.status === "active") {
-    await db
-      .update(ideContestSessions)
-      .set({
-        title: contest.title.slice(0, 80),
-        startsAt: effectiveStart,
-        endsAt: effectiveEnd,
+    const durationMinutes = Math.max(15, Math.min(1440, Math.ceil((effectiveEnd.getTime() - effectiveStart.getTime()) / 60_000)));
+    let created: { id: string; joinCode: string };
+    try {
+      created = await createContestSession({
+        title: contest.title,
+        createdById: actorUserId ?? contest.createdBy ?? null,
+        scope: "icpc",
+        targetIcpcContestId: contest.id,
         strictMode,
         restrictions,
-      })
-      .where(eq(ideContestSessions.id, existing.id));
-    if (contest.ideContestSessionId !== existing.id) {
-      await db
-        .update(icpcContests)
-        .set({ ideContestSessionId: existing.id })
-        .where(eq(icpcContests.id, contest.id));
+        startsAt: effectiveStart,
+        durationMinutes,
+      });
+    } catch (err) {
+      // Another instance created the active session concurrently (partial unique index violation).
+      const winner = await findSessionForTarget({ icpcContestId: contest.id });
+      if (winner && winner.status === "active") {
+        await enrollIcpcTeamUsersInContestMode(contest.id, winner.id);
+        return { id: winner.id, joinCode: winner.joinCode, created: false };
+      }
+      throw err;
     }
-    bustTag("ide-contests");
-    await enrollIcpcTeamUsersInContestMode(contest.id, existing.id);
-    return { id: existing.id, joinCode: existing.joinCode, created: false };
+
+    await db
+      .update(icpcContests)
+      .set({ ideContestSessionId: created.id, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+
+    await enrollIcpcTeamUsersInContestMode(contest.id, created.id);
+    return { id: created.id, joinCode: created.joinCode, created: true };
+  })();
+
+  icpcSessionEnsureInFlight.set(contest.id, task);
+  try {
+    return await task;
+  } finally {
+    if (icpcSessionEnsureInFlight.get(contest.id) === task) {
+      icpcSessionEnsureInFlight.delete(contest.id);
+    }
   }
-
-  const durationMinutes = Math.max(15, Math.min(1440, Math.ceil((effectiveEnd.getTime() - effectiveStart.getTime()) / 60_000)));
-  const created = await createContestSession({
-    title: contest.title,
-    createdById: actorUserId ?? contest.createdBy ?? null,
-    scope: "icpc",
-    targetIcpcContestId: contest.id,
-    strictMode,
-    restrictions,
-    startsAt: effectiveStart,
-    durationMinutes,
-  });
-
-  await db
-    .update(icpcContests)
-    .set({ ideContestSessionId: created.id, updatedAt: new Date() })
-    .where(eq(icpcContests.id, contest.id));
-
-  await enrollIcpcTeamUsersInContestMode(contest.id, created.id);
-  return { id: created.id, joinCode: created.joinCode, created: true };
 }
 
 /** Sync updated IDE restrictions from an ICPC contest to its active IDE Contest Mode session (if any). */
@@ -1388,6 +1416,8 @@ export async function syncIcpcContestRestrictions(
  * - Transitions `scheduled` contests whose `startsAt <= now < endsAt` to `running` and starts Contest Mode.
  * - Ensures any already-`running` contest with `endsAt > now` has an active Contest Mode session.
  * - Transitions `running` contests whose `endsAt <= now` to `ended` and ends their Contest Mode session.
+ * - Ends any active Contest Mode session whose linked ICPC contest already transitioned to `ended`/`archived`
+ *   (e.g. via lazy `syncContestStatusIfNeeded` on read).
  */
 export async function syncDueIcpcContests(): Promise<{ started: number; ended: number }> {
   const now = new Date();
@@ -1431,6 +1461,25 @@ export async function syncDueIcpcContests(): Promise<{ started: number; ended: n
       .set({ status: "ended", updatedAt: now })
       .where(and(eq(icpcContests.id, c.id), eq(icpcContests.status, "running")));
     await endContestSessionForTarget({ icpcContestId: c.id });
+    ended++;
+  }
+
+  // 4. Clean up any active Contest Mode sessions whose linked ICPC contest already flipped to ended/archived.
+  const staleActiveSessions = await db
+    .select({ contestId: icpcContests.id })
+    .from(ideContestSessions)
+    .innerJoin(icpcContests, eq(ideContestSessions.targetIcpcContestId, icpcContests.id))
+    .where(
+      and(
+        eq(ideContestSessions.status, "active"),
+        or(
+          inArray(icpcContests.status, ["ended", "archived"]),
+          lte(icpcContests.endsAt, now),
+        ),
+      ),
+    );
+  for (const row of staleActiveSessions) {
+    await endContestSessionForTarget({ icpcContestId: row.contestId });
     ended++;
   }
 

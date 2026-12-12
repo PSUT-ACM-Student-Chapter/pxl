@@ -408,6 +408,7 @@ export function computeManualScoreboard(params: {
   problems: readonly ManualScoreboardProblem[];
   teams: readonly ManualScoreboardTeam[];
   contestStartsAtMs: number;
+  contestEndsAtMs?: number | null;
   freezeCutoffMs: number | null;
   publicOnly: boolean;
   actorTeamId: string | null;
@@ -457,6 +458,7 @@ export function computeManualScoreboard(params: {
     if (!cell || cell.solved) continue;
 
     const subMs = Date.parse(sub.timeIso) || params.contestStartsAtMs;
+    if (params.contestEndsAtMs != null && subMs >= params.contestEndsAtMs) continue;
     const isFrozenSub = params.publicOnly && params.freezeCutoffMs !== null && subMs >= params.freezeCutoffMs;
     const manual = params.manualVerdicts.get(sub.id);
 
@@ -468,6 +470,7 @@ export function computeManualScoreboard(params: {
     if (manual === "AC") {
       const elapsedMin = Math.max(0, Math.floor((subMs - params.contestStartsAtMs) / 60_000));
       cell.solved = true;
+      cell.pending = 0;
       cell.attempts++;
       cell.time = elapsedMin;
       cell.solvedAtMs = subMs;

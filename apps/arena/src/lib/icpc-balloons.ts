@@ -87,12 +87,16 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
   if (!dj) return { added: 0 };
 
   let allSubs;
-  let allJudgements;
+  let allJudgements: Awaited<ReturnType<typeof dj.listJudgementsCached>> = [];
   try {
-    [allSubs, allJudgements] = await Promise.all([
-      dj.listSubmissionsCached(contest.domjudgeContestId, 4_000),
-      dj.listJudgementsCached(contest.domjudgeContestId, 4_000),
-    ]);
+    if (contest.judgingMode === "auto_manual") {
+      allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 4_000);
+    } else {
+      [allSubs, allJudgements] = await Promise.all([
+        dj.listSubmissionsCached(contest.domjudgeContestId, 4_000),
+        dj.listJudgementsCached(contest.domjudgeContestId, 4_000),
+      ]);
+    }
   } catch {
     return { added: 0 };
   }

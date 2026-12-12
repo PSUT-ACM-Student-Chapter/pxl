@@ -254,6 +254,9 @@ export function JudgeConsoleClient({
         setSelectedOrdinal(defaultOrd);
         if (res.data.initialRunOutput) {
           setRunOutputsByOrdinal({ [res.data.initialRunOutput.ordinal]: res.data.initialRunOutput });
+        } else if (res.data.firstFailingOrdinal != null) {
+          // Run failing testcase asynchronously so source code & testcase I/O render immediately.
+          void runOnTestcase(res.data.submissionId, res.data.firstFailingOrdinal, seq);
         }
         if (res.data.manualReview?.note !== undefined) {
           setManualNote(res.data.manualReview.note ?? "");
@@ -269,10 +272,12 @@ export function JudgeConsoleClient({
     }
   }
 
-  async function runOnTestcase(submissionId: string, ordinal: number) {
+  async function runOnTestcase(submissionId: string, ordinal: number, expectedSeq?: number) {
+    const seq = expectedSeq ?? inspectSeqRef.current;
     setRunningOrdinal(ordinal);
     try {
       const res = await runSubmissionOnTestcaseAction(contest.slug, submissionId, ordinal);
+      if (seq !== inspectSeqRef.current) return;
       if (res.ok) {
         setRunOutputsByOrdinal((prev) => ({ ...prev, [ordinal]: res.data }));
       } else {
@@ -292,7 +297,9 @@ export function JudgeConsoleClient({
         }));
       }
     } finally {
-      setRunningOrdinal((prev) => (prev === ordinal ? null : prev));
+      if (seq === inspectSeqRef.current) {
+        setRunningOrdinal((prev) => (prev === ordinal ? null : prev));
+      }
     }
   }
 
@@ -314,7 +321,7 @@ export function JudgeConsoleClient({
             ? {
                 ...prev,
                 manualVerdict: res.review.verdict,
-                reviewNote: res.review.note,
+                manualNote: res.review.note,
                 reviewedByName: res.review.reviewedByName,
                 verdict: res.review.verdict,
               }
@@ -945,11 +952,9 @@ export function JudgeConsoleClient({
             const activeFinalVerdict = isHybrid ? (activeManual ?? "AWAITING_REVIEW") : autoVerdict;
             const runs = inspection?.runs ?? [];
             const packageTestcases = inspection?.packageTestcases ?? [];
+            const tcByOrdinal = new Map(packageTestcases.map((tc) => [tc.ordinal, tc]));
             const selectedRun = runs.find((r) => r.ordinal === selectedOrdinal) ?? null;
-            const selectedTc =
-              selectedRun?.testcase ??
-              packageTestcases.find((tc) => tc.ordinal === selectedOrdinal) ??
-              null;
+            const selectedTc = selectedOrdinal != null ? (tcByOrdinal.get(selectedOrdinal) ?? null) : null;
             const activeRunOut = selectedOrdinal != null ? (runOutputsByOrdinal[selectedOrdinal] ?? null) : null;
             const autoConfirmable = MANUAL_VERDICTS.includes(autoVerdict as IcpcManualVerdict)
               ? (autoVerdict as IcpcManualVerdict)
@@ -1129,13 +1134,16 @@ export function JudgeConsoleClient({
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
                           {(runs.length > 0
-                            ? runs.map((r) => ({
-                                key: r.id,
-                                ordinal: r.ordinal,
-                                verdict: r.verdict,
-                                runTimeMs: r.runTimeMs,
-                                label: r.testcase ? `${r.testcase.group}/${r.testcase.name}` : null,
-                              }))
+                            ? runs.map((r) => {
+                                const tc = tcByOrdinal.get(r.ordinal);
+                                return {
+                                  key: r.id,
+                                  ordinal: r.ordinal,
+                                  verdict: r.verdict,
+                                  runTimeMs: r.runTimeMs,
+                                  label: tc ? `${tc.group}/${tc.name}` : null,
+                                };
+                              })
                             : packageTestcases.map((tc) => ({
                                 key: `pkg-${tc.ordinal}`,
                                 ordinal: tc.ordinal,

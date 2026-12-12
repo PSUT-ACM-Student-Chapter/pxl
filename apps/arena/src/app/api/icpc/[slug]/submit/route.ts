@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
@@ -136,30 +136,33 @@ export async function POST(
 
   if (contest.blockPostAcSubmissions && !actor.isStaff) {
     try {
-      const [allSubs, allJudgements, manualRows] = await Promise.all([
-        dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
-        dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
-        contest.judgingMode === "auto_manual"
-          ? db
-              .select({
-                domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
-                verdict: icpcSubmissionReviews.verdict,
-              })
-              .from(icpcSubmissionReviews)
-              .where(eq(icpcSubmissionReviews.contestId, contest.id))
-          : Promise.resolve([]),
-      ]);
-      const manualBySub = new Map(manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]));
-      const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
-      const alreadyAc = allSubs.some((s) => {
-        if (s.team_id !== actor.domjudgeTeamId || s.problem_id !== problem.domjudgeProblemId) return false;
-        const v = resolveEffectiveVerdict(
-          contest.judgingMode,
-          latestJudgementBySub.get(s.id)?.verdict,
-          manualBySub.get(s.id),
-        );
-        return v === "AC";
-      });
+      const allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
+      const teamProbSubIds = allSubs
+        .filter((s) => s.team_id === actor.domjudgeTeamId && s.problem_id === problem.domjudgeProblemId)
+        .map((s) => s.id);
+      let alreadyAc = false;
+      if (teamProbSubIds.length > 0) {
+        if (contest.judgingMode === "auto_manual") {
+          const acRows = await db
+            .select({ id: icpcSubmissionReviews.id })
+            .from(icpcSubmissionReviews)
+            .where(
+              and(
+                eq(icpcSubmissionReviews.contestId, contest.id),
+                eq(icpcSubmissionReviews.verdict, "AC"),
+                inArray(icpcSubmissionReviews.domjudgeSubmissionId, teamProbSubIds),
+              ),
+            )
+            .limit(1);
+          alreadyAc = acRows.length > 0;
+        } else {
+          const allJudgements = await dj.listJudgementsCached(contest.domjudgeContestId, 3_000);
+          const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
+          alreadyAc = teamProbSubIds.some(
+            (subId) => resolveEffectiveVerdict("auto", latestJudgementBySub.get(subId)?.verdict, null) === "AC",
+          );
+        }
+      }
       if (alreadyAc) {
         rollbackCooldown();
         return reply(

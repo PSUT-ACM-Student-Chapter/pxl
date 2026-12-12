@@ -10,6 +10,8 @@ ALTER TABLE "ide_contest_sessions" ADD COLUMN IF NOT EXISTS "restrictions" jsonb
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "ide_contest_sessions_icpc_idx" ON "ide_contest_sessions" ("target_icpc_contest_id");
 --> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "ide_contest_sessions_active_icpc_uniq" ON "ide_contest_sessions" ("target_icpc_contest_id") WHERE "status" = 'active' AND "target_icpc_contest_id" IS NOT NULL;
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "icpc_submission_reviews" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
   "contest_id" uuid NOT NULL REFERENCES "icpc_contests"("id") ON DELETE CASCADE,

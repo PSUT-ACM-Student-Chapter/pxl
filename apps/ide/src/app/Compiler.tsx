@@ -1052,6 +1052,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // Templates CRUD
   const saveAsTemplate = (name: string, setAsDefault: boolean) => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) return;
     const tpl: IdeTemplate = { id: newId(), name: name.trim().slice(0, 40) || "Template", language: file.language, code: file.code, isDefault: setAsDefault };
     setTemplates((prev) => {
@@ -1062,11 +1063,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const saveDefaultTemplate = () => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) return;
     saveAsTemplate(`Default ${LANGUAGES[file.language].label}`, true);
   };
 
   const resetDefaultTemplate = (lang?: Language) => {
+    if (ideRestrictions.disableTemplates) return;
     const targetLang = lang ?? file?.language ?? "cpp";
     let prevDefaultId: string | null = null;
     setTemplates((prev) => {
@@ -1087,6 +1090,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const insertTemplate = (tpl: IdeTemplate) => {
+    if (ideRestrictions.disableTemplates) return;
     if (!file) {
       addFile(undefined, tpl.language, tpl.code, tpl.name);
       return;

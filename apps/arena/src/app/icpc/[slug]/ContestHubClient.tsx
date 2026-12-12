@@ -181,6 +181,7 @@ export function ContestHubClient({
     clarsTabOpenRef.current = tab === "clarifications";
   }, [tab]);
   const pollSeqRef = useRef(0);
+  const kickStatePollRef = useRef<((delayMs?: number) => void) | null>(null);
   const hasPendingRef = useRef(false);
   const contestEndedRef = useRef(contestStatus === "ended" || contestStatus === "archived");
   const confettiCleanupRef = useRef<(() => void) | null>(null);
@@ -497,10 +498,17 @@ export function ContestHubClient({
       }
     };
 
+    kickStatePollRef.current = (delayMs = 1_500) => {
+      if (!cancelled && !authStopped) {
+        schedule(delayMs, ++loopGen);
+      }
+    };
+
     schedule(0, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
+      kickStatePollRef.current = null;
       loopGen++;
       seqRef.current++;
       if (timerId !== undefined) clearTimeout(timerId);
@@ -737,6 +745,7 @@ export function ContestHubClient({
           language: subLang.toUpperCase(),
           text: `Submitted Problem ${probLetter} (${subLang.toUpperCase()}) — judging…`,
         });
+        kickStatePollRef.current?.(1_500);
       } else {
         setSubBanner({ ok: false, tone: "error", text: data.error ?? "Submission failed." });
       }
@@ -1798,16 +1807,16 @@ export function ContestHubClient({
             {activeProb && problemVerdicts[activeProb.id] === "AC" && (
               <div
                 className={`border-2 px-4 py-2.5 font-term text-sm text-ink space-y-1 ${
-                  blockPostAc ? "border-acm bg-acm/10" : "border-amber bg-amber/15"
+                  blockPostAc && !isStaff ? "border-acm bg-acm/10" : "border-amber bg-amber/15"
                 }`}
               >
                 <p className="font-mono text-xs font-bold text-title">
-                  {blockPostAc
+                  {blockPostAc && !isStaff
                     ? `✓ PROBLEM ${activeProb.letter} ALREADY ACCEPTED — RE-SUBMISSIONS DISABLED`
                     : `⚠ ALREADY ACCEPTED ON PROBLEM ${activeProb.letter}`}
                 </p>
                 <p>
-                  {blockPostAc
+                  {blockPostAc && !isStaff
                     ? `Your team already has an ACCEPTED verdict on Problem ${activeProb.letter}. Further submissions on solved problems are disabled for this contest.`
                     : `You already have an ACCEPTED submission for Problem ${activeProb.letter}. Double-check that you picked the right problem! (Re-submitting will not revoke your AC or add penalty.)`}
                 </p>
@@ -1839,7 +1848,7 @@ export function ContestHubClient({
                   ? `Submitting to Problem ${activeProb.letter} (${langLabel})${subFileName ? ` · ${subFileName}` : ""}`
                   : "Select a problem to submit."}
               </p>
-              {activeProb && problemVerdicts[activeProb.id] === "AC" && blockPostAc ? (
+              {activeProb && problemVerdicts[activeProb.id] === "AC" && blockPostAc && !isStaff ? (
                 <button type="button" disabled className="btn btn-ghost text-xs opacity-60">
                   ✓ PROBLEM {activeProb.letter} SOLVED (LOCKED)
                 </button>

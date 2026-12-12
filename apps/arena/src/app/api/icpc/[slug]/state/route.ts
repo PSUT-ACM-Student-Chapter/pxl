@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, hasProblemStatement } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
@@ -89,26 +89,34 @@ export async function GET(
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
     try {
-      const [allSubs, allJudgements, manualRows] = await Promise.all([
+      const [allSubs, allJudgements] = await Promise.all([
         dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
         dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
-        contest.judgingMode === "auto_manual"
-          ? db
+      ]);
+      const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
+      const teamSubs = allSubs
+        .filter((s) => s.team_id === actor.domjudgeTeamId)
+        .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+
+      const teamSubIds = teamSubs.map((s) => s.id);
+      const manualRows =
+        contest.judgingMode === "auto_manual" && teamSubIds.length > 0
+          ? await db
               .select({
                 domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
                 verdict: icpcSubmissionReviews.verdict,
               })
               .from(icpcSubmissionReviews)
-              .where(eq(icpcSubmissionReviews.contestId, contest.id))
-          : Promise.resolve([]),
-      ]);
+              .where(
+                and(
+                  eq(icpcSubmissionReviews.contestId, contest.id),
+                  inArray(icpcSubmissionReviews.domjudgeSubmissionId, teamSubIds),
+                ),
+              )
+          : [];
       const manualBySub = new Map<string, IcpcManualVerdict>(
         manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]),
       );
-      const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
-      const teamSubs = allSubs
-        .filter((s) => s.team_id === actor.domjudgeTeamId)
-        .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
 
       // Aggregate per-problem verdicts across ALL team submissions before slicing display list to 50.
       for (const s of teamSubs) {

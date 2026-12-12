@@ -405,7 +405,8 @@ export async function updateIcpcContestSettingsAction(
   }
 
   // Automatically start, sync, or end the linked PXL IDE Contest Mode session with the contest.
-  const effectiveStatus = clean.status ?? contest.status;
+  const effectiveStatus = nextStatus ?? contest.status;
+  const finalEndsAt = nextEndsAt ?? contest.endsAt;
   const effectiveIdePolicy = clean.idePolicy ?? contest.idePolicy;
   const effectiveIdeRestrictions = nextIdeRestrictions ?? normalizeIdeRestrictions(contest.ideRestrictions);
   const effectiveTitle = clean.title ?? contest.title;
@@ -418,7 +419,7 @@ export async function updateIcpcContestSettingsAction(
           id: contest.id,
           title: effectiveTitle,
           startsAt: nextStartsAt,
-          endsAt: effectiveEndsAt,
+          endsAt: finalEndsAt,
           idePolicy: effectiveIdePolicy,
           ideRestrictions: effectiveIdeRestrictions,
           ideContestSessionId: contest.ideContestSessionId,
@@ -429,7 +430,7 @@ export async function updateIcpcContestSettingsAction(
       if (ensured.created) {
         djSyncOkNotes.push(`IDE Contest Mode started (code ${ensured.joinCode}).`);
       }
-    } else if (effectiveStatus === "ended" || effectiveStatus === "archived") {
+    } else if (effectiveStatus === "ended" || effectiveStatus === "archived" || effectiveStatus === "scheduled") {
       await endContestSessionForTarget({ icpcContestId: contest.id });
     } else if (nextIdeRestrictions !== undefined) {
       await syncIcpcContestRestrictions(contest.id, nextIdeRestrictions);

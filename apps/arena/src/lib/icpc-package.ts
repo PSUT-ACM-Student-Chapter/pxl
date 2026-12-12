@@ -1293,7 +1293,7 @@ export function extractTestcaseByOrdinal(
   zipBytes: Uint8Array,
   ordinal: number,
   maxBytes = 512 * 1024,
-): { ordinal: number; group: "sample" | "secret"; name: string; input: string; expectedOutput: string } | null {
+): { ordinal: number; group: "sample" | "secret"; name: string; input: string; expectedOutput: string | null } | null {
   const pairs = indexCdpTestcases(zipBytes);
   const pair = pairs.find((p) => p.ordinal === ordinal);
   if (!pair) return null;
@@ -1304,7 +1304,7 @@ export function extractTestcaseByOrdinal(
   const inText = textOf(inflateIndexedEntry(pair.inEntry, budget));
   const ansText = pair.ansEntry && pair.ansEntry.uncompSize <= maxBytes
     ? textOf(inflateIndexedEntry(pair.ansEntry, budget))
-    : "";
+    : null;
   return {
     ordinal: pair.ordinal,
     group: pair.group,

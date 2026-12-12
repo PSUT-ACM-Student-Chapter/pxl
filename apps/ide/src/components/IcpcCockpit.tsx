@@ -306,18 +306,26 @@ export function IcpcCockpit({
     }
 
     // Keep the live submit banner in sync with the tracked submission's verdict.
+    let bannerStillPending = false;
     setSubmitBanner((prev) => {
       if (!prev?.submissionId) return prev;
       const matched = next.submissions.find((s) => s.id === prev.submissionId);
-      if (!matched) return prev;
+      if (!matched) {
+        if (prev.tone === "pending") bannerStillPending = true;
+        return prev;
+      }
       const v = matched.verdict.toUpperCase();
       const label = `Problem ${prev.problemLetter ?? matched.problemLetter} (${prev.language ?? matched.language.toUpperCase()})`;
       const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
       if (v === "AWAITING_REVIEW") {
+        bannerStillPending = true;
         const text = `${label} — auto-tests done, awaiting judge review…`;
         return prev.text === text && prev.tone === "pending" ? prev : { ...prev, tone: "pending", text };
       }
-      if (isPendingVerdict(v)) return prev;
+      if (isPendingVerdict(v)) {
+        bannerStillPending = true;
+        return prev;
+      }
       const isAc = v === "AC";
       const text = isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`;
       return {
@@ -327,7 +335,7 @@ export function IcpcCockpit({
       };
     });
 
-    hasPendingRef.current = next.submissions.some((s) => isPendingVerdict(s.verdict));
+    hasPendingRef.current = bannerStillPending || next.submissions.some((s) => isPendingVerdict(s.verdict));
     contestEndedRef.current = next.contest.status === "ended" || next.contest.status === "archived";
 
     onRestrictionsChange?.(

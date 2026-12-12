@@ -231,6 +231,39 @@ describe("hybrid judging mode (auto vs auto_manual)", () => {
     assert.equal(staffBoard[0].solved, 2);
     assert.equal(staffBoard[0].problems[1].solved, true);
   });
+
+  it("clears pending when solved out-of-order and ignores post-contest submissions", () => {
+    const startMs = Date.parse("2026-05-01T10:00:00Z");
+    const endMs = Date.parse("2026-05-01T15:00:00Z");
+    const manualVerdicts = new Map<string, IcpcManualVerdict>([
+      ["s2", "AC"],
+      ["s3", "AC"],
+    ]);
+    const rows = computeManualScoreboard({
+      submissions: [
+        { id: "s1", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:10:00Z" }, // unreviewed
+        { id: "s2", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:12:00Z" }, // reviewed AC first
+        { id: "s3", teamDjId: "t1", problemDjId: "p2", timeIso: "2026-05-01T15:05:00Z" }, // after contest end
+      ],
+      manualVerdicts,
+      problems: [
+        { id: "prob-a", letter: "A", domjudgeProblemId: "p1" },
+        { id: "prob-b", letter: "B", domjudgeProblemId: "p2" },
+      ],
+      teams: [
+        { id: "team-1", name: "Alpha", affiliation: null, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "t1" },
+      ],
+      contestStartsAtMs: startMs,
+      contestEndsAtMs: endMs,
+      freezeCutoffMs: null,
+      publicOnly: true,
+      actorTeamId: null,
+    });
+    assert.equal(rows[0].solved, 1);
+    assert.equal(rows[0].problems[0].solved, true);
+    assert.equal(rows[0].problems[0].pending, 0);
+    assert.equal(rows[0].problems[1].solved, false);
+  });
 });
 
 describe("contest status time sync & statement visibility", () => {

@@ -1,10 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
-import { db, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
+import { and, eq, ne } from "drizzle-orm";
+import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, invalidateIcpcCache, readProblemZip, UUID_RE } from "@/lib/icpc";
+import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
 import { describeDomjudgeConfigError, getDomjudgeClient } from "@/lib/icpc-client";
 import { claimClarificationAtomic, recordClarificationHandler, releaseClarificationClaim } from "@/lib/icpc-judge";
 import {
@@ -170,9 +171,8 @@ export type SubmissionInspection = {
     ordinal: number;
     verdict: string;
     runTimeMs: number | null;
-    testcase: ExtractedTestcasePreview | null;
   }>;
-  /** Testcases from the problem package even when DOMjudge produced 0 runs (e.g. CE). */
+  /** Testcases from the problem package (single source of truth for testcase I/O previews). */
   packageTestcases: ExtractedTestcasePreview[];
   firstFailingOrdinal: number | null;
   initialRunOutput: TestcaseRunOutput | null;
@@ -198,10 +198,12 @@ async function runCodeOnTestcase(
   source: string,
   ordinal: number,
   input: string,
-  expectedOutput: string,
+  expectedOutput: string | null,
 ): Promise<TestcaseRunOutput> {
   try {
-    const { result } = await timedRun(language, source, [{ input, expected: expectedOutput }]);
+    const { result } = await timedRun(language, source, [
+      { input, expected: expectedOutput ?? undefined },
+    ]);
     if (!result.ok) {
       return {
         ordinal,
@@ -323,8 +325,6 @@ export async function inspectSubmissionAction(
         }
       }
     }
-    const tcByOrdinal = new Map(packageTestcases.map((tc) => [tc.ordinal, tc]));
-
     let runs: SubmissionInspection["runs"] = [];
     if (latest) {
       const rawRuns = await dj.listRunsForJudgement(contest.domjudgeContestId, latest.id).catch(() => []);
@@ -336,7 +336,6 @@ export async function inspectSubmissionAction(
           ordinal: r.ordinal,
           verdict: r.judgement_type_id ?? "PENDING",
           runTimeMs: r.run_time != null ? Math.round(r.run_time * 1000) : null,
-          testcase: tcByOrdinal.get(r.ordinal) ?? null,
         }));
     }
 
@@ -344,37 +343,9 @@ export async function inspectSubmissionAction(
     const firstFailingOrdinal =
       firstFailingRun?.ordinal ?? (latest?.judgement_type_id === "CE" ? (packageTestcases[0]?.ordinal ?? null) : null);
 
-    // Automatically run the submitted code on the first failing testcase (or test #1 on CE)
-    // so the judge immediately sees Actual Output, Expected Output, and Stderr/Compiler Error.
-    let initialRunOutput: TestcaseRunOutput | null = null;
-    const sandboxLang = mapDomjudgeLanguageToSandbox(subMeta?.language_id);
-    const mainSource = rawFiles[0]?.source ?? null;
-    if (firstFailingOrdinal !== null && sandboxLang && mainSource && packageZip) {
-      try {
-        const fullTc = extractTestcaseByOrdinal(packageZip, firstFailingOrdinal, 256 * 1024);
-        if (fullTc) {
-          initialRunOutput = await runCodeOnTestcase(
-            sandboxLang,
-            mainSource,
-            firstFailingOrdinal,
-            fullTc.input,
-            fullTc.expectedOutput,
-          );
-        }
-      } catch (err) {
-        initialRunOutput = {
-          ordinal: firstFailingOrdinal,
-          ok: false,
-          verdict: "ERROR",
-          stdout: "",
-          stderr: "",
-          compileOutput: "",
-          runtimeMs: null,
-          truncated: false,
-          error: err instanceof Error ? err.message : "Could not run failing testcase.",
-        };
-      }
-    }
+    // Return immediately so source code, DOMjudge runs, and testcase I/O render without waiting
+    // on Piston; JudgeConsoleClient auto-triggers `runSubmissionOnTestcaseAction` asynchronously.
+    const initialRunOutput: TestcaseRunOutput | null = null;
 
     const rev = reviewRows[0] ?? null;
 
@@ -430,7 +401,7 @@ export async function runSubmissionOnTestcaseAction(
   }
 
   const cleanSubId = submissionId.trim();
-  if (!cleanSubId || cleanSubId.length > 64 || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 500) {
+  if (!cleanSubId || cleanSubId.length > 64 || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 10_000) {
     return { ok: false, error: "Invalid submission or testcase ordinal." };
   }
 
@@ -524,6 +495,23 @@ export async function submitManualVerdictAction(
           reviewedAt: now,
         },
       });
+
+    if (contest.judgingMode === "auto_manual") {
+      if (upper !== "AC") {
+        // Revoke any undelivered balloon previously queued for this submission if downgraded from AC.
+        await db
+          .delete(icpcBalloons)
+          .where(
+            and(
+              eq(icpcBalloons.contestId, contest.id),
+              eq(icpcBalloons.domjudgeSubmissionId, cleanSubId),
+              eq(icpcBalloons.isManual, false),
+              ne(icpcBalloons.status, "delivered"),
+            ),
+          );
+      }
+      void syncBalloonsFromDomjudge(contest.id, { force: true }).catch(() => {});
+    }
 
     revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}/scoreboard`);
