@@ -617,8 +617,19 @@ export function AdminContestStudio({
           router.refresh();
         }
       }
-      if (errCount === 0) {
-        notify({ ok: true, message: `Synced ${okCount} problem(s) directly from Polygon.` });
+      const verifyOutcome = okCount > 0 ? await autoVerifyModelsAfterImport() : null;
+      if (errCount === 0 && (!verifyOutcome || verifyOutcome.ok)) {
+        notify({
+          ok: true,
+          message: verifyOutcome?.detail
+            ? `Synced ${okCount} problem(s) from Polygon · ${verifyOutcome.detail}`
+            : `Synced ${okCount} problem(s) directly from Polygon.`,
+        });
+      } else if (errCount === 0 && verifyOutcome && !verifyOutcome.ok) {
+        notify({
+          ok: false,
+          error: `Synced ${okCount} problem(s) from Polygon, but verification flagged issues: ${verifyOutcome.detail}`,
+        });
       } else {
         notify({ ok: false, error: `Synced ${okCount}/${targets.length} problem(s). Check the log below.` });
       }
@@ -696,6 +707,53 @@ export function AdminContestStudio({
         ok: false,
         error: err instanceof Error ? err.message : "Could not run model solutions on DOMjudge.",
       });
+    } finally {
+      setRunningAllModels(false);
+      router.refresh();
+    }
+  }
+
+  async function autoVerifyModelsAfterImport(): Promise<{ ok: boolean; detail: string } | null> {
+    if (!contest.domjudgeContestId || !domjudge.ok) return null;
+    const logId = "verify:models";
+    setUploadLog((prev) => [
+      ...prev.filter((x) => x.id !== logId),
+      {
+        id: logId,
+        label: "DOMjudge Model Solutions",
+        status: "uploading",
+        detail: "Running attached model solutions on DOMjudge…",
+      },
+    ]);
+    setRunningAllModels(true);
+    try {
+      const res = await runAllModelSolutionsAction(contest.slug);
+      if (res.ok) {
+        const detail = res.message ?? "All model solutions verified.";
+        setUploadLog((prev) =>
+          prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail } : x)),
+        );
+        return { ok: true, detail };
+      }
+      if (res.error === "No model solutions attached to any problem yet.") {
+        setUploadLog((prev) =>
+          prev.map((x) =>
+            x.id === logId ? { ...x, status: "ok", detail: "No model solutions attached to verify." } : x,
+          ),
+        );
+        return { ok: true, detail: "" };
+      }
+      const detail = res.error ?? "Model solution verification reported issues.";
+      setUploadLog((prev) =>
+        prev.map((x) => (x.id === logId ? { ...x, status: "err", detail } : x)),
+      );
+      return { ok: false, detail };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "Could not run model solutions on DOMjudge.";
+      setUploadLog((prev) =>
+        prev.map((x) => (x.id === logId ? { ...x, status: "err", detail } : x)),
+      );
+      return { ok: false, detail };
     } finally {
       setRunningAllModels(false);
       router.refresh();
@@ -974,8 +1032,19 @@ export function AdminContestStudio({
       // Keep only files that failed so retrying does not duplicate already-imported problems.
       setUploadFiles((prev) => prev.filter((f) => failedSourceFiles.has(f)));
 
-      if (errCount === 0) {
-        notify({ ok: true, message: `Imported ${okCount} problem(s) successfully.` });
+      const verifyOutcome = okCount > 0 ? await autoVerifyModelsAfterImport() : null;
+      if (errCount === 0 && (!verifyOutcome || verifyOutcome.ok)) {
+        notify({
+          ok: true,
+          message: verifyOutcome?.detail
+            ? `Imported ${okCount} problem(s) & synced to DOMjudge · ${verifyOutcome.detail}`
+            : `Imported ${okCount} problem(s) successfully.`,
+        });
+      } else if (errCount === 0 && verifyOutcome && !verifyOutcome.ok) {
+        notify({
+          ok: false,
+          error: `Imported ${okCount} problem(s), but model solution check flagged issues: ${verifyOutcome.detail}`,
+        });
       } else {
         notify({
           ok: false,
@@ -2501,15 +2570,21 @@ export function AdminContestStudio({
 
             <button
               type="button"
-              disabled={importBusy || uploadFiles.length === 0}
+              disabled={importBusy || runningAllModels || uploadFiles.length === 0}
               onClick={() => void handleUploadBatch()}
               className="btn btn-primary"
             >
               {uploading
-                ? "SPLITTING & UPLOADING…"
+                ? runningAllModels
+                  ? "VERIFYING MODEL SOLUTIONS ON DOMJUDGE…"
+                  : "UPLOADING & SYNCING TO DOMJUDGE…"
                 : uploadFiles.length > 1
-                  ? `IMPORT ${uploadFiles.length} PACKAGES`
-                  : "IMPORT PACKAGE(S)"}
+                  ? contest.domjudgeContestId && domjudge.ok
+                    ? `IMPORT ${uploadFiles.length} PACKAGES, SYNC & VERIFY`
+                    : `IMPORT ${uploadFiles.length} PACKAGES`
+                  : contest.domjudgeContestId && domjudge.ok
+                    ? "IMPORT, SYNC TO DOMJUDGE & VERIFY"
+                    : "IMPORT PACKAGE(S)"}
             </button>
 
             {uploadLog.length > 0 && (
