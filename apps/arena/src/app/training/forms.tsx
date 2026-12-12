@@ -1,12 +1,14 @@
 "use client";
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
+import { CatSprite } from "@/components/CatSprite";
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { SubmitButton } from "@/components/SubmitButton";
 import { showUndoToast } from "@/components/UndoToast";
+import { ALL_CAT_IDS, CATS } from "@/lib/cats";
 import type { AudienceReach } from "@/lib/notify-rules";
 import {
   hintsText,
@@ -214,6 +216,7 @@ export type ItemInitial = {
   evergreen: boolean;
   lectureId: string;
   liveCodeUrl: string;
+  lectureCat?: string;
   reviewUrl: string;
   links: string;
   when: string;
@@ -263,6 +266,7 @@ export function ItemForm({
   const [body, setBody] = useState(initial?.body ?? "");
   const [previewMode, setPreviewMode] = useState<"write" | "split" | "preview">("split");
   const [liveCodeUrl, setLiveCodeUrl] = useState(initial?.liveCodeUrl ?? "");
+  const [lectureCat, setLectureCat] = useState(initial?.lectureCat ?? "");
   const [customTemplates, setCustomTemplates] = useState<SavedTemplate[]>(savedTemplates);
   const [savingTplOpen, setSavingTplOpen] = useState(false);
   const [editingTplId, setEditingTplId] = useState<string | null>(null);
@@ -745,19 +749,60 @@ export function ItemForm({
         </div>
       </div>
 
-      {/* Live Code Template URL (Review link lives in its own Reviews tab) */}
+      {/* Live Code Template URL + Trainer's Lecture Friend Cat */}
       {kind === "lecture" && (
-        <div className="space-y-1.5 border-2 border-line/40 bg-beige/15 p-3">
-          <label className="label block" htmlFor={`live-code-${p}`}>Live code / starter template URL <span className="font-normal normal-case text-ink/70">(optional)</span></label>
-          <input
-            id={`live-code-${p}`}
-            name="liveCodeUrl"
-            type="url"
-            value={liveCodeUrl}
-            onChange={(e) => setLiveCodeUrl(e.target.value)}
-            placeholder="https://ide.psutacm.com/#…"
-            className="field font-mono text-sm"
-          />
+        <div className="space-y-3 border-2 border-line/40 bg-beige/15 p-3">
+          <div className="space-y-1.5">
+            <label className="label block" htmlFor={`live-code-${p}`}>Live code / starter template URL <span className="font-normal normal-case text-ink/70">(optional)</span></label>
+            <input
+              id={`live-code-${p}`}
+              name="liveCodeUrl"
+              type="url"
+              value={liveCodeUrl}
+              onChange={(e) => setLiveCodeUrl(e.target.value)}
+              placeholder="https://ide.psutacm.com/#…"
+              className="field font-mono text-sm"
+            />
+          </div>
+
+          <div className="space-y-1.5 border-t border-line/20 pt-2.5">
+            <span className="label block">
+              🐾 Lecture friend cat <span className="font-normal normal-case text-ink/70">(optional — greets &amp; cheers students on the lecture page!)</span>
+            </span>
+            <input type="hidden" name="lectureCat" value={lectureCat} />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setLectureCat("")}
+                className={`cursor-pointer border-2 px-2.5 py-1.5 font-mono text-xs font-semibold ${
+                  lectureCat === ""
+                    ? "border-line bg-panel text-ink shadow-[2px_2px_0_0_var(--color-shadow)]"
+                    : "border-line/30 bg-surface text-ink/65 hover:border-line"
+                }`}
+              >
+                None
+              </button>
+              {ALL_CAT_IDS.map((cid) => {
+                const c = CATS[cid];
+                const selected = lectureCat === cid;
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => setLectureCat(cid)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 border-2 px-2 py-1 font-mono text-xs font-semibold ${
+                      selected
+                        ? "border-line bg-panel text-ink shadow-[2px_2px_0_0_var(--color-shadow)]"
+                        : "border-line/30 bg-surface text-ink/75 hover:border-line"
+                    }`}
+                  >
+                    <CatSprite cat={cid} pose={selected ? "happy" : "sit"} size={34} decorative />
+                    <span style={selected ? { color: c.accent } : undefined}>{c.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 

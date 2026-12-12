@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { LectureFriendCat } from "@/components/CatCompanions";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
+import { isCatId } from "@/lib/cats";
 import { serverNow } from "@/lib/clock";
 import { getSemester, semesterQuery } from "@/lib/semesters";
 import { canManage, finishedLectureIds, getItem, getTrack, problemsForItems, resourcesForLecture, sortLectures, studentProblemStatuses, trackContent } from "@/lib/tracks";
@@ -59,6 +61,7 @@ export default async function LecturePage({ params }: PageProps<"/training/[trac
   const next = at >= 0 && at < order.length - 1 ? order[at + 1] : null;
   const author = content.lectures.find((l) => l.id === item.id)?.author ?? null;
   const rv = item.reviewSummary;
+  const lectureCat = isCatId(item.lectureCat) ? item.lectureCat : null;
 
   return (
     <div className="space-y-6">
@@ -89,6 +92,14 @@ export default async function LecturePage({ params }: PageProps<"/training/[trac
             </span>
           )}
         </div>
+        {lectureCat && (
+          <LectureFriendCat
+            cat={lectureCat}
+            finished={finished}
+            solvedCount={solvedCount}
+            totalProblems={probs.length}
+          />
+        )}
       </div>
 
       {item.status === "draft" && (

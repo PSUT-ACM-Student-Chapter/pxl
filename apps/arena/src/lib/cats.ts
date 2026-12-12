@@ -2,10 +2,10 @@
 // Socks (black cat with white paws). Pure data, tips/praises/jokes selection,
 // and funny opt-out prompts shared by the roaming companion and Settings/Help cards.
 
-export type CatId = "luna" | "whiskers" | "socks";
+export type CatId = "luna" | "whiskers" | "socks" | "mocha" | "nova";
 export type CatPose = "sit" | "walk1" | "walk2" | "sleep" | "happy" | "play";
 export type CatMessageKind = "tip" | "praise" | "joke" | "outfit" | "theme";
-export type CatOutfit = "shades" | "crown" | "beanie" | "bowtie" | "scarf";
+export type CatOutfit = "shades" | "crown" | "beanie" | "bowtie" | "scarf" | "halo" | "cape" | "headphones";
 export type CatToyKind = "yarn" | "laser" | "mouse" | "box" | "fish";
 
 export interface ArenaPlayActivity {
@@ -19,6 +19,8 @@ export interface CatProfile {
   name: string;
   tagline: string;
   description: string;
+  /** True for ultra-rare legendary cats unlocked in the Cat Shop. */
+  rare?: boolean;
   /** Pill / badge accent color (works on light and dark retro panels). */
   accent: string;
   /** Pixel-art palette for CatSprite. */
@@ -56,6 +58,8 @@ export interface DisablePrompt {
 export const CATS_DISABLED_KEY = "pxl-cats-disabled";
 export const CATS_PREF_EVENT = "pxl:cats-pref";
 export const CATS_SUMMON_EVENT = "pxl:cats-summon";
+export const CATS_WARDROBE_KEY = "pxl-cats-wardrobe";
+export const CATS_WARDROBE_EVENT = "pxl:cats-wardrobe";
 
 /** 1 minute of inactivity triggers a cat stroll. */
 export const IDLE_TRIGGER_MS = 60_000;
@@ -66,7 +70,16 @@ export const RANDOM_MAX_MS = 180_000;
 export const INITIAL_RANDOM_MIN_MS = 45_000;
 export const INITIAL_RANDOM_MAX_MS = 85_000;
 
+/** Starter cat crew available to every member from day one. */
 export const CAT_IDS: readonly CatId[] = ["luna", "whiskers", "socks"];
+/** Ultra-rare legendary cats unlocked in the Cat Shop with GP. */
+export const RARE_CAT_IDS: readonly CatId[] = ["mocha", "nova"];
+/** All 5 PXL cats (3 starters + 2 legendary). */
+export const ALL_CAT_IDS: readonly CatId[] = ["luna", "whiskers", "socks", "mocha", "nova"];
+
+export function isCatId(v: unknown): v is CatId {
+  return typeof v === "string" && (ALL_CAT_IDS as readonly string[]).includes(v);
+}
 
 export const MESSAGE_KIND_META: Record<CatMessageKind, { label: string; icon: string }> = {
   tip: { label: "TIP", icon: "💡" },
@@ -76,7 +89,15 @@ export const MESSAGE_KIND_META: Record<CatMessageKind, { label: string; icon: st
   theme: { label: "THEME", icon: "🎨" },
 };
 
+/** Starter outfits included free for every cat. */
 export const CAT_OUTFIT_IDS: readonly CatOutfit[] = ["shades", "crown", "beanie", "bowtie", "scarf"];
+/** Premium outfits unlocked in the Cat Shop with GP. */
+export const SHOP_OUTFIT_IDS: readonly CatOutfit[] = ["halo", "cape", "headphones"];
+export const ALL_OUTFIT_IDS: readonly CatOutfit[] = [...CAT_OUTFIT_IDS, ...SHOP_OUTFIT_IDS];
+
+export function isCatOutfit(v: unknown): v is CatOutfit {
+  return typeof v === "string" && (ALL_OUTFIT_IDS as readonly string[]).includes(v);
+}
 
 export const CAT_OUTFITS: Record<CatOutfit, { label: string; icon: string; boast: (name: string) => string }> = {
   shades: {
@@ -103,6 +124,21 @@ export const CAT_OUTFITS: Record<CatOutfit, { label: string; icon: string; boast
     label: "ACM SCARF",
     icon: "🧣",
     boast: (n) => `${n} is repping the cozy PSUT ACM blue scarf today. Pure chapter pride!`,
+  },
+  halo: {
+    label: "PIXEL HALO",
+    icon: "😇",
+    boast: (n) => `${n} unlocked a glowing pixel halo! Zero WA sins committed today.`,
+  },
+  cape: {
+    label: "HERO CAPE",
+    icon: "🦸",
+    boast: (n) => `${n} is soaring in a crimson Hero Cape! Ready to rescue your rating!`,
+  },
+  headphones: {
+    label: "LO-FI PHONES",
+    icon: "🎧",
+    boast: (n) => `${n} put on lo-fi coding headphones. Pure focus beats for AC streaks.`,
   },
 };
 
@@ -161,6 +197,44 @@ export const CATS: Record<CatId, CatProfile> = {
       shine: "#ffffff",
     },
   },
+  mocha: {
+    id: "mocha",
+    name: "Mocha",
+    tagline: "Legendary Fluffy Tabby · Cozy queen",
+    description: "Ultra-rare fluffy brown tabby with dark espresso stripes, big golden eyes, and a snow-white muzzle.",
+    rare: true,
+    accent: "#7c5838",
+    palette: {
+      outline: "#13162b",
+      fur: "#8b735b",
+      shade: "#47382b",
+      belly: "#f9f7f4",
+      paws: "#f9f7f4",
+      inner: "#d9a0a0",
+      blush: "#e89ca8",
+      eyes: "#9ea832",
+      shine: "#ffffff",
+    },
+  },
+  nova: {
+    id: "nova",
+    name: "Nova",
+    tagline: "Mythic Galaxy Cat · Cosmic AC sage",
+    description: "Ultra-rare stardust kitty born in a binary nebula. Only appears to dedicated Arena champions.",
+    rare: true,
+    accent: "#7c5cff",
+    palette: {
+      outline: "#13162b",
+      fur: "#2d225a",
+      shade: "#6c5ce7",
+      belly: "#c8b6ff",
+      paws: "#7ef9ff",
+      inner: "#ff85c0",
+      blush: "#ff70b8",
+      eyes: "#ffd24d",
+      shine: "#ffffff",
+    },
+  },
 };
 
 export const PET_LINES: Record<CatId, readonly string[]> = {
@@ -178,6 +252,16 @@ export const PET_LINES: Record<CatId, readonly string[]> = {
     "Socks shows off his pristine white paws. Very distinguished.",
     "Purrrr… Socks is now officially supervising your session.",
     "Mrrrow. Socks nods calmly from the shadows.",
+  ],
+  mocha: [
+    "Mrrp~ Mocha rests her fluffy chin on your desk and purrs!",
+    "Purrrr… Mocha's big golden eyes approve of your clean code.",
+    "Mocha twitches her snow-white whiskers — +99% cozy luck!",
+  ],
+  nova: [
+    "Nova purrs in cosmic O(log N) starlight!",
+    "Sparkle-mew! Nova's stardust paws leave tiny golden pixels.",
+    "Nova gazes into the nebula… and sees a green AC in your future!",
   ],
 };
 
@@ -382,11 +466,52 @@ export const ARENA_CAT_TIPS: readonly CatTip[] = [
     kind: "joke",
     text: "Why did Socks sit on the keyboard during a contest? He heard you needed a hard reset.",
   },
+
+  // ── Mocha (Legendary Fluffy Tabby): cozy queen & pretest charm ───────────
+  {
+    id: "mocha-luck-1",
+    cat: "mocha",
+    kind: "praise",
+    text: "Mocha rests her fluffy chin on your desk — her big golden eyes bless your pretests with AC energy!",
+  },
+  {
+    id: "mocha-tip-1",
+    cat: "mocha",
+    kind: "tip",
+    text: "Mocha's cozy tip: test n = 1, max N, and all-equal arrays before hitting Submit!",
+  },
+  {
+    id: "mocha-joke-1",
+    cat: "mocha",
+    kind: "joke",
+    text: "Mocha stared at your code for 3 seconds and somehow spotted the missing semicolon.",
+  },
+
+  // ── Nova (Mythic Galaxy Cat): cosmic hype & grandmaster wisdom ───────────
+  {
+    id: "nova-praise-1",
+    cat: "nova",
+    kind: "praise",
+    text: "Nova's stardust whiskers glow bright! Only true Arena legends unlock a cosmic companion.",
+  },
+  {
+    id: "nova-tip-1",
+    cat: "nova",
+    kind: "tip",
+    text: "Nova whispers from the binary nebula: when stuck, write the brute force first and look for a pattern!",
+  },
+  {
+    id: "nova-joke-1",
+    cat: "nova",
+    kind: "joke",
+    text: "Nova's favorite data structure? A Star Tree — wait, no, a Segment Tree in outer space!",
+  },
 ];
 
-/** Pick a random cat, optionally avoiding the one that just visited. */
-export function pickRandomCat(exclude?: CatId, rand = Math.random): CatId {
-  const pool = exclude ? CAT_IDS.filter((id) => id !== exclude) : CAT_IDS;
+/** Pick a random cat, optionally from a custom unlocked pool and avoiding the one that just visited. */
+export function pickRandomCat(exclude?: CatId, rand = Math.random, available: readonly CatId[] = CAT_IDS): CatId {
+  const base = available.length > 0 ? available : CAT_IDS;
+  const pool = exclude && base.length > 1 ? base.filter((id) => id !== exclude) : base;
   const idx = Math.floor(rand() * pool.length) % pool.length;
   return pool[idx] ?? "luna";
 }
@@ -478,6 +603,14 @@ const ARENA_SOLO_SCENES: Record<CatId, readonly ArenaPlayActivity[]> = {
     { toy: "fish", caption: "Socks is playfully batting a pixel fish!" },
     { toy: "mouse", caption: "Socks is stalking a tiny toy mouse!" },
   ],
+  mocha: [
+    { toy: "fish", caption: "Mocha is resting her fluffy chin near a pixel fish!" },
+    { toy: "yarn", caption: "Mocha is gently pawing a cozy yarn ball!" },
+  ],
+  nova: [
+    { toy: "laser", caption: "Nova is chasing a cosmic starlight laser across the Arena!" },
+    { toy: "mouse", caption: "Nova is batting a stardust toy mouse in zero gravity!" },
+  ],
 };
 
 const ARENA_PLAYDATES: readonly (ArenaPlayActivity & { main: CatId; friend: CatId })[] = [
@@ -487,6 +620,8 @@ const ARENA_PLAYDATES: readonly (ArenaPlayActivity & { main: CatId; friend: CatI
   { main: "socks", friend: "luna", toy: "fish", caption: "Socks & Luna are playing tug-of-war with a pixel fish!" },
   { main: "whiskers", friend: "luna", toy: "mouse", caption: "Whiskers & Luna are chasing a runaway toy mouse!" },
   { main: "socks", friend: "whiskers", toy: "yarn", caption: "Socks & Whiskers tangled yarn all over the scoreboard!" },
+  { main: "mocha", friend: "luna", toy: "fish", caption: "Mocha & Luna are sharing cozy fish treats!" },
+  { main: "nova", friend: "socks", toy: "laser", caption: "Nova & Socks are chasing a cosmic laser dot!" },
 ];
 
 /** Pick a playful toy activity or two-cat playdate for Arena visits. */
