@@ -16,6 +16,7 @@ import {
 } from "@/lib/policy";
 import { isReviewsFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
 import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@/lib/policy-engine";
+import { setUndoToast } from "@/lib/undo-toast";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 const VALID_COLORS = new Set<string>(ROLE_COLOR_CHOICES.map((c) => c.value));
@@ -54,7 +55,12 @@ export async function deleteRoleAction(form: FormData) {
   if (!slug) return;
   const res = await deleteCustomRole(slug);
   if (res.ok) {
-    await audit(asActor("admin", admin), "policy.role.delete", { type: "role", id: slug, label: slug });
+    await audit(asActor("admin", admin), "policy.role.trash", { type: "role", id: slug, label: res.name });
+    await setUndoToast({
+      message: `Moved role "${res.name}" to Trash (kept for 30 days).`,
+      kind: "role",
+      id: slug,
+    });
     revalidatePath("/admin", "layout");
   }
 }

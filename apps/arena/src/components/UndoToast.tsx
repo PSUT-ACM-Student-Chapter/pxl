@@ -1,17 +1,30 @@
 "use client";
 
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { restoreArenaTrashAction } from "@/app/trash/actions";
+import type { ArenaTrashKind } from "@/lib/arena-trash";
 
 export type UndoToastInput = {
   message: string;
   undoLabel?: string;
+  trashHref?: string;
   durationMs?: number;
-  onUndo: () => Promise<void> | void;
+  onUndo?: () => Promise<void> | void;
 };
 
 type ToastItem = UndoToastInput & { id: number };
 type Listener = (toast: ToastItem | null) => void;
 
+type CookieUndoPayload = {
+  message: string;
+  kind?: ArenaTrashKind;
+  id?: string;
+  ts: number;
+};
+
+const COOKIE_NAME = "pxl_arena_undo";
 const listeners = new Set<Listener>();
 let nextId = 1;
 let currentToast: ToastItem | null = null;
@@ -30,12 +43,50 @@ export function dismissUndoToast() {
   emit(null);
 }
 
+function consumeUndoCookie(): CookieUndoPayload | null {
+  if (typeof document === "undefined") return null;
+  if (!document.cookie.includes(`${COOKIE_NAME}=`)) return null;
+  const parts = document.cookie.split("; ");
+  const entry = parts.find((p) => p.startsWith(`${COOKIE_NAME}=`));
+  if (!entry) return null;
+  document.cookie = `${COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax`;
+  try {
+    const raw = decodeURIComponent(entry.slice(COOKIE_NAME.length + 1));
+    const parsed = JSON.parse(raw) as Partial<CookieUndoPayload>;
+    if (typeof parsed.message === "string" && parsed.message.trim() && typeof parsed.ts === "number") {
+      return {
+        message: parsed.message,
+        ...(typeof parsed.kind === "string" && typeof parsed.id === "string" && parsed.id
+          ? { kind: parsed.kind as ArenaTrashKind, id: parsed.id }
+          : {}),
+        ts: parsed.ts,
+      };
+    }
+  } catch {
+    // Ignore malformed cookies.
+  }
+  return null;
+}
+
+function isNextRedirectError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "digest" in err &&
+    typeof (err as { digest?: unknown }).digest === "string" &&
+    (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
+  );
+}
+
 /** Mounted once in the root layout to render floating Undo toasts. */
 export function UndoToastHost() {
+  const pathname = usePathname();
+  const router = useRouter();
   const [toast, setToast] = useState<ToastItem | null>(null);
   const [status, setStatus] = useState<"idle" | "undoing" | "done" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seenTsRef = useRef<number>(0);
 
   useEffect(() => {
     const onChange: Listener = (next) => {
@@ -56,20 +107,40 @@ export function UndoToastHost() {
     };
   }, []);
 
-function isNextRedirectError(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "digest" in err &&
-    typeof (err as { digest?: unknown }).digest === "string" &&
-    (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
-  );
-}
+  useEffect(() => {
+    const checkCookie = () => {
+      const payload = consumeUndoCookie();
+      if (!payload || payload.ts <= seenTsRef.current) return;
+      seenTsRef.current = payload.ts;
+      const undoKind = payload.kind;
+      const undoId = payload.id;
+      showUndoToast({
+        message: payload.message,
+        ...(undoKind && undoId
+          ? {
+              trashHref: "/trash",
+              onUndo: async () => {
+                const res = await restoreArenaTrashAction(undoKind, undoId);
+                if (!res.ok) throw new Error(res.message || "Could not restore.");
+                router.refresh();
+              },
+            }
+          : { durationMs: 5000 }),
+      });
+    };
+    checkCookie();
+    const interval = setInterval(checkCookie, 1000);
+    window.addEventListener("focus", checkCookie);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", checkCookie);
+    };
+  }, [pathname, router]);
 
   if (!toast) return null;
 
   async function handleUndo() {
-    if (!toast || status === "undoing") return;
+    if (!toast?.onUndo || status === "undoing") return;
     const activeId = toast.id;
     if (timerRef.current) clearTimeout(timerRef.current);
     setStatus("undoing");
@@ -105,10 +176,10 @@ function isNextRedirectError(err: unknown): boolean {
         {status === "done"
           ? "Reverted."
           : status === "error"
-            ? errorMsg ?? "Could not undo."
+            ? (errorMsg ?? "Could not undo.")
             : toast.message}
       </span>
-      {status !== "done" && (
+      {status !== "done" && toast.onUndo && (
         <button
           type="button"
           onClick={handleUndo}
@@ -117,6 +188,15 @@ function isNextRedirectError(err: unknown): boolean {
         >
           {status === "undoing" ? "UNDOING…" : (toast.undoLabel ?? "UNDO")}
         </button>
+      )}
+      {status === "idle" && toast.trashHref && (
+        <Link
+          href={toast.trashHref}
+          onClick={dismissUndoToast}
+          className="shrink-0 text-xs underline decoration-paper/50 hover:text-amber"
+        >
+          Trash
+        </Link>
       )}
       <button
         type="button"

@@ -801,19 +801,21 @@ export async function inPair(pairId: string, blockId: string | null | undefined)
 /** Whether `topicId` (if given) is an item of the pair's learning plan. */
 export async function inPlan(pairId: string, topicId: string | null | undefined) {
   if (!topicId) return true;
-  const [t] = await db.select({ id: coachTopics.id }).from(coachTopics).where(and(eq(coachTopics.id, topicId), eq(coachTopics.coachingId, pairId)));
+  const [t] = await db.select({ id: coachTopics.id }).from(coachTopics).where(and(eq(coachTopics.id, topicId), eq(coachTopics.coachingId, pairId), isNull(coachTopics.deletedAt)));
   return Boolean(t);
 }
 
 /** The current coach moves a problem or goal into one of the pair's blocks, or out of any (`blockId` null). */
 export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: string, blockId: string | null): Promise<Result> {
-  const table = what === "assignment" ? coachAssignments : coachGoals;
-  const [row] = await db.select({ coachingId: table.coachingId }).from(table).where(eq(table.id, id));
+  const [row] =
+    what === "assignment"
+      ? await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(and(eq(coachAssignments.id, id), isNull(coachAssignments.removedAt)))
+      : await db.select({ coachingId: coachGoals.coachingId }).from(coachGoals).where(and(eq(coachGoals.id, id), isNull(coachGoals.deletedAt)));
   if (!row || !(await pairOfCoach(coach, row.coachingId))) return { error: "Only their current coach can move it." };
   if (!(await inPair(row.coachingId, blockId))) return { error: "That block isn't in their plan." };
   // Its position was for the old list: it joins the new list's never-moved problems, which sort first.
   if (what === "assignment") await db.update(coachAssignments).set({ blockId, position: null }).where(eq(coachAssignments.id, id));
-  else await db.update(coachGoals).set({ blockId }).where(eq(coachGoals.id, id));
+  else await db.update(coachGoals).set({ blockId }).where(and(eq(coachGoals.id, id), isNull(coachGoals.deletedAt)));
   return { ok: "Moved." };
 }
 
@@ -1163,7 +1165,7 @@ export async function addGoal(
 
 /** The goal, if `coach` is its pair's current coach. */
 async function goalOfCoach(coach: Who, goalId: string) {
-  const [g] = await db.select().from(coachGoals).where(eq(coachGoals.id, goalId));
+  const [g] = await db.select().from(coachGoals).where(and(eq(coachGoals.id, goalId), isNull(coachGoals.deletedAt)));
   return g && (await pairOfCoach(coach, g.coachingId)) ? g : null;
 }
 
@@ -1177,8 +1179,8 @@ export async function tickGoal(coach: Who, goalId: string, done: boolean): Promi
 
 export async function deleteGoal(coach: Who, goalId: string): Promise<Result> {
   if (!(await goalOfCoach(coach, goalId))) return { error: "Only their current coach can delete goals." };
-  await db.delete(coachGoals).where(eq(coachGoals.id, goalId));
-  return { ok: "Deleted." };
+  await db.update(coachGoals).set({ deletedAt: new Date() }).where(eq(coachGoals.id, goalId));
+  return { ok: "Moved to Trash." };
 }
 
 /**
@@ -1204,7 +1206,7 @@ export async function goals(pairId: string, traineeId: string | null) {
       solvesSince: sql<number>`(select count(*)::int from ${solves} where ${solves.userId} = ${who} and ${solves.solvedAt} >= ${coachGoals.createdAt})`,
     })
     .from(coachGoals)
-    .where(eq(coachGoals.coachingId, pairId))
+    .where(and(eq(coachGoals.coachingId, pairId), isNull(coachGoals.deletedAt)))
     .orderBy(asc(coachGoals.createdAt));
 }
 
@@ -1216,10 +1218,13 @@ export async function addNote(coach: Who, pairId: string, body: string): Promise
 }
 
 export async function deleteNote(coach: Who, noteId: string): Promise<Result> {
-  const [n] = await db.select({ coachingId: coachNotes.coachingId }).from(coachNotes).where(eq(coachNotes.id, noteId));
+  const [n] = await db
+    .select({ coachingId: coachNotes.coachingId })
+    .from(coachNotes)
+    .where(and(eq(coachNotes.id, noteId), isNull(coachNotes.deletedAt)));
   if (!n || !(await pairOfCoach(coach, n.coachingId))) return { error: "Only their current coach can delete notes." };
-  await db.delete(coachNotes).where(eq(coachNotes.id, noteId));
-  return { ok: "Deleted." };
+  await db.update(coachNotes).set({ deletedAt: new Date() }).where(eq(coachNotes.id, noteId));
+  return { ok: "Moved to Trash." };
 }
 
 /**
@@ -1229,7 +1234,11 @@ export async function deleteNote(coach: Who, noteId: string): Promise<Result> {
  */
 export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coachingAccess>>>, pairId: string) {
   if (access.role === "self" || !access.pairs.some((p) => p.id === pairId)) return null;
-  return db.select().from(coachNotes).where(eq(coachNotes.coachingId, pairId)).orderBy(desc(coachNotes.createdAt));
+  return db
+    .select()
+    .from(coachNotes)
+    .where(and(eq(coachNotes.coachingId, pairId), isNull(coachNotes.deletedAt)))
+    .orderBy(desc(coachNotes.createdAt));
 }
 
 /** Everything the tracker's numbers come from: every solve (for coach-stats' activity and block reports) and the rating history. */
