@@ -178,16 +178,20 @@ export function resolveStatementImage(
   const cleaned = rawPath.trim().replace(/[?#].*$/, "").replace(/^\.\/+/, "");
   const base = cleaned.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   if (!base) return null;
-  if (safeImages[base]) return { src: safeImages[base], alt: base };
+  if (Object.hasOwn(safeImages, base) && safeImages[base]) return { src: safeImages[base], alt: base };
   for (const ext of IMAGE_EXTENSIONS) {
     const candidate = `${base}${ext}`;
-    if (safeImages[candidate]) return { src: safeImages[candidate], alt: candidate };
+    if (Object.hasOwn(safeImages, candidate) && safeImages[candidate]) {
+      return { src: safeImages[candidate], alt: candidate };
+    }
   }
   const stem = base.replace(/\.[a-z0-9]+$/i, "");
   if (stem && stem !== base) {
     for (const ext of IMAGE_EXTENSIONS) {
       const candidate = `${stem}${ext}`;
-      if (safeImages[candidate]) return { src: safeImages[candidate], alt: candidate };
+      if (Object.hasOwn(safeImages, candidate) && safeImages[candidate]) {
+        return { src: safeImages[candidate], alt: candidate };
+      }
     }
   }
   return null;

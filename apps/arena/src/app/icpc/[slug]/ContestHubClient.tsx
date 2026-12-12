@@ -34,17 +34,24 @@ function ContestCountdown({
   startsAtMs,
   endsAtMs,
   offsetMsRef,
+  onStarted,
   onEnded,
 }: {
   contestStatus: string;
   startsAtMs: number;
   endsAtMs: number;
   offsetMsRef: React.RefObject<number>;
+  onStarted?: () => void;
   onEnded?: () => void;
 }) {
   const [label, setLabel] = useState<string>("");
-  const endedFiredRef = useRef(false);
+  const lastStartKickMsRef = useRef(0);
+  const lastEndKickMsRef = useRef(0);
+  const onStartedRef = useRef(onStarted);
   const onEndedRef = useRef(onEnded);
+  useEffect(() => {
+    onStartedRef.current = onStarted;
+  }, [onStarted]);
   useEffect(() => {
     onEndedRef.current = onEnded;
   }, [onEnded]);
@@ -62,24 +69,31 @@ function ContestCountdown({
       const now = Date.now() + offsetMsRef.current;
       if (contestStatus === "running") {
         if (now < endsAtMs) {
-          endedFiredRef.current = false;
+          lastEndKickMsRef.current = 0;
           setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
         } else {
           setLabel("Contest Ended");
-          if (!endedFiredRef.current) {
-            endedFiredRef.current = true;
+          if (now - lastEndKickMsRef.current >= 1_500) {
+            lastEndKickMsRef.current = now;
             onEndedRef.current?.();
           }
         }
         return;
       }
       // scheduled
-      if (now < startsAtMs) setLabel(`Starts in ${formatHubCountdown(startsAtMs - now)}`);
-      else if (now < endsAtMs) setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
-      else {
+      if (now < startsAtMs) {
+        lastStartKickMsRef.current = 0;
+        setLabel(`Starts in ${formatHubCountdown(startsAtMs - now)}`);
+      } else if (now < endsAtMs) {
+        setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
+        if (now - lastStartKickMsRef.current >= 1_500) {
+          lastStartKickMsRef.current = now;
+          onStartedRef.current?.();
+        }
+      } else {
         setLabel("Contest Ended");
-        if (!endedFiredRef.current) {
-          endedFiredRef.current = true;
+        if (now - lastEndKickMsRef.current >= 1_500) {
+          lastEndKickMsRef.current = now;
           onEndedRef.current?.();
         }
       }
@@ -108,6 +122,12 @@ function ContestCountdown({
   );
 }
 
+type HubSample = {
+  name: string;
+  input: string;
+  output: string;
+};
+
 type HubProblem = {
   id: string;
   letter: string;
@@ -117,6 +137,7 @@ type HubProblem = {
   timeLimitMs: number;
   memoryLimitMb: number;
   sampleCount: number;
+  samples?: HubSample[];
   hasStatementPdf: boolean;
   hasStatementText?: boolean;
 };
@@ -378,7 +399,7 @@ export function ContestHubClient({
             balloonLabel?: string;
             timeLimitMs?: number;
             memoryLimitMb?: number;
-            samples?: unknown[];
+            samples?: HubSample[];
             hasStatementPdf?: boolean;
             hasStatementText?: boolean;
           }>;
@@ -417,6 +438,7 @@ export function ContestHubClient({
             timeLimitMs: p.timeLimitMs ?? 2000,
             memoryLimitMb: p.memoryLimitMb ?? 256,
             sampleCount: Array.isArray(p.samples) ? p.samples.length : 0,
+            samples: Array.isArray(p.samples) ? p.samples : [],
             hasStatementPdf: Boolean(p.hasStatementPdf),
             hasStatementText: Boolean(p.hasStatementText),
           }));
@@ -426,6 +448,8 @@ export function ContestHubClient({
               (x, i) =>
                 x.id === nextProblems[i].id &&
                 x.title === nextProblems[i].title &&
+                x.sampleCount === nextProblems[i].sampleCount &&
+                (x.samples?.length ?? 0) === (nextProblems[i].samples?.length ?? 0) &&
                 x.hasStatementPdf === nextProblems[i].hasStatementPdf &&
                 x.hasStatementText === nextProblems[i].hasStatementText,
             )
@@ -832,13 +856,22 @@ export function ContestHubClient({
         )}
         <div className="border-2 border-line bg-panel p-8 text-center space-y-3">
           <div className="flex justify-center">
-            {clockBounds && (
+            {clockBounds ? (
               <ContestCountdown
                 contestStatus={liveStatus}
                 startsAtMs={clockBounds.startsAtMs}
                 endsAtMs={clockBounds.endsAtMs}
                 offsetMsRef={clockOffsetRef}
+                onStarted={() => kickStatePollRef.current?.(0)}
+                onEnded={() => {
+                  setLiveStatus("ended");
+                  kickStatePollRef.current?.(0);
+                }}
               />
+            ) : (
+              <span className="border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold text-ink/70">
+                ⏱ Syncing contest clock…
+              </span>
             )}
           </div>
           <p className="font-pixel text-sm text-title">CONTEST HAS NOT STARTED YET</p>
@@ -1066,6 +1099,7 @@ export function ContestHubClient({
               offsetMsRef={clockOffsetRef}
               onEnded={() => {
                 setLiveStatus("ended");
+                kickStatePollRef.current?.(0);
                 if (tab === "submit" && !liveUpsolving.active) {
                   setTab("scoreboard");
                 }
@@ -1370,7 +1404,31 @@ export function ContestHubClient({
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canSubmit && (liveStatus === "running" || liveUpsolving.active) && (
+                      idePolicy === "open_ide" || liveUpsolving.active || isStaff ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubProbId(readerProb.id);
+                            setConfirmResubmit(false);
+                            setTab("submit");
+                          }}
+                          className="btn btn-primary text-xs"
+                        >
+                          SUBMIT
+                        </button>
+                      ) : (
+                        <a
+                          href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn btn-primary text-xs"
+                        >
+                          SUBMIT IN IDE ↗
+                        </a>
+                      )
+                    )}
                     {readerProb.hasStatementPdf && (
                       <a
                         href={`/api/icpc/${encodeURIComponent(slug)}/problems/${readerProb.id}/statement`}
@@ -1469,6 +1527,58 @@ export function ContestHubClient({
                     </div>
                   )
                 ) : null}
+
+                {readerProb.samples && readerProb.samples.length > 0 && (
+                  <div className="space-y-3 border-t-2 border-line/30 pt-4">
+                    <h4 className="font-pixel text-xs text-title uppercase">
+                      Sample Testcases ({readerProb.samples.length})
+                    </h4>
+                    <div className="space-y-3">
+                      {readerProb.samples.map((sample, idx) => (
+                        <div key={sample.name || idx} className="grid gap-3 md:grid-cols-2">
+                          <div className="border-2 border-line/40 bg-surface">
+                            <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
+                              <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
+                                Sample Input {idx + 1}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(sample.input);
+                                }}
+                                className="font-mono text-[10px] font-bold text-acm-dark hover:underline"
+                              >
+                                COPY
+                              </button>
+                            </div>
+                            <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
+                              {sample.input || "(empty)"}
+                            </pre>
+                          </div>
+                          <div className="border-2 border-line/40 bg-surface">
+                            <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
+                              <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
+                                Sample Output {idx + 1}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(sample.output);
+                                }}
+                                className="font-mono text-[10px] font-bold text-acm-dark hover:underline"
+                              >
+                                COPY
+                              </button>
+                            </div>
+                            <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
+                              {sample.output || "(empty)"}
+                            </pre>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1655,11 +1765,11 @@ export function ContestHubClient({
                     const statusCls = selected
                       ? "border-line bg-acm text-white shadow-hard"
                       : pStatus === "AC"
-                        ? "border-acm bg-acm/15 text-acm-dark hover:bg-acm/25"
+                        ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/25"
                         : pStatus === "PENDING"
-                          ? "border-amber bg-amber/15 text-ink hover:bg-amber/25"
+                          ? "border-violet-500/70 bg-violet-500/15 text-violet-800 dark:text-violet-200 hover:bg-violet-500/25"
                           : pStatus === "ATTEMPTED"
-                            ? "border-signal/70 bg-signal/10 text-signal hover:bg-signal/20"
+                            ? "border-rose-500/70 bg-rose-500/15 text-rose-700 dark:text-rose-200 hover:bg-rose-500/25"
                             : "border-line/40 bg-surface text-ink hover:border-line";
                     return (
                       <button

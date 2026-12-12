@@ -244,6 +244,7 @@ export default async function IcpcContestHubPage({
               timeLimitMs: p.timeLimitMs,
               memoryLimitMb: p.memoryLimitMb,
               sampleCount: p.samples.length,
+              samples: p.samples,
               hasStatementPdf: Boolean(p.statementPath),
               hasStatementText: Boolean(statementAvail[idx]),
             }))}

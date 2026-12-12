@@ -469,7 +469,19 @@ async function syncContestStatusIfNeeded<
     const updated = await db
       .update(icpcContests)
       .set({ status: effective, updatedAt: new Date(nowMs) })
-      .where(and(eq(icpcContests.id, row.id), eq(icpcContests.status, row.status)))
+      .where(
+        effective === "ended"
+          ? and(
+              eq(icpcContests.id, row.id),
+              eq(icpcContests.status, row.status),
+              lte(icpcContests.endsAt, new Date(nowMs)),
+            )
+          : and(
+              eq(icpcContests.id, row.id),
+              eq(icpcContests.status, row.status),
+              lte(icpcContests.startsAt, new Date(nowMs)),
+            ),
+      )
       .returning({
         id: icpcContests.id,
         title: icpcContests.title,

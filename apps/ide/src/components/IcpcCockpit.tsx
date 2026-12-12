@@ -536,6 +536,32 @@ export function IcpcCockpit({
     return () => clearInterval(id);
   }, []);
 
+  // Immediately refresh /state when crossing scheduled->running or running->ended (throttled retry for clock skew)
+  const lastStartKickMsRef = useRef(0);
+  const lastEndKickMsRef = useRef(0);
+  useEffect(() => {
+    if (!state || nowMs <= 0) return;
+    const status = state.contest.status;
+    const sMs = Date.parse(state.contest.startsAt);
+    const eMs = Date.parse(state.contest.endsAt);
+    if (status === "scheduled" && Number.isFinite(sMs)) {
+      if (nowMs < sMs) {
+        lastStartKickMsRef.current = 0;
+      } else if (nowMs - lastStartKickMsRef.current >= 1_500) {
+        lastStartKickMsRef.current = nowMs;
+        kickPollRef.current?.(0);
+      }
+    }
+    if ((status === "running" || status === "scheduled") && Number.isFinite(eMs)) {
+      if (nowMs < eMs) {
+        lastEndKickMsRef.current = 0;
+      } else if (nowMs - lastEndKickMsRef.current >= 1_500) {
+        lastEndKickMsRef.current = nowMs;
+        kickPollRef.current?.(0);
+      }
+    }
+  }, [state, nowMs]);
+
   const activeProblem = useMemo(
     () => state?.problems.find((p) => p.id === selectedProblemId) ?? state?.problems[0] ?? null,
     [state, selectedProblemId],

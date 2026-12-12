@@ -1357,6 +1357,10 @@ export async function resyncAllUnsyncedProblemsAction(slug: string): Promise<Act
         filename: `${externalId}.zip`,
       });
       const nextDjId = uploaded.problem_id || problem.domjudgeProblemId;
+      if (!nextDjId) {
+        failures.push(`${problem.letter} (no DOMjudge problem ID returned)`);
+        continue;
+      }
       await db
         .update(icpcProblems)
         .set({ domjudgeProblemId: nextDjId, updatedAt: new Date() })
