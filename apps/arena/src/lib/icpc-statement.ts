@@ -543,35 +543,147 @@ export function parseLatexStatement(
   });
 }
 
+const DROPPED_HTML_TAGS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "embed",
+  "svg",
+  "math",
+  "noscript",
+  "template",
+]);
+
+function extractHtmlBody(rawHtml: string): string {
+  const lower = rawHtml.toLowerCase();
+  const openIdx = lower.indexOf("<body");
+  if (openIdx === -1) return rawHtml;
+  const openEnd = rawHtml.indexOf(">", openIdx + 5);
+  if (openEnd === -1) return rawHtml;
+  const closeIdx = lower.lastIndexOf("</body>");
+  if (closeIdx === -1 || closeIdx < openEnd) return rawHtml.slice(openEnd + 1);
+  return rawHtml.slice(openEnd + 1, closeIdx);
+}
+
+function findHtmlCommentEnd(input: string, from: number): number {
+  const stdEnd = input.indexOf("-->", from);
+  const bangEnd = input.indexOf("--!>", from);
+  if (stdEnd === -1 && bangEnd === -1) return input.length;
+  if (stdEnd !== -1 && (bangEnd === -1 || stdEnd < bangEnd)) return stdEnd + 3;
+  return bangEnd + 4;
+}
+
+function findTagEnd(input: string, from: number): number {
+  let quote: string | null = null;
+  for (let idx = from; idx < input.length; idx++) {
+    const ch = input[idx];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return idx;
+    }
+  }
+  return -1;
+}
+
+function isTagNameStart(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    ch === ":" ||
+    ch === "-"
+  );
+}
+
 /**
  * Strict allowlist HTML sanitizer for pre-rendered HTML statements (e.g. Polygon `problem.html`).
- * Drops script/style/svg/math/iframe bodies completely, strips all non-allowlisted tags, and
- * removes all attributes except strictly validated `src` (base64 image data URI) & `alt` on `<img>`.
+ * Uses a single-pass state-machine tokenizer (no HTML-filtering regexes): drops script/style/svg/
+ * math/iframe/etc. bodies completely, strips `<!-- ... -->` and `<!-- ... --!>` comments, keeps
+ * only allowlisted tags with strictly validated `src` & `alt` on `<img>`, and escapes stray `<`/`>`.
  */
 export function sanitizeStatementHtml(rawHtml: string, images?: Record<string, string>): string {
   const safeImages = sanitizeStatementImages(images);
-  const bodyMatch = rawHtml.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  let input = bodyMatch ? bodyMatch[1] : rawHtml;
+  const input = extractHtmlBody(rawHtml);
+  const len = input.length;
+  const out: string[] = [];
+  let dropDepth = 0;
+  let i = 0;
 
-  // Strip raw-text / executable elements and HTML comments until fixed point
-  // so nested/reconstructed sequences (e.g. `<!--<!--x-->-->`, `<scr<script>ipt>`) cannot survive.
-  const dropWithBody = /<(script|style|iframe|object|embed|svg|math|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi;
-  const htmlComment = /<!--[\s\S]*?-->/g;
-  let prev: string;
-  do {
-    prev = input;
-    input = input.replace(dropWithBody, "").replace(htmlComment, "");
-  } while (input !== prev);
-  input = input.replace(/<!--[\s\S]*/g, "").replace(/-->/g, "");
-
-  // Strict allowlist tag tokenizer: emit ONLY safe tags with zero event handlers or unsafe URLs
-  const out = input.replace(/<\/?([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>/g, (full, rawTag: string, rawAttrs: string) => {
-    const tag = rawTag.toLowerCase();
-    if (!ALLOWED_HTML_TAGS.has(tag)) return "";
-    const isClosing = full.startsWith("</");
-    if (isClosing) {
-      return VOID_HTML_TAGS.has(tag) ? "" : `</${tag}>`;
+  while (i < len) {
+    const lt = input.indexOf("<", i);
+    if (lt === -1) {
+      if (dropDepth === 0) out.push(input.slice(i).replaceAll(">", "&gt;"));
+      break;
     }
+    if (lt > i && dropDepth === 0) {
+      out.push(input.slice(i, lt).replaceAll(">", "&gt;"));
+    }
+
+    // HTML comment (`<!-- ... -->` or `<!-- ... --!>` or unclosed `<!-- ...`)
+    if (input.startsWith("<!--", lt)) {
+      i = findHtmlCommentEnd(input, lt + 4);
+      continue;
+    }
+
+    const next = input[lt + 1];
+    if (!next) {
+      if (dropDepth === 0) out.push("&lt;");
+      break;
+    }
+
+    // Bogus comment / DOCTYPE / processing instruction (`<!...>` or `<?...>`)
+    if (next === "!" || next === "?") {
+      const end = input.indexOf(">", lt + 2);
+      i = end === -1 ? len : end + 1;
+      continue;
+    }
+
+    const isClosing = next === "/";
+    const nameStart = lt + (isClosing ? 2 : 1);
+    if (nameStart >= len || !isTagNameStart(input[nameStart])) {
+      if (dropDepth === 0) out.push("&lt;");
+      i = lt + 1;
+      continue;
+    }
+
+    let nameEnd = nameStart + 1;
+    while (nameEnd < len && isTagNameChar(input[nameEnd])) nameEnd++;
+    const gt = findTagEnd(input, nameEnd);
+    if (gt === -1) {
+      // Unclosed tag at EOF: drop it completely
+      break;
+    }
+
+    const tag = input.slice(nameStart, nameEnd).toLowerCase();
+    const rawAttrs = input.slice(nameEnd, gt);
+    i = gt + 1;
+
+    if (DROPPED_HTML_TAGS.has(tag)) {
+      if (isClosing) {
+        if (dropDepth > 0) dropDepth--;
+      } else if (!rawAttrs.trimEnd().endsWith("/")) {
+        dropDepth++;
+      }
+      continue;
+    }
+
+    if (dropDepth > 0 || !ALLOWED_HTML_TAGS.has(tag)) continue;
+
+    if (isClosing) {
+      if (!VOID_HTML_TAGS.has(tag)) out.push(`</${tag}>`);
+      continue;
+    }
+
     if (tag === "img") {
       const srcMatch = rawAttrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
       const rawSrc = (srcMatch?.[1] ?? srcMatch?.[2] ?? srcMatch?.[3] ?? "").trim();
@@ -582,14 +694,15 @@ export function sanitizeStatementHtml(rawHtml: string, images?: Record<string, s
         const base = rawSrc.split("/").pop()?.toLowerCase() ?? "";
         resolved = safeImages?.[base];
       }
-      if (!resolved) return "";
+      if (!resolved) continue;
       const altMatch = rawAttrs.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
       const alt = escapeHtml((altMatch?.[1] ?? altMatch?.[2] ?? "figure").slice(0, 80));
-      return `<img src="${resolved}" alt="${alt}" class="max-h-80 max-w-full my-2 border border-current/20" />`;
+      out.push(`<img src="${resolved}" alt="${alt}" class="max-h-80 max-w-full my-2 border border-current/20" />`);
+      continue;
     }
-    if (VOID_HTML_TAGS.has(tag)) return `<${tag} />`;
-    return `<${tag}>`;
-  });
 
-  return out.trim();
+    out.push(VOID_HTML_TAGS.has(tag) ? `<${tag} />` : `<${tag}>`);
+  }
+
+  return out.join("").trim();
 }

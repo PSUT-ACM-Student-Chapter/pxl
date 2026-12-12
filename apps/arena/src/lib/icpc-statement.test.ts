@@ -83,14 +83,16 @@ Edges are undirected.
     assert.ok(html.includes("a -- b \\\\ c~d"));
   });
 
-  it("strips nested and unclosed HTML comments completely", () => {
+  it("strips standard, --!>, nested, and unclosed HTML comments completely", () => {
     const clean = sanitizeStatementHtml(
-      `<p>Safe</p><!--<!-- nested -->--><!<!---->-- split --><p>End</p><!-- unclosed trailing`,
+      `<p>Safe</p><!--<!-- nested -->--><!-- bang comment --!><script>alert(1)</script><p>End</p><!-- unclosed trailing`,
     );
     assert.ok(!clean.includes("<!--"));
     assert.ok(!clean.includes("-->"));
+    assert.ok(!clean.includes("--!>"));
     assert.ok(!clean.includes("nested"));
-    assert.ok(!clean.includes("split"));
+    assert.ok(!clean.includes("bang comment"));
+    assert.ok(!clean.includes("alert(1)"));
     assert.ok(!clean.includes("unclosed"));
     assert.ok(clean.includes("<p>Safe</p>"));
     assert.ok(clean.includes("<p>End</p>"));
