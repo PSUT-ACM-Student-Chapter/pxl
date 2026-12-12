@@ -236,6 +236,24 @@ function formatMathSegment(escapedMath: string): string {
   return s.trim();
 }
 
+const FONT_SIZE_CLASSES: ReadonlyArray<[string, string]> = [
+  ["tiny", "text-[0.72em] opacity-85"],
+  ["scriptsize", "text-[0.78em] opacity-85"],
+  ["footnotesize", "text-[0.84em] opacity-85"],
+  ["small", "text-[0.88em] opacity-85"],
+  ["normalsize", "text-[1em]"],
+  ["large", "text-[1.12em]"],
+  ["Large", "text-[1.24em] font-semibold"],
+  ["LARGE", "text-[1.36em] font-semibold"],
+  ["huge", "text-[1.5em] font-bold"],
+  ["Huge", "text-[1.7em] font-bold"],
+];
+
+const FONT_SIZE_BRACE_REGEXES: ReadonlyArray<[RegExp, string]> = FONT_SIZE_CLASSES.map(([cmd, cls]) => [
+  new RegExp(`\\{\\\\${cmd}\\s+([^{}]+)\\}`, "g"),
+  cls,
+]);
+
 export function renderStatementLatexToHtml(
   raw: string,
   images?: Record<string, string>,
@@ -284,18 +302,34 @@ export function renderStatementLatexToHtml(
     );
   });
 
-  s = replaceUnaryCommand(s, "textbf", (inner) => `<strong>${inner}</strong>`);
-  s = replaceUnaryCommand(s, "bf", (inner) => `<strong>${inner}</strong>`);
-  s = replaceUnaryCommand(s, "textit", (inner) => `<em>${inner}</em>`);
-  s = replaceUnaryCommand(s, "emph", (inner) => `<em>${inner}</em>`);
-  s = replaceUnaryCommand(s, "texttt", (inner) => `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">${inner}</code>`);
-  s = replaceUnaryCommand(s, "t", (inner) => `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">${inner}</code>`);
-  s = replaceUnaryCommand(s, "underline", (inner) => `<u>${inner}</u>`);
-  s = replaceUnaryCommand(s, "url", (inner) => `<code class="font-mono text-[0.9em]">${inner}</code>`);
-
-  s = s.replace(/\{\\bf\s+([^{}]+)\}/g, "<strong>$1</strong>");
-  s = s.replace(/\{\\it\s+([^{}]+)\}/g, "<em>$1</em>");
-  s = s.replace(/\{\\tt\s+([^{}]+)\}/g, `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">$1</code>`);
+  // Run formatting passes up to 3 times so nested commands like \small{\textit{...}} or {\bf {\small text}} resolve cleanly.
+  for (let pass = 0; pass < 3; pass++) {
+    const before = s;
+    s = replaceUnaryCommand(s, "textbf", (inner) => `<strong>${inner}</strong>`);
+    s = replaceUnaryCommand(s, "bf", (inner) => `<strong>${inner}</strong>`);
+    s = replaceUnaryCommand(s, "textit", (inner) => `<em>${inner}</em>`);
+    s = replaceUnaryCommand(s, "textsl", (inner) => `<em>${inner}</em>`);
+    s = replaceUnaryCommand(s, "emph", (inner) => `<em>${inner}</em>`);
+    s = replaceUnaryCommand(s, "texttt", (inner) => `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">${inner}</code>`);
+    s = replaceUnaryCommand(s, "t", (inner) => `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">${inner}</code>`);
+    s = replaceUnaryCommand(s, "underline", (inner) => `<u>${inner}</u>`);
+    s = replaceUnaryCommand(s, "sout", (inner) => `<s>${inner}</s>`);
+    s = replaceUnaryCommand(s, "textsc", (inner) => `<span class="uppercase tracking-wide text-[0.9em]">${inner}</span>`);
+    s = replaceUnaryCommand(s, "textrm", (inner) => `<span class="font-serif">${inner}</span>`);
+    s = replaceUnaryCommand(s, "textsf", (inner) => `<span class="font-sans">${inner}</span>`);
+    s = replaceUnaryCommand(s, "caption", (inner) => `<div class="mt-1 text-center text-[0.88em] italic opacity-80">${inner}</div>`);
+    s = replaceUnaryCommand(s, "url", (inner) => `<code class="font-mono text-[0.9em]">${inner}</code>`);
+    for (const [cmd, cls] of FONT_SIZE_CLASSES) {
+      s = replaceUnaryCommand(s, cmd, (inner) => `<span class="${cls}">${inner}</span>`);
+    }
+    s = s.replace(/\{\\bf\s+([^{}]+)\}/g, "<strong>$1</strong>");
+    s = s.replace(/\{\\(?:it|em)\s+([^{}]+)\}/g, "<em>$1</em>");
+    s = s.replace(/\{\\tt\s+([^{}]+)\}/g, `<code class="px-1 py-0.5 font-mono text-[0.9em] bg-black/10 rounded">$1</code>`);
+    for (const [re, cls] of FONT_SIZE_BRACE_REGEXES) {
+      s = s.replace(re, `<span class="${cls}">$1</span>`);
+    }
+    if (s === before) break;
+  }
 
   const renderList = (body: string, ordered: boolean) => {
     const items = body
@@ -305,12 +339,13 @@ export function renderStatementLatexToHtml(
     if (items.length === 0) return "";
     const tag = ordered ? "ol" : "ul";
     const cls = ordered ? "list-decimal" : "list-disc";
-    return `\n\n<${tag} class="${cls} pl-5 my-2 space-y-1">${items.map((it) => `<li>${it}</li>`).join("")}</${tag}>\n\n`;
+    return `\n\n${pushSlot(`<${tag} class="${cls} pl-5 my-2 space-y-1">${items.map((it) => `<li>${it}</li>`).join("")}</${tag}>`)}\n\n`;
   };
   s = s.replace(/\\begin\{itemize\}([\s\S]*?)\\end\{itemize\}/g, (_, b: string) => renderList(b, false));
   s = s.replace(/\\begin\{enumerate\}([\s\S]*?)\\end\{enumerate\}/g, (_, b: string) => renderList(b, true));
-  s = s.replace(/\\begin\{center\}([\s\S]*?)\\end\{center\}/g, (_, b: string) => `\n\n<div class="text-center my-2">${b.trim()}</div>\n\n`);
 
+  s = s.replace(/\\(?:vspace|hspace)\*?\{[^}]*\}/g, "");
+  s = s.replace(/\\(?:centering|smallskip|medskip|bigskip|hfill)\b/g, "");
   s = s.replace(/\\&amp;/g, "&amp;");
   s = s.replace(/``/g, "“").replace(/''/g, "”").replace(/---/g, "—").replace(/--/g, "–");
   s = s.replace(/\\\\/g, "<br />");
@@ -318,16 +353,34 @@ export function renderStatementLatexToHtml(
   s = s.replace(/\\(?:noindent|newline|par)\b/g, "\n\n");
   s = s.replace(/\\([%$_{}#])/g, "$1");
 
+  // Slot multi-line block environments after inline cleanup so paragraph splitting never splits them mid-tag.
+  s = replaceBinaryCommand(s, "epigraph", (quote, author) =>
+    `\n\n${pushSlot(`<blockquote class="my-2 border-l-2 border-current/30 pl-3 italic"><p>${quote.trim()}</p><footer class="mt-1 text-right text-[0.85em] not-italic opacity-75">— ${author.trim()}</footer></blockquote>`)}\n\n`,
+  );
+  s = s.replace(/\\begin\{center\}([\s\S]*?)\\end\{center\}/g, (_, b: string) =>
+    `\n\n${pushSlot(`<div class="text-center my-2">${b.trim().replace(/\n{2,}/g, "<br />")}</div>`)}\n\n`,
+  );
+  s = s.replace(/\\begin\{figure\}(?:\[[^\]]*\])?([\s\S]*?)\\end\{figure\}/g, (_, b: string) =>
+    `\n\n${pushSlot(`<div class="text-center my-3">${b.trim().replace(/\n{2,}/g, "<br />")}</div>`)}\n\n`,
+  );
+  s = s.replace(/\\begin\{quote\}([\s\S]*?)\\end\{quote\}/g, (_, b: string) =>
+    `\n\n${pushSlot(`<blockquote class="my-2 border-l-2 border-current/30 pl-3 italic">${b.trim().replace(/\n{2,}/g, "<br />")}</blockquote>`)}\n\n`,
+  );
+
   const blocks = s
     .split(/\n{2,}/)
     .map((b) => b.trim())
     .filter(Boolean)
     .map((b) => {
-      if (/^(?:<(?:ul|ol|div|pre|table|h[1-6])\b|\u0000SLOT\d+\u0000$)/i.test(b)) return b;
+      if (/^(?:<(?:ul|ol|div|pre|table|blockquote|h[1-6])\b|\u0000SLOT\d+\u0000$)/i.test(b)) return b;
       return `<p class="leading-relaxed">${b.replace(/\n/g, " ")}</p>`;
     });
 
   let html = blocks.join("\n");
-  html = html.replace(/\u0000SLOT(\d+)\u0000/g, (_, idx: string) => slots[Number(idx)] ?? "");
+  for (let pass = 0; pass < 3; pass++) {
+    const next = html.replace(/\u0000SLOT(\d+)\u0000/g, (_, idx: string) => slots[Number(idx)] ?? "");
+    if (next === html) break;
+    html = next;
+  }
   return html;
 }
