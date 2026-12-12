@@ -1,9 +1,12 @@
 import "server-only";
-import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { randomInt } from "node:crypto";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import {
   db,
   duels,
+  icpcContests,
+  icpcTeamMembers,
+  icpcTeams,
   ideContestArchives,
   ideContestEvents,
   ideContestParticipants,
@@ -26,11 +29,13 @@ import {
   evaluateParticipantAudit,
   findSimilarFinalCodes,
   isRealContestFile,
+  normalizeIdeRestrictions,
   type ArchivedParticipant,
   type ArchivedSnapshot,
   type IdeContestEventInput,
   type IdeContestEventMeta,
   type IdeContestEventType,
+  type IdeContestRestrictions,
   type IdeContestSnapshotInput,
   type IdeContestVerdict,
   type ParticipantAuditSummary,
@@ -145,7 +150,7 @@ export function extractBearerToken(request: Request): string | null {
 // Cached active sessions (avoids DB writes/reads on every Arena page load).
 // ---------------------------------------------------------------------------
 
-export type IdeContestScope = "global" | "users" | "track" | "minidiv" | "duel" | "tournament";
+export type IdeContestScope = "global" | "users" | "track" | "minidiv" | "duel" | "tournament" | "icpc";
 
 type CachedSession = {
   id: string;
@@ -157,7 +162,9 @@ type CachedSession = {
   targetMinidivId: string | null;
   targetDuelId: string | null;
   targetTournamentId: string | null;
+  targetIcpcContestId: string | null;
   strictMode: boolean;
+  restrictions: IdeContestRestrictions;
   joinCode: string;
   startsAt: string;
   endsAt: string;
@@ -176,7 +183,9 @@ const loadActiveSessionsCached = cached(
         targetMinidivId: ideContestSessions.targetMinidivId,
         targetDuelId: ideContestSessions.targetDuelId,
         targetTournamentId: ideContestSessions.targetTournamentId,
+        targetIcpcContestId: ideContestSessions.targetIcpcContestId,
         strictMode: ideContestSessions.strictMode,
+        restrictions: ideContestSessions.restrictions,
         joinCode: ideContestSessions.joinCode,
         startsAt: ideContestSessions.startsAt,
         endsAt: ideContestSessions.endsAt,
@@ -187,6 +196,7 @@ const loadActiveSessionsCached = cached(
 
     return rows.map((r) => ({
       ...r,
+      restrictions: normalizeIdeRestrictions(r.restrictions),
       startsAt: r.startsAt.toISOString(),
       endsAt: r.endsAt.toISOString(),
     }));
@@ -207,9 +217,8 @@ async function liveActiveSessions(): Promise<CachedSession[]> {
 
 function makeJoinCode(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = randomBytes(6);
   let out = "";
-  for (let i = 0; i < 6; i++) out += alphabet[bytes[i] % alphabet.length];
+  for (let i = 0; i < 6; i++) out += alphabet[randomInt(alphabet.length)];
   return out;
 }
 
@@ -225,14 +234,16 @@ export async function settleExpiredContestSessions() {
 
 export async function createContestSession(input: {
   title: string;
-  createdById: string;
+  createdById: string | null;
   scope: IdeContestScope;
   targetUserIds?: string[];
   targetTrackSlug?: string | null;
   targetMinidivId?: string | null;
   targetDuelId?: string | null;
   targetTournamentId?: string | null;
+  targetIcpcContestId?: string | null;
   strictMode?: boolean;
+  restrictions?: Partial<IdeContestRestrictions>;
   durationMinutes: number;
   startsAt?: Date;
   retentionDays?: number;
@@ -243,6 +254,7 @@ export async function createContestSession(input: {
   const retentionDays = Math.min(Math.max(Math.round(input.retentionDays ?? 14), 1), 90);
   const startsAt = input.startsAt ?? new Date();
   const endsAt = new Date(startsAt.getTime() + durationMin * 60_000);
+  const restrictions = normalizeIdeRestrictions(input.restrictions);
 
   let targetSemesterId: string | null = null;
   if (input.scope === "track" && input.targetTrackSlug) {
@@ -265,7 +277,9 @@ export async function createContestSession(input: {
           targetMinidivId: input.scope === "minidiv" ? (input.targetMinidivId ?? null) : null,
           targetDuelId: input.scope === "duel" ? (input.targetDuelId ?? null) : null,
           targetTournamentId: input.scope === "tournament" ? (input.targetTournamentId ?? null) : null,
+          targetIcpcContestId: input.scope === "icpc" ? (input.targetIcpcContestId ?? null) : null,
           strictMode: Boolean(input.strictMode),
+          restrictions,
           joinCode,
           status: "active",
           startsAt,
@@ -328,9 +342,17 @@ export async function archiveContestSession(sessionId: string) {
           email: users.email,
           cfHandle: users.cfHandle,
         },
+        team: {
+          id: icpcTeams.id,
+          name: icpcTeams.name,
+          loginUsername: icpcTeams.loginUsername,
+          lab: icpcTeams.lab,
+          seat: icpcTeams.seat,
+        },
       })
       .from(ideContestParticipants)
-      .innerJoin(users, eq(users.id, ideContestParticipants.userId))
+      .leftJoin(users, eq(users.id, ideContestParticipants.userId))
+      .leftJoin(icpcTeams, eq(icpcTeams.id, ideContestParticipants.icpcTeamId))
       .where(eq(ideContestParticipants.sessionId, sessionId))
       .orderBy(desc(ideContestParticipants.suspicionScore), asc(ideContestParticipants.joinedAt));
 
@@ -378,36 +400,39 @@ export async function archiveContestSession(sessionId: string) {
     let yellowCount = 0;
     let greenCount = 0;
 
-    const archivedParticipants: ArchivedParticipant[] = participantRows.map(({ participant, user }) => {
-      const evs = eventsByParticipant.get(participant.id) ?? [];
-      const snaps = snapshotsByParticipant.get(participant.id) ?? [];
-      const summary =
-        participant.summary ??
-        evaluateParticipantAudit(
-          evs.map((e) => ({ type: e.type, at: e.at, meta: e.meta })),
-          { deviceCount: participant.deviceCount },
-        );
-      if (participant.verdict === "red") redCount++;
-      else if (participant.verdict === "yellow") yellowCount++;
-      else greenCount++;
-      return {
-        userId: user.id,
-        handle: user.cfHandle,
-        name: user.name,
-        email: user.email,
-        deviceCount: participant.deviceCount,
-        hasRealContestFile: participant.hasRealContestFile,
-        joinedAt: participant.joinedAt.toISOString(),
-        lastSeenAt: participant.lastSeenAt.toISOString(),
-        score: participant.suspicionScore,
-        verdict: participant.verdict,
-        summary,
-        reviewStatus: participant.reviewStatus,
-        reviewNote: participant.reviewNote,
-        events: evs,
-        snapshots: snaps,
-      };
-    });
+    const archivedParticipants: ArchivedParticipant[] = participantRows
+      .filter(({ user, team }) => Boolean(user || team))
+      .map(({ participant, user, team }) => {
+        const evs = eventsByParticipant.get(participant.id) ?? [];
+        const snaps = snapshotsByParticipant.get(participant.id) ?? [];
+        const summary =
+          participant.summary ??
+          evaluateParticipantAudit(
+            evs.map((e) => ({ type: e.type, at: e.at, meta: e.meta })),
+            { deviceCount: participant.deviceCount },
+          );
+        if (participant.verdict === "red") redCount++;
+        else if (participant.verdict === "yellow") yellowCount++;
+        else greenCount++;
+        const deskSuffix = team && (team.lab || team.seat) ? ` (${[team.lab, team.seat].filter(Boolean).join(" / ")})` : "";
+        return {
+          userId: user?.id ?? team?.id ?? participant.id,
+          handle: user ? user.cfHandle : (team?.loginUsername ?? null),
+          name: user ? user.name : `${team?.name ?? "Lab Team"}${deskSuffix}`,
+          email: user ? user.email : `lab-team:${team?.loginUsername ?? participant.id}`,
+          deviceCount: participant.deviceCount,
+          hasRealContestFile: participant.hasRealContestFile,
+          joinedAt: participant.joinedAt.toISOString(),
+          lastSeenAt: participant.lastSeenAt.toISOString(),
+          score: participant.suspicionScore,
+          verdict: participant.verdict,
+          summary,
+          reviewStatus: participant.reviewStatus,
+          reviewNote: participant.reviewNote,
+          events: evs,
+          snapshots: snaps,
+        };
+      });
 
     const archivedAt = new Date();
     const { payloadGzip, rawBytes, compressedBytes } = compressAuditArchive({
@@ -498,6 +523,15 @@ async function isUserEligibleForSession(userId: string, s: CachedSession): Promi
       .limit(1);
     return Boolean(row);
   }
+  if (s.scope === "icpc" && s.targetIcpcContestId) {
+    const [row] = await db
+      .select({ userId: icpcTeamMembers.userId })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeams.contestId, s.targetIcpcContestId), eq(icpcTeamMembers.userId, userId)))
+      .limit(1);
+    return Boolean(row);
+  }
   if (s.scope === "track" && s.targetTrackSlug && s.targetSemesterId) {
     const [row] = await db
       .select({ userId: trackStudents.userId })
@@ -542,6 +576,19 @@ export async function findActiveContestForUser(userId: string, joinCode?: string
 
   const directUser = active.find((s) => s.scope === "users" && s.targetUserIds.includes(userId));
   if (directUser) return directUser;
+
+  const icpcSessions = active.filter((s) => s.scope === "icpc" && s.targetIcpcContestId);
+  if (icpcSessions.length) {
+    const cIds = icpcSessions.map((s) => s.targetIcpcContestId!);
+    const memberOf = await db
+      .select({ contestId: icpcTeams.contestId })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeamMembers.userId, userId), inArray(icpcTeams.contestId, cIds)));
+    const cSet = new Set(memberOf.map((m) => m.contestId));
+    const match = icpcSessions.find((s) => cSet.has(s.targetIcpcContestId!));
+    if (match) return match;
+  }
 
   const duelSessions = active.filter((s) => s.scope === "duel" && s.targetDuelId);
   if (duelSessions.length) {
@@ -612,14 +659,85 @@ export async function activeContestCount(): Promise<number> {
 const MAX_SNAPSHOTS_PER_PARTICIPANT = 60;
 const MAX_SNAPSHOT_CODE_CHARS = 32_768;
 
+/**
+ * Resolve (and auto-ensure if the ICPC contest is running) the active IDE Contest Mode
+ * session for a standalone lab-login ICPC team (no Arena user sign-in required).
+ */
+export async function findActiveContestForIcpcTeam(
+  contestId: string,
+  teamId: string,
+): Promise<CachedSession | null> {
+  const [team] = await db
+    .select({ id: icpcTeams.id })
+    .from(icpcTeams)
+    .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contestId)))
+    .limit(1);
+  if (!team) return null;
+
+  const active = await liveActiveSessions();
+  let matched = active.find((s) => s.targetIcpcContestId === contestId) ?? null;
+
+  if (!matched) {
+    const [contest] = await db
+      .select({
+        id: icpcContests.id,
+        title: icpcContests.title,
+        status: icpcContests.status,
+        startsAt: icpcContests.startsAt,
+        endsAt: icpcContests.endsAt,
+        idePolicy: icpcContests.idePolicy,
+        ideRestrictions: icpcContests.ideRestrictions,
+        ideContestSessionId: icpcContests.ideContestSessionId,
+        createdBy: icpcContests.createdBy,
+      })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contestId))
+      .limit(1);
+    const nowMs = Date.now();
+    const isRunning =
+      contest &&
+      (contest.status === "running" || (contest.status === "scheduled" && contest.startsAt.getTime() <= nowMs)) &&
+      contest.endsAt.getTime() > nowMs;
+    if (isRunning) {
+      try {
+        await ensureIcpcContestModeSession(contest, contest.createdBy);
+        const refreshed = await liveActiveSessions();
+        matched = refreshed.find((s) => s.targetIcpcContestId === contestId) ?? null;
+      } catch (err) {
+        console.error("[ide-contest] ensureIcpcContestModeSession for lab team failed:", err);
+      }
+    }
+  }
+
+  if (!matched) return null;
+
+  await db
+    .insert(ideContestParticipants)
+    .values({
+      sessionId: matched.id,
+      userId: null,
+      icpcTeamId: team.id,
+    })
+    .onConflictDoNothing();
+
+  return matched;
+}
+
 export async function recordContestEvents(input: {
   sessionId: string;
-  userId: string;
+  userId?: string | null;
+  icpcTeamId?: string | null;
   clientInstanceId: string;
   ipHash: string;
   events: IdeContestEventInput[];
   snapshots?: IdeContestSnapshotInput[];
 }) {
+  const userId = input.userId ?? null;
+  const icpcTeamId = input.icpcTeamId ?? null;
+  if (!userId && !icpcTeamId) {
+    return { ok: false as const, active: false, error: "Participant identity missing." };
+  }
+
   const active = await liveActiveSessions();
   const cachedSession = active.find((s) => s.id === input.sessionId);
   if (!cachedSession) {
@@ -636,14 +754,29 @@ export async function recordContestEvents(input: {
   const cleanClientId = input.clientInstanceId.slice(0, 64) || "default";
   const incomingSnapshots = (input.snapshots ?? []).slice(0, 5);
 
-  // Verify eligibility: either already a participant (e.g. via join code) or targeted by scope.
-  const [alreadyParticipant] = await db
-    .select({ id: ideContestParticipants.id })
-    .from(ideContestParticipants)
-    .where(and(eq(ideContestParticipants.sessionId, cachedSession.id), eq(ideContestParticipants.userId, input.userId)))
-    .limit(1);
-  if (!alreadyParticipant && !(await isUserEligibleForSession(input.userId, cachedSession))) {
-    return { ok: false as const, active: false, error: "Not enrolled in this session." };
+  if (icpcTeamId && !userId) {
+    // Lab-login ICPC team: verify team belongs to this session's linked ICPC contest.
+    if (!cachedSession.targetIcpcContestId) {
+      return { ok: false as const, active: false, error: "Session is not an ICPC contest session." };
+    }
+    const [team] = await db
+      .select({ id: icpcTeams.id })
+      .from(icpcTeams)
+      .where(and(eq(icpcTeams.id, icpcTeamId), eq(icpcTeams.contestId, cachedSession.targetIcpcContestId)))
+      .limit(1);
+    if (!team) {
+      return { ok: false as const, active: false, error: "Team is not enrolled in this ICPC contest." };
+    }
+  } else if (userId) {
+    // Verify eligibility: either already a participant (e.g. via join code) or targeted by scope.
+    const [alreadyParticipant] = await db
+      .select({ id: ideContestParticipants.id })
+      .from(ideContestParticipants)
+      .where(and(eq(ideContestParticipants.sessionId, cachedSession.id), eq(ideContestParticipants.userId, userId)))
+      .limit(1);
+    if (!alreadyParticipant && !(await isUserEligibleForSession(userId, cachedSession))) {
+      return { ok: false as const, active: false, error: "Not enrolled in this session." };
+    }
   }
 
   await db.transaction(async (tx) => {
@@ -651,7 +784,8 @@ export async function recordContestEvents(input: {
       .insert(ideContestParticipants)
       .values({
         sessionId: cachedSession.id,
-        userId: input.userId,
+        userId,
+        icpcTeamId: userId ? null : icpcTeamId,
         clientInstanceIds: [cleanClientId],
         ipHashes: [input.ipHash],
         deviceCount: 1,
@@ -661,9 +795,13 @@ export async function recordContestEvents(input: {
       .onConflictDoNothing();
 
     // Lock participant row to prevent lost updates on concurrent flushes.
-    const lockedRows = await tx.execute(
-      sql`select id, client_instance_ids, ip_hashes, has_real_contest_file from ide_contest_participants where session_id = ${cachedSession.id}::uuid and user_id = ${input.userId}::uuid for update`,
-    );
+    const lockedRows = userId
+      ? await tx.execute(
+          sql`select id, client_instance_ids, ip_hashes, has_real_contest_file from ide_contest_participants where session_id = ${cachedSession.id}::uuid and user_id = ${userId}::uuid for update`,
+        )
+      : await tx.execute(
+          sql`select id, client_instance_ids, ip_hashes, has_real_contest_file from ide_contest_participants where session_id = ${cachedSession.id}::uuid and icpc_team_id = ${icpcTeamId!}::uuid for update`,
+        );
     const locked = lockedRows[0] as
       | { id: string; client_instance_ids: string[]; ip_hashes: string[]; has_real_contest_file: boolean }
       | undefined;
@@ -698,7 +836,8 @@ export async function recordContestEvents(input: {
           return {
             sessionId: cachedSession.id,
             participantId: locked.id,
-            userId: input.userId,
+            userId,
+            icpcTeamId: userId ? null : icpcTeamId,
             fileName: snap.fileName.trim().slice(0, 60) || "main.cpp",
             language: snap.language.trim().slice(0, 16) || "cpp",
             code,
@@ -752,7 +891,8 @@ export async function recordContestEvents(input: {
         return {
           sessionId: cachedSession.id,
           participantId: locked.id,
-          userId: input.userId,
+          userId,
+          icpcTeamId: userId ? null : icpcTeamId,
           type: ev.type,
           severity,
           points,
@@ -966,9 +1106,17 @@ export async function getContestAuditDetail(sessionId: string) {
       .select({
         participant: ideContestParticipants,
         user: { id: users.id, name: users.name, email: users.email, cfHandle: users.cfHandle },
+        team: {
+          id: icpcTeams.id,
+          name: icpcTeams.name,
+          loginUsername: icpcTeams.loginUsername,
+          lab: icpcTeams.lab,
+          seat: icpcTeams.seat,
+        },
       })
       .from(ideContestParticipants)
-      .innerJoin(users, eq(users.id, ideContestParticipants.userId))
+      .leftJoin(users, eq(users.id, ideContestParticipants.userId))
+      .leftJoin(icpcTeams, eq(icpcTeams.id, ideContestParticipants.icpcTeamId))
       .where(eq(ideContestParticipants.sessionId, sessionId))
       .orderBy(desc(ideContestParticipants.suspicionScore), asc(ideContestParticipants.joinedAt)),
     db
@@ -1013,34 +1161,37 @@ export async function getContestAuditDetail(sessionId: string) {
     snapsByP.set(s.participantId, list);
   }
 
-  const participants: AuditDetailParticipant[] = pRows.map(({ participant, user }) => {
-    const evs = eventsByP.get(participant.id) ?? [];
-    const snaps = snapsByP.get(participant.id) ?? [];
-    const summary =
-      participant.summary ??
-      evaluateParticipantAudit(
-        evs.map((e) => ({ type: e.type, meta: e.meta, at: e.at })),
-        { deviceCount: participant.deviceCount },
-      );
-    return {
-      id: participant.id,
-      userId: user.id,
-      handle: user.cfHandle,
-      name: user.name,
-      email: user.email,
-      deviceCount: participant.deviceCount,
-      hasRealContestFile: participant.hasRealContestFile,
-      joinedAt: participant.joinedAt.toISOString(),
-      lastSeenAt: participant.lastSeenAt.toISOString(),
-      score: participant.suspicionScore,
-      verdict: participant.verdict,
-      summary,
-      reviewStatus: participant.reviewStatus,
-      reviewNote: participant.reviewNote,
-      events: evs,
-      snapshots: snaps,
-    };
-  });
+  const participants: AuditDetailParticipant[] = pRows
+    .filter(({ user, team }) => Boolean(user || team))
+    .map(({ participant, user, team }) => {
+      const evs = eventsByP.get(participant.id) ?? [];
+      const snaps = snapsByP.get(participant.id) ?? [];
+      const summary =
+        participant.summary ??
+        evaluateParticipantAudit(
+          evs.map((e) => ({ type: e.type, meta: e.meta, at: e.at })),
+          { deviceCount: participant.deviceCount },
+        );
+      const deskSuffix = team && (team.lab || team.seat) ? ` (${[team.lab, team.seat].filter(Boolean).join(" / ")})` : "";
+      return {
+        id: participant.id,
+        userId: user?.id ?? team?.id ?? participant.id,
+        handle: user ? user.cfHandle : (team?.loginUsername ?? null),
+        name: user ? user.name : `${team?.name ?? "Lab Team"}${deskSuffix}`,
+        email: user ? user.email : `lab-team:${team?.loginUsername ?? participant.id}`,
+        deviceCount: participant.deviceCount,
+        hasRealContestFile: participant.hasRealContestFile,
+        joinedAt: participant.joinedAt.toISOString(),
+        lastSeenAt: participant.lastSeenAt.toISOString(),
+        score: participant.suspicionScore,
+        verdict: participant.verdict,
+        summary,
+        reviewStatus: participant.reviewStatus,
+        reviewNote: participant.reviewNote,
+        events: evs,
+        snapshots: snaps,
+      };
+    });
 
   const similarityPairs = computeSimilarityFromParticipants(participants);
 
@@ -1094,6 +1245,20 @@ export async function getContestAuditDetail(sessionId: string) {
       .where(eq(tournamentPlayers.tournamentId, session.targetTournamentId))
       .orderBy(asc(users.name));
     missingUsers = players.filter((u) => !presentIds.has(u.id));
+  } else if (session.scope === "icpc" && session.targetIcpcContestId) {
+    const members = await db
+      .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .innerJoin(users, eq(users.id, icpcTeamMembers.userId))
+      .where(eq(icpcTeams.contestId, session.targetIcpcContestId))
+      .orderBy(asc(users.name));
+    const seen = new Set<string>();
+    missingUsers = members.filter((u) => {
+      if (presentIds.has(u.id) || seen.has(u.id)) return false;
+      seen.add(u.id);
+      return true;
+    });
   }
 
   return {
@@ -1106,15 +1271,22 @@ export async function getContestAuditDetail(sessionId: string) {
   };
 }
 
-/** Find the latest Contest Mode session linked to a Mini Div, Duel, or Tournament. */
-export async function findSessionForTarget(target: { minidivId?: string; duelId?: string; tournamentId?: string }) {
+/** Find the latest Contest Mode session linked to a Mini Div, Duel, Tournament, or ICPC Contest. */
+export async function findSessionForTarget(target: {
+  minidivId?: string;
+  duelId?: string;
+  tournamentId?: string;
+  icpcContestId?: string;
+}) {
   const cond = target.minidivId
     ? eq(ideContestSessions.targetMinidivId, target.minidivId)
     : target.duelId
       ? eq(ideContestSessions.targetDuelId, target.duelId)
       : target.tournamentId
         ? eq(ideContestSessions.targetTournamentId, target.tournamentId)
-        : null;
+        : target.icpcContestId
+          ? eq(ideContestSessions.targetIcpcContestId, target.icpcContestId)
+          : null;
   if (!cond) return null;
   const [row] = await db
     .select({
@@ -1143,11 +1315,17 @@ export async function getStrictModeContext(target: { minidivId?: string; duelId?
   const rows = await db
     .select({ userId: ideContestParticipants.userId })
     .from(ideContestParticipants)
-    .where(and(eq(ideContestParticipants.sessionId, session.id), eq(ideContestParticipants.hasRealContestFile, true)));
+    .where(
+      and(
+        eq(ideContestParticipants.sessionId, session.id),
+        eq(ideContestParticipants.hasRealContestFile, true),
+        isNotNull(ideContestParticipants.userId),
+      ),
+    );
   return {
     sessionId: session.id,
     strictMode: true,
-    verifiedUserIds: new Set(rows.map((r) => r.userId)),
+    verifiedUserIds: new Set(rows.flatMap((r) => (r.userId ? [r.userId] : []))),
   };
 }
 
@@ -1162,15 +1340,22 @@ export async function syncContestWindowForTarget(target: { minidivId: string }, 
   if (updated.length > 0) bustTag("ide-contests");
 }
 
-/** End any active Contest Mode session linked to a finished/cancelled Mini Div, Duel, or Tournament. */
-export async function endContestSessionForTarget(target: { minidivId?: string; duelId?: string; tournamentId?: string }) {
+/** End any active Contest Mode session linked to a finished/cancelled Mini Div, Duel, Tournament, or ICPC Contest. */
+export async function endContestSessionForTarget(target: {
+  minidivId?: string;
+  duelId?: string;
+  tournamentId?: string;
+  icpcContestId?: string;
+}) {
   const cond = target.minidivId
     ? eq(ideContestSessions.targetMinidivId, target.minidivId)
     : target.duelId
       ? eq(ideContestSessions.targetDuelId, target.duelId)
       : target.tournamentId
         ? eq(ideContestSessions.targetTournamentId, target.tournamentId)
-        : null;
+        : target.icpcContestId
+          ? eq(ideContestSessions.targetIcpcContestId, target.icpcContestId)
+          : null;
   if (!cond) return;
   const updated = await db
     .update(ideContestSessions)
@@ -1178,6 +1363,260 @@ export async function endContestSessionForTarget(target: { minidivId?: string; d
     .where(and(cond, eq(ideContestSessions.status, "active")))
     .returning({ id: ideContestSessions.id });
   if (updated.length > 0) bustTag("ide-contests");
+}
+
+/**
+ * Enroll all Arena-linked members of teams in an ICPC contest into its active IDE Contest Mode session.
+ * Safe to call repeatedly whenever teams or walk-ins are added.
+ */
+export async function enrollIcpcTeamUsersInContestMode(
+  contestId: string,
+  sessionId?: string,
+  onlyUserIds?: string[],
+): Promise<number> {
+  let targetSessionId = sessionId ?? null;
+  if (!targetSessionId) {
+    const [contest] = await db
+      .select({ ideContestSessionId: icpcContests.ideContestSessionId })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contestId))
+      .limit(1);
+    targetSessionId = contest?.ideContestSessionId ?? null;
+  }
+  if (!targetSessionId) return 0;
+
+  const [session] = await db
+    .select({ id: ideContestSessions.id, status: ideContestSessions.status })
+    .from(ideContestSessions)
+    .where(eq(ideContestSessions.id, targetSessionId))
+    .limit(1);
+  if (!session || session.status !== "active") return 0;
+
+  let uniqueUserIds: string[];
+  if (onlyUserIds) {
+    uniqueUserIds = Array.from(new Set(onlyUserIds.filter(Boolean)));
+  } else {
+    const memberRows = await db
+      .select({ userId: icpcTeamMembers.userId })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeams.contestId, contestId), isNotNull(icpcTeamMembers.userId)));
+
+    uniqueUserIds = Array.from(
+      new Set(memberRows.map((m) => m.userId).filter((id): id is string => Boolean(id))),
+    );
+  }
+  if (uniqueUserIds.length === 0) return 0;
+
+  await db
+    .insert(ideContestParticipants)
+    .values(uniqueUserIds.map((userId) => ({ sessionId: session.id, userId })))
+    .onConflictDoNothing();
+  return uniqueUserIds.length;
+}
+
+const icpcSessionEnsureInFlight = new Map<string, Promise<{ id: string; joinCode: string; created: boolean }>>();
+
+/**
+ * Ensure an active IDE Contest Mode session exists and is synced for a running ICPC contest.
+ * Automatically creates/links the session, syncs its window & strictMode, and enrolls all team users.
+ * Serialized per contest and guarded by a partial unique index to prevent concurrent start-time stampedes.
+ */
+export async function ensureIcpcContestModeSession(
+  contest: {
+    id: string;
+    title: string;
+    startsAt: Date;
+    endsAt: Date;
+    idePolicy: "strict_ide" | "open_ide";
+    ideRestrictions?: Partial<IdeContestRestrictions> | null;
+    ideContestSessionId: string | null;
+    createdBy?: string | null;
+  },
+  actorUserId?: string | null,
+): Promise<{ id: string; joinCode: string; created: boolean }> {
+  const pending = icpcSessionEnsureInFlight.get(contest.id);
+  if (pending) return pending;
+
+  const task = (async () => {
+    const strictMode = contest.idePolicy === "strict_ide";
+    const restrictions = normalizeIdeRestrictions(contest.ideRestrictions);
+    const now = new Date();
+    const effectiveStart = contest.startsAt.getTime() > now.getTime() ? now : contest.startsAt;
+    const effectiveEnd =
+      contest.endsAt.getTime() > now.getTime() + 5 * 60_000
+        ? contest.endsAt
+        : new Date(now.getTime() + 60 * 60_000);
+
+    // Check if an active session is already linked (either via contest.ideContestSessionId or targetIcpcContestId).
+    const existing = contest.ideContestSessionId
+      ? (
+          await db
+            .select({
+              id: ideContestSessions.id,
+              status: ideContestSessions.status,
+              joinCode: ideContestSessions.joinCode,
+            })
+            .from(ideContestSessions)
+            .where(eq(ideContestSessions.id, contest.ideContestSessionId))
+            .limit(1)
+        )[0] ?? null
+      : await findSessionForTarget({ icpcContestId: contest.id });
+
+    if (existing && existing.status === "active") {
+      await db
+        .update(ideContestSessions)
+        .set({
+          title: contest.title.slice(0, 80),
+          startsAt: effectiveStart,
+          endsAt: effectiveEnd,
+          strictMode,
+          restrictions,
+        })
+        .where(eq(ideContestSessions.id, existing.id));
+      if (contest.ideContestSessionId !== existing.id) {
+        await db
+          .update(icpcContests)
+          .set({ ideContestSessionId: existing.id })
+          .where(eq(icpcContests.id, contest.id));
+      }
+      bustTag("ide-contests");
+      await enrollIcpcTeamUsersInContestMode(contest.id, existing.id);
+      return { id: existing.id, joinCode: existing.joinCode, created: false };
+    }
+
+    const durationMinutes = Math.max(15, Math.min(1440, Math.ceil((effectiveEnd.getTime() - effectiveStart.getTime()) / 60_000)));
+    let created: { id: string; joinCode: string };
+    try {
+      created = await createContestSession({
+        title: contest.title,
+        createdById: actorUserId ?? contest.createdBy ?? null,
+        scope: "icpc",
+        targetIcpcContestId: contest.id,
+        strictMode,
+        restrictions,
+        startsAt: effectiveStart,
+        durationMinutes,
+      });
+    } catch (err) {
+      // Another instance created the active session concurrently (partial unique index violation).
+      const winner = await findSessionForTarget({ icpcContestId: contest.id });
+      if (winner && winner.status === "active") {
+        await enrollIcpcTeamUsersInContestMode(contest.id, winner.id);
+        return { id: winner.id, joinCode: winner.joinCode, created: false };
+      }
+      throw err;
+    }
+
+    await db
+      .update(icpcContests)
+      .set({ ideContestSessionId: created.id, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+
+    await enrollIcpcTeamUsersInContestMode(contest.id, created.id);
+    return { id: created.id, joinCode: created.joinCode, created: true };
+  })();
+
+  icpcSessionEnsureInFlight.set(contest.id, task);
+  try {
+    return await task;
+  } finally {
+    if (icpcSessionEnsureInFlight.get(contest.id) === task) {
+      icpcSessionEnsureInFlight.delete(contest.id);
+    }
+  }
+}
+
+/** Sync updated IDE restrictions from an ICPC contest to its active IDE Contest Mode session (if any). */
+export async function syncIcpcContestRestrictions(
+  contestId: string,
+  restrictions: IdeContestRestrictions,
+): Promise<void> {
+  const updated = await db
+    .update(ideContestSessions)
+    .set({ restrictions: normalizeIdeRestrictions(restrictions) })
+    .where(and(eq(ideContestSessions.targetIcpcContestId, contestId), eq(ideContestSessions.status, "active")))
+    .returning({ id: ideContestSessions.id });
+  if (updated.length > 0) bustTag("ide-contests");
+}
+
+/**
+ * Automatic ICPC contest + IDE Contest Mode lifecycle scheduler:
+ * - Transitions `scheduled` contests whose `startsAt <= now < endsAt` to `running` and starts Contest Mode.
+ * - Ensures any already-`running` contest with `endsAt > now` has an active Contest Mode session.
+ * - Transitions `running` contests whose `endsAt <= now` to `ended` and ends their Contest Mode session.
+ * - Ends any active Contest Mode session whose linked ICPC contest already transitioned to `ended`/`archived`
+ *   (e.g. via lazy `syncContestStatusIfNeeded` on read).
+ */
+export async function syncDueIcpcContests(): Promise<{ started: number; ended: number }> {
+  const now = new Date();
+  let started = 0;
+  let ended = 0;
+
+  // 1. Auto-start scheduled contests whose window has opened.
+  const dueToStart = await db
+    .select()
+    .from(icpcContests)
+    .where(and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, now), gt(icpcContests.endsAt, now)));
+
+  for (const c of dueToStart) {
+    await db
+      .update(icpcContests)
+      .set({ status: "running", updatedAt: now })
+      .where(and(eq(icpcContests.id, c.id), eq(icpcContests.status, "scheduled")));
+    await ensureIcpcContestModeSession(c, c.createdBy);
+    started++;
+  }
+
+  // 2. Ensure currently running contests have an active Contest Mode session.
+  const runningMissing = await db
+    .select()
+    .from(icpcContests)
+    .where(and(eq(icpcContests.status, "running"), gt(icpcContests.endsAt, now), isNull(icpcContests.ideContestSessionId)));
+
+  for (const c of runningMissing) {
+    await ensureIcpcContestModeSession(c, c.createdBy);
+  }
+
+  // 3. Auto-end running contests whose end time has passed.
+  const dueToEnd = await db
+    .select({ id: icpcContests.id })
+    .from(icpcContests)
+    .where(and(eq(icpcContests.status, "running"), lte(icpcContests.endsAt, now)));
+
+  for (const c of dueToEnd) {
+    await db
+      .update(icpcContests)
+      .set({ status: "ended", updatedAt: now })
+      .where(and(eq(icpcContests.id, c.id), eq(icpcContests.status, "running")));
+    await endContestSessionForTarget({ icpcContestId: c.id });
+    ended++;
+  }
+
+  // 4. Clean up any active Contest Mode sessions whose linked ICPC contest already flipped to ended/archived.
+  const staleActiveSessions = await db
+    .select({ contestId: icpcContests.id })
+    .from(ideContestSessions)
+    .innerJoin(icpcContests, eq(ideContestSessions.targetIcpcContestId, icpcContests.id))
+    .where(
+      and(
+        eq(ideContestSessions.status, "active"),
+        or(
+          inArray(icpcContests.status, ["ended", "archived"]),
+          lte(icpcContests.endsAt, now),
+        ),
+      ),
+    );
+  for (const row of staleActiveSessions) {
+    await endContestSessionForTarget({ icpcContestId: row.contestId });
+    ended++;
+  }
+
+  if (started > 0 || ended > 0) {
+    bustTag("icpc");
+  }
+
+  return { started, ended };
 }
 
 export async function reviewParticipant(input: {
@@ -1201,7 +1640,12 @@ export async function reviewParticipant(input: {
       reviewedById: input.reviewerId,
       reviewedAt: new Date(),
     })
-    .where(and(eq(ideContestParticipants.sessionId, input.sessionId), eq(ideContestParticipants.userId, input.userId)));
+    .where(
+      and(
+        eq(ideContestParticipants.sessionId, input.sessionId),
+        or(eq(ideContestParticipants.userId, input.userId), eq(ideContestParticipants.icpcTeamId, input.userId)),
+      ),
+    );
 }
 
 /** Options for the "Start Contest Mode" form: real members (excluding test accounts), tracks, and open Mini Divs. */

@@ -20,7 +20,7 @@ import {
   type TeamSeeker,
 } from "@/lib/form-schema";
 import { deleteResponseAction } from "../actions";
-import { ConnectNudgePanel, type SerializedFormNudge } from "./ConnectNudgePanel";
+import { ConnectNudgePanel, type SerializedFormNudge, type SerializedFormTeam } from "./ConnectNudgePanel";
 import { ConfirmActionButton } from "./CopyShareButton";
 import { hasParticipantInsights, ParticipantInsightsCard } from "./ParticipantInsightsCard";
 import { EngagementPanel, type SerializedEngagement } from "./EngagementPanel";
@@ -61,6 +61,7 @@ export type NudgeWorkspaceData = {
   directory: NudgeCandidate[];
   publicResponseCount: number;
   nudges: SerializedFormNudge[];
+  formedTeams: SerializedFormTeam[];
   discordInviteUrl: string | null;
 };
 
@@ -708,6 +709,7 @@ export function ResponsesView({
               directory={nudgeData.directory}
               publicResponseCount={nudgeData.publicResponseCount}
               nudges={nudgeData.nudges}
+              formedTeams={nudgeData.formedTeams}
               teamSeekers={teamSeekers}
               hasTeamStructure={analytics.hasTeamStructure}
               discordInviteUrl={nudgeData.discordInviteUrl}
@@ -1334,6 +1336,7 @@ export function ResponsesView({
               directory={nudgeData.directory}
               publicResponseCount={nudgeData.publicResponseCount}
               nudges={nudgeData.nudges}
+              formedTeams={nudgeData.formedTeams}
               teamSeekers={teamSeekers}
               hasTeamStructure={analytics.hasTeamStructure}
               discordInviteUrl={nudgeData.discordInviteUrl}

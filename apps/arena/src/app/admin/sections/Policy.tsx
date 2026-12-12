@@ -325,7 +325,14 @@ export async function FeaturesSection() {
                     <form action={removeFeatureOverrideAction} className="ml-auto">
                       <input type="hidden" name="userId" value={o.userId} />
                       <input type="hidden" name="featureKey" value={o.featureKey} />
-                      <button className="chip chip-danger">REMOVE</button>
+                      <ConfirmButton
+                        title="REMOVE FEATURE OVERRIDE"
+                        message={`Remove the ${o.effect.toUpperCase()} override on "${ARENA_FEATURES.find((f) => f.key === o.featureKey)?.label ?? o.featureKey}" for ${o.handle ?? o.email}?`}
+                        confirmLabel="REMOVE OVERRIDE"
+                        className="chip chip-danger"
+                      >
+                        REMOVE
+                      </ConfirmButton>
                     </form>
                   </li>
                 ))}

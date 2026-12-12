@@ -52,6 +52,7 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
         {policy.can("test_accounts.manage") && policy.canViewFeature("test_accounts") && (
           <Link href="/admin/test-accounts" className={link}>🧪 TEST ACCOUNTS</Link>
         )}
+        <Link href="/admin/trash" className={link}>🗑 TRASH</Link>
         <span className="ml-auto font-term text-lg">&gt; {me.name}{roleLabel}</span>
         <form action={logout}>
           <button className="btn btn-ghost !px-3 !py-2 !text-[10px]">LOGOUT</button>

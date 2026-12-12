@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildFormedTeamBody,
+  buildFormedTeamTitle,
   buildNudgeBody,
   buildNudgeTitle,
   cfRatingBadge,
@@ -10,6 +12,7 @@ import {
   formatActivityLabel,
   inferBatchYear,
   isEligibleForTeamNudge,
+  nextDefaultTeamName,
   pairKey,
   rankRecommendations,
   resolveCandidateTeamStatus,
@@ -428,13 +431,15 @@ test("isEligibleForTeamNudge and resolveCandidateTeamStatus exclude full and max
   const fullTrio = makeCandidate({ userId: "f3", name: "Full Trio", teamStatus: "full", partySize: 3, lookingForTeammates: false });
   const maxedWithoutFlag = makeCandidate({ userId: "m3", name: "Maxed Trio", teamStatus: "need_1", partySize: 3, lookingForTeammates: true });
   const notLooking = makeCandidate({ userId: "nl", name: "Not Looking", teamStatus: "solo", partySize: 1, lookingForTeammates: false });
+  const lockedTeam = makeCandidate({ userId: "lk", name: "Locked", teamStatus: "solo", partySize: 1, lookingForTeammates: true, assignedTeamName: "Team #1" });
 
-  // Max team size 3: solo and open pair are eligible; full, maxed-out, and non-seeking are excluded
+  // Max team size 3: solo and open pair are eligible; full, maxed-out, non-seeking, and locked are excluded
   assert.equal(isEligibleForTeamNudge(solo, 3), true);
   assert.equal(isEligibleForTeamNudge(openPair, 3), true);
   assert.equal(isEligibleForTeamNudge(fullTrio, 3), false);
   assert.equal(isEligibleForTeamNudge(maxedWithoutFlag, 3), false);
   assert.equal(isEligibleForTeamNudge(notLooking, 3), false);
+  assert.equal(isEligibleForTeamNudge(lockedTeam, 3), false);
 
   // Max team size 2: pair of 2 is maxed out and excluded
   assert.equal(isEligibleForTeamNudge(solo, 2), true);
@@ -458,16 +463,79 @@ test("isEligibleForTeamNudge and resolveCandidateTeamStatus exclude full and max
 
   // Maxed-out candidates are never returned by rankRecommendations or suggestConnectionGroups
   const solo2 = makeCandidate({ userId: "s2", name: "Solo 2", teamStatus: "solo", partySize: 1, lookingForTeammates: true });
-  const ranked = rankRecommendations(solo, [solo2, openPair, maxedWithoutFlag], QUESTIONS, "well_rounded", undefined, 8, 2);
+  const ranked = rankRecommendations(solo, [solo2, openPair, maxedWithoutFlag, lockedTeam], QUESTIONS, "well_rounded", undefined, 8, 2);
   assert.deepEqual(
     ranked.map((r) => r.candidate.userId),
     ["s2"],
   );
-  const groups = suggestConnectionGroups([solo, solo2, openPair, maxedWithoutFlag], QUESTIONS, "well_rounded", 2, undefined, 12, 2);
+  const groups = suggestConnectionGroups([solo, solo2, openPair, maxedWithoutFlag, lockedTeam], QUESTIONS, "well_rounded", 2, undefined, 12, 2);
   assert.equal(groups.length, 1);
   assert.deepEqual(
     groups[0].members.map((m) => m.userId).sort(),
     ["s1", "s2"],
   );
+});
+
+test("buildFormedTeamTitle and buildFormedTeamBody format official locked team notifications", () => {
+  assert.equal(buildFormedTeamTitle("PSUT ICPC Qualifiers", "Team Alpha"), "Team Assigned: Team Alpha · PSUT ICPC Qualifiers");
+  assert.equal(buildFormedTeamTitle("PSUT ICPC Qualifiers", ""), "Team Assigned · PSUT ICPC Qualifiers");
+
+  const body = buildFormedTeamBody({
+    formTitle: "PSUT ICPC Qualifiers",
+    teamName: "Team Alpha",
+    recipientName: "Zaid Mansour",
+    teammates: [
+      {
+        userId: "u2",
+        name: "Sara Khoury",
+        studentId: "20240222",
+        handle: "sara_cf",
+        rating: 1350,
+        batch: 2024,
+        tracks: ["Intermediate"],
+        email: "20240222@std.psut.edu.jo",
+      },
+      {
+        userId: null,
+        name: "Omar Ali",
+        studentId: "20240333",
+        handle: null,
+        rating: null,
+        batch: 2024,
+        tracks: [],
+      },
+    ],
+    customNote: "Meet in Lab 3 at 10 AM.",
+    shareEmail: true,
+  });
+
+  assert.ok(body.includes('Hey Zaid! You have been officially assigned to team "Team Alpha" for "PSUT ICPC Qualifiers"'));
+  assert.ok(body.includes("Sara Khoury (ID 20240222) @sara_cf · CF 1350 · Intermediate · Batch 2024 — 20240222@std.psut.edu.jo"));
+  assert.ok(body.includes("Omar Ali (ID 20240333) · Batch 2024"));
+  assert.ok(body.includes("Committee note: Meet in Lab 3 at 10 AM."));
+
+  const withoutEmail = buildFormedTeamBody({
+    formTitle: "PSUT ICPC Qualifiers",
+    teamName: "Team Alpha",
+    recipientName: "Zaid Mansour",
+    teammates: [
+      {
+        userId: "u2",
+        name: "Sara Khoury",
+        handle: "sara_cf",
+        rating: 1350,
+        batch: 2024,
+        tracks: [],
+        email: "20240222@std.psut.edu.jo",
+      },
+    ],
+    shareEmail: false,
+  });
+  assert.ok(!withoutEmail.includes("20240222@std.psut.edu.jo"));
+
+  assert.equal(nextDefaultTeamName([]), "Team #1");
+  assert.equal(nextDefaultTeamName(["Team #1", "Team #2"]), "Team #3");
+  assert.equal(nextDefaultTeamName(["Team #2"]), "Team #3");
+  assert.equal(nextDefaultTeamName(["Alpha", "Beta"]), "Team #3");
 });
 

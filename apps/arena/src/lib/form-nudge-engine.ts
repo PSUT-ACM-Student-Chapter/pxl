@@ -27,6 +27,19 @@ export type FormNudgeRecommendedSnapshot = {
   reasons?: string[];
 };
 
+export type FormTeamMemberSnapshot = {
+  /** Arena user ID, or null for an unlisted pair teammate (Member 2) without an Arena account. */
+  userId: string | null;
+  name: string;
+  studentId?: string | null;
+  handle: string | null;
+  rating: number | null;
+  batch: number | null;
+  tracks: string[];
+  email?: string | null;
+  discordId?: string | null;
+};
+
 export type MatchStrategy = "well_rounded" | "similar_rating" | "balanced_mentor" | "same_answers" | "same_batch";
 
 export const MATCH_STRATEGIES: Record<MatchStrategy, { label: string; hint: string }> = {
@@ -81,6 +94,8 @@ export type NudgeCandidate = {
   partySize?: number;
   /** False when the respondent already has a full team or opted out of looking for teammates. */
   lookingForTeammates?: boolean;
+  /** Official committee-formed team name if this person has already been locked into a team on this form. */
+  assignedTeamName?: string | null;
 };
 
 export type MatchReason = {
@@ -479,6 +494,7 @@ export function resolveCandidateTeamStatus(opts: {
 
 /** True when a candidate is open to teammates and not already on a full or maxed-out team. */
 export function isEligibleForTeamNudge(c: NudgeCandidate, maxTeamSize?: number): boolean {
+  if (c.assignedTeamName) return false;
   if (c.lookingForTeammates === false) return false;
   if (c.teamStatus === "full") return false;
   if (maxTeamSize != null && partyHeadcount(c) >= maxTeamSize) return false;
@@ -691,7 +707,10 @@ function firstNameOf(fullName?: string | null): string | null {
   return clean.split(/\s+/)[0] || null;
 }
 
-function formatPeerInline(p: FormNudgeRecommendedSnapshot, shareEmail: boolean): string {
+function formatPeerInline(
+  p: Pick<FormTeamMemberSnapshot, "name" | "studentId" | "handle" | "rating" | "tracks" | "batch" | "email">,
+  shareEmail: boolean,
+): string {
   const idPart = p.studentId ? ` (ID ${p.studentId})` : "";
   const handlePart = p.handle ? ` @${p.handle}` : "";
   const meta: string[] = [];
@@ -763,4 +782,55 @@ export function buildNudgeBody(opts: {
   lines.push("");
   lines.push("Open the form page on PXL Arena to view their profile links and connect!");
   return lines.join("\n");
+}
+
+export function buildFormedTeamTitle(formTitle: string, teamName?: string | null): string {
+  const cleanForm = formTitle.trim().slice(0, 90);
+  const cleanTeam = teamName?.trim().slice(0, 50);
+  return cleanTeam ? `Team Assigned: ${cleanTeam} · ${cleanForm}` : `Team Assigned · ${cleanForm}`;
+}
+
+export function buildFormedTeamBody(opts: {
+  formTitle: string;
+  teamName: string;
+  teammates: FormTeamMemberSnapshot[];
+  recipientName?: string | null;
+  customNote?: string | null;
+  shareEmail: boolean;
+}): string {
+  const lines: string[] = [];
+  const first = firstNameOf(opts.recipientName);
+  const greeting = first ? `Hey ${first}! ` : "";
+  const cleanTeam = opts.teamName.trim();
+  const note = opts.customNote?.trim();
+
+  lines.push(
+    `${greeting}You have been officially assigned to team "${cleanTeam}" for "${opts.formTitle}" by the committee. Your team is now locked in — reach out to your teammates below to coordinate:`,
+  );
+  lines.push("");
+  for (const m of opts.teammates) {
+    lines.push(`• ${formatPeerInline(m, opts.shareEmail)}`);
+  }
+
+  if (note) {
+    lines.push("");
+    lines.push(`Committee note: ${note}`);
+  }
+
+  lines.push("");
+  lines.push("Open the form page on PXL Arena to view your official team card and contact details.");
+  return lines.join("\n");
+}
+
+/** Pick the next non-colliding default team name ("Team #N") based on existing team names. */
+export function nextDefaultTeamName(existingNames: string[]): string {
+  let maxNum = 0;
+  for (const name of existingNames) {
+    const m = name.trim().match(/^team\s*#(\d+)$/i);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `Team #${Math.max(maxNum, existingNames.length) + 1}`;
 }

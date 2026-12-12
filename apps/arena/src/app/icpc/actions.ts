@@ -1,0 +1,2359 @@
+"use server";
+
+import { randomBytes, randomInt } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { and, asc, eq, ilike, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { z } from "zod";
+import {
+  db,
+  forms,
+  icpcContests,
+  icpcProblems,
+  icpcProblemSolutions,
+  icpcTeamMembers,
+  icpcTeams,
+  kv,
+  users,
+} from "@/db";
+import type { IcpcBalloonRules } from "@/db/schema";
+import { requireUser } from "@/lib/auth";
+import { extractStudentIdFromEmail } from "@/lib/form-schema";
+import {
+  deleteContestStorageDir,
+  deleteProblemStorageDir,
+  encryptPasscode,
+  getIcpcContestBySlug,
+  hasAnyIcpcPermission,
+  hasIcpcPermission,
+  hashPasscode,
+  invalidateIcpcCache,
+  loadFormResponsesForImport,
+  readProblemZip,
+  saveProblemPackageFiles,
+  UUID_RE,
+} from "@/lib/icpc";
+import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
+import {
+  analyzeTimeLimitImpact,
+  describeDomjudgeConfigError,
+  DomjudgeApiError,
+  domjudgeTeamExternalId,
+  evaluateModelSolutions,
+  getDomjudgeClient,
+  latestJudgementsBySubmission,
+  type TimeLimitImpactReport,
+} from "@/lib/icpc-client";
+import {
+  DOMJUDGE_DURATION_HEADROOM_MS,
+  invalidateContestDomjudgeCaches,
+  invalidateContestScoreboardCache,
+  logIcpcAudit,
+} from "@/lib/icpc-control-plane";
+import { policyForUser } from "@/lib/policy";
+import { patchCdpZip } from "@/lib/icpc-package";
+import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
+import { upsolvingPolicyKvKey, validateUpsolvingPolicy } from "@/lib/icpc-upsolving";
+import {
+  ceremonyConfigKvKey,
+  validateCeremonyConfig,
+  type IcpcCeremonyConfig,
+} from "@/lib/icpc-ceremony";
+import { getKv, setKv } from "@/lib/kv";
+import {
+  getActiveBlueprintSeats,
+  labBlueprintsKvKey,
+  normalizeSeatKey,
+  parseLabBlueprints,
+} from "@/lib/icpc-seat-map";
+import { saveIcpcExportPolicy } from "@/lib/icpc-export-access";
+import { normalizeEmailList, type IcpcExportPolicy } from "@/lib/icpc-export-formats";
+import {
+  assignLabSeats,
+  extractTeamsFromFormResponses,
+  generateContestShortCode,
+  generateHumanPasscode,
+  generateSequentialUsername,
+  parseLabCapacities,
+  parseTeamsCsv,
+  slugifyTeamUsername,
+  type ImportedTeamDraft,
+} from "@/lib/icpc-rules";
+import {
+  endContestSessionForTarget,
+  enrollIcpcTeamUsersInContestMode,
+  ensureIcpcContestModeSession,
+  syncIcpcContestRestrictions,
+} from "@/lib/ide-contest";
+import { normalizeIdeRestrictions, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
+
+export type ActionResult<T = undefined> =
+  | { ok: true; message?: string; data?: T }
+  | { ok: false; error: string };
+
+const MAX_PDF_BYTES = 20 * 1024 * 1024; // 20 MB
+const MAX_IMPORT_TEAMS = 500;
+const ALLOWED_LANGUAGES = new Set(["cpp", "java", "python"] as const);
+const ALLOWED_VERDICTS = new Set(["AC", "TLE", "WA", "MLE", "RTE"] as const);
+
+function cleanSlug(raw: string): string {
+  return raw
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+}
+
+// ---------------------------------------------------------------------------
+// Contest CRUD & Live Controls
+// ---------------------------------------------------------------------------
+
+export async function createIcpcContestAction(formData: FormData): Promise<ActionResult<{ slug: string }>> {
+  const user = await requireUser();
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return { ok: false, error: "You need icpc.manage permission to create a contest." };
+  }
+
+  const title = String(formData.get("title") ?? "").trim();
+  const slug = cleanSlug(String(formData.get("slug") ?? "") || title);
+  const shortCode = generateContestShortCode(String(formData.get("shortCode") ?? "") || slug);
+  const description = String(formData.get("description") ?? "").trim() || null;
+  let domjudgeContestId = String(formData.get("domjudgeContestId") ?? "").trim() || null;
+  const autoCreateDomjudge = formData.get("autoCreateDomjudge") === "on";
+  const startsAtIso = String(formData.get("startsAtIso") ?? "").trim();
+  const startsAtRaw = startsAtIso || String(formData.get("startsAt") ?? "").trim();
+  const durationHours = Math.max(0.5, Math.min(24, Number.parseFloat(String(formData.get("durationHours") ?? "5")) || 5));
+  const idePolicy = formData.get("idePolicy") === "open_ide" ? "open_ide" : "strict_ide";
+  const judgingMode = formData.get("judgingMode") === "auto_manual" ? "auto_manual" : "auto";
+  const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
+  const showSubmissionDetails = formData.get("showSubmissionDetails") === "on";
+
+  if (!title || !slug) return { ok: false, error: "Title and valid slug are required." };
+  const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
+  if (Number.isNaN(startsAt.getTime())) return { ok: false, error: "Invalid start time." };
+  const endsAt = new Date(startsAt.getTime() + durationHours * 3600_000);
+  const durationMinutes = Math.round(durationHours * 60);
+  const rawFreezeMin = formData.get("freezeMinutesBeforeEnd");
+  const parsedFreezeMin =
+    rawFreezeMin != null && String(rawFreezeMin).trim() !== ""
+      ? Number.parseInt(String(rawFreezeMin), 10)
+      : durationHours >= 2
+        ? 60
+        : 0;
+  const freezeMinutesBeforeEnd = Number.isFinite(parsedFreezeMin)
+    ? Math.max(0, Math.min(Math.max(0, durationMinutes - 1), parsedFreezeMin))
+    : durationHours >= 2
+      ? 60
+      : 0;
+
+  if (domjudgeContestId) {
+    const [existingLink] = await db
+      .select({ slug: icpcContests.slug, title: icpcContests.title })
+      .from(icpcContests)
+      .where(eq(icpcContests.domjudgeContestId, domjudgeContestId))
+      .limit(1);
+    if (existingLink) {
+      return {
+        ok: false,
+        error: `DOMjudge contest "${domjudgeContestId}" is already linked to "${existingLink.title}" (${existingLink.slug}). Each Arena contest must use its own isolated DOMjudge contest.`,
+      };
+    }
+  }
+
+  let djNote = "";
+  if (!domjudgeContestId && autoCreateDomjudge) {
+    const dj = getDomjudgeClient();
+    if (dj) {
+      try {
+        const freezeBeforeEndMs = freezeMinutesBeforeEnd * 60_000;
+        domjudgeContestId = await dj.createContest({
+          id: slug,
+          name: title,
+          formalName: title,
+          startsAt,
+          endsAt: new Date(endsAt.getTime() + DOMJUDGE_DURATION_HEADROOM_MS),
+          freezeBeforeEndMs,
+          penaltyTimeMin: 20,
+        });
+        djNote = ` Linked to new DOMjudge contest "${domjudgeContestId}".`;
+      } catch (err) {
+        console.error("[icpc] auto-create DOMjudge contest failed:", err);
+        djNote = " (DOMjudge auto-create failed — you can link or create it from Admin Studio.)";
+      }
+    }
+  }
+
+  try {
+    await db.insert(icpcContests).values({
+      slug,
+      shortCode,
+      title,
+      description,
+      domjudgeContestId,
+      projectorKey: randomBytes(24).toString("base64url"),
+      startsAt,
+      endsAt,
+      freezeMinutesBeforeEnd,
+      idePolicy,
+      judgingMode,
+      blockPostAcSubmissions,
+      showSubmissionDetails,
+      createdBy: user.id,
+    });
+    invalidateIcpcCache();
+    revalidatePath("/icpc");
+    return { ok: true, message: `Contest created.${djNote}`, data: { slug } };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not create contest (slug or short code may already exist)." };
+  }
+}
+
+export async function createDomjudgeContestAction(
+  slug: string,
+): Promise<ActionResult<{ domjudgeContestId: string }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (contest.domjudgeContestId) {
+    return { ok: false, error: `Already linked to DOMjudge contest "${contest.domjudgeContestId}". Clear it in Overview first to create a new one.` };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj) {
+    return { ok: false, error: describeDomjudgeConfigError() };
+  }
+
+  try {
+    const freezeBeforeEndMs = Math.max(0, contest.freezeMinutesBeforeEnd) * 60_000;
+    const createdId = await dj.createContest({
+      id: contest.slug,
+      name: contest.title,
+      formalName: contest.title,
+      startsAt: contest.startsAt,
+      endsAt: new Date(contest.endsAt.getTime() + DOMJUDGE_DURATION_HEADROOM_MS),
+      freezeBeforeEndMs,
+      penaltyTimeMin: 20,
+    });
+
+    await db
+      .update(icpcContests)
+      .set({ domjudgeContestId: createdId, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+
+    invalidateIcpcCache();
+    invalidateContestScoreboardCache(contest.id);
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}`);
+    revalidatePath("/icpc");
+    return {
+      ok: true,
+      message: `Created and linked DOMjudge contest "${createdId}".`,
+      data: { domjudgeContestId: createdId },
+    };
+  } catch (err) {
+    console.error("[icpc] createDomjudgeContestAction failed:", err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not create contest in DOMjudge.",
+    };
+  }
+}
+
+export async function deleteIcpcContestAction(
+  slug: string,
+  confirmSlug: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (confirmSlug.trim() !== contest.slug) {
+    return { ok: false, error: `Type "${contest.slug}" exactly to confirm deletion.` };
+  }
+
+  await db.delete(icpcContests).where(eq(icpcContests.id, contest.id));
+  await deleteContestStorageDir(contest.id);
+
+  invalidateIcpcCache();
+  revalidatePath("/icpc");
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/c/${contest.shortCode}`);
+  return { ok: true, message: `Contest "${contest.title}" deleted from Arena.` };
+}
+
+const ContestSettingsPatchSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(1000).nullable().optional(),
+  shortCode: z.string().trim().min(2).max(20).optional(),
+  startsAtIso: z.string().datetime({ offset: true }).optional(),
+  durationMinutes: z.number().finite().min(15).max(1440).optional(),
+  extendMinutes: z.number().finite().min(-120).max(240).optional(),
+  shiftStartMinutes: z.number().finite().min(-180).max(240).optional(),
+  freezeMinutesBeforeEnd: z
+    .number()
+    .finite()
+    .transform((n) => Math.max(0, Math.min(300, Math.round(n))))
+    .optional(),
+  status: z.enum(["draft", "scheduled", "running", "ended", "archived"]).optional(),
+  isFrozen: z.boolean().optional(),
+  idePolicy: z.enum(["strict_ide", "open_ide"]).optional(),
+  ideRestrictions: z
+    .object({
+      disableShare: z.boolean(),
+      disableUpload: z.boolean(),
+      disableDownload: z.boolean(),
+      disableTemplates: z.boolean(),
+      disableExternalPaste: z.boolean(),
+      disablePresent: z.boolean(),
+    })
+    .optional(),
+  judgingMode: z.enum(["auto", "auto_manual"]).optional(),
+  blockPostAcSubmissions: z.boolean().optional(),
+  showSubmissionDetails: z.boolean().optional(),
+  domjudgeContestId: z.string().trim().max(80).nullable().optional(),
+  balloonRules: z
+    .object({
+      regularCount: z.number().int().min(1).max(10),
+      firstProblemSolveCount: z.number().int().min(1).max(10),
+      firstProblemBadge: z.string().trim().max(60).optional(),
+      firstEverSolveCount: z.number().int().min(1).max(10),
+      firstEverBadge: z.string().trim().max(60).optional(),
+    })
+    .optional(),
+  submissionCooldownSec: z
+    .number()
+    .finite()
+    .transform((n) => Math.max(0, Math.min(300, Math.round(n))))
+    .optional(),
+});
+
+export async function updateIcpcContestSettingsAction(
+  slug: string,
+  patch: {
+    title?: string;
+    description?: string | null;
+    shortCode?: string;
+    startsAtIso?: string;
+    durationMinutes?: number;
+    extendMinutes?: number;
+    shiftStartMinutes?: number;
+    freezeMinutesBeforeEnd?: number;
+    status?: "draft" | "scheduled" | "running" | "ended" | "archived";
+    isFrozen?: boolean;
+    idePolicy?: "strict_ide" | "open_ide";
+    ideRestrictions?: IdeContestRestrictions;
+    judgingMode?: "auto" | "auto_manual";
+    blockPostAcSubmissions?: boolean;
+    showSubmissionDetails?: boolean;
+    domjudgeContestId?: string | null;
+    balloonRules?: IcpcBalloonRules;
+    submissionCooldownSec?: number;
+  },
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const parsed = ContestSettingsPatchSchema.safeParse(patch);
+  if (!parsed.success) {
+    return { ok: false, error: "Invalid contest settings payload." };
+  }
+  const clean = parsed.data;
+
+  // Linking/changing the DOMjudge contest ID can target another live contest; require global icpc.manage.
+  if (
+    clean.domjudgeContestId !== undefined &&
+    (clean.domjudgeContestId || null) !== contest.domjudgeContestId &&
+    !(await hasIcpcPermission(user, "icpc.manage"))
+  ) {
+    return { ok: false, error: "Global icpc.manage permission is required to change the linked DOMjudge Contest ID." };
+  }
+
+  const now = new Date();
+  const originalDurationMs = Math.max(15 * 60_000, contest.endsAt.getTime() - contest.startsAt.getTime());
+
+  if (clean.shiftStartMinutes !== undefined) {
+    if (contest.status !== "draft" && contest.status !== "scheduled") {
+      return { ok: false, error: "Delay Start is only allowed for draft or scheduled contests." };
+    }
+    const shiftMin = Math.round(clean.shiftStartMinutes);
+    if (shiftMin === 0) {
+      return { ok: false, error: "Start shift must be non-zero." };
+    }
+    if (
+      clean.startsAtIso !== undefined ||
+      clean.durationMinutes !== undefined ||
+      clean.extendMinutes !== undefined
+    ) {
+      return { ok: false, error: "Cannot combine shiftStartMinutes with other schedule fields." };
+    }
+  }
+
+  let nextStartsAt = clean.startsAtIso
+    ? new Date(clean.startsAtIso)
+    : clean.shiftStartMinutes !== undefined
+      ? new Date(
+          (clean.shiftStartMinutes > 0
+            ? Math.max(contest.startsAt.getTime(), now.getTime())
+            : contest.startsAt.getTime()) +
+            Math.round(clean.shiftStartMinutes) * 60_000,
+        )
+      : contest.startsAt;
+  if (Number.isNaN(nextStartsAt.getTime())) {
+    return { ok: false, error: "Invalid start time." };
+  }
+  let startsAtChanged = clean.startsAtIso !== undefined || clean.shiftStartMinutes !== undefined;
+
+  let nextEndsAt: Date | undefined;
+  if (clean.durationMinutes !== undefined) {
+    nextEndsAt = new Date(nextStartsAt.getTime() + Math.round(clean.durationMinutes) * 60_000);
+  } else if (clean.extendMinutes !== undefined) {
+    const candidate = new Date(contest.endsAt.getTime() + Math.round(clean.extendMinutes) * 60_000);
+    if (candidate.getTime() <= nextStartsAt.getTime() + 5 * 60_000) {
+      return { ok: false, error: "End time must remain at least 5 minutes after start time." };
+    }
+    nextEndsAt = candidate;
+  } else if (clean.startsAtIso || clean.shiftStartMinutes !== undefined) {
+    // Preserve current duration when shifting start time without explicit durationMinutes
+    nextEndsAt = new Date(nextStartsAt.getTime() + originalDurationMs);
+  }
+
+  let statusTimeNote = "";
+  const effectiveEndsAt = nextEndsAt ?? contest.endsAt;
+  let nextStatus = clean.status;
+
+  if (nextStatus === "scheduled" && now.getTime() >= nextStartsAt.getTime()) {
+    return {
+      ok: false,
+      error: "Cannot set status to Scheduled because the start time is already in the past. Set a future Start Time in Settings first.",
+    };
+  }
+
+  if (nextStatus === "running") {
+    // Starting early (before scheduled startsAt) or restarting after endsAt: shift window to NOW
+    // so the countdown immediately switches to remaining contest time and DOMjudge unlocks immediately.
+    if (now.getTime() < nextStartsAt.getTime() || now.getTime() >= effectiveEndsAt.getTime()) {
+      nextStartsAt = now;
+      nextEndsAt = new Date(now.getTime() + originalDurationMs);
+      startsAtChanged = true;
+      statusTimeNote = "Start time shifted to NOW (duration preserved).";
+    }
+  } else if (nextStatus === "ended") {
+    // Ending early: clamp endsAt to NOW so countdowns stop immediately.
+    if (now.getTime() < effectiveEndsAt.getTime() && now.getTime() > nextStartsAt.getTime()) {
+      nextEndsAt = now;
+      statusTimeNote = "End time set to NOW.";
+    }
+  } else if (nextStatus === undefined && startsAtChanged && contest.status === "running" && now.getTime() < nextStartsAt.getTime()) {
+    // Moving start time into the future on a running contest reverts status to scheduled to avoid split-brain.
+    nextStatus = "scheduled";
+    statusTimeNote = "Status reverted to Scheduled because start time is in the future.";
+  }
+
+  const nextShortCode = clean.shortCode ? generateContestShortCode(clean.shortCode) : undefined;
+  const nextIdeRestrictions = clean.ideRestrictions ? normalizeIdeRestrictions(clean.ideRestrictions) : undefined;
+  const nextDjId =
+    clean.domjudgeContestId !== undefined ? (clean.domjudgeContestId || null) : undefined;
+  const djLinkChanged = nextDjId !== undefined && nextDjId !== contest.domjudgeContestId;
+
+  if (nextDjId) {
+    const [existingLink] = await db
+      .select({ slug: icpcContests.slug, title: icpcContests.title })
+      .from(icpcContests)
+      .where(and(eq(icpcContests.domjudgeContestId, nextDjId), ne(icpcContests.id, contest.id)))
+      .limit(1);
+    if (existingLink) {
+      return {
+        ok: false,
+        error: `DOMjudge contest "${nextDjId}" is already linked to "${existingLink.title}" (${existingLink.slug}). Each Arena contest must use its own isolated DOMjudge contest.`,
+      };
+    }
+  }
+
+  const finalEndsAtForClamp = nextEndsAt ?? contest.endsAt;
+  const finalDurationMin = Math.max(1, Math.round((finalEndsAtForClamp.getTime() - nextStartsAt.getTime()) / 60_000));
+  const clampedFreezeMin =
+    clean.freezeMinutesBeforeEnd !== undefined
+      ? Math.max(0, Math.min(Math.max(0, finalDurationMin - 1), clean.freezeMinutesBeforeEnd))
+      : undefined;
+
+  const actorName = user.name || user.email;
+
+  try {
+    await db.transaction(async (tx) => {
+      await tx
+        .update(icpcContests)
+        .set({
+          ...(clean.title !== undefined ? { title: clean.title } : {}),
+          ...(clean.description !== undefined ? { description: clean.description || null } : {}),
+          ...(nextShortCode !== undefined ? { shortCode: nextShortCode } : {}),
+          ...(startsAtChanged ? { startsAt: nextStartsAt } : {}),
+          ...(nextEndsAt !== undefined ? { endsAt: nextEndsAt } : {}),
+          ...(clampedFreezeMin !== undefined ? { freezeMinutesBeforeEnd: clampedFreezeMin } : {}),
+          ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+          ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
+          ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
+          ...(nextIdeRestrictions !== undefined ? { ideRestrictions: nextIdeRestrictions } : {}),
+          ...(clean.judgingMode !== undefined ? { judgingMode: clean.judgingMode } : {}),
+          ...(clean.blockPostAcSubmissions !== undefined ? { blockPostAcSubmissions: clean.blockPostAcSubmissions } : {}),
+          ...(clean.showSubmissionDetails !== undefined ? { showSubmissionDetails: clean.showSubmissionDetails } : {}),
+          ...(nextDjId !== undefined ? { domjudgeContestId: nextDjId } : {}),
+          ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
+          ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
+          updatedAt: now,
+        })
+        .where(eq(icpcContests.id, contest.id));
+
+      // Keep Blind Hour KV lock atomically in sync with manual Freeze / Unfreeze.
+      if (clean.isFrozen !== undefined) {
+        const bhKey = blindHourKvKey(contest.id);
+        const [existingBh] = await tx
+          .select({ value: kv.value })
+          .from(kv)
+          .where(eq(kv.key, bhKey))
+          .limit(1);
+        const prevPolicy = parseBlindHourPolicy(existingBh?.value ?? null);
+        const nextPolicy = clean.isFrozen
+          ? {
+              ...prevPolicy,
+              unfreezeApprovedAt: null,
+              unfreezeApprovedBy: null,
+              manualFrozenAt: prevPolicy.manualFrozenAt ?? now.toISOString(),
+            }
+          : {
+              ...prevPolicy,
+              unfreezeApprovedAt: now.toISOString(),
+              unfreezeApprovedBy: actorName,
+              manualFrozenAt: null,
+            };
+        await tx
+          .insert(kv)
+          .values({ key: bhKey, value: JSON.stringify(nextPolicy), updatedAt: now })
+          .onConflictDoUpdate({
+            target: kv.key,
+            set: { value: JSON.stringify(nextPolicy), updatedAt: now },
+          });
+        await logIcpcAudit(tx, {
+          contestId: contest.id,
+          actorUserId: user.id,
+          actorName,
+          action: clean.isFrozen ? "contest_freeze" : "contest_unfreeze",
+          targetType: "contest",
+          targetId: contest.id,
+          summary: clean.isFrozen
+            ? "Scoreboard frozen manually (Blind Hour lock armed)."
+            : "Scoreboard unfrozen & final standings approved.",
+          details: { isFrozen: clean.isFrozen },
+        });
+      }
+
+      if (nextStatus !== undefined && nextStatus !== contest.status) {
+        await logIcpcAudit(tx, {
+          contestId: contest.id,
+          actorUserId: user.id,
+          actorName,
+          action: "contest_status",
+          targetType: "contest",
+          targetId: contest.id,
+          summary: `Contest status changed: ${contest.status} -> ${nextStatus}.${statusTimeNote ? ` ${statusTimeNote}` : ""}`,
+          details: { from: contest.status, to: nextStatus },
+        });
+      } else if (startsAtChanged || nextEndsAt !== undefined || clampedFreezeMin !== undefined) {
+        await logIcpcAudit(tx, {
+          contestId: contest.id,
+          actorUserId: user.id,
+          actorName,
+          action: "contest_clock",
+          targetType: "contest",
+          targetId: contest.id,
+          summary:
+            clean.shiftStartMinutes !== undefined
+              ? `Contest start shifted by ${clean.shiftStartMinutes >= 0 ? "+" : ""}${Math.round(clean.shiftStartMinutes)} min (duration preserved).`
+              : clean.extendMinutes !== undefined
+                ? `Contest clock ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
+                : "Contest schedule / freeze duration updated.",
+          details: {
+            startsAt: nextStartsAt.toISOString(),
+            endsAt: finalEndsAtForClamp.toISOString(),
+            ...(clampedFreezeMin !== undefined ? { freezeMinutesBeforeEnd: clampedFreezeMin } : {}),
+            ...(clean.extendMinutes !== undefined ? { extendMinutes: clean.extendMinutes } : {}),
+            ...(clean.shiftStartMinutes !== undefined ? { shiftStartMinutes: clean.shiftStartMinutes } : {}),
+          },
+        });
+      }
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not update contest settings (short code may already be taken).",
+    };
+  }
+
+  // Automatically start, sync, or end the linked PXL IDE Contest Mode session with the contest.
+  const effectiveStatus = nextStatus ?? contest.status;
+  const finalEndsAt = nextEndsAt ?? contest.endsAt;
+  const effectiveIdePolicy = clean.idePolicy ?? contest.idePolicy;
+  const effectiveIdeRestrictions = nextIdeRestrictions ?? normalizeIdeRestrictions(contest.ideRestrictions);
+  const effectiveTitle = clean.title ?? contest.title;
+  const djSyncOkNotes: string[] = statusTimeNote ? [statusTimeNote] : [];
+
+  try {
+    if (effectiveStatus === "running") {
+      const ensured = await ensureIcpcContestModeSession(
+        {
+          id: contest.id,
+          title: effectiveTitle,
+          startsAt: nextStartsAt,
+          endsAt: finalEndsAt,
+          idePolicy: effectiveIdePolicy,
+          ideRestrictions: effectiveIdeRestrictions,
+          ideContestSessionId: contest.ideContestSessionId,
+          createdBy: contest.createdBy,
+        },
+        user.id,
+      );
+      if (ensured.created) {
+        djSyncOkNotes.push(`IDE Contest Mode started (code ${ensured.joinCode}).`);
+      }
+    } else if (effectiveStatus === "ended" || effectiveStatus === "archived" || effectiveStatus === "scheduled") {
+      await endContestSessionForTarget({ icpcContestId: contest.id });
+    } else if (nextIdeRestrictions !== undefined) {
+      await syncIcpcContestRestrictions(contest.id, nextIdeRestrictions);
+    }
+  } catch (err) {
+    console.error("[icpc] IDE Contest Mode sync failed:", err);
+  }
+  const djSyncErrors: string[] = [];
+  const effectiveDjId = nextDjId !== undefined ? nextDjId : contest.domjudgeContestId;
+  const dj = getDomjudgeClient();
+
+  if (dj && effectiveDjId) {
+    if (startsAtChanged || (djLinkChanged && effectiveDjId)) {
+      try {
+        await dj.updateContestStartTime(effectiveDjId, nextStartsAt.toISOString(), { force: true });
+        djSyncOkNotes.push("DOMjudge start time synced.");
+      } catch (err) {
+        console.error("[icpc] DOMjudge start_time sync failed:", err);
+        const statusHint = err instanceof DomjudgeApiError ? ` (HTTP ${err.status})` : "";
+        djSyncErrors.push(`DOMjudge start_time sync failed${statusHint}`);
+      }
+    }
+    if (clean.isFrozen === false) {
+      try {
+        await dj.thawContestScoreboard(effectiveDjId, new Date().toISOString(), { force: true });
+        djSyncOkNotes.push("DOMjudge scoreboard unfrozen.");
+      } catch (err) {
+        console.error("[icpc] DOMjudge thaw sync failed:", err);
+        const statusHint = err instanceof DomjudgeApiError ? ` (HTTP ${err.status})` : "";
+        djSyncErrors.push(`DOMjudge unfreeze failed${statusHint}`);
+      }
+    }
+  }
+
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  invalidateContestDomjudgeCaches(effectiveDjId);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/resolver`);
+  revalidatePath(`/c/${contest.shortCode}`);
+  if (nextShortCode && nextShortCode !== contest.shortCode) {
+    revalidatePath(`/c/${nextShortCode}`);
+  }
+  revalidatePath("/icpc");
+
+  const baseMsg =
+    clean.shiftStartMinutes !== undefined
+      ? `Contest start shifted by ${clean.shiftStartMinutes >= 0 ? "+" : ""}${Math.round(clean.shiftStartMinutes)} min (duration preserved).`
+      : clean.extendMinutes !== undefined
+        ? `Contest time ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
+        : "Contest settings updated.";
+
+  if (djSyncErrors.length > 0) {
+    return {
+      ok: false,
+      error: `${baseMsg} Saved in Arena, but ${djSyncErrors.join("; ")}. Retry when DOMjudge is ready.`,
+    };
+  }
+  return {
+    ok: true,
+    message: djSyncOkNotes.length > 0 ? `${baseMsg} ${djSyncOkNotes.join(" ")}` : baseMsg,
+  };
+}
+
+export async function setJudgehostEnabledAction(
+  slug: string,
+  hostname: string,
+  enabled: boolean,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  // Judgehosts are global infrastructure shared by all contests: require global icpc.manage.
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return { ok: false, error: "Global icpc.manage permission is required to control judgehosts." };
+  }
+
+  const cleanHost = hostname.trim();
+  if (!cleanHost) return { ok: false, error: "Invalid judgehost hostname." };
+
+  const dj = getDomjudgeClient();
+  if (!dj) return { ok: false, error: "DOMjudge is not configured." };
+
+  try {
+    await dj.setJudgehostEnabled(cleanHost, enabled);
+    revalidatePath(`/icpc/${slug}/admin`);
+    return {
+      ok: true,
+      message: `Judgehost "${cleanHost}" ${enabled ? "enabled" : "disabled"}.`,
+    };
+  } catch (err) {
+    console.error("[icpc] setJudgehostEnabledAction failed:", err);
+    const statusHint = err instanceof DomjudgeApiError ? ` (HTTP ${err.status})` : "";
+    return {
+      ok: false,
+      error: `Failed to update judgehost "${cleanHost}" in DOMjudge${statusHint}.`,
+    };
+  }
+}
+
+export async function updateTeamAdjustmentAction(
+  slug: string,
+  teamId: string,
+  patch: {
+    penaltyAdjustmentMin?: number;
+    isDisqualified?: boolean;
+    category?: "official" | "unofficial" | "guest";
+  },
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!UUID_RE.test(teamId)) return { ok: false, error: "Invalid team ID." };
+
+  const safePenalty =
+    patch.penaltyAdjustmentMin !== undefined
+      ? Number.isFinite(patch.penaltyAdjustmentMin)
+        ? Math.max(-600, Math.min(600, Math.round(patch.penaltyAdjustmentMin)))
+        : null
+      : undefined;
+  if (safePenalty === null) {
+    return { ok: false, error: "Penalty adjustment must be a number of minutes (-600 to +600)." };
+  }
+  const safeCategory =
+    patch.category !== undefined
+      ? patch.category === "unofficial" || patch.category === "guest"
+        ? patch.category
+        : "official"
+      : undefined;
+
+  const updated = await db.transaction(async (tx) => {
+    const rows = await tx
+      .update(icpcTeams)
+      .set({
+        ...(safePenalty !== undefined ? { penaltyAdjustmentMin: safePenalty } : {}),
+        ...(patch.isDisqualified !== undefined ? { isDisqualified: Boolean(patch.isDisqualified) } : {}),
+        ...(safeCategory !== undefined ? { category: safeCategory } : {}),
+      })
+      .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)))
+      .returning({ id: icpcTeams.id, name: icpcTeams.name });
+    if (rows.length > 0) {
+      await logIcpcAudit(tx, {
+        contestId: contest.id,
+        actorUserId: user.id,
+        actorName: user.name || user.email,
+        action: "team_adjustment",
+        targetType: "team",
+        targetId: rows[0].id,
+        summary: `Updated team "${rows[0].name}" (${[
+          safePenalty !== undefined ? `penalty ${safePenalty >= 0 ? `+${safePenalty}` : safePenalty}m` : null,
+          patch.isDisqualified !== undefined ? (patch.isDisqualified ? "DISQUALIFIED" : "REINSTATED") : null,
+          safeCategory !== undefined ? `category=${safeCategory}` : null,
+        ]
+          .filter(Boolean)
+          .join(", ")}).`,
+        details: {
+          teamName: rows[0].name,
+          ...(safePenalty !== undefined ? { penaltyAdjustmentMin: safePenalty } : {}),
+          ...(patch.isDisqualified !== undefined ? { isDisqualified: Boolean(patch.isDisqualified) } : {}),
+          ...(safeCategory !== undefined ? { category: safeCategory } : {}),
+        },
+      });
+    }
+    return rows;
+  });
+
+  if (updated.length === 0) return { ok: false, error: "Team not found in this contest." };
+
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/resolver`);
+  return { ok: true, message: `Updated adjustment for "${updated[0].name}".` };
+}
+
+export async function pinIcpcAnnouncementAction(
+  slug: string,
+  severity: "info" | "warning" | "urgent",
+  text: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const cleanText = String(text ?? "").trim().slice(0, 500);
+  if (!cleanText) return { ok: false, error: "Announcement text cannot be empty." };
+  const safeSeverity: "info" | "warning" | "urgent" =
+    severity === "warning" || severity === "urgent" ? severity : "info";
+
+  const result = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ announcements: icpcContests.announcements })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contest.id))
+      .for("update");
+    const current = Array.isArray(row?.announcements) ? row.announcements : [];
+    if (current.length >= 10) {
+      return { ok: false as const, error: "Maximum 10 pinned announcements. Remove an old one first." };
+    }
+    const next = [
+      {
+        id: crypto.randomUUID(),
+        severity: safeSeverity,
+        text: cleanText,
+        createdAt: new Date().toISOString(),
+      },
+      ...current,
+    ];
+    await tx
+      .update(icpcContests)
+      .set({ announcements: next, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+    return { ok: true as const };
+  });
+
+  if (!result.ok) return result;
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  return { ok: true, message: "Announcement pinned." };
+}
+
+export async function removeIcpcAnnouncementAction(
+  slug: string,
+  announcementId: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const targetId = String(announcementId ?? "").trim();
+  if (!targetId) return { ok: false, error: "Invalid announcement ID." };
+
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ announcements: icpcContests.announcements })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contest.id))
+      .for("update");
+    const current = Array.isArray(row?.announcements) ? row.announcements : [];
+    const next = current.filter((a) => a.id !== targetId);
+    await tx
+      .update(icpcContests)
+      .set({ announcements: next, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+  });
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  return { ok: true, message: "Announcement removed." };
+}
+
+export async function setProjectorKeyAction(
+  slug: string,
+  mode: "rotate" | "revoke",
+): Promise<ActionResult<{ projectorKey: string | null }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const nextKey = mode === "rotate" ? randomBytes(24).toString("base64url") : null;
+  await db
+    .update(icpcContests)
+    .set({ projectorKey: nextKey, updatedAt: new Date() })
+    .where(eq(icpcContests.id, contest.id));
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  return {
+    ok: true,
+    message: nextKey ? "Private projector key generated." : "Private projector key revoked.",
+    data: { projectorKey: nextKey },
+  };
+}
+
+export async function updateIcpcExportPolicyAction(
+  slug: string,
+  input: {
+    allowJudges: boolean;
+    allowBalloonRunners: boolean;
+    allowParticipantsAfterEnd: boolean;
+    allowPublicAfterEnd: boolean;
+    grantedUserEmails: string;
+    defaultIncludeUnofficial: boolean;
+    defaultIncludeGuests: boolean;
+    defaultIncludeDisqualified: boolean;
+  },
+): Promise<ActionResult<{ policy: IcpcExportPolicy }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  if (!input || typeof input !== "object") {
+    return { ok: false, error: "Invalid export policy payload." };
+  }
+
+  const policy: IcpcExportPolicy = {
+    allowJudges: Boolean(input.allowJudges),
+    allowBalloonRunners: Boolean(input.allowBalloonRunners),
+    allowParticipantsAfterEnd: Boolean(input.allowParticipantsAfterEnd),
+    allowPublicAfterEnd: Boolean(input.allowPublicAfterEnd),
+    grantedUserEmails: normalizeEmailList(input.grantedUserEmails),
+    defaultIncludeUnofficial: Boolean(input.defaultIncludeUnofficial),
+    defaultIncludeGuests: Boolean(input.defaultIncludeGuests),
+    defaultIncludeDisqualified: Boolean(input.defaultIncludeDisqualified),
+  };
+
+  await saveIcpcExportPolicy(contest.id, policy);
+  revalidatePath(`/icpc/${slug}/admin`);
+  return {
+    ok: true,
+    message: "Export permissions and defaults saved.",
+    data: { policy },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Problems & Easy Mid-Contest Tweaks (ZIP uploads use /api/icpc/[slug]/problems/upload)
+// ---------------------------------------------------------------------------
+
+export async function tweakIcpcProblemAction(slug: string, formData: FormData): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+
+  const problemId = String(formData.get("problemId") ?? "");
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+
+  const [problem] = await db
+    .select()
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found." };
+
+  const title = String(formData.get("title") ?? problem.title).trim().replace(/[\r\n]+/g, " ") || problem.title;
+  const rawColor = String(formData.get("balloonColor") ?? problem.balloonColor).trim();
+  const balloonColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : problem.balloonColor;
+  const balloonLabel = String(formData.get("balloonLabel") ?? problem.balloonLabel).trim().slice(0, 40) || problem.balloonLabel;
+  const timeLimitMs = Math.max(100, Number.parseInt(String(formData.get("timeLimitMs") ?? problem.timeLimitMs), 10) || problem.timeLimitMs);
+  const memoryLimitMb = Math.max(16, Number.parseInt(String(formData.get("memoryLimitMb") ?? problem.memoryLimitMb), 10) || problem.memoryLimitMb);
+
+  const pdfFile = formData.get("statementPdf");
+  if (pdfFile instanceof File && pdfFile.size > MAX_PDF_BYTES) {
+    return { ok: false, error: "PDF statement exceeds the 20 MB limit." };
+  }
+  const newPdfBytes = pdfFile instanceof File && pdfFile.size > 0 ? new Uint8Array(await pdfFile.arrayBuffer()) : undefined;
+
+  const testName = String(formData.get("testName") ?? "").trim();
+  const testBucket = formData.get("testBucket") === "secret" ? "secret" : "sample";
+  const testInput = String(formData.get("testInput") ?? "");
+  const testOutput = String(formData.get("testOutput") ?? "");
+
+  try {
+    let nextSamples = problem.samples;
+    let nextStatementVersion = problem.statementVersion;
+    let nextStatementPath = problem.statementPath;
+    let nextDomjudgeProblemId = problem.domjudgeProblemId;
+
+    const cachedZip = await readProblemZip(contest.id, problem.id);
+    if (cachedZip) {
+      const patched = patchCdpZip(cachedZip, {
+        title,
+        timeLimitMs,
+        memoryLimitMb,
+        balloonColor,
+        shortName: problem.letter,
+        statementPdf: newPdfBytes,
+        ...(testName ? { upsertTest: { bucket: testBucket, name: testName, input: testInput, output: testOutput } } : {}),
+      });
+      nextSamples = patched.samples;
+
+      // Upload to DOMjudge BEFORE mutating local disk/DB so a DOMjudge rejection leaves state consistent.
+      const dj = getDomjudgeClient();
+      if (dj && contest.domjudgeContestId) {
+        const externalId = domjudgeProblemExternalId(
+          contest.domjudgeContestId,
+          problem.letter,
+          problem.domjudgeProblemId,
+        );
+        const uploaded = await dj.uploadProblemZip(contest.domjudgeContestId, patched.cdpZip, {
+          problemId: problem.domjudgeProblemId ?? undefined,
+          filename: `${externalId}.zip`,
+        });
+        if (uploaded.problem_id) nextDomjudgeProblemId = uploaded.problem_id;
+      }
+
+      const saved = await saveProblemPackageFiles(contest.id, problem.id, {
+        cdpZip: patched.cdpZip,
+        statementPdf: newPdfBytes ?? null,
+      });
+      if (newPdfBytes && saved.statementPath) {
+        nextStatementVersion += 1;
+        nextStatementPath = saved.statementPath;
+      }
+    } else {
+      if (newPdfBytes) {
+        const saved = await saveProblemPackageFiles(contest.id, problem.id, { statementPdf: newPdfBytes });
+        if (saved.statementPath) {
+          nextStatementVersion += 1;
+          nextStatementPath = saved.statementPath;
+        }
+      }
+      if (testName && testBucket === "sample") {
+        const filtered = problem.samples.filter((s) => s.name !== testName);
+        nextSamples = [...filtered, { name: testName, input: testInput, output: testOutput }].sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+      }
+    }
+
+    await db
+      .update(icpcProblems)
+      .set({
+        title,
+        domjudgeProblemId: nextDomjudgeProblemId,
+        balloonColor,
+        balloonLabel,
+        timeLimitMs,
+        memoryLimitMb,
+        samples: nextSamples,
+        statementVersion: nextStatementVersion,
+        statementPath: nextStatementPath,
+        updatedAt: new Date(),
+      })
+      .where(eq(icpcProblems.id, problem.id));
+
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}`);
+    revalidatePath(`/icpc/${slug}/balloons`);
+    return { ok: true, message: `Updated Problem ${problem.letter}.` };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Failed to apply problem tweaks." };
+  }
+}
+
+export async function previewTimeLimitImpactAction(
+  slug: string,
+  problemId: string,
+  proposedTimeLimitMs: number,
+): Promise<
+  ActionResult<{
+    teamImpact: TimeLimitImpactReport | null;
+    modelCheck: ReturnType<typeof evaluateModelSolutions>;
+  }>
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+  if (!Number.isFinite(proposedTimeLimitMs) || proposedTimeLimitMs < 100) {
+    return { ok: false, error: "Time limit must be at least 100 ms." };
+  }
+
+  const [problem] = await db
+    .select()
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found." };
+
+  const solutions = await db
+    .select()
+    .from(icpcProblemSolutions)
+    .where(eq(icpcProblemSolutions.problemId, problem.id));
+
+  const modelCheck = evaluateModelSolutions(
+    solutions.map((s) => ({
+      id: s.id,
+      name: s.name,
+      expectedVerdict: s.expectedVerdict,
+      actualVerdict: s.lastVerdict,
+      maxRunTimeMs: s.lastMaxRuntimeMs,
+    })),
+    proposedTimeLimitMs,
+  );
+
+  let teamImpact: TimeLimitImpactReport | null = null;
+  const dj = getDomjudgeClient();
+  if (dj && contest.domjudgeContestId && problem.domjudgeProblemId) {
+    try {
+      const [subs, judgements] = await Promise.all([
+        dj.listSubmissions(contest.domjudgeContestId),
+        dj.listJudgements(contest.domjudgeContestId),
+      ]);
+      const probSubIds = new Set(subs.filter((s) => s.problem_id === problem.domjudgeProblemId).map((s) => s.id));
+      const teamBySub = new Map(subs.map((s) => [s.id, s.team_id]));
+      const latestBySub = latestJudgementsBySubmission(judgements);
+      const relevant = Array.from(probSubIds)
+        .map((subId) => {
+          const j = latestBySub.get(subId);
+          if (!j) return null;
+          return {
+            submissionId: subId,
+            teamId: teamBySub.get(subId),
+            judgementTypeId: j.verdict,
+            maxRunTimeSec: j.maxRunTimeMs !== null ? j.maxRunTimeMs / 1000 : null,
+            valid: true,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      teamImpact = analyzeTimeLimitImpact(relevant, proposedTimeLimitMs / 1000, {
+        oldTimeLimitSec: problem.timeLimitMs / 1000,
+      });
+    } catch {
+      teamImpact = null;
+    }
+  }
+
+  return { ok: true, data: { teamImpact, modelCheck } };
+}
+
+export async function saveModelSolutionAction(slug: string, formData: FormData): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const problemId = String(formData.get("problemId") ?? "");
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+
+  // Verify problem belongs to this contest (prevents cross-contest IDOR).
+  const [problem] = await db
+    .select({ id: icpcProblems.id })
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found in this contest." };
+
+  const name = String(formData.get("name") ?? "").trim();
+  const rawLang = String(formData.get("language") ?? "cpp").trim();
+  const rawVerdict = String(formData.get("expectedVerdict") ?? "AC").trim();
+  const sourceCode = String(formData.get("sourceCode") ?? "");
+
+  if (!ALLOWED_LANGUAGES.has(rawLang as "cpp" | "java" | "python")) {
+    return { ok: false, error: "Invalid language." };
+  }
+  if (!ALLOWED_VERDICTS.has(rawVerdict as "AC" | "TLE" | "WA" | "MLE" | "RTE")) {
+    return { ok: false, error: "Invalid expected verdict." };
+  }
+  if (!name || !sourceCode.trim()) {
+    return { ok: false, error: "Solution name and source code are required." };
+  }
+
+  await db.insert(icpcProblemSolutions).values({
+    problemId: problem.id,
+    name,
+    language: rawLang as "cpp" | "java" | "python",
+    expectedVerdict: rawVerdict as "AC" | "TLE" | "WA" | "MLE" | "RTE",
+    sourceCode,
+    createdBy: user.id,
+  });
+
+  revalidatePath(`/icpc/${slug}/admin`);
+  return { ok: true, message: `Added model solution ${name} (${rawVerdict}).` };
+}
+
+export async function deleteIcpcProblemAction(slug: string, problemId: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+
+  const [problem] = await db
+    .select()
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found in this contest." };
+
+  const dj = getDomjudgeClient();
+  if (dj && contest.domjudgeContestId && problem.domjudgeProblemId) {
+    try {
+      await dj.unlinkProblem(contest.domjudgeContestId, problem.domjudgeProblemId);
+    } catch (err) {
+      if (!(err instanceof DomjudgeApiError && err.status === 404)) {
+        console.error("[icpc] unlinkProblem failed:", err);
+        const statusHint = err instanceof DomjudgeApiError ? ` (HTTP ${err.status})` : "";
+        return {
+          ok: false,
+          error: `DOMjudge refused to unlink problem${statusHint}.`,
+        };
+      }
+    }
+  }
+
+  await db
+    .delete(icpcProblems)
+    .where(and(eq(icpcProblems.id, problem.id), eq(icpcProblems.contestId, contest.id)));
+  await deleteProblemStorageDir(contest.id, problem.id);
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/balloons`);
+  revalidatePath(`/icpc/${slug}/judge`);
+  return { ok: true, message: `Removed Problem ${problem.letter} (${problem.title}).` };
+}
+
+export async function resyncIcpcProblemAction(slug: string, problemId: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return { ok: false, error: "DOMjudge is not configured or contest is not linked." };
+  }
+
+  const [problem] = await db
+    .select()
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found in this contest." };
+
+  const cachedZip = await readProblemZip(contest.id, problem.id);
+  if (!cachedZip) {
+    return { ok: false, error: "No cached problem ZIP found on disk. Re-upload or re-pull from Polygon." };
+  }
+
+  try {
+    const externalId = domjudgeProblemExternalId(
+      contest.domjudgeContestId,
+      problem.letter,
+      problem.domjudgeProblemId,
+    );
+    const uploaded = await dj.uploadProblemZip(contest.domjudgeContestId, cachedZip, {
+      problemId: problem.domjudgeProblemId ?? undefined,
+      filename: `${externalId}.zip`,
+    });
+    const nextDjId = uploaded.problem_id || problem.domjudgeProblemId;
+    await db
+      .update(icpcProblems)
+      .set({ domjudgeProblemId: nextDjId, updatedAt: new Date() })
+      .where(eq(icpcProblems.id, problem.id));
+
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}`);
+    return { ok: true, message: `Re-synced Problem ${problem.letter} to DOMjudge (ID: ${nextDjId ?? "linked"}).` };
+  } catch (err) {
+    console.error("[icpc] resyncIcpcProblemAction failed:", err);
+    const statusHint = err instanceof DomjudgeApiError ? ` (HTTP ${err.status})` : "";
+    return { ok: false, error: `Failed to sync problem to DOMjudge${statusHint}.` };
+  }
+}
+
+const MODEL_LANG_MAP: Record<"cpp" | "java" | "python", { domjudgeLang: string; ext: string }> = {
+  cpp: { domjudgeLang: "cpp", ext: "cpp" },
+  java: { domjudgeLang: "java", ext: "java" },
+  python: { domjudgeLang: "python3", ext: "py" },
+};
+
+const JURY_VERIFY_TEAM_NAME = "PXL Jury Verification";
+
+function modelSolutionFilename(name: string, language: "cpp" | "java" | "python", sourceCode: string): string {
+  const ext = MODEL_LANG_MAP[language]?.ext ?? "cpp";
+  if (language === "java") {
+    const m = sourceCode.match(/\bpublic\s+(?:final\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\b/);
+    if (m?.[1]) return `${m[1]}.java`;
+    return "Main.java";
+  }
+  const baseName = name.replace(/^.+[/\\]/, "").replace(/[^a-zA-Z0-9._-]+/g, "_") || "solution";
+  return baseName.endsWith(`.${ext}`) ? baseName : `${baseName}.${ext}`;
+}
+
+async function resolveOrCreateJuryTeamId(
+  dj: NonNullable<ReturnType<typeof getDomjudgeClient>>,
+  djContestId: string,
+): Promise<string> {
+  const [teams, groups] = await Promise.all([
+    dj.listTeams(djContestId),
+    dj.listGroups(djContestId),
+  ]);
+  const hiddenGroupIds = new Set(groups.filter((g) => g.hidden).map((g) => g.id));
+  const existing = teams.find(
+    (t) =>
+      (t.name === JURY_VERIFY_TEAM_NAME ||
+        t.display_name === JURY_VERIFY_TEAM_NAME ||
+        /^(domjudge|jury|system)$/i.test(t.name.trim())) &&
+      (t.group_ids ?? []).some((gid) => hiddenGroupIds.has(gid)),
+  );
+  if (existing) return existing.id;
+
+  const hiddenGroup =
+    groups.find((g) => g.hidden && /system|jury|observer/i.test(g.name)) ??
+    groups.find((g) => g.hidden);
+  if (!hiddenGroup) {
+    throw new Error(
+      "No hidden System/Jury group found in DOMjudge. Refusing to create a visible verification team on the public scoreboard.",
+    );
+  }
+  const created = await dj.upsertTeam(djContestId, {
+    id: "pxl-jury-verify",
+    name: JURY_VERIFY_TEAM_NAME,
+    display_name: JURY_VERIFY_TEAM_NAME,
+    group_ids: [hiddenGroup.id],
+  });
+  return created.id;
+}
+
+type ModelSolutionRunItem = {
+  sol: typeof icpcProblemSolutions.$inferSelect;
+  problemLetter: string;
+  domjudgeProblemId: string;
+};
+
+async function executeModelSolutionsBatch(opts: {
+  slug: string;
+  dj: NonNullable<ReturnType<typeof getDomjudgeClient>>;
+  djContestId: string;
+  items: ModelSolutionRunItem[];
+  heading: string;
+  pollCapMs: number;
+  unsyncedLetters?: string[];
+}): Promise<ActionResult> {
+  const { slug, dj, djContestId, items, heading, pollCapMs, unsyncedLetters = [] } = opts;
+
+  let juryTeamId: string;
+  try {
+    juryTeamId = await resolveOrCreateJuryTeamId(dj, djContestId);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not resolve hidden jury team in DOMjudge.",
+    };
+  }
+
+  // Clear stale cached verdicts before submitting fresh verification runs.
+  await db
+    .update(icpcProblemSolutions)
+    .set({ lastVerdict: null, lastMaxRuntimeMs: null })
+    .where(inArray(icpcProblemSolutions.id, items.map((r) => r.sol.id)));
+
+  // Submit in bounded chunks of 6 to avoid flooding DOMjudge with unbounded concurrent POSTs.
+  const submitted: Array<{ item: ModelSolutionRunItem; submissionId: string }> = [];
+  const submitErrors: string[] = [];
+  const CHUNK_SIZE = 6;
+  for (let start = 0; start < items.length; start += CHUNK_SIZE) {
+    const chunk = items.slice(start, start + CHUNK_SIZE);
+    const results = await Promise.allSettled(
+      chunk.map(async (item) => {
+        const langInfo = MODEL_LANG_MAP[item.sol.language] ?? MODEL_LANG_MAP.cpp;
+        const filename = modelSolutionFilename(item.sol.name, item.sol.language, item.sol.sourceCode);
+        const sub = await dj.submitSolution(djContestId, {
+          problemId: item.domjudgeProblemId,
+          languageId: langInfo.domjudgeLang,
+          code: item.sol.sourceCode,
+          filename,
+          teamId: juryTeamId,
+        });
+        return { item, submissionId: sub.id };
+      }),
+    );
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      if (r.status === "fulfilled") {
+        submitted.push(r.value);
+      } else {
+        const statusHint = r.reason instanceof DomjudgeApiError ? `HTTP ${r.reason.status}` : "rejected";
+        submitErrors.push(`${chunk[i].problemLetter}/${chunk[i].sol.name} (${statusHint})`);
+      }
+    }
+  }
+
+  if (submitted.length === 0) {
+    revalidatePath(`/icpc/${slug}/admin`);
+    return { ok: false, error: `DOMjudge rejected all model solutions (${submitErrors.join(", ")}).` };
+  }
+
+  // Poll until all submitted solutions finish judging (1 bulk call when > 3 pending, else per-sub).
+  const pendingIds = new Set(submitted.map((x) => x.submissionId));
+  const resolvedBySub = new Map<string, { verdict: string; maxRunTimeMs: number | null }>();
+  const deadlineMs = Date.now() + pollCapMs;
+
+  while (pendingIds.size > 0 && Date.now() < deadlineMs) {
+    await new Promise((r) => setTimeout(r, 1200));
+    if (pendingIds.size > 3) {
+      try {
+        const allJudgements = await dj.listJudgements(djContestId);
+        const latestBySub = latestJudgementsBySubmission(allJudgements);
+        for (const sid of Array.from(pendingIds)) {
+          const latest = latestBySub.get(sid);
+          if (latest && latest.verdict !== "PENDING") {
+            resolvedBySub.set(sid, { verdict: latest.verdict, maxRunTimeMs: latest.maxRunTimeMs });
+            pendingIds.delete(sid);
+          }
+        }
+      } catch {
+        // Retry on next tick until deadline
+      }
+    } else {
+      const batch = Array.from(pendingIds);
+      const results = await Promise.allSettled(
+        batch.map((sid) => dj.listJudgementsForSubmission(djContestId, sid)),
+      );
+      for (let i = 0; i < batch.length; i++) {
+        const r = results[i];
+        if (r.status !== "fulfilled") continue;
+        const latest = latestJudgementsBySubmission(r.value).get(batch[i]);
+        if (latest && latest.verdict !== "PENDING") {
+          resolvedBySub.set(batch[i], { verdict: latest.verdict, maxRunTimeMs: latest.maxRunTimeMs });
+          pendingIds.delete(batch[i]);
+        }
+      }
+    }
+  }
+
+  let matched = 0;
+  let mismatched = 0;
+  let stillPending = 0;
+  const dbUpdates: Array<Promise<unknown>> = [];
+
+  for (const { item, submissionId } of submitted) {
+    const j = resolvedBySub.get(submissionId);
+    if (j) {
+      dbUpdates.push(
+        db
+          .update(icpcProblemSolutions)
+          .set({ lastVerdict: j.verdict, lastMaxRuntimeMs: j.maxRunTimeMs })
+          .where(eq(icpcProblemSolutions.id, item.sol.id)),
+      );
+      if (j.verdict === item.sol.expectedVerdict) matched++;
+      else mismatched++;
+    } else {
+      stillPending++;
+    }
+  }
+  if (dbUpdates.length > 0) await Promise.all(dbUpdates);
+
+  revalidatePath(`/icpc/${slug}/admin`);
+  const parts = [heading.replace("{count}", String(submitted.length))];
+  if (matched > 0) parts.push(`${matched} matched`);
+  if (mismatched > 0) parts.push(`${mismatched} MISMATCHED`);
+  if (stillPending > 0) parts.push(`${stillPending} still judging (re-run in a moment)`);
+  if (unsyncedLetters.length > 0) parts.push(`skipped unsynced ${unsyncedLetters.join(", ")}`);
+  if (submitErrors.length > 0) parts.push(`${submitErrors.length} failed to submit`);
+  const summary = parts.join(" · ");
+
+  if (mismatched === 0 && stillPending === 0 && submitErrors.length === 0 && unsyncedLetters.length === 0) {
+    return { ok: true, message: summary };
+  }
+  return { ok: false, error: summary };
+}
+
+export async function runModelSolutionsAction(slug: string, problemId: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return { ok: false, error: "DOMjudge is not configured or contest is not linked." };
+  }
+
+  const [problem] = await db
+    .select()
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found in this contest." };
+  if (!problem.domjudgeProblemId) {
+    return { ok: false, error: `Problem ${problem.letter} is not synced to DOMjudge yet. Click Re-Sync first.` };
+  }
+
+  const solutions = await db
+    .select()
+    .from(icpcProblemSolutions)
+    .where(eq(icpcProblemSolutions.problemId, problem.id));
+  if (solutions.length === 0) {
+    return { ok: false, error: "No model solutions saved for this problem yet." };
+  }
+
+  return executeModelSolutionsBatch({
+    slug,
+    dj,
+    djContestId: contest.domjudgeContestId,
+    items: solutions.map((sol) => ({
+      sol,
+      problemLetter: problem.letter,
+      domjudgeProblemId: problem.domjudgeProblemId!,
+    })),
+    heading: `Submitted {count} model solution(s) for Problem ${problem.letter}:`,
+    pollCapMs: 12_000,
+  });
+}
+
+/**
+ * Submit and verify all attached model solutions across all DOMjudge-synced problems in a contest
+ * in a single click (under the hidden jury team).
+ */
+export async function runAllModelSolutionsAction(slug: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return { ok: false, error: "DOMjudge is not configured or contest is not linked." };
+  }
+
+  const problems = await db
+    .select()
+    .from(icpcProblems)
+    .where(eq(icpcProblems.contestId, contest.id));
+  if (problems.length === 0) {
+    return { ok: false, error: "No problems imported for this contest yet." };
+  }
+
+  const problemById = new Map(problems.map((p) => [p.id, p]));
+  const allSolutions = await db
+    .select()
+    .from(icpcProblemSolutions)
+    .where(inArray(icpcProblemSolutions.problemId, problems.map((p) => p.id)));
+  if (allSolutions.length === 0) {
+    return { ok: false, error: "No model solutions attached to any problem yet." };
+  }
+
+  const unsyncedLetters = new Set<string>();
+  const items: ModelSolutionRunItem[] = [];
+  const runnableProblemIds = new Set<string>();
+  for (const sol of allSolutions) {
+    const p = problemById.get(sol.problemId);
+    if (!p) continue;
+    if (!p.domjudgeProblemId) {
+      unsyncedLetters.add(p.letter);
+      continue;
+    }
+    runnableProblemIds.add(p.id);
+    items.push({ sol, problemLetter: p.letter, domjudgeProblemId: p.domjudgeProblemId });
+  }
+
+  if (items.length === 0) {
+    const list = Array.from(unsyncedLetters).sort().join(", ");
+    return {
+      ok: false,
+      error: `None of the problems with model solutions (${list}) are synced to DOMjudge yet. Sync them first.`,
+    };
+  }
+
+  return executeModelSolutionsBatch({
+    slug,
+    dj,
+    djContestId: contest.domjudgeContestId,
+    items,
+    heading: `Submitted {count} model solution(s) across ${runnableProblemIds.size} problem(s):`,
+    pollCapMs: 20_000,
+    unsyncedLetters: Array.from(unsyncedLetters).sort(),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Team Automation: Forms Import, CSV/Bulk Generate, Walk-In & DOMjudge Sync
+// ---------------------------------------------------------------------------
+
+async function resolveDefaultDomjudgeGroupIds(
+  dj: NonNullable<ReturnType<typeof getDomjudgeClient>>,
+  djContestId: string,
+): Promise<string[] | undefined> {
+  try {
+    const groups = await dj.listGroups(djContestId);
+    const participants =
+      groups.find((g) => /participant/i.test(g.name) && !g.hidden) ??
+      groups.find((g) => !g.hidden) ??
+      groups[0];
+    return participants ? [participants.id] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function insertTeamDrafts(
+  contestId: string,
+  drafts: ImportedTeamDraft[],
+  opts: { usernameMode: "slug" | "prefix"; prefix?: string; labSpecText?: string },
+): Promise<{ createdCount: number; linkedUserCount: number; firstTeamId?: string }> {
+  if (drafts.length > MAX_IMPORT_TEAMS) {
+    throw new Error(`Cannot import more than ${MAX_IMPORT_TEAMS} teams at once.`);
+  }
+
+  const existingTeams = await db
+    .select({ loginUsername: icpcTeams.loginUsername, lab: icpcTeams.lab, seat: icpcTeams.seat })
+    .from(icpcTeams)
+    .where(eq(icpcTeams.contestId, contestId));
+  const taken = new Set(existingTeams.map((t) => t.loginUsername));
+  const occupied = new Set(
+    existingTeams.filter((t) => t.lab && t.seat).map((t) => `${t.lab}::${t.seat}`),
+  );
+  const occupiedNormalized = new Set(
+    existingTeams
+      .filter((t) => t.lab && t.seat)
+      .map((t) => `${normalizeSeatKey(t.lab)}::${normalizeSeatKey(t.seat)}`),
+  );
+
+  const trimmedSpec = opts.labSpecText?.trim() ?? "";
+  let autoSeats: Array<{ lab: string; seat: string } | null | undefined> = [];
+  if (trimmedSpec) {
+    const labs = parseLabCapacities(trimmedSpec);
+    autoSeats = labs.length > 0 ? assignLabSeats(drafts.length, labs, "PC-", occupied) : [];
+  } else {
+    // Auto-reuse saved visual lab blueprints when no explicit lab spec was provided.
+    try {
+      const rawBp = await getKv(labBlueprintsKvKey(contestId));
+      const blueprints = parseLabBlueprints(rawBp);
+      if (blueprints.length > 0) {
+        const freeSlots: Array<{ lab: string; seat: string }> = [];
+        for (const lab of blueprints) {
+          const isFloorplan = Boolean(lab.floorPlanDataUrl);
+          const seats = getActiveBlueprintSeats(lab)
+            .filter((s) => s.kind === "seat" && !s.blocked)
+            .sort((a, b) =>
+              isFloorplan
+                ? Math.floor((a.yPct ?? 0) / 5) - Math.floor((b.yPct ?? 0) / 5) || (a.xPct ?? 0) - (b.xPct ?? 0)
+                : a.row - b.row || a.col - b.col,
+            );
+          const labKey = normalizeSeatKey(lab.name);
+          for (const s of seats) {
+            const key = `${labKey}::${normalizeSeatKey(s.label)}`;
+            if (!occupiedNormalized.has(key)) {
+              occupiedNormalized.add(key);
+              freeSlots.push({ lab: lab.name, seat: s.label });
+            }
+          }
+        }
+        autoSeats = freeSlots.slice(0, drafts.length);
+      }
+    } catch {
+      autoSeats = [];
+    }
+  }
+
+  // Look up existing Arena users (non-banned, non-ephemeral test) and already-linked contest users in parallel.
+  const directUserIds = Array.from(
+    new Set(
+      drafts
+        .flatMap((d) => d.members.map((m) => m.userId))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+  const allEmails = Array.from(
+    new Set(
+      drafts
+        .flatMap((d) => d.members.map((m) => m.email?.toLowerCase()))
+        .filter((e): e is string => Boolean(e)),
+    ),
+  );
+  const allStudentIds = Array.from(
+    new Set(
+      drafts
+        .flatMap((d) => d.members.map((m) => m.studentId))
+        .filter((sid): sid is string => Boolean(sid && /^\d{7,10}$/.test(sid))),
+    ),
+  );
+
+  const activeUserFilter = and(eq(users.banned, false), isNull(users.testExpiresAt));
+  const [existingLinkedRows, validDirectUsers, matchedByEmail, matchedBySid] = await Promise.all([
+    db
+      .select({ userId: icpcTeamMembers.userId })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeams.contestId, contestId), isNotNull(icpcTeamMembers.userId))),
+    directUserIds.length > 0
+      ? db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(activeUserFilter, inArray(users.id, directUserIds)))
+      : Promise.resolve([]),
+    allEmails.length > 0
+      ? db
+          .select({ id: users.id, email: users.email })
+          .from(users)
+          .where(and(activeUserFilter, inArray(sql`lower(${users.email})`, allEmails)))
+          .orderBy(asc(users.createdAt))
+      : Promise.resolve([]),
+    allStudentIds.length > 0
+      ? db
+          .select({ id: users.id, email: users.email })
+          .from(users)
+          .where(
+            and(
+              activeUserFilter,
+              ilike(users.email, "%@std.psut.edu.jo"),
+              sql`coalesce(
+                substring(lower(${users.email}) from '(?:^|[^0-9])(20[0-9]{6})(?:[^0-9]|@)'),
+                substring(lower(${users.email}) from '(?:^|[^0-9])([0-9]{7,10})(?:[^0-9]|@)')
+              ) in (${sql.join(
+                allStudentIds.map((sid) => sql`${sid}`),
+                sql`, `,
+              )})`,
+            ),
+          )
+          .orderBy(asc(users.createdAt))
+      : Promise.resolve([]),
+  ]);
+
+  const validDirectUserIds = new Set(validDirectUsers.map((u) => u.id));
+  const userIdByEmail = new Map<string, string>();
+  for (const u of matchedByEmail) {
+    const key = u.email.toLowerCase();
+    if (!userIdByEmail.has(key)) userIdByEmail.set(key, u.id);
+  }
+  const wantedSidSet = new Set(allStudentIds);
+  const userBySid = new Map<string, { id: string; email: string }>();
+  for (const u of matchedBySid) {
+    const sid = extractStudentIdFromEmail(u.email);
+    if (sid && wantedSidSet.has(sid) && !userBySid.has(sid)) {
+      userBySid.set(sid, u);
+    }
+  }
+
+  // Prevent linking the same Arena user to multiple teams in the same contest,
+  // prioritizing verified form submitters (m.userId) over untrusted typed Student IDs/emails.
+  const claimedUserIds = new Set(
+    existingLinkedRows.map((r) => r.userId).filter((id): id is string => Boolean(id)),
+  );
+  const reservedSubmitterIds = new Set<string>();
+  for (const d of drafts) {
+    for (const m of d.members) {
+      if (m.userId && validDirectUserIds.has(m.userId) && !claimedUserIds.has(m.userId)) {
+        reservedSubmitterIds.add(m.userId);
+      }
+    }
+  }
+
+  // Pre-compute usernames synchronously, then hash passcodes in bounded batches so large imports never OOM scrypt.
+  let seq = existingTeams.length + 1;
+  const staged = drafts.map((d, i) => {
+    const loginUsername =
+      opts.usernameMode === "slug"
+        ? slugifyTeamUsername(d.name, taken)
+        : generateSequentialUsername(opts.prefix || "team", seq++, taken);
+    const passcode = generateHumanPasscode();
+    return { draft: d, loginUsername, passcode, assigned: autoSeats[i] };
+  });
+
+  const HASH_CONCURRENCY = 8;
+  const prepared: Array<{
+    draft: ImportedTeamDraft;
+    row: typeof icpcTeams.$inferInsert;
+  }> = [];
+  for (let i = 0; i < staged.length; i += HASH_CONCURRENCY) {
+    const slice = staged.slice(i, i + HASH_CONCURRENCY);
+    const batch = await Promise.all(
+      slice.map(async ({ draft: d, loginUsername, passcode, assigned }) => {
+        const passcodeHash = await hashPasscode(passcode);
+        return {
+          draft: d,
+          row: {
+            contestId,
+            name: d.name,
+            affiliation: d.affiliation,
+            category: d.category,
+            lab: d.lab ?? assigned?.lab ?? null,
+            seat: d.seat ?? assigned?.seat ?? null,
+            loginUsername,
+            passcodeHash,
+            passcodeEncrypted: encryptPasscode(passcode),
+            sourceResponseId: d.sourceResponseId ?? null,
+          },
+        };
+      }),
+    );
+    prepared.push(...batch);
+  }
+
+  let linkedUserCount = 0;
+  const firstTeamId = await db.transaction(async (tx) => {
+    const inserted = await tx
+      .insert(icpcTeams)
+      .values(prepared.map((p) => p.row))
+      .returning({ id: icpcTeams.id });
+
+    const memberRows = inserted.flatMap((team, idx) =>
+      prepared[idx].draft.members.map((m) => {
+        const emailLower = m.email?.toLowerCase() ?? null;
+        const sidMatch = m.studentId ? userBySid.get(m.studentId) : undefined;
+        const verifiedDirect = m.userId && validDirectUserIds.has(m.userId) ? m.userId : null;
+        const candidateUserId =
+          verifiedDirect ?? (emailLower ? userIdByEmail.get(emailLower) : undefined) ?? sidMatch?.id ?? null;
+
+        let resolvedUserId: string | null = null;
+        if (candidateUserId && !claimedUserIds.has(candidateUserId)) {
+          // Do not let an untrusted typed Student ID/email steal a userId reserved for a verified form submitter.
+          if (verifiedDirect === candidateUserId || !reservedSubmitterIds.has(candidateUserId)) {
+            resolvedUserId = candidateUserId;
+            claimedUserIds.add(candidateUserId);
+            linkedUserCount++;
+          }
+        }
+
+        const resolvedEmail = emailLower ?? sidMatch?.email.toLowerCase() ?? null;
+        const resolvedSid = m.studentId ?? extractStudentIdFromEmail(resolvedEmail);
+        return {
+          teamId: team.id,
+          userId: resolvedUserId,
+          displayName: m.displayName,
+          email: resolvedEmail,
+          studentId: resolvedSid,
+        };
+      }),
+    );
+    if (memberRows.length > 0) {
+      await tx.insert(icpcTeamMembers).values(memberRows);
+    }
+    return inserted[0]?.id;
+  });
+
+  await enrollIcpcTeamUsersInContestMode(contestId).catch(() => {});
+
+  return { createdCount: drafts.length, linkedUserCount, firstTeamId };
+}
+
+async function syncContestTeamsToDomjudgeInternal(
+  contestId: string,
+  djContestId: string,
+  onlyUnsynced = false,
+): Promise<{ synced: number; failed: number; firstError: string | null }> {
+  const dj = getDomjudgeClient();
+  if (!dj) return { synced: 0, failed: 0, firstError: null };
+
+  const teams = await db
+    .select({
+      id: icpcTeams.id,
+      name: icpcTeams.name,
+      loginUsername: icpcTeams.loginUsername,
+      domjudgeTeamId: icpcTeams.domjudgeTeamId,
+    })
+    .from(icpcTeams)
+    .where(
+      onlyUnsynced
+        ? and(eq(icpcTeams.contestId, contestId), isNull(icpcTeams.domjudgeTeamId))
+        : eq(icpcTeams.contestId, contestId),
+    );
+  if (teams.length === 0) return { synced: 0, failed: 0, firstError: null };
+
+  const groupIds = await resolveDefaultDomjudgeGroupIds(dj, djContestId);
+  const CONCURRENCY = 5;
+  let synced = 0;
+  let failed = 0;
+  let firstError: string | null = null;
+
+  for (let i = 0; i < teams.length; i += CONCURRENCY) {
+    const batch = teams.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async (t) => {
+        try {
+          const res = await dj.upsertTeam(djContestId, {
+            id: t.domjudgeTeamId ?? domjudgeTeamExternalId(t.loginUsername, t.id),
+            name: t.name,
+            display_name: t.name,
+            ...(groupIds ? { group_ids: groupIds } : {}),
+          });
+          if (res.id !== t.domjudgeTeamId) {
+            await db.update(icpcTeams).set({ domjudgeTeamId: res.id }).where(eq(icpcTeams.id, t.id));
+          }
+          synced++;
+        } catch (err) {
+          failed++;
+          if (!firstError) {
+            firstError = err instanceof Error ? err.message : "Unknown DOMjudge error";
+          }
+        }
+      }),
+    );
+    // Bail out early if the entire first batch failed (DOMjudge unreachable/misconfigured) to avoid proxy timeouts.
+    if (i === 0 && synced === 0 && failed >= batch.length) {
+      failed = teams.length;
+      break;
+    }
+  }
+
+  return { synced, failed, firstError };
+}
+
+async function autoSyncImportedTeamsNote(contestId: string, rawDjContestId: string | null): Promise<string> {
+  const djContestId = rawDjContestId?.trim() || null;
+  if (!djContestId) return "";
+  try {
+    const syncRes = await syncContestTeamsToDomjudgeInternal(contestId, djContestId, true);
+    if (syncRes.failed > 0) {
+      const errDetail = syncRes.firstError ? ` (${syncRes.firstError})` : "";
+      return ` Synced ${syncRes.synced} to DOMjudge, ${syncRes.failed} failed${errDetail} — retry Sync.`;
+    }
+    if (syncRes.synced > 0) {
+      return ` Auto-synced ${syncRes.synced} to DOMjudge.`;
+    }
+    return "";
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "DOMjudge sync error";
+    return ` Auto-sync to DOMjudge failed (${msg}) — retry Sync.`;
+  }
+}
+
+export async function importTeamsFromFormAction(slug: string, formData: FormData): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  const policy = await policyForUser(user);
+  if (!policy.can("forms.manage")) {
+    return { ok: false, error: "You need forms.manage permission to import teams from Arena forms." };
+  }
+
+  const formId = String(formData.get("formId") ?? "").trim();
+  const teamNameFieldId = String(formData.get("teamNameFieldId") ?? "").trim();
+  const affiliationFieldId = String(formData.get("affiliationFieldId") ?? "").trim() || undefined;
+  const categoryFieldId = String(formData.get("categoryFieldId") ?? "").trim() || undefined;
+  const memberNameFieldIds = [
+    String(formData.get("member1NameFieldId") ?? "").trim(),
+    String(formData.get("member2NameFieldId") ?? "").trim(),
+    String(formData.get("member3NameFieldId") ?? "").trim(),
+  ];
+  const memberStudentIdFieldIds = [
+    String(formData.get("member1StudentIdFieldId") ?? "").trim(),
+    String(formData.get("member2StudentIdFieldId") ?? "").trim(),
+    String(formData.get("member3StudentIdFieldId") ?? "").trim(),
+  ];
+  const memberEmailFieldIds = [
+    String(formData.get("member1EmailFieldId") ?? "").trim(),
+    String(formData.get("member2EmailFieldId") ?? "").trim(),
+    String(formData.get("member3EmailFieldId") ?? "").trim(),
+  ];
+
+  const usernameMode = formData.get("usernameMode") === "prefix" ? "prefix" : "slug";
+  const prefix = String(formData.get("prefix") ?? "team").trim();
+  const labSpecText = String(formData.get("labSpecText") ?? "").trim();
+
+  if (!formId || !UUID_RE.test(formId) || !teamNameFieldId) {
+    return { ok: false, error: "Select a form and the Team Name field." };
+  }
+
+  try {
+    const [activeForm] = await db
+      .select({ id: forms.id })
+      .from(forms)
+      .where(and(eq(forms.id, formId), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!activeForm) {
+      return { ok: false, error: "Selected form was deleted or not found." };
+    }
+
+    const [responses, existing] = await Promise.all([
+      loadFormResponsesForImport(formId),
+      db.select({ sourceResponseId: icpcTeams.sourceResponseId }).from(icpcTeams).where(eq(icpcTeams.contestId, contest.id)),
+    ]);
+    const already = new Set(existing.map((e) => e.sourceResponseId).filter((x): x is string => Boolean(x)));
+
+    const drafts = extractTeamsFromFormResponses(
+      responses,
+      {
+        teamNameFieldId,
+        affiliationFieldId,
+        categoryFieldId,
+        memberNameFieldIds,
+        memberStudentIdFieldIds,
+        memberEmailFieldIds,
+      },
+      already,
+    );
+    if (drafts.length === 0) {
+      return { ok: true, message: "No new active form responses to import." };
+    }
+
+    const { createdCount, linkedUserCount } = await insertTeamDrafts(contest.id, drafts, {
+      usernameMode,
+      prefix,
+      labSpecText,
+    });
+    await db.update(icpcContests).set({ sourceFormId: formId, updatedAt: new Date() }).where(eq(icpcContests.id, contest.id));
+
+    const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+    const linkedNote = linkedUserCount > 0 ? ` (${linkedUserCount} Arena account(s) linked)` : "";
+
+    invalidateIcpcCache();
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/print`);
+    return {
+      ok: true,
+      message: `Imported ${createdCount} new team(s) from active form responses${linkedNote}.${syncNote}`,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Form import failed." };
+  }
+}
+
+export async function importTeamsCsvAction(slug: string, formData: FormData): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const csvText = String(formData.get("csvText") ?? "");
+  if (csvText.length > 512_000) {
+    return { ok: false, error: "CSV payload is too large (max 512 KB)." };
+  }
+  const usernameMode = formData.get("usernameMode") === "prefix" ? "prefix" : "slug";
+  const prefix = String(formData.get("prefix") ?? "team").trim();
+  const labSpecText = String(formData.get("labSpecText") ?? "").trim();
+
+  const drafts = parseTeamsCsv(csvText);
+  if (drafts.length === 0) return { ok: false, error: "No valid teams found in CSV." };
+
+  try {
+    const { createdCount } = await insertTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
+    const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+
+    invalidateIcpcCache();
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/print`);
+    return { ok: true, message: `Created ${createdCount} team(s) with credentials.${syncNote}` };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "CSV import failed." };
+  }
+}
+
+/** 1-click Walk-In team creation for unregistered students arriving on contest day. */
+export async function createWalkInTeamAction(
+  slug: string,
+  formData: FormData,
+): Promise<ActionResult<{ teamId: string; printUrl: string }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const name = String(formData.get("name") ?? "").trim() || `Walk-In ${randomInt(100, 1000)}`;
+  const lab = String(formData.get("lab") ?? "").trim() || null;
+  const seat = String(formData.get("seat") ?? "").trim() || null;
+  const affiliation = String(formData.get("affiliation") ?? "").trim() || "PSUT";
+  const usernameMode = formData.get("usernameMode") === "prefix" ? "prefix" : "slug";
+  const rawMemberEmails = String(formData.get("memberEmails") ?? "").trim();
+  const members = rawMemberEmails
+    ? rawMemberEmails
+        .split(/[\s,;]+/)
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e.includes("@"))
+        .slice(0, 5)
+        .map((email) => ({ displayName: email.split("@")[0] || email, email }))
+    : [];
+
+  try {
+    const { firstTeamId } = await insertTeamDrafts(
+      contest.id,
+      [{ name, affiliation, category: "official", lab, seat, members }],
+      { usernameMode, prefix: "walkin-" },
+    );
+
+    const dj = getDomjudgeClient();
+    if (dj && contest.domjudgeContestId && firstTeamId) {
+      try {
+        const groupIds = await resolveDefaultDomjudgeGroupIds(dj, contest.domjudgeContestId);
+        const synced = await dj.upsertTeam(contest.domjudgeContestId, {
+          id: domjudgeTeamExternalId(name, firstTeamId),
+          name,
+          display_name: name,
+          ...(groupIds ? { group_ids: groupIds } : {}),
+        });
+        await db.update(icpcTeams).set({ domjudgeTeamId: synced.id }).where(eq(icpcTeams.id, firstTeamId));
+      } catch {
+        // Non-fatal: admin can re-sync later
+      }
+    }
+
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/print`);
+    return {
+      ok: true,
+      message: `Walk-in team "${name}" created.`,
+      data: { teamId: firstTeamId!, printUrl: `/icpc/${slug}/print?team=${firstTeamId}&autoprint=1` },
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not create walk-in team." };
+  }
+}
+
+/** Register and add a single team (with optional members, affiliation, category, lab/seat) from Admin Studio. */
+export async function registerSingleTeamAction(
+  slug: string,
+  formData: FormData,
+): Promise<ActionResult<{ teamId: string }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const name = String(formData.get("name") ?? "").trim();
+  if (!name) return { ok: false, error: "Team name is required." };
+
+  const affiliation = String(formData.get("affiliation") ?? "").trim() || null;
+  const rawCategory = String(formData.get("category") ?? "official").trim().toLowerCase();
+  const category: "official" | "unofficial" | "guest" =
+    rawCategory === "unofficial" || rawCategory === "guest" ? rawCategory : "official";
+  const lab = String(formData.get("lab") ?? "").trim() || null;
+  const seat = String(formData.get("seat") ?? "").trim() || null;
+  const usernameMode = formData.get("usernameMode") === "prefix" ? "prefix" : "slug";
+  const prefix = String(formData.get("prefix") ?? "team").trim() || "team";
+
+  const members: Array<{ displayName: string; email: string | null }> = [];
+  for (let i = 1; i <= 3; i++) {
+    const mName = String(formData.get(`member${i}Name`) ?? "").trim();
+    const mEmail = String(formData.get(`member${i}Email`) ?? "").trim().toLowerCase() || null;
+    if (mName || mEmail) {
+      members.push({ displayName: mName || mEmail || `Member ${i}`, email: mEmail });
+    }
+  }
+
+  try {
+    const { firstTeamId } = await insertTeamDrafts(
+      contest.id,
+      [{ name, affiliation, category, lab, seat, members }],
+      { usernameMode, prefix },
+    );
+
+    let syncedDj = false;
+    const dj = getDomjudgeClient();
+    if (dj && contest.domjudgeContestId && firstTeamId) {
+      try {
+        const groupIds = await resolveDefaultDomjudgeGroupIds(dj, contest.domjudgeContestId);
+        const synced = await dj.upsertTeam(contest.domjudgeContestId, {
+          id: domjudgeTeamExternalId(name, firstTeamId),
+          name,
+          display_name: name,
+          ...(groupIds ? { group_ids: groupIds } : {}),
+        });
+        await db.update(icpcTeams).set({ domjudgeTeamId: synced.id }).where(eq(icpcTeams.id, firstTeamId));
+        syncedDj = true;
+      } catch {
+        // Non-fatal: admin can re-sync later
+      }
+    }
+
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/print`);
+    return {
+      ok: true,
+      message: `Team "${name}" registered${syncedDj ? " & synced to DOMjudge" : ""}.`,
+      data: { teamId: firstTeamId! },
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not register team." };
+  }
+}
+
+export async function updateTeamSeatAction(
+  slug: string,
+  teamId: string,
+  lab: string | null,
+  seat: string | null,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.balloons.manage"], contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!UUID_RE.test(teamId)) return { ok: false, error: "Invalid team ID." };
+
+  await db
+    .update(icpcTeams)
+    .set({ lab: lab?.trim() || null, seat: seat?.trim() || null })
+    .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)));
+
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/print`);
+  return { ok: true, message: "Seat updated." };
+}
+
+export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj) {
+    return { ok: false, error: describeDomjudgeConfigError() };
+  }
+  const djContestId = contest.domjudgeContestId?.trim() || null;
+  if (!djContestId) {
+    return {
+      ok: false,
+      error: "This contest has no DOMjudge Contest ID linked yet. Open Overview → DOMjudge Contest ID to enter one or click “+ CREATE IN DOMJUDGE”.",
+    };
+  }
+
+  const { synced, failed, firstError } = await syncContestTeamsToDomjudgeInternal(contest.id, djContestId, false);
+  if (synced === 0 && failed === 0) {
+    return { ok: true, message: "No teams to sync." };
+  }
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  if (failed > 0) {
+    return {
+      ok: false,
+      error: `Synced ${synced} team(s), but ${failed} failed${firstError ? ` (${firstError})` : ""}. Check DOMjudge connectivity and retry.`,
+    };
+  }
+  return { ok: true, message: `Synced ${synced} team(s) to DOMjudge.` };
+}
+
+export async function deleteIcpcTeamAction(slug: string, teamId: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!UUID_RE.test(teamId)) return { ok: false, error: "Invalid team ID." };
+
+  const deleted = await db
+    .delete(icpcTeams)
+    .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)))
+    .returning({ id: icpcTeams.id, name: icpcTeams.name, domjudgeTeamId: icpcTeams.domjudgeTeamId });
+  if (deleted.length === 0) return { ok: false, error: "Team not found in this contest." };
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/print`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  const djNote = deleted[0].domjudgeTeamId
+    ? " (DOMjudge's API does not expose team deletion, so existing DOMjudge records remain archived.)"
+    : "";
+  return { ok: true, message: `Deleted team "${deleted[0].name}" from Arena.${djNote}` };
+}
+
+export async function updateIcpcUpsolvingPolicyAction(
+  slug: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const enabled = formData.get("upsolvingEnabled") === "on" || formData.get("upsolvingEnabled") === "true";
+  const codeforcesUrl = String(formData.get("upsolvingCodeforcesUrl") ?? "");
+  const note = String(formData.get("upsolvingNote") ?? "");
+
+  const validated = validateUpsolvingPolicy({ enabled, codeforcesUrl, note });
+  if (!validated.ok) return { ok: false, error: validated.error };
+
+  await setKv(upsolvingPolicyKvKey(contest.id), JSON.stringify(validated.policy));
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  return {
+    ok: true,
+    message: validated.policy.enabled
+      ? "Post-contest upsolving mode saved (problems stay open for practice after contest end)."
+      : "Post-contest upsolving settings saved (disabled).",
+  };
+}
+
+export async function updateIcpcCeremonyConfigAction(
+  slug: string,
+  input: IcpcCeremonyConfig,
+): Promise<ActionResult<{ config: IcpcCeremonyConfig }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const validated = validateCeremonyConfig(input);
+  if (!validated.ok) return { ok: false, error: validated.error };
+
+  await setKv(ceremonyConfigKvKey(contest.id), JSON.stringify(validated.config));
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/resolver`);
+  return {
+    ok: true,
+    message: "Ceremony awards, medals & special prize slides saved.",
+    data: { config: validated.config },
+  };
+}

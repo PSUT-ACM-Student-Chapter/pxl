@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Avatar } from "@/components/Avatar";
 import { fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
+import { UndoForm } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import { MEMBER_STATUSES, type MemberStatus, memberKindsWithUsage, memberStatusCounts, searchMembers } from "@/lib/admin";
 import { pct } from "@/lib/analytics-math";
@@ -301,9 +302,17 @@ export async function Members({ me, canEditRoles = true, q, kind, status, page }
   );
 }
 
+const REVERSE_MEMBER_ACTION: Record<string, { reverse: string; message: string; label: string }> = {
+  hide: { reverse: "unhide", message: "Member hidden from leaderboards.", label: "UNHIDE" },
+  unhide: { reverse: "hide", message: "Member visible on leaderboards.", label: "HIDE" },
+  ban: { reverse: "unban", message: "Member banned.", label: "UNBAN" },
+  unban: { reverse: "ban", message: "Member unbanned.", label: "BAN" },
+};
+
 function MemberAction({ id, action, label, confirm, danger = false }: { id: string; action: string; label: string; confirm?: string; danger?: boolean }) {
-  return (
-    <form action={updateMember}>
+  const rev = REVERSE_MEMBER_ACTION[action];
+  const inner = (
+    <>
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="action" value={action} />
       {confirm ? (
@@ -313,6 +322,22 @@ function MemberAction({ id, action, label, confirm, danger = false }: { id: stri
       ) : (
         <button className={`chip ${danger ? "chip-danger" : ""}`}>{label}</button>
       )}
-    </form>
+    </>
   );
+
+  if (rev) {
+    return (
+      <UndoForm
+        action={updateMember}
+        undoAction={updateMember}
+        undoFields={{ id, action: rev.reverse }}
+        undoMessage={rev.message}
+        undoLabel={rev.label}
+      >
+        {inner}
+      </UndoForm>
+    );
+  }
+
+  return <form action={updateMember}>{inner}</form>;
 }

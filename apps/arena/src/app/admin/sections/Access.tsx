@@ -2,6 +2,7 @@ import Link from "next/link";
 import { CopyButton } from "@/components/CopyButton";
 import { dateTimeFmt, fullDateFmt } from "@/components/format";
 import { PaginationLinks } from "@/components/PaginationLinks";
+import { UndoForm } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import { allowlistEntries, memberKindsWithUsage } from "@/lib/admin";
 import { baseUrl } from "@/lib/base-url";
@@ -99,11 +100,17 @@ export async function Access({ kind, page = 1 }: { kind: string; page?: number }
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       <CopyButton text={url} label="COPY LINK" />
-                      <form action={toggleAllowlistInvite}>
+                      <UndoForm
+                        action={toggleAllowlistInvite}
+                        undoAction={toggleAllowlistInvite}
+                        undoFields={{ id: inv.id, revoke: inv.revokedAt ? "1" : "0" }}
+                        undoMessage={inv.revokedAt ? `Reactivated invite "${inv.label}".` : `Revoked invite "${inv.label}".`}
+                        undoLabel={inv.revokedAt ? "REVOKE" : "REACTIVATE"}
+                      >
                         <input type="hidden" name="id" value={inv.id} />
                         <input type="hidden" name="revoke" value={inv.revokedAt ? "0" : "1"} />
                         <button className="chip">{inv.revokedAt ? "REACTIVATE" : "REVOKE"}</button>
-                      </form>
+                      </UndoForm>
                       <form action={deleteAllowlistInvite}>
                         <input type="hidden" name="id" value={inv.id} />
                         <ConfirmButton message={`Delete invite link "${inv.label}"? People who already joined keep their access.`}>

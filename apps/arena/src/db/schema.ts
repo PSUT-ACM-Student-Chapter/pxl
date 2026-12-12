@@ -19,10 +19,16 @@ import {
 import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
-import type { FormNudgeRecommendedSnapshot } from "../lib/form-nudge-engine";
+import type { FormNudgeRecommendedSnapshot, FormTeamMemberSnapshot } from "../lib/form-nudge-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
-import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
-import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
+import {
+  DEFAULT_IDE_CONTEST_RESTRICTIONS,
+  type IdeContestEventMeta,
+  type IdeContestRestrictions,
+  type IdeContestVerdict,
+  type ParticipantAuditSummary,
+} from "../lib/ide-contest-rules";
+import type { IdeCloudFile, IdeCloudTemplate, IdeCloudTrashItem } from "../lib/ide-workspace";
 import type { DiscordBotAndPetsDetails } from "../lib/wrapped-bot-parse";
 import type { CfYearSummary, ClubWrappedPayload, DiscordReplyPartner, PersonalWrappedPayload, WrappedEditionStatus } from "../lib/wrapped-types";
 
@@ -82,6 +88,8 @@ export const users = pgTable(
     showcase: text("showcase").array().notNull().default([]),
     // The shop's cosmetics this member wears, by slot ({ frame: "frame-gold", … }; see shop-catalog.ts).
     equipped: jsonb("equipped").$type<Record<string, string>>().notNull().default({}),
+    // Per-cat assigned outfits ({ luna: "shades", socks: "bowtie", whiskers: "random", … }).
+    catWardrobe: jsonb("cat_wardrobe").$type<Record<string, string>>().notNull().default({}),
     // Custom home-page block order and hidden blocks (null = follow the committee's global layout in kv).
     homeLayout: jsonb("home_layout").$type<{ order: string[]; hidden: string[] }>(),
     // When badges were last evaluated (null = never: first unlocks are recorded quietly).
@@ -544,6 +552,25 @@ export const purchases = pgTable(
   (t) => [uniqueIndex("purchases_user_item_idx").on(t.userId, t.itemId)],
 );
 
+/**
+ * Repeatable Cat Shop treat feedings, paid in GP (deducted from spendable GP
+ * alongside `purchases`, without ever affecting scoreboard earned GP).
+ */
+export const catFeedings = pgTable(
+  "cat_feedings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    catId: text("cat_id").notNull(),
+    treatId: text("treat_id").notNull(),
+    price: integer("price").notNull(),
+    fedAt: timestamp("fed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("cat_feedings_user_idx").on(t.userId, t.fedAt.desc())],
+);
+
 export const userBadges = pgTable(
   "user_badges",
   {
@@ -923,6 +950,8 @@ export const trackItems = pgTable(
     prepNotes: text("prep_notes"),
     // Optional PXL IDE share link or template for live follow-along sessions.
     liveCodeUrl: text("live_code_url"),
+    // Optional trainer-selected cat companion ("luna" | "whiskers" | "socks" | "mocha" | "nova") for this lecture.
+    lectureCat: text("lecture_cat"),
     // Optional link to reviews.psutacm.com for post-lecture anonymous feedback.
     reviewUrl: text("review_url"),
     // Optional cached/saved anonymous review summary for trainers.
@@ -937,12 +966,14 @@ export const trackItems = pgTable(
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     // Non-null only for sandboxed lectures/items created for or by a test account group.
     testGroupId: uuid("test_group_id"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt),
     index("track_items_lecture_idx").on(t.lectureId),
+    index("track_items_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );
 
@@ -1009,16 +1040,21 @@ export const trackProblemChecks = pgTable(
 );
 
 /** Reusable Markdown note templates created by trainers (personal or shared across all trainers). */
-export const trackTemplates = pgTable("track_templates", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  name: text("name").notNull(),
-  kind: text("kind").$type<"lecture" | "resource">().notNull().default("lecture"),
-  body: text("body").notNull(),
-  shared: boolean("shared").notNull().default(true),
-  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const trackTemplates = pgTable(
+  "track_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    kind: text("kind").$type<"lecture" | "resource">().notNull().default("lecture"),
+    body: text("body").notNull(),
+    shared: boolean("shared").notNull().default(true),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("track_templates_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`)],
+);
 
 
 
@@ -1276,8 +1312,12 @@ export const coachGoals = pgTable(
     // Ticked by hand (custom goals).
     doneAt: timestamp("done_at", { withTimezone: true }),
     blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
-  (t) => [index("coach_goals_coaching_idx").on(t.coachingId)],
+  (t) => [
+    index("coach_goals_coaching_idx").on(t.coachingId),
+    index("coach_goals_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 // The pair's learning plan (TOPICS): what the coach wants the trainee to learn, in order.
@@ -1298,9 +1338,13 @@ export const coachTopics = pgTable(
     statusBy: uuid("status_by").references(() => users.id, { onDelete: "set null" }),
     statusAt: timestamp("status_at", { withTimezone: true }),
     position: integer("position").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("coach_topics_coaching_idx").on(t.coachingId, t.position)],
+  (t) => [
+    index("coach_topics_coaching_idx").on(t.coachingId, t.position),
+    index("coach_topics_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 /** The coach's private notes on a pair (managers can read them; the trainee never does). */
@@ -1313,9 +1357,13 @@ export const coachNotes = pgTable(
       .references(() => coachings.id, { onDelete: "cascade" }),
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     body: text("body").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("coach_notes_coaching_idx").on(t.coachingId, t.createdAt)],
+  (t) => [
+    index("coach_notes_coaching_idx").on(t.coachingId, t.createdAt),
+    index("coach_notes_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 // A member's own notebook (coaching v2, phase 7): notes on a problem, general notes and one cheat sheet. Theirs across
@@ -1330,12 +1378,14 @@ export const traineeNotes = pgTable(
     kind: text("kind", { enum: ["problem", "general", "cheatsheet"] }).notNull(),
     problemKey: text("problem_key"),
     body: text("body").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex("trainee_notes_one_cheatsheet_idx").on(t.userId).where(sql`${t.kind} = 'cheatsheet'`),
     index("trainee_notes_user_idx").on(t.userId, t.updatedAt),
+    index("trainee_notes_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );
 
@@ -1367,9 +1417,13 @@ export const coachCharts = pgTable(
     by: text("by").notNull(),
     frame: text("frame").notNull(),
     position: integer("position").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("coach_charts_coaching_idx").on(t.coachingId, t.position)],
+  (t) => [
+    index("coach_charts_coaching_idx").on(t.coachingId, t.position),
+    index("coach_charts_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 // A trainee's study session on one assigned problem or one TOPICS item (coaching polish, phase 5).
@@ -1645,9 +1699,13 @@ export const hiitEditions = pgTable(
     status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
     discordChannelId: text("discord_channel_id"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("hiit_editions_status_starts_idx").on(t.status, t.startsOn)],
+  (t) => [
+    index("hiit_editions_status_starts_idx").on(t.status, t.startsOn),
+    index("hiit_editions_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 export const hiitDays = pgTable(
@@ -1670,11 +1728,13 @@ export const hiitDays = pgTable(
     note: text("note"),
     hints: jsonb("hints").$type<string[]>().notNull().default([]),
     editorial: text("editorial"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber),
+    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber).where(sql`${t.deletedAt} is null`),
     index("hiit_days_edition_day_idx").on(t.editionId, t.day),
+    index("hiit_days_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );
 
@@ -1847,6 +1907,54 @@ export const formNudges = pgTable(
 );
 
 /**
+ * Official committee-formed teams created from Form Connect.
+ * Once assigned, members are locked into this team (cannot delete their
+ * form response or leave the team, and are removed from Team Finder / Connect suggestions).
+ */
+export const formTeams = pgTable(
+  "form_teams",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    note: text("note"),
+    source: text("source", { enum: ["auto", "manual", "mixed"] }).notNull().default("manual"),
+    membersSnapshot: jsonb("members_snapshot").$type<FormTeamMemberSnapshot[]>().notNull().default([]),
+    shareEmail: boolean("share_email").notNull().default(true),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("form_teams_form_time_idx").on(t.formId, t.createdAt)],
+);
+
+/**
+ * Membership rows for official committee-formed teams.
+ * Unique on (formId, userId) so a member can belong to at most one formed team per form.
+ */
+export const formTeamMembers = pgTable(
+  "form_team_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => formTeams.id, { onDelete: "cascade" }),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("form_team_members_form_user_idx").on(t.formId, t.userId),
+    index("form_team_members_team_idx").on(t.teamId),
+  ],
+);
+
+/**
  * Intercepted side effects from ephemeral test accounts (Discord messages/DMs,
  * GitHub issues, prod-affecting admin mutations, coaching/duel actions against
  * real members). Shown in the test-mode drawer instead of touching prod.
@@ -1962,14 +2070,19 @@ export const ideContestSessions = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     title: text("title").notNull(),
     createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
-    scope: text("scope", { enum: ["global", "users", "track", "minidiv", "duel", "tournament"] }).notNull().default("users"),
+    scope: text("scope", { enum: ["global", "users", "track", "minidiv", "duel", "tournament", "icpc"] }).notNull().default("users"),
     targetUserIds: uuid("target_user_ids").array().notNull().default([]),
     targetTrackSlug: text("target_track_slug"),
     targetSemesterId: uuid("target_semester_id").references(() => semesters.id, { onDelete: "set null" }),
     targetMinidivId: uuid("target_minidiv_id").references(() => minidivs.id, { onDelete: "set null" }),
     targetDuelId: uuid("target_duel_id").references(() => duels.id, { onDelete: "set null" }),
     targetTournamentId: uuid("target_tournament_id").references(() => tournaments.id, { onDelete: "set null" }),
+    targetIcpcContestId: uuid("target_icpc_contest_id").references((): AnyPgColumn => icpcContests.id, { onDelete: "set null" }),
     strictMode: boolean("strict_mode").notNull().default(false),
+    restrictions: jsonb("restrictions")
+      .$type<IdeContestRestrictions>()
+      .notNull()
+      .default(DEFAULT_IDE_CONTEST_RESTRICTIONS),
     joinCode: text("join_code").notNull().unique(),
     status: text("status", { enum: ["active", "ended", "archived"] }).notNull().default("active"),
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1983,6 +2096,7 @@ export const ideContestSessions = pgTable(
     index("ide_contest_sessions_minidiv_idx").on(t.targetMinidivId),
     index("ide_contest_sessions_duel_idx").on(t.targetDuelId),
     index("ide_contest_sessions_tournament_idx").on(t.targetTournamentId),
+    index("ide_contest_sessions_icpc_idx").on(t.targetIcpcContestId),
   ],
 );
 
@@ -1994,8 +2108,9 @@ export const ideContestParticipants = pgTable(
       .notNull()
       .references(() => ideContestSessions.id, { onDelete: "cascade" }),
     userId: uuid("user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    icpcTeamId: uuid("icpc_team_id")
+      .references((): AnyPgColumn => icpcTeams.id, { onDelete: "cascade" }),
     clientInstanceIds: text("client_instance_ids").array().notNull().default([]),
     ipHashes: text("ip_hashes").array().notNull().default([]),
     deviceCount: integer("device_count").notNull().default(1),
@@ -2012,8 +2127,12 @@ export const ideContestParticipants = pgTable(
   },
   (t) => [
     uniqueIndex("ide_contest_participants_session_user_uidx").on(t.sessionId, t.userId),
+    uniqueIndex("ide_contest_participants_session_team_uidx")
+      .on(t.sessionId, t.icpcTeamId)
+      .where(sql`${t.icpcTeamId} IS NOT NULL`),
     index("ide_contest_participants_session_verdict_idx").on(t.sessionId, t.verdict, t.suspicionScore),
     index("ide_contest_participants_user_idx").on(t.userId),
+    index("ide_contest_participants_team_idx").on(t.icpcTeamId),
   ],
 );
 
@@ -2028,8 +2147,9 @@ export const ideContestEvents = pgTable(
       .notNull()
       .references(() => ideContestParticipants.id, { onDelete: "cascade" }),
     userId: uuid("user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    icpcTeamId: uuid("icpc_team_id")
+      .references((): AnyPgColumn => icpcTeams.id, { onDelete: "cascade" }),
     type: text("type").notNull(),
     severity: text("severity", { enum: ["info", "low", "medium", "high", "critical"] }).notNull().default("info"),
     points: integer("points").notNull().default(0),
@@ -2054,8 +2174,9 @@ export const ideContestSnapshots = pgTable(
       .notNull()
       .references(() => ideContestParticipants.id, { onDelete: "cascade" }),
     userId: uuid("user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    icpcTeamId: uuid("icpc_team_id")
+      .references((): AnyPgColumn => icpcTeams.id, { onDelete: "cascade" }),
     fileName: text("file_name").notNull(),
     language: text("language").notNull(),
     code: text("code").notNull(),
@@ -2093,6 +2214,7 @@ export const ideWorkspaces = pgTable("ide_workspaces", {
   files: jsonb("files").$type<IdeCloudFile[]>().notNull().default([]),
   folders: text("folders").array().notNull().default([]),
   templates: jsonb("templates").$type<IdeCloudTemplate[]>().notNull().default([]),
+  trash: jsonb("trash").$type<IdeCloudTrashItem[]>().notNull().default([]),
   version: integer("version").notNull().default(1),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -2110,9 +2232,14 @@ export const todoBlocks = pgTable(
     // The tasks in this block are due then; the day-before reminder keys on it.
     examAt: timestamp("exam_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("todo_blocks_user_idx").on(t.userId), index("todo_blocks_exam_idx").on(t.examAt).where(sql`${t.archivedAt} is null`)],
+  (t) => [
+    index("todo_blocks_user_idx").on(t.userId),
+    index("todo_blocks_exam_idx").on(t.examAt).where(sql`${t.archivedAt} is null`),
+    index("todo_blocks_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 /** A To-do task, in a block or loose (no block). `userId` is repeated so every query filters by owner without a join. */
@@ -2132,10 +2259,14 @@ export const todoTasks = pgTable(
     links: text("links").array().notNull().default([]),
     estimateMin: integer("estimate_min"),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     position: integer("position").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("todo_tasks_user_block_idx").on(t.userId, t.blockId, t.position)],
+  (t) => [
+    index("todo_tasks_user_block_idx").on(t.userId, t.blockId, t.position),
+    index("todo_tasks_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -2257,5 +2388,355 @@ export const wrappedSnapshots = pgTable(
   (t) => [
     primaryKey({ columns: [t.year, t.userId] }),
     index("wrapped_snapshots_year_idx").on(t.year),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// ICPC Contests (DOMjudge / CLICS-backed hosted contests)
+// ---------------------------------------------------------------------------
+
+export type IcpcBalloonRules = {
+  regularCount: number;
+  firstProblemSolveCount: number;
+  firstProblemBadge?: string;
+  firstEverSolveCount: number;
+  firstEverBadge?: string;
+};
+
+export type IcpcProblemSample = {
+  name: string;
+  input: string;
+  output: string;
+};
+
+export type IcpcAnnouncement = {
+  id: string;
+  severity: "info" | "warning" | "urgent";
+  text: string;
+  createdAt: string;
+};
+
+export const DEFAULT_ICPC_BALLOON_RULES: IcpcBalloonRules = {
+  regularCount: 1,
+  firstProblemSolveCount: 2,
+  firstProblemBadge: "First to Solve",
+  firstEverSolveCount: 3,
+  firstEverBadge: "First Blood",
+};
+
+/** Hosted ICPC-style contest backed by DOMjudge over the internal CLICS adapter. */
+export const icpcContests = pgTable(
+  "icpc_contests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    // Short memorable code for fast lab-PC login URL (/c/<shortCode>).
+    shortCode: text("short_code").notNull().unique(),
+    title: text("title").notNull(),
+    description: text("description"),
+    domjudgeContestId: text("domjudge_contest_id"),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    freezeMinutesBeforeEnd: integer("freeze_minutes_before_end").notNull().default(60),
+    isFrozen: boolean("is_frozen").notNull().default(false),
+    idePolicy: text("ide_policy", { enum: ["strict_ide", "open_ide"] }).notNull().default("strict_ide"),
+    ideRestrictions: jsonb("ide_restrictions")
+      .$type<IdeContestRestrictions>()
+      .notNull()
+      .default(DEFAULT_IDE_CONTEST_RESTRICTIONS),
+    judgingMode: text("judging_mode", { enum: ["auto", "auto_manual"] }).notNull().default("auto"),
+    blockPostAcSubmissions: boolean("block_post_ac_submissions").notNull().default(false),
+    showSubmissionDetails: boolean("show_submission_details").notNull().default(true),
+    submissionCooldownSec: integer("submission_cooldown_sec").notNull().default(10),
+    announcements: jsonb("announcements").$type<IcpcAnnouncement[]>().notNull().default([]),
+    projectorKey: text("projector_key"),
+    ideContestSessionId: uuid("ide_contest_session_id").references(() => ideContestSessions.id, { onDelete: "set null" }),
+    sourceFormId: uuid("source_form_id").references(() => forms.id, { onDelete: "set null" }),
+    balloonRules: jsonb("balloon_rules").$type<IcpcBalloonRules>().notNull().default(DEFAULT_ICPC_BALLOON_RULES),
+    status: text("status", { enum: ["draft", "scheduled", "running", "ended", "archived"] }).notNull().default("draft"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_contests_status_starts_idx").on(t.status, t.startsAt),
+    uniqueIndex("icpc_contests_domjudge_contest_id_uidx")
+      .on(t.domjudgeContestId)
+      .where(sql`${t.domjudgeContestId} IS NOT NULL`),
+  ],
+);
+
+/** Problem belonging to an ICPC contest, with cached samples and CDP package path for quick mid-contest tweaks. */
+export const icpcProblems = pgTable(
+  "icpc_problems",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    domjudgeProblemId: text("domjudge_problem_id"),
+    letter: text("letter").notNull(),
+    title: text("title").notNull(),
+    balloonColor: text("balloon_color").notNull().default("#3B82F6"),
+    balloonLabel: text("balloon_label").notNull().default("Blue"),
+    timeLimitMs: integer("time_limit_ms").notNull().default(2000),
+    memoryLimitMb: integer("memory_limit_mb").notNull().default(256),
+    statementVersion: integer("statement_version").notNull().default(1),
+    samples: jsonb("samples").$type<IcpcProblemSample[]>().notNull().default([]),
+    statementPath: text("statement_path"),
+    packagePath: text("package_path"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_problems_contest_letter_uniq").on(t.contestId, t.letter),
+    uniqueIndex("icpc_problems_contest_dj_uniq")
+      .on(t.contestId, t.domjudgeProblemId)
+      .where(sql`${t.domjudgeProblemId} IS NOT NULL`),
+    index("icpc_problems_contest_idx").on(t.contestId),
+  ],
+);
+
+/** Model / jury reference solutions per problem used for shadow verification when limits or tests change. */
+export const icpcProblemSolutions = pgTable(
+  "icpc_problem_solutions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    problemId: uuid("problem_id")
+      .notNull()
+      .references(() => icpcProblems.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    language: text("language", { enum: ["cpp", "java", "python"] }).notNull().default("cpp"),
+    sourceCode: text("source_code").notNull(),
+    expectedVerdict: text("expected_verdict", { enum: ["AC", "TLE", "WA", "MLE", "RTE"] }).notNull().default("AC"),
+    lastVerdict: text("last_verdict"),
+    lastMaxRuntimeMs: integer("last_max_runtime_ms"),
+    lastTestedAt: timestamp("last_tested_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_problem_solutions_problem_idx").on(t.problemId),
+  ],
+);
+
+/** Registered team in an ICPC contest, supporting both linked Arena accounts and standalone lab credentials. */
+export const icpcTeams = pgTable(
+  "icpc_teams",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    domjudgeTeamId: text("domjudge_team_id"),
+    name: text("name").notNull(),
+    affiliation: text("affiliation"),
+    category: text("category", { enum: ["official", "unofficial", "guest"] }).notNull().default("official"),
+    lab: text("lab"),
+    seat: text("seat"),
+    loginUsername: text("login_username").notNull(),
+    passcodeHash: text("passcode_hash").notNull(),
+    passcodeEncrypted: text("passcode_encrypted").notNull(),
+    sourceResponseId: uuid("source_response_id").references(() => formResponses.id, { onDelete: "set null" }),
+    penaltyAdjustmentMin: integer("penalty_adjustment_min").notNull().default(0),
+    isDisqualified: boolean("is_disqualified").notNull().default(false),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_teams_contest_username_uniq").on(t.contestId, t.loginUsername),
+    uniqueIndex("icpc_teams_contest_dj_uniq")
+      .on(t.contestId, t.domjudgeTeamId)
+      .where(sql`${t.domjudgeTeamId} IS NOT NULL`),
+    index("icpc_teams_contest_lab_idx").on(t.contestId, t.lab, t.seat),
+    index("icpc_teams_source_response_idx").on(t.sourceResponseId),
+  ],
+);
+
+/** Members belonging to an ICPC team (optionally linked to Arena user accounts). */
+export const icpcTeamMembers = pgTable(
+  "icpc_team_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => icpcTeams.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    displayName: text("display_name").notNull(),
+    email: text("email"),
+    studentId: text("student_id"),
+  },
+  (t) => [
+    index("icpc_team_members_team_idx").on(t.teamId),
+    index("icpc_team_members_user_idx").on(t.userId),
+    index("icpc_team_members_student_id_idx")
+      .on(t.studentId)
+      .where(sql`${t.studentId} IS NOT NULL`),
+  ],
+);
+
+/** Balloon & special-prize delivery queue with atomic claim/release/deliver state. */
+export const icpcBalloons = pgTable(
+  "icpc_balloons",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => icpcTeams.id, { onDelete: "cascade" }),
+    problemId: uuid("problem_id").references(() => icpcProblems.id, { onDelete: "set null" }),
+    domjudgeSubmissionId: text("domjudge_submission_id"),
+    solvedAt: timestamp("solved_at", { withTimezone: true }).notNull().defaultNow(),
+    isFirstSolve: boolean("is_first_solve").notNull().default(false),
+    isFirstEverSolve: boolean("is_first_ever_solve").notNull().default(false),
+    balloonCount: integer("balloon_count").notNull().default(1),
+    prizeLabel: text("prize_label"),
+    extraItems: text("extra_items"),
+    runnerNote: text("runner_note"),
+    isManual: boolean("is_manual").notNull().default(false),
+    status: text("status", { enum: ["unclaimed", "claimed", "delivered"] }).notNull().default("unclaimed"),
+    claimedBy: uuid("claimed_by").references(() => users.id, { onDelete: "set null" }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    deliveredBy: uuid("delivered_by").references(() => users.id, { onDelete: "set null" }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("icpc_balloons_auto_uniq")
+      .on(t.contestId, t.teamId, t.problemId)
+      .where(sql`${t.isManual} = false AND ${t.problemId} IS NOT NULL`),
+    uniqueIndex("icpc_balloons_first_ever_uniq")
+      .on(t.contestId)
+      .where(sql`${t.isFirstEverSolve} = true`),
+    uniqueIndex("icpc_balloons_first_problem_uniq")
+      .on(t.contestId, t.problemId)
+      .where(sql`${t.isFirstSolve} = true AND ${t.problemId} IS NOT NULL`),
+    index("icpc_balloons_contest_status_idx").on(t.contestId, t.status, t.solvedAt),
+    index("icpc_balloons_claimed_by_idx").on(t.contestId, t.claimedBy),
+  ],
+);
+
+/** Per-contest staff assignments so volunteers can act as judges or balloon runners for a single contest. */
+export const icpcStaff = pgTable(
+  "icpc_staff",
+  {
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["admin", "judge", "balloon_runner"] }).notNull(),
+    assignedBy: uuid("assigned_by").references(() => users.id, { onDelete: "set null" }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.contestId, t.userId, t.role] }),
+    index("icpc_staff_user_idx").on(t.userId),
+  ],
+);
+
+/** Manual judge verdicts for ICPC contests running in hybrid `auto_manual` judging mode. */
+export const icpcSubmissionReviews = pgTable(
+  "icpc_submission_reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    domjudgeSubmissionId: text("domjudge_submission_id").notNull(),
+    verdict: text("verdict", { enum: ["AC", "WA", "TLE", "MLE", "RTE", "CE"] }).notNull(),
+    note: text("note"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_submission_reviews_contest_sub_uniq").on(t.contestId, t.domjudgeSubmissionId),
+    index("icpc_submission_reviews_contest_idx").on(t.contestId),
+  ],
+);
+
+/** Tracks which judge has claimed ("taken") a DOMjudge clarification so other judges see who is handling it. */
+export const icpcClarificationClaims = pgTable(
+  "icpc_clarification_claims",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    clarificationId: text("clarification_id").notNull(),
+    claimedBy: uuid("claimed_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_clar_claims_contest_clar_uniq").on(t.contestId, t.clarificationId),
+    index("icpc_clar_claims_contest_idx").on(t.contestId),
+  ],
+);
+
+/** PC²-style contestant source-code print requests delivered by lab runners. */
+export const icpcPrintJobs = pgTable(
+  "icpc_print_jobs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => icpcTeams.id, { onDelete: "cascade" }),
+    filename: text("filename").notNull(),
+    language: text("language").notNull().default("cpp"),
+    code: text("code").notNull(),
+    lineCount: integer("line_count").notNull().default(0),
+    status: text("status", { enum: ["queued", "printing", "delivered", "cancelled"] })
+      .notNull()
+      .default("queued"),
+    claimedBy: uuid("claimed_by").references(() => users.id, { onDelete: "set null" }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    deliveredBy: uuid("delivered_by").references(() => users.id, { onDelete: "set null" }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_print_jobs_contest_status_idx").on(t.contestId, t.status, t.createdAt),
+    index("icpc_print_jobs_contest_team_idx").on(t.contestId, t.teamId, t.createdAt),
+  ],
+);
+
+/** Append-only audit trail for critical ICPC judge and admin actions (verdicts, overrides, broadcasts, clock/freeze, DQ/penalty). */
+export const icpcJudgeAuditLog = pgTable(
+  "icpc_judge_audit_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    actorName: text("actor_name").notNull(),
+    action: text("action", {
+      enum: [
+        "verdict_publish",
+        "verdict_override",
+        "clarification_broadcast",
+        "clarification_promote",
+        "contest_freeze",
+        "contest_unfreeze",
+        "contest_clock",
+        "contest_status",
+        "team_adjustment",
+      ],
+    }).notNull(),
+    targetType: text("target_type", { enum: ["submission", "clarification", "contest", "team"] }).notNull(),
+    targetId: text("target_id").notNull(),
+    summary: text("summary").notNull(),
+    details: jsonb("details").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_judge_audit_log_contest_created_idx").on(t.contestId, t.createdAt),
+    index("icpc_judge_audit_log_target_idx").on(t.contestId, t.targetType, t.targetId, t.createdAt),
   ],
 );
