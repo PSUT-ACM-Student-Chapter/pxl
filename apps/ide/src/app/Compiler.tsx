@@ -1371,7 +1371,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const nextTrash = trash.filter((x) => x.id !== item.id);
       try {
         localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
-        localStorage.setItem(TRASH, JSON.stringify(nextTrash));
+        localStorage.setItem(storageKeysRef.current.trash, JSON.stringify(nextTrash));
       } catch {}
       setTrash(nextTrash);
       if (arenaUser && arenaToken) {
