@@ -1,15 +1,20 @@
-import { TEMPLATES } from "./ide";
+import { TEMPLATES, timerTotal, type TimerState } from "./ide";
 import {
   MAX_TRASH,
   TRASH_TTL_MS,
+  mergeHistories,
   normalizeFolder,
   type IdeFile,
+  type IdeFileRevision,
   type IdeTemplate,
   type TrashItem,
   type TrashedRoomItem,
 } from "./workspace";
 
 export type CloudSyncStatus = "idle" | "loading" | "saving" | "synced" | "offline";
+
+export const CLOUD_PUT_BUDGET_BYTES = 1_400_000;
+export const MAX_CLOUD_FILES = 50;
 
 export type WorkspaceSnapshot = {
   files: IdeFile[];
@@ -31,6 +36,11 @@ export function workspaceEndpointUrl(arenaOrigin: string): string {
   return `${arenaOrigin.replace(/\/+$/, "")}/api/ide/workspace`;
 }
 
+function isStarterCode(file: IdeFile): boolean {
+  const trimmed = file.code.trim();
+  return trimmed === "" || trimmed === TEMPLATES[file.language].trim();
+}
+
 /** True when local storage only holds the initial untouched single starter file and no folders/templates/trash. */
 export function isDefaultBlankWorkspace(
   files: readonly IdeFile[],
@@ -43,16 +53,28 @@ export function isDefaultBlankWorkspace(
   const f = files[0];
   return (
     !f.folder &&
-    f.name === "main.cpp" &&
+    (f.name === "main" || f.name === "main.cpp") &&
     f.language === "cpp" &&
     f.input === "" &&
     f.expected === "" &&
+    !f.history?.length &&
+    !f.timer &&
     f.code.trim() === TEMPLATES.cpp.trim()
   );
 }
 
 function fileSignature(f: IdeFile): string {
   return `${normalizeFolder(f.folder) ?? ""}::${f.name.toLowerCase()}`;
+}
+
+function sameFileContent(a: IdeFile, b: IdeFile): boolean {
+  return a.code === b.code && a.language === b.language && a.input === b.input && a.expected === b.expected;
+}
+
+function mergeTimers(a: TimerState | undefined, b: TimerState | undefined, now: number): TimerState | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return timerTotal(b, now) > timerTotal(a, now) ? b : a;
 }
 
 function normalizeTrashList(items: readonly TrashItem[] | undefined, now: number): TrashItem[] {
@@ -73,16 +95,22 @@ function normalizeTrashList(items: readonly TrashItem[] | undefined, now: number
 }
 
 /**
- * Merge cloud workspace with local browser workspace without losing local-only work:
+ * Merge cloud workspace with local browser workspace without losing local-only or diverged edits:
  * - If cloud is empty, keeps local files/folders/templates/trash and marks `needsUpload: true`.
- * - If cloud has data, starts from cloud (authoritative across devices) and appends
- *   any local-only non-blank files, folders, templates, and non-conflicting trash items.
+ * - If local is the untouched starter workspace, adopts cloud cleanly.
+ * - For files present on both sides (matched by id or folder+name):
+ *   - Identical content: merges histories, picks richer timer, keeps name/folder from newer `updatedAt`.
+ *   - One side is untouched starter and the other has real code: real code wins.
+ *   - Both sides have different real code: newer `updatedAt` wins (cloud wins on tie),
+ *     and the losing version is preserved chronologically in `history` with `reason: "conflict"`.
+ * - Files deleted on another device (`cloudTrash` newer than `localFile.updatedAt`) are not resurrected.
+ * - Caps merged files to `MAX_CLOUD_FILES` so sync can never fail with HTTP 400.
  */
 export function mergeWorkspaces(
   local: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash?: TrashItem[] },
   cloud: CloudWorkspaceData | null,
   now = Date.now(),
-): WorkspaceSnapshot & { needsUpload: boolean } {
+): WorkspaceSnapshot & { needsUpload: boolean; conflictCount: number } {
   const localTrash = normalizeTrashList(local.trash, now);
   const cloudTrash = normalizeTrashList(cloud?.trash, now);
   const cloudHasContent = Boolean(
@@ -91,11 +119,12 @@ export function mergeWorkspaces(
 
   if (!cloud || !cloudHasContent) {
     return {
-      files: local.files,
+      files: local.files.slice(0, MAX_CLOUD_FILES),
       folders: local.folders,
       templates: local.templates,
       trash: localTrash,
       needsUpload: !isDefaultBlankWorkspace(local.files, local.folders, local.templates, localTrash),
+      conflictCount: 0,
     };
   }
 
@@ -107,32 +136,148 @@ export function mergeWorkspaces(
       templates: cloud.templates,
       trash: cloudTrash,
       needsUpload: false,
+      conflictCount: 0,
     };
   }
 
-  const cloudIds = new Set(cloud.files.map((f) => f.id));
-  const cloudSigs = new Set(cloud.files.map(fileSignature));
-  const extraLocalFiles = localIsBlank
-    ? []
-    : local.files.filter((f) => !cloudIds.has(f.id) && !cloudSigs.has(fileSignature(f)));
+  const cloudTrashedFileDeletedAt = new Map<string, number>();
+  for (const item of cloudTrash) {
+    if (item.kind === "file") cloudTrashedFileDeletedAt.set(item.id, item.deletedAt);
+  }
+
+  const mergedFiles: IdeFile[] = cloud.files.map((f) => ({ ...f }));
+  const indexById = new Map<string, number>();
+  const indexBySig = new Map<string, number>();
+  mergedFiles.forEach((f, idx) => {
+    indexById.set(f.id, idx);
+    indexBySig.set(fileSignature(f), idx);
+  });
+
+  let needsUpload = false;
+  let conflictCount = 0;
+
+  if (!localIsBlank) {
+    for (const localFile of local.files) {
+      const matchIdx = indexById.get(localFile.id) ?? indexBySig.get(fileSignature(localFile));
+      if (matchIdx === undefined) {
+        // Don't resurrect a file that another device deleted more recently than our last local edit.
+        const trashedAt = cloudTrashedFileDeletedAt.get(localFile.id);
+        if (trashedAt !== undefined && trashedAt >= (localFile.updatedAt ?? 0)) {
+          continue;
+        }
+        mergedFiles.push(localFile);
+        indexById.set(localFile.id, mergedFiles.length - 1);
+        indexBySig.set(fileSignature(localFile), mergedFiles.length - 1);
+        needsUpload = true;
+        continue;
+      }
+
+      const cloudFile = mergedFiles[matchIdx];
+      const combinedHistory = mergeHistories(cloudFile.history, localFile.history);
+      const historyChanged = JSON.stringify(combinedHistory ?? []) !== JSON.stringify(cloudFile.history ?? []);
+      const mergedTimer = mergeTimers(cloudFile.timer, localFile.timer, now);
+      const timerChanged = JSON.stringify(mergedTimer ?? null) !== JSON.stringify(cloudFile.timer ?? null);
+
+      if (sameFileContent(cloudFile, localFile)) {
+        const localTime = localFile.updatedAt ?? 0;
+        const cloudTime = cloudFile.updatedAt ?? 0;
+        const localNewerMeta = localTime > cloudTime;
+        const nextName = localNewerMeta ? localFile.name : cloudFile.name;
+        const nextFolder = localNewerMeta ? localFile.folder : cloudFile.folder;
+        const metaChanged = nextName !== cloudFile.name || nextFolder !== cloudFile.folder;
+        const updatedAt = Math.max(cloudTime, localTime) || undefined;
+        mergedFiles[matchIdx] = {
+          ...cloudFile,
+          name: nextName,
+          ...(nextFolder ? { folder: nextFolder } : { folder: undefined }),
+          ...(updatedAt !== undefined ? { updatedAt } : {}),
+          ...(combinedHistory ? { history: combinedHistory } : {}),
+          ...(mergedTimer ? { timer: mergedTimer } : {}),
+        };
+        if (historyChanged || timerChanged || metaChanged) needsUpload = true;
+        continue;
+      }
+
+      // Content differs: if one side is just the untouched starter template, keep the side with real code.
+      const cloudStarter = isStarterCode(cloudFile);
+      const localStarter = isStarterCode(localFile);
+      if (cloudStarter && !localStarter) {
+        mergedFiles[matchIdx] = {
+          ...localFile,
+          id: cloudFile.id,
+          updatedAt: Math.max(localFile.updatedAt ?? now, cloudFile.updatedAt ?? 0),
+          ...(combinedHistory ? { history: combinedHistory } : {}),
+          ...(mergedTimer ? { timer: mergedTimer } : {}),
+        };
+        needsUpload = true;
+        continue;
+      }
+      if (!cloudStarter && localStarter) {
+        mergedFiles[matchIdx] = {
+          ...cloudFile,
+          ...(combinedHistory ? { history: combinedHistory } : {}),
+          ...(mergedTimer ? { timer: mergedTimer } : {}),
+        };
+        if (historyChanged || timerChanged) needsUpload = true;
+        continue;
+      }
+
+      // Both sides have real, diverged code: newer timestamp wins, and the other version is preserved chronologically in history.
+      const localTime = localFile.updatedAt ?? 0;
+      const cloudTime = cloudFile.updatedAt ?? 0;
+      const localWins = localTime > cloudTime;
+      const winner = localWins ? { ...localFile, id: cloudFile.id } : { ...cloudFile };
+      const loser = localWins ? cloudFile : localFile;
+
+      let finalHistory = combinedHistory;
+      const codeDiverged = loser.code !== winner.code || loser.language !== winner.language;
+      if (codeDiverged && loser.code.trim()) {
+        const loserSnapshotAt = loser.updatedAt ?? Math.max(1, now - 1);
+        const conflictEntry: IdeFileRevision = {
+          id: `conflict-${loserSnapshotAt.toString(36)}-${loser.id.slice(0, 6)}`,
+          at: Math.floor(loserSnapshotAt),
+          code: loser.code,
+          language: loser.language,
+          reason: "conflict",
+        };
+        finalHistory = mergeHistories(combinedHistory, [conflictEntry]);
+        conflictCount++;
+      }
+
+      mergedFiles[matchIdx] = {
+        ...winner,
+        updatedAt: Math.max(localTime, cloudTime, now),
+        ...(finalHistory ? { history: finalHistory } : {}),
+        ...(mergedTimer ? { timer: mergedTimer } : {}),
+      };
+      needsUpload = true;
+    }
+  }
+
+  // Cap merged files to MAX_CLOUD_FILES (keeping most-recently-updated files) so cloud PUT never fails with HTTP 400.
+  const finalFiles =
+    mergedFiles.length <= MAX_CLOUD_FILES
+      ? mergedFiles
+      : [...mergedFiles]
+          .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+          .slice(0, MAX_CLOUD_FILES);
 
   const folderSet = new Set<string>(cloud.folders);
-  let addedFolder = false;
   for (const folder of local.folders) {
     if (!folderSet.has(folder)) {
       folderSet.add(folder);
-      addedFolder = true;
+      needsUpload = true;
     }
   }
 
   const tplIds = new Set(cloud.templates.map((t) => t.id));
   const extraTemplates = local.templates.filter((t) => !tplIds.has(t.id));
+  if (extraTemplates.length > 0) needsUpload = true;
 
-  const mergedFiles = cloud.files.length > 0 ? [...cloud.files, ...extraLocalFiles] : local.files;
   const mergedFolders = [...folderSet];
   const mergedTemplates = [...cloud.templates, ...extraTemplates];
 
-  const activeFileIds = new Set(mergedFiles.map((f) => f.id));
+  const activeFileIds = new Set(finalFiles.map((f) => f.id));
   const activeTplIds = new Set(mergedTemplates.map((t) => t.id));
   const activeFolderSet = new Set(mergedFolders);
   const cloudTrashIds = new Set(cloudTrash.map((t) => t.id));
@@ -145,18 +290,75 @@ export function mergeWorkspaces(
     if (t.kind === "folder" && activeFolderSet.has(t.path)) return false;
     return true;
   });
+  if (extraTrash.length > 0) needsUpload = true;
 
   const mergedTrash = [...cloudTrash, ...extraTrash]
     .sort((a, b) => b.deletedAt - a.deletedAt)
     .slice(0, MAX_TRASH);
 
   return {
-    files: mergedFiles,
+    files: finalFiles,
     folders: mergedFolders,
     templates: mergedTemplates,
     trash: mergedTrash,
-    needsUpload: extraLocalFiles.length > 0 || addedFolder || extraTemplates.length > 0 || extraTrash.length > 0,
+    needsUpload,
+    conflictCount,
   };
+}
+
+/**
+ * Trim oldest per-file history snapshots (and oldest trash entries if still needed)
+ * in O(R) time so a workspace payload never exceeds the cloud sync byte budget.
+ * Never drops active file code.
+ */
+export function pruneWorkspaceToBudget(
+  snapshot: WorkspaceSnapshot,
+  maxBytes = CLOUD_PUT_BUDGET_BYTES,
+): WorkspaceSnapshot {
+  const encoder = new TextEncoder();
+  const byteSize = (data: unknown) => encoder.encode(JSON.stringify(data)).length;
+  let currentBytes = byteSize(snapshot);
+  if (currentBytes <= maxBytes) return snapshot;
+
+  const files = snapshot.files.map((f) => ({
+    ...f,
+    ...(f.history ? { history: [...f.history] } : {}),
+  }));
+  const trash = [...snapshot.trash];
+
+  // 1. Repeatedly drop the oldest history revision across all files using incremental byte accounting.
+  while (currentBytes > maxBytes) {
+    let oldestFileIdx = -1;
+    let oldestAt = Infinity;
+    for (let i = 0; i < files.length; i++) {
+      const h = files[i].history;
+      if (!h || h.length === 0) continue;
+      const tail = h[h.length - 1];
+      if (tail.at < oldestAt) {
+        oldestAt = tail.at;
+        oldestFileIdx = i;
+      }
+    }
+    if (oldestFileIdx === -1) break;
+    const h = files[oldestFileIdx].history!;
+    const popped = h.pop()!;
+    currentBytes -= byteSize(popped) + 1;
+    if (h.length === 0) {
+      delete files[oldestFileIdx].history;
+      currentBytes -= 12;
+    }
+  }
+
+  // Re-verify exact serialized size before deciding whether to trim trash.
+  currentBytes = byteSize({ files, folders: snapshot.folders, templates: snapshot.templates, trash });
+
+  // 2. If still over budget, drop oldest trash entries.
+  while (trash.length > 0 && currentBytes > maxBytes) {
+    const popped = trash.pop()!;
+    currentBytes -= byteSize(popped) + 1;
+  }
+
+  return { files, folders: snapshot.folders, templates: snapshot.templates, trash };
 }
 
 /** Stable fingerprint to skip redundant PUTs when nothing actually changed. */

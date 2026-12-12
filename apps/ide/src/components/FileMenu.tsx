@@ -76,8 +76,12 @@ export function FileMenu({
   uploadDisabled = false,
   onDownload,
   downloadDisabled = false,
+  onExportWorkspace,
+  onImportWorkspace,
   onOpenTemplates,
   templatesDisabled = false,
+  onOpenHistory,
+  historyCount,
   onReset,
   onDelete,
   onOpenTrash,
@@ -89,8 +93,12 @@ export function FileMenu({
   uploadDisabled?: boolean;
   onDownload: () => void;
   downloadDisabled?: boolean;
+  onExportWorkspace: () => void;
+  onImportWorkspace: () => void;
   onOpenTemplates: () => void;
   templatesDisabled?: boolean;
+  onOpenHistory: () => void;
+  historyCount: number;
   onReset: () => void;
   onDelete: () => void;
   onOpenTrash: () => void;
@@ -151,6 +159,33 @@ export function FileMenu({
               </svg>
               <span>{downloadDisabled ? "Download (locked)" : "Download"}</span>
               <span className={KBD}>Alt+D</span>
+            </button>
+            <button type="button" role="menuitem" onClick={pick(onOpenHistory)} className={ITEM} title="View and restore previous snapshots of this file">
+              <span className="w-3.5 shrink-0 text-center">⏱</span>
+              <span>File history{historyCount > 0 ? ` (${historyCount})` : ""}</span>
+            </button>
+            <div className="my-1 border-t-2 border-line/30" />
+            <button
+              type="button"
+              role="menuitem"
+              disabled={downloadDisabled}
+              onClick={pick(onExportWorkspace)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={downloadDisabled ? "Exports are disabled during Contest Mode" : "Download all files, folders, templates, timers, and trash as a JSON backup"}
+            >
+              <span className="w-3.5 shrink-0 text-center">⤓</span>
+              <span>{downloadDisabled ? "Export backup (locked)" : "Export backup (.json)"}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={uploadDisabled}
+              onClick={pick(onImportWorkspace)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={uploadDisabled ? "Imports are disabled during Contest Mode" : "Merge a previously exported PXL IDE .json backup into your workspace"}
+            >
+              <span className="w-3.5 shrink-0 text-center">⤒</span>
+              <span>{uploadDisabled ? "Import backup (locked)" : "Import backup…"}</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
             <button type="button" role="menuitem" onClick={pick(onReset)} className={ITEM} title="Reset this file back to your starter template">
@@ -310,11 +345,12 @@ export function PrefsMenu({
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>
             <div className="space-y-1 px-3 py-1 font-mono text-xs text-ink/80">
               <p className="flex justify-between"><span>Run code</span><span>Ctrl/⌘+↵</span></p>
+              <p className="flex justify-between"><span>Snapshot & sync</span><span>Ctrl/⌘+S</span></p>
               <p className="flex justify-between"><span>New file</span><span>Alt+N</span></p>
               <p className="flex justify-between"><span>Toggle files</span><span>Alt+B</span></p>
               <p className="flex justify-between"><span>Toggle I/O</span><span>Alt+J</span></p>
               <p className="flex justify-between"><span>Presentation</span><span>Alt+P</span></p>
-              <p className="flex justify-between"><span>Share / Save</span><span>Alt+S / D</span></p>
+              <p className="flex justify-between"><span>Share / Download</span><span>Alt+S / D</span></p>
             </div>
           </>
         );

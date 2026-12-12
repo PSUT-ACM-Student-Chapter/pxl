@@ -28,6 +28,7 @@ export function FileExplorer({
   onUpload,
   uploadDisabled,
   onResetFile,
+  onOpenHistory,
   onOpenTrash,
   onCollapse,
   // Templates tab
@@ -64,6 +65,7 @@ export function FileExplorer({
   onUpload: () => void;
   uploadDisabled: boolean;
   onResetFile: () => void;
+  onOpenHistory: () => void;
   onOpenTrash: () => void;
   onCollapse: () => void;
   explorerTab: "files" | "templates";
@@ -450,12 +452,22 @@ export function FileExplorer({
             )}
           </div>
 
-          {/* Bottom bar: rename, reset, and Trash drop zone */}
-          <div className="flex items-center justify-between border-t-2 border-line/30 px-2.5 py-2 font-mono text-xs">
-            <span className="flex items-center gap-2.5">
+          {/* Bottom bar: rename, history, reset, and Trash drop zone */}
+          <div className="flex items-center justify-between gap-1 border-t-2 border-line/30 px-2.5 py-2 font-mono text-xs">
+            <span className="flex flex-wrap items-center gap-2">
               {activeFile && (
                 <button type="button" onClick={() => onStartRename(activeFile)} className="hover:text-acm hover:underline">
                   rename
+                </button>
+              )}
+              {activeFile && (
+                <button
+                  type="button"
+                  onClick={onOpenHistory}
+                  className="hover:text-acm hover:underline"
+                  title="View and restore previous snapshots of this file"
+                >
+                  history{(activeFile.history?.length ?? 0) > 0 ? ` (${activeFile.history!.length})` : ""}
                 </button>
               )}
               <button type="button" onClick={onResetFile} className="hover:text-acm hover:underline" title="Reset current file to starter template">

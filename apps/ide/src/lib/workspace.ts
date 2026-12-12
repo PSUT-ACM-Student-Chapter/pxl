@@ -1,7 +1,20 @@
-import { isLanguage, LIMITS, TEMPLATES, type Language } from "./ide";
+import { isLanguage, LIMITS, TEMPLATES, type Language, type TimerState } from "./ide";
 
 // Flat internal file storage with virtual folder hierarchy, logical ordering,
 // open-tab tracking, and multi-template management for PXL IDE.
+
+export const MAX_REVISIONS_PER_FILE = 15;
+export const AUTO_SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000;
+
+export type IdeRevisionReason = "auto" | "run" | "template" | "reset" | "restore" | "conflict";
+
+export type IdeFileRevision = {
+  id: string;
+  at: number;
+  code: string;
+  language: Language;
+  reason?: IdeRevisionReason;
+};
 
 export type IdeFile = {
   id: string;
@@ -12,6 +25,12 @@ export type IdeFile = {
   expected: string;
   /** Optional virtual folder path, e.g. "dp" or "graphs/trees" (flat internally). */
   folder?: string;
+  /** Epoch ms of last edit, used for conflict resolution during cloud sync. */
+  updatedAt?: number;
+  /** Newest-first per-file code snapshots (auto, run, before template/reset/restore, sync conflicts). */
+  history?: IdeFileRevision[];
+  /** Synced per-file stopwatch state (accumulated ms + running start timestamp). */
+  timer?: TimerState;
 };
 
 export const MAX_TRASH = 30;
@@ -237,11 +256,118 @@ export function defaultStarterFor(templates: readonly IdeTemplate[], language: L
   return templates.find((t) => t.language === language && t.isDefault)?.code ?? TEMPLATES[language];
 }
 
+const VALID_REASONS = new Set<string>(["auto", "run", "template", "reset", "restore", "conflict"]);
+
+export function sanitizeFileHistory(raw: unknown, fallbackLang: Language): IdeFileRevision[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: IdeFileRevision[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_REVISIONS_PER_FILE) break;
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const id = typeof r.id === "string" ? r.id.trim().slice(0, 64) : "";
+    const at = typeof r.at === "number" && Number.isFinite(r.at) && r.at > 0 ? Math.floor(r.at) : 0;
+    const code = typeof r.code === "string" ? r.code.slice(0, LIMITS.codeChars) : null;
+    if (!id || !at || code === null || seen.has(id)) continue;
+    seen.add(id);
+    const language = isLanguage(r.language) ? r.language : fallbackLang;
+    const reason = typeof r.reason === "string" && VALID_REASONS.has(r.reason) ? (r.reason as IdeRevisionReason) : undefined;
+    out.push({ id, at, code, language, ...(reason ? { reason } : {}) });
+  }
+  return out.length ? out : undefined;
+}
+
+export function sanitizeFileTimer(raw: unknown): TimerState | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const t = raw as Record<string, unknown>;
+  const ms = typeof t.ms === "number" && Number.isFinite(t.ms) && t.ms >= 0 ? Math.floor(t.ms) : null;
+  if (ms === null) return undefined;
+  const since =
+    t.since === null
+      ? null
+      : typeof t.since === "number" && Number.isFinite(t.since) && t.since > 0
+        ? Math.floor(t.since)
+        : null;
+  if (ms === 0 && since === null) return undefined;
+  return { ms, since };
+}
+
+/**
+ * Snapshot a file's current code into its newest-first `history` array.
+ * Skips if code is blank or identical to the most recent snapshot.
+ */
+export function recordRevision(
+  file: IdeFile,
+  reason: IdeRevisionReason,
+  now = Date.now(),
+  id = `rev-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+): IdeFile {
+  if (!file.code.trim()) return file;
+  const prev = file.history ?? [];
+  const latest = prev[0];
+  if (latest && latest.code === file.code && latest.language === file.language) {
+    return file;
+  }
+  const entry: IdeFileRevision = {
+    id,
+    at: Math.floor(now),
+    code: file.code,
+    language: file.language,
+    reason,
+  };
+  return {
+    ...file,
+    history: [entry, ...prev].slice(0, MAX_REVISIONS_PER_FILE),
+  };
+}
+
+/** True when a file has unsaved-in-history edits and enough time has elapsed for a periodic auto-snapshot. */
+export function shouldAutoSnapshot(file: IdeFile, now = Date.now()): boolean {
+  if (!file.code.trim()) return false;
+  const latest = file.history?.[0];
+  if (!latest) {
+    return file.code.trim() !== TEMPLATES[file.language].trim();
+  }
+  if (latest.code === file.code && latest.language === file.language) return false;
+  return now - latest.at >= AUTO_SNAPSHOT_INTERVAL_MS;
+}
+
+/**
+ * Merge two revision lists (e.g. local + cloud), keeping newest-first order,
+ * deduplicating by id and collapsing consecutive identical snapshots.
+ */
+export function mergeHistories(
+  a?: readonly IdeFileRevision[],
+  b?: readonly IdeFileRevision[],
+): IdeFileRevision[] | undefined {
+  const combined = [...(a ?? []), ...(b ?? [])];
+  if (combined.length === 0) return undefined;
+
+  const byId = new Map<string, IdeFileRevision>();
+  for (const rev of combined) {
+    if (!byId.has(rev.id)) byId.set(rev.id, rev);
+  }
+  const sorted = Array.from(byId.values()).sort((x, y) => y.at - x.at);
+
+  const deduped: IdeFileRevision[] = [];
+  for (const rev of sorted) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && prev.code === rev.code && prev.language === rev.language) continue;
+    deduped.push(rev);
+    if (deduped.length >= MAX_REVISIONS_PER_FILE) break;
+  }
+  return deduped.length ? deduped : undefined;
+}
+
 function parseIdeFileEntry(raw: unknown): IdeFile | null {
   if (!raw || typeof raw !== "object") return null;
   const f = raw as Record<string, unknown>;
   if (typeof f.id !== "string" || !f.id || !isLanguage(f.language)) return null;
   const folder = normalizeFolder(typeof f.folder === "string" ? f.folder : undefined);
+  const updatedAt = typeof f.updatedAt === "number" && Number.isFinite(f.updatedAt) && f.updatedAt > 0 ? Math.floor(f.updatedAt) : undefined;
+  const history = sanitizeFileHistory(f.history, f.language);
+  const timer = sanitizeFileTimer(f.timer);
   return {
     id: f.id,
     name: typeof f.name === "string" ? f.name.slice(0, 64) || "untitled" : "untitled",
@@ -250,6 +376,9 @@ function parseIdeFileEntry(raw: unknown): IdeFile | null {
     input: typeof f.input === "string" ? f.input.slice(0, LIMITS.inputChars) : "",
     expected: typeof f.expected === "string" ? f.expected.slice(0, LIMITS.inputChars) : "",
     ...(folder ? { folder } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+    ...(history ? { history } : {}),
+    ...(timer ? { timer } : {}),
   };
 }
 
@@ -345,4 +474,65 @@ export function appendTrashItemToLocalStorage(item: TrashItem, now = Date.now())
   } catch {
     return [item];
   }
+}
+
+export type WorkspaceBackupData = {
+  files: IdeFile[];
+  folders: string[];
+  templates: IdeTemplate[];
+  trash: TrashItem[];
+};
+
+/** Serialize the full IDE workspace into a portable JSON backup string. */
+export function exportWorkspaceBackup(data: WorkspaceBackupData, now = Date.now()): string {
+  return JSON.stringify(
+    {
+      format: "pxl-ide-workspace",
+      version: 1,
+      exportedAt: new Date(now).toISOString(),
+      files: data.files,
+      folders: data.folders,
+      templates: data.templates,
+      trash: data.trash,
+    },
+    null,
+    2,
+  );
+}
+
+/** Parse and sanitize an imported workspace JSON backup file. */
+export function parseWorkspaceBackup(
+  rawText: string,
+  now = Date.now(),
+): { ok: true; data: WorkspaceBackupData } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "File is not valid JSON." };
+  }
+  if (!parsed || typeof parsed !== "object") return { ok: false, error: "Invalid workspace backup file." };
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.files)) return { ok: false, error: "Backup file is missing a files list." };
+
+  const seenIds = new Set<string>();
+  const files: IdeFile[] = [];
+  for (const item of obj.files) {
+    if (files.length >= 50) break;
+    const f = parseIdeFileEntry(item);
+    if (!f || seenIds.has(f.id)) continue;
+    seenIds.add(f.id);
+    files.push(f);
+  }
+
+  const folders = Array.isArray(obj.folders)
+    ? Array.from(new Set(obj.folders.map((p) => normalizeFolder(typeof p === "string" ? p : "")).filter((x): x is string => Boolean(x)))).slice(0, 30)
+    : [];
+  const templates = Array.isArray(obj.templates) ? parseStoredTemplates(JSON.stringify(obj.templates)).slice(0, 20) : [];
+  const trash = Array.isArray(obj.trash) ? parseStoredTrash(JSON.stringify(obj.trash), now) : [];
+
+  if (files.length === 0 && templates.length === 0 && trash.length === 0) {
+    return { ok: false, error: "Backup file contains no valid files or templates." };
+  }
+  return { ok: true, data: { files, folders, templates, trash } };
 }

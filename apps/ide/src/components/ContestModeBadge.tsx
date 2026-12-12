@@ -36,6 +36,8 @@ export function ContestModeBadge({
   returnOrigin,
   user,
   syncStatus = "idle",
+  lastSyncedAt,
+  onSyncNow,
   activeSession,
   globalContestOpen,
   onJoinWithCode,
@@ -45,6 +47,8 @@ export function ContestModeBadge({
   returnOrigin?: string | null;
   user: ArenaUser | null;
   syncStatus?: CloudSyncStatus;
+  lastSyncedAt?: number | null;
+  onSyncNow?: () => void;
   activeSession: ActiveContestSession | null;
   globalContestOpen: boolean;
   onJoinWithCode: (code: string) => void;
@@ -139,6 +143,33 @@ export function ContestModeBadge({
 
       {open && (
         <div className="absolute top-full right-0 z-50 mt-1 w-72 border-[3px] border-line bg-panel p-3 font-mono text-xs text-ink shadow-[4px_4px_0_0_var(--color-shadow)]">
+          {user && onSyncNow && (
+            <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-line/20 pb-2.5">
+              <div className="min-w-0">
+                <p className="font-semibold text-title">
+                  {syncStatus === "loading" || syncStatus === "saving"
+                    ? "Syncing…"
+                    : syncStatus === "offline"
+                      ? "Sync offline"
+                      : "Cloud synced"}
+                </p>
+                <p className="text-[10px] text-ink/65">
+                  {lastSyncedAt
+                    ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
+                    : "Ctrl/⌘+S to sync anytime"}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={syncStatus === "loading" || syncStatus === "saving"}
+                onClick={onSyncNow}
+                className="shrink-0 border-2 border-line bg-surface px-2 py-1 text-[11px] font-semibold hover:border-acm hover:text-acm disabled:opacity-50"
+                title="Pull & push your workspace now (Ctrl/⌘+S)"
+              >
+                {syncStatus === "loading" || syncStatus === "saving" ? "Syncing…" : "Sync now"}
+              </button>
+            </div>
+          )}
           {activeSession ? (
             <div className="space-y-2">
               <div className="flex items-center gap-2">

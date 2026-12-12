@@ -6,14 +6,34 @@ export const IDE_WORKSPACE_LIMITS = {
   maxFolders: 30,
   maxTemplates: 20,
   maxTrash: 30,
+  maxRevisionsPerFile: 15,
   maxCodeChars: 64_000,
   maxIoChars: 16_000,
   maxNameChars: 64,
-  maxTotalBytes: 768_000,
+  maxTotalBytes: 1_536_000,
   trashTtlMs: 30 * 86_400_000,
+  maxGetsPerMinute: 20,
+  maxPutsPerMinute: 15,
 } as const;
 
+export const LEGACY_ARCHIVE_FOLDER = "Arena Archive";
+
 export type IdeCloudLanguage = "cpp" | "java" | "python";
+
+export type IdeCloudRevisionReason = "auto" | "run" | "template" | "reset" | "restore" | "conflict";
+
+export type IdeCloudFileRevision = {
+  id: string;
+  at: number;
+  code: string;
+  language: IdeCloudLanguage;
+  reason?: IdeCloudRevisionReason;
+};
+
+export type IdeCloudTimer = {
+  ms: number;
+  since: number | null;
+};
 
 export type IdeCloudFile = {
   id: string;
@@ -23,6 +43,19 @@ export type IdeCloudFile = {
   input: string;
   expected: string;
   folder?: string;
+  updatedAt?: number;
+  history?: IdeCloudFileRevision[];
+  timer?: IdeCloudTimer;
+};
+
+export type LegacyCodeFileRow = {
+  id: string;
+  title: string;
+  language: IdeCloudLanguage;
+  code: string;
+  stdin: string;
+  tests: { input: string; expected: string }[];
+  updatedAt: Date;
 };
 
 export type IdeCloudTemplate = {
@@ -75,9 +108,54 @@ export type IdeWorkspacePayload = {
 };
 
 const VALID_LANGS = new Set<string>(["cpp", "java", "python"]);
+const VALID_REASONS = new Set<string>(["auto", "run", "template", "reset", "restore", "conflict"]);
 
 function isLang(v: unknown): v is IdeCloudLanguage {
   return typeof v === "string" && VALID_LANGS.has(v);
+}
+
+function isReason(v: unknown): v is IdeCloudRevisionReason {
+  return typeof v === "string" && VALID_REASONS.has(v);
+}
+
+function sanitizeTimestamp(raw: unknown): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return undefined;
+  return Math.floor(raw);
+}
+
+function sanitizeTimer(raw: unknown): IdeCloudTimer | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const t = raw as Record<string, unknown>;
+  const ms = typeof t.ms === "number" && Number.isFinite(t.ms) && t.ms >= 0 ? Math.floor(t.ms) : null;
+  if (ms === null) return undefined;
+  const since =
+    t.since === null
+      ? null
+      : typeof t.since === "number" && Number.isFinite(t.since) && t.since > 0
+        ? Math.floor(t.since)
+        : null;
+  if (ms === 0 && since === null) return undefined;
+  return { ms, since };
+}
+
+function sanitizeHistory(raw: unknown, fallbackLang: IdeCloudLanguage): IdeCloudFileRevision[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: IdeCloudFileRevision[] = [];
+  for (const item of raw) {
+    if (out.length >= IDE_WORKSPACE_LIMITS.maxRevisionsPerFile) break;
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const id = typeof r.id === "string" ? r.id.trim().slice(0, 64) : "";
+    const at = sanitizeTimestamp(r.at);
+    const code = typeof r.code === "string" ? r.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : null;
+    if (!id || at === undefined || code === null || seen.has(id)) continue;
+    seen.add(id);
+    const language: IdeCloudLanguage = isLang(r.language) ? r.language : fallbackLang;
+    const reason = isReason(r.reason) ? r.reason : undefined;
+    out.push({ id, at, code, language, ...(reason ? { reason } : {}) });
+  }
+  return out.length ? out : undefined;
 }
 
 export function normalizeFolderPath(raw: unknown): string | undefined {
@@ -103,6 +181,9 @@ function sanitizeFile(item: unknown, seenIds?: Set<string>): IdeCloudFile | null
   const input = typeof f.input === "string" ? f.input.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
   const expected = typeof f.expected === "string" ? f.expected.slice(0, IDE_WORKSPACE_LIMITS.maxIoChars) : "";
   const folder = normalizeFolderPath(f.folder);
+  const updatedAt = sanitizeTimestamp(f.updatedAt);
+  const history = sanitizeHistory(f.history, language);
+  const timer = sanitizeTimer(f.timer);
 
   return {
     id,
@@ -112,6 +193,9 @@ function sanitizeFile(item: unknown, seenIds?: Set<string>): IdeCloudFile | null
     input,
     expected,
     ...(folder ? { folder } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+    ...(history ? { history } : {}),
+    ...(timer ? { timer } : {}),
   };
 }
 
@@ -215,7 +299,7 @@ export function parseWorkspacePayload(
 
   const serializedBytes = Buffer.byteLength(JSON.stringify(raw), "utf8");
   if (serializedBytes > IDE_WORKSPACE_LIMITS.maxTotalBytes) {
-    return { ok: false, error: "Workspace exceeds the 768 KB cloud sync limit." };
+    return { ok: false, error: "Workspace exceeds the 1.5 MB cloud sync limit." };
   }
 
   const obj = raw as Record<string, unknown>;
@@ -288,5 +372,140 @@ export function parseWorkspacePayload(
       ...(trash !== undefined ? { trash } : {}),
       ...(expectedVersion !== undefined ? { expectedVersion } : {}),
     },
+  };
+}
+
+/**
+ * Merge legacy built-in Arena IDE rows (`code_files` + `users.ide_templates`) into a member's
+ * cloud workspace without overwriting any existing files or exceeding workspace limits.
+ */
+export function mergeLegacyArenaData(
+  existing: { files: IdeCloudFile[]; folders: string[]; templates: IdeCloudTemplate[]; trash?: IdeCloudTrashItem[] } | null,
+  legacyFiles: readonly LegacyCodeFileRow[],
+  legacyTemplates: Partial<Record<IdeCloudLanguage, string>> | null | undefined,
+): {
+  files: IdeCloudFile[];
+  folders: string[];
+  templates: IdeCloudTemplate[];
+  importedFilesCount: number;
+  importedTemplatesCount: number;
+} {
+  const files: IdeCloudFile[] = existing ? [...existing.files] : [];
+  const folderSet = new Set<string>(existing?.folders ?? []);
+  const templates: IdeCloudTemplate[] = existing ? [...existing.templates] : [];
+  const trash = existing?.trash ?? [];
+
+  let currentBytes = Buffer.byteLength(JSON.stringify({ files, folders: [...folderSet, LEGACY_ARCHIVE_FOLDER], templates, trash }), "utf8");
+  const existingIds = new Set(files.map((f) => f.id));
+  let importedFilesCount = 0;
+
+  for (const row of legacyFiles) {
+    if (files.length >= IDE_WORKSPACE_LIMITS.maxFiles) break;
+    const id = `legacy-${row.id}`.slice(0, 64);
+    if (existingIds.has(id)) continue;
+
+    const language: IdeCloudLanguage = isLang(row.language) ? row.language : "cpp";
+    const name = row.title.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) || "Untitled";
+    const firstTest = Array.isArray(row.tests) && row.tests.length > 0 ? row.tests[0] : undefined;
+    const input = (row.stdin || firstTest?.input || "").slice(0, IDE_WORKSPACE_LIMITS.maxIoChars);
+    const expected = (firstTest?.expected || "").slice(0, IDE_WORKSPACE_LIMITS.maxIoChars);
+    const candidate: IdeCloudFile = {
+      id,
+      name,
+      language,
+      code: (row.code ?? "").slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars),
+      input,
+      expected,
+      folder: LEGACY_ARCHIVE_FOLDER,
+      updatedAt: row.updatedAt.getTime(),
+    };
+
+    const candidateBytes = Buffer.byteLength(JSON.stringify(candidate), "utf8") + 1;
+    if (currentBytes + candidateBytes > IDE_WORKSPACE_LIMITS.maxTotalBytes) continue;
+
+    files.push(candidate);
+    existingIds.add(id);
+    currentBytes += candidateBytes;
+    importedFilesCount++;
+  }
+
+  if (importedFilesCount > 0 && folderSet.size < IDE_WORKSPACE_LIMITS.maxFolders) {
+    folderSet.add(LEGACY_ARCHIVE_FOLDER);
+  }
+
+  const existingTplIds = new Set(templates.map((t) => t.id));
+  let importedTemplatesCount = 0;
+  if (legacyTemplates && typeof legacyTemplates === "object") {
+    for (const [lang, code] of Object.entries(legacyTemplates)) {
+      if (templates.length >= IDE_WORKSPACE_LIMITS.maxTemplates) break;
+      if (!isLang(lang) || typeof code !== "string" || !code.trim()) continue;
+      const id = `legacy-arena-${lang}`;
+      if (existingTplIds.has(id)) continue;
+      const hasDefaultForLang = templates.some((t) => t.language === lang && t.isDefault);
+      const tpl: IdeCloudTemplate = {
+        id,
+        name: `Arena ${lang.toUpperCase()}`,
+        language: lang,
+        code: code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars),
+        ...(!hasDefaultForLang ? { isDefault: true } : {}),
+      };
+      const tplBytes = Buffer.byteLength(JSON.stringify(tpl), "utf8") + 1;
+      if (currentBytes + tplBytes > IDE_WORKSPACE_LIMITS.maxTotalBytes) continue;
+      templates.push(tpl);
+      existingTplIds.add(id);
+      currentBytes += tplBytes;
+      importedTemplatesCount++;
+    }
+  }
+
+  return {
+    files,
+    folders: [...folderSet],
+    templates,
+    importedFilesCount,
+    importedTemplatesCount,
+  };
+}
+
+/**
+ * Lightweight bounded in-memory sliding-window rate limiter per user+method.
+ * Prevents sync spam / abusive polling without touching Postgres.
+ */
+export function createWorkspaceRateLimiter(maxEntries = 2_000) {
+  const buckets = new Map<string, number[]>();
+
+  return function check(
+    key: string,
+    limit: number,
+    windowMs = 60_000,
+    now = Date.now(),
+  ): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+    const cutoff = now - windowMs;
+    const prev = buckets.get(key);
+    const active = prev ? prev.filter((t) => t > cutoff) : [];
+
+    if (active.length >= limit) {
+      buckets.set(key, active);
+      const retryAfterSeconds = Math.max(1, Math.ceil((active[0] + windowMs - now) / 1000));
+      return { allowed: false, retryAfterSeconds };
+    }
+
+    active.push(now);
+    buckets.set(key, active);
+
+    if (buckets.size > maxEntries) {
+      for (const [k, times] of buckets) {
+        if (times.length === 0 || times[times.length - 1] <= cutoff) {
+          buckets.delete(k);
+        }
+        if (buckets.size <= maxEntries) break;
+      }
+      if (buckets.size > maxEntries) {
+        const firstKey = buckets.keys().next().value;
+        if (firstKey !== undefined) buckets.delete(firstKey);
+      }
+    }
+
+    return { allowed: true };
   };
 }
