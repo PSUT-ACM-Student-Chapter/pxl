@@ -11,7 +11,7 @@ import {
 } from "@/db";
 import type { User } from "./auth";
 import { hasIcpcPermission, readProblemZip } from "./icpc";
-import { getDomjudgeClient } from "./icpc-client";
+import { DomjudgeApiError, getDomjudgeClient, isCurrentJudgement } from "./icpc-client";
 import type { IcpcApiActor } from "./icpc-ide-auth";
 import { extractAllTestcasesFromCdpZip, type ExtractedTestcasePreview } from "./icpc-package";
 import {
@@ -123,7 +123,7 @@ export async function loadIcpcSubmissionDetail(
   opts?: { user?: User | null; canJudge?: boolean },
 ): Promise<LoadSubmissionDetailResult> {
   const cleanSubId = submissionId.trim();
-  if (!cleanSubId || cleanSubId.length > 64) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(cleanSubId)) {
     return { ok: false, status: 400, error: "Invalid submission ID." };
   }
 
@@ -135,16 +135,17 @@ export async function loadIcpcSubmissionDetail(
 
   let subMeta = null;
   try {
-    const cachedSubs = await dj.listSubmissionsCached(djContestId, 3_000);
-    subMeta = cachedSubs.find((s) => s.id === cleanSubId) ?? null;
-    if (!subMeta) {
-      // Retry uncached once so brand-new submissions don't 404 during the 3s fanout cache window.
-      const freshSubs = await dj.listSubmissions(djContestId);
-      subMeta = freshSubs.find((s) => s.id === cleanSubId) ?? null;
-    }
+    subMeta = await dj.getSubmission(djContestId, cleanSubId);
   } catch (err) {
-    console.error("[icpc] listSubmissions failed:", err);
-    return { ok: false, status: 502, error: "Could not reach DOMjudge to load submission metadata." };
+    if (err instanceof RangeError || (err instanceof DomjudgeApiError && err.status === 400)) {
+      return { ok: false, status: 400, error: "Invalid submission ID." };
+    }
+    if (err instanceof DomjudgeApiError && err.status === 404) {
+      subMeta = null;
+    } else {
+      console.error("[icpc] getSubmission failed:", err);
+      return { ok: false, status: 502, error: "Could not reach DOMjudge to load submission metadata." };
+    }
   }
 
   if (!subMeta) {
@@ -243,7 +244,7 @@ export async function loadIcpcSubmissionDetail(
     }));
 
     const validJudgements = judgements
-      .filter((j) => j.valid !== false)
+      .filter((j) => isCurrentJudgement(j))
       .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
     const latest = validJudgements[0] ?? judgements[0] ?? null;
 

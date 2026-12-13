@@ -8,9 +8,11 @@ import {
   DomjudgeClient,
   encodeSegment,
   evaluateModelSolutions,
+  formatDomjudgeTeamLocation,
   formatDurationHms,
   getMissingDomjudgeEnvVars,
   IcpcFanoutCache,
+  latestJudgementsBySubmission,
 } from "./icpc-client";
 
 describe("encodeSegment", () => {
@@ -25,7 +27,7 @@ describe("encodeSegment", () => {
 });
 
 describe("analyzeTimeLimitImpact", () => {
-  it("classifies AC->TLE flips, near-limit ACs, unknown runtimes, ignores valid:false, and only flags TLEs when raising TL", () => {
+  it("classifies AC->TLE flips, near-limit ACs, unknown runtimes, ignores valid:false / current:false, and only flags TLEs when raising TL", () => {
     const lowering = analyzeTimeLimitImpact(
       [
         { submissionId: "s1", teamId: "t1", judgementTypeId: "AC", maxRunTimeSec: 0.4 },
@@ -33,7 +35,8 @@ describe("analyzeTimeLimitImpact", () => {
         { submissionId: "s3", teamId: "t3", judgementTypeId: "AC", maxRunTimeSec: 1.75 }, // > 1.5
         { submissionId: "s4", teamId: "t4", judgementTypeId: "TLE", maxRunTimeSec: 2.0 }, // NOT flagged when lowering
         { submissionId: "s5", teamId: "t5", judgementTypeId: "AC", maxRunTimeSec: null }, // unknown runtime
-        { submissionId: "s6", teamId: "t6", judgementTypeId: "AC", maxRunTimeSec: 0.1, valid: false }, // superseded
+        { submissionId: "s6", teamId: "t6", judgementTypeId: "AC", maxRunTimeSec: 0.1, valid: false }, // superseded (DOMjudge)
+        { submissionId: "s7", teamId: "t7", judgementTypeId: "AC", maxRunTimeSec: 0.1, current: false }, // superseded (CCS 2026-01)
       ],
       1.5,
       { oldTimeLimitSec: 2.0, marginRatio: 0.1 },
@@ -55,6 +58,50 @@ describe("analyzeTimeLimitImpact", () => {
 
     assert.throws(() => analyzeTimeLimitImpact([], 0), RangeError);
     assert.throws(() => analyzeTimeLimitImpact([], Number.NaN), RangeError);
+  });
+});
+
+describe("latestJudgementsBySubmission", () => {
+  it("ignores superseded valid:false and CCS 2026-01 current:false judgements", () => {
+    const map = latestJudgementsBySubmission([
+      {
+        id: "j1",
+        submission_id: "s1",
+        judgement_type_id: "AC",
+        start_time: "2026-12-11T09:05:00Z",
+        end_time: "2026-12-11T09:05:01Z",
+        max_run_time: 0.1,
+        current: true,
+      },
+      {
+        id: "j2",
+        submission_id: "s1",
+        judgement_type_id: "WA",
+        start_time: "2026-12-11T09:06:00Z",
+        end_time: "2026-12-11T09:06:01Z",
+        max_run_time: 0.2,
+        current: false,
+      },
+      {
+        id: "j3",
+        submission_id: "s2",
+        judgement_type_id: "TLE",
+        start_time: "2026-12-11T09:07:00Z",
+        end_time: "2026-12-11T09:07:02Z",
+        max_run_time: 2.0,
+        valid: false,
+      },
+    ]);
+    assert.equal(map.get("s1")?.verdict, "AC");
+    assert.equal(map.has("s2"), false);
+  });
+});
+
+describe("formatDomjudgeTeamLocation", () => {
+  it("joins lab and seat or returns undefined when both are empty", () => {
+    assert.deepEqual(formatDomjudgeTeamLocation("Lab 3", "PC-12"), { description: "Lab 3 · PC-12" });
+    assert.deepEqual(formatDomjudgeTeamLocation("Lab 3", null), { description: "Lab 3" });
+    assert.equal(formatDomjudgeTeamLocation("  ", undefined), undefined);
   });
 });
 
@@ -130,7 +177,7 @@ describe("IcpcFanoutCache", () => {
 });
 
 describe("DomjudgeClient", () => {
-  it("sends Basic auth, uses PUT/POST for upsertTeam, caches scoreboard, and caps error bodies", async () => {
+  it("sends Basic auth, reads /info for ping, upserts teams with location, caches scoreboard, and caps error bodies", async () => {
     const requests: Array<{ url: string; method: string; auth: string | null }> = [];
     const fakeFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -141,8 +188,15 @@ describe("DomjudgeClient", () => {
         auth: headers.get("Authorization"),
       });
 
-      if (url.endsWith("/version")) {
-        return new Response(JSON.stringify({ api_version: "4", domjudge_version: "8.3.1" }), { status: 200 });
+      if (url.endsWith("/info")) {
+        return new Response(
+          JSON.stringify({
+            version: "2023-06",
+            provider: { name: "DOMjudge", version: "9.0.2" },
+            domjudge: { apiversion: 4, domjudge_version: "9.0.2" },
+          }),
+          { status: 200 },
+        );
       }
       if (url.includes("/scoreboard")) {
         return new Response(
@@ -154,9 +208,15 @@ describe("DomjudgeClient", () => {
         return new Response(JSON.stringify({ problem_id: "prob-1" }), { status: 200 });
       }
       if (url.endsWith("/teams") && init?.method === "POST") {
-        const parsed = JSON.parse(String(init.body ?? "{}")) as { id?: string; name?: string };
+        const parsed = JSON.parse(String(init.body ?? "{}")) as {
+          id?: string;
+          name?: string;
+          location?: { description?: string };
+        };
         assert.ok(parsed.id && parsed.id.length > 0, "DOMjudge 9.0 requires non-empty team id");
-        return new Response(JSON.stringify({ id: parsed.id, name: parsed.name }), { status: 200 });
+        return new Response(JSON.stringify({ id: parsed.id, name: parsed.name, location: parsed.location }), {
+          status: 200,
+        });
       }
       return new Response("x".repeat(5000), { status: 404 });
     };
@@ -168,6 +228,9 @@ describe("DomjudgeClient", () => {
 
     const ping = await client.ping();
     assert.equal(ping.ok, true);
+    assert.equal(ping.apiVersion, "4");
+    assert.equal(ping.domjudgeVersion, "9.0.2");
+    assert.equal(ping.ccsVersion, "2023-06");
     assert.equal(requests[0].auth, `Basic ${Buffer.from("admin:secret").toString("base64")}`);
 
     await Promise.all([
@@ -176,8 +239,9 @@ describe("DomjudgeClient", () => {
     ]);
     assert.equal(requests.filter((r) => r.url.includes("/scoreboard")).length, 1);
 
-    const created = await client.upsertTeam("c1", { name: "New Team" });
+    const created = await client.upsertTeam("c1", { name: "New Team", location: { description: "Lab 1 · PC-4" } });
     assert.equal(created.id, "new-team");
+    assert.deepEqual(created.location, { description: "Lab 1 · PC-4" });
     const updated = await client.upsertTeam("c1", { id: "t-1", name: "Updated Team" });
     assert.equal(updated.id, "t-1");
 
@@ -324,6 +388,31 @@ describe("DomjudgeClient", () => {
               { status: 200, headers: { "Content-Type": "application/json" } },
             );
           }
+          if (url.endsWith("/contests/c1/submissions/s42")) {
+            return new Response(
+              JSON.stringify({
+                id: "s42",
+                language_id: "cpp",
+                problem_id: "p1",
+                team_id: "t1",
+                time: "2026-12-11T09:05:00Z",
+                contest_time: "0:05:00.000",
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.endsWith("/contests/c1/event-feed?stream=false&strict=true")) {
+            return new Response('{"type":"contest","id":null,"data":{"id":"c1"}}\n', {
+              status: 200,
+              headers: { "Content-Type": "application/x-ndjson" },
+            });
+          }
+          if (url.endsWith("/contests/c1/event-feed?stream=false")) {
+            return new Response('{"type":"contest","id":null,"data":{"id":"c1"},"time":"2026-12-11T09:00:00Z"}\n', {
+              status: 200,
+              headers: { "Content-Type": "application/x-ndjson" },
+            });
+          }
           return new Response("Not found", { status: 404 });
         },
       },
@@ -356,6 +445,10 @@ describe("DomjudgeClient", () => {
 
     await client.unlinkProblem("c1", "p1");
 
+    const sub = await client.getSubmission("c1", "s42");
+    assert.equal(sub.id, "s42");
+    assert.equal(sub.team_id, "t1");
+
     const files = await client.getSubmissionSourceCode("c1", "s42");
     assert.equal(files.length, 1);
     assert.equal(files[0].filename, "main.cpp");
@@ -367,6 +460,11 @@ describe("DomjudgeClient", () => {
     const runs = await client.listRunsForJudgement("c1", "j99");
     assert.equal(runs.length, 2);
     assert.equal(runs[1].judgement_type_id, "WA");
+
+    const strictFeed = await client.getEventFeedSnapshot("c1");
+    assert.match(strictFeed, /"type":"contest"/);
+    const nonStrictFeed = await client.getEventFeedSnapshot("c1", { strict: false });
+    assert.match(nonStrictFeed, /"time":/);
   });
 });
 

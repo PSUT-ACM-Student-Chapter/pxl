@@ -39,6 +39,7 @@ import {
   DomjudgeApiError,
   domjudgeTeamExternalId,
   evaluateModelSolutions,
+  formatDomjudgeTeamLocation,
   getDomjudgeClient,
   latestJudgementsBySubmission,
   type TimeLimitImpactReport,
@@ -1979,6 +1980,8 @@ async function syncContestTeamsToDomjudgeInternal(
       name: icpcTeams.name,
       loginUsername: icpcTeams.loginUsername,
       domjudgeTeamId: icpcTeams.domjudgeTeamId,
+      lab: icpcTeams.lab,
+      seat: icpcTeams.seat,
     })
     .from(icpcTeams)
     .where(
@@ -1999,11 +2002,13 @@ async function syncContestTeamsToDomjudgeInternal(
     await Promise.all(
       batch.map(async (t) => {
         try {
+          const location = formatDomjudgeTeamLocation(t.lab, t.seat);
           const res = await dj.upsertTeam(djContestId, {
             id: t.domjudgeTeamId ?? domjudgeTeamExternalId(t.loginUsername, t.id),
             name: t.name,
             display_name: t.name,
             ...(groupIds ? { group_ids: groupIds } : {}),
+            ...(location ? { location } : t.domjudgeTeamId ? { location: { description: "" } } : {}),
           });
           if (res.id !== t.domjudgeTeamId) {
             await db.update(icpcTeams).set({ domjudgeTeamId: res.id }).where(eq(icpcTeams.id, t.id));
@@ -2210,11 +2215,13 @@ export async function createWalkInTeamAction(
     if (dj && contest.domjudgeContestId && firstTeamId) {
       try {
         const groupIds = await resolveDefaultDomjudgeGroupIds(dj, contest.domjudgeContestId);
+        const location = formatDomjudgeTeamLocation(lab, seat);
         const synced = await dj.upsertTeam(contest.domjudgeContestId, {
           id: domjudgeTeamExternalId(name, firstTeamId),
           name,
           display_name: name,
           ...(groupIds ? { group_ids: groupIds } : {}),
+          ...(location ? { location } : {}),
         });
         await db.update(icpcTeams).set({ domjudgeTeamId: synced.id }).where(eq(icpcTeams.id, firstTeamId));
       } catch {
@@ -2279,11 +2286,13 @@ export async function registerSingleTeamAction(
     if (dj && contest.domjudgeContestId && firstTeamId) {
       try {
         const groupIds = await resolveDefaultDomjudgeGroupIds(dj, contest.domjudgeContestId);
+        const location = formatDomjudgeTeamLocation(lab, seat);
         const synced = await dj.upsertTeam(contest.domjudgeContestId, {
           id: domjudgeTeamExternalId(name, firstTeamId),
           name,
           display_name: name,
           ...(groupIds ? { group_ids: groupIds } : {}),
+          ...(location ? { location } : {}),
         });
         await db.update(icpcTeams).set({ domjudgeTeamId: synced.id }).where(eq(icpcTeams.id, firstTeamId));
         syncedDj = true;
