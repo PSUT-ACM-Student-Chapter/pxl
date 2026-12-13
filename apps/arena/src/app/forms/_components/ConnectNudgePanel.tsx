@@ -595,9 +595,8 @@ export function ConnectNudgePanel({
   const trimmedNote = customNote.trim();
   const isDirectNote =
     !isFormTeam &&
-    composer.mode === "one_way" &&
     selectedRecipients.length === 1 &&
-    selectedRecommended.length === 0 &&
+    (composer.mode === "mutual" || selectedRecommended.length === 0) &&
     trimmedNote.length > 0;
 
   const oneWayValid =
@@ -617,19 +616,25 @@ export function ConnectNudgePanel({
     teamName.trim() || nextDefaultTeamName(formedTeams.map((t) => t.name));
 
   const canSend =
-    (isDirectNote || !hasTeamForm || maxConnections >= 2) &&
-    (isFormTeam || composer.mode === "mutual"
-      ? selectedRecipients.length >= 2 && selectedHeadcount <= maxConnections
-      : oneWayValid);
+    isDirectNote ||
+    ((!hasTeamForm || maxConnections >= 2) &&
+      (isFormTeam || composer.mode === "mutual"
+        ? selectedRecipients.length >= 2 && selectedHeadcount <= maxConnections
+        : oneWayValid));
 
   const disabledReason = (() => {
     if (readOnly || canSend) return null;
     if (hasTeamForm && maxConnections < 2 && !isDirectNote) {
-      return "This form is solo-only (max team size 1). Write a personal note in 1-person mode to send a direct message.";
+      return "This form is solo-only (max team size 1). Pick 1 person and write a personal note to send a direct message.";
     }
     if (isFormTeam || composer.mode === "mutual") {
+      if (!isFormTeam && selectedRecipients.length === 1) {
+        return "Pick a 2nd person on the left to connect mutually, or write a personal note above to message them directly.";
+      }
       if (selectedRecipients.length < 2) {
-        return `Pick at least 2 people on the left (${selectedRecipients.length}/2 selected).`;
+        return isFormTeam
+          ? `Pick at least 2 people on the left (${selectedRecipients.length}/2 selected).`
+          : "Pick 1 person + a note to message directly, or pick 2+ people on the left to connect mutually.";
       }
       if (selectedHeadcount > maxConnections) {
         return `Selected parties total ${selectedHeadcount} people, which exceeds the max team size (${maxConnections}).`;
@@ -706,7 +711,7 @@ export function ConnectNudgePanel({
 
   const previewTitle = isFormTeam
     ? buildFormedTeamTitle(formTitle, resolvedTeamNamePreview)
-    : buildNudgeTitle(formTitle, composer.mode, isDirectNote);
+    : buildNudgeTitle(formTitle, isDirectNote ? "one_way" : composer.mode, isDirectNote);
   const previewBody = useMemo(() => {
     if (isFormTeam) {
       if (!previewTeamTeammates.length) return "";
@@ -722,7 +727,7 @@ export function ConnectNudgePanel({
     if (!previewPeers.length && !isDirectNote) return "";
     return buildNudgeBody({
       formTitle,
-      mode: composer.mode,
+      mode: isDirectNote ? "one_way" : composer.mode,
       recommended: previewPeers,
       recipientName: previewRecipient?.name ?? null,
       customNote,
@@ -779,10 +784,10 @@ export function ConnectNudgePanel({
 
       const res = await sendFormNudgeAction({
         formId,
-        mode: composer.mode,
+        mode: isDirectNote ? "one_way" : composer.mode,
         source: isDirectNote ? "manual" : composer.source,
         recipientUserIds: composer.recipientIds,
-        recommendedUserIds: composer.mode === "one_way" ? composer.recommendedIds : [],
+        recommendedUserIds: !isDirectNote && composer.mode === "one_way" ? composer.recommendedIds : [],
         customNote: customNote.trim() || undefined,
         shareEmail,
         forceEmail: canForceEmail && forceEmail,
@@ -1602,10 +1607,10 @@ export function ConnectNudgePanel({
                 <span className="bg-navy px-2 py-0.5 font-pixel text-[7px] text-paper">
                   {isFormTeam
                     ? "OFFICIAL LOCKED TEAM"
-                    : composer.mode === "mutual"
-                      ? "MUTUAL CONNECTION"
-                      : isDirectNote
-                        ? "DIRECT NOTE"
+                    : isDirectNote
+                      ? "DIRECT NOTE"
+                      : composer.mode === "mutual"
+                        ? "MUTUAL CONNECTION"
                         : "ONE-WAY RECOMMENDATION"}
                 </span>
                 <span
@@ -2006,10 +2011,10 @@ export function ConnectNudgePanel({
                         : "SENDING NUDGE…"
                     : isFormTeam
                       ? `🔒 FORM TEAM & NOTIFY ALL (${hasTeamForm ? selectedHeadcount : selectedRecipients.length})`
-                      : composer.mode === "mutual"
-                        ? `⚡ SEND MUTUAL NUDGE (${selectedRecipients.length})`
-                        : isDirectNote
-                          ? `✉ SEND NOTE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`
+                      : isDirectNote
+                        ? `✉ SEND NOTE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`
+                        : composer.mode === "mutual"
+                          ? `⚡ SEND MUTUAL NUDGE (${selectedRecipients.length})`
                           : `⚡ SEND NUDGE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`}
               </button>
             </div>
