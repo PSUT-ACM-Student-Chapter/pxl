@@ -8,7 +8,7 @@ import type { IcpcAnnouncement } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, invalidateIcpcCache, readProblemZip, UUID_RE } from "@/lib/icpc";
 import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
-import { describeDomjudgeConfigError, getDomjudgeClient } from "@/lib/icpc-client";
+import { describeDomjudgeConfigError, DomjudgeApiError, getDomjudgeClient, isCurrentJudgement } from "@/lib/icpc-client";
 import {
   invalidateContestDomjudgeCaches,
   invalidateContestScoreboardCache,
@@ -288,10 +288,10 @@ export async function inspectSubmissionAction(
   }
 
   try {
-    const [rawFiles, judgements, allSubs, reviewRows] = await Promise.all([
+    const [rawFiles, judgements, subMeta, reviewRows] = await Promise.all([
       dj.getSubmissionSourceCode(contest.domjudgeContestId, cleanSubId),
       dj.listJudgementsForSubmission(contest.domjudgeContestId, cleanSubId),
-      dj.listSubmissionsCached(contest.domjudgeContestId, 3_000).catch(() => []),
+      dj.getSubmission(contest.domjudgeContestId, cleanSubId).catch(() => null),
       db
         .select({
           verdict: icpcSubmissionReviews.verdict,
@@ -310,7 +310,6 @@ export async function inspectSubmissionAction(
         .limit(1),
     ]);
 
-    const subMeta = allSubs.find((s) => s.id === cleanSubId) ?? null;
     const MAX_INSPECT_SOURCE_CHARS = 128 * 1024;
     const files = rawFiles.map((f) => ({
       id: f.id,
@@ -322,7 +321,7 @@ export async function inspectSubmissionAction(
     }));
 
     const validJudgements = judgements
-      .filter((j) => j.valid !== false)
+      .filter((j) => isCurrentJudgement(j))
       .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
     const latest = validJudgements[0] ?? judgements[0] ?? null;
 
@@ -426,7 +425,7 @@ export async function runSubmissionOnTestcaseAction(
   }
 
   const cleanSubId = submissionId.trim();
-  if (!cleanSubId || cleanSubId.length > 64 || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 10_000) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(cleanSubId) || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 10_000) {
     return { ok: false, error: "Invalid submission or testcase ordinal." };
   }
 
@@ -436,12 +435,10 @@ export async function runSubmissionOnTestcaseAction(
   }
 
   try {
-    const [rawFiles, allSubs] = await Promise.all([
+    const [rawFiles, subMeta] = await Promise.all([
       dj.getSubmissionSourceCode(contest.domjudgeContestId, cleanSubId),
-      dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
+      dj.getSubmission(contest.domjudgeContestId, cleanSubId),
     ]);
-    const subMeta = allSubs.find((s) => s.id === cleanSubId);
-    if (!subMeta) return { ok: false, error: "Submission not found in DOMjudge." };
 
     const sandboxLang = mapDomjudgeLanguageToSandbox(subMeta.language_id);
     if (!sandboxLang) {
@@ -466,6 +463,12 @@ export async function runSubmissionOnTestcaseAction(
     const output = await runCodeOnTestcase(sandboxLang, source, ordinal, tc.input, tc.expectedOutput);
     return { ok: true, data: output };
   } catch (err) {
+    if (err instanceof DomjudgeApiError && err.status === 404) {
+      return { ok: false, error: "Submission not found in DOMjudge." };
+    }
+    if (err instanceof DomjudgeApiError) {
+      return { ok: false, error: `Could not reach DOMjudge (HTTP ${err.status}).` };
+    }
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Could not execute submission on testcase.",
@@ -505,7 +508,7 @@ export async function submitManualVerdictAction(
   }
 
   const cleanSubId = payload.submissionId.trim();
-  if (!cleanSubId || cleanSubId.length > 64) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(cleanSubId)) {
     return { ok: false, error: "Invalid submission ID." };
   }
 
@@ -518,12 +521,14 @@ export async function submitManualVerdictAction(
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId) {
     try {
-      const subs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
-      const exists = subs.some((s) => s.id === cleanSubId);
-      if (!exists) {
+      await dj.getSubmission(contest.domjudgeContestId, cleanSubId);
+    } catch (err) {
+      if (err instanceof RangeError || (err instanceof DomjudgeApiError && err.status === 400)) {
+        return { ok: false, error: "Invalid submission ID." };
+      }
+      if (err instanceof DomjudgeApiError && err.status === 404) {
         return { ok: false, error: `Submission #${cleanSubId} was not found in this contest.` };
       }
-    } catch {
       // If DOMjudge momentarily times out, allow saving review rather than blocking judging.
     }
   }

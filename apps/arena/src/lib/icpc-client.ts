@@ -1,5 +1,5 @@
-// Typed CLICS v4 / DOMjudge 8.3 API client with singleflight fanout caching,
-// time-limit impact analysis, and model-solution verification.
+// Typed CLICS v4 / DOMjudge 9.0 API client (CCS 2023-06 + 2026-01 forward-compatible)
+// with singleflight fanout caching, time-limit impact analysis, and model-solution verification.
 // Kept pure of Next.js / DB imports so it can be unit-tested cleanly with node:test.
 
 export type DomjudgeConfig = {
@@ -42,7 +42,8 @@ export type ClicsContest = {
   start_time?: string | null;
   duration: string;
   scoreboard_freeze_duration?: string | null;
-  penalty_time?: number;
+  /** Integer minutes in CCS 2023-06 / DOMjudge 9.0, or RELTIME string ("0:20:00") in CCS 2026-01. */
+  penalty_time?: number | string;
 };
 
 export type ClicsProblem = {
@@ -84,7 +85,10 @@ export type ClicsJudgement = {
   max_run_time: number | null; // seconds
   max_memory?: number | null; // bytes or KB when exposed by DOMjudge
   output_compile?: string | null; // base64-encoded compiler output when exposed
+  /** DOMjudge non-strict flag (2023-06). */
   valid?: boolean;
+  /** Standard CCS 2026-01 flag (`false` when superseded by a newer judgement). */
+  current?: boolean;
 };
 
 export type ClicsClarification = {
@@ -177,6 +181,7 @@ export type TimeLimitImpactEntry = {
   judgementTypeId: string | null;
   maxRunTimeSec: number | null;
   valid?: boolean;
+  current?: boolean;
 };
 
 export type TimeLimitImpactReport = {
@@ -211,16 +216,21 @@ export type ModelSolutionCheckResult = {
   message: string;
 };
 
+/** True unless explicitly superseded via DOMjudge `valid: false` or CCS 2026-01 `current: false`. */
+export function isCurrentJudgement(j: { valid?: boolean; current?: boolean }): boolean {
+  return j.valid !== false && j.current !== false;
+}
+
 /**
- * Reduce CLICS judgements to the latest valid judgement per submission_id
- * by chronological `start_time` (ignoring superseded `valid: false` rows).
+ * Reduce CLICS judgements to the latest active judgement per submission_id
+ * by chronological `start_time` (ignoring superseded `valid: false` or `current: false` rows).
  */
 export function latestJudgementsBySubmission(
   judgements: readonly ClicsJudgement[],
 ): Map<string, { verdict: string; maxRunTimeMs: number | null; startMs: number }> {
   const map = new Map<string, { verdict: string; maxRunTimeMs: number | null; startMs: number }>();
   for (const j of judgements) {
-    if (j.valid === false) continue;
+    if (!isCurrentJudgement(j)) continue;
     const startMs = Date.parse(j.start_time) || 0;
     const prev = map.get(j.submission_id);
     if (prev && startMs < prev.startMs) continue;
@@ -235,7 +245,7 @@ export function latestJudgementsBySubmission(
 
 /**
  * Pure safety analysis before applying a new time limit to a problem.
- * Skips superseded (`valid === false`) judgements, tracks unknown-runtime ACs
+ * Skips superseded (`valid === false` or `current === false`) judgements, tracks unknown-runtime ACs
  * separately, flags AC->TLE flips & near-limit ACs, and only flags TLEs as
  * potentially passing when the time limit is being raised.
  */
@@ -261,7 +271,7 @@ export function analyzeTimeLimitImpact(
   let totalJudged = 0;
 
   for (const j of judgements) {
-    if (j.valid === false) continue;
+    if (!isCurrentJudgement(j)) continue;
     totalJudged++;
 
     const verdict = j.judgementTypeId;
@@ -525,14 +535,27 @@ export class DomjudgeClient {
 
   // --- Health & Judgehosts ---
 
-  async ping(timeoutMs?: number): Promise<{ ok: boolean; apiVersion?: string; domjudgeVersion?: string }> {
-    const data = await this.request<{ api_version?: string; domjudge_version?: string }>("/version", {
-      timeoutMs,
-    });
+  /**
+   * Probe DOMjudge via the CCS-standard API info endpoint (`GET /api/v4/info`),
+   * returning both the DOMjudge release version and the CCS specification version
+   * (e.g. `2023-06` on DOMjudge 9.0.x, `2026-01` on DOMjudge 10+).
+   */
+  async ping(timeoutMs?: number): Promise<{
+    ok: boolean;
+    apiVersion?: string;
+    domjudgeVersion?: string;
+    ccsVersion?: string;
+  }> {
+    const data = await this.request<{
+      version?: string;
+      provider?: { name?: string; version?: string };
+      domjudge?: { apiversion?: string | number; domjudge_version?: string };
+    }>("/info", { timeoutMs });
     return {
       ok: true,
-      apiVersion: data.api_version,
-      domjudgeVersion: data.domjudge_version,
+      apiVersion: data.domjudge?.apiversion != null ? String(data.domjudge.apiversion) : undefined,
+      domjudgeVersion: data.provider?.version ?? data.domjudge?.domjudge_version,
+      ccsVersion: data.version,
     };
   }
 
@@ -711,7 +734,14 @@ export class DomjudgeClient {
 
   async upsertTeam(
     contestId: string,
-    team: { id?: string; name: string; display_name?: string; group_ids?: string[]; organization_id?: string | null },
+    team: {
+      id?: string;
+      name: string;
+      display_name?: string;
+      group_ids?: string[];
+      organization_id?: string | null;
+      location?: { description?: string | null } | null;
+    },
   ): Promise<ClicsTeam> {
     const cid = encodeSegment(contestId);
     const id = team.id?.trim() || domjudgeTeamExternalId(team.name);
@@ -745,6 +775,13 @@ export class DomjudgeClient {
     );
     this.cache.invalidatePrefix(`c:${contestId}:submissions`);
     return res;
+  }
+
+  async getSubmission(contestId: string, submissionId: string, timeoutMs?: number): Promise<ClicsSubmission> {
+    return this.request<ClicsSubmission>(
+      `/contests/${encodeSegment(contestId)}/submissions/${encodeSegment(submissionId)}`,
+      { timeoutMs },
+    );
   }
 
   async listSubmissions(contestId: string): Promise<ClicsSubmission[]> {
@@ -833,9 +870,18 @@ export class DomjudgeClient {
     return this.cache.getOrLoad(key, opts?.ttlMs ?? 3_000, () => this.getScoreboard(contestId, opts));
   }
 
-  /** Fetch the full non-streaming CLICS Event Feed (NDJSON) for the official ICPC Tools Resolver. */
-  async getEventFeedSnapshot(contestId: string, timeoutMs = 20_000): Promise<string> {
-    return this.request<string>(`/contests/${encodeSegment(contestId)}/event-feed?stream=false`, {
+  /**
+   * Fetch the full non-streaming CLICS Event Feed (NDJSON) for the official ICPC Tools Resolver.
+   * Defaults to `strict=true` so DOMjudge-only extension fields do not trip strict CCS consumers.
+   */
+  async getEventFeedSnapshot(
+    contestId: string,
+    opts?: { timeoutMs?: number; strict?: boolean },
+  ): Promise<string> {
+    const timeoutMs = opts?.timeoutMs ?? 20_000;
+    const strict = opts?.strict ?? true;
+    const qs = strict ? "stream=false&strict=true" : "stream=false";
+    return this.request<string>(`/contests/${encodeSegment(contestId)}/event-feed?${qs}`, {
       headers: { Accept: "application/x-ndjson, application/json" },
       responseType: "text",
       timeoutMs,
@@ -846,6 +892,15 @@ export class DomjudgeClient {
   invalidateContestCache(contestId: string): void {
     this.cache.invalidatePrefix(`c:${contestId}:`);
   }
+}
+
+/** Format lab/seat into a CCS `location` object for DOMjudge team sync, or `undefined` if unset. */
+export function formatDomjudgeTeamLocation(
+  lab: string | null | undefined,
+  seat: string | null | undefined,
+): { description: string } | undefined {
+  const parts = [lab?.trim(), seat?.trim()].filter((v): v is string => Boolean(v));
+  return parts.length > 0 ? { description: parts.join(" · ") } : undefined;
 }
 
 /** Build a DOMjudge-safe external team ID (`[a-z0-9_-]`, max 36 chars, never empty). */
