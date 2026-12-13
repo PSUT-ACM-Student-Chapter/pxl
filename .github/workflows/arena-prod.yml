@@ -201,6 +201,7 @@ jobs:
           build_args: |
             NEXT_PUBLIC_APP_URL=https://arena.psutacm.com
             NEXT_PUBLIC_REVIEWS_URL=https://reviews.psutacm.com
+            NEXT_PUBLIC_CF_BEACON_TOKEN=${{ vars.NEXT_PUBLIC_CF_BEACON_TOKEN }}
             SOURCE_COMMIT=${{ needs.check.outputs.target_sha }}
 
       - name: Trigger Coolify deploy and wait for live rollout (arena prod)

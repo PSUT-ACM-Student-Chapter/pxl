@@ -75,6 +75,8 @@ jobs:
           tag: latest
           sha: ${{ github.sha }}
           cache_scope: site
+          build_args: |
+            NEXT_PUBLIC_CF_BEACON_TOKEN=${{ vars.NEXT_PUBLIC_CF_BEACON_TOKEN }}
 
       - name: Trigger Coolify deploy
         id: trigger

@@ -15,6 +15,8 @@ export const metadata: Metadata = {
   description: "Anonymous lecture reviews for the PSUT ACM Student Chapter problem-solving trainings.",
 };
 
+const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}>
@@ -43,6 +45,13 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <LookFx />
         <UndoToastHost />
         <StaleActionGuard />
+        {CF_BEACON_TOKEN && (
+          <script
+            defer
+            src="https://static.cloudflareinsights.com/beacon.min.js"
+            data-cf-beacon={JSON.stringify({ token: CF_BEACON_TOKEN })}
+          />
+        )}
       </body>
     </html>
   );

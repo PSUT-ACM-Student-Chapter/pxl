@@ -96,6 +96,7 @@ Set these in **GitHub → Settings → Secrets and variables → Actions**:
   * `DISCORD_DEPLOYS_WEBHOOK` — *(optional)* separate Discord webhook URL for rollout notifications; falls back to `DISCORD_ALERTS_WEBHOOK` if unset
 * **Variables (optional):**
   * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the scheduled Arena prod auto-releases.
+  * `NEXT_PUBLIC_CF_BEACON_TOKEN` — Cloudflare Web Analytics site token (**Cloudflare → Analytics & Logs → Web Analytics → Manage site**), baked into production builds of `site`, `arena-prod`, `ide`, and `reviews` (omitted on `arena-dev`).
 
 ---
 

@@ -24,6 +24,7 @@ export const viewport: Viewport = { themeColor: "#0b1f4b" };
 
 
 const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL?.trim() || "https://arena.psutacm.com/api/ide/public-run").origin;
+const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   await connection();
@@ -45,6 +46,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         </main>
         <LookFx />
         {posthog && <PostHogAnalytics apiKey={posthog.apiKey} uiHost={posthog.hosts.uiHost} />}
+        {CF_BEACON_TOKEN && (
+          <script
+            defer
+            src="https://static.cloudflareinsights.com/beacon.min.js"
+            data-cf-beacon={JSON.stringify({ token: CF_BEACON_TOKEN })}
+          />
+        )}
       </body>
     </html>
   );
