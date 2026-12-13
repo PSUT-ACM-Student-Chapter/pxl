@@ -466,7 +466,7 @@ export function SubmissionDetailClient({
                         <p className="font-mono text-[10px] font-bold uppercase text-ink/70">
                           Input ({selectedTc.name})
                         </p>
-                        <pre className="mt-1 max-h-40 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                        <pre className="mt-1 max-h-40 overflow-auto border border-line/40 bg-surface p-2 font-mono text-xs text-ink whitespace-pre-wrap">
                           {selectedTc.input || "(empty)"}
                         </pre>
                       </div>
@@ -474,7 +474,7 @@ export function SubmissionDetailClient({
                         <p className="font-mono text-[10px] font-bold uppercase text-ink/70">
                           Expected Output
                         </p>
-                        <pre className="mt-1 max-h-40 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                        <pre className="mt-1 max-h-40 overflow-auto border border-line/40 bg-surface p-2 font-mono text-xs text-ink whitespace-pre-wrap">
                           {selectedTc.expectedOutput || "(empty)"}
                         </pre>
                       </div>
@@ -505,7 +505,7 @@ export function SubmissionDetailClient({
                       {activeRunOut.stdout && (
                         <div>
                           <p className="font-mono text-[10px] uppercase text-ink/65">Stdout</p>
-                          <pre className="max-h-36 overflow-auto border border-line/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                          <pre className="max-h-36 overflow-auto border border-line/40 bg-panel p-2 font-mono text-xs text-ink whitespace-pre-wrap">
                             {activeRunOut.stdout}
                           </pre>
                         </div>
@@ -513,7 +513,7 @@ export function SubmissionDetailClient({
                       {activeRunOut.stderr && (
                         <div>
                           <p className="font-mono text-[10px] uppercase text-signal">Stderr</p>
-                          <pre className="max-h-28 overflow-auto border border-signal/40 bg-paper p-2 font-mono text-xs whitespace-pre-wrap">
+                          <pre className="max-h-28 overflow-auto border border-signal/40 bg-panel p-2 font-mono text-xs text-ink whitespace-pre-wrap">
                             {activeRunOut.stderr}
                           </pre>
                         </div>

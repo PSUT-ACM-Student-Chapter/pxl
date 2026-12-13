@@ -523,8 +523,8 @@ function extractStatementImages(
   dirPrefixes: string[],
 ): Record<string, string> {
   const images: Record<string, string> = {};
-  const MAX_IMAGE_BYTES = 512 * 1024;
-  const MAX_TOTAL_IMAGE_BYTES = 2 * 1024 * 1024;
+  const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  const MAX_TOTAL_IMAGE_BYTES = 8 * 1024 * 1024;
   let totalBytes = 0;
 
   for (const [path, entry] of entries) {
@@ -561,6 +561,8 @@ function extractStructuredStatement(
       "statements/english/",
       "statements/.html/english/",
       "statements/",
+      "files/",
+      "images/",
     ]);
     // 1. Prefer Polygon's structured problem-properties.json (English first, then any language)
     let propsEntry: IndexedZipEntry | null = null;
@@ -753,6 +755,51 @@ function parseNormalizedEntries(
       throw new Error(
         "This looks like a Polygon Standard package (missing pre-generated test inputs/answers). In Polygon → Packages, download the Linux (Full) package instead.",
       );
+    }
+
+    if (sampleIns.size === 0) {
+      // Fallback 1: Polygon problem-properties.json `sampleTests`
+      for (const [p, entry] of entries) {
+        if (!/^statements\/[^/]+\/problem-properties\.json$/i.test(p)) continue;
+        try {
+          const parsed = JSON.parse(textOf(inflateIndexedEntry(entry, budget))) as {
+            sampleTests?: Array<{ input?: unknown; output?: unknown }>;
+          };
+          if (Array.isArray(parsed.sampleTests) && parsed.sampleTests.length > 0) {
+            parsed.sampleTests.forEach((st, idx) => {
+              if (typeof st?.input === "string") {
+                const name = String(idx + 1).padStart(padWidth, "0");
+                sampleIns.set(name, st.input);
+                sampleOuts.set(name, typeof st.output === "string" ? st.output : "");
+              }
+            });
+            break;
+          }
+        } catch {
+          // ignore malformed problem-properties.json
+        }
+      }
+    }
+
+    if (sampleIns.size === 0) {
+      // Fallback 2: Polygon `statements/<lang>/example.NN` + `example.NN.a`
+      const exIns = new Map<string, string>();
+      const exOuts = new Map<string, string>();
+      for (const [p, entry] of entries) {
+        const m = p.match(/^statements\/[^/]+\/example\.(\d+)(\.a)?$/i);
+        if (!m) continue;
+        const name = String(Number.parseInt(m[1], 10)).padStart(padWidth, "0");
+        const content = textOf(inflateIndexedEntry(entry, budget));
+        if (m[2]) {
+          if (!exOuts.has(name)) exOuts.set(name, content);
+        } else if (!exIns.has(name)) {
+          exIns.set(name, content);
+        }
+      }
+      for (const [name, input] of exIns) {
+        sampleIns.set(name, input);
+        sampleOuts.set(name, exOuts.get(name) ?? "");
+      }
     }
 
     const samples: IcpcProblemSample[] = Array.from(sampleIns.keys())

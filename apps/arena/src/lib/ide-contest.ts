@@ -1444,7 +1444,7 @@ export async function ensureIcpcContestModeSession(
     const now = new Date();
     const effectiveStart = contest.startsAt.getTime() > now.getTime() ? now : contest.startsAt;
     const effectiveEnd =
-      contest.endsAt.getTime() > now.getTime() + 5 * 60_000
+      contest.endsAt.getTime() > now.getTime()
         ? contest.endsAt
         : new Date(now.getTime() + 60 * 60_000);
 

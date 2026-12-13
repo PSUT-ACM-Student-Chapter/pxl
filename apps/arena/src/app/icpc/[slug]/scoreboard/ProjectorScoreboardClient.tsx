@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
 import { detectNewScoreboardSolves, extractRecentSolves } from "@/lib/icpc-ticker";
 import { setBlindHourApprovalSettingAction, toggleScoreboardFreezeAction } from "./actions";
 
@@ -87,7 +88,7 @@ export function ProjectorScoreboardClient({
   const [requireApproval, setRequireApproval] = useState(initialRequireUnfreezeApproval);
   const [awaitingApproval, setAwaitingApproval] = useState(false);
   const [freezeMin, setFreezeMin] = useState(freezeMinutesBeforeEnd);
-  const [previewFrozen, setPreviewFrozen] = useState(false);
+  const [previewFrozen, setPreviewFrozen] = useState(initialFrozen);
   const [freezeFlash, setFreezeFlash] = useState<string | null>(null);
   const [freezePending, startFreezeTransition] = useTransition();
   const [windowBounds, setWindowBounds] = useState({ startsAt, endsAt });
@@ -102,6 +103,7 @@ export function ProjectorScoreboardClient({
   const scrollDirRef = useRef<1 | -1>(1);
   const knownSolvedRef = useRef<Set<string>>(new Set());
   const baselineLoadedRef = useRef(false);
+  const prevFrozenRef = useRef(initialFrozen);
   const freshTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Poll scoreboard every 10s via X-Projector-Key header (avoids secret in proxy logs); stop on 401/archived
@@ -167,7 +169,13 @@ export function ProjectorScoreboardClient({
           setStatus(data.status);
           if (data.status === "archived") stopped = true;
         }
-        if (typeof data.isFrozen === "boolean") setIsFrozen(data.isFrozen);
+        if (typeof data.isFrozen === "boolean") {
+          if (data.isFrozen && !prevFrozenRef.current) {
+            setPreviewFrozen(true);
+          }
+          prevFrozenRef.current = data.isFrozen;
+          setIsFrozen(data.isFrozen);
+        }
         if (typeof data.requireUnfreezeApproval === "boolean") {
           setRequireApproval(data.requireUnfreezeApproval);
         }
@@ -375,6 +383,7 @@ export function ProjectorScoreboardClient({
                       const res = await toggleScoreboardFreezeAction(slug, !isFrozen);
                       if (res.ok) {
                         setIsFrozen(res.isFrozen);
+                        setPreviewFrozen(res.isFrozen);
                         if (!res.isFrozen) setAwaitingApproval(false);
                         setFreezeFlash(res.message);
                       } else {
@@ -471,7 +480,7 @@ export function ProjectorScoreboardClient({
                   item.isNew
                     ? "border-emerald-400 bg-emerald-500/25 text-emerald-100 ring-1 ring-emerald-400/60"
                     : item.firstToSolve
-                      ? "border-amber-400/60 bg-amber-500/15 text-amber-100"
+                      ? "border-emerald-500 bg-emerald-600 text-white"
                       : "border-slate-700 bg-slate-800/80 text-slate-200"
                 }`}
               >
@@ -483,9 +492,9 @@ export function ProjectorScoreboardClient({
                 <span className="max-w-[180px] truncate font-sans font-semibold text-slate-100">
                   {item.teamName}
                 </span>
-                <span className="text-[11px] text-slate-400">{item.time}m</span>
+                <span className="text-[11px] opacity-80">{item.time}m</span>
                 {item.firstToSolve && (
-                  <span className="rounded bg-amber-400/25 px-1 py-0.5 text-[10px] font-bold text-amber-200">
+                  <span className="rounded bg-black/25 px-1 py-0.5 text-[10px] font-bold text-white">
                     ★ 1ST
                   </span>
                 )}
@@ -506,84 +515,13 @@ export function ProjectorScoreboardClient({
         </div>
       )}
 
-      <div className="overflow-x-auto rounded border border-slate-700/80 bg-slate-900/60">
-        <table className="w-full border-collapse text-left">
-          <thead>
-            <tr className="border-b border-slate-700 bg-slate-900/95 font-mono text-xs uppercase text-slate-300">
-              <th className="w-16 px-3 py-3 text-center">#</th>
-              <th className="min-w-[220px] px-3 py-3">Team</th>
-              <th className="w-20 px-3 py-3 text-center">Solved</th>
-              <th className="w-24 px-3 py-3 text-center">Penalty</th>
-              {problems.map((p) => (
-                <th key={p.id} className="min-w-[68px] px-2 py-3 text-center">
-                  <div className="inline-flex items-center gap-1.5">
-                    <span
-                      className="inline-block h-3 w-3 rounded-full border border-white/40"
-                      style={{ backgroundColor: p.balloonColor }}
-                    />
-                    <span className="text-sm font-bold text-white">{p.letter}</span>
-                  </div>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/90 font-mono text-sm">
-            {rows.map((row) => (
-              <tr key={row.teamId} className="transition-colors hover:bg-slate-800/50">
-                <td className="px-3 py-3 text-center text-base font-bold text-slate-300">
-                  {row.rank}
-                </td>
-                <td className="px-3 py-3">
-                  <p className="font-sans text-base font-semibold text-white">{row.teamName}</p>
-                  {row.affiliation && (
-                    <p className="font-sans text-xs text-slate-400">{row.affiliation}</p>
-                  )}
-                </td>
-                <td className="px-3 py-3 text-center text-lg font-bold text-emerald-300">
-                  {row.solved}
-                </td>
-                <td className="px-3 py-3 text-center text-sm text-slate-300">{row.penalty}</td>
-                {row.problems.map((cell) => {
-                  let cls = "text-slate-600";
-                  let top = "·";
-                  let sub = "";
-                  if (cell.solved) {
-                    cls = cell.firstToSolve
-                      ? "bg-amber-400/25 text-amber-200 border border-amber-400/60"
-                      : "bg-emerald-500/25 text-emerald-200 border border-emerald-400/40";
-                    top = cell.firstToSolve
-                      ? `★ +${cell.attempts > 1 ? cell.attempts - 1 : ""}`
-                      : `+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
-                    sub = cell.time !== null ? `${cell.time}m` : "";
-                  } else if (cell.pending > 0) {
-                    cls = "bg-sky-500/20 text-sky-200 border border-sky-400/40";
-                    top = `?${cell.pending}`;
-                    sub = cell.attempts > 0 ? `(${cell.attempts})` : "";
-                  } else if (cell.attempts > 0) {
-                    cls = "bg-rose-500/20 text-rose-300 border border-rose-400/30";
-                    top = `-${cell.attempts}`;
-                  }
-                  return (
-                    <td key={cell.letter} className="px-1.5 py-2 text-center">
-                      <div className={`rounded px-1.5 py-1.5 ${cls}`}>
-                        <div className="text-sm font-bold leading-tight">{top}</div>
-                        {sub && <div className="text-[11px] opacity-80 leading-tight">{sub}</div>}
-                      </div>
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-            {rows.length === 0 && !revoked && (
-              <tr>
-                <td colSpan={4 + problems.length} className="px-4 py-12 text-center text-slate-400">
-                  Waiting for standings from DOMjudge…
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      <IcpcScoreboardTable
+        problems={problems}
+        rows={rows}
+        isFrozen={isFrozen && (!isStaffViewer || Boolean(projectorKey) || previewFrozen)}
+        variant="projector"
+        emptyText={revoked ? "Access revoked." : "Waiting for standings from DOMjudge…"}
+      />
     </div>
   );
 }

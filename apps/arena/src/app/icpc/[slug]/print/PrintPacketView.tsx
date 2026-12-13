@@ -300,7 +300,7 @@ export function PrintPacketView({
   const encodedSlug = encodeURIComponent(contest.slug);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 print:space-y-0">
       {/* Control bar (hidden in print / PDF output) */}
       <div className="print:hidden border-2 border-line bg-panel p-5 shadow-hard space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">

@@ -11,6 +11,7 @@ import {
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { resolveEffectiveVerdict } from "@/lib/icpc-rules";
+import { notifyIcpcJudgesNewSubmissionReview } from "@/lib/icpc-staff-notify";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -83,13 +84,20 @@ export async function POST(
   if (!actor.domjudgeTeamId) {
     return reply({ ok: false, error: "No DOMjudge team is linked to your session. Sync teams in Admin Studio first." }, 409);
   }
-  if (!actor.isStaff && actor.teamId) {
+  let teamMeta: { isDisqualified: boolean; name: string; lab: string | null; seat: string | null } | null = null;
+  if (actor.teamId) {
     const [teamRow] = await db
-      .select({ isDisqualified: icpcTeams.isDisqualified })
+      .select({
+        isDisqualified: icpcTeams.isDisqualified,
+        name: icpcTeams.name,
+        lab: icpcTeams.lab,
+        seat: icpcTeams.seat,
+      })
       .from(icpcTeams)
       .where(and(eq(icpcTeams.id, actor.teamId), eq(icpcTeams.contestId, contest.id)))
       .limit(1);
-    if (teamRow?.isDisqualified) {
+    teamMeta = teamRow ?? null;
+    if (!actor.isStaff && teamRow?.isDisqualified) {
       return reply({ ok: false, error: "Your team has been disqualified from submitting in this contest." }, 403);
     }
   }
@@ -204,6 +212,20 @@ export async function POST(
 
     invalidateContestDomjudgeCaches(contest.domjudgeContestId);
     invalidateContestScoreboardCache(contest.id);
+
+    if (contest.judgingMode === "auto_manual") {
+      void notifyIcpcJudgesNewSubmissionReview({
+        contestId: contest.id,
+        slug: contest.slug,
+        contestTitle: contest.title,
+        submissionId: String(sub.id),
+        teamName: teamMeta?.name ?? actor.teamName ?? "Team",
+        lab: teamMeta?.lab ?? null,
+        seat: teamMeta?.seat ?? null,
+        problemLetter: problem.letter,
+        language: langInfo.domjudgeLang,
+      });
+    }
 
     return reply({
       ok: true,

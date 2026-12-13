@@ -32,6 +32,8 @@ self.addEventListener("push", (event) => {
         url: safeTargetUrl(parsed.url),
         tag: typeof parsed.tag === "string" && parsed.tag ? parsed.tag : payload.tag,
         requireInteraction: Boolean(parsed.requireInteraction),
+        notificationId:
+          typeof parsed.notificationId === "string" && parsed.notificationId ? parsed.notificationId : null,
       };
     } catch {
       const text = event.data.text();
@@ -47,17 +49,29 @@ self.addEventListener("push", (event) => {
       tag: payload.tag,
       renotify: true,
       requireInteraction: payload.requireInteraction,
-      data: { url: payload.url },
+      data: { url: payload.url, notificationId: payload.notificationId || null },
     }),
   );
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = safeTargetUrl(event.notification.data && event.notification.data.url);
+  const data = event.notification.data || {};
+  const targetUrl = safeTargetUrl(data.url);
+  const notificationId = typeof data.notificationId === "string" ? data.notificationId : null;
 
-  event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+  const markReadPromise = notificationId
+    ? fetch("/api/notifications/read", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: notificationId }),
+      }).catch(() => undefined)
+    : Promise.resolve();
+
+  const openPromise = self.clients
+    .matchAll({ type: "window", includeUncontrolled: true })
+    .then((clients) => {
       const sameOrigin = clients.filter((c) => "focus" in c && c.url.startsWith(self.location.origin));
       for (const client of sameOrigin) {
         const current = new URL(client.url);
@@ -72,6 +86,7 @@ self.addEventListener("notificationclick", (event) => {
           .catch(() => self.clients.openWindow(targetUrl));
       }
       return self.clients.openWindow(targetUrl);
-    }),
-  );
+    });
+
+  event.waitUntil(Promise.all([markReadPromise, openPromise]));
 });

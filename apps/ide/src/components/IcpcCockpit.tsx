@@ -117,6 +117,7 @@ export function IcpcCockpit({
   onSyncProblemFolders,
   onOpenProblemFolder,
   onRestrictionsChange,
+  onLockdownChange,
   onDisconnect,
 }: {
   arenaOrigin: string;
@@ -131,6 +132,7 @@ export function IcpcCockpit({
   onSyncProblemFolders?: (contestSlug: string, letters: string[]) => void;
   onOpenProblemFolder?: (contestSlug: string, letter: string) => void;
   onRestrictionsChange?: (restrictions: Partial<IdeContestRestrictions> | null) => void;
+  onLockdownChange?: (locked: boolean) => void;
   onDisconnect: () => void;
 }) {
   const [state, setState] = useState<IcpcContestState | null>(null);
@@ -464,6 +466,7 @@ export function IcpcCockpit({
     onRestrictionsChange?.(
       next.contest.status === "running" && !next.actor.isStaff ? (next.contest.ideRestrictions ?? null) : null,
     );
+    onLockdownChange?.(Boolean(next.contest.contestLockdown));
 
     setState(next);
     const localNow = Date.now();
@@ -473,7 +476,9 @@ export function IcpcCockpit({
       if (prev && next.problems.some((p) => p.id === prev)) return prev;
       return next.problems[0]?.id ?? null;
     });
-  }, [arenaOrigin, creds, pushEvents, onRestrictionsChange]);
+  }, [arenaOrigin, creds, pushEvents, onRestrictionsChange, onLockdownChange]);
+
+  useEffect(() => () => onLockdownChange?.(false), [onLockdownChange]);
 
   const kickPollRef = useRef<((delayMs?: number) => void) | null>(null);
 
@@ -530,6 +535,32 @@ export function IcpcCockpit({
     }, 1000);
     return () => clearInterval(id);
   }, []);
+
+  // Immediately refresh /state when crossing scheduled->running or running->ended (throttled retry for clock skew)
+  const lastStartKickMsRef = useRef(0);
+  const lastEndKickMsRef = useRef(0);
+  useEffect(() => {
+    if (!state || nowMs <= 0) return;
+    const status = state.contest.status;
+    const sMs = Date.parse(state.contest.startsAt);
+    const eMs = Date.parse(state.contest.endsAt);
+    if (status === "scheduled" && Number.isFinite(sMs)) {
+      if (nowMs < sMs) {
+        lastStartKickMsRef.current = 0;
+      } else if (nowMs - lastStartKickMsRef.current >= 1_500) {
+        lastStartKickMsRef.current = nowMs;
+        kickPollRef.current?.(0);
+      }
+    }
+    if ((status === "running" || status === "scheduled") && Number.isFinite(eMs)) {
+      if (nowMs < eMs) {
+        lastEndKickMsRef.current = 0;
+      } else if (nowMs - lastEndKickMsRef.current >= 1_500) {
+        lastEndKickMsRef.current = nowMs;
+        kickPollRef.current?.(0);
+      }
+    }
+  }, [state, nowMs]);
 
   const activeProblem = useMemo(
     () => state?.problems.find((p) => p.id === selectedProblemId) ?? state?.problems[0] ?? null,
@@ -869,8 +900,20 @@ export function IcpcCockpit({
     );
   }
 
+  const endMs = new Date(state.contest.endsAt).getTime();
+  const startMs = new Date(state.contest.startsAt).getTime();
+  const cStatus = state.contest.status;
+  const isContestEnded =
+    cStatus === "ended" ||
+    cStatus === "archived" ||
+    ((cStatus === "running" || cStatus === "scheduled") &&
+      nowMs > 0 &&
+      Number.isFinite(endMs) &&
+      nowMs >= endMs);
+  const isContestRunning = cStatus === "running" && !isContestEnded;
+
   const strictLocked =
-    state.contest.idePolicy === "strict_ide" && state.contest.status === "running" && !state.actor.isStaff;
+    state.contest.idePolicy === "strict_ide" && isContestRunning && !state.actor.isStaff;
 
   const upsolvingActive = Boolean(state.contest.upsolving?.active);
   const canSubmitNow = Boolean(
@@ -878,28 +921,30 @@ export function IcpcCockpit({
       currentLanguage &&
       currentCode !== null &&
       state.actor.teamId &&
-      (state.contest.status === "running" || upsolvingActive || state.actor.isStaff),
+      (isContestRunning || upsolvingActive || state.actor.isStaff),
+  );
+  const canPrintNow = Boolean(
+    currentLanguage &&
+      currentCode !== null &&
+      state.actor.teamId &&
+      (isContestRunning || state.actor.isStaff),
+  );
+  const canClarifyNow = Boolean(
+    state.actor.teamId && (isContestRunning || state.actor.isStaff),
   );
 
-  const endMs = new Date(state.contest.endsAt).getTime();
-  const startMs = new Date(state.contest.startsAt).getTime();
-  const cStatus = state.contest.status;
   const countdown =
     cStatus === "draft"
       ? "DRAFT"
-      : cStatus === "ended" || cStatus === "archived"
+      : isContestEnded
         ? "ENDED"
         : nowMs === 0
           ? "--:--:--"
           : cStatus === "running"
-            ? nowMs < endMs
-              ? formatCountdownMs(endMs - nowMs)
-              : "ENDED"
+            ? formatCountdownMs(endMs - nowMs)
             : nowMs < startMs
               ? `T-${formatCountdownMs(startMs - nowMs)}`
-              : nowMs < endMs
-                ? formatCountdownMs(endMs - nowMs)
-                : "ENDED";
+              : formatCountdownMs(endMs - nowMs);
 
   const cooldownRemSec = cooldownUntilMs > nowMs ? Math.ceil((cooldownUntilMs - nowMs) / 1000) : 0;
   const printCooldownRemSec =
@@ -1127,60 +1172,242 @@ export function IcpcCockpit({
 
   return (
     <div className="border-b-2 border-line bg-panel text-ink">
-      {/* Slim 44px Contest Cockpit Bar (never covered by problem reader or drawers) */}
-      <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 bg-console px-2.5 py-1.5 text-paper">
-        {/* Left: Timer, Team & Compact Problem Pills */}
+      {/* Row 1: Contest Clock, Team Status & Clearly Labeled Tool Rail */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 bg-console px-3 py-2 text-paper">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="inline-flex h-7 items-center border border-phosphor/70 bg-phosphor/15 px-2 font-mono text-xs font-bold tabular-nums text-phosphor">
-              {countdown}
+          <span
+            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold tabular-nums ${
+              isContestEnded
+                ? "border-rose-400/80 bg-rose-500/25 text-rose-100"
+                : "border-phosphor/70 bg-phosphor/15 text-phosphor"
+            }`}
+          >
+            <span>{isContestEnded ? "🏁" : "⏱"}</span>
+            <span>{countdown}</span>
+          </span>
+          {state.contest.isFrozen && (
+            <span className="border border-sky-400/70 bg-sky-500/25 px-2 py-1 font-mono text-[11px] font-bold text-sky-100">
+              ❄ FROZEN
             </span>
-            {state.contest.isFrozen && (
-              <span className="border border-glow/60 bg-glow/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-glow">
-                ❄ FROZEN
-              </span>
-            )}
-            {upsolvingActive && (
-              <span className="border border-phosphor/70 bg-phosphor/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-phosphor">
-                UPSOLVING
-              </span>
-            )}
-            {upsolvingActive && state.contest.upsolving?.codeforcesUrl && (
-              <a
-                href={state.contest.upsolving.codeforcesUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="border border-paper/35 px-1.5 py-0.5 font-mono text-[10px] font-bold text-paper/90 hover:border-paper"
-              >
-                CF ↗
-              </a>
-            )}
-            <span
-              className="hidden max-w-36 truncate font-mono text-xs text-paper/80 md:inline"
-              title={[state.actor.teamName, state.actor.lab, state.actor.seat, state.contest.title]
-                .filter(Boolean)
-                .join(" · ")}
+          )}
+          {upsolvingActive && (
+            <span className="border border-emerald-400/70 bg-emerald-500/25 px-2 py-1 font-mono text-[11px] font-bold text-emerald-100">
+              🎓 UPSOLVING
+            </span>
+          )}
+          {upsolvingActive && state.contest.upsolving?.codeforcesUrl && (
+            <a
+              href={state.contest.upsolving.codeforcesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="border border-paper/40 px-2 py-1 font-mono text-[11px] font-bold text-paper hover:border-paper"
             >
-              {state.actor.teamName ?? state.contest.title}
-            </span>
-          </div>
+              CF Upsolve ↗
+            </a>
+          )}
+          <span
+            className="hidden max-w-44 truncate font-mono text-xs text-paper/85 md:inline"
+            title={[state.actor.teamName, state.actor.lab, state.actor.seat, state.contest.title]
+              .filter(Boolean)
+              .join(" · ")}
+          >
+            {state.actor.teamName ?? state.contest.title}
+          </span>
+        </div>
 
-          {/* Problem Pills */}
+        {/* Clearly labeled Contest Panels & Utilities */}
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Problem and contest panels">
+          <button
+            type="button"
+            aria-pressed={problemPaneOpen && problemPaneTab === "statement"}
+            onClick={() => toggleProblemPane("statement")}
+            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
+              problemPaneOpen && problemPaneTab === "statement"
+                ? "border-paper bg-paper text-console"
+                : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
+            }`}
+          >
+            <span aria-hidden="true">📖</span>
+            <span>Statement</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={problemPaneOpen && problemPaneTab === "samples"}
+            onClick={() => toggleProblemPane("samples")}
+            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
+              problemPaneOpen && problemPaneTab === "samples"
+                ? "border-paper bg-paper text-console"
+                : activeSampleSummary?.status === "passed"
+                  ? "border-emerald-400 bg-emerald-500/25 text-emerald-100"
+                  : activeSampleSummary
+                    ? "border-rose-400 bg-rose-500/25 text-rose-100"
+                    : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
+            }`}
+          >
+            <span aria-hidden="true">🧪</span>
+            <span>Samples{activeProblem ? ` (${activeProblem.samples.length})` : ""}</span>
+            {activeSampleSummary?.status === "passed" && (
+              <span className="text-emerald-300" aria-label="All samples passed">✓</span>
+            )}
+            {activeSampleSummary && activeSampleSummary.status !== "passed" && (
+              <span className="text-rose-300" aria-label="Sample check failed">✗</span>
+            )}
+          </button>
+          <button
+            type="button"
+            aria-pressed={drawer === "clarifications"}
+            onClick={() => {
+              setUnreadClars(0);
+              setDrawer((prev) => (prev === "clarifications" ? null : "clarifications"));
+            }}
+            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
+              drawer === "clarifications"
+                ? "border-paper bg-paper text-console"
+                : unreadClars > 0
+                  ? "border-amber-300 bg-amber-500/35 text-amber-100 animate-pulse"
+                  : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
+            }`}
+          >
+            <span aria-hidden="true">💬</span>
+            <span>{unreadClars > 0 ? `Clarifications (${unreadClars}!)` : "Clarifications"}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={drawer === "submissions"}
+            onClick={() => setDrawer((prev) => (prev === "submissions" ? null : "submissions"))}
+            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
+              drawer === "submissions"
+                ? "border-paper bg-paper text-console"
+                : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
+            }`}
+          >
+            <span aria-hidden="true">📄</span>
+            <span>Submissions ({state.submissions.length})</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={drawer === "scoreboard"}
+            onClick={() => setDrawer((prev) => (prev === "scoreboard" ? null : "scoreboard"))}
+            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
+              drawer === "scoreboard"
+                ? "border-paper bg-paper text-console"
+                : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
+            }`}
+          >
+            <span aria-hidden="true">{state.contest.isFrozen ? "❄" : "🏆"}</span>
+            <span>Scoreboard</span>
+          </button>
+          <button
+            type="button"
+            disabled={!canPrintNow || printing || printCooldownRemSec > 0}
+            onClick={() => void handlePrintCode()}
+            aria-label="Print code"
+            title={
+              !canPrintNow
+                ? "Code printing is only available while the contest is running"
+                : "Send current editor code to the lab runner print queue"
+            }
+            className="inline-flex h-8 items-center gap-1.5 border border-paper/35 bg-paper/10 px-2.5 font-mono text-xs font-bold text-paper hover:border-paper hover:bg-paper/20 disabled:opacity-40"
+          >
+            <span aria-hidden="true">🖨</span>
+            <span>
+              {printing
+                ? "Printing…"
+                : printCooldownRemSec > 0
+                  ? `Print (${printCooldownRemSec}s)`
+                  : "Print Code"}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !soundEnabled;
+              soundEnabledRef.current = next;
+              setSoundEnabled(next);
+              if (next) playVerdictChime("test");
+              try {
+                localStorage.setItem(SOUND_PREF_KEY, next ? "1" : "0");
+              } catch {
+                // ignore
+              }
+            }}
+            aria-label={soundEnabled ? "Mute sound chimes" : "Enable sound chimes"}
+            aria-pressed={soundEnabled}
+            title={
+              soundEnabled
+                ? "Mute sound chimes (visual alerts stay on)"
+                : "Enable sound chimes (visual alerts always on)"
+            }
+            className="inline-flex h-8 items-center border border-paper/35 bg-paper/10 px-2 font-mono text-xs text-paper hover:border-paper"
+          >
+            {soundEnabled ? "🔊" : "🔇"}
+          </button>
+
+          {notifPerm !== "unsupported" && notifPerm !== "denied" && (
+            <button
+              type="button"
+              onClick={() => {
+                if (notifPerm === "default" && typeof Notification !== "undefined") {
+                  try {
+                    void Promise.resolve(Notification.requestPermission())
+                      .then((p) => setNotifPerm(p))
+                      .catch(() => {});
+                  } catch {
+                    // ignore
+                  }
+                }
+              }}
+              aria-label={
+                notifPerm === "granted"
+                  ? "Desktop notifications active"
+                  : "Enable desktop notifications"
+              }
+              aria-pressed={notifPerm === "granted"}
+              title={
+                notifPerm === "granted"
+                  ? "Desktop verdict & clarification notifications active"
+                  : "Enable desktop notifications for verdicts & judge broadcasts"
+              }
+              className={`inline-flex h-8 items-center border px-2 font-mono text-xs ${
+                notifPerm === "granted"
+                  ? "border-phosphor/60 bg-phosphor/15 text-phosphor"
+                  : "border-paper/35 bg-paper/10 text-paper hover:border-paper"
+              }`}
+            >
+              {notifPerm === "granted" ? "🔔" : "🔕"}
+            </button>
+          )}
+
+          {!strictLocked && (
+            <button
+              type="button"
+              onClick={onDisconnect}
+              aria-label="Disconnect ICPC contest cockpit"
+              title="Disconnect ICPC contest cockpit"
+              className="inline-flex h-8 items-center border border-paper/35 bg-paper/10 px-2 font-mono text-xs text-paper/80 hover:border-paper hover:text-paper"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Row 2: Problem Selector Pills + Active Problem Summary + Prominent Submit CTA */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line/40 bg-panel px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           {state.problems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 border-l border-paper/20 pl-2" role="group" aria-label="Contest problems">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Contest problems">
               {state.problems.map((p) => {
                 const v = verdicts.get(p.id);
                 const isActive = activeProblem?.id === p.id;
                 const statusRing =
                   v === "AC"
-                    ? "border-emerald-400/90 bg-emerald-500/20 text-emerald-200"
+                    ? "border-emerald-500/80 bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
                     : v === "PENDING"
-                      ? state.contest.isFrozen
-                        ? "border-violet-400/90 bg-violet-500/20 text-violet-200"
-                        : "border-amber-400/90 bg-amber-500/20 text-amber-200"
+                      ? "border-violet-500/80 bg-violet-500/20 text-violet-800 dark:text-violet-200"
                       : v === "ATTEMPTED"
-                        ? "border-rose-400/90 bg-rose-500/20 text-rose-200"
-                        : "border-paper/25 bg-paper/5 text-paper/90";
+                        ? "border-rose-500/80 bg-rose-500/20 text-rose-700 dark:text-rose-200"
+                        : "border-line/40 bg-surface text-ink";
                 return (
                   <button
                     key={p.id}
@@ -1188,12 +1415,12 @@ export function IcpcCockpit({
                     aria-pressed={isActive}
                     onClick={() => selectProblem(p)}
                     title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}`}
-                    className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-xs font-bold transition-colors ${statusRing} ${
-                      isActive ? "ring-2 ring-paper" : "opacity-85 hover:opacity-100"
+                    className={`inline-flex h-8 items-center gap-1.5 border-2 px-2.5 font-mono text-xs font-bold transition-colors ${statusRing} ${
+                      isActive ? "ring-2 ring-acm ring-offset-1 ring-offset-panel" : "opacity-90 hover:opacity-100"
                     }`}
                   >
                     <span
-                      className="inline-block h-2 w-2 rounded-full border border-black/40"
+                      className="inline-block h-2.5 w-2.5 rounded-full border border-black/40"
                       style={{ backgroundColor: p.balloonColor }}
                     />
                     <span>{p.letter}</span>
@@ -1204,253 +1431,105 @@ export function IcpcCockpit({
               })}
             </div>
           )}
+
+          {activeProblem && (
+            <span className="hidden truncate font-mono text-xs text-ink/75 lg:inline">
+              <strong className="text-ink">
+                {activeProblem.letter}. {activeProblem.title}
+              </strong>{" "}
+              · {(activeProblem.timeLimitMs / 1000).toFixed(1)}s · {activeProblem.memoryLimitMb} MB
+            </span>
+          )}
         </div>
 
-        {/* Right: Compact Neutral Icon/Pill Rail + Primary Submit CTA */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Problem and contest panels">
-            <button
-              type="button"
-              aria-pressed={problemPaneOpen && problemPaneTab === "statement"}
-              onClick={() => toggleProblemPane("statement")}
-              className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-bold transition-colors ${
-                problemPaneOpen && problemPaneTab === "statement"
-                  ? "border-paper bg-paper text-console"
-                  : "border-paper/25 bg-paper/5 text-paper/90 hover:border-paper/60 hover:bg-paper/10"
-              }`}
-            >
-              <span aria-hidden="true">📖</span>
-              <span>Statement</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={problemPaneOpen && problemPaneTab === "samples"}
-              onClick={() => toggleProblemPane("samples")}
-              className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-bold transition-colors ${
-                problemPaneOpen && problemPaneTab === "samples"
-                  ? "border-paper bg-paper text-console"
-                  : activeSampleSummary?.status === "passed"
-                    ? "border-emerald-400/80 bg-emerald-500/20 text-emerald-100"
-                    : activeSampleSummary
-                      ? "border-rose-400/80 bg-rose-500/20 text-rose-100"
-                      : "border-paper/25 bg-paper/5 text-paper/90 hover:border-paper/60 hover:bg-paper/10"
-              }`}
-            >
-              <span aria-hidden="true">🧪</span>
-              <span>Samples{activeProblem ? ` (${activeProblem.samples.length})` : ""}</span>
-              {activeSampleSummary?.status === "passed" && (
-                <span className="text-emerald-300" aria-label="All samples passed">✓</span>
-              )}
-              {activeSampleSummary && activeSampleSummary.status !== "passed" && (
-                <span className="text-rose-300" aria-label="Sample check failed">✗</span>
-              )}
-            </button>
-            <button
-              type="button"
-              aria-pressed={drawer === "clarifications"}
-              onClick={() => {
-                setUnreadClars(0);
-                setDrawer((prev) => (prev === "clarifications" ? null : "clarifications"));
-              }}
-              className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-bold transition-colors ${
-                drawer === "clarifications"
-                  ? "border-paper bg-paper text-console"
-                  : unreadClars > 0
-                    ? "border-amber-300 bg-amber-500/35 text-amber-100 animate-pulse"
-                    : "border-paper/25 bg-paper/5 text-paper/90 hover:border-paper/60 hover:bg-paper/10"
-              }`}
-            >
-              {unreadClars > 0 ? `💬 ${unreadClars}!` : "💬 Clars"}
-            </button>
-            <button
-              type="button"
-              aria-pressed={drawer === "submissions"}
-              onClick={() => setDrawer((prev) => (prev === "submissions" ? null : "submissions"))}
-              className={`inline-flex h-7 items-center border px-2 font-mono text-[11px] font-bold transition-colors ${
-                drawer === "submissions"
-                  ? "border-paper bg-paper text-console"
-                  : "border-paper/25 bg-paper/5 text-paper/90 hover:border-paper/60 hover:bg-paper/10"
-              }`}
-            >
-              Subs ({state.submissions.length})
-            </button>
-            <button
-              type="button"
-              aria-pressed={drawer === "scoreboard"}
-              onClick={() => setDrawer((prev) => (prev === "scoreboard" ? null : "scoreboard"))}
-              className={`inline-flex h-7 items-center border px-2 font-mono text-[11px] font-bold transition-colors ${
-                drawer === "scoreboard"
-                  ? "border-paper bg-paper text-console"
-                  : "border-paper/25 bg-paper/5 text-paper/90 hover:border-paper/60 hover:bg-paper/10"
-              }`}
-            >
-              {state.contest.isFrozen ? "❄ Board" : "Board"}
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1 sm:border-l sm:border-paper/20 sm:pl-1.5" role="group" aria-label="Contest actions">
-            {hasRestorableDraft && activeProblem && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!savedDraft || !onRestoreCode) return;
-                  prevDraftCodeRef.current = savedDraft.code;
-                  onRestoreCode(savedDraft.code);
-                }}
-                title={`Restore locally saved draft for Problem ${activeProblem.letter}`}
-                className="inline-flex h-7 items-center border border-amber-400/70 bg-amber-500/20 px-2 font-mono text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
-              >
-                ↺ Draft
-              </button>
-            )}
-
-            {draftJustSaved && !hasRestorableDraft && (
-              <span
-                className="hidden font-mono text-[10px] text-emerald-300/90 xl:inline"
-                title="Draft auto-saved locally for this problem & language"
-              >
-                ✓ Saved
-              </span>
-            )}
-
-            <button
-              type="button"
-              disabled={
-                !canSubmitNow ||
-                (state.contest.status !== "running" && !state.actor.isStaff) ||
-                printing ||
-                printCooldownRemSec > 0
-              }
-              onClick={() => void handlePrintCode()}
-              aria-label="Print code"
-              title={
-                !canSubmitNow || (state.contest.status !== "running" && !state.actor.isStaff)
-                  ? "Code printing is available while the contest is running with a linked team"
-                  : "Send current editor code to the lab runner print queue (PC² style)"
-              }
-              className="inline-flex h-7 items-center border border-paper/25 bg-paper/5 px-2 font-mono text-[11px] font-bold text-paper/90 hover:border-paper/60 hover:bg-paper/10 disabled:opacity-45"
-            >
-              {printing
-                ? "…"
-                : printCooldownRemSec > 0
-                  ? `🖨 ${printCooldownRemSec}s`
-                  : "🖨"}
-            </button>
-
-            <button
-              type="button"
-              disabled={!canSubmitNow || submitting || testingSamples || cooldownRemSec > 0 || blockedByAc}
-              onClick={() => {
-                if (blockedByAc) return;
-                if (activeIsAc && !confirmResubmit) {
-                  setConfirmResubmit(true);
-                  return;
-                }
-                setConfirmResubmit(false);
-                void handleSubmit();
-              }}
-              title={
-                blockedByAc
-                  ? `Problem ${activeProblem?.letter ?? ""} is already Accepted — re-submissions after Accepted are disabled for this contest.`
-                  : !canSubmitNow
-                    ? "Submissions open while the contest is running with a linked team"
-                    : Boolean(onRunSamples) && (activeProblem?.samples.length ?? 0) > 0 && activeSampleSummary?.status !== "passed"
-                      ? `Runs ${activeProblem?.samples.length ?? 0} sample test${(activeProblem?.samples.length ?? 0) === 1 ? "" : "s"} first, then submits if all pass`
-                      : `Submit Problem ${activeProblem?.letter ?? ""} to the judge`
-              }
-              className={`inline-flex h-7 items-center gap-1 border px-3 font-mono text-xs font-bold text-white transition-colors disabled:opacity-50 ${
-                blockedByAc
-                  ? "border-emerald-400 bg-emerald-700"
-                  : testingSamples
-                    ? "border-amber-300 bg-amber-600"
-                    : "border-emerald-300 bg-emerald-600 hover:bg-emerald-500"
-              }`}
-            >
-              {testingSamples
-                ? "Testing…"
-                : submitting
-                  ? "Submitting…"
-                  : cooldownRemSec > 0
-                    ? `Wait ${cooldownRemSec}s`
-                    : blockedByAc
-                      ? `Solved ${activeProblem?.letter ?? ""} ✓`
-                      : `Submit ${activeProblem?.letter ?? ""}${activeIsAc ? " ✓" : ""}`}
-            </button>
-
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Contest submission actions">
+          {hasRestorableDraft && activeProblem && (
             <button
               type="button"
               onClick={() => {
-                const next = !soundEnabled;
-                soundEnabledRef.current = next;
-                setSoundEnabled(next);
-                if (next) playVerdictChime("test");
-                try {
-                  localStorage.setItem(SOUND_PREF_KEY, next ? "1" : "0");
-                } catch {
-                  // ignore
-                }
+                if (!savedDraft || !onRestoreCode) return;
+                prevDraftCodeRef.current = savedDraft.code;
+                onRestoreCode(savedDraft.code);
               }}
-              aria-label={soundEnabled ? "Mute sound chimes" : "Enable sound chimes"}
-              aria-pressed={soundEnabled}
-              title={
-                soundEnabled
-                  ? "Mute sound chimes (visual alerts stay on)"
-                  : "Enable sound chimes (visual alerts always on)"
-              }
-              className="inline-flex h-7 items-center border border-paper/25 px-1.5 font-mono text-[11px] text-paper/80 hover:border-paper hover:text-paper"
+              title={`Restore locally saved draft for Problem ${activeProblem.letter}`}
+              className="inline-flex h-8 items-center border-2 border-amber-500/70 bg-amber-500/20 px-2.5 font-mono text-xs font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-500/30"
             >
-              {soundEnabled ? "🔊" : "🔇"}
+              ↺ Restore Draft
             </button>
+          )}
 
-            {notifPerm !== "unsupported" && notifPerm !== "denied" && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (notifPerm === "default" && typeof Notification !== "undefined") {
-                    try {
-                      void Promise.resolve(Notification.requestPermission())
-                        .then((p) => setNotifPerm(p))
-                        .catch(() => {});
-                    } catch {
-                      // ignore
-                    }
-                  }
-                }}
-                aria-label={
-                  notifPerm === "granted"
-                    ? "Desktop notifications active"
-                    : "Enable desktop notifications"
-                }
-                aria-pressed={notifPerm === "granted"}
-                title={
-                  notifPerm === "granted"
-                    ? "Desktop verdict & clarification notifications active"
-                    : "Enable desktop notifications for verdicts & judge broadcasts"
-                }
-                className={`inline-flex h-7 items-center border px-1.5 font-mono text-[11px] ${
-                  notifPerm === "granted"
-                    ? "border-phosphor/60 bg-phosphor/15 text-phosphor"
-                    : "border-paper/25 text-paper/80 hover:border-paper hover:text-paper"
-                }`}
-              >
-                {notifPerm === "granted" ? "🔔" : "🔕"}
-              </button>
-            )}
+          {draftJustSaved && !hasRestorableDraft && (
+            <span
+              className="hidden font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 xl:inline"
+              title="Draft auto-saved locally for this problem & language"
+            >
+              ✓ Draft Saved
+            </span>
+          )}
 
-            {!strictLocked && (
-              <button
-                type="button"
-                onClick={onDisconnect}
-                aria-label="Disconnect ICPC contest cockpit"
-                title="Disconnect ICPC contest cockpit"
-                className="inline-flex h-7 items-center border border-paper/25 px-1.5 font-mono text-[11px] text-paper/70 hover:border-paper hover:text-paper"
-              >
-                ✕
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            disabled={!canSubmitNow || submitting || testingSamples || cooldownRemSec > 0 || blockedByAc}
+            onClick={() => {
+              if (blockedByAc) return;
+              if (activeIsAc && !confirmResubmit) {
+                setConfirmResubmit(true);
+                return;
+              }
+              setConfirmResubmit(false);
+              void handleSubmit();
+            }}
+            title={
+              blockedByAc
+                ? `Problem ${activeProblem?.letter ?? ""} is already Accepted — re-submissions after Accepted are disabled for this contest.`
+                : !canSubmitNow
+                  ? isContestEnded
+                    ? "Contest has ended — submissions are closed."
+                    : "Submissions open while the contest is running with a linked team"
+                  : Boolean(onRunSamples) && (activeProblem?.samples.length ?? 0) > 0 && activeSampleSummary?.status !== "passed"
+                    ? `Runs ${activeProblem?.samples.length ?? 0} sample test${(activeProblem?.samples.length ?? 0) === 1 ? "" : "s"} first, then submits if all pass`
+                    : `Submit Problem ${activeProblem?.letter ?? ""} to the judge`
+            }
+            className={`inline-flex h-8 items-center gap-1.5 border-2 px-4 font-mono text-xs font-bold text-white transition-colors disabled:opacity-45 ${
+              blockedByAc
+                ? "border-emerald-700 bg-emerald-700"
+                : testingSamples
+                  ? "border-amber-600 bg-amber-600"
+                  : "border-emerald-700 bg-emerald-600 hover:bg-emerald-500"
+            }`}
+          >
+            {testingSamples
+              ? "🧪 Testing Samples…"
+              : submitting
+                ? "Submitting…"
+                : cooldownRemSec > 0
+                  ? `Wait ${cooldownRemSec}s`
+                  : blockedByAc
+                    ? `✓ Solved ${activeProblem?.letter ?? ""}`
+                    : `▶ Submit Problem ${activeProblem?.letter ?? ""}${activeIsAc ? " ✓" : ""}`}
+          </button>
         </div>
       </div>
+
+      {/* Prominent Auto-Triggered Contest Ended Banner */}
+      {isContestEnded && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-rose-500/70 bg-rose-500/15 px-3 py-2 font-mono text-xs"
+        >
+          <span className="font-bold text-rose-800 dark:text-rose-200">
+            🏁 CONTEST ENDED —{" "}
+            {upsolvingActive
+              ? "Official contest time is over. Clarifications and printing are closed; upsolving submissions are open."
+              : "Contest time is over. Submissions, clarifications, and code printing are now disabled."}
+          </span>
+          {state.contest.isFrozen && (
+            <span className="border border-sky-400/70 bg-sky-500/20 px-2 py-0.5 text-[11px] font-bold text-sky-800 dark:text-sky-200">
+              ❄ STANDINGS FROZEN
+            </span>
+          )}
+        </div>
+      )}
 
       {printNotice && (
         <div
@@ -2252,36 +2331,44 @@ export function IcpcCockpit({
           {drawer === "clarifications" && (
             <div className="space-y-3">
               {drawerError && <p className="font-mono text-[11px] text-signal">{drawerError}</p>}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleSendClarification();
-                }}
-                className="flex flex-wrap gap-2"
-              >
-                <select
-                  aria-label="Clarification topic"
-                  value={clarGeneral || !activeProblem ? "general" : "problem"}
-                  onChange={(e) => setClarGeneral(e.target.value === "general")}
-                  className="border-2 border-line bg-surface px-2 py-1.5 font-mono text-xs"
+              {canClarifyNow ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSendClarification();
+                  }}
+                  className="flex flex-wrap gap-2"
                 >
-                  {activeProblem && <option value="problem">Problem {activeProblem.letter}</option>}
-                  <option value="general">General</option>
-                </select>
-                <input
-                  value={clarText}
-                  onChange={(e) => setClarText(e.target.value)}
-                  placeholder={`Ask judges about ${clarGeneral || !activeProblem ? "General Contest" : `Problem ${activeProblem.letter}`}…`}
-                  className="min-w-48 flex-1 border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={clarSending || !clarText.trim()}
-                  className="border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold text-white disabled:opacity-50"
-                >
-                  {clarSending ? "SENDING…" : "ASK"}
-                </button>
-              </form>
+                  <select
+                    aria-label="Clarification topic"
+                    value={clarGeneral || !activeProblem ? "general" : "problem"}
+                    onChange={(e) => setClarGeneral(e.target.value === "general")}
+                    className="border-2 border-line bg-surface px-2 py-1.5 font-mono text-xs"
+                  >
+                    {activeProblem && <option value="problem">Problem {activeProblem.letter}</option>}
+                    <option value="general">General</option>
+                  </select>
+                  <input
+                    value={clarText}
+                    onChange={(e) => setClarText(e.target.value)}
+                    placeholder={`Ask judges about ${clarGeneral || !activeProblem ? "General Contest" : `Problem ${activeProblem.letter}`}…`}
+                    className="min-w-48 flex-1 border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={clarSending || !clarText.trim()}
+                    className="border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    {clarSending ? "SENDING…" : "ASK"}
+                  </button>
+                </form>
+              ) : (
+                <p className="border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 font-mono text-xs text-rose-800 dark:text-rose-200">
+                  {isContestEnded
+                    ? "🏁 Clarifications are closed — the contest has ended."
+                    : "Clarifications open once the contest is running."}
+                </p>
+              )}
               {clarError && (
                 <p className="border border-signal bg-signal/10 px-2 py-1 font-mono text-xs text-signal">{clarError}</p>
               )}
@@ -2401,13 +2488,21 @@ export function IcpcCockpit({
                     <table className="w-full border-collapse font-mono text-xs">
                       <thead>
                         <tr className="border-b-2 border-line/40 text-left text-ink/70">
-                          <th className="py-1.5 pr-2">#</th>
+                          <th className="py-1.5 pr-2 text-center">#</th>
                           <th className="py-1.5 pr-3">Team</th>
                           <th className="py-1.5 pr-2 text-center">Solved</th>
                           <th className="py-1.5 pr-3 text-center">Penalty</th>
                           {scoreboard.problems.map((p) => (
-                            <th key={p.id} className="px-2 py-1.5 text-center font-bold">
-                              {p.letter}
+                            <th key={p.id} className="min-w-[52px] px-1.5 py-1.5 text-center font-bold">
+                              <div className="inline-flex items-center justify-center gap-1">
+                                {p.balloonColor && (
+                                  <span
+                                    className="inline-block h-2.5 w-2.5 rounded-full border border-line/40"
+                                    style={{ backgroundColor: p.balloonColor }}
+                                  />
+                                )}
+                                <span>{p.letter}</span>
+                              </div>
                             </th>
                           ))}
                         </tr>
@@ -2418,34 +2513,43 @@ export function IcpcCockpit({
                             key={r.teamId}
                             className={`border-b border-line/20 ${r.isMe ? "bg-acm/15 font-bold" : "hover:bg-surface/60"}`}
                           >
-                            <td className="py-1.5 pr-2 tabular-nums">{r.rank}</td>
+                            <td className="py-1.5 pr-2 text-center tabular-nums">{r.rank}</td>
                             <td className="py-1.5 pr-3">{r.teamName}</td>
                             <td className="py-1.5 pr-2 text-center font-bold tabular-nums">{r.solved}</td>
                             <td className="py-1.5 pr-3 text-center tabular-nums">{r.penalty}</td>
-                            {r.problems.map((p) => (
-                              <td
-                                key={p.letter}
-                                className={`border-l border-line/15 px-2 py-1.5 text-center tabular-nums ${
-                                  p.solved
-                                    ? p.firstToSolve
-                                      ? "bg-emerald-600 font-bold text-white"
-                                      : "bg-emerald-500/25 font-bold text-emerald-800 dark:text-emerald-200"
-                                    : p.pending > 0
-                                      ? "bg-violet-500/25 font-bold text-violet-800 dark:text-violet-200"
-                                      : p.attempts > 0
-                                        ? "bg-rose-500/20 font-bold text-rose-700 dark:text-rose-300"
-                                        : ""
-                                }`}
-                              >
-                                {p.solved
-                                  ? `${p.firstToSolve ? "★ " : ""}+${p.attempts > 1 ? p.attempts - 1 : ""}`
-                                  : p.pending > 0
-                                    ? `?${p.pending > 1 ? p.pending : ""}`
-                                    : p.attempts > 0
-                                      ? `-${p.attempts}`
-                                      : ""}
-                              </td>
-                            ))}
+                            {r.problems.map((p) => {
+                              const tone = p.solved
+                                ? p.firstToSolve
+                                  ? "border border-emerald-500 bg-emerald-600 font-bold text-white"
+                                  : "border border-emerald-500/50 bg-emerald-500/25 font-bold text-emerald-800 dark:text-emerald-200"
+                                : p.pending > 0
+                                  ? "border border-violet-500/50 bg-violet-500/25 font-bold text-violet-800 dark:text-violet-200"
+                                  : p.attempts > 0
+                                    ? "border border-rose-500/40 bg-rose-500/20 font-bold text-rose-700 dark:text-rose-300"
+                                    : "";
+                              const top = p.solved
+                                ? `${p.firstToSolve ? "★ " : ""}+${p.attempts > 1 ? p.attempts - 1 : ""}`
+                                : p.pending > 0
+                                  ? `?${p.pending > 1 ? p.pending : ""}`
+                                  : p.attempts > 0
+                                    ? `-${p.attempts}`
+                                    : "";
+                              const sub = p.solved
+                                ? p.time !== null
+                                  ? `${p.time}m`
+                                  : ""
+                                : p.pending > 0 && p.attempts > 0
+                                  ? `(${p.attempts})`
+                                  : "";
+                              return (
+                                <td key={p.letter} className="border-l border-line/15 px-1 py-1 text-center tabular-nums">
+                                  <div className={`px-1 py-0.5 ${tone}`}>
+                                    <div className="leading-tight">{top || "\u00A0"}</div>
+                                    {sub && <div className="text-[10px] leading-tight opacity-85">{sub}</div>}
+                                  </div>
+                                </td>
+                              );
+                            })}
                           </tr>
                         ))}
                       </tbody>

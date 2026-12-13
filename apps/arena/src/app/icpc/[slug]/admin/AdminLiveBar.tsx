@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { DomjudgeOpsAlertsBanner } from "@/components/DomjudgeOpsAlertsBanner";
 import { PushToggle } from "@/components/PushToggle";
+import { toggleContestLockdownAction } from "../../actions";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import type { IcpcHealthReport } from "@/lib/icpc-health";
 import type { DomjudgeOpsAlert, DomjudgePressure } from "@/lib/icpc-ops-alerts";
@@ -46,6 +47,8 @@ export function AdminLiveBar({
   initialTotalJudgehosts,
   initialPendingSubmissions,
   pushPublicKey,
+  initialContestLockdown = false,
+  canGlobalManage = false,
 }: {
   slug: string;
   initialBalloonUnclaimed: number;
@@ -53,8 +56,13 @@ export function AdminLiveBar({
   initialTotalJudgehosts: number;
   initialPendingSubmissions: number;
   pushPublicKey: string | null;
+  initialContestLockdown?: boolean;
+  canGlobalManage?: boolean;
 }) {
   const [live, setLive] = useState<AdminLiveTelemetry | null>(null);
+  const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
+  const [lockdownSaving, setLockdownSaving] = useState(false);
+  const [lockdownError, setLockdownError] = useState<string | null>(null);
   const [showPush, setShowPush] = useState(false);
   const [showHealth, setShowHealth] = useState(false);
   const [healthReport, setHealthReport] = useState<IcpcHealthReport | null>(null);
@@ -303,6 +311,41 @@ export function AdminLiveBar({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {canGlobalManage && (
+            <button
+              type="button"
+              disabled={lockdownSaving}
+              onClick={async () => {
+                setLockdownSaving(true);
+                setLockdownError(null);
+                try {
+                  const res = await toggleContestLockdownAction(slug, !lockdownOn);
+                  if (res.ok && res.data) {
+                    setLockdownOn(res.data.enabled);
+                  } else if (!res.ok) {
+                    setLockdownError(res.error);
+                  }
+                } catch {
+                  setLockdownError("Network error updating Contest Lockdown.");
+                } finally {
+                  setLockdownSaving(false);
+                }
+              }}
+              title="Disable all non-contest website features (including cats, holiday effects, tours, and extra nav) across Arena & IDE during contests"
+              className={`border px-2.5 py-0.5 font-bold transition-colors disabled:opacity-50 ${
+                lockdownOn
+                  ? "border-amber bg-amber text-console"
+                  : "border-line/40 bg-surface text-ink/80 hover:border-line"
+              }`}
+            >
+              {lockdownSaving ? "SAVING…" : lockdownOn ? "🔒 LOCKDOWN: ON" : "🔓 LOCKDOWN: OFF"}
+            </button>
+          )}
+          {lockdownError && (
+            <span className="border border-signal bg-signal/15 px-2 py-0.5 text-[11px] font-bold text-signal">
+              {lockdownError}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => {

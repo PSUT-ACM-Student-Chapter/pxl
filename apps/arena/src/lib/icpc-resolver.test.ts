@@ -400,4 +400,15 @@ describe("icpc-resolver", () => {
       assert.equal(slides[0].winnerTeamId, "rank2");
     }
   });
+
+  it("synthesizeFrozenRows leaves standings unchanged when freezeMinutes is 0", () => {
+    const { finalRows } = buildDemoResolverDataset();
+    const frozen = synthesizeFrozenRows(finalRows, 60, 0);
+    const pendingCount = frozen.reduce(
+      (sum, row) => sum + row.problems.filter((c) => !c.solved && c.pending > 0).length,
+      0,
+    );
+    assert.equal(pendingCount, 0);
+    assert.equal(frozen[0].solved, finalRows[0].solved);
+  });
 });

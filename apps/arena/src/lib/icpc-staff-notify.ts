@@ -234,3 +234,81 @@ export async function notifyIcpcRunnersNewBalloons(input: {
     console.error("[icpc] notifyIcpcRunnersNewBalloons failed:", err);
   }
 }
+
+/**
+ * Push + in-app notification to contest judges & admins when a submission needs manual review
+ * (hybrid `auto_manual` judging mode).
+ */
+export async function notifyIcpcJudgesNewSubmissionReview(input: {
+  contestId: string;
+  slug: string;
+  contestTitle: string;
+  submissionId: string;
+  teamName: string;
+  lab?: string | null;
+  seat?: string | null;
+  problemLetter: string;
+  language: string;
+}): Promise<void> {
+  try {
+    const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge"]);
+    if (recipientIds.length === 0) return;
+
+    const desk = formatDeskLabel(input.lab, input.seat);
+    const teamLabel = desk ? `${input.teamName} (${desk})` : input.teamName;
+
+    await notifyMany(recipientIds, {
+      category: "admin_ops",
+      title: `⚖️ Review Needed — Problem ${input.problemLetter} (${teamLabel})`,
+      body: `Submission #${input.submissionId} (${input.language.toUpperCase()}) is awaiting manual judge review.\n[${input.contestTitle}]`,
+      url: `/icpc/${encodeURIComponent(input.slug)}/judge`,
+      dedupeKey: `icpc:review:${input.contestId}:${input.submissionId}`,
+      onlyChannels: ["in_app"],
+      critical: true,
+      skipRateLimit: true,
+      pushTag: `icpc-review-${input.submissionId}`,
+      pushRequireInteraction: true,
+    });
+  } catch (err) {
+    console.error("[icpc] notifyIcpcJudgesNewSubmissionReview failed:", err);
+  }
+}
+
+/**
+ * Push + in-app notification to contest judges, admins & runners when a team queues a new print job.
+ */
+export async function notifyIcpcStaffNewPrintJob(input: {
+  contestId: string;
+  slug: string;
+  contestTitle: string;
+  printJobId: string;
+  teamName: string;
+  lab?: string | null;
+  seat?: string | null;
+  filename: string;
+  pages: number;
+}): Promise<void> {
+  try {
+    const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge", "balloon_runner"]);
+    if (recipientIds.length === 0) return;
+
+    const desk = formatDeskLabel(input.lab, input.seat);
+    const teamLabel = desk ? `${input.teamName} (${desk})` : input.teamName;
+
+    await notifyMany(recipientIds, {
+      category: "admin_ops",
+      title: `🖨️ Print Request — ${teamLabel}`,
+      body: `${input.filename} (${input.pages} page${input.pages === 1 ? "" : "s"}) waiting in Print Queue.\n[${input.contestTitle}]`,
+      url: `/icpc/${encodeURIComponent(input.slug)}/print-queue`,
+      dedupeKey: `icpc:print:${input.contestId}:${input.printJobId}`,
+      onlyChannels: ["in_app"],
+      critical: true,
+      skipRateLimit: true,
+      pushTag: `icpc-print-${input.printJobId}`,
+      pushRequireInteraction: true,
+    });
+  } catch (err) {
+    console.error("[icpc] notifyIcpcStaffNewPrintJob failed:", err);
+  }
+}
+

@@ -303,6 +303,9 @@ export function JudgeConsoleClient({
     [allQueueItems, selectedKey, filteredQueue],
   );
 
+  const [liveAlert, setLiveAlert] = useState<{ kind: string; text: string; key?: string } | null>(null);
+  const prevUnclaimedBalloonsRef = useRef(initialUnclaimedBalloonsCount);
+
   // Backlog badge in browser tab title
   const backlog = useMemo(
     () =>
@@ -310,11 +313,11 @@ export function JudgeConsoleClient({
         awaitingReview: isHybrid
           ? submissions
               .filter((s) => s.verdict === "AWAITING_REVIEW")
-              .map((s) => ({ id: s.id, timestampMs: serverNowMs }))
+              .map((s) => ({ id: s.id, time: s.time }))
           : [],
         unclaimedClars: threads
           .filter((t) => clarNeedsReply(t) && !t.claimedByUserId)
-          .map((t) => ({ id: t.id, timestampMs: Date.parse(t.time) || serverNowMs })),
+          .map((t) => ({ id: t.id, time: t.time })),
         nowMs: serverNowMs,
       }),
     [threads, submissions, isHybrid, serverNowMs],
@@ -350,41 +353,98 @@ export function JudgeConsoleClient({
       setLastSyncedAtMs(now);
       setDomjudgeError(d.domjudgeError ?? null);
       if (d.domjudgeHealth) setDomjudgeHealth(d.domjudgeHealth);
-      if (typeof d.unclaimedBalloonsCount === "number") setUnclaimedBalloons(d.unclaimedBalloonsCount);
       if (Array.isArray(d.problemHealth)) setProblemHealth(d.problemHealth);
 
-      let shouldChime = false;
+      const alerts: Array<{ kind: string; text: string; key?: string }> = [];
+
       if (d.clarificationsOk !== false && Array.isArray(d.threads)) {
         const nextUnclaimed = d.threads.filter((t) => clarNeedsReply(t) && !t.claimedByUserId);
-        for (const t of nextUnclaimed) {
-          if (!knownUnclaimedClarsRef.current.has(t.id)) shouldChime = true;
+        const addedClars = nextUnclaimed.filter((t) => !knownUnclaimedClarsRef.current.has(t.id));
+        if (addedClars.length > 0) {
+          const first = addedClars[0];
+          alerts.push({
+            kind: "clar",
+            key: `clar:${first.id}`,
+            text:
+              addedClars.length === 1
+                ? `❓ New clarification from ${clarTeamLabel(first)}`
+                : `❓ ${addedClars.length} new clarifications awaiting reply`,
+          });
         }
         knownUnclaimedClarsRef.current = new Set(nextUnclaimed.map((t) => t.id));
         setThreads(d.threads);
       }
+
       if (d.submissionsOk !== false && Array.isArray(d.submissions)) {
         if (isHybrid) {
           const nextAwaiting = d.submissions.filter((s) => s.verdict === "AWAITING_REVIEW");
-          for (const s of nextAwaiting) {
-            if (!knownAwaitingRef.current.has(s.id)) shouldChime = true;
+          const addedSubs = nextAwaiting.filter((s) => !knownAwaitingRef.current.has(s.id));
+          if (addedSubs.length > 0) {
+            const first = addedSubs[0];
+            alerts.push({
+              kind: "review",
+              key: `sub:${first.id}`,
+              text:
+                addedSubs.length === 1
+                  ? `⚖️ New submission awaiting review — Problem ${first.problemLetter} (${first.teamName})`
+                  : `⚖️ ${addedSubs.length} new submissions awaiting review`,
+            });
           }
           knownAwaitingRef.current = new Set(nextAwaiting.map((s) => s.id));
         }
         setSubmissions(d.submissions);
       }
-      if (shouldChime && soundEnabledRef.current) {
-        playHubChime("clar");
+
+      if (typeof d.unclaimedBalloonsCount === "number") {
+        if (d.unclaimedBalloonsCount > prevUnclaimedBalloonsRef.current) {
+          const delta = d.unclaimedBalloonsCount - prevUnclaimedBalloonsRef.current;
+          alerts.push({
+            kind: "balloon",
+            text: `🎈 ${delta} new balloon${delta === 1 ? "" : "s"} ready in queue`,
+          });
+        }
+        prevUnclaimedBalloonsRef.current = d.unclaimedBalloonsCount;
+        setUnclaimedBalloons(d.unclaimedBalloonsCount);
+      }
+
+      if (alerts.length > 0) {
+        const primary = alerts[0];
+        setLiveAlert(primary);
+        if (soundEnabledRef.current) {
+          playHubChime("clar");
+        }
+        if (
+          typeof window !== "undefined" &&
+          "Notification" in window &&
+          Notification.permission === "granted" &&
+          document.visibilityState !== "visible"
+        ) {
+          try {
+            new Notification(`Judge Action Needed · ${contest.title}`, {
+              body: primary.text,
+              tag: `judge-action-${contest.slug}`,
+              requireInteraction: true,
+            });
+          } catch {
+            // ignore OS notification errors
+          }
+        }
       }
     } catch {
       // Transient network error — retry on next tick
     } finally {
       setSyncing(false);
     }
-  }, [contest.slug, isHybrid]);
+  }, [contest.slug, contest.title, isHybrid]);
 
   useEffect(() => {
+    let ticks = 0;
     const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") void fetchLive();
+      ticks++;
+      // Poll every tick when visible, or every 3rd tick when backgrounded so judges still get alerts
+      if (document.visibilityState === "visible" || ticks % 3 === 0) {
+        void fetchLive();
+      }
     }, LIVE_POLL_MS);
     const onFocus = () => void fetchLive();
     window.addEventListener("focus", onFocus);
@@ -856,6 +916,41 @@ export function JudgeConsoleClient({
           </div>
         </div>
       </header>
+
+      {liveAlert && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-500 bg-amber-500/15 px-3.5 py-2 font-mono text-xs font-bold text-ink"
+        >
+          <span className="flex items-center gap-2">
+            <span className="inline-block h-2 w-2 rounded-full bg-amber-500 animate-ping" />
+            <span>{liveAlert.text}</span>
+          </span>
+          <div className="flex items-center gap-2">
+            {liveAlert.key && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQueueFilter("action");
+                  setSelectedKey(liveAlert.key!);
+                  setLiveAlert(null);
+                }}
+                className="border border-amber-500/70 bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold hover:bg-amber-500/30"
+              >
+                OPEN →
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLiveAlert(null)}
+              className="px-1.5 text-ink/70 hover:text-ink"
+              aria-label="Dismiss alert"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Collapsible Secondary Panels (IDE Locks / Push / Alerts) */}
       {showIdeLocks && (

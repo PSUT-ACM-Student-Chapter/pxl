@@ -3,6 +3,7 @@ import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, hasProblemStatement } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { getContestLockdown } from "@/lib/contest-lockdown";
 import { resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
@@ -54,7 +55,10 @@ export async function GET(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
 
-  const effective = await getEffectiveContestState(contest);
+  const [effective, contestLockdown] = await Promise.all([
+    getEffectiveContestState(contest),
+    getContestLockdown().catch(() => false),
+  ]);
 
   if (actor.teamId && effective.status !== "ended" && effective.status !== "archived") {
     touchTeamLastSeen(actor.teamId, effective.nowMs);
@@ -176,6 +180,7 @@ export async function GET(
         title: contest.title,
         status: effective.status,
         isFrozen: effective.isEffectivelyFrozen,
+        contestLockdown,
         idePolicy: contest.idePolicy,
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
         judgingMode: contest.judgingMode,

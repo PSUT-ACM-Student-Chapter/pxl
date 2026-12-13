@@ -15,7 +15,6 @@ import {
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
-import { CollapsibleHubFallback } from "./CollapsibleHubFallback";
 import { ContestHubClient } from "./ContestHubClient";
 
 export const metadata: Metadata = { title: "ICPC Contest · PXL Arena" };
@@ -245,12 +244,13 @@ export default async function IcpcContestHubPage({
               timeLimitMs: p.timeLimitMs,
               memoryLimitMb: p.memoryLimitMb,
               sampleCount: p.samples.length,
+              samples: p.samples,
               hasStatementPdf: Boolean(p.statementPath),
               hasStatementText: Boolean(statementAvail[idx]),
             }))}
           />
         );
-        return showStrictIdeHero ? <CollapsibleHubFallback>{hub}</CollapsibleHubFallback> : hub;
+        return hub;
       })()}
     </div>
   );

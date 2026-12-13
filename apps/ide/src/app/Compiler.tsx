@@ -250,6 +250,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
   const [icpcRestrictions, setIcpcRestrictions] = useState<Partial<IdeContestRestrictions> | null>(null);
+  const [icpcLockdown, setIcpcLockdown] = useState(false);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
 
@@ -2143,7 +2144,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     showExplorer,
     showIo,
     presenting,
-    blocked: Boolean(globalContestOpen && !arenaUser),
+    blocked: Boolean((globalContestOpen && !arenaUser) || icpcLockdown),
     contestMode: inContestMode,
     firstError,
   });
@@ -2167,7 +2168,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     if (!result || result === lastReactedResultRef.current) return;
     lastReactedResultRef.current = result;
-    if (!cats.enabled || presenting || (globalContestOpen && !arenaUser) || duckOpen || firstError) return;
+    if (!cats.enabled || presenting || (globalContestOpen && !arenaUser) || icpcLockdown || duckOpen || firstError) return;
     const verdict = result.data.ok ? result.data.runs[0]?.verdict : "compile-error";
     const outcome = result.data.ok && (verdict === "ok" || verdict === "accepted") ? "success" : "retry";
     const seq = ++runReactionSeqRef.current;
@@ -2487,6 +2488,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           currentLanguage={file?.language ?? null}
           currentFileName={file?.name ?? null}
           onRestrictionsChange={setIcpcRestrictions}
+          onLockdownChange={setIcpcLockdown}
           onRestoreCode={(restoredCode) => {
             if (!file) {
               setNote({ text: "Open or create a file first to restore a saved draft." });
@@ -3282,9 +3284,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         />
       )}
       <PetToyOverlay
-        enabled={cats.enabled && !presenting && !inContestMode}
+        enabled={cats.enabled && !presenting && !inContestMode && !icpcLockdown}
       />
-      {cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && runReaction && (
+      {cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && !icpcLockdown && runReaction && (
         <IdeRunReactionToast
           key={runReaction.id}
           reaction={runReaction}

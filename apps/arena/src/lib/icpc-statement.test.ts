@@ -97,4 +97,13 @@ Edges are undirected.
     assert.ok(clean.includes("<p>Safe</p>"));
     assert.ok(clean.includes("<p>End</p>"));
   });
+
+  it("resolves extensionless LaTeX includegraphics and query-stripped HTML img references", () => {
+    const png = "data:image/png;base64,iVBORw0KGgo=";
+    const images = { "fig1.png": png };
+    const latexHtml = renderStatementLatexToHtml("See \\includegraphics[width=0.5\\textwidth]{./fig1}", images);
+    assert.ok(latexHtml.includes(`src="${png}"`), "expected extensionless \\includegraphics{./fig1} to match fig1.png");
+    const htmlOut = sanitizeStatementHtml(`<img src="./fig1.png?v=2" alt="diagram" />`, images);
+    assert.ok(htmlOut.includes(`src="${png}"`), "expected query-stripped HTML img src to match fig1.png");
+  });
 });

@@ -123,6 +123,7 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
 }
 
 import { latestLiveWrappedYear } from "@/lib/wrapped";
+import { getContestLockdown } from "@/lib/contest-lockdown";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -137,7 +138,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
   const posthog = readPostHogConfig();
-  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest, contestLockdown] = await Promise.all([
     currentPolicy(),
     currentTheme(),
     currentLook(),
@@ -158,6 +159,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
     user ? activeContestCount().catch(() => 0) : 0,
     user ? findActiveContestForUser(user.id).catch(() => null) : null,
+    getContestLockdown().catch(() => false),
   ]);
   const { incoming, replies, dailyDone, unreadNotifications } = counts;
   const dailyDot = dailyDone === 0;
@@ -238,7 +240,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     discordInviteUrl,
     discordOAuthReady,
   };
-  const groups = navGroups(viewer);
+  const allGroups = navGroups(viewer);
+  const isContestLockedForUser = contestLockdown && !icpcStaff;
+  const groups = isContestLockedForUser
+    ? [
+        {
+          label: "Contest",
+          icon: "🏆",
+          match: ["/icpc"],
+          items: [{ href: "/icpc", label: "ICPC Contests", hint: "Active contest hub & standings" }],
+        },
+      ]
+    : allGroups;
   const account = accountSections(viewer);
   const pushPublicKey = pushConfigured() ? vapidPublicKey() : null;
   const section = (label: string) => groups.find((g) => g.label === label)?.match ?? [];
@@ -246,34 +259,40 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
 
   // One contextual banner at a time (highest priority wins) so banners never stack 3–4 deep.
   const topBanner: { label: string; tone: string; icon: string; text: string; href?: string; cta?: string; external?: boolean } | null =
-    live.length > 0
-      ? { label: "Live contest", tone: "bg-crt text-phosphor", icon: "●", text: `LIVE NOW: ${live.map((c) => c.name).join(" + ")}`, href: "/contests?tab=live", cta: "WATCH LIVE ▶" }
-      : tournamentBanner
-        ? { label: "Tournament announcement", tone: TOURNAMENT_TONE[tournamentBanner.tone] ?? "bg-amber", icon: tournamentBanner.icon, text: tournamentBanner.text, href: tournamentBanner.href, cta: tournamentBanner.cta }
-        : announcement
-          ? { label: "Announcement", tone: ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky", icon: "📣", text: announcement.text, href: announcement.link ?? undefined, cta: announcement.link ? "OPEN ↗" : undefined, external: Boolean(announcement.link) }
-          : member && member.kind === "student" && member.batch == null
-            ? { label: "Pick your batch", tone: "bg-amber", icon: "📌", text: "Pick your batch to join your batch's scoreboard.", href: "/me#batch", cta: "PICK MY BATCH ▶" }
-            : null;
+    contestLockdown
+      ? icpcStaff
+        ? { label: "Contest Lockdown", tone: "bg-amber text-console", icon: "🔒", text: "CONTEST LOCKDOWN ACTIVE — Website features & cats are disabled for contestants.", href: "/icpc", cta: "ICPC HUB ▶" }
+        : null
+      : live.length > 0
+        ? { label: "Live contest", tone: "bg-crt text-phosphor", icon: "●", text: `LIVE NOW: ${live.map((c) => c.name).join(" + ")}`, href: "/contests?tab=live", cta: "WATCH LIVE ▶" }
+        : tournamentBanner
+          ? { label: "Tournament announcement", tone: TOURNAMENT_TONE[tournamentBanner.tone] ?? "bg-amber", icon: tournamentBanner.icon, text: tournamentBanner.text, href: tournamentBanner.href, cta: tournamentBanner.cta }
+          : announcement
+            ? { label: "Announcement", tone: ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky", icon: "📣", text: announcement.text, href: announcement.link ?? undefined, cta: announcement.link ? "OPEN ↗" : undefined, external: Boolean(announcement.link) }
+            : member && member.kind === "student" && member.batch == null
+              ? { label: "Pick your batch", tone: "bg-amber", icon: "📌", text: "Pick your batch to join your batch's scoreboard.", href: "/me#batch", cta: "PICK MY BATCH ▶" }
+              : null;
 
   return (
     <html
       lang="en"
       data-theme={theme}
-      data-look={look.on ? look.look : undefined}
+      data-look={look.on && !contestLockdown ? look.look : undefined}
       className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
     >
       <body className="flex min-h-full flex-col overflow-x-clip pb-[calc(4rem+env(safe-area-inset-bottom))] font-sans antialiased md:pb-0">
         {/* Today's look: the checker colors and PXL's outfit (the effects come from <LookFx>). */}
-        <style>{`:root[data-look]{--look-check:${LOOKS[look.look].check[0]};--look-check-dark:${LOOKS[look.look].check[1]}}${outfitCss(look.look)}`}</style>
+        {!contestLockdown && (
+          <style>{`:root[data-look]{--look-check:${LOOKS[look.look].check[0]};--look-check-dark:${LOOKS[look.look].check[1]}}${outfitCss(look.look)}`}</style>
+        )}
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
           Skip to content
         </a>
         <header
-          className={`site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy pt-[env(safe-area-inset-top)] text-paper${dev ? " border-t-4 border-t-amber" : ""}`}
+          className={`site-header print:hidden sticky top-0 z-30 border-b-[3px] border-line bg-navy pt-[env(safe-area-inset-top)] text-paper${dev ? " border-t-4 border-t-amber" : ""}`}
         >
           <div className="mx-auto flex max-w-7xl items-center gap-x-3 px-3 py-2 sm:gap-x-5 sm:px-4 sm:py-2.5 lg:gap-x-7">
-            <Link href="/" className="flex shrink-0 items-center gap-2.5" aria-label={dev ? "PXL Arena DEV home" : "PXL Arena home"}>
+            <Link href={isContestLockedForUser ? "/icpc" : "/"} className="flex shrink-0 items-center gap-2.5" aria-label={dev ? "PXL Arena DEV home" : "PXL Arena home"}>
               <span
                 className={`grid h-8 w-8 rotate-45 place-items-center border-2 ${dev ? "border-amber bg-white" : "border-line bg-acm"}`}
               >
@@ -298,7 +317,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 tour="menu"
                 items={[
                   ...groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` }))),
-                  { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
+                  ...(!contestLockdown
+                    ? [{ href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" }]
+                    : []),
                 ]}
               />
             </nav>
@@ -308,7 +329,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               ))}
             </nav>
             <div className="ml-auto flex shrink-0 items-center gap-2.5 font-term text-xl sm:gap-3">
-              <SearchButton />
+              {!isContestLockedForUser && <SearchButton />}
               {!user && <ThemeToggle initial={theme} />}
               {user && featureNav.notifications !== false && (
                 <NotificationBell
@@ -406,22 +427,24 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               )}
             </p>
           </aside>
-        ) : formBanner ? (
-          <FormBanner
-            id={formBanner.id}
-            slug={formBanner.slug}
-            title={formBanner.title}
-            category={formBanner.category}
-            closesAt={formBanner.closesAt}
-            eventSummary={formBanner.eventSummary}
-            blurb={formBanner.blurb}
-            nowMs={nowMs || undefined}
-          />
+        ) : formBanner && !contestLockdown ? (
+          <div data-print-hide="true" className="print:hidden">
+            <FormBanner
+              id={formBanner.id}
+              slug={formBanner.slug}
+              title={formBanner.title}
+              category={formBanner.category}
+              closesAt={formBanner.closesAt}
+              eventSummary={formBanner.eventSummary}
+              blurb={formBanner.blurb}
+              nowMs={nowMs || undefined}
+            />
+          </div>
         ) : null}
-        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4 sm:py-7">
+        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4 sm:py-7 print:max-w-none print:p-0">
           <TourProvider context={tourContext}>{children}</TourProvider>
         </main>
-        <footer className="site-footer border-t-2 border-line bg-console px-4 py-3.5 text-center text-xs text-paper/75">
+        <footer className="site-footer print:hidden border-t-2 border-line bg-console px-4 py-3.5 text-center text-xs text-paper/75">
           <p className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
             <a href={SITE_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
               psutacm.com ↗
@@ -442,36 +465,44 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </Link>
             <span aria-hidden>·</span>
             <HelpLink className="hover:text-paper hover:underline">Feedback &amp; bugs</HelpLink>
-            <span aria-hidden>·</span>
-            <TourFooterButton />
-            <span aria-hidden>·</span>
-            <CatFooterButton />
+            {!contestLockdown && (
+              <>
+                <span aria-hidden>·</span>
+                <TourFooterButton />
+                <span aria-hidden>·</span>
+                <CatFooterButton />
+              </>
+            )}
           </p>
         </footer>
-        {/* Phones: consistent 4 sections + MORE (every page, in <MoreSheet>). */}
-        <MobileTabs
-          tabs={[
-            { href: "/", label: "Home", icon: "⌂", match: ["/"] },
-            { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
-            { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
-            { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
-          ]}
-          moreDot={replies > 0 || (featureNav.notifications !== false && unreadNotifications > 0)}
-        />
-        <MoreSheet
-          groups={groups}
-          account={account}
-          notificationsEnabled={Boolean(user && featureNav.notifications !== false)}
-          unreadNotifications={unreadNotifications}
-          theme={theme}
-        />
-        <CommandPalette pages={searchEntries(viewer)} />
-        <LookFx look={look.look} on={look.on} />
-        {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
-        {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
-        <CatCompanions />
-        <PxlTour context={tourContext} />
-        <UndoToastHost />
+        <div data-print-hide="true" className="print:hidden">
+          {/* Phones: consistent 4 sections + MORE (hidden for contestants during contest lockdown). */}
+          {!isContestLockedForUser && (
+            <MobileTabs
+              tabs={[
+                { href: "/", label: "Home", icon: "⌂", match: ["/"] },
+                { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
+                { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
+                { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
+              ]}
+              moreDot={replies > 0 || (featureNav.notifications !== false && unreadNotifications > 0)}
+            />
+          )}
+          <MoreSheet
+            groups={groups}
+            account={account}
+            notificationsEnabled={Boolean(user && featureNav.notifications !== false)}
+            unreadNotifications={unreadNotifications}
+            theme={theme}
+          />
+          {!isContestLockedForUser && <CommandPalette pages={searchEntries(viewer)} />}
+          {!contestLockdown && <LookFx look={look.look} on={look.on} />}
+          {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
+          {!contestLockdown && member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
+          {!contestLockdown && <CatCompanions />}
+          {!contestLockdown && <PxlTour context={tourContext} />}
+          <UndoToastHost />
+        </div>
         {posthog && (
           <PostHogAnalytics
             apiKey={posthog.apiKey}

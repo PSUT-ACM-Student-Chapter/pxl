@@ -60,6 +60,7 @@ export type IcpcContestState = {
     title: string;
     status: string;
     isFrozen: boolean;
+    contestLockdown?: boolean;
     idePolicy: "strict_ide" | "open_ide";
     ideRestrictions?: Partial<IdeContestRestrictions>;
     judgingMode?: "auto" | "auto_manual";

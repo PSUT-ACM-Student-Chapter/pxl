@@ -44,6 +44,7 @@ export type JudgeSubRow = {
   reviewedByName: string | null;
   maxRunTimeMs: number | null;
   contestTime: string;
+  time?: string | null;
 };
 
 export type JudgeTeamOption = {
@@ -245,11 +246,14 @@ export async function loadJudgeConsoleData(
       domjudgeOk = true;
       submissionsOk = true;
       const latestBySub = latestJudgementsBySubmission(judgRes.value);
-      const counts = countPendingSubmissions(subsRes.value, latestBySub, nowMs);
+      // Exclude hidden/system DOMjudge teams (e.g. PXL Jury Verification model-solution runs)
+      // so problem sync verification never pollutes problemHealth or requires manual approval.
+      const contestantSubs = subsRes.value.filter((s) => teamByDjId.has(s.team_id));
+      const counts = countPendingSubmissions(contestantSubs, latestBySub, nowMs);
       pendingSubmissions = counts.pendingSubmissions;
       oldestPendingSec = counts.oldestPendingSec;
 
-      const allMappedForHealth: Array<{ problemLetter: string; teamKey: string; verdict: string }> = subsRes.value.map(
+      const allMappedForHealth: Array<{ problemLetter: string; teamKey: string; verdict: string }> = contestantSubs.map(
         (s) => {
           const prob = probByDjId.get(s.problem_id);
           const j = latestBySub.get(s.id);
@@ -263,7 +267,7 @@ export async function loadJudgeConsoleData(
 
       problemHealth = analyzeProblemHealth(problems, allMappedForHealth);
 
-      submissions = [...subsRes.value]
+      submissions = [...contestantSubs]
         .sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0))
         .slice(0, 150)
         .map((s) => {
@@ -288,6 +292,7 @@ export async function loadJudgeConsoleData(
             reviewedByName: rev?.reviewerName ?? null,
             maxRunTimeMs: j?.maxRunTimeMs ?? null,
             contestTime: s.contest_time,
+            time: s.time ?? null,
           };
         });
     } else if (subsRes.status === "fulfilled" || judgRes.status === "fulfilled") {
