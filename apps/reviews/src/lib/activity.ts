@@ -32,6 +32,9 @@ export function describe(e: AuditEntry): string {
     case "trainer.activate": return `re-activated trainer ${t}`;
     case "trainer.deactivate": return `deactivated trainer ${t}`;
     case "trainer.delete": return `deleted trainer ${t}`;
+    case "trainer.trash": return `moved trainer ${t} to Trash`;
+    case "trainer.restore": return `restored trainer ${t} from Trash`;
+    case "trainer.purge": return `permanently deleted trainer ${t} from Trash`;
     case "trainer.invite": return `sent an invite link to ${t}`;
     case "trainer.reset_link": return `sent a new password link to ${t}`;
     case "trainer.revoke": return `revoked ${t}'s portal access`;
@@ -40,12 +43,23 @@ export function describe(e: AuditEntry): string {
     case "lecture.reopen": return `reopened reviews for ${t} (30 min)`;
     case "lecture.attendance": return `changed attendance for ${t}: ${n(d.from)} → ${n(d.to)}`;
     case "lecture.delete": return `deleted lecture ${t}${d.reviewsDeleted ? ` and its ${d.reviewsDeleted} review(s)` : ""}`;
+    case "lecture.trash": return `moved lecture ${t} to Trash`;
+    case "lecture.restore": return `restored lecture ${t} from Trash`;
+    case "lecture.purge": return `permanently deleted lecture ${t} from Trash`;
     case "comment.approve": return `approved a held comment on ${t}`;
     case "comment.keep_hidden": return `kept a held comment hidden on ${t}`;
     case "comment.hide": return `hid a comment on ${t}`;
     case "comment.unhide": return `un-hid a comment on ${t}`;
+    case "comment.rehold": return `returned a comment to held on ${t}`;
     case "comment.report": return `reported a comment on ${t}`;
     case "review.delete": return `deleted a review on ${t}`;
+    case "review.trash": return `moved a review on ${t} to Trash`;
+    case "review.restore": return `restored a review on ${t} from Trash`;
+    case "review.purge": return `permanently deleted a review from Trash`;
+    case "role.trash": case "policy.role.trash": return `moved role ${t} to Trash`;
+    case "role.restore": return `restored role ${t} from Trash`;
+    case "role.purge": return `permanently deleted role ${t} from Trash`;
+    case "trash.empty": return `emptied Admin Trash`;
     case "semester.start": return `started semester ${t} (closed ${d.previous}${d.deactivated ? `, deactivated ${n(d.deactivated)} trainer(s)` : ""})`;
     case "semester.rename": return `renamed a semester to ${t}`;
     case "export.csv": return `downloaded reviews as CSV (${e.targetLabel ?? "all"})`;
@@ -54,7 +68,7 @@ export function describe(e: AuditEntry): string {
 }
 
 /** Actions where something important changed — highlighted in the log. */
-export const IMPORTANT = new Set(["semester.start", "lecture.delete", "trainer.delete", "trainer.revoke", "admin.remove", "lecture.attendance", "comment.keep_hidden", "comment.hide", "review.delete"]);
+export const IMPORTANT = new Set(["semester.start", "lecture.delete", "lecture.trash", "lecture.purge", "trainer.delete", "trainer.trash", "trainer.purge", "trainer.revoke", "admin.remove", "lecture.attendance", "comment.keep_hidden", "comment.hide", "review.delete", "review.trash", "review.purge", "trash.empty"]);
 
 /** One page of the activity log, newest first, optionally filtered by trainer, actor or category. */
 export async function activity(opts: { trainerId?: string; actorId?: string; category?: Category; page?: number; pageSize?: number }) {

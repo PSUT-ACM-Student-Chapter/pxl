@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db, lectures, semesters, trainers } from "@/db";
 import { bustTag, cached } from "./cache";
 import { semesterSlug } from "./semester-slug";
@@ -137,7 +137,7 @@ const loadSemesterTotals = cached(
           count(distinct l.trainer_id)::int as trainers
         from lectures l
         join trainers t on t.id = l.trainer_id
-        where t.test_expires_at is null
+        where t.test_expires_at is null and l.deleted_at is null and t.deleted_at is null
         group by l.semester_id
       ) ls on ls.semester_id = s.id
       left join (
@@ -148,7 +148,7 @@ const loadSemesterTotals = cached(
         from reviews r
         join lectures l on l.id = r.lecture_id
         join trainers t on t.id = l.trainer_id
-        where t.test_expires_at is null
+        where t.test_expires_at is null and r.deleted_at is null and l.deleted_at is null and t.deleted_at is null
         group by l.semester_id
       ) rs on rs.semester_id = s.id
       order by s.starts_at
@@ -184,8 +184,8 @@ export async function semesterTotals() {
 /** The trainers a semester shows: everyone with a lecture in it, plus (for the current one) every active trainer. */
 export async function semesterTrainerIds(s: { id: string; isCurrent: boolean }) {
   const [taught, active] = await Promise.all([
-    db.selectDistinct({ id: lectures.trainerId }).from(lectures).where(eq(lectures.semesterId, s.id)),
-    s.isCurrent ? db.select({ id: trainers.id }).from(trainers).where(eq(trainers.active, true)) : Promise.resolve([]),
+    db.selectDistinct({ id: lectures.trainerId }).from(lectures).where(and(eq(lectures.semesterId, s.id), isNull(lectures.deletedAt))),
+    s.isCurrent ? db.select({ id: trainers.id }).from(trainers).where(and(eq(trainers.active, true), isNull(trainers.deletedAt))) : Promise.resolve([]),
   ]);
   const ids = new Set(taught.map((t) => t.id));
   for (const t of active) ids.add(t.id);
@@ -196,7 +196,7 @@ export async function semesterTrainerIds(s: { id: string; isCurrent: boolean }) 
 export async function trainerSemesters(trainerId: string) {
   const [rows, taughtRows] = await Promise.all([
     allSemesters(),
-    db.selectDistinct({ id: lectures.semesterId }).from(lectures).where(eq(lectures.trainerId, trainerId)),
+    db.selectDistinct({ id: lectures.semesterId }).from(lectures).where(and(eq(lectures.trainerId, trainerId), isNull(lectures.deletedAt))),
   ]);
   const taught = new Set(taughtRows.map((r) => r.id));
   return rows.filter((s) => s.isCurrent || taught.has(s.id));

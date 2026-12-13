@@ -1,4 +1,4 @@
-import { count, eq } from "drizzle-orm";
+import { and, count, eq, isNull } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { db, lectures, trainers } from "@/db";
@@ -17,10 +17,10 @@ export default async function AdminTrainerPage({
 }: PageProps<"/admin/trainers/[id]">) {
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
-  const [trainer] = await db.select().from(trainers).where(eq(trainers.id, id));
+  const [trainer] = await db.select().from(trainers).where(and(eq(trainers.id, id), isNull(trainers.deletedAt)));
   if (!trainer) notFound();
   const [[{ lectureCount }], recent, semester, semesters] = await Promise.all([
-    db.select({ lectureCount: count() }).from(lectures).where(eq(lectures.trainerId, id)),
+    db.select({ lectureCount: count() }).from(lectures).where(and(eq(lectures.trainerId, id), isNull(lectures.deletedAt))),
     activity({ trainerId: id, pageSize: 10 }),
     semesterFor((await searchParams).semester),
     trainerSemesters(id),

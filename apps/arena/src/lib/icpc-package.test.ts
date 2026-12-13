@@ -1,0 +1,352 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildZip,
+  extractAllTestcasesFromCdpZip,
+  extractTestcaseByOrdinal,
+  normalizeZipPath,
+  parseAndNormalizeProblemZip,
+  parsePolygonContestOrProblemZip,
+  patchCdpZip,
+  readZipEntries,
+} from "./icpc-package";
+
+const enc = (s: string) => new Uint8Array(Buffer.from(s, "utf8"));
+
+describe("ZIP reader/writer & path safety", () => {
+  it("round-trips entries and blocks zip-slip paths", () => {
+    const zip = buildZip([
+      { path: "a/hello.txt", data: enc("world") },
+      { path: "b/num.txt", data: enc("12345") },
+    ]);
+    const read = readZipEntries(zip);
+    assert.equal(Buffer.from(read.get("a/hello.txt")!).toString("utf8"), "world");
+    assert.equal(Buffer.from(read.get("b/num.txt")!).toString("utf8"), "12345");
+
+    assert.throws(() => normalizeZipPath("../evil.txt"), RangeError);
+    assert.throws(() => normalizeZipPath("a/../../etc/passwd"), RangeError);
+  });
+});
+
+describe("parseAndNormalizeProblemZip", () => {
+  it("auto-converts a Codeforces Polygon Linux zip into a DOMjudge CDP zip", () => {
+    const polygonXml = `<?xml version="1.0" encoding="utf-8"?>
+<problem>
+  <names><name language="english" value="Sum &amp; Two"/></names>
+  <judging>
+    <testset name="pretests">
+      <tests>
+        <test method="manual" sample="true"/>
+        <test method="manual" sample="true"/>
+      </tests>
+    </testset>
+    <testset name="tests">
+      <time-limit>1500</time-limit>
+      <memory-limit>536870912</memory-limit>
+      <tests>
+        <test method="manual" sample="true"/>
+        <test method="manual"/>
+      </tests>
+    </testset>
+  </judging>
+  <assets>
+    <solutions>
+      <solution tag="main"><source path="solutions/main.cpp"/></solution>
+      <solution tag="time-limit-exceeded"><source path="solutions/slow.cpp"/></solution>
+    </solutions>
+  </assets>
+</problem>`;
+
+    const polygonZip = buildZip([
+      { path: "problem.xml", data: enc(polygonXml) },
+      { path: "tests/01", data: enc("2 3\n") },
+      { path: "tests/01.a", data: enc("5\n") },
+      { path: "tests/02", data: enc("10 20\n") },
+      { path: "tests/02.a", data: enc("30\n") },
+      { path: "statements/.pdf/english/problem.pdf", data: enc("%PDF-1.4 fake") },
+      { path: "solutions/main.cpp", data: enc("int main(){}") },
+      { path: "solutions/slow.cpp", data: enc("int main(){for(;;);}") },
+      { path: "check.cpp", data: enc("// checker") },
+      { path: "files/testlib.h", data: enc("// testlib") },
+    ]);
+
+    const parsed = parseAndNormalizeProblemZip(polygonZip);
+    assert.equal(parsed.format, "polygon");
+    assert.equal(parsed.title, "Sum & Two");
+    assert.equal(parsed.timeLimitMs, 1500);
+    assert.equal(parsed.memoryLimitMb, 512);
+    assert.equal(parsed.samples.length, 1);
+    assert.equal(parsed.samples[0].input, "2 3\n");
+    assert.equal(parsed.samples[0].output, "5\n");
+    assert.equal(parsed.modelSolutions.length, 2);
+    assert.equal(parsed.modelSolutions[0].expectedVerdict, "AC");
+    assert.equal(parsed.modelSolutions[1].expectedVerdict, "TLE");
+    assert.ok(parsed.statementPdf);
+
+    // Resulting CDP zip contains normalized structure + custom validation
+    const cdpEntries = readZipEntries(parsed.cdpZip);
+    assert.ok(cdpEntries.has("domjudge-problem.ini"));
+    assert.match(Buffer.from(cdpEntries.get("problem.yaml")!).toString("utf8"), /validation: custom/);
+    assert.ok(cdpEntries.has("data/sample/01.in"));
+    assert.ok(cdpEntries.has("data/secret/02.in"));
+    assert.ok(cdpEntries.has("output_validators/checker/checker.cpp"));
+    assert.ok(cdpEntries.has("output_validators/checker/testlib.h"));
+    assert.ok(cdpEntries.has("output_validators/checker/build"));
+    assert.ok(cdpEntries.has("output_validators/checker/run"));
+    assert.match(Buffer.from(cdpEntries.get("output_validators/checker/run")!).toString("utf8"), /exit 42/);
+  });
+
+  it("patches a cached CDP zip for mid-contest limit, statement, and test tweaks", () => {
+    const initialZip = buildZip([
+      { path: "domjudge-problem.ini", data: enc("name='Alpha'\ntimelimit='2'\n") },
+      { path: "problem.yaml", data: enc("name: Alpha\nlimits:\n  memory: 256\n") },
+      { path: "data/sample/01.in", data: enc("1\n") },
+      { path: "data/sample/01.ans", data: enc("2\n") },
+    ]);
+
+    const patched = patchCdpZip(initialZip, {
+      timeLimitMs: 3000,
+      balloonColor: "#EF4444",
+      statementPdf: enc("%PDF-1.7 updated"),
+      upsertTest: { bucket: "sample", name: "02", input: "3\n", output: "4\n" },
+    });
+
+    assert.equal(patched.samples.length, 2);
+    const reparsed = parseAndNormalizeProblemZip(patched.cdpZip);
+    assert.equal(reparsed.timeLimitMs, 3000);
+    assert.equal(reparsed.balloonColor, "#EF4444");
+    assert.equal(Buffer.from(reparsed.statementPdf!).toString("utf8"), "%PDF-1.7 updated");
+  });
+
+  it("ignores <test-count> when mapping Polygon sample indices and rejects unbuilt Standard packages", () => {
+    const polygonXml = `<?xml version="1.0" encoding="utf-8"?>
+<problem>
+  <names><name language="english" value="RGB Problem"/></names>
+  <judging>
+    <testset name="tests">
+      <time-limit>1000</time-limit>
+      <memory-limit>268435456</memory-limit>
+      <test-count>3</test-count>
+      <tests>
+        <test method="manual" sample="true"/>
+        <test method="manual" sample="true"/>
+        <test method="generated"/>
+      </tests>
+    </testset>
+  </judging>
+</problem>`;
+
+    const fullZip = buildZip([
+      { path: "problem.xml", data: enc(polygonXml) },
+      { path: "tests/01", data: enc("1\n") },
+      { path: "tests/01.a", data: enc("YES\n") },
+      { path: "tests/02", data: enc("2\n") },
+      { path: "tests/02.a", data: enc("NO\n") },
+      { path: "tests/03", data: enc("3\n") },
+      { path: "tests/03.a", data: enc("YES\n") },
+    ]);
+    const parsed = parseAndNormalizeProblemZip(fullZip);
+    assert.deepEqual(
+      parsed.samples.map((s) => s.name),
+      ["01", "02"],
+    );
+
+    const standardZip = buildZip([
+      { path: "problem.xml", data: enc(polygonXml) },
+      { path: "tests/01", data: enc("1\n") },
+      { path: "tests/02", data: enc("2\n") },
+    ]);
+    assert.throws(() => parseAndNormalizeProblemZip(standardZip), /Linux \(Full\) package/i);
+  });
+
+  it("parses a full Polygon contest package (contest.xml) with folder and nested zip problems", () => {
+    const probXml = (name: string) => `<?xml version="1.0" encoding="utf-8"?>
+<problem><names><name language="english" value="${name}"/></names>
+<judging><testset name="tests"><time-limit>2000</time-limit><memory-limit>268435456</memory-limit>
+<tests><test method="manual" sample="true"/></tests></testset></judging></problem>`;
+
+    const probBZip = buildZip([
+      { path: "problem.xml", data: enc(probXml("Beta Diff")) },
+      { path: "tests/01", data: enc("5 2\n") },
+      { path: "tests/01.a", data: enc("3\n") },
+    ]);
+
+    const contestZip = buildZip([
+      {
+        path: "contest.xml",
+        data: enc(`<contest><problems>
+          <problem index="A" url="https://polygon.codeforces.com/p/u/alpha-sum"/>
+          <problem index="B" url="https://polygon.codeforces.com/p/u/beta-diff"/>
+        </problems></contest>`),
+      },
+      { path: "problems/alpha-sum/problem.xml", data: enc(probXml("Alpha Sum")) },
+      { path: "problems/alpha-sum/tests/01", data: enc("1 2\n") },
+      { path: "problems/alpha-sum/tests/01.a", data: enc("3\n") },
+      { path: "problems/beta-diff.zip", data: probBZip },
+    ]);
+
+    const bundle = parsePolygonContestOrProblemZip(contestZip);
+    assert.equal(bundle.kind, "contest");
+    if (bundle.kind === "contest") {
+      assert.equal(bundle.problems.length, 2);
+      assert.equal(bundle.problems[0].letter, "A");
+      assert.equal(bundle.problems[0].pkg.title, "Alpha Sum");
+      assert.equal(bundle.problems[1].letter, "B");
+      assert.equal(bundle.problems[1].pkg.title, "Beta Diff");
+    }
+  });
+
+  it("skips unused Polygon entries without inflating them and passes secret tests through intact", () => {
+    const polygonXml = `<?xml version="1.0" encoding="utf-8"?>
+<problem>
+  <names><name language="english" value="Lazy Pass"/></names>
+  <judging>
+    <testset name="tests">
+      <time-limit>1000</time-limit>
+      <memory-limit>268435456</memory-limit>
+      <tests>
+        <test method="manual" sample="true"/>
+        <test method="generated"/>
+      </tests>
+    </testset>
+  </judging>
+</problem>`;
+
+    const zip = buildZip([
+      { path: "problem.xml", data: enc(polygonXml) },
+      { path: "tests/01", data: enc("1\n") },
+      { path: "tests/01.a", data: enc("2\n") },
+      { path: "tests/02", data: enc("secret-input-payload\n") },
+      { path: "tests/02.a", data: enc("secret-answer-payload\n") },
+      // Unused entry with invalid deflate bytes: proves Polygon conversion never inflates unused files.
+      {
+        path: "files/unused-generator-binary",
+        raw: { method: 8, crc: 0, uncompSize: 1024, compData: new Uint8Array([0xff, 0xff, 0xff, 0xff]) },
+      },
+    ]);
+
+    const parsed = parseAndNormalizeProblemZip(zip);
+    assert.equal(parsed.title, "Lazy Pass");
+    assert.equal(parsed.samples.length, 1);
+    assert.equal(parsed.samples[0].input, "1\n");
+
+    const cdp = readZipEntries(parsed.cdpZip);
+    assert.equal(Buffer.from(cdp.get("data/secret/02.in")!).toString("utf8"), "secret-input-payload\n");
+    assert.equal(Buffer.from(cdp.get("data/secret/02.ans")!).toString("utf8"), "secret-answer-payload\n");
+    assert.equal(cdp.has("files/unused-generator-binary"), false);
+  });
+
+  it("double-quotes domjudge-problem.ini for titles with parentheses, maps rejected solutions to WA, and uses problem.pdf", () => {
+    const polygonXml = `<?xml version="1.0" encoding="utf-8"?>
+<problem>
+  <names><name language="english" value="Moon hates Rayo's RGB (Orange)"/></names>
+  <judging>
+    <testset name="tests">
+      <time-limit>1000</time-limit>
+      <memory-limit>268435456</memory-limit>
+      <tests><test method="manual" sample="true"/></tests>
+    </testset>
+  </judging>
+  <assets>
+    <checker name="std::nyesno.cpp" type="testlib"/>
+    <solutions>
+      <solution tag="main"><source path="solutions/sol.cpp"/></solution>
+      <solution tag="rejected"><source path="solutions/sol2.cpp"/></solution>
+    </solutions>
+  </assets>
+</problem>`;
+
+    const zip = buildZip([
+      { path: "problem.xml", data: enc(polygonXml) },
+      { path: "tests/01", data: enc("1\n") },
+      { path: "tests/01.a", data: enc("YES\n") },
+      { path: "statements/.pdf/english/problem.pdf", data: enc("%PDF-1.4") },
+      { path: "solutions/sol.cpp", data: enc("int main(){}") },
+      { path: "solutions/sol2.cpp", data: enc("int main(){return 1;}") },
+    ]);
+
+    const parsed = parseAndNormalizeProblemZip(zip);
+    assert.equal(parsed.title, "Moon hates Rayo's RGB (Orange)");
+    assert.deepEqual(
+      parsed.modelSolutions.map((s) => [s.name, s.expectedVerdict]),
+      [
+        ["sol.cpp", "AC"],
+        ["sol2.cpp", "WA"],
+      ],
+    );
+
+    const patched = patchCdpZip(parsed.cdpZip, { shortName: "A", balloonColor: "#EF4444" });
+    const cdp = readZipEntries(patched.cdpZip);
+    const ini = Buffer.from(cdp.get("domjudge-problem.ini")!).toString("utf8");
+    assert.match(ini, /^name="Moon hates Rayo's RGB \(Orange\)"$/m);
+    assert.match(ini, /^timelimit="1"$/m);
+    assert.match(ini, /^short-name="A"$/m);
+    assert.match(ini, /^color="#EF4444"$/m);
+    assert.ok(cdp.has("problem_statement/problem.pdf"));
+    assert.ok(cdp.has("submissions/wrong_answer/sol2.cpp"));
+  });
+
+  it("preserves validator_flags and executable checker bits across patchCdpZip and cleans up legacy statement PDFs", () => {
+    const zipWithLegacy = buildZip([
+      { path: "domjudge-problem.ini", data: enc('name="Float Problem"\ntimelimit="2"\n') },
+      { path: "problem.yaml", data: enc('name: "Float Problem"\nvalidator_flags: float_tolerance 1e-6\nlimits:\n  memory: 256\n') },
+      { path: "data/sample/01.in", data: enc("1\n") },
+      { path: "data/sample/01.ans", data: enc("1.0\n") },
+      { path: "problem_statement/problem.en.pdf", data: enc("%PDF-1.4 old") },
+      { path: "output_validators/checker/run", data: enc("#!/bin/sh\nexit 42\n"), executable: true },
+    ]);
+
+    const patched = patchCdpZip(zipWithLegacy, {
+      shortName: "B",
+      balloonColor: "#3B82F6",
+      statementPdf: enc("%PDF-1.7 new"),
+    });
+
+    const cdp = readZipEntries(patched.cdpZip);
+    assert.match(Buffer.from(cdp.get("problem.yaml")!).toString("utf8"), /validator_flags: float_tolerance 1e-6/);
+    assert.equal(cdp.has("problem_statement/problem.en.pdf"), false);
+    assert.equal(Buffer.from(cdp.get("problem_statement/problem.pdf")!).toString("utf8"), "%PDF-1.7 new");
+
+    // Verify the Unix executable bit (0o111) survived patchCdpZip in the ZIP Central Directory.
+    const buf = Buffer.from(patched.cdpZip);
+    const runName = Buffer.from("output_validators/checker/run", "utf8");
+    const cdStart = buf.readUInt32LE(buf.length - 6);
+    const namePos = buf.indexOf(runName, cdStart);
+    assert.ok(namePos > cdStart);
+    const externalAttrs = buf.readUInt32LE(namePos - 46 + 38);
+    assert.notEqual((externalAttrs >>> 16) & 0o111, 0);
+  });
+
+  it("extracts all testcases in DOMjudge ordinal order (sample then secret) with preview truncation", () => {
+    const zip = buildZip([
+      { path: "data/secret/02.in", data: enc("secret-2-in\n") },
+      { path: "data/secret/02.ans", data: enc("secret-2-ans\n") },
+      { path: "data/sample/01.in", data: enc("sample-1-in\n") },
+      { path: "data/sample/01.ans", data: enc("sample-1-ans\n") },
+      { path: "data/secret/01.in", data: enc("x".repeat(500)) },
+      { path: "data/secret/01.ans", data: enc("ok\n") },
+    ]);
+
+    const all = extractAllTestcasesFromCdpZip(zip, { maxPreviewChars: 256 });
+    assert.equal(all.length, 3);
+    assert.deepEqual(
+      all.map((t) => [t.ordinal, t.group, t.name]),
+      [
+        [1, "sample", "01"],
+        [2, "secret", "01"],
+        [3, "secret", "02"],
+      ],
+    );
+    assert.equal(all[0].input, "sample-1-in\n");
+    assert.equal(all[0].expectedOutput, "sample-1-ans\n");
+    assert.equal(all[1].inputTruncated, true);
+    assert.equal(all[1].input.length, 256);
+    assert.equal(all[1].inputBytes, 500);
+
+    const tc3 = extractTestcaseByOrdinal(zip, 3);
+    assert.ok(tc3);
+    assert.equal(tc3.input, "secret-2-in\n");
+    assert.equal(tc3.expectedOutput, "secret-2-ans\n");
+    assert.equal(extractTestcaseByOrdinal(zip, 99), null);
+  });
+});

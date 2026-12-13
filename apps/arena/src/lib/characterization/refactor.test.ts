@@ -100,8 +100,13 @@ describe("Discord helpers", () => {
     globalThis.fetch = realFetch;
   });
 
-  test("md escapes Discord markdown", () => {
-    assert.equal(d.md("a_b*c~d`e|f>g#h-i[j](k)\\"), "a\\_b\\*c\\~d\\`e\\|f\\>g\\#h\\-i\\[j\\]\\(k\\)\\\\");
+  test("md escapes Discord markdown without stray backslashes", () => {
+    assert.equal(d.md("a_b*c~d`e|f[j](k)\\"), "a\\_b\\*c\\~d\\`e\\|f\\[j\\](k)\\\\");
+    assert.equal(d.md("Banh-mi"), "Banh-mi");
+    assert.equal(d.md("Multi-Colored Segments"), "Multi-Colored Segments");
+    assert.equal(d.md("Codeforces Round 1136 (Div. 1)"), "Codeforces Round 1136 (Div. 1)");
+    assert.equal(d.md("Codeforces Round #900 > #899"), "Codeforces Round #900 > #899");
+    assert.equal(d.md("# Title\n## Sub\n- item\n-# subtext\n> quote\n>>> block\n-1"), "\\# Title\n\\## Sub\n\\- item\n\\-# subtext\n\\> quote\n\\>>> block\n-1");
   });
 
   test("withArenaButton adds the Open PXL Arena button once, where there's room", () => {

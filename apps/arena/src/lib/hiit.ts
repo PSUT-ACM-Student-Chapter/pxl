@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { cache } from "react";
 import { db, hiitChecks, hiitDays, hiitEditions, problemTries, solves, users } from "@/db";
 import type { User } from "./auth";
@@ -49,7 +49,7 @@ export async function allHiitEditions(includeDrafts = false) {
   return db
     .select()
     .from(hiitEditions)
-    .where(includeDrafts ? undefined : ne(hiitEditions.status, "draft"))
+    .where(includeDrafts ? isNull(hiitEditions.deletedAt) : and(isNull(hiitEditions.deletedAt), ne(hiitEditions.status, "draft")))
     .orderBy(desc(hiitEditions.startsOn), desc(hiitEditions.createdAt));
 }
 
@@ -57,14 +57,14 @@ export async function activeHiitEdition() {
   const [row] = await db
     .select()
     .from(hiitEditions)
-    .where(eq(hiitEditions.status, "active"))
+    .where(and(eq(hiitEditions.status, "active"), isNull(hiitEditions.deletedAt)))
     .orderBy(desc(hiitEditions.startsOn))
     .limit(1);
   return row ?? null;
 }
 
 export async function hiitEditionBySlug(slug: string) {
-  const [row] = await db.select().from(hiitEditions).where(eq(hiitEditions.slug, slug));
+  const [row] = await db.select().from(hiitEditions).where(and(eq(hiitEditions.slug, slug), isNull(hiitEditions.deletedAt)));
   return row ?? null;
 }
 
@@ -81,7 +81,7 @@ const loadActiveHiitSpotlightBase = cached(
         problemKey: hiitDays.problemKey,
       })
       .from(hiitDays)
-      .where(eq(hiitDays.editionId, edition.id))
+      .where(and(eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt)))
       .orderBy(asc(hiitDays.dayNumber));
     return {
       slug: edition.slug,
@@ -148,7 +148,7 @@ export async function hiitEditionView(
   const rawDays = await db
     .select()
     .from(hiitDays)
-    .where(eq(hiitDays.editionId, edition.id))
+    .where(and(eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt)))
     .orderBy(asc(hiitDays.dayNumber));
 
   const unlockedDays = rawDays.filter((d) => allUnlocked || isHiitDayUnlocked(d.day, today));

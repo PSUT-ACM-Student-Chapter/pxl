@@ -43,4 +43,7 @@ export function applyTheme(id: ThemeId) {
   try {
     localStorage.setItem(THEME_KEY, theme.id);
   } catch {}
+  document.dispatchEvent(
+    new CustomEvent("pxl:theme", { detail: { id: theme.id, label: theme.label, dark: theme.dark } }),
+  );
 }

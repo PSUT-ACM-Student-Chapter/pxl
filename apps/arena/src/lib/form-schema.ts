@@ -432,7 +432,9 @@ export function isValidSlug(slug: string): boolean {
 
 /** Generate a short stable id for sections, blocks, questions and options. */
 export function makeId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 8);
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  const rand = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const time = Date.now().toString(36).slice(-4);
   return `${prefix}_${time}${rand}`;
 }
@@ -464,11 +466,136 @@ export function extractStudentIdFromEmail(email: string | null | undefined): str
   const domain = trimmed.slice(at + 1);
   if (domain !== "std.psut.edu.jo") return null;
   // Standard PSUT IDs are 8 digits starting with 20xx (e.g. 20241012).
-  const psutMatch = local.match(/(20\d{6})/);
+  const psutMatch = local.match(/(?:^|\D)(20\d{6})(?:\D|$)/);
   if (psutMatch) return psutMatch[1];
-  const fallback = local.match(/(\d{7,10})/);
+  const fallback = local.match(/(?:^|\D)(\d{7,10})(?:\D|$)/);
   return fallback ? fallback[1] : null;
 }
+
+const STUDENT_ID_LABEL_RE = /\b(?:student\s*id|university\s*id|uni\s*id|academic\s*id|sid)\b/i;
+const EMAIL_LABEL_RE = /\be-?mail\b/i;
+
+/** Question IDs in `schema` that store a student ID (submitter or teammate). */
+export function studentIdQuestionIds(schema: FormSchema): string[] {
+  return allQuestions(schema)
+    .filter(
+      (q) =>
+        (q.type === "short_text" || q.type === "number") &&
+        ((q.digitsOnly && q.uniqueAcrossResponses) ||
+          q.prefill === "student_id" ||
+          STUDENT_ID_LABEL_RE.test(q.label)),
+    )
+    .map((q) => q.id);
+}
+
+/** Question IDs in `schema` that store an email address. */
+export function emailQuestionIds(schema: FormSchema): string[] {
+  return allQuestions(schema)
+    .filter(
+      (q) =>
+        (q.type === "email" || q.type === "short_text") &&
+        (q.type === "email" || q.prefill === "email" || EMAIL_LABEL_RE.test(q.label)),
+    )
+    .map((q) => q.id);
+}
+
+export type RegisteredIdentifiers = {
+  userIds: Set<string>;
+  studentIds: Set<string>;
+  emails: Set<string>;
+};
+
+/**
+ * Collect normalized user IDs, student IDs, and emails mentioned across all responses on a form
+ * (including teammate slots), so students signed up by someone else are recognized as done.
+ */
+export function collectRegisteredIdentifiers(
+  schema: FormSchema,
+  responses: ReadonlyArray<{
+    userId?: string | null;
+    answers: FormAnswers;
+    respondentEmail?: string | null;
+    userEmail?: string | null;
+  }>,
+): RegisteredIdentifiers {
+  const sidIds = studentIdQuestionIds(schema);
+  const mailIds = emailQuestionIds(schema);
+  const userIds = new Set<string>();
+  const studentIds = new Set<string>();
+  const emails = new Set<string>();
+
+  const recordEmail = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return;
+    emails.add(trimmed);
+    const sid = extractStudentIdFromEmail(trimmed);
+    if (sid) studentIds.add(sid);
+  };
+
+  for (const r of responses) {
+    if (r.userId) userIds.add(r.userId);
+    recordEmail(r.respondentEmail);
+    recordEmail(r.userEmail);
+
+    for (const qid of sidIds) {
+      const val = r.answers[qid];
+      if (typeof val !== "string" && typeof val !== "number") continue;
+      const trimmed = String(val).trim().toLowerCase();
+      if (!trimmed) continue;
+      if (trimmed.includes("@")) {
+        recordEmail(trimmed);
+      } else {
+        studentIds.add(trimmed);
+        // Also normalize common non-strict formats like "moh20241012" or "2024-1012".
+        const compact = trimmed.replace(/[\s-]+/g, "");
+        if (/^\d{7,10}$/.test(compact)) {
+          studentIds.add(compact);
+        } else {
+          const embedded = compact.match(/(?:^|\D)(20\d{6})(?:\D|$)/);
+          if (embedded) studentIds.add(embedded[1]);
+        }
+      }
+    }
+
+    for (const qid of mailIds) {
+      const val = r.answers[qid];
+      if (typeof val !== "string") continue;
+      if (val.includes("@")) recordEmail(val);
+    }
+  }
+
+  return { userIds, studentIds, emails };
+}
+
+/**
+ * True when `email` (or the PSUT student ID embedded in it) matches someone
+ * already registered in `registered`.
+ */
+export function isEmailRegisteredInForm(
+  email: string | null | undefined,
+  registered: RegisteredIdentifiers,
+): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  if (registered.emails.has(normalized)) return true;
+  const sid = extractStudentIdFromEmail(normalized);
+  return Boolean(sid && registered.studentIds.has(sid));
+}
+
+/**
+ * True when a user submitted directly OR their email / PSUT student ID appears in another response.
+ */
+export function isUserRegisteredInForm(
+  userId: string | null | undefined,
+  email: string | null | undefined,
+  registered: RegisteredIdentifiers,
+): boolean {
+  if (userId && registered.userIds.has(userId)) return true;
+  return isEmailRegisteredInForm(email, registered);
+}
+
 
 export function resolvePrefillValue(
   source: PrefillSource | undefined,
@@ -835,6 +962,34 @@ export function detectFlowIssues(sections: FormSection[]): string[] {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export function isValidEmailAddress(raw: string): boolean {
+  const s = raw.trim();
+  return s.length > 0 && s.length <= 254 && EMAIL_RE.test(s);
+}
+
+/**
+ * Resolve a guest respondent's email from an explicit guest email input or the
+ * first answered `email`-type question in the form. Returns a normalized
+ * lowercase email or null.
+ */
+export function extractRespondentEmail(
+  schema: FormSchema,
+  answers: FormAnswers,
+  guestEmail?: string | null,
+): string | null {
+  if (typeof guestEmail === "string" && isValidEmailAddress(guestEmail)) {
+    return guestEmail.trim().toLowerCase();
+  }
+  for (const q of allQuestions(schema)) {
+    if (q.type !== "email") continue;
+    const raw = answers[q.id];
+    if (typeof raw === "string" && isValidEmailAddress(raw)) {
+      return raw.trim().toLowerCase();
+    }
+  }
+  return null;
+}
+
 export function validateQuestionAnswer(
   q: FormQuestion,
   raw: unknown,
@@ -1125,6 +1280,8 @@ export type ExportableResponseRow = {
   accountName?: string | null;
   accountEmail?: string | null;
   answers: FormAnswers;
+  assignedTeam?: string | null;
+  assignedTeammates?: string | null;
 };
 
 /** Build a CSV or TSV (Google Sheets pasteable) table of all responses. */
@@ -1133,7 +1290,15 @@ export function buildResponsesExport(
   rows: ExportableResponseRow[],
   delimiter: "," | "\t" = ",",
 ): string {
-  const header = ["Submitted At", "Handle", "Name", "Email", ...questions.map((q) => q.label)];
+  const hasAssignedTeams = rows.some((r) => Boolean(r.assignedTeam));
+  const header = [
+    "Submitted At",
+    "Handle",
+    "Name",
+    "Email",
+    ...(hasAssignedTeams ? ["Assigned Team", "Assigned Teammates"] : []),
+    ...questions.map((q) => q.label),
+  ];
   const lines = [header.map((h) => escapeSpreadsheetCell(h, delimiter)).join(delimiter)];
   for (const r of rows) {
     const cells = [
@@ -1141,6 +1306,7 @@ export function buildResponsesExport(
       r.accountHandle ?? "",
       r.accountName ?? "",
       r.accountEmail ?? "",
+      ...(hasAssignedTeams ? [r.assignedTeam ?? "", r.assignedTeammates ?? ""] : []),
       ...questions.map((q) => formatAnswerValue(r.answers[q.id])),
     ];
     lines.push(cells.map((c) => escapeSpreadsheetCell(c, delimiter)).join(delimiter));

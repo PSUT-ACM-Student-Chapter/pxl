@@ -30,7 +30,7 @@ export default async function ReviewPage({ params }: PageProps<"/r/[code]">) {
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
     .where(eq(lectures.code, code.toUpperCase()));
 
-  if (!row) notFound();
+  if (!row || row.lecture.deletedAt) notFound();
   const { lecture, trainer } = row;
 
   if (!acceptingReviews(lecture)) {

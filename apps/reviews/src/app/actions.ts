@@ -66,7 +66,7 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
   const input = parsed.data;
 
   const [lecture] = await db.select().from(lectures).where(eq(lectures.code, input.code.toUpperCase()));
-  if (!lecture) return { error: "That lecture code doesn't exist." };
+  if (!lecture || lecture.deletedAt) return { error: "That lecture code doesn't exist." };
   if (!acceptingReviews(lecture)) return { error: "Reviews for this lecture are closed." };
   if (!(await hasPass(lecture.id))) {
     return { error: "Your session expired. Enter the code currently on screen to continue.", needsCode: true };

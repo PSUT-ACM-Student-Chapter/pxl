@@ -68,6 +68,18 @@ describe("tips", () => {
     assert.ok(adminTips.some((t) => t.id === "admin-test-accounts"));
   });
 
+  it("serves tailored tips for settings and notifications surfaces", () => {
+    const settingsTips = tipsForSurface(makeCtx({ hasDiscord: false }), "settings");
+    assert.ok(settingsTips.some((t) => t.id === "settings-push-and-inbox"));
+    assert.ok(settingsTips.some((t) => t.id === "connect-discord"));
+    assert.ok(!settingsTips.some((t) => t.href === "/me"), "settings tips should not self-link to /me");
+
+    const notifTips = tipsForSurface(makeCtx({ hasDiscord: true }), "notifications");
+    assert.ok(notifTips.some((t) => t.id === "notifications-push-guide"));
+    assert.ok(notifTips.some((t) => t.id === "notifications-mute-tracks"));
+    assert.ok(!notifTips.some((t) => t.id === "connect-discord"));
+  });
+
   it("picks deterministic non-negative indices and handles non-finite seeds", () => {
     assert.equal(pickTipIndex(0, 5), 0);
     assert.equal(pickTipIndex(5, 7), 2);

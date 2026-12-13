@@ -7,6 +7,7 @@ import {
   deleteReviewsTestAction,
   returnFromReviewsTestAction,
 } from "@/app/admin/test-actions";
+import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 
 export type ReviewsReactionItem = {
   id: string;
@@ -79,9 +80,13 @@ export function TestModeBanner({
 
           <form action={deleteReviewsTestAction}>
             <input type="hidden" name="groupId" value={groupId} />
-            <button className="border-2 border-ink bg-signal px-2.5 py-0.5 font-sans text-xs font-bold text-white hover:opacity-90">
-              DELETE &amp; EXIT
-            </button>
+            <ConfirmSubmit
+              label="DELETE & EXIT"
+              title="DELETE_TEST.EXE"
+              message={`Permanently delete test account "${name}" and exit sandbox mode? All sandbox lectures, reviews, and reactions will be removed. This cannot be undone.`}
+              confirmLabel="DELETE & EXIT"
+              className="border-2 border-ink bg-signal px-2.5 py-0.5 font-sans text-xs font-bold text-white hover:opacity-90"
+            />
           </form>
         </div>
       </div>
@@ -118,7 +123,13 @@ export function TestModeBanner({
                 {reactions.length > 0 && (
                   <form action={clearReviewsReactionsAction}>
                     <input type="hidden" name="groupId" value={groupId} />
-                    <button className="font-sans text-xs font-semibold text-signal hover:underline">Clear</button>
+                    <ConfirmSubmit
+                      label="Clear"
+                      title="CLEAR_REACTIONS.EXE"
+                      message="Clear all intercepted test reactions for this sandbox account? This cannot be undone."
+                      confirmLabel="CLEAR LOG"
+                      className="font-sans text-xs font-semibold text-signal hover:underline"
+                    />
                   </form>
                 )}
               </div>

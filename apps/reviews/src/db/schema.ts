@@ -38,23 +38,29 @@ export const semesters = pgTable(
   (t) => [uniqueIndex("semesters_one_current_idx").on(t.isCurrent).where(sql`${t.isCurrent}`)],
 );
 
-export const trainers = pgTable("trainers", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  name: text("name").notNull(),
-  // Login for the trainer portal. Set by an admin; the trainer picks a
-  // password through a one-time invite link.
-  email: text("email").unique(),
-  passwordHash: text("password_hash"),
-  inviteTokenHash: text("invite_token_hash"),
-  inviteExpiresAt: timestamp("invite_expires_at", { withTimezone: true }),
-  // Bumped to log a trainer out everywhere (revoke / password change).
-  sessionVersion: integer("session_version").notNull().default(0),
-  active: boolean("active").notNull().default(true),
-  // Ephemeral test trainer (null = real trainer).
-  testExpiresAt: timestamp("test_expires_at", { withTimezone: true }),
-  testGroupId: uuid("test_group_id"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const trainers = pgTable(
+  "trainers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    // Login for the trainer portal. Set by an admin; the trainer picks a
+    // password through a one-time invite link.
+    email: text("email").unique(),
+    passwordHash: text("password_hash"),
+    inviteTokenHash: text("invite_token_hash"),
+    inviteExpiresAt: timestamp("invite_expires_at", { withTimezone: true }),
+    // Bumped to log a trainer out everywhere (revoke / password change).
+    sessionVersion: integer("session_version").notNull().default(0),
+    active: boolean("active").notNull().default(true),
+    // Ephemeral test trainer (null = real trainer).
+    testExpiresAt: timestamp("test_expires_at", { withTimezone: true }),
+    testGroupId: uuid("test_group_id"),
+    // Soft-delete timestamp (null = active; non-null = in Trash, auto-purged after 30 days).
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("trainers_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`)],
+);
 
 export const lectures = pgTable(
   "lectures",
@@ -84,6 +90,8 @@ export const lectures = pgTable(
     blockedReviews: integer("blocked_reviews").notNull().default(0),
     // Denormalized count of stored reviews so submitReview caps atomically without COUNT(*).
     reviewCount: integer("review_count").notNull().default(0),
+    // Soft-delete timestamp (null = active; non-null = in Trash, auto-purged after 30 days).
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -92,6 +100,7 @@ export const lectures = pgTable(
     index("lectures_semester_idx").on(t.semesterId),
     index("lectures_semester_trainer_held_idx").on(t.semesterId, t.trainerId, t.heldOn.desc()),
     index("lectures_open_idx").on(t.closesAt).where(sql`${t.isOpen} and ${t.attendance} is not null`),
+    index("lectures_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );
 
@@ -117,10 +126,13 @@ export const reviews = pgTable(
     submissionKey: text("submission_key").notNull(),
     // Day precision only: exact times could be matched to who left the room when.
     createdOn: timestamp("created_on", { withTimezone: true, mode: "date" }).notNull(),
+    // Soft-delete timestamp set when an admin moves a review to Trash (never tied to reviewer).
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("reviews_submission_idx").on(t.lectureId, t.submissionKey),
     index("reviews_held_idx").on(t.lectureId).where(sql`${t.commentStatus} = 'held'`),
+    index("reviews_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );
 
@@ -196,18 +208,23 @@ export const testReactions = pgTable(
   (t) => [index("reviews_test_reactions_group_idx").on(t.testGroupId, t.at)],
 );
 
-export const roles = pgTable("roles", {
-  slug: text("slug").primaryKey(),
-  name: text("name").notNull(),
-  description: text("description"),
-  color: text("color").notNull().default("bg-panel text-ink"),
-  isSystem: boolean("is_system").notNull().default(false),
-  isSuper: boolean("is_super").notNull().default(false),
-  capabilities: text("capabilities").array().notNull().default([]),
-  priority: integer("priority").notNull().default(10),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const roles = pgTable(
+  "roles",
+  {
+    slug: text("slug").primaryKey(),
+    name: text("name").notNull(),
+    description: text("description"),
+    color: text("color").notNull().default("bg-panel text-ink"),
+    isSystem: boolean("is_system").notNull().default(false),
+    isSuper: boolean("is_super").notNull().default(false),
+    capabilities: text("capabilities").array().notNull().default([]),
+    priority: integer("priority").notNull().default(10),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("roles_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`)],
+);
 
 export const adminRoles = pgTable(
   "admin_roles",

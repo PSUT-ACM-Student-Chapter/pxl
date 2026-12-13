@@ -38,6 +38,7 @@ runs:
         ACTOR: ${{ github.actor }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+        EVENT_COMMIT_MSG: ${{ github.event.head_commit.message }}
       run: |
         set -euo pipefail
 
@@ -55,6 +56,10 @@ runs:
 
         SHORT_SHA="${SHA:0:7}"
         TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        RAW_MSG="$EVENT_COMMIT_MSG"
+        if [ -z "$RAW_MSG" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+          RAW_MSG="$(git log -1 --format=%B "$SHA" 2>/dev/null || git log -1 --format=%B HEAD 2>/dev/null || true)"
+        fi
 
         PAYLOAD="$(jq -n \
           --arg title "$TITLE" \
@@ -64,11 +69,27 @@ runs:
           --arg branch "$REF_NAME" \
           --arg short_sha "$SHORT_SHA" \
           --arg commit_url "$COMMIT_URL" \
+          --arg raw_msg "$RAW_MSG" \
           --arg actor "$ACTOR" \
           --arg run_url "$RUN_URL" \
           --arg app_url "$APP_URL" \
           --arg ts "$TIMESTAMP" \
-          '{
+          '
+          ($raw_msg
+            | split("\n")
+            | map(gsub("^\\s+|\\s+$"; ""))
+            | . as $lines
+            | ($lines[0] // "") as $first
+            | if ($first | test("^Merge pull request #[0-9]+\\b"; "i")) then
+                ($first | capture("^Merge pull request (?<pr>#[0-9]+)\\b"; "i").pr) as $pr
+                | (($lines[1:] | map(select(length > 0)) | .[0]) // "") as $body
+                | if $body != "" then ($pr + " · " + $body) else $first end
+              else
+                $first
+              end
+            | if length > 160 then (.[0:159] + "…") else . end
+          ) as $commit_title |
+          {
             embeds: [
               ({
                 title: $title,
@@ -81,6 +102,7 @@ runs:
                     { name: "Commit", value: ("[`" + $short_sha + "`](" + $commit_url + ")"), inline: true },
                     { name: "Actor", value: $actor, inline: true }
                   ]
+                  + (if $commit_title != "" then [{ name: "Commit Title", value: $commit_title, inline: false }] else [] end)
                   + (if $app_url != "" then [{ name: "Site", value: $app_url, inline: false }] else [] end)
                 ),
                 footer: { text: $repo }

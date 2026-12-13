@@ -63,7 +63,7 @@ export async function lectureForLiveCode(code: string): Promise<Lecture | null> 
     .select()
     .from(lectures)
     // No attendance count = no cap = the code doesn't work yet.
-    .where(and(eq(lectures.isOpen, true), isNotNull(lectures.attendance), or(isNull(lectures.closesAt), gt(lectures.closesAt, now))));
+    .where(and(eq(lectures.isOpen, true), isNull(lectures.deletedAt), isNotNull(lectures.attendance), or(isNull(lectures.closesAt), gt(lectures.closesAt, now))));
   const w = windowAt(now.getTime());
   return open.find((l) => safeEqual(tokenFor(l.id, w), code) || safeEqual(tokenFor(l.id, w - 1), code)) ?? null;
 }

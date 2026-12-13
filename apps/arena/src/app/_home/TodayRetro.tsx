@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { setMyTrack } from "@/app/training/actions";
+import { CatCrewPerch } from "@/components/CatCompanions";
 import { TourButton } from "@/components/PxlTour";
 import { Window } from "@/components/Window";
 import type { Today } from "@/lib/today";
@@ -166,11 +167,14 @@ export function TodayRetro({
   return (
     <section aria-labelledby="today-title" className="space-y-5" data-tour="today">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 id="today-title" className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
-            TODAY, {handle.toUpperCase()}
-          </h1>
-          {greeting && <p className="text-sm text-ink/75">PXL: {greeting}</p>}
+        <div className="flex flex-wrap items-end gap-4">
+          <div>
+            <h1 id="today-title" className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
+              TODAY, {handle.toUpperCase()}
+            </h1>
+            {greeting && <p className="text-sm text-ink/75">PXL: {greeting}</p>}
+          </div>
+          <CatCrewPerch />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={handle} />}

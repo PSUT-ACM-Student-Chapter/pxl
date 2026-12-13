@@ -4,7 +4,10 @@ import { eq } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { allowlist, db, users } from "@/db";
+import { batchFromStudentEmail, STUDENT_DOMAIN } from "./batch";
 import { hmac, safeEqual } from "./crypto";
+
+export { STUDENT_DOMAIN };
 
 // ---------------------------------------------------------------------------
 // Sessions: `${userId}.${sessionVersion}.${expires}.${sig}`, checked against the
@@ -17,8 +20,6 @@ import { hmac, safeEqual } from "./crypto";
 const COOKIE = "arena_session";
 const RETURN_COOKIE = "arena_return_session";
 const MAX_AGE = 60 * 60 * 24 * 30;
-
-export const STUDENT_DOMAIN = "std.psut.edu.jo";
 
 function sign(id: string, version: number, expires: number) {
   return `${id}.${version}.${expires}.${hmac(`session:${id}:${version}:${expires}`)}`;
@@ -187,6 +188,7 @@ export async function admit(emailRaw: string, name: string) {
       email,
       name: name.trim().slice(0, 80) || email.split("@")[0],
       kind: isStudent ? "student" : (allowed?.kind ?? "trainer"),
+      batch: batchFromStudentEmail(email),
       isAdmin: isBootstrapAdmin,
     })
     .returning();

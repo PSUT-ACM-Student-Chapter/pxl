@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildResponsesExport,
+  collectRegisteredIdentifiers,
   computeVisitedSectionIndices,
   describeDeadline,
   detectFlowIssues,
+  extractRespondentEmail,
   extractStudentIdFromEmail,
   FORM_TEMPLATES,
   formatEventSchedule,
   formSchemaValidator,
   groupSectionItems,
+  isEmailRegisteredInForm,
   isQuestionVisible,
+  isValidEmailAddress,
   isValidSlug,
   nextIncrementedTitle,
   prefillAnswersForSchema,
@@ -313,9 +317,68 @@ test("summarizeDailyTimeline sorts days and counts submissions per day", () => {
 test("extractStudentIdFromEmail extracts PSUT student ID digits from @std.psut.edu.jo emails", () => {
   assert.equal(extractStudentIdFromEmail("moh20241012@std.psut.edu.jo"), "20241012");
   assert.equal(extractStudentIdFromEmail("  ABC20210005@STD.PSUT.EDU.JO "), "20210005");
+  assert.equal(extractStudentIdFromEmail("abc202410123@std.psut.edu.jo"), "202410123");
   assert.equal(extractStudentIdFromEmail("moh20241012@gmail.com"), null);
   assert.equal(extractStudentIdFromEmail("coach@std.psut.edu.jo"), null);
   assert.equal(extractStudentIdFromEmail(null), null);
+});
+
+test("collectRegisteredIdentifiers & isEmailRegisteredInForm match teammates by student ID and email", () => {
+  const schema: FormSchema = {
+    version: 1,
+    sections: [
+      {
+        id: "s1",
+        title: "Team",
+        afterAction: "submit",
+        questions: [
+          { id: "q_sid", type: "short_text", label: "Student ID", required: true, prefill: "student_id" },
+          { id: "q_m2_sid", type: "short_text", label: "Member 2 Student ID", required: false, digitsOnly: true, uniqueAcrossResponses: true },
+          { id: "q_custom_sid", type: "short_text", label: "Teammate 3 University ID", required: false },
+          { id: "q_m4_sid", type: "short_text", label: "Member 4 Student ID", required: false },
+          { id: "q_mate_email", type: "email", label: "Teammate Email", required: false },
+          {
+            id: "q_pref",
+            type: "single_choice",
+            label: "Prefer email updates?",
+            required: false,
+            options: [
+              { id: "o_yes", label: "Yes" },
+              { id: "o_no", label: "No" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const registered = collectRegisteredIdentifiers(schema, [
+    {
+      userId: "user-submitter",
+      answers: {
+        q_sid: "20240111",
+        q_m2_sid: " 20240222 ",
+        q_custom_sid: "lmn20230333",
+        q_m4_sid: "2022-0444",
+        q_mate_email: "External@Example.com",
+        q_pref: "Yes",
+      },
+      respondentEmail: "abc20240111@std.psut.edu.jo",
+    },
+  ]);
+
+  // Direct submitter & teammates matched via 3-letter prefix + student ID in PSUT email
+  assert.equal(isEmailRegisteredInForm("abc20240111@std.psut.edu.jo", registered), true);
+  assert.equal(isEmailRegisteredInForm("xyz20240222@std.psut.edu.jo", registered), true);
+  assert.equal(isEmailRegisteredInForm("  LMN20230333@STD.PSUT.EDU.JO ", registered), true);
+  assert.equal(isEmailRegisteredInForm("stu20220444@std.psut.edu.jo", registered), true);
+  // Matched by direct email field (case-insensitive)
+  assert.equal(isEmailRegisteredInForm("external@example.com", registered), true);
+  // Direct userId recorded
+  assert.equal(registered.userIds.has("user-submitter"), true);
+  // Unrelated students remain unregistered
+  assert.equal(isEmailRegisteredInForm("def20249999@std.psut.edu.jo", registered), false);
+  assert.equal(isEmailRegisteredInForm(null, registered), false);
 });
 
 test("prefillAnswersForSchema populates name, student ID, email, and CF handle without touching non-prefill fields", () => {
@@ -441,3 +504,61 @@ test("resolveTeamPolicy supports pairs or trios allowed while disallowing solo",
   assert.equal(policy.summary, "Pairs (2) or Trios (3) allowed · Solo not allowed");
 });
 
+test("buildResponsesExport includes Assigned Team columns only when formed teams exist", () => {
+  const qs = [{ id: "q1", type: "short_text" as const, label: "Name", required: true }];
+  const withoutTeams = buildResponsesExport(qs, [
+    { submittedAt: "2026-12-12T10:00:00.000Z", accountHandle: "zaid", accountName: "Zaid", accountEmail: "z@psut.edu.jo", answers: { q1: "Zaid" } },
+  ]);
+  assert.ok(!withoutTeams.includes("Assigned Team"));
+
+  const withTeams = buildResponsesExport(qs, [
+    {
+      submittedAt: "2026-12-12T10:00:00.000Z",
+      accountHandle: "zaid",
+      accountName: "Zaid",
+      accountEmail: "z@psut.edu.jo",
+      answers: { q1: "Zaid" },
+      assignedTeam: "Team Alpha",
+      assignedTeammates: "Sara (20240222), Omar (20240333)",
+    },
+  ]);
+  assert.ok(withTeams.includes('"Assigned Team","Assigned Teammates"'));
+  assert.ok(withTeams.includes('"Team Alpha","Sara (20240222), Omar (20240333)"'));
+});
+
+test("isValidEmailAddress validates trimmed email strings", () => {
+  assert.equal(isValidEmailAddress("student@std.psut.edu.jo"), true);
+  assert.equal(isValidEmailAddress("  Guest@Example.COM  "), true);
+  assert.equal(isValidEmailAddress(""), false);
+  assert.equal(isValidEmailAddress("not-an-email"), false);
+  assert.equal(isValidEmailAddress("a@b"), false);
+  assert.equal(isValidEmailAddress(`${"a".repeat(250)}@b.co`), false);
+});
+
+test("extractRespondentEmail prefers explicit guestEmail, falls back to email question, or returns null", () => {
+  const schemaWithEmail: FormSchema = {
+    version: 1,
+    sections: [
+      {
+        id: "s1",
+        title: "",
+        afterAction: "submit",
+        questions: [
+          { id: "q_name", type: "short_text", label: "Name", required: true },
+          { id: "q_email", type: "email", label: "Email", required: false },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(
+    extractRespondentEmail(schemaWithEmail, { q_email: "  FromForm@Example.COM " }, "  Explicit@Example.COM "),
+    "explicit@example.com",
+  );
+  assert.equal(
+    extractRespondentEmail(schemaWithEmail, { q_email: "  FromForm@Example.COM " }, null),
+    "fromform@example.com",
+  );
+  assert.equal(extractRespondentEmail(schemaWithEmail, { q_name: "Alice" }, ""), null);
+  assert.equal(extractRespondentEmail(schemaWithEmail, { q_email: "bad-email" }, "also-bad"), null);
+});

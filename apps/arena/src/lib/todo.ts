@@ -19,19 +19,24 @@ export type TodoTask = typeof todoTasks.$inferSelect;
 /** All of a member's blocks and tasks (archived too: the page splits them). At most 100 + 1000 rows. */
 export async function todoList(me: Me) {
   const [blocks, tasks] = await Promise.all([
-    db.select().from(todoBlocks).where(eq(todoBlocks.userId, me.id)),
-    db.select().from(todoTasks).where(eq(todoTasks.userId, me.id)).orderBy(asc(todoTasks.position), asc(todoTasks.createdAt)),
+    db.select().from(todoBlocks).where(and(eq(todoBlocks.userId, me.id), isNull(todoBlocks.deletedAt))),
+    db
+      .select()
+      .from(todoTasks)
+      .where(and(eq(todoTasks.userId, me.id), isNull(todoTasks.deletedAt)))
+      .orderBy(asc(todoTasks.position), asc(todoTasks.createdAt)),
   ]);
   return { blocks, tasks };
 }
 
-const ownBlock = (me: Me, id: string) => and(eq(todoBlocks.id, id), eq(todoBlocks.userId, me.id));
-const ownTask = (me: Me, id: string) => and(eq(todoTasks.id, id), eq(todoTasks.userId, me.id));
-const inGroup = (me: Me, blockId: string | null) => and(eq(todoTasks.userId, me.id), blockId ? eq(todoTasks.blockId, blockId) : isNull(todoTasks.blockId));
+const ownBlock = (me: Me, id: string) => and(eq(todoBlocks.id, id), eq(todoBlocks.userId, me.id), isNull(todoBlocks.deletedAt));
+const ownTask = (me: Me, id: string) => and(eq(todoTasks.id, id), eq(todoTasks.userId, me.id), isNull(todoTasks.deletedAt));
+const inGroup = (me: Me, blockId: string | null) =>
+  and(eq(todoTasks.userId, me.id), isNull(todoTasks.deletedAt), blockId ? eq(todoTasks.blockId, blockId) : isNull(todoTasks.blockId));
 const nextPosition = (me: Me, blockId: string | null) =>
   sql<number>`coalesce((select max(${todoTasks.position}) from ${todoTasks} where ${inGroup(me, blockId)}), 0) + 1`;
 
-/** The block, if it's this member's and not archived (where new tasks may go). */
+/** The block, if it's this member's and not archived or trashed (where new tasks may go). */
 async function openBlock(me: Me, id: string) {
   const [b] = await db.select({ id: todoBlocks.id }).from(todoBlocks).where(and(ownBlock(me, id), isNull(todoBlocks.archivedAt)));
   return b ?? null;
@@ -44,7 +49,7 @@ async function openBlock(me: Me, id: string) {
 type BlockInput = { name: string; priority: Priority; examAt: Date | null };
 
 export async function createBlock(me: Me, input: BlockInput): Promise<Result & { id?: string }> {
-  const [{ n }] = await db.select({ n: count() }).from(todoBlocks).where(eq(todoBlocks.userId, me.id));
+  const [{ n }] = await db.select({ n: count() }).from(todoBlocks).where(and(eq(todoBlocks.userId, me.id), isNull(todoBlocks.deletedAt)));
   if (n >= LIMITS.blocks) return { error: `You have ${LIMITS.blocks} blocks already: delete some old ones first.` };
   const [b] = await db.insert(todoBlocks).values({ userId: me.id, ...input }).returning({ id: todoBlocks.id });
   return { ok: "Block added.", id: b.id };
@@ -60,9 +65,14 @@ export async function setBlockArchived(me: Me, id: string, archived: boolean) {
   await db.update(todoBlocks).set({ archivedAt: archived ? new Date() : null }).where(ownBlock(me, id));
 }
 
-/** Delete a block and (by the foreign key) every task in it. */
-export async function deleteBlock(me: Me, id: string) {
-  await db.delete(todoBlocks).where(ownBlock(me, id));
+/** Move a block to Trash (kept for 30 days; its tasks are hidden until restored). */
+export async function deleteBlock(me: Me, id: string): Promise<{ name: string } | null> {
+  const [trashed] = await db
+    .update(todoBlocks)
+    .set({ deletedAt: new Date() })
+    .where(ownBlock(me, id))
+    .returning({ name: todoBlocks.name });
+  return trashed ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -72,7 +82,7 @@ export async function deleteBlock(me: Me, id: string) {
 /** Add a task at the end of a block (or the loose tasks, `blockId` null). */
 export async function addTask(me: Me, blockId: string | null, title: string): Promise<Result> {
   if (blockId && !(await openBlock(me, blockId))) return { error: "That block isn't yours (or it's archived)." };
-  const [{ n }] = await db.select({ n: count() }).from(todoTasks).where(eq(todoTasks.userId, me.id));
+  const [{ n }] = await db.select({ n: count() }).from(todoTasks).where(and(eq(todoTasks.userId, me.id), isNull(todoTasks.deletedAt)));
   if (n >= LIMITS.tasks) return { error: `You have ${LIMITS.tasks} tasks already: delete some old ones first.` };
   await db.insert(todoTasks).values({ userId: me.id, blockId, title, position: nextPosition(me, blockId) });
   return { ok: `Added "${title}".` };
@@ -119,8 +129,14 @@ export async function setTaskArchived(me: Me, id: string, archived: boolean) {
   await db.update(todoTasks).set({ archivedAt: archived ? new Date() : null }).where(ownTask(me, id));
 }
 
-export async function deleteTask(me: Me, id: string) {
-  await db.delete(todoTasks).where(ownTask(me, id));
+/** Move a task to Trash (kept for 30 days). */
+export async function deleteTask(me: Me, id: string): Promise<{ title: string } | null> {
+  const [trashed] = await db
+    .update(todoTasks)
+    .set({ deletedAt: new Date() })
+    .where(ownTask(me, id))
+    .returning({ title: todoTasks.title });
+  return trashed ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +171,7 @@ export async function todoReminders(now = new Date(), allowed: (owner: Owner) =>
     .where(
       and(
         isNull(todoBlocks.archivedAt),
+        isNull(todoBlocks.deletedAt),
         gt(todoBlocks.examAt, sql`${now.toISOString()}::timestamptz`),
         lt(todoBlocks.examAt, sql`${new Date(now.getTime() + 40 * 3600_000).toISOString()}::timestamptz`),
       ),
@@ -164,7 +181,14 @@ export async function todoReminders(now = new Date(), allowed: (owner: Owner) =>
   const tasks = await db
     .select({ blockId: todoTasks.blockId, status: todoTasks.status, estimateMin: todoTasks.estimateMin })
     .from(todoTasks)
-    .where(and(inArray(todoTasks.blockId, due.map((r) => r.block.id)), isNull(todoTasks.archivedAt), ne(todoTasks.status, "done")));
+    .where(
+      and(
+        inArray(todoTasks.blockId, due.map((r) => r.block.id)),
+        isNull(todoTasks.archivedAt),
+        isNull(todoTasks.deletedAt),
+        ne(todoTasks.status, "done"),
+      ),
+    );
   let sent = 0;
   for (const { block } of due) {
     const left = timeLeft(tasks.filter((t) => t.blockId === block.id));

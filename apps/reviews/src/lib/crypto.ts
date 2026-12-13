@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
 function secret() {
   const s = process.env.APP_SECRET;
@@ -28,8 +28,9 @@ export const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 /** A random permanent lecture code (the one in /r/<code> links). */
 export function lectureCode(length = 6) {
-  const bytes = randomBytes(length);
-  return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
+  let out = "";
+  for (let i = 0; i < length; i++) out += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  return out;
 }
 
 /** A random, unguessable id for invite links and the anonymous browser cookie. */

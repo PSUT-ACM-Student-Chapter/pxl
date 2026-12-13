@@ -1,4 +1,5 @@
 import "server-only";
+import { randomInt } from "node:crypto";
 import { lt, sql } from "drizzle-orm";
 import { headers } from "next/headers";
 import { after } from "next/server";
@@ -55,7 +56,7 @@ export async function hit(scope: Scope) {
     .onConflictDoUpdate({ target: rateLimits.bucket, set: { count: sql`${rateLimits.count} + 1` } })
     .returning({ count: rateLimits.count });
   // Opportunistic cleanup of expired windows after the response is sent.
-  if (Math.random() < 0.05) {
+  if (randomInt(20) === 0) {
     try {
       after(async () => {
         await db.delete(rateLimits).where(lt(rateLimits.expiresAt, new Date())).catch(() => {});

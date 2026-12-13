@@ -17,6 +17,14 @@ const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).
+  skipTrailingSlashRedirect: true,
+  experimental: {
+    // Allow mid-contest PDF statement replacement uploads up to 24 MB (ZIPs use /api/icpc/[slug]/problems/upload).
+    serverActions: {
+      bodySizeLimit: "24mb",
+    },
+  },
   typescript: {
     // CI runs `npm run typecheck` before building Docker images, so Docker sets SKIP_TYPECHECK=1.
     ignoreBuildErrors: process.env.SKIP_TYPECHECK === "1",

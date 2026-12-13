@@ -5,6 +5,7 @@ import { useEffect, useState, useTransition } from "react";
 import { abandon, type ActionResult, harder, reroll, roll, rollByLetter, solvedIt, switchTo } from "@/app/quest-actions";
 import { DIVISIONS, type DivisionId, GIT_GUD_TAGS, type Letter, LETTERS, MAX_POSITIONS, type Position, positionLabel } from "@/lib/gitgud";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/lib/scoring";
+import { ConfirmModal } from "./ConfirmButton";
 import { Flash } from "./Flash";
 import { hms } from "./format";
 import { PostActionTip } from "./TipsAndTricks";
@@ -53,6 +54,7 @@ export function GitGud({
   const [mode, setMode] = useState<"rating" | "letter">("rating");
   const [div, setDiv] = useState<DivisionId>("div2");
   const [letter, setLetter] = useState<Letter>("C");
+  const [confirmAbandon, setConfirmAbandon] = useState(false);
   // BY LETTER picks (PXL rolls one of them at random), remembered in this browser.
   const [picks, setPicks] = useState<Position[]>([]);
   useEffect(() => {
@@ -343,13 +345,26 @@ export function GitGud({
           disabled={pending || abandonIn > 0}
           className="btn btn-ghost text-signal disabled:cursor-not-allowed"
           title={abandonIn > 0 ? "Think more! You can give up 2 hours after rolling (reroll is allowed now)." : undefined}
-          onClick={() => {
-            if (confirm(combo ? `Abandon this gitgud? Your ${combo}-gitgud combo resets to ×1.` : "Abandon this gitgud?")) run(abandon);
-          }}
+          onClick={() => setConfirmAbandon(true)}
         >
           ✕ ABANDON{abandonIn > 0 ? ` (in ${hms(abandonIn)})` : ""}
         </button>
       </div>
+      <ConfirmModal
+        open={confirmAbandon}
+        title="ABANDON GITGUD"
+        message={
+          combo
+            ? `Abandon this gitgud? Your ${combo}-gitgud combo resets to ×1. This cannot be undone.`
+            : "Abandon this gitgud? This cannot be undone."
+        }
+        confirmLabel="ABANDON"
+        onCancel={() => setConfirmAbandon(false)}
+        onConfirm={() => {
+          setConfirmAbandon(false);
+          run(abandon);
+        }}
+      />
       {/* BY LETTER on a split problem: switch versions freely (not a reroll); GP follows the one you solve. */}
       {quest.versions && quest.versions.length > 1 && (
         <div className="flex flex-wrap gap-3">

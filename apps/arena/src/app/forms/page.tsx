@@ -276,6 +276,10 @@ export default async function FormsPage({
                             fields={{ id: f.id, status: "closed" }}
                             label="CLOSE"
                             confirmText={`Close "${f.title}"? Students will no longer be able to submit responses.`}
+                            undoAction={setFormStatusAction}
+                            undoFields={{ id: f.id, status: "open" }}
+                            undoMessage={`Closed "${f.title}".`}
+                            undoLabel="REOPEN"
                           />
                         )}
                         <ConfirmActionButton
@@ -292,8 +296,12 @@ export default async function FormsPage({
                           action={deleteFormAction}
                           fields={{ id: f.id }}
                           label="MOVE TO TRASH"
-                          confirmText={`Move "${f.title}" (${f.responseCount} response${f.responseCount === 1 ? "" : "s"}) to Trash? You can restore it from Trash for up to 1 year.`}
+                          confirmText={`Move "${f.title}" (${f.responseCount} response${f.responseCount === 1 ? "" : "s"}) to Trash? You can restore it from Trash.`}
                           danger
+                          undoAction={restoreFormAction}
+                          undoFields={{ id: f.id }}
+                          undoMessage={`Moved "${f.title}" to Trash.`}
+                          undoLabel="UNDO"
                         />
                       </div>
                     </div>

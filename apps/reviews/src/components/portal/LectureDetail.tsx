@@ -6,6 +6,7 @@ import { deleteLecture, setLectureOpen } from "@/app/lecture-actions";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Meter } from "@/components/Meter";
 import { SubmitButton } from "@/components/SubmitButton";
+import { UndoForm } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
 import { baseUrl } from "@/lib/base-url";
@@ -103,12 +104,18 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
           </p>
           <div className="flex flex-wrap items-end gap-3">
             {open && (
-              <form action={setLectureOpen}>
+              <UndoForm
+                action={setLectureOpen}
+                undoAction={setLectureOpen}
+                undoFields={{ portal, id: lecture.id, isOpen: "true" }}
+                undoMessage="Reviews closed for this lecture."
+                undoLabel="REOPEN"
+              >
                 <input type="hidden" name="portal" value={portal} />
                 <input type="hidden" name="id" value={lecture.id} />
                 <input type="hidden" name="isOpen" value="false" />
                 <SubmitButton className="btn btn-ghost">■ CLOSE NOW</SubmitButton>
-              </form>
+              </UndoForm>
             )}
             {!open && (
               <form action={setLectureOpen}>
@@ -155,19 +162,19 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
           <input type="hidden" name="portal" value={portal} />
           <input type="hidden" name="id" value={lecture.id} />
           <ConfirmSubmit
-            label="✕ DELETE LECTURE"
-            title="DELETE_LECTURE.EXE"
+            label="🗑 MOVE LECTURE TO TRASH"
+            title="MOVE_TO_TRASH.EXE"
             message={
               <>
-                Delete <strong>{lecture.title}</strong>
+                Move <strong>{lecture.title}</strong>
                 {stats.reviews > 0 ? (
-                  <> and its <strong className="text-signal">{stats.reviews} review(s)</strong>? This can&apos;t be undone.</>
+                  <> and its <strong className="text-signal">{stats.reviews} review(s)</strong> to Trash? You can restore it for 30 days.</>
                 ) : (
-                  <>? It has no reviews yet.</>
+                  <> to Trash? You can restore it for 30 days.</>
                 )}
               </>
             }
-            confirmLabel="DELETE FOREVER"
+            confirmLabel="MOVE TO TRASH"
           />
         </form>
       ) : (

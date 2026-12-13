@@ -171,6 +171,7 @@ const SEED_MEMBERS: SeedMember[] = [
 
 const SEED_HIIT_SLUG = "seed-hiit-2026";
 const SEED_TOURNAMENT_TITLE = "Seed Knockout Cup";
+const SEED_PUBLIC_FORM_SLUG = "seed-public-feedback";
 const SEED_LECTURE_TITLES = [
   "Seed Lecture 1: Binary Search & Monotonicity",
   "Seed Lecture 2: Prefix Sums & Two Pointers",
@@ -191,6 +192,7 @@ async function main() {
 
     if (reset) {
       console.log("[seed] --reset: removing previous seeded records...");
+      await db.delete(schema.forms).where(eq(schema.forms.slug, SEED_PUBLIC_FORM_SLUG));
       await db.delete(schema.hiitEditions).where(eq(schema.hiitEditions.slug, SEED_HIIT_SLUG));
       await db.delete(schema.tournaments).where(eq(schema.tournaments.title, SEED_TOURNAMENT_TITLE));
       await db.delete(schema.trackItems).where(inArray(schema.trackItems.title, SEED_LECTURE_TITLES));
@@ -657,6 +659,62 @@ async function main() {
       ]);
     }
 
+    // 13. Public test form (no email-type question, for testing guest vs signed-in email collection).
+    const existingForm = await db
+      .select({ id: schema.forms.id })
+      .from(schema.forms)
+      .where(eq(schema.forms.slug, SEED_PUBLIC_FORM_SLUG))
+      .limit(1);
+    if (!existingForm.length) {
+      await db.insert(schema.forms).values({
+        slug: SEED_PUBLIC_FORM_SLUG,
+        title: "PSUT ACM Open Feedback (Seed Test)",
+        description: "Public test form for verifying guest email collection and signed-in read-only email display.",
+        category: "event",
+        status: "open",
+        access: "public",
+        allowMultiple: true,
+        confirmationMessage: "Thanks! Your test feedback has been recorded.",
+        createdBy: adminId,
+        schema: {
+          version: 1,
+          sections: [
+            {
+              id: "sec_main",
+              title: "",
+              afterAction: "submit",
+              questions: [
+                {
+                  id: "q_name",
+                  type: "short_text",
+                  label: "Your name",
+                  required: true,
+                  prefill: "full_name",
+                },
+                {
+                  id: "q_topic",
+                  type: "single_choice",
+                  label: "Which workshop topic would you like next?",
+                  required: true,
+                  options: [
+                    { id: "opt_dp", label: "Dynamic Programming" },
+                    { id: "opt_graphs", label: "Graph Algorithms" },
+                    { id: "opt_trees", label: "Trees & LCA" },
+                  ],
+                },
+                {
+                  id: "q_notes",
+                  type: "long_text",
+                  label: "Any suggestions or notes?",
+                  required: false,
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
+
     console.log("");
     console.log("[seed] Arena local database seeded!");
     console.log("  Sign in at /login with DEV_LOGIN=1 using any of:");
@@ -666,6 +724,7 @@ async function main() {
     console.log("    - omar@seed.local    (Student, 1320, handle: omar_h)");
     console.log("    - lina@seed.local    (Student, 1080, handle: lina_k)");
     console.log("    - zaid@seed.local    (Student, 920,  handle: zaid_n)");
+    console.log(`  Public test form: /forms/${SEED_PUBLIC_FORM_SLUG}`);
     console.log("  Re-run with `npm run db:seed -- --reset` to wipe & re-seed demo data.");
   } finally {
     await client.end();

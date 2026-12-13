@@ -9,11 +9,13 @@ import { runReminderAutomations } from "@/lib/reminders";
 import { safeEqual } from "@/lib/crypto";
 import { newRatedRounds } from "@/lib/rated-rounds";
 import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
+import { purgeExpiredArenaTrash } from "@/lib/arena-trash-server";
 import { purgeExpiredTrashedForms } from "@/lib/forms";
 import { purgeExpiredTestAccounts } from "@/lib/test-accounts";
 import { processDueTournamentSlots } from "@/lib/tournaments";
 import { archiveExpiredContestSessions } from "@/lib/ide-contest";
 import { autoSyncActiveWrapped } from "@/lib/wrapped";
+import { isIcpcContestPriorityActive } from "@/lib/icpc";
 
 export const maxDuration = 120;
 
@@ -24,11 +26,17 @@ export async function GET(request: Request) {
   const auth = request.headers.get("authorization") ?? "";
   if (!secret || !safeEqual(auth, `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
 
+  // Contest Priority Mode: defer heavy background syncs while an ICPC contest is live.
+  if (await isIcpcContestPriorityActive().catch(() => false)) {
+    return Response.json({ ok: true, deferred: "icpc_contest_priority" });
+  }
+
   const started = Date.now();
   const daily = new URL(request.url).searchParams.get("daily") === "1";
   await purgeExpiredTestAccounts().catch((e) => console.error("[cron] test account cleanup failed", e));
   await archiveExpiredContestSessions().catch((e) => console.error("[cron] ide contest archival failed", e));
   await purgeExpiredTrashedForms().catch((e) => console.error("[cron] form trash cleanup failed", e));
+  await purgeExpiredArenaTrash().catch((e) => console.error("[cron] arena trash cleanup failed", e));
   const report = await syncAll({ daily, budgetMs: 40_000 });
   // Independent sync follow-ups run concurrently (CF calls still serialize through the shared 2 s queue).
   await Promise.allSettled([

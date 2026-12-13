@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { showUndoToast } from "./UndoToast";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -17,7 +18,13 @@ type State = "loading" | "unconfigured" | "ios-install" | "unsupported" | "denie
  * One-tap Web Push toggle for phones & desktops.
  * Shows an iOS "Add to Home Screen" guide when opened in regular iOS Safari.
  */
-export function PushToggle({ publicKey }: { publicKey: string | null }) {
+export function PushToggle({
+  publicKey,
+  variant = "card",
+}: {
+  publicKey: string | null;
+  variant?: "card" | "compact";
+}) {
   const [state, setState] = useState<State>(publicKey ? "loading" : "unconfigured");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -54,24 +61,36 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
       }
     }, 0);
 
+    const onSync = (e: Event) => {
+      const next = (e as CustomEvent<State>).detail;
+      if (next) setState(next);
+    };
+    document.addEventListener("pxl:push", onSync);
+
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("pxl:push", onSync);
     };
   }, [publicKey]);
 
+  const broadcastState = (next: State) => {
+    setState(next);
+    document.dispatchEvent(new CustomEvent<State>("pxl:push", { detail: next }));
+  };
+
   if (state === "unconfigured" || state === "loading") return null;
 
-  async function enable() {
-    if (!publicKey) return;
+  async function enable(): Promise<boolean> {
+    if (!publicKey) return false;
     setBusy(true);
     setMsg(null);
     try {
       const perm = await Notification.requestPermission();
       if (perm !== "granted") {
-        setState(perm === "denied" ? "denied" : "off");
+        broadcastState(perm === "denied" ? "denied" : "off");
         setMsg("Permission was not granted.");
-        return;
+        return false;
       }
       const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       await navigator.serviceWorker.ready;
@@ -89,10 +108,12 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || "Could not save push subscription.");
       }
-      setState("on");
+      broadcastState("on");
       setMsg("Enabled on this device. You'll receive alerts even when the browser is closed.");
+      return true;
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Couldn't enable push notifications on this browser.");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -113,8 +134,16 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
         if (!res.ok) throw new Error("Couldn't remove subscription from server.");
         await sub.unsubscribe();
       }
-      setState("off");
+      broadcastState("off");
       setMsg("Disabled on this device.");
+      showUndoToast({
+        message: "Push notifications disabled on this device.",
+        undoLabel: "RE-ENABLE",
+        onUndo: async () => {
+          const ok = await enable();
+          if (!ok) throw new Error("Couldn't re-enable push notifications.");
+        },
+      });
     } catch {
       setMsg("Couldn't disable push notifications.");
     } finally {
@@ -134,6 +163,34 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (variant === "compact") {
+    if (state !== "off" && !msg) return null;
+    return (
+      <div className="border-b-2 border-ink/15 bg-surface px-3 py-2 font-sans text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-ink/85">
+            {state === "on"
+              ? "✓ Push alerts enabled"
+              : state === "denied"
+                ? "🚫 Push alerts blocked in browser settings"
+                : "📱 Turn on phone & browser push"}
+          </span>
+          {state === "off" && (
+            <button
+              type="button"
+              onClick={enable}
+              disabled={busy}
+              className="shrink-0 font-semibold text-acm-dark underline disabled:opacity-50"
+            >
+              {busy ? "Enabling…" : "Enable ▶"}
+            </button>
+          )}
+        </div>
+        {msg && state === "off" && <p className="mt-1 text-[11px] text-ink/75">{msg}</p>}
+      </div>
+    );
   }
 
   return (

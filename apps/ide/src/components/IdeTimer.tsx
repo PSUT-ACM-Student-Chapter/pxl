@@ -11,21 +11,38 @@ export const AUTO_TIMER_KEY = "pxl-ide:auto-timer";
  * - Middle: dedicated Play / Pause SVG button
  * - Right: dedicated Reset SVG button (when elapsed > 0) with 2-step confirmation
  */
-export function IdeTimer({ fileId, className = "", startSignal = 0 }: { fileId: string; className?: string; startSignal?: number }) {
+export function IdeTimer({
+  fileId,
+  value,
+  onChange,
+  className = "",
+  startSignal = 0,
+}: {
+  fileId: string;
+  value?: TimerState;
+  onChange?: (next: TimerState | undefined) => void;
+  className?: string;
+  startSignal?: number;
+}) {
   const [timer, setTimer] = useState<{ key: string; t: TimerState } | null>(null);
   const [now, setNow] = useState(0);
   const [confirmReset, setConfirmReset] = useState(false);
   const seenSignal = useRef(startSignal);
+  const controlled = Boolean(onChange);
 
   useEffect(() => {
     const id = setTimeout(() => {
       const n = Date.now();
-      setTimer(load(fileId, n));
+      if (controlled && value) {
+        setTimer({ key: timerKey(fileId, n), t: value });
+      } else {
+        setTimer(load(fileId, n));
+      }
       setNow(n);
       setConfirmReset(false);
     }, 0);
     return () => clearTimeout(id);
-  }, [fileId]);
+  }, [fileId, controlled, value]);
 
   const running = timer?.t.since != null;
   useEffect(() => {
@@ -45,38 +62,55 @@ export function IdeTimer({ fileId, className = "", startSignal = 0 }: { fileId: 
     seenSignal.current = startSignal;
     const id = setTimeout(() => {
       const n = Date.now();
-      const { key, t } = load(fileId, n);
-      if (t.since !== null) return;
-      const next = toggleTimer(t, n);
-      try {
-        localStorage.setItem(key, JSON.stringify(next));
-      } catch {}
-      setTimer({ key, t: next });
+      const current = controlled && value ? { key: timerKey(fileId, n), t: value } : load(fileId, n);
+      if (current.t.since !== null) return;
+      const next = toggleTimer(current.t, n);
+      if (onChange) {
+        onChange(next);
+      } else {
+        try {
+          localStorage.setItem(current.key, JSON.stringify(next));
+        } catch {}
+      }
+      setTimer({ key: current.key, t: next });
       setNow(n);
     }, 0);
     return () => clearTimeout(id);
-  }, [startSignal, fileId]);
+  }, [startSignal, fileId, controlled, value, onChange]);
 
   const toggle = () => {
     const n = Date.now();
-    const { key, t } = running && timer ? timer : load(fileId, n);
+    const { key, t } =
+      controlled && value
+        ? { key: timerKey(fileId, n), t: value }
+        : running && timer
+          ? timer
+          : load(fileId, n);
     const next = toggleTimer(t, n);
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-    } catch {}
-    setTimer(next.since === null && key !== timerKey(fileId, n) ? load(fileId, n) : { key, t: next });
+    if (onChange) {
+      onChange(next);
+      setTimer({ key, t: next });
+    } else {
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch {}
+      setTimer(next.since === null && key !== timerKey(fileId, n) ? load(fileId, n) : { key, t: next });
+    }
     setNow(n);
     setConfirmReset(false);
   };
 
   const reset = () => {
     const n = Date.now();
-    const key = timer?.key ?? timerKey(fileId, n);
+    const todayKey = timerKey(fileId, n);
+    const yesterdayKey = timerKey(fileId, n - 86_400_000);
     const fresh: TimerState = { ms: 0, since: null };
     try {
-      localStorage.setItem(key, JSON.stringify(fresh));
+      localStorage.setItem(todayKey, JSON.stringify(fresh));
+      localStorage.removeItem(yesterdayKey);
     } catch {}
-    setTimer({ key: timerKey(fileId, n), t: fresh });
+    if (onChange) onChange(undefined);
+    setTimer({ key: todayKey, t: fresh });
     setNow(n);
     setConfirmReset(false);
   };

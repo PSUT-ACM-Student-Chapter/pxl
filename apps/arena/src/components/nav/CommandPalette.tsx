@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { matchPages, type SearchEntry } from "@/lib/nav";
+import { matchesBoSecretQuery, PANDA_SUMMON_EVENT } from "@/lib/panda";
 
 // Ctrl/⌘+K (or the search button): jump to any page or tab you can open
 // (lib/nav.ts), member or problem by typing. Arrow keys move, Enter opens, Escape closes.
@@ -113,7 +114,11 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
     const cfHandle = raw.replace(/^@/, "");
     const cfOk = /^[A-Za-z0-9_.-]{3,24}$/.test(cfHandle);
     const exactMember = memberHits.some((m) => m.handle.toLowerCase() === cfHandle.toLowerCase());
+    const boHit: Result[] = matchesBoSecretQuery(term)
+      ? [{ href: "#bo", label: "🐼 Bo · ICPC 2018 Beijing", hint: "Secret friend · say hi", group: "???" }]
+      : [];
     return [
+      ...boHit,
       ...pageHits,
       ...memberHits.map((m) => ({ href: `/u/${m.handle}`, label: m.handle, hint: m.rating ? `rating ${m.rating}` : "unrated", group: "Members" })),
       ...(cfOk && !exactMember ? [{ href: `/u/${encodeURIComponent(cfHandle)}`, label: cfHandle, hint: "scout Codeforces handle (live)", group: "Codeforces" }] : []),
@@ -124,8 +129,9 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   const go = (r: Result | undefined) => {
     if (!r) return;
     dialog.current?.close();
-    // "#tour" starts PXL's tour instead of opening a page.
+    // "#tour" starts PXL's tour instead of opening a page; "#bo" secretly summons Bo.
     if (r.href === "#tour") document.dispatchEvent(new Event("pxl:tour"));
+    else if (r.href === "#bo") window.setTimeout(() => document.dispatchEvent(new Event(PANDA_SUMMON_EVENT)), 60);
     else if (r.href.startsWith("http")) window.open(r.href, "_blank", "noopener,noreferrer");
     else router.push(r.href);
   };

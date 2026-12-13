@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CopyButtonInline } from "./CopyInline";
 import { PlayerBucket } from "./PlayerBucket";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { SubmitButton } from "@/components/SubmitButton";
+import { UndoForm } from "@/components/UndoToast";
 import { hms } from "@/components/format";
 import { Window } from "@/components/Window";
 import type { MinidivView } from "@/lib/minidiv";
@@ -103,28 +105,42 @@ export function MinidivRoom({
               </form>
             )}
             {view.joined && !view.isHost && (
-              <form action={actions.leave}>
-                {hidden}
-                <button className="btn btn-ghost">LEAVE</button>
-              </form>
-            )}
-            {canStart && (
-              <form
-                action={actions.forceStart}
-                onSubmit={(e) => {
-                  if (!confirm(`Start "${view.title}" now for the ${view.standings.length} players in the lobby?`)) e.preventDefault();
-                }}
+              <UndoForm
+                action={actions.leave}
+                undoAction={actions.join}
+                undoFields={{ id: view.id }}
+                undoMessage={`Left "${view.title}" lobby.`}
+                undoLabel="REJOIN"
               >
                 {hidden}
-                <button className="btn">
+                <button className="btn btn-ghost">LEAVE</button>
+              </UndoForm>
+            )}
+            {canStart && (
+              <form action={actions.forceStart}>
+                {hidden}
+                <ConfirmButton
+                  title="FORCE START MINI DIV"
+                  message={`Start "${view.title}" now for the ${view.standings.length} players in the lobby?`}
+                  confirmLabel="FORCE START"
+                  danger={false}
+                  className="btn"
+                >
                   ⚡ FORCE START
-                </button>
+                </ConfirmButton>
               </form>
             )}
             {view.isHost && (
-              <form action={actions.cancel} onSubmit={(e) => { if (!confirm("Cancel this Mini Div for everyone?")) e.preventDefault(); }}>
+              <form action={actions.cancel}>
                 {hidden}
-                <button className="btn btn-danger">CANCEL ROUND</button>
+                <ConfirmButton
+                  title="CANCEL MINI DIV"
+                  message={`Cancel "${view.title}" for everyone? This cannot be undone.`}
+                  confirmLabel="CANCEL ROUND"
+                  className="btn btn-danger"
+                >
+                  CANCEL ROUND
+                </ConfirmButton>
               </form>
             )}
             <CopyButtonInline />

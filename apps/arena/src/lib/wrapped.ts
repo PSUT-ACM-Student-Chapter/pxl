@@ -394,7 +394,7 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     db
       .select({ c: sql<number>`count(*)::int` })
       .from(trackItems)
-      .where(and(eq(trackItems.authorId, userId), eq(trackItems.kind, "lecture"), eq(trackItems.status, "published"), gte(trackItems.createdAt, start), lt(trackItems.createdAt, end))),
+      .where(and(eq(trackItems.authorId, userId), eq(trackItems.kind, "lecture"), eq(trackItems.status, "published"), isNull(trackItems.deletedAt), gte(trackItems.createdAt, start), lt(trackItems.createdAt, end))),
     db
       .select({ id: coachings.id, coachId: coachings.coachId })
       .from(coachings)
@@ -1046,7 +1046,7 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     db
       .select({ authorId: trackItems.authorId, c: sql<number>`count(*)::int` })
       .from(trackItems)
-      .where(and(eq(trackItems.kind, "lecture"), eq(trackItems.status, "published"), isNotNull(trackItems.authorId), gte(trackItems.createdAt, start), lt(trackItems.createdAt, end)))
+      .where(and(eq(trackItems.kind, "lecture"), eq(trackItems.status, "published"), isNull(trackItems.deletedAt), isNotNull(trackItems.authorId), gte(trackItems.createdAt, start), lt(trackItems.createdAt, end)))
       .groupBy(trackItems.authorId),
     db
       .select({ startedAt: coachSessions.startedAt, endedAt: coachSessions.endedAt })

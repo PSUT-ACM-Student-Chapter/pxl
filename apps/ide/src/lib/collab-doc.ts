@@ -164,6 +164,155 @@ export function removeFileFromDoc(doc: Y.Doc, fileId: string) {
   });
 }
 
+export type CollabTrashedFile = {
+  id: string;
+  name: string;
+  language: Language;
+  code: string;
+  input: string;
+  expected: string;
+  deletedAt: number;
+  deletedBy?: string;
+};
+
+const COLLAB_MAX_TRASH = 20;
+const COLLAB_TRASH_TTL_MS = 30 * 86_400_000;
+
+/** Read non-expired trashed files from a room's Y.Doc (newest first). */
+export function readDocTrash(doc: Y.Doc, now = Date.now()): CollabTrashedFile[] {
+  const trashMap = doc.getMap<unknown>("trash");
+  const out: CollabTrashedFile[] = [];
+  for (const [, raw] of trashMap.entries()) {
+    if (!raw || typeof raw !== "object") continue;
+    const t = raw as Record<string, unknown>;
+    if (typeof t.id !== "string" || !t.id || !isLanguage(t.language) || typeof t.deletedAt !== "number") continue;
+    if (now - t.deletedAt >= COLLAB_TRASH_TTL_MS) continue;
+    out.push({
+      id: t.id,
+      name: typeof t.name === "string" ? t.name.slice(0, 40) || "untitled" : "untitled",
+      language: t.language,
+      code: typeof t.code === "string" ? t.code.slice(0, LIMITS.codeChars) : "",
+      input: typeof t.input === "string" ? t.input.slice(0, LIMITS.inputChars) : "",
+      expected: typeof t.expected === "string" ? t.expected.slice(0, LIMITS.inputChars) : "",
+      deletedAt: t.deletedAt,
+      ...(typeof t.deletedBy === "string" && t.deletedBy.trim() ? { deletedBy: t.deletedBy.trim().slice(0, 32) } : {}),
+    });
+  }
+  out.sort((a, b) => b.deletedAt - a.deletedAt);
+  return out.slice(0, COLLAB_MAX_TRASH);
+}
+
+/** Atomically move a file from the room's active files into Room Trash in the Y.Doc. */
+export function trashFileInDoc(doc: Y.Doc, fileId: string, deletedBy?: string, now = Date.now()): CollabTrashedFile | null {
+  let trashed: CollabTrashedFile | null = null;
+  doc.transact(() => {
+    const map = doc.getMap<Y.Map<unknown>>("files");
+    const ym = map.get(fileId);
+    if (!ym) return;
+
+    const rawLang = ym.get("language");
+    const language: Language = isLanguage(rawLang) ? rawLang : "cpp";
+    const yCode = ym.get("code");
+    const code = yCode instanceof Y.Text ? yCode.toString() : typeof yCode === "string" ? yCode : "";
+    const name = typeof ym.get("name") === "string" ? (ym.get("name") as string) : "untitled";
+    const input = typeof ym.get("input") === "string" ? (ym.get("input") as string) : "";
+    const expected = typeof ym.get("expected") === "string" ? (ym.get("expected") as string) : "";
+
+    trashed = {
+      id: fileId,
+      name: name.slice(0, 40) || "untitled",
+      language,
+      code: code.slice(0, LIMITS.codeChars),
+      input: input.slice(0, LIMITS.inputChars),
+      expected: expected.slice(0, LIMITS.inputChars),
+      deletedAt: now,
+      ...(deletedBy?.trim() ? { deletedBy: deletedBy.trim().slice(0, 32) } : {}),
+    };
+
+    const trashMap = doc.getMap<unknown>("trash");
+    trashMap.set(fileId, trashed);
+
+    // Prune oldest items beyond COLLAB_MAX_TRASH
+    const entries: { key: string; deletedAt: number }[] = [];
+    for (const [k, v] of trashMap.entries()) {
+      const d = v && typeof v === "object" && typeof (v as { deletedAt?: unknown }).deletedAt === "number"
+        ? (v as { deletedAt: number }).deletedAt
+        : 0;
+      entries.push({ key: k, deletedAt: d });
+    }
+    if (entries.length > COLLAB_MAX_TRASH) {
+      entries.sort((a, b) => b.deletedAt - a.deletedAt);
+      for (const stale of entries.slice(COLLAB_MAX_TRASH)) {
+        trashMap.delete(stale.key);
+      }
+    }
+
+    // Remove from active files & order
+    map.delete(fileId);
+    const order = doc.getArray<string>("fileOrder");
+    const arr = order.toArray();
+    for (let i = arr.length - 1; i >= 0; i--) {
+      if (arr[i] === fileId) order.delete(i, 1);
+    }
+  });
+  return trashed;
+}
+
+/** Restore a trashed file back into the room's active files. Returns the restored file ID or null. */
+export function restoreTrashedFileInDoc(doc: Y.Doc, trashId: string, maxFiles = 20): string | null {
+  let restoredId: string | null = null;
+  doc.transact(() => {
+    const trashMap = doc.getMap<unknown>("trash");
+    const raw = trashMap.get(trashId);
+    if (!raw || typeof raw !== "object") return;
+    const t = raw as Record<string, unknown>;
+    if (!isLanguage(t.language)) return;
+
+    const filesMap = doc.getMap<Y.Map<unknown>>("files");
+    if (filesMap.size >= maxFiles) return;
+
+    const targetId =
+      typeof t.id === "string" && t.id && !filesMap.has(t.id)
+        ? t.id
+        : `${trashId}-${Date.now().toString(36)}`;
+
+    const ym = new Y.Map<unknown>();
+    ym.set("id", targetId);
+    ym.set("name", typeof t.name === "string" ? t.name.slice(0, 40) || "untitled" : "untitled");
+    ym.set("language", t.language);
+    const yCode = new Y.Text();
+    if (typeof t.code === "string" && t.code) yCode.insert(0, t.code.slice(0, LIMITS.codeChars));
+    ym.set("code", yCode);
+    ym.set("input", typeof t.input === "string" ? t.input.slice(0, LIMITS.inputChars) : "");
+    ym.set("expected", typeof t.expected === "string" ? t.expected.slice(0, LIMITS.inputChars) : "");
+    ym.set("lastRun", null);
+    ym.set("runningBy", null);
+
+    filesMap.set(targetId, ym);
+    doc.getArray<string>("fileOrder").push([targetId]);
+    trashMap.delete(trashId);
+    restoredId = targetId;
+  });
+  return restoredId;
+}
+
+/** Permanently remove a single file from the room's Trash. */
+export function purgeTrashedFileInDoc(doc: Y.Doc, trashId: string) {
+  doc.transact(() => {
+    doc.getMap<unknown>("trash").delete(trashId);
+  });
+}
+
+/** Permanently clear all files from the room's Trash. */
+export function emptyDocTrash(doc: Y.Doc) {
+  doc.transact(() => {
+    const trashMap = doc.getMap<unknown>("trash");
+    for (const key of Array.from(trashMap.keys())) {
+      trashMap.delete(key);
+    }
+  });
+}
+
 /** Update file metadata (name, language, stdin, expected) or replace code (e.g. template reset). */
 export function updateFileInDoc(
   doc: Y.Doc,

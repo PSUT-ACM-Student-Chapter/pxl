@@ -3,6 +3,7 @@
 import { useActionState, useEffect, useState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
 import { create, type MinidivState } from "./actions";
 import { weekdayTimeFmt } from "@/components/format";
@@ -49,7 +50,18 @@ export function CreateForm({
   const startDate = start ? new Date(start) : null;
   const sameZone = Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Amman";
   return (
-    <form action={action} className="space-y-4">
+    <form
+      action={action}
+      onSubmit={(e) => {
+        const fd = new FormData(e.currentTarget);
+        captureArenaEvent("minidiv_hosted", {
+          mode,
+          problem_count: Number(fd.get("problemCount")) || 5,
+          duration: Number(fd.get("durationMin")) || 120,
+        });
+      }}
+      className="space-y-4"
+    >
       <div className="max-w-xl">
         <label className="label block" htmlFor="title">Name</label>
         <input id="title" name="title" required maxLength={60} placeholder="Thursday night Mini Div" className="field mt-1" />

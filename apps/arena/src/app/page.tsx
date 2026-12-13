@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
+import { CatCrewPerch } from "@/components/CatCompanions";
 import { Pxl } from "@/components/Pxl";
 import { TourButton } from "@/components/PxlTour";
 import { Ticker } from "@/components/Ticker";
@@ -199,6 +200,7 @@ export default async function Home() {
                 <span className="blink">_</span>
               </div>
               <Pxl size={180} mood="happy" />
+              <CatCrewPerch />
             </div>
           </section>
 

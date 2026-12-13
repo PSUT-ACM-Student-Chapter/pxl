@@ -36,7 +36,7 @@ export type ArenaPolicy = PolicyEvaluator<ArenaCapability, ArenaFeatureKey>;
 
 const POLICY_TAG = "policy";
 
-function bootstrapAdminEmails(): string[] {
+export function bootstrapAdminEmails(): string[] {
   return (process.env.ADMIN_EMAILS ?? "")
     .split(",")
     .map((e) => e.trim().toLowerCase())

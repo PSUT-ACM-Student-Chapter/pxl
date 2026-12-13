@@ -38,7 +38,14 @@ export async function TestAccounts() {
                 await purgeExpiredAction();
               }}
             >
-              <button className="btn btn-ghost text-xs">PURGE EXPIRED</button>
+              <ConfirmButton
+                title="PURGE EXPIRED TEST ACCOUNTS"
+                message="Permanently delete all expired test accounts and their sandbox data? This cannot be undone."
+                confirmLabel="PURGE EXPIRED"
+                className="btn btn-ghost text-xs"
+              >
+                PURGE EXPIRED
+              </ConfirmButton>
             </form>
           </div>
 

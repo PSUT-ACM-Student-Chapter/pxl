@@ -2,8 +2,10 @@ import "server-only";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { after } from "next/server";
 import { db, liveEvents, problems, users } from "@/db";
+import { getContestFilter } from "./admin";
 import * as cf from "./cf";
 import { bustTag, cached } from "./cache";
+import { isContestHidden } from "./contest-filter";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { recordLiveEvents } from "./sync";
 import { visibleMember } from "./filters";
@@ -29,23 +31,27 @@ function toInfo(c: cf.CfContest): ContestInfo {
   return { id: c.id, name: c.name, phase: c.phase, start: (c.startTimeSeconds ?? 0) * 1000, durationSec: c.durationSeconds };
 }
 
-function contestsMaxAge(state: ContestsState | null, now: number) {
-  const soon = state?.upcoming.some((c) => c.start - now < 10 * 60_000) ?? false;
-  return state && (state.live.length || soon) ? 60_000 : 5 * 60_000;
+function contestsMaxAge(state: ContestsState | null, now: number, filter: { maxDurationHours: number | null; ignorePatterns: string[]; allowedIds: string[] }, hidden: Set<number>) {
+  if (!state) return 5 * 60_000;
+  const visible = (c: ContestInfo) => !hidden.has(c.id) && !isContestHidden({ key: `cf:${c.id}`, name: c.name, durationSec: c.durationSec }, filter);
+  const hasLive = state.live.some(visible);
+  const soon = state.upcoming.some((c) => visible(c) && c.start - now < 10 * 60_000);
+  return hasLive || soon ? 60_000 : 5 * 60_000;
 }
 
-/** Live / upcoming / just-finished rounds, cached so pages don't hit Codeforces. */
-export async function contestsState(opts?: { backgroundRefresh?: boolean }): Promise<ContestsState> {
+/** Unfiltered live / upcoming / recent rounds, cached so pages don't hit Codeforces. */
+export async function rawContestsState(opts?: { backgroundRefresh?: boolean }): Promise<ContestsState> {
   const now = Date.now();
+  const [filter, hidden] = await Promise.all([getContestFilter(), hiddenRoundIds()]);
   if (opts?.backgroundRefresh) {
     const existing = await loadContestsState();
     if (existing) {
-      if (now - existing.checkedAt >= contestsMaxAge(existing, now)) {
+      if (now - existing.checkedAt >= contestsMaxAge(existing, now, filter, hidden)) {
         try {
           after(async () => {
             if (!(await tryLock("live:contests-refresh", 30_000))) return;
             try {
-              await contestsState();
+              await rawContestsState();
             } catch (e) {
               console.error("[live] background contest refresh failed", e);
             } finally {
@@ -62,21 +68,22 @@ export async function contestsState(opts?: { backgroundRefresh?: boolean }): Pro
 
   const raw = await getKv("live:contests");
   const existing = raw ? (JSON.parse(raw) as ContestsState) : null;
-  if (existing && now - existing.checkedAt < contestsMaxAge(existing, now)) return existing;
+  if (existing && now - existing.checkedAt < contestsMaxAge(existing, now, filter, hidden)) return existing;
 
   try {
-    const hidden = await hiddenRoundIds();
-    const list = (await cf.contestList()).filter((c) => !cf.isUnrated(c.name) && !hidden.has(c.id));
+    const list = await cf.contestList();
     const live = list.filter((c) => LIVE_PHASES.has(c.phase)).map(toInfo);
     const upcoming = list
       .filter((c) => c.phase === "BEFORE" && c.startTimeSeconds && c.startTimeSeconds * 1000 - now < 14 * 86400_000)
       .map(toInfo)
       .sort((a, b) => a.start - b.start)
-      .slice(0, 12);
-    // The most recent finished round(s) — Div. 1 and Div. 2 often share a start time.
-    const finished = list.filter((c) => c.phase === "FINISHED" && c.startTimeSeconds).map(toInfo);
-    const lastStart = Math.max(0, ...finished.map((c) => c.start));
-    const recent = finished.filter((c) => c.start === lastStart);
+      .slice(0, 30);
+    // Keep the last few finished rounds so filtering on read still finds the latest visible one.
+    const recent = list
+      .filter((c) => c.phase === "FINISHED" && c.startTimeSeconds)
+      .map(toInfo)
+      .sort((a, b) => b.start - a.start)
+      .slice(0, 10);
     const state = { checkedAt: now, live, upcoming, recent };
     await setKv("live:contests", JSON.stringify(state));
     bustTag("live-contests");
@@ -87,30 +94,47 @@ export async function contestsState(opts?: { backgroundRefresh?: boolean }): Pro
   }
 }
 
+/** Live / upcoming / just-finished rounds with admin contest filters and overrides applied. */
+export async function contestsState(opts?: { backgroundRefresh?: boolean }): Promise<ContestsState> {
+  const [state, filter, hidden] = await Promise.all([rawContestsState(opts), getContestFilter(), hiddenRoundIds()]);
+  const visible = (c: ContestInfo) => !hidden.has(c.id) && !isContestHidden({ key: `cf:${c.id}`, name: c.name, durationSec: c.durationSec }, filter);
+  const finished = state.recent.filter(visible);
+  // The most recent finished round(s) — Div. 1 and Div. 2 often share a start time.
+  const lastStart = Math.max(0, ...finished.map((c) => c.start));
+  return {
+    checkedAt: state.checkedAt,
+    live: state.live.filter(visible),
+    upcoming: state.upcoming.filter(visible).slice(0, 12),
+    recent: finished.filter((c) => c.start === lastStart),
+  };
+}
+
 // Rounds an admin hid from the Live tab (an unrated round the name check missed, e.g. a 7-day one).
 export type HiddenRound = { id: number; name: string };
 
-export async function hiddenRounds(): Promise<HiddenRound[]> {
+async function readHiddenRoundsUncached(): Promise<HiddenRound[]> {
   return JSON.parse((await getKv("live:hidden")) ?? "[]") as HiddenRound[];
+}
+
+const loadHiddenRounds = cached(
+  readHiddenRoundsUncached,
+  ["arena:live-hidden"],
+  { revalidate: 300, tags: ["live-contests"] },
+);
+
+export async function hiddenRounds(): Promise<HiddenRound[]> {
+  return loadHiddenRounds();
 }
 
 export async function hiddenRoundIds() {
   return new Set((await hiddenRounds()).map((r) => r.id));
 }
 
-/** Hide a round everywhere (like an unrated one), or show it again. Refetches the round lists. */
+/** Hide a round everywhere (like an unrated one), or show it again. */
 export async function setRoundHidden(round: HiddenRound, hide: boolean) {
-  const rest = (await hiddenRounds()).filter((r) => r.id !== round.id);
+  const rest = (await readHiddenRoundsUncached()).filter((r) => r.id !== round.id);
   await setKv("live:hidden", JSON.stringify(hide ? [...rest, round] : rest));
-  // Mark the saved lists stale instead of clearing them, so they still serve if Codeforces is down.
-  const raw = await getKv("live:contests");
-  if (raw) {
-    const state = JSON.parse(raw) as ContestsState;
-    const keep = (list: ContestInfo[]) => list.filter((c) => !hide || c.id !== round.id);
-    await setKv("live:contests", JSON.stringify({ checkedAt: 0, live: keep(state.live), upcoming: keep(state.upcoming), recent: keep(state.recent) }));
-  }
   bustTag("live-contests");
-  await contestsState().catch(() => {});
 }
 
 const loadContestsState = cached(
@@ -124,10 +148,14 @@ const loadContestsState = cached(
 
 /** Cheap check for the nav/home banner: uses only the cached state. */
 export async function cachedLiveContests() {
-  const state = await loadContestsState();
+  const [state, filter, hidden] = await Promise.all([loadContestsState(), getContestFilter(), hiddenRoundIds()]);
   if (!state) return [];
   const now = Date.now();
-  const running = (c: ContestInfo) => c.start <= now && now < c.start + c.durationSec * 1000 + 3 * 3600_000;
+  const running = (c: ContestInfo) =>
+    !hidden.has(c.id) &&
+    !isContestHidden({ key: `cf:${c.id}`, name: c.name, durationSec: c.durationSec }, filter) &&
+    c.start <= now &&
+    now < c.start + c.durationSec * 1000 + 3 * 3600_000;
   // Also count "upcoming" rounds whose start time has passed since the cache was written.
   return [...state.live, ...state.upcoming].filter(running);
 }

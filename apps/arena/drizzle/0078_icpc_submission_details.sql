@@ -1,0 +1,1 @@
+ALTER TABLE "icpc_contests" ADD COLUMN IF NOT EXISTS "show_submission_details" boolean DEFAULT true NOT NULL;

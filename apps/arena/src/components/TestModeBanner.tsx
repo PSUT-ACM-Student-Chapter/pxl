@@ -8,6 +8,7 @@ import {
   runLiveMutation,
   type TestActionState,
 } from "@/app/admin/test-actions";
+import { ConfirmButton } from "@/components/ConfirmButton";
 
 export type TestReactionItem = {
   id: string;
@@ -102,9 +103,14 @@ export function TestModeBanner({
 
           <form action={deleteTestAccountAction}>
             <input type="hidden" name="groupId" value={groupId} />
-            <button className="border-2 border-console bg-signal px-2.5 py-0.5 font-sans text-xs font-bold text-white hover:opacity-90">
+            <ConfirmButton
+              title="DELETE TEST ACCOUNT"
+              message={`Permanently delete test account "${name}" and exit sandbox mode? This cannot be undone.`}
+              confirmLabel="DELETE & EXIT"
+              className="border-2 border-console bg-signal px-2.5 py-0.5 font-sans text-xs font-bold text-white hover:opacity-90"
+            >
               DELETE &amp; EXIT
-            </button>
+            </ConfirmButton>
           </form>
         </div>
       </div>
@@ -141,7 +147,14 @@ export function TestModeBanner({
                 <h2 className="font-pixel text-[10px] text-title">INTERCEPTED TEST REACTIONS ({reactions.length})</h2>
                 {reactions.length > 0 && (
                   <form action={clearReactionsAction}>
-                    <button className="font-sans text-xs font-semibold text-signal hover:underline">Clear log</button>
+                    <ConfirmButton
+                      title="CLEAR TEST REACTIONS"
+                      message="Clear all intercepted test reactions for this sandbox account? This cannot be undone."
+                      confirmLabel="CLEAR LOG"
+                      className="font-sans text-xs font-semibold text-signal hover:underline"
+                    >
+                      Clear log
+                    </ConfirmButton>
                   </form>
                 )}
               </div>

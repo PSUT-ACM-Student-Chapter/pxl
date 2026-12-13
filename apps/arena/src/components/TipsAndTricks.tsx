@@ -334,7 +334,7 @@ export function TipsPreferenceToggle() {
       <div className="min-w-0 flex-1">
         <p className="font-semibold text-title">💡 Arena Tips &amp; Tricks</p>
         <p className="text-xs text-ink/75">
-          Show helpful role-tailored tips on the homepage and after finishing a problem or form.
+          Show helpful role-tailored PXL tips on the homepage, Settings, Notifications, and after finishing a problem or form.
         </p>
       </div>
       <button

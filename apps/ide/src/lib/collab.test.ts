@@ -118,6 +118,49 @@ describe("collab-doc Yjs helpers", () => {
     assert.equal(files.length, 1);
     assert.equal(files[0].id, "b");
   });
+
+  it("moves files to Room Trash, syncs to peers, restores, purges, and empties", async () => {
+    const {
+      trashFileInDoc,
+      readDocTrash,
+      restoreTrashedFileInDoc,
+      purgeTrashedFileInDoc,
+      emptyDocTrash,
+    } = await import("./collab-doc");
+
+    const doc1 = new Y.Doc();
+    const doc2 = new Y.Doc();
+    const now = 1_750_000_000_000;
+    addFileToDoc(doc1, { id: "f1", name: "dp", language: "cpp", code: "// dp", input: "3", expected: "9" });
+    addFileToDoc(doc1, { id: "f2", name: "bfs", language: "python", code: "print(1)" });
+
+    const trashed = trashFileInDoc(doc1, "f1", "Ahmad", now);
+    assert.ok(trashed);
+    assert.equal(trashed.deletedBy, "Ahmad");
+    assert.equal(readDocFiles(doc1).length, 1);
+    assert.equal(readDocTrash(doc1, now).length, 1);
+
+    // Sync to peer doc2
+    Y.applyUpdate(doc2, Y.encodeStateAsUpdate(doc1));
+    assert.equal(readDocFiles(doc2).length, 1);
+    assert.equal(readDocTrash(doc2, now).length, 1);
+    assert.equal(readDocTrash(doc2, now)[0].name, "dp");
+
+    // Restore on peer doc2
+    const restoredId = restoreTrashedFileInDoc(doc2, "f1");
+    assert.equal(restoredId, "f1");
+    assert.equal(readDocFiles(doc2).length, 2);
+    assert.equal(readDocTrash(doc2, now).length, 0);
+
+    // Trash both, purge one, empty the rest
+    trashFileInDoc(doc2, "f1", "Sara", now + 10);
+    trashFileInDoc(doc2, "f2", "Sara", now + 20);
+    assert.equal(readDocTrash(doc2, now + 30).length, 2);
+    purgeTrashedFileInDoc(doc2, "f1");
+    assert.equal(readDocTrash(doc2, now + 30).length, 1);
+    emptyDocTrash(doc2);
+    assert.equal(readDocTrash(doc2, now + 30).length, 0);
+  });
 });
 
 describe("crypto helpers", () => {

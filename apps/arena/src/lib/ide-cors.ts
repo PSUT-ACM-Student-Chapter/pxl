@@ -15,7 +15,7 @@ export function ideCorsHeaders(origin: string | null, methods = "GET, POST, OPTI
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": methods,
-    "Access-Control-Allow-Headers": "content-type, authorization",
+    "Access-Control-Allow-Headers": "content-type, content-encoding, authorization",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { logAdmin } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { allQuestions, buildResponsesExport } from "@/lib/form-schema";
-import { canManageForms, getFormBySlug, listFormResponses } from "@/lib/forms";
+import { canManageForms, getAssignedTeamByUserMap, getFormBySlug, listFormResponses } from "@/lib/forms";
 
 // GET /forms/[slug]/export?format=csv|tsv: download all responses as formula-safe CSV or TSV.
 // Accessible to admins, heads of training, and committee members.
@@ -23,17 +23,31 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
 
   const { form } = found;
   const questions = allQuestions(form.schema);
-  const responses = await listFormResponses(form.id);
+  const [responses, assignedByUser] = await Promise.all([
+    listFormResponses(form.id),
+    getAssignedTeamByUserMap(form.id),
+  ]);
 
   const body = buildResponsesExport(
     questions,
-    responses.map((r) => ({
-      submittedAt: r.submittedAt,
-      accountHandle: r.userHandle,
-      accountName: r.userName ?? r.respondentName,
-      accountEmail: r.userEmail ?? r.respondentEmail,
-      answers: r.answers,
-    })),
+    responses.map((r) => {
+      const assigned = r.userId ? assignedByUser.get(r.userId) : undefined;
+      const teammates = assigned
+        ? assigned.membersSnapshot
+            .filter((m) => m.userId !== r.userId)
+            .map((m) => `${m.name}${m.studentId ? ` (${m.studentId})` : ""}`)
+            .join(", ")
+        : null;
+      return {
+        submittedAt: r.submittedAt,
+        accountHandle: r.userHandle,
+        accountName: r.userName ?? r.respondentName,
+        accountEmail: r.userEmail ?? r.respondentEmail,
+        answers: r.answers,
+        assignedTeam: assigned?.teamName ?? null,
+        assignedTeammates: teammates,
+      };
+    }),
     delimiter,
   );
 

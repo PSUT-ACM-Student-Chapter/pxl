@@ -236,8 +236,8 @@ const subcommand = (i: Interaction) => {
   return { name: sub?.name, opt: (name: string) => sub?.options?.find((o) => o.name === name)?.value };
 };
 
-/** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "help", "todo"]);
+/** Commands whose replies only the person who ran them sees (personal auth link and private to-do list). */
+export const PRIVATE_COMMANDS = new Set(["link", "todo"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 // /board shows the same four scoreboards as the website's HIGH SCORES page.
 
@@ -249,7 +249,6 @@ export async function quickReply(i: Interaction): Promise<Reply | null> {
 
   if (name === "help") {
     return {
-      flags: EPHEMERAL,
       content: "Got an idea for the Arena or found a bug? Tell the committee on the Help page. You'll see when they pick it up or reply.",
       components: [{ type: 1, components: [linkButton("Open Help", `${SITE}/help`, "🆘")] }],
     };
@@ -270,7 +269,8 @@ export async function quickReply(i: Interaction): Promise<Reply | null> {
     const has = i.member.roles.includes(config.arenaRoleId);
     await api(`/guilds/${i.guild_id}/members/${user.id}/roles/${config.arenaRoleId}`, { method: has ? "DELETE" : "PUT" });
     return {
-      flags: EPHEMERAL,
+      // Slash command /pings is public; the pinned button in #arena-announcements stays ephemeral so it doesn't clutter that channel.
+      ...(i.type === 2 ? {} : { flags: EPHEMERAL }),
       content: has
         ? "🔕 Arena pings are **off**. Run /pings (or press the button in #arena) to turn them back on."
         : "🔔 Arena pings are **on**: you'll be pinged for the Daily Gud every morning, weekly winners and Arena announcements. Run /pings again to turn them off.",
@@ -668,7 +668,7 @@ function blockList(blocks: { name: string; archivedAt: Date | null }[]) {
 function guideMessages(arena: string, contests: string) {
   return [
     `# 🎮 PXL Arena commands
-Type these in <#${arena}>. They follow the website's menus: **play**, **compete** and **ranks**. Your **/gimme** picks, **/todo**, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
+Type these in <#${arena}>. They follow the website's menus: **play**, **compete** and **ranks**. Most commands are public so everyone sees what you're up to (only you can press your own **/gitgud** and **/gimme** buttons); **/todo** and **/link** stay private.
 
 ## 🔗 Start here
 **\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.

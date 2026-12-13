@@ -1,5 +1,5 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { db, lectures } from "@/db";
@@ -32,7 +32,7 @@ export async function requireTrainerScope(portal: Portal, trainerId: string): Pr
 /** Loads a lecture the caller is allowed to manage. */
 export async function requireLectureScope(portal: Portal, lectureId: string) {
   if (!z.uuid().safeParse(lectureId).success) notFound();
-  const [lecture] = await db.select().from(lectures).where(eq(lectures.id, lectureId));
+  const [lecture] = await db.select().from(lectures).where(and(eq(lectures.id, lectureId), isNull(lectures.deletedAt)));
   if (!lecture) notFound();
   const actor = await requireTrainerScope(portal, lecture.trainerId);
   return Object.assign(lecture, { actor });

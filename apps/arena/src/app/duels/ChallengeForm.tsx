@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { PROBLEM_RATINGS } from "@/lib/scoring";
 import { challenge, type ChallengeState } from "./actions";
 
@@ -21,7 +22,19 @@ export function ChallengeForm({
 }) {
   const [state, action] = useActionState<ChallengeState, FormData>(challenge, undefined);
   return (
-    <form action={action} className="space-y-4">
+    <form
+      action={action}
+      onSubmit={(e) => {
+        const fd = new FormData(e.currentTarget);
+        captureArenaEvent("duel_challenged", {
+          rating: Number(fd.get("rating")) || defaultRating,
+          duration: Number(fd.get("duration")) || 60,
+          rated: !fixedProblem && fd.get("rated") === "on",
+          from_gitgud: Boolean(fixedProblem),
+        });
+      }}
+      className="space-y-4"
+    >
       <div>
         <label className="label block" htmlFor="opponent">Opponent (Codeforces handle)</label>
         <input id="opponent" name="opponent" list="members" required defaultValue={defaultOpponent} className="field mt-1" autoComplete="off" />

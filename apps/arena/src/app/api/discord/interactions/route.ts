@@ -165,11 +165,9 @@ export async function POST(request: Request) {
       console.error("[discord] button failed", interaction.data?.custom_id, e.message);
       return { whisper: oops };
     });
-    // A public message the press creates (e.g. a gitgud started from /gimme), posted after the response.
     const done = await within(work, DIRECT_MS);
     if (done) {
       log("button direct", interaction);
-      if (done.announce) after(() => followUp(interaction, done.announce!, "announce"));
       if (done.edit) return Response.json({ type: UPDATE_NOW, data: withArenaButton({ ...noPings, ...done.edit }) });
       return Response.json({ type: MESSAGE, data: withArenaButton({ content: done.whisper ?? oops, flags: PRIVATE, ...noPings }) });
     }
@@ -178,7 +176,6 @@ export async function POST(request: Request) {
       const result = await work;
       if (result.edit) await editOriginal(interaction, result.edit);
       if (result.whisper) await followUp(interaction, { content: result.whisper, flags: PRIVATE }, "whisper");
-      if (result.announce) await followUp(interaction, result.announce, "announce");
       log("button finished", interaction);
     });
     return Response.json({ type: UPDATING });

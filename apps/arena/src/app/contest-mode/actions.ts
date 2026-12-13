@@ -59,6 +59,14 @@ export async function startContestSessionAction(_prev: ContestActionState, formD
   const durationMinutes = Number(formData.get("durationMinutes") ?? 120);
   const retentionDays = Number(formData.get("retentionDays") ?? 14);
   const strictMode = formData.get("strictMode") === "on";
+  const restrictions = {
+    disableShare: formData.get("disableShare") === "on",
+    disableUpload: formData.get("disableUpload") === "on",
+    disableDownload: formData.get("disableDownload") === "on",
+    disableTemplates: formData.get("disableTemplates") === "on",
+    disableExternalPaste: formData.get("disableExternalPaste") === "on",
+    disablePresent: formData.get("disablePresent") === "on",
+  };
   const targetTrackSlug = String(formData.get("targetTrackSlug") ?? "").trim() || null;
   const targetMinidivRaw = String(formData.get("targetMinidivId") ?? "").trim();
   const targetMinidivId = targetMinidivRaw && uuidSchema.safeParse(targetMinidivRaw).success ? targetMinidivRaw : null;
@@ -87,6 +95,7 @@ export async function startContestSessionAction(_prev: ContestActionState, formD
       targetTrackSlug,
       targetMinidivId,
       strictMode,
+      restrictions,
       durationMinutes: Number.isFinite(durationMinutes) ? durationMinutes : 120,
       retentionDays: Number.isFinite(retentionDays) ? retentionDays : 14,
     });

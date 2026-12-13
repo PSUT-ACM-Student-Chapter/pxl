@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
@@ -15,6 +15,7 @@ import { readNotifyOverrides } from "@/lib/notify-rules";
 import { refreshMember } from "@/lib/sync";
 import { parseHints, parseProblemsBulk, semesterSlug } from "@/lib/track-input";
 import { lookupCfProblems, saveSharedProblemRating } from "@/lib/tracks";
+import { setArenaUndoToast } from "@/lib/undo-toast";
 
 export type HiitState = { error?: string; ok?: string } | undefined;
 
@@ -106,8 +107,19 @@ export async function deleteEdition(form: FormData) {
   const user = await requireManager();
   const id = uuid.safeParse(form.get("editionId"));
   if (!user || !id.success) return;
-  await db.delete(hiitEditions).where(eq(hiitEditions.id, id.data));
-  await logAdmin(user, "hiit.edition.delete", id.data);
+  const [trashed] = await db
+    .update(hiitEditions)
+    .set({ deletedAt: new Date() })
+    .where(and(eq(hiitEditions.id, id.data), isNull(hiitEditions.deletedAt)))
+    .returning({ name: hiitEditions.name });
+  if (trashed) {
+    await logAdmin(user, "hiit.edition.trash", id.data, trashed.name);
+    await setArenaUndoToast({
+      message: `Moved HIIT edition "${trashed.name}" to Trash (kept for 30 days).`,
+      kind: "hiit_edition",
+      id: id.data,
+    });
+  }
   refreshHiit();
 }
 
@@ -118,7 +130,10 @@ export async function addHiitDays(_prev: HiitState, form: FormData): Promise<Hii
 
   const editionId = uuid.safeParse(form.get("editionId"));
   if (!editionId.success) return { error: "Pick an edition first." };
-  const [edition] = await db.select().from(hiitEditions).where(eq(hiitEditions.id, editionId.data));
+  const [edition] = await db
+    .select()
+    .from(hiitEditions)
+    .where(and(eq(hiitEditions.id, editionId.data), isNull(hiitEditions.deletedAt)));
   if (!edition) return { error: "Edition not found." };
 
   const parsed = parseProblemsBulk(String(form.get("links") ?? ""), "homework");
@@ -130,7 +145,7 @@ export async function addHiitDays(_prev: HiitState, form: FormData): Promise<Hii
     db
       .select({ n: sql<number>`coalesce(max(${hiitDays.dayNumber}), 0)::int` })
       .from(hiitDays)
-      .where(eq(hiitDays.editionId, edition.id)),
+      .where(and(eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt))),
   ]);
 
   let dayNum = maxDay?.n ?? 0;
@@ -182,14 +197,15 @@ export async function updateHiitDay(_prev: HiitState, form: FormData): Promise<H
   const [existingDay] = await db
     .select({ problemKey: hiitDays.problemKey, contestId: hiitDays.contestId, groupCode: hiitDays.groupCode })
     .from(hiitDays)
-    .where(eq(hiitDays.id, dayId.data));
+    .where(and(eq(hiitDays.id, dayId.data), isNull(hiitDays.deletedAt)));
+  if (!existingDay) return { error: "Day not found." };
 
   await db
     .update(hiitDays)
     .set({ day, title, topic, rating, note, hints, editorial })
-    .where(eq(hiitDays.id, dayId.data));
+    .where(and(eq(hiitDays.id, dayId.data), isNull(hiitDays.deletedAt)));
 
-  if (rating && existingDay?.problemKey && (existingDay.groupCode || (existingDay.contestId && existingDay.contestId >= 100000))) {
+  if (rating && existingDay.problemKey && (existingDay.groupCode || (existingDay.contestId && existingDay.contestId >= 100000))) {
     await saveSharedProblemRating(existingDay.problemKey, rating, user.id);
   }
   await logAdmin(user, "hiit.day.edit", dayId.data, title);
@@ -201,8 +217,19 @@ export async function deleteHiitDay(form: FormData) {
   const user = await requireManager();
   const dayId = uuid.safeParse(form.get("dayId"));
   if (!user || !dayId.success) return;
-  await db.delete(hiitDays).where(eq(hiitDays.id, dayId.data));
-  await logAdmin(user, "hiit.day.delete", dayId.data);
+  const [trashed] = await db
+    .update(hiitDays)
+    .set({ deletedAt: new Date() })
+    .where(and(eq(hiitDays.id, dayId.data), isNull(hiitDays.deletedAt)))
+    .returning({ title: hiitDays.title, dayNumber: hiitDays.dayNumber });
+  if (trashed) {
+    await logAdmin(user, "hiit.day.trash", dayId.data, trashed.title);
+    await setArenaUndoToast({
+      message: `Moved Day ${trashed.dayNumber} ("${trashed.title}") to Trash (kept for 30 days).`,
+      kind: "hiit_day",
+      id: dayId.data,
+    });
+  }
   refreshHiit();
 }
 
@@ -214,26 +241,31 @@ export async function reorderHiitDays(
   const user = await requireManager();
   if (!user) return { ok: false, error: "Not authorized." };
   if (!uuid.safeParse(editionId).success) return { ok: false, error: "Invalid edition." };
-  const [edition] = await db.select().from(hiitEditions).where(eq(hiitEditions.id, editionId));
+  const [edition] = await db
+    .select()
+    .from(hiitEditions)
+    .where(and(eq(hiitEditions.id, editionId), isNull(hiitEditions.deletedAt)));
   if (!edition) return { ok: false, error: "Edition not found." };
 
   const validIds = orderedDayIds.filter((id) => uuid.safeParse(id).success).slice(0, 100);
   if (!validIds.length) return { ok: false, error: "Nothing to reorder." };
 
-  // Two-pass update avoids unique constraint collisions on (edition_id, day_number).
-  for (let i = 0; i < validIds.length; i++) {
-    await db
-      .update(hiitDays)
-      .set({ dayNumber: 10_000 + i })
-      .where(and(eq(hiitDays.id, validIds[i]), eq(hiitDays.editionId, edition.id)));
-  }
-  for (let i = 0; i < validIds.length; i++) {
-    const dayNumber = i + 1;
-    await db
-      .update(hiitDays)
-      .set({ dayNumber, day: hiitDayDate(edition.startsOn, dayNumber) })
-      .where(and(eq(hiitDays.id, validIds[i]), eq(hiitDays.editionId, edition.id)));
-  }
+  await db.transaction(async (tx) => {
+    // Two-pass update avoids partial unique constraint collisions on active (edition_id, day_number).
+    for (let i = 0; i < validIds.length; i++) {
+      await tx
+        .update(hiitDays)
+        .set({ dayNumber: 10_000 + i })
+        .where(and(eq(hiitDays.id, validIds[i]), eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt)));
+    }
+    for (let i = 0; i < validIds.length; i++) {
+      const dayNumber = i + 1;
+      await tx
+        .update(hiitDays)
+        .set({ dayNumber, day: hiitDayDate(edition.startsOn, dayNumber) })
+        .where(and(eq(hiitDays.id, validIds[i]), eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt)));
+    }
+  });
 
   refreshHiit();
   return { ok: true };
@@ -248,7 +280,7 @@ export async function toggleHiitCheck(form: FormData) {
   const [day] = await db
     .select({ problemKey: hiitDays.problemKey, groupCode: hiitDays.groupCode })
     .from(hiitDays)
-    .where(eq(hiitDays.id, dayId.data));
+    .where(and(eq(hiitDays.id, dayId.data), isNull(hiitDays.deletedAt)));
   if (!day || (day.problemKey && !day.groupCode)) return;
 
   const [existing] = await db

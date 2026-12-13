@@ -75,7 +75,13 @@ export function FileMenu({
   onUpload,
   uploadDisabled = false,
   onDownload,
+  downloadDisabled = false,
+  onExportWorkspace,
+  onImportWorkspace,
   onOpenTemplates,
+  templatesDisabled = false,
+  onOpenHistory,
+  historyCount,
   onReset,
   onDelete,
   onOpenTrash,
@@ -86,7 +92,13 @@ export function FileMenu({
   onUpload: () => void;
   uploadDisabled?: boolean;
   onDownload: () => void;
+  downloadDisabled?: boolean;
+  onExportWorkspace: () => void;
+  onImportWorkspace: () => void;
   onOpenTemplates: () => void;
+  templatesDisabled?: boolean;
+  onOpenHistory: () => void;
+  historyCount: number;
   onReset: () => void;
   onDelete: () => void;
   onOpenTrash: () => void;
@@ -110,9 +122,16 @@ export function FileMenu({
               <span className="w-3.5 shrink-0 text-center">📁</span>
               <span>New folder…</span>
             </button>
-            <button type="button" role="menuitem" onClick={pick(onOpenTemplates)} className={ITEM}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={templatesDisabled}
+              onClick={pick(onOpenTemplates)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={templatesDisabled ? "Templates are disabled during Contest Mode" : "Manage saved code templates"}
+            >
               <span className="w-3.5 shrink-0 text-center">★</span>
-              <span>Manage templates</span>
+              <span>{templatesDisabled ? "Templates (locked)" : "Manage templates"}</span>
             </button>
             <button
               type="button"
@@ -127,12 +146,46 @@ export function FileMenu({
               </svg>
               <span>{uploadDisabled ? "Upload (locked)" : "Upload file…"}</span>
             </button>
-            <button type="button" role="menuitem" onClick={pick(onDownload)} className={ITEM} title="Download this file">
+            <button
+              type="button"
+              role="menuitem"
+              disabled={downloadDisabled}
+              onClick={pick(onDownload)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={downloadDisabled ? "Downloads are disabled during Contest Mode" : "Download this file"}
+            >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
                 <path d="M8 2.5V10M4.5 6.5L8 10l3.5-3.5M2.5 11.5v2h11v-2" />
               </svg>
-              <span>Download</span>
+              <span>{downloadDisabled ? "Download (locked)" : "Download"}</span>
               <span className={KBD}>Alt+D</span>
+            </button>
+            <button type="button" role="menuitem" onClick={pick(onOpenHistory)} className={ITEM} title="View and restore previous snapshots of this file">
+              <span className="w-3.5 shrink-0 text-center">⏱</span>
+              <span>File history{historyCount > 0 ? ` (${historyCount})` : ""}</span>
+            </button>
+            <div className="my-1 border-t-2 border-line/30" />
+            <button
+              type="button"
+              role="menuitem"
+              disabled={downloadDisabled}
+              onClick={pick(onExportWorkspace)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={downloadDisabled ? "Exports are disabled during Contest Mode" : "Download all files, folders, templates, timers, and trash as a JSON backup"}
+            >
+              <span className="w-3.5 shrink-0 text-center">⤓</span>
+              <span>{downloadDisabled ? "Export backup (locked)" : "Export backup (.json)"}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={uploadDisabled}
+              onClick={pick(onImportWorkspace)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={uploadDisabled ? "Imports are disabled during Contest Mode" : "Merge a previously exported PXL IDE .json backup into your workspace"}
+            >
+              <span className="w-3.5 shrink-0 text-center">⤒</span>
+              <span>{uploadDisabled ? "Import backup (locked)" : "Import backup…"}</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
             <button type="button" role="menuitem" onClick={pick(onReset)} className={ITEM} title="Reset this file back to your starter template">
@@ -209,16 +262,22 @@ export function PrefsMenu({
   onSaveTemplate,
   onResetTemplate,
   hasCustomTemplate,
+  templatesDisabled = false,
   languageLabel,
   autoTimer,
   onToggleAutoTimer,
+  catsEnabled,
+  onToggleCats,
 }: {
   onSaveTemplate: () => void;
   onResetTemplate: () => void;
   hasCustomTemplate: boolean;
+  templatesDisabled?: boolean;
   languageLabel: string;
   autoTimer: boolean;
   onToggleAutoTimer: () => void;
+  catsEnabled: boolean;
+  onToggleCats: () => void;
 }) {
   return (
     <Dropdown
@@ -239,12 +298,26 @@ export function PrefsMenu({
         return (
           <>
             <p className="px-3 pt-1.5 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">STARTER TEMPLATE</p>
-            <button type="button" role="menuitem" onClick={pick(onSaveTemplate)} className={ITEM} title={`Use this code whenever you create a new ${languageLabel} file`}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={templatesDisabled}
+              onClick={pick(onSaveTemplate)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={templatesDisabled ? "Templates are disabled during Contest Mode" : `Use this code whenever you create a new ${languageLabel} file`}
+            >
               <span className="w-3.5 shrink-0 text-center">★</span>
-              <span>Set as default {languageLabel}</span>
+              <span>{templatesDisabled ? `Default ${languageLabel} (locked)` : `Set as default ${languageLabel}`}</span>
             </button>
             {hasCustomTemplate && (
-              <button type="button" role="menuitem" onClick={pick(onResetTemplate)} className={`${ITEM} text-xs text-ink/80`} title={`Restore built-in ${languageLabel} starter`}>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={templatesDisabled}
+                onClick={pick(onResetTemplate)}
+                className={`${ITEM} text-xs text-ink/80 disabled:cursor-not-allowed disabled:opacity-45`}
+                title={templatesDisabled ? "Templates are disabled during Contest Mode" : `Restore built-in ${languageLabel} starter`}
+              >
                 <span className="w-3.5 shrink-0 text-center">↺</span>
                 <span>Reset default {languageLabel}</span>
               </button>
@@ -256,14 +329,28 @@ export function PrefsMenu({
               <span>Auto-start on new file</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
+            <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">COMPANIONS</p>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={catsEnabled}
+              onClick={pick(onToggleCats)}
+              className={ITEM}
+              title="Toggle Luna, Whiskers & Socks popping up with tips"
+            >
+              <span className="w-3.5 shrink-0 text-center">{catsEnabled ? "✓" : "🐾"}</span>
+              <span>PXL Cats (Luna, Whiskers, Socks)</span>
+            </button>
+            <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>
             <div className="space-y-1 px-3 py-1 font-mono text-xs text-ink/80">
               <p className="flex justify-between"><span>Run code</span><span>Ctrl/⌘+↵</span></p>
+              <p className="flex justify-between"><span>Snapshot & sync</span><span>Ctrl/⌘+S</span></p>
               <p className="flex justify-between"><span>New file</span><span>Alt+N</span></p>
               <p className="flex justify-between"><span>Toggle files</span><span>Alt+B</span></p>
               <p className="flex justify-between"><span>Toggle I/O</span><span>Alt+J</span></p>
               <p className="flex justify-between"><span>Presentation</span><span>Alt+P</span></p>
-              <p className="flex justify-between"><span>Share / Save</span><span>Alt+S / D</span></p>
+              <p className="flex justify-between"><span>Share / Download</span><span>Alt+S / D</span></p>
             </div>
           </>
         );

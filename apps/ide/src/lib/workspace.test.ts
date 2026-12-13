@@ -71,3 +71,40 @@ test("parseStoredTemplates migrates legacy map and reads array format", () => {
   assert.equal(modern[0].name, "SegTree");
   assert.equal(defaultStarterFor(modern, "cpp"), "// segtree");
 });
+
+test("parseStoredTrash upgrades legacy files, parses folder/template/room items, and prunes expired", async () => {
+  const { parseStoredTrash, TRASH_TTL_MS } = await import("./workspace");
+  const now = 1_750_000_000_000;
+  const raw = JSON.stringify([
+    { id: "legacy-1", name: "old", language: "cpp", code: "// old", input: "", expected: "", deletedAt: now - 5000 },
+    { kind: "template", id: "tpl-1", name: "DSU", language: "cpp", code: "struct DSU{};", isDefault: true, deletedAt: now - 3000 },
+    {
+      kind: "folder",
+      id: "dir-1",
+      path: "/dp//trees/",
+      subfolders: ["dp/trees/lca", "outside/sub"],
+      files: [makeFile("f1", "lca", "dp/trees/lca")],
+      deletedAt: now - 2000,
+    },
+    {
+      kind: "room",
+      id: "room-1",
+      title: "Team Session",
+      files: [makeFile("rf1", "a")],
+      deletedAt: now - 1000,
+    },
+    { kind: "file", id: "expired-1", name: "gone", language: "cpp", code: "", input: "", expected: "", deletedAt: now - TRASH_TTL_MS - 1 },
+  ]);
+
+  const parsed = parseStoredTrash(raw, now);
+  assert.equal(parsed.length, 4);
+  assert.equal(parsed[0].kind, "room");
+  assert.equal(parsed[1].kind, "folder");
+  if (parsed[1].kind === "folder") {
+    assert.equal(parsed[1].path, "dp/trees");
+    assert.deepEqual(parsed[1].subfolders, ["dp/trees/lca"]);
+  }
+  assert.equal(parsed[2].kind, "template");
+  assert.equal(parsed[3].kind, "file");
+  assert.equal(parsed[3].id, "legacy-1");
+});

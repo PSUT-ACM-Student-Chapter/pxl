@@ -47,7 +47,7 @@ export async function Notifications() {
     db
       .select({ id: hiitEditions.id, name: hiitEditions.name })
       .from(hiitEditions)
-      .where(eq(hiitEditions.status, "active"))
+      .where(and(eq(hiitEditions.status, "active"), isNull(hiitEditions.deletedAt)))
       .orderBy(desc(hiitEditions.createdAt))
       .limit(5),
     previewScopeReach("all", { category: "events" }),

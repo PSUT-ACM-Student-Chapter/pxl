@@ -15,7 +15,11 @@ export type NoteKind = (typeof traineeNotes.kind.enumValues)[number];
 /** The member's notes, last edited first, for someone coachingAccess let in; null for a past coach (and nobody). */
 export async function notebook(access: Awaited<ReturnType<typeof coachingAccess>>, traineeId: string) {
   if (!access || access.role === "past") return null;
-  return db.select().from(traineeNotes).where(eq(traineeNotes.userId, traineeId)).orderBy(desc(traineeNotes.updatedAt));
+  return db
+    .select()
+    .from(traineeNotes)
+    .where(and(eq(traineeNotes.userId, traineeId), isNull(traineeNotes.deletedAt)))
+    .orderBy(desc(traineeNotes.updatedAt));
 }
 
 /**
@@ -35,21 +39,29 @@ export async function saveTraineeNote(owner: Who, input: { noteId?: string; kind
     const done = await db
       .update(traineeNotes)
       .set({ kind: input.kind, problemKey, body: input.body, updatedAt: sql`now()` })
-      .where(and(eq(traineeNotes.id, input.noteId), eq(traineeNotes.userId, owner.id), ne(traineeNotes.kind, "cheatsheet")))
+      .where(and(eq(traineeNotes.id, input.noteId), eq(traineeNotes.userId, owner.id), ne(traineeNotes.kind, "cheatsheet"), isNull(traineeNotes.deletedAt)))
       .returning({ id: traineeNotes.id });
     return done.length ? { ok: "Saved." } : { error: "That note isn't in your notebook." };
   }
   await db
     .insert(traineeNotes)
     .values({ userId: owner.id, kind: input.kind, problemKey, body: input.body })
-    .onConflictDoUpdate({ target: traineeNotes.userId, targetWhere: sql`${traineeNotes.kind} = 'cheatsheet'`, set: { body: input.body, updatedAt: sql`now()` } });
+    .onConflictDoUpdate({
+      target: traineeNotes.userId,
+      targetWhere: sql`${traineeNotes.kind} = 'cheatsheet'`,
+      set: { body: input.body, deletedAt: null, updatedAt: sql`now()` },
+    });
   return { ok: "Saved." };
 }
 
-/** The member deletes a note of their own. */
+/** The member moves a note of their own to Trash (kept for 30 days). */
 export async function deleteTraineeNote(owner: Who, noteId: string): Promise<Result> {
-  const done = await db.delete(traineeNotes).where(and(eq(traineeNotes.id, noteId), eq(traineeNotes.userId, owner.id))).returning({ id: traineeNotes.id });
-  return done.length ? { ok: "Deleted." } : { error: "That note isn't in your notebook." };
+  const done = await db
+    .update(traineeNotes)
+    .set({ deletedAt: new Date() })
+    .where(and(eq(traineeNotes.id, noteId), eq(traineeNotes.userId, owner.id), isNull(traineeNotes.deletedAt)))
+    .returning({ id: traineeNotes.id });
+  return done.length ? { ok: "Moved to Trash." } : { error: "That note isn't in your notebook." };
 }
 
 /** The current coach gives feedback on the pair, or on one of its problems or links the trainee finished (`assignmentId`). */

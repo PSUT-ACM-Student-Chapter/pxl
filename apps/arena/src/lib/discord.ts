@@ -12,6 +12,9 @@ import { gitGudBoard } from "./boards";
 import type { RoundResult } from "./rated-rounds";
 import { type RankMove, signed } from "./rating-moves";
 import { notHidden } from "./filters";
+import { md } from "./discord-md";
+
+export { md };
 
 // The PXL Discord bot, phase 1: the Arena posts to the club's Discord.
 //
@@ -401,11 +404,6 @@ export function withArenaButton<T extends object>(message: T & { components?: un
     rows.push({ type: 1, components: [button] });
   }
   return { ...message, components: rows };
-}
-
-/** Escape Discord markdown in names and handles (a_b_c would turn italic). */
-export function md(text: string) {
-  return text.replace(/([\\*_~`|>#\-[\]()])/g, "\\$1");
 }
 
 /**

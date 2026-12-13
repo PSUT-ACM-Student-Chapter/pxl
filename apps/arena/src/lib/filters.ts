@@ -1,4 +1,5 @@
 import "server-only";
+import { randomInt } from "node:crypto";
 import { and, eq, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import { contests, problems, users } from "@/db";
 import { DIVISIONS, type Position } from "./gitgud";
@@ -21,7 +22,17 @@ export const NEWEST_POOL = 25;
 
 /** A random element of `rows` (null when empty). */
 export function pickRandom<T>(rows: T[]): T | null {
-  return rows.length ? rows[Math.floor(Math.random() * rows.length)] : null;
+  return rows.length ? rows[randomInt(rows.length)] : null;
+}
+
+/** Unbiased Fisher-Yates shuffle returning a new array. */
+export function shuffle<T>(items: readonly T[]): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
 }
 
 /**
@@ -51,7 +62,7 @@ export function atPosition(p: Position) {
  * them equally likely, though Div. 2 rounds are far more common than Div. 4.
  */
 export async function atRandomPosition<T>(picks: Position[], pick: (at: SQL) => Promise<T | null>) {
-  for (const p of [...picks].sort(() => Math.random() - 0.5)) {
+  for (const p of shuffle(picks)) {
     const found = await pick(atPosition(p));
     if (found) return found;
   }

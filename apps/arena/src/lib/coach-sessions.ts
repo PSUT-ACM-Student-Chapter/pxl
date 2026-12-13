@@ -27,7 +27,7 @@ export async function startSession(trainee: Who, what: "assignment" | "topic", i
     const [item] =
       what === "assignment"
         ? await tx.select({ id: coachAssignments.id }).from(coachAssignments).where(and(eq(coachAssignments.id, id), eq(coachAssignments.coachingId, pair.id), isNull(coachAssignments.removedAt)))
-        : await tx.select({ id: coachTopics.id }).from(coachTopics).where(and(eq(coachTopics.id, id), eq(coachTopics.coachingId, pair.id)));
+        : await tx.select({ id: coachTopics.id }).from(coachTopics).where(and(eq(coachTopics.id, id), eq(coachTopics.coachingId, pair.id), isNull(coachTopics.deletedAt)));
     if (!item) return { error: "That isn't in your plan." };
     await tx.update(coachSessions).set({ endedAt: sql`now()` }).where(and(eq(coachSessions.coachingId, pair.id), isNull(coachSessions.endedAt)));
     await tx.insert(coachSessions).values({ coachingId: pair.id, assignmentId: what === "assignment" ? id : null, topicId: what === "topic" ? id : null });

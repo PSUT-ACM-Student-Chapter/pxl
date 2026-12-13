@@ -1,8 +1,16 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import { ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { showUndoToast } from "@/components/UndoToast";
+import {
+  type ContestFilterConfig,
+  DEFAULT_CONTEST_FILTER,
+  MAX_DURATION_HOURS_MAX,
+  MAX_DURATION_HOURS_MIN,
+} from "@/lib/contest-filter";
 import {
   DEFAULT_HOME_LAYOUT,
   HOME_BLOCK_META,
@@ -42,6 +50,7 @@ import {
   publishDiscordWelcome,
   registerDiscordCommands,
   rerollDaily,
+  saveContestFilterAction,
   saveHomeLayout,
   saveSetupOrder,
   saveTrackSettings,
@@ -258,6 +267,8 @@ export function SyncForm() {
 
 export function AnnouncementForm({ current }: { current: { text: string; tone: string; until: string; link: string } | null }) {
   const [state, action] = useActionState<AdminState, FormData>(setAnnouncement, undefined);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
   return (
     <form action={action} className="space-y-3">
       <Field label="Message" htmlFor="ann-text" hint="Up to 280 characters. Shown at the top of every page.">
@@ -292,11 +303,40 @@ export function AnnouncementForm({ current }: { current: { text: string; tone: s
       <div className="flex flex-wrap gap-3">
         <SubmitButton>{current ? "UPDATE" : "▶ PUBLISH"}</SubmitButton>
         {current && (
-          <button name="clear" value="1" className="btn btn-ghost">
+          <button type="button" onClick={() => setConfirmRemove(true)} className="btn btn-ghost">
             REMOVE
           </button>
         )}
       </div>
+      <ConfirmModal
+        open={confirmRemove}
+        title="REMOVE ANNOUNCEMENT"
+        message="Remove the current site-wide announcement banner from the top of every page?"
+        confirmLabel="REMOVE BANNER"
+        onCancel={() => setConfirmRemove(false)}
+        onConfirm={async () => {
+          setConfirmRemove(false);
+          const prev = current;
+          const fd = new FormData();
+          fd.set("clear", "1");
+          const res = await setAnnouncement(undefined, fd);
+          if (res?.error) return;
+          if (prev) {
+            showUndoToast({
+              message: "Announcement banner removed.",
+              onUndo: async () => {
+                const restore = new FormData();
+                restore.set("text", prev.text);
+                restore.set("tone", prev.tone);
+                restore.set("link", prev.link);
+                restore.set("until", prev.until);
+                const undoRes = await setAnnouncement(undefined, restore);
+                if (undoRes?.error) throw new Error(undoRes.error);
+              },
+            });
+          }
+        }}
+      />
       <FormResult state={state} />
     </form>
   );
@@ -893,6 +933,71 @@ export function TleAssignForm({ discordId }: { discordId: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <input name="handle" required maxLength={64} aria-label="Member's Codeforces handle" placeholder="their CF handle" className="field min-w-48 flex-1" />
         <SubmitButton>GIVE</SubmitButton>
+      </div>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** Configure max duration and title patterns for hiding contests across Arena. */
+export function ContestFilterForm({ current }: { current: ContestFilterConfig }) {
+  const [maxHours, setMaxHours] = useState(current.maxDurationHours != null ? String(current.maxDurationHours) : "");
+  const [patterns, setPatterns] = useState(current.ignorePatterns.join("\n"));
+  const [state, action] = useActionState<AdminState, FormData>(saveContestFilterAction, undefined);
+
+  const isDefault =
+    maxHours.trim() === String(DEFAULT_CONTEST_FILTER.maxDurationHours) &&
+    patterns.trim() === DEFAULT_CONTEST_FILTER.ignorePatterns.join("\n");
+
+  return (
+    <form action={action} className="space-y-4">
+      <Field
+        label="Max contest duration (hours)"
+        htmlFor="cf-max-hours"
+        hint={`Hide contests strictly longer than this (${MAX_DURATION_HOURS_MIN}–${MAX_DURATION_HOURS_MAX}h). Leave blank for no duration limit.`}
+      >
+        <input
+          id="cf-max-hours"
+          name="maxDurationHours"
+          type="number"
+          step="any"
+          min={MAX_DURATION_HOURS_MIN}
+          max={MAX_DURATION_HOURS_MAX}
+          value={maxHours}
+          onChange={(e) => setMaxHours(e.target.value)}
+          placeholder="4"
+          className="field max-w-xs"
+        />
+      </Field>
+      <Field
+        label="Ignored title patterns"
+        htmlFor="cf-ignore-patterns"
+        hint="One keyword or phrase per line (case-insensitive). Any Codeforces or AtCoder contest whose title contains a line is hidden."
+      >
+        <textarea
+          id="cf-ignore-patterns"
+          name="ignorePatterns"
+          rows={6}
+          value={patterns}
+          onChange={(e) => setPatterns(e.target.value)}
+          placeholder={"kotlin\nunrated\nmirror\ntesting\napril fools\npractice"}
+          className="field font-mono text-sm"
+        />
+      </Field>
+      <div className="flex flex-wrap items-center gap-2">
+        <SubmitButton>SAVE FILTER</SubmitButton>
+        {!isDefault && (
+          <button
+            type="button"
+            onClick={() => {
+              setMaxHours(String(DEFAULT_CONTEST_FILTER.maxDurationHours));
+              setPatterns(DEFAULT_CONTEST_FILTER.ignorePatterns.join("\n"));
+            }}
+            className="chip"
+          >
+            ↺ RESET DEFAULTS
+          </button>
+        )}
       </div>
       <FormResult state={state} />
     </form>

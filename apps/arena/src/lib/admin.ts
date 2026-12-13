@@ -3,6 +3,7 @@ import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, lt, or, sql, 
 import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, solves, users } from "@/db";
 import { bustTag, cached } from "./cache";
 import { serverNow } from "./clock";
+import { cleanAllowedIds, type ContestFilterConfig, DEFAULT_CONTEST_FILTER, normalizeContestFilter } from "./contest-filter";
 import { DEFAULT_HOME_LAYOUT, type HomeLayoutConfig, normalizeHomeLayout } from "./home-blocks";
 import { DEFAULT_SETUP_ORDER, normalizeSetupOrder, type SetupBlockId } from "./setup-blocks";
 import { getKv, setKv } from "./kv";
@@ -255,5 +256,59 @@ export async function saveSetupOrderAsAdmin(admin: Admin, order: SetupBlockId[])
   await setKv(SETUP_ORDER_KEY, JSON.stringify(order));
   bustTag("setup-order");
   await logAdmin(admin, "setup.order", null, `order: ${order.join(", ")}`);
+}
+
+// ---------------------------------------------------------------------------
+// Contest filter: max duration and title patterns hidden from /contests,
+// /live, /api/contests.ics, duels and Discord reminders.
+// ---------------------------------------------------------------------------
+
+const CONTEST_FILTER_KEY = "site:contest-filter";
+
+async function readContestFilterUncached(): Promise<ContestFilterConfig> {
+  const raw = await getKv(CONTEST_FILTER_KEY);
+  if (!raw) return DEFAULT_CONTEST_FILTER;
+  try {
+    return normalizeContestFilter(JSON.parse(raw));
+  } catch {
+    return DEFAULT_CONTEST_FILTER;
+  }
+}
+
+const loadContestFilter = cached(
+  readContestFilterUncached,
+  ["arena:contest-filter:v2"],
+  { revalidate: 300, tags: ["contest-filter"] },
+);
+
+export async function getContestFilter(): Promise<ContestFilterConfig> {
+  return loadContestFilter();
+}
+
+export async function saveContestFilter(config: ContestFilterConfig) {
+  await setKv(CONTEST_FILTER_KEY, JSON.stringify(config));
+  bustTag("contest-filter");
+}
+
+export async function saveContestFilterAsAdmin(
+  admin: Admin,
+  rules: Pick<ContestFilterConfig, "maxDurationHours" | "ignorePatterns">,
+) {
+  const current = await readContestFilterUncached();
+  const config: ContestFilterConfig = { ...rules, allowedIds: current.allowedIds };
+  await saveContestFilter(config);
+  const parts = [
+    config.maxDurationHours != null ? `max ${config.maxDurationHours}h` : "no duration limit",
+    config.ignorePatterns.length ? `ignore: ${config.ignorePatterns.join(", ")}` : "no title patterns",
+  ];
+  await logAdmin(admin, "contests.filter", null, parts.join(" · "));
+}
+
+export async function setContestOverrideAsAdmin(admin: Admin, key: string, name: string, allow: boolean) {
+  const current = await readContestFilterUncached();
+  const rest = current.allowedIds.filter((k) => k !== key);
+  const allowedIds = cleanAllowedIds(allow ? [key, ...rest] : rest);
+  await saveContestFilter({ ...current, allowedIds });
+  await logAdmin(admin, allow ? "contests.override.allow" : "contests.override.remove", name, key);
 }
 

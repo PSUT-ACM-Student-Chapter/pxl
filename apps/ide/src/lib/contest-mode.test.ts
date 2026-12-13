@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { arenaLaunchUrl, classifyPasteSource, hashClipboardText, parseArenaAuthHash } from "./contest-mode";
+import {
+  arenaLaunchUrl,
+  classifyPasteSource,
+  hashClipboardText,
+  mergeIdeRestrictions,
+  parseArenaAuthHash,
+  randomId,
+} from "./contest-mode";
 
 test("parseArenaAuthHash extracts token and optional join code", () => {
   assert.deepEqual(parseArenaAuthHash("#arena-auth=abc.def&contest=xy1234"), {
@@ -57,4 +64,38 @@ test("classifyPasteSource distinguishes internal, cross-tab IDE, and external pa
     }),
     "external_paste",
   );
+});
+
+test("mergeIdeRestrictions combines multiple restriction sources with logical OR", () => {
+  assert.deepEqual(mergeIdeRestrictions(null, undefined), {
+    disableShare: false,
+    disableUpload: false,
+    disableDownload: false,
+    disableTemplates: false,
+    disableExternalPaste: false,
+    disablePresent: false,
+  });
+
+  assert.deepEqual(
+    mergeIdeRestrictions(
+      { disableShare: true, disableUpload: false },
+      { disableUpload: true, disableExternalPaste: true },
+    ),
+    {
+      disableShare: true,
+      disableUpload: true,
+      disableDownload: false,
+      disableTemplates: false,
+      disableExternalPaste: true,
+      disablePresent: false,
+    },
+  );
+});
+
+test("randomId returns lowercase hex of expected length without collisions", () => {
+  const ids = new Set(Array.from({ length: 100 }, () => randomId()));
+  assert.equal(ids.size, 100);
+  for (const id of ids) {
+    assert.match(id, /^[0-9a-f]{12}$/);
+  }
 });

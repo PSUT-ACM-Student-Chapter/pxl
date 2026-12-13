@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { UndoForm } from "@/components/UndoToast";
 import { UserText } from "@/components/UserText";
 import { linkLabel, linkParts, minutesText, type TaskStatus } from "@/lib/todo-rules";
 import { quoteText } from "@/lib/user-text";
@@ -227,11 +228,16 @@ export function TaskCard({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/20 pt-2.5">
             <div className="flex flex-wrap gap-2">
               {isDone && (
-                <form action={tidyAction}>
+                <UndoForm
+                  action={tidyAction}
+                  undoAction={tidyAction}
+                  undoFields={{ task: task.id, archived: "0" }}
+                  undoMessage={`Archived "${task.title}".`}
+                >
                   <input type="hidden" name="task" value={task.id} />
                   <input type="hidden" name="archived" value="1" />
                   <button className="chip">▤ ARCHIVE</button>
-                </form>
+                </UndoForm>
               )}
             </div>
             <form action={tidyAction}>

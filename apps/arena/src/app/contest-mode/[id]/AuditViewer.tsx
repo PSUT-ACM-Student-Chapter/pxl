@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
 import { Window } from "@/components/Window";
 import type { AuditDetailParticipant, IdeContestScope } from "@/lib/ide-contest";
@@ -343,25 +344,29 @@ export function AuditViewer({
                 </form>
                 <form action={endContestSessionAction} className="inline">
                   <input type="hidden" name="sessionId" value={session.id} />
-                  <button
-                    type="submit"
+                  <ConfirmButton
+                    title="END CONTEST MODE SESSION"
+                    message={`End live Contest Mode session "${session.title}" now? All enrolled students will leave proctoring mode immediately. This cannot be undone.`}
+                    confirmLabel="END SESSION"
                     className="inline-flex items-center border-2 border-signal bg-signal/15 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
                   >
                     ■ End session
-                  </button>
+                  </ConfirmButton>
                 </form>
               </>
             )}
             {session.status === "ended" && !archived && (
               <form action={archiveContestSessionAction} className="inline">
                 <input type="hidden" name="sessionId" value={session.id} />
-                <button
-                  type="submit"
+                <ConfirmButton
+                  title="ARCHIVE CONTEST SESSION"
+                  message={`Compress "${session.title}" into a compact archive now? Granular raw event and snapshot rows will be pruned permanently after compression.`}
+                  confirmLabel="ARCHIVE NOW"
+                  buttonTitle="Compress granular events and snapshots into a compact archive row"
                   className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110"
-                  title="Compress granular events and snapshots into a compact archive row"
                 >
                   📦 Archive now
-                </button>
+                </ConfirmButton>
               </form>
             )}
           </div>

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { Pxl } from "@/components/Pxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
@@ -161,7 +162,14 @@ export function LiveDuel({
           {me === "a" && (
             <form action={actions.cancel}>
               {hidden("id", view.id)}
-              <button className="btn btn-ghost">CANCEL CHALLENGE</button>
+              <ConfirmButton
+                title="CANCEL CHALLENGE"
+                message={`Cancel your outgoing duel challenge to ${b.handle ?? "your opponent"}?`}
+                confirmLabel="CANCEL CHALLENGE"
+                className="btn btn-ghost"
+              >
+                CANCEL CHALLENGE
+              </ConfirmButton>
             </form>
           )}
         </div>
@@ -206,14 +214,20 @@ export function LiveDuel({
 
       <div className="flex flex-wrap justify-center gap-3">
         {view.status === "active" && me && (
-          <form
-            action={actions.resign}
-            onSubmit={(ev) => {
-              if (!confirm(started ? "Resign this duel? It counts as a loss." : "Back out before it starts? (no rating change)")) ev.preventDefault();
-            }}
-          >
+          <form action={actions.resign}>
             {hidden("id", view.id)}
-            <button className="btn btn-danger">{started ? "⚑ RESIGN" : "✕ BACK OUT"}</button>
+            <ConfirmButton
+              title={started ? "RESIGN DUEL" : "BACK OUT OF DUEL"}
+              message={
+                started
+                  ? "Resign this duel? It counts as a loss and cannot be undone."
+                  : "Back out before this duel starts? (No rating change.)"
+              }
+              confirmLabel={started ? "RESIGN" : "BACK OUT"}
+              className="btn btn-danger"
+            >
+              {started ? "⚑ RESIGN" : "✕ BACK OUT"}
+            </ConfirmButton>
           </form>
         )}
         {view.status !== "active" && view.status !== "pending" && (

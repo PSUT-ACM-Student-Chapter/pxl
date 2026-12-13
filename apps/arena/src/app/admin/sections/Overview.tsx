@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { Window } from "@/components/Window";
 import { overviewStats, recentAdminLog } from "@/lib/admin";
+import { getAdminLinks } from "@/lib/admin-links";
+import { filterAdminLinksForViewer } from "@/lib/admin-links-model";
 import { pct } from "@/lib/analytics-math";
 import { lastSyncedLabel } from "@/lib/boards";
 import { serverNow } from "@/lib/clock";
 import { currentSemester, headsOf } from "@/lib/semesters";
 import { trackOverview } from "@/lib/tracks";
+import { AdminLinkCard } from "./LinksClient";
 import { LogList } from "./Log";
 
 function diffLabel(curr: number, prev: number) {
@@ -14,16 +17,26 @@ function diffLabel(curr: number, prev: number) {
 }
 
 /** Executive summary: key numbers with week-over-week deltas, things that need attention, and recent admin actions. */
-export async function Overview({ allowed, openFeedback: newFeedback }: { allowed: (section: string) => boolean; openFeedback: number }) {
+export async function Overview({
+  allowed,
+  openFeedback: newFeedback,
+  isSuper,
+}: {
+  allowed: (section: string) => boolean;
+  openFeedback: number;
+  isSuper: boolean;
+}) {
   const semester = await currentSemester();
-  const [s, synced, log, heads, trackList, now] = await Promise.all([
+  const [s, synced, log, heads, trackList, now, allLinks] = await Promise.all([
     overviewStats(),
     lastSyncedLabel(),
     recentAdminLog({ limit: 8 }),
     headsOf(semester.id),
     trackOverview(semester.id),
     serverNow(),
+    getAdminLinks(),
   ]);
+  const pinnedLinks = filterAdminLinksForViewer(allLinks, isSuper).filter((l) => l.pinned);
   const untrained = trackList.filter((t) => t.trainers.length === 0).map((t) => t.name);
   const semesterDays = Math.floor((now - semester.startsAt.getTime()) / 86400_000);
   const stickiness = pct(s.activeThisWeek, s.mau);
@@ -123,6 +136,33 @@ export async function Overview({ allowed, openFeedback: newFeedback }: { allowed
           GROWTH &amp; ANALYTICS ▶
         </Link>
       </div>
+
+      <Window
+        title="QUICK_LINKS"
+        barRight={
+          <Link href="/admin?section=overview&tab=links" className="font-pixel text-[8px] text-paper/85 hover:underline">
+            {isSuper ? "MANAGE LINKS ▶" : "ALL LINKS ▶"}
+          </Link>
+        }
+      >
+        {pinnedLinks.length === 0 ? (
+          <p className="font-term text-lg text-ink/75">
+            &gt; no pinned dashboards yet.{" "}
+            <Link href="/admin?section=overview&tab=links" className="underline">
+              Open Links &amp; Dashboards
+            </Link>{" "}
+            to pin PostHog, Cloudflare, Coolify or other panels here.
+          </p>
+        ) : (
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {pinnedLinks.map((link) => (
+              <li key={link.id}>
+                <AdminLinkCard link={link} compact />
+              </li>
+            ))}
+          </ul>
+        )}
+      </Window>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="NEEDS_ATTENTION">

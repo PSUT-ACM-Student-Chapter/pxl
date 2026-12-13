@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { PlayerPxl, playerPxlAccent } from "@/components/PlayerPxl";
 import { Window } from "@/components/Window";
 import type { TournamentView } from "@/lib/tournaments";
@@ -255,24 +256,43 @@ function TreeMatchNode({
             <form action={respawnMatchAction}>
               <input type="hidden" name="tournamentId" value={tournamentId} />
               <input type="hidden" name="matchId" value={match.id} />
-              <button className="border border-line bg-surface px-1.5 py-0.5 hover:bg-amber/30">REROLL</button>
+              <ConfirmButton
+                title="REROLL MATCH DUEL"
+                message={`Cancel the current duel between ${match.playerA.handle} and ${match.playerB.handle} and spawn a fresh problem? This cannot be undone.`}
+                confirmLabel="REROLL MATCH"
+                className="border border-line bg-surface px-1.5 py-0.5 hover:bg-amber/30"
+              >
+                REROLL
+              </ConfirmButton>
             </form>
           )}
           <form action={forceWinnerAction}>
             <input type="hidden" name="tournamentId" value={tournamentId} />
             <input type="hidden" name="matchId" value={match.id} />
             <input type="hidden" name="winnerId" value={match.playerA.userId} />
-            <button title={`Advance ${match.playerA.handle}`} className="border border-line bg-surface px-1.5 py-0.5 hover:bg-phosphor/30">
+            <ConfirmButton
+              title="FORCE MATCH WINNER"
+              message={`Advance ${match.playerA.handle} as the winner over ${match.playerB.handle}? This immediately updates the bracket and cannot be undone.`}
+              confirmLabel={`ADVANCE ${match.playerA.handle}`}
+              buttonTitle={`Advance ${match.playerA.handle}`}
+              className="border border-line bg-surface px-1.5 py-0.5 hover:bg-phosphor/30"
+            >
               W:P1
-            </button>
+            </ConfirmButton>
           </form>
           <form action={forceWinnerAction}>
             <input type="hidden" name="tournamentId" value={tournamentId} />
             <input type="hidden" name="matchId" value={match.id} />
             <input type="hidden" name="winnerId" value={match.playerB.userId} />
-            <button title={`Advance ${match.playerB.handle}`} className="border border-line bg-surface px-1.5 py-0.5 hover:bg-phosphor/30">
+            <ConfirmButton
+              title="FORCE MATCH WINNER"
+              message={`Advance ${match.playerB.handle} as the winner over ${match.playerA.handle}? This immediately updates the bracket and cannot be undone.`}
+              confirmLabel={`ADVANCE ${match.playerB.handle}`}
+              buttonTitle={`Advance ${match.playerB.handle}`}
+              className="border border-line bg-surface px-1.5 py-0.5 hover:bg-phosphor/30"
+            >
               W:P2
-            </button>
+            </ConfirmButton>
           </form>
         </div>
       )}

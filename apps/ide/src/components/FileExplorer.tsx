@@ -28,6 +28,7 @@ export function FileExplorer({
   onUpload,
   uploadDisabled,
   onResetFile,
+  onOpenHistory,
   onOpenTrash,
   onCollapse,
   // Templates tab
@@ -41,6 +42,7 @@ export function FileExplorer({
   onSetDefaultTemplate,
   onDeleteTemplate,
   onResetBuiltInDefault,
+  catNook,
 }: {
   files: IdeFile[];
   folders: string[];
@@ -63,6 +65,7 @@ export function FileExplorer({
   onUpload: () => void;
   uploadDisabled: boolean;
   onResetFile: () => void;
+  onOpenHistory: () => void;
   onOpenTrash: () => void;
   onCollapse: () => void;
   explorerTab: "files" | "templates";
@@ -75,6 +78,7 @@ export function FileExplorer({
   onSetDefaultTemplate: (id: string) => void;
   onDeleteTemplate: (id: string) => void;
   onResetBuiltInDefault: (lang: Language) => void;
+  catNook?: React.ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [addingFolder, setAddingFolder] = useState(false);
@@ -212,11 +216,14 @@ export function FileExplorer({
     );
   };
 
+  const countFolderFiles = (node: FolderNode): number =>
+    node.files.length + node.children.reduce((acc, c) => acc + countFolderFiles(c), 0);
+
   const renderFolder = (node: FolderNode) => {
     const isCollapsed = Boolean(collapsed[node.path]);
     const isOver = dropTarget === `folder:${node.path}`;
     const isRenaming = renamingFolder === node.path;
-    const totalCount = node.files.length + node.children.reduce((acc, c) => acc + c.files.length, 0);
+    const totalCount = countFolderFiles(node);
 
     return (
       <li key={node.path}>
@@ -285,8 +292,8 @@ export function FileExplorer({
             <button
               type="button"
               onClick={() => onDeleteFolder(node.path)}
-              title="Ungroup folder (moves its files to root)"
-              aria-label={`Remove folder ${node.name}`}
+              title="Move folder and its files to trash"
+              aria-label={`Move folder ${node.name} to trash`}
               className="hidden h-5 w-5 items-center justify-center text-ink/50 hover:text-signal group-hover:inline-flex"
             >
               ×
@@ -445,12 +452,22 @@ export function FileExplorer({
             )}
           </div>
 
-          {/* Bottom bar: rename, reset, and Trash drop zone */}
-          <div className="flex items-center justify-between border-t-2 border-line/30 px-2.5 py-2 font-mono text-xs">
-            <span className="flex items-center gap-2.5">
+          {/* Bottom bar: rename, history, reset, and Trash drop zone */}
+          <div className="flex items-center justify-between gap-1 border-t-2 border-line/30 px-2.5 py-2 font-mono text-xs">
+            <span className="flex flex-wrap items-center gap-2">
               {activeFile && (
                 <button type="button" onClick={() => onStartRename(activeFile)} className="hover:text-acm hover:underline">
                   rename
+                </button>
+              )}
+              {activeFile && (
+                <button
+                  type="button"
+                  onClick={onOpenHistory}
+                  className="hover:text-acm hover:underline"
+                  title="View and restore previous snapshots of this file"
+                >
+                  history{(activeFile.history?.length ?? 0) > 0 ? ` (${activeFile.history!.length})` : ""}
                 </button>
               )}
               <button type="button" onClick={onResetFile} className="hover:text-acm hover:underline" title="Reset current file to starter template">
@@ -482,7 +499,7 @@ export function FileExplorer({
                   ? "border-signal bg-signal text-white ring-2 ring-signal/50"
                   : "border-line/40 bg-surface text-ink/85 hover:border-acm hover:text-acm"
               }`}
-              aria-label={`Open trash (${trashCount} deleted files)`}
+              aria-label={`Open trash (${trashCount} deleted item${trashCount === 1 ? "" : "s"})`}
               title="View trash, or drag any file here to move it to trash"
             >
               <span>🗑</span>
@@ -582,8 +599,8 @@ export function FileExplorer({
                       type="button"
                       onClick={() => onDeleteTemplate(t.id)}
                       className="ml-auto px-1 text-ink/50 hover:text-signal"
-                      aria-label={`Delete template ${t.name}`}
-                      title="Delete template"
+                      aria-label={`Move template ${t.name} to trash`}
+                      title="Move template to trash"
                     >
                       ✕
                     </button>
@@ -604,6 +621,7 @@ export function FileExplorer({
           </div>
         </div>
       )}
+      {catNook}
     </aside>
   );
 }

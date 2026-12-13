@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { count, eq, gte, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { db, publicRuns } from "@/db";
@@ -5,6 +6,7 @@ import { hmac } from "@/lib/crypto";
 import { LIMITS } from "@/lib/ide";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
 import { runBody, timedRun } from "@/lib/ide-runner";
+import { isIcpcContestPriorityActive } from "@/lib/icpc";
 import { dayKey } from "@/lib/scoring";
 
 // POST /api/ide/public-run — the public online IDE (ide.psutacm.com, its own
@@ -17,6 +19,8 @@ import { dayKey } from "@/lib/scoring";
 
 export const maxDuration = 60;
 const GLOBAL_PUBLIC_RUNS_PER_HOUR = 1200;
+const CONTEST_PRIORITY_GLOBAL_CAP = 480;
+const CONTEST_PRIORITY_NETWORK_CAP = 100;
 
 const body = runBody(LIMITS.tests);
 
@@ -44,15 +48,41 @@ export async function POST(request: Request) {
   const today = dayKey(new Date());
   const visitor = hmac(`public-ide:${today}:${ip}`);
 
-  const [{ mine, total }] = await db
-    .select({
-      mine: sql<number>`count(*) filter (where ${publicRuns.visitor} = ${visitor})`.mapWith(Number),
-      total: count(),
-    })
-    .from(publicRuns)
-    .where(gte(publicRuns.at, new Date(Date.now() - 3600_000)));
-  if (mine >= LIMITS.publicRunsPerHour) return reply({ ok: false, error: "Too many runs from this network in the last hour. Try again in a bit." }, 429);
-  if (total >= GLOBAL_PUBLIC_RUNS_PER_HOUR) return reply({ ok: false, error: "The public runner is at capacity right now. Try again in a bit." }, 429);
+  const [priorityActive, [{ mine, total }]] = await Promise.all([
+    isIcpcContestPriorityActive().catch(() => false),
+    db
+      .select({
+        mine: sql<number>`count(*) filter (where ${publicRuns.visitor} = ${visitor})`.mapWith(Number),
+        total: count(),
+      })
+      .from(publicRuns)
+      .where(gte(publicRuns.at, new Date(Date.now() - 3600_000))),
+  ]);
+
+  const netCap = priorityActive ? CONTEST_PRIORITY_NETWORK_CAP : LIMITS.publicRunsPerHour;
+  const globalCap = priorityActive ? CONTEST_PRIORITY_GLOBAL_CAP : GLOBAL_PUBLIC_RUNS_PER_HOUR;
+  if (mine >= netCap) {
+    return reply(
+      {
+        ok: false,
+        error: priorityActive
+          ? "An ICPC contest is live right now — public runner capacity is temporarily reduced. Try again in a bit."
+          : "Too many runs from this network in the last hour. Try again in a bit.",
+      },
+      429,
+    );
+  }
+  if (total >= globalCap) {
+    return reply(
+      {
+        ok: false,
+        error: priorityActive
+          ? "An ICPC contest is live right now — public runner is prioritizing contest traffic. Try again soon."
+          : "The public runner is at capacity right now. Try again in a bit.",
+      },
+      429,
+    );
+  }
 
   const { language, code, inputs } = parsed.data;
   // Recorded before it runs, so a burst of parallel requests counts toward the limit straight away.
@@ -61,7 +91,7 @@ export async function POST(request: Request) {
   // Defer telemetry update + occasional 30-day pruning so the IDE gets its output immediately.
   const finish = async () => {
     await db.update(publicRuns).set({ ok, ms }).where(eq(publicRuns.id, run.id)).catch(() => {});
-    if (Math.random() < 0.02) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
+    if (randomInt(50) === 0) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
   };
   try {
     after(finish);

@@ -1,3 +1,4 @@
+import { md as escMd } from "./discord-md";
 import type { PersonalWrappedPayload } from "./wrapped-types";
 
 // Pure Discord share builders for PXL Rewind: supports sharing either the full
@@ -22,11 +23,6 @@ const ALL_SHARE_KINDS = new Set<string>(["overview", "solves", "rating", "arena"
 
 export function isWrappedShareKind(v: string): v is WrappedShareKind {
   return ALL_SHARE_KINDS.has(v);
-}
-
-/** Escape Discord markdown characters in untrusted handles/names/tags. */
-function escMd(text: string): string {
-  return text.replace(/([\\*_~`|>#\-[\]()])/g, "\\$1");
 }
 
 /** Return the shareable overview + metric options that actually have data for this member. */
