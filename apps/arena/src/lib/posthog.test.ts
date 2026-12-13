@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  classifyPostOnboardingPath,
   DEFAULT_POSTHOG_HOST,
   isAnalyticsEnabled,
   posthogHosts,
+  ratingTier,
   readPostHogConfig,
   resolvePostHogProxyTarget,
+  sanitizePostHogPath,
+  sanitizePostHogUrl,
 } from "./posthog";
 
 describe("posthogHosts", () => {
@@ -88,5 +92,39 @@ describe("resolvePostHogProxyTarget", () => {
     assert.equal(resolvePostHogProxyTarget("/ingest//evil.com/x", "", hosts), null);
     assert.equal(resolvePostHogProxyTarget("/ingest/@evil.com", "", hosts), null);
     assert.equal(resolvePostHogProxyTarget("/ingest/api/projects/", "", hosts), null);
+  });
+});
+
+describe("ratingTier", () => {
+  it("buckets null/zero and Codeforces rating bands", () => {
+    assert.equal(ratingTier(null), "unrated");
+    assert.equal(ratingTier(0), "unrated");
+    assert.equal(ratingTier(950), "newbie");
+    assert.equal(ratingTier(1200), "pupil");
+    assert.equal(ratingTier(1450), "specialist");
+    assert.equal(ratingTier(1750), "expert");
+    assert.equal(ratingTier(1900), "cm+");
+  });
+});
+
+describe("sanitizePostHogPath & sanitizePostHogUrl", () => {
+  it("strips query params and hashes from paths and URLs", () => {
+    assert.equal(sanitizePostHogPath("/forms/icpc?edit=1#top"), "/forms/icpc");
+    assert.equal(
+      sanitizePostHogUrl("https://arena.psutacm.com/link/discord?t=secret_token#top"),
+      "https://arena.psutacm.com/link/discord",
+    );
+    assert.equal(sanitizePostHogUrl(null), null);
+  });
+});
+
+describe("classifyPostOnboardingPath", () => {
+  it("ignores onboarding/utility routes and maps Arena feature routes", () => {
+    assert.equal(classifyPostOnboardingPath("/"), null);
+    assert.equal(classifyPostOnboardingPath("/me"), null);
+    assert.equal(classifyPostOnboardingPath("/login"), null);
+    assert.equal(classifyPostOnboardingPath("/gitgud"), "gitgud_viewed");
+    assert.equal(classifyPostOnboardingPath("/duels/123?rematch=1"), "duels_viewed");
+    assert.equal(classifyPostOnboardingPath("/u/tourist"), "profile_viewed");
   });
 });

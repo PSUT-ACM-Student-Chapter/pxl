@@ -42,6 +42,9 @@ export function NotificationList({ items, compact = false }: { items: Notificati
                   <NotificationOpenLink
                     id={n.id}
                     href={safeUrl}
+                    category={n.category}
+                    surface={compact ? "home" : "inbox"}
+                    wasUnread={isUnread}
                     external={isExternal}
                     className={`block hover:underline ${compact ? "text-sm font-semibold text-title" : "font-semibold text-title"}`}
                   >
@@ -56,7 +59,15 @@ export function NotificationList({ items, compact = false }: { items: Notificati
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {safeUrl && (
-                  <NotificationOpenLink id={n.id} href={safeUrl} external={isExternal} className="chip">
+                  <NotificationOpenLink
+                    id={n.id}
+                    href={safeUrl}
+                    category={n.category}
+                    surface={compact ? "home" : "inbox"}
+                    wasUnread={isUnread}
+                    external={isExternal}
+                    className="chip"
+                  >
                     {isExternal ? "OPEN ↗" : "OPEN ▶"}
                   </NotificationOpenLink>
                 )}

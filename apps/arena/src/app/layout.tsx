@@ -47,7 +47,7 @@ import { accountSections, navGroups, searchEntries, type Viewer } from "@/lib/na
 import type { TourContext } from "@/lib/tours";
 import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
-import { readPostHogConfig } from "@/lib/posthog";
+import { ratingTier, readPostHogConfig } from "@/lib/posthog";
 import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
 import "./globals.css";
 
@@ -509,7 +509,29 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             apiKey={posthog.apiKey}
             uiHost={posthog.hosts.uiHost}
             signedIn={Boolean(user)}
-            disabled={isTest}
+            viewer={
+              user
+                ? {
+                    id: user.id,
+                    kind: user.kind,
+                    batch: user.batch ?? null,
+                    isVerified: Boolean(member),
+                    hasDiscord: Boolean(user.discordId),
+                    cfRatingTier: ratingTier(user.cfRating),
+                    roles: [
+                      ...(member ? ["member"] : []),
+                      ...(training?.head ? ["head_of_training"] : []),
+                      ...((training?.trains.length ?? 0) > 0 ? ["trainer"] : []),
+                      ...((coaching?.trainees.length ?? 0) > 0 ? ["coach"] : []),
+                      ...(user.isCommittee ? ["committee"] : []),
+                      ...(user.isDeveloper ? ["developer"] : []),
+                      ...(user.isAdmin ? ["admin"] : []),
+                    ],
+                    verifiedAtMs: user.cfVerifiedAt ? user.cfVerifiedAt.getTime() : null,
+                  }
+                : null
+            }
+            disabled={isTest || ((process.env.NODE_ENV !== "production" || dev) && process.env.POSTHOG_ALLOW_DEV !== "1")}
           />
         )}
         <StaleActionGuard />

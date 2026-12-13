@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { escapeHtml, verifyUnsubscribeToken } from "@/lib/email";
 import { unsubscribeEmailCategory } from "@/lib/notify";
 import { NOTIFICATION_CATEGORIES } from "@/lib/notify-rules";
+import { trackServer } from "@/lib/posthog-server";
 
 function htmlPage(title: string, bodyHtml: string, status = 200) {
   const html = `<!doctype html>
@@ -69,6 +70,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "Invalid token" }, { status: 400 });
   }
   const ok = await unsubscribeEmailCategory(verified.userId, verified.category);
+  if (ok) {
+    trackServer(verified.userId, "notification_email_unsubscribed", {
+      category: verified.category,
+      method: isBrowserForm ? "browser_confirm" : "one_click",
+    });
+  }
   if (isBrowserForm) {
     if (!ok) {
       return htmlPage(

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { fullDateFmt } from "@/components/format";
+import { PostHogTrackMount } from "@/components/PostHogTrackMount";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
@@ -108,6 +109,7 @@ export default async function InvitePage({ params }: PageProps<"/invite/[code]">
 
   return (
     <div className="flex flex-col items-center gap-6 py-4">
+      <PostHogTrackMount event="invite_link_viewed" properties={{ code_valid: true, kind: invite.kind }} />
       <Pxl mood="happy" size={120} />
       <Window title="INVITATION.EXE" className="w-full max-w-md">
         <div className="space-y-4">

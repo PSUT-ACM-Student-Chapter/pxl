@@ -7,6 +7,7 @@ import { coachings, db } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireAdmin, requireUser } from "@/lib/auth";
 import { markAllNotificationsRead, markNotificationClicked, markNotificationRead, recordNotificationEvent, sanitizeNotifySource } from "@/lib/notify";
+import { trackServer } from "@/lib/posthog-server";
 import { isReminderKind, type ReminderKind } from "@/lib/reminder-messages";
 import { runReminderAutomations, upsertReminderRule } from "@/lib/reminders";
 import { currentSemester } from "@/lib/semesters";
@@ -51,6 +52,7 @@ export async function logDiscordNudgeClick(source: string) {
 export async function markAllRead() {
   const user = await requireUser();
   await markAllNotificationsRead(user.id);
+  trackServer(user.id, "notifications_marked_all_read", {}, { isTestAccount: Boolean(user.testExpiresAt) });
   revalidatePath("/notifications");
   revalidatePath("/", "layout");
 }

@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { markClickedById } from "@/app/notifications/actions";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
+import { sanitizePostHogPath } from "@/lib/posthog";
 
 /**
  * Link to a notification's target that automatically marks the notification
@@ -10,6 +12,9 @@ import { markClickedById } from "@/app/notifications/actions";
 export function NotificationOpenLink({
   id,
   href,
+  category,
+  surface = "inbox",
+  wasUnread,
   external = false,
   className,
   onClick,
@@ -17,12 +22,21 @@ export function NotificationOpenLink({
 }: {
   id: string;
   href: string;
+  category?: string;
+  surface?: "inbox" | "home";
+  wasUnread?: boolean;
   external?: boolean;
   className?: string;
   onClick?: () => void;
   children: React.ReactNode;
 }) {
   const handleClick = () => {
+    captureArenaEvent("notification_clicked", {
+      category: category ?? "unknown",
+      surface,
+      target_path: sanitizePostHogPath(href),
+      was_unread: Boolean(wasUnread),
+    });
     void markClickedById(id);
     onClick?.();
   };

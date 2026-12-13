@@ -179,7 +179,7 @@ export async function admit(emailRaw: string, name: string) {
     if (isBootstrapAdmin && !existing.isAdmin) {
       await db.update(users).set({ isAdmin: true }).where(eq(users.id, existing.id));
     }
-    return { ok: true as const, user: existing };
+    return { ok: true as const, user: existing, isNew: false as const };
   }
 
   const [created] = await db
@@ -192,5 +192,5 @@ export async function admit(emailRaw: string, name: string) {
       isAdmin: isBootstrapAdmin,
     })
     .returning();
-  return { ok: true as const, user: created };
+  return { ok: true as const, user: created, isNew: true as const };
 }

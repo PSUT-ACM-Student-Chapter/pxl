@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { PostActionTip } from "@/components/TipsAndTricks";
 import {
   deriveTeamFinderStatusFromMode,
@@ -89,9 +90,23 @@ export function FormRunner({
   const [draftSaved, setDraftSaved] = useState(false);
   const [pending, startTransition] = useTransition();
   const interactedRef = useRef(false);
+  const viewedRef = useRef(false);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasEmailQuestion = sections.some((s) => s.questions.some((q) => q.type === "email"));
   const showGuestEmailField = !viewer && !hasEmailQuestion;
+
+  useEffect(() => {
+    if (preview || viewedRef.current) return;
+    viewedRef.current = true;
+    captureArenaEvent("form_viewed", {
+      form_slug: slug,
+      category,
+      section_count: sections.length,
+      signed_in: Boolean(viewer),
+      is_editing: isEditing,
+      has_saved_draft: hasSavedDraft,
+    });
+  }, [preview, slug, category, sections.length, viewer, isEditing, hasSavedDraft]);
 
   const safeIdx = sectionIdx < sections.length ? sectionIdx : 0;
   const currentSection = sections[safeIdx] ?? sections[0];
@@ -237,6 +252,14 @@ export function FormRunner({
         return;
       }
       interactedRef.current = true;
+      if (!preview) {
+        captureArenaEvent("form_section_advanced", {
+          form_slug: slug,
+          from_section_index: safeIdx,
+          to_section_index: nextIdx,
+          section_count: sections.length,
+        });
+      }
       setHistory((h) => [...h, safeIdx]);
       setSectionIdx(nextIdx);
       setErrors({});
@@ -264,6 +287,16 @@ export function FormRunner({
         showGuestEmailField ? trimmedGuestEmail || null : null,
       );
       if (res.ok) {
+        // Signed-in submissions are captured server-side; anonymous public forms capture here so
+        // they stay stitched to the visitor's localStorage session for post-submit paths.
+        if (!viewer && !isEditing) {
+          captureArenaEvent("form_submitted", {
+            form_slug: slug,
+            category,
+            signed_in: false,
+            has_team_finder: Boolean(schema.teamFinder?.enabled),
+          });
+        }
         setSubmittedMsg(res.confirmationMessage);
         window.scrollTo({ top: 0, behavior: "smooth" });
       } else {
@@ -313,12 +346,23 @@ export function FormRunner({
                         See other students looking for teammates, their Discord &amp; email, and suggested pairings.
                       </p>
                     </div>
-                    <a href={`/forms/${slug}#team-finder`} className="btn !px-3 !py-1.5 !text-[9px]">
+                    <a
+                      href={`/forms/${slug}#team-finder`}
+                      onClick={() =>
+                        captureArenaEvent("form_post_submit_clicked", {
+                          form_slug: slug,
+                          cta: "open_team_finder",
+                          target_path: `/forms/${slug}`,
+                          signed_in: Boolean(viewer),
+                        })
+                      }
+                      className="btn !px-3 !py-1.5 !text-[9px]"
+                    >
                       OPEN TEAM FINDER →
                     </a>
                   </div>
                 )}
-                <ArenaPromoCard viewer={viewer} />
+                <ArenaPromoCard viewer={viewer} formSlug={slug} />
                 <PostActionTip
                   surface="post-form"
                   variant="inline"
@@ -327,7 +371,18 @@ export function FormRunner({
                 />
                 <div className="flex flex-wrap items-center gap-2">
                   <CopyShareButton path={`/forms/${slug}`} />
-                  <Link href="/forms" className="chip text-xs">
+                  <Link
+                    href="/forms"
+                    onClick={() =>
+                      captureArenaEvent("form_post_submit_clicked", {
+                        form_slug: slug,
+                        cta: "all_forms",
+                        target_path: "/forms",
+                        signed_in: Boolean(viewer),
+                      })
+                    }
+                    className="chip text-xs"
+                  >
                     ← ALL FORMS
                   </Link>
                 </div>

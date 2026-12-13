@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useTransition } from "react";
 import { logDiscordNudgeClick, markAllRead, markClickedById, markReadById } from "@/app/notifications/actions";
 import { dateTimeFmt } from "@/components/format";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { PushToggle } from "@/components/PushToggle";
 import { isNotifyCategory, NOTIFICATION_CATEGORIES, sanitizeNotificationUrl } from "@/lib/notify-rules";
+import { sanitizePostHogPath } from "@/lib/posthog";
 import { usePopover } from "./Dropdown";
 
 export type BellNotificationItem = {
@@ -50,7 +52,10 @@ export function NotificationBell({
         aria-controls={id}
         aria-label={unread > 0 ? `Notifications (${unread} unread)` : "Notifications"}
         title="Notifications"
-        onClick={toggle}
+        onClick={() => {
+          if (!open) captureArenaEvent("notification_bell_opened", { unread_count: unread });
+          toggle();
+        }}
         className={`nav-link relative border-b-[3px] pb-0.5 hover:text-phosphor ${current ? "border-phosphor text-phosphor" : "border-transparent"}`}
       >
         <span aria-hidden>🔔</span>
@@ -127,6 +132,12 @@ export function NotificationBell({
               const href = safeUrl ?? "/notifications";
               const isExternal = Boolean(safeUrl && /^https:\/\//i.test(safeUrl));
               const onPick = () => {
+                captureArenaEvent("notification_clicked", {
+                  category: n.category,
+                  surface: "bell",
+                  target_path: sanitizePostHogPath(href),
+                  was_unread: !n.read,
+                });
                 if (safeUrl) void markClickedById(n.id);
                 else if (!n.read) void markReadById(n.id);
                 close();

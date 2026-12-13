@@ -96,3 +96,83 @@ export function resolvePostHogProxyTarget(pathname: string, search: string, host
     return null;
   }
 }
+
+export type RatingTier = "unrated" | "newbie" | "pupil" | "specialist" | "expert" | "cm+";
+
+/** Bucket a Codeforces rating into a coarse tier for person/event properties. */
+export function ratingTier(rating: number | null | undefined): RatingTier {
+  if (rating == null || !Number.isFinite(rating) || rating <= 0) return "unrated";
+  if (rating < 1200) return "newbie";
+  if (rating < 1400) return "pupil";
+  if (rating < 1600) return "specialist";
+  if (rating < 1900) return "expert";
+  return "cm+";
+}
+
+/** Strip origin, query params, and hash from a path so tokens/PII are never captured in analytics. */
+export function sanitizePostHogPath(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      const u = new URL(trimmed);
+      return u.pathname || "/";
+    }
+  } catch {
+    return null;
+  }
+  const qIdx = trimmed.search(/[?#]/);
+  const path = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed;
+  return path.startsWith("/") ? path : `/${path}`;
+}
+
+/** Strip query string and hash from a full URL while preserving its origin + pathname. */
+export function sanitizePostHogUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return sanitizePostHogPath(raw);
+  }
+}
+
+const POST_ONBOARDING_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["/gitgud", "gitgud_viewed"],
+  ["/daily", "daily_viewed"],
+  ["/hiit", "hiit_viewed"],
+  ["/duels", "duels_viewed"],
+  ["/minidiv", "minidiv_viewed"],
+  ["/tournaments", "tournaments_viewed"],
+  ["/training", "training_viewed"],
+  ["/coach", "coach_viewed"],
+  ["/leaderboard", "leaderboard_viewed"],
+  ["/contests", "contests_viewed"],
+  ["/live", "live_viewed"],
+  ["/ratings", "ratings_viewed"],
+  ["/wrapup", "wrapup_viewed"],
+  ["/wrapped", "wrapped_viewed"],
+  ["/forms", "forms_viewed"],
+  ["/todo", "todo_viewed"],
+  ["/shop", "shop_viewed"],
+  ["/stalk", "stalk_viewed"],
+  ["/gifts", "gifts_viewed"],
+  ["/contest-mode", "contest_mode_viewed"],
+  ["/notifications", "notifications_viewed"],
+  ["/help", "help_viewed"],
+  ["/u", "profile_viewed"],
+];
+
+/**
+ * Map a newly verified user's navigation path to a canonical "first post-onboarding action" name.
+ * Returns null for onboarding/utility routes (`/`, `/me`, `/login`, `/auth/*`, `/invite/*`, `/link/*`, `/privacy`).
+ */
+export function classifyPostOnboardingPath(pathname: string): string | null {
+  const clean = sanitizePostHogPath(pathname);
+  if (!clean || clean === "/") return null;
+  for (const [prefix, action] of POST_ONBOARDING_PREFIXES) {
+    if (clean === prefix || clean.startsWith(`${prefix}/`)) return action;
+  }
+  return null;
+}
