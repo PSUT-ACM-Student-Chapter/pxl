@@ -4,7 +4,13 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RoomGate, RoomPanelModal } from "@/components/CollabModals";
-import type { Jump } from "@/components/Editor";
+import {
+  CompareOptionsBar,
+  describeCompareOptions,
+  readCompareOptions,
+  saveCompareOptions,
+} from "@/components/CompareOptionsBar";
+import type { Jump, SearchSignal } from "@/components/Editor";
 import { ThemeMenu } from "@/components/FileMenu";
 import { OutputDiff } from "@/components/OutputDiff";
 import { syncTrashedRoomToCloud } from "@/lib/cloud-sync";
@@ -43,7 +49,7 @@ import {
   type WorkspaceStorageKeys,
 } from "@/lib/arena-target";
 import { randomId } from "@/lib/contest-mode";
-import { downloadName, LANGUAGES, LIMITS, type Language, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
+import { downloadName, firstDiff, LANGUAGES, LIMITS, type CompareOptions, type Language, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
 import { appendTrashItemToLocalStorage, TRASH_TTL_DAYS, type TrashedRoomItem } from "@/lib/workspace";
@@ -103,8 +109,20 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
   const [running, setRunning] = useState(false);
   const [jump, setJump] = useState<Jump | null>(null);
+  const [searchSignal, setSearchSignal] = useState<SearchSignal | null>(null);
+  const [compareOpts, setCompareOpts] = useState<CompareOptions>({});
   const [note, setNote] = useState<{ text: string; undoId?: string } | null>(null);
   const [showExpected, setShowExpected] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setCompareOpts(readCompareOptions()), 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  const updateCompareOpts = useCallback((next: CompareOptions) => {
+    setCompareOpts(next);
+    saveCompareOptions(next);
+  }, []);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [pendingDelete, setPendingDelete] = useState<CollabFile | null>(null);
@@ -553,7 +571,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       <style>{`.out{max-height:24rem;overflow:auto;border:2px solid var(--color-line);background:var(--color-surface);padding:.5rem;font-family:var(--font-plex-mono),monospace;font-size:.8rem;white-space:pre-wrap}`}</style>
 
       {/* Title bar */}
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-3 sm:px-3">
+      <header className="relative z-30 flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-3 sm:px-3">
         <button type="button" onClick={leaveRoom} className="flex shrink-0 items-center gap-2 hover:text-phosphor" title="Back to local IDE">
           {logo}
           <span className="font-pixel hidden text-[9px] lg:inline">
@@ -841,16 +859,31 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
             {!isViewer && (
               <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
             )}
-            <button
-              type="button"
-              onClick={() => setShowTrash(true)}
-              className="ml-auto inline-flex shrink-0 items-center gap-1 px-2.5 py-1.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
-              aria-label={`Open room trash (${collabTrash.length} deleted file${collabTrash.length === 1 ? "" : "s"})`}
-              title="View deleted files in this room"
-            >
-              <span>🗑</span>
-              {collabTrash.length > 0 && <span className="bg-acm px-1 text-[10px] font-bold text-white">{collabTrash.length}</span>}
-            </button>
+            <span className="ml-auto flex shrink-0 items-center">
+              <button
+                type="button"
+                onClick={() => setShowTrash(true)}
+                className="inline-flex shrink-0 items-center gap-1 px-2.5 py-1.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
+                aria-label={`Open room trash (${collabTrash.length} deleted file${collabTrash.length === 1 ? "" : "s"})`}
+                title="View deleted files in this room"
+              >
+                <span>🗑</span>
+                {collabTrash.length > 0 && <span className="bg-acm px-1 text-[10px] font-bold text-white">{collabTrash.length}</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSearchSignal((s) => ({ mode: "find", n: (s?.n ?? 0) + 1 }))}
+                className="inline-flex h-full items-center gap-1 border-l border-line/30 px-2.5 font-mono text-xs text-ink/70 hover:bg-ink/5 hover:text-acm"
+                aria-label="Find in file"
+                title={isViewer ? "Find in file (Ctrl/⌘+F)" : "Find & Replace in file (Ctrl/⌘+F, Ctrl/⌘+H)"}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.5" />
+                  <path d="M10.5 10.5L14 14" strokeLinecap="square" />
+                </svg>
+                <span className="hidden sm:inline">Find</span>
+              </button>
+            </span>
           </div>
           <div className="ph-no-capture ph-mask min-h-0 flex-1">
             <Editor
@@ -862,6 +895,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
               label={`Code: ${file.name}`}
               diagnostics={diagnostics}
               jump={jump}
+              searchSignal={searchSignal}
               yText={activeYText}
               awareness={collabClient?.awareness ?? null}
             />
@@ -889,7 +923,10 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
               </div>
               <textarea id="collab-stdin" value={file.input} readOnly={isViewer} onChange={(e) => update({ input: e.target.value })} rows={6} spellCheck={false} placeholder="what your program reads (stdin)" className="ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
               {showExpected && (
-                <textarea value={file.expected} readOnly={isViewer} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" aria-label="Expected output" className="ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
+                <>
+                  <textarea value={file.expected} readOnly={isViewer} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" aria-label="Expected output" className="ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
+                  <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
+                </>
               )}
             </div>
             <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
@@ -914,26 +951,50 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
                 ) : (
                   <p className="border-2 border-line bg-amber/40 px-3 py-2 text-sm">{activeResult.data.error}</p>
                 )
-              ) : out ? (
-                <>
-                  <p className="flex flex-wrap items-center gap-2">
-                    <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${VERDICT[out.verdict]?.tone ?? "bg-surface"}`}>{VERDICT[out.verdict]?.label ?? out.verdict}</span>
-                    <span className="font-term text-lg">{out.ms} ms</span>
-                  </p>
-                  {out.verdict === "wrong-answer" && out.expected !== undefined && <OutputDiff expected={out.expected} got={out.stdout} />}
-                  <pre className="out min-h-16">{out.stdout || "(nothing printed)"}</pre>
-                  {out.stderr && (
-                    <>
-                      {diagnostics.slice(0, 6).map((d, i) => (
-                        <button key={i} type="button" onClick={() => goTo(d)} className="w-full border-2 border-line bg-surface px-2 py-1 text-left font-mono text-xs hover:bg-sky/60">
-                          <strong>line {d.line}{d.col ? `:${d.col}` : ""}</strong> {d.message}
-                        </button>
-                      ))}
-                      <pre className="out !border-signal">{out.stderr}</pre>
-                    </>
-                  )}
-                </>
-              ) : null}
+              ) : out ? (() => {
+                const canCompare = out.verdict === "ok" || out.verdict === "accepted" || out.verdict === "wrong-answer";
+                const expectedForDiff = showExpected && file.expected.trim() ? file.expected : undefined;
+                const diff =
+                  canCompare && expectedForDiff !== undefined
+                    ? firstDiff(expectedForDiff, out.stdout, compareOpts)
+                    : null;
+                const effectiveVerdict =
+                  canCompare
+                    ? expectedForDiff !== undefined
+                      ? diff === null
+                        ? "accepted"
+                        : "wrong-answer"
+                      : "ok"
+                    : out.verdict;
+                const compareSummary = describeCompareOptions(compareOpts);
+                return (
+                  <>
+                    <p className="flex flex-wrap items-center gap-2">
+                      <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${VERDICT[effectiveVerdict]?.tone ?? "bg-surface"}`}>{VERDICT[effectiveVerdict]?.label ?? effectiveVerdict}</span>
+                      {compareSummary && (effectiveVerdict === "accepted" || effectiveVerdict === "wrong-answer") && (
+                        <span className="border border-acm/60 bg-acm/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-acm">
+                          {compareSummary}
+                        </span>
+                      )}
+                      <span className="font-term text-lg">{out.ms} ms</span>
+                    </p>
+                    {effectiveVerdict === "wrong-answer" && expectedForDiff !== undefined && (
+                      <OutputDiff expected={expectedForDiff} got={out.stdout} options={compareOpts} diff={diff} />
+                    )}
+                    <pre className="out min-h-16">{out.stdout || "(nothing printed)"}</pre>
+                    {out.stderr && (
+                      <>
+                        {diagnostics.slice(0, 6).map((d, i) => (
+                          <button key={i} type="button" onClick={() => goTo(d)} className="w-full border-2 border-line bg-surface px-2 py-1 text-left font-mono text-xs hover:bg-sky/60">
+                            <strong>line {d.line}{d.col ? `:${d.col}` : ""}</strong> {d.message}
+                          </button>
+                        ))}
+                        <pre className="out !border-signal">{out.stderr}</pre>
+                      </>
+                    )}
+                  </>
+                );
+              })() : null}
             </div>
           </section>
         )}

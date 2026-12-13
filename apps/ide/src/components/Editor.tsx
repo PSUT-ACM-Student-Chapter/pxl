@@ -4,6 +4,7 @@ import { acceptCompletion } from "@codemirror/autocomplete";
 import { indentLess, indentMore, temporarilySetTabFocusMode } from "@codemirror/commands";
 import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from "@codemirror/lint";
+import { search } from "@codemirror/search";
 import { Compartment, EditorSelection, EditorState, type Text } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
@@ -12,11 +13,12 @@ import { useEffect, useRef } from "react";
 import { yCollab } from "y-codemirror.next";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { createPxlSearchPanel, openFindPanel, searchUiStateField } from "@/components/editor-search-panel";
 import type { Language } from "@/lib/ide";
 import type { Diagnostic } from "@/lib/ide-diagnostics";
 
-// The code editor: CodeMirror 6 with the Arena's colors and direct
-// copy/paste/burst hooks for Contest Mode.
+// The code editor: CodeMirror 6 with the Arena's colors, custom top-docked
+// Find & Replace panel, and direct copy/paste/burst hooks for Contest Mode.
 
 const LANG = {
   cpp: () => import("@codemirror/lang-cpp").then((m) => m.cpp()),
@@ -67,6 +69,150 @@ const theme = EditorView.theme({
     borderRadius: "2px",
     opacity: "0.95",
   },
+  // Search match highlights
+  ".cm-searchMatch": {
+    backgroundColor: "color-mix(in srgb, var(--color-amber) 35%, transparent)",
+    outline: "1px solid color-mix(in srgb, var(--color-amber) 80%, transparent)",
+  },
+  ".cm-searchMatch.cm-searchMatch-selected": {
+    backgroundColor: "color-mix(in srgb, var(--color-acm) 45%, transparent)",
+    outline: "2px solid var(--color-acm)",
+  },
+  ".cm-selectionMatch": {
+    backgroundColor: "color-mix(in srgb, var(--color-acm) 18%, transparent)",
+  },
+  // Custom top-docked Find & Replace panel
+  ".cm-panels": {
+    backgroundColor: "var(--color-panel)",
+    color: "var(--color-ink)",
+    fontFamily: "var(--font-plex-mono), ui-monospace, monospace",
+  },
+  ".cm-panels.cm-panels-top": {
+    borderBottom: "2px solid var(--color-line)",
+  },
+  ".cm-pxl-search": {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    padding: "6px 8px",
+    fontSize: "12px",
+  },
+  ".cm-pxl-search-row": {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "4px",
+  },
+  ".cm-pxl-search-spacer": {
+    width: "24px",
+    flexShrink: "0",
+  },
+  ".cm-pxl-search-input": {
+    flex: "1 1 160px",
+    minWidth: "120px",
+    height: "26px",
+    padding: "0 8px",
+    backgroundColor: "var(--code-bg)",
+    color: "var(--color-ink)",
+    border: "2px solid var(--color-line)",
+    fontFamily: "var(--font-plex-mono), ui-monospace, monospace",
+    fontSize: "12px",
+    outline: "none",
+  },
+  ".cm-pxl-search-input:focus": {
+    borderColor: "var(--color-acm)",
+  },
+  ".cm-pxl-search-toggles": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2px",
+  },
+  ".cm-pxl-search-toggle": {
+    height: "26px",
+    minWidth: "26px",
+    padding: "0 6px",
+    backgroundColor: "var(--color-surface)",
+    color: "color-mix(in srgb, var(--color-ink) 72%, transparent)",
+    border: "2px solid color-mix(in srgb, var(--color-line) 55%, transparent)",
+    fontFamily: "var(--font-plex-mono), ui-monospace, monospace",
+    fontSize: "11px",
+    fontWeight: "700",
+    cursor: "pointer",
+  },
+  ".cm-pxl-search-toggle:hover": {
+    borderColor: "var(--color-line)",
+    color: "var(--color-ink)",
+  },
+  ".cm-pxl-search-toggle[aria-pressed='true']": {
+    backgroundColor: "var(--color-acm)",
+    borderColor: "var(--color-acm)",
+    color: "white",
+  },
+  ".cm-pxl-search-count": {
+    minWidth: "74px",
+    textAlign: "right",
+    fontSize: "11px",
+    fontVariantNumeric: "tabular-nums",
+    color: "color-mix(in srgb, var(--color-ink) 68%, transparent)",
+    padding: "0 4px",
+    whiteSpace: "nowrap",
+  },
+  ".cm-pxl-search-count[data-state='none'], .cm-pxl-search-count[data-state='error']": {
+    color: "var(--color-signal)",
+    fontWeight: "600",
+  },
+  ".cm-pxl-search-count[data-state='flash']": {
+    color: "var(--color-acm)",
+    fontWeight: "700",
+  },
+  ".cm-pxl-search-nav": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "3px",
+  },
+  ".cm-pxl-search-btn": {
+    height: "26px",
+    width: "24px",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "var(--color-surface)",
+    color: "var(--color-ink)",
+    border: "2px solid color-mix(in srgb, var(--color-line) 55%, transparent)",
+    fontFamily: "var(--font-plex-mono), ui-monospace, monospace",
+    fontSize: "13px",
+    lineHeight: "1",
+    cursor: "pointer",
+  },
+  ".cm-pxl-search-btn:hover:not(:disabled)": {
+    borderColor: "var(--color-acm)",
+    color: "var(--color-acm)",
+  },
+  ".cm-pxl-search-btn:disabled": {
+    opacity: "0.38",
+    cursor: "not-allowed",
+  },
+  ".cm-pxl-search-action": {
+    height: "26px",
+    padding: "0 10px",
+    backgroundColor: "var(--color-surface)",
+    color: "var(--color-ink)",
+    border: "2px solid var(--color-line)",
+    fontFamily: "var(--font-plex-mono), ui-monospace, monospace",
+    fontSize: "11px",
+    fontWeight: "600",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  },
+  ".cm-pxl-search-action:hover:not(:disabled)": {
+    backgroundColor: "var(--color-acm)",
+    borderColor: "var(--color-acm)",
+    color: "white",
+  },
+  ".cm-pxl-search-action:disabled": {
+    opacity: "0.4",
+    cursor: "not-allowed",
+  },
 });
 
 const highlight = HighlightStyle.define([
@@ -89,6 +235,7 @@ function span(doc: Text, d: Pick<Diagnostic, "line" | "col">) {
 }
 
 export type Jump = { line: number; col: number | null; n: number };
+export type SearchSignal = { mode: "find" | "replace"; n: number };
 
 const fontTheme = (px: number) => EditorView.theme({ "&": { fontSize: `${px}px` } });
 
@@ -102,6 +249,7 @@ export function Editor({
   label,
   diagnostics,
   jump,
+  searchSignal,
   onSelection,
   fontSize = 15,
   yText = null,
@@ -119,6 +267,7 @@ export function Editor({
   label: string;
   diagnostics?: Diagnostic[];
   jump?: Jump | null;
+  searchSignal?: SearchSignal | null;
   onSelection?: (text: string) => void;
   fontSize?: number;
   /** Optional Yjs collaborative text buffer; when set, Yjs owns the document content and live cursors. */
@@ -161,8 +310,36 @@ export function Editor({
     return EditorState.create({
       doc: yt ? yt.toString() : doc,
       extensions: [
-        keymap.of([{ key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) }]),
+        keymap.of([
+          { key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) },
+          {
+            key: "Mod-f",
+            preventDefault: true,
+            run: (v) => {
+              openFindPanel(v, "find");
+              return true;
+            },
+          },
+          {
+            key: "Mod-h",
+            preventDefault: true,
+            run: (v) => {
+              openFindPanel(v, "replace");
+              return true;
+            },
+          },
+          {
+            key: "Alt-Mod-f",
+            preventDefault: true,
+            run: (v) => {
+              openFindPanel(v, "replace");
+              return true;
+            },
+          },
+        ]),
         basicSetup,
+        searchUiStateField,
+        search({ top: true, createPanel: createPxlSearchPanel }),
         tabKeys,
         lintGutter(),
         indentUnit.of("    "),
@@ -216,16 +393,26 @@ export function Editor({
             if (!externalSync.current && !yt) {
               const isUndoRedo = u.transactions.some((tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo"));
               const isIndent = u.transactions.some((tr) => tr.isUserEvent("input.indent"));
+              const isReplace = u.transactions.some((tr) => tr.isUserEvent("input.replace"));
               const isPasteTr = u.transactions.some((tr) => tr.isUserEvent("input.paste"));
               if (!isUndoRedo && !isIndent) {
                 let inserted = "";
+                let maxSingleInsert = 0;
                 u.changes.iterChanges((_fA, _tA, _fB, _tB, ins) => {
-                  inserted += ins.toString();
+                  const s = ins.toString();
+                  inserted += s;
+                  if (s.length > maxSingleInsert) maxSingleInsert = s.length;
                 });
                 if (isPasteTr && inserted && Date.now() - lastDomPasteAt.current > 250) {
                   lastDomPasteAt.current = Date.now();
                   cb.current.onPasteText?.(inserted);
-                } else if (!isPasteTr && inserted.length >= 60 && inserted.trim().length >= 20 && Date.now() - lastDomPasteAt.current > 250) {
+                } else if (
+                  !isPasteTr &&
+                  (!isReplace || maxSingleInsert >= 60) &&
+                  inserted.length >= 60 &&
+                  inserted.trim().length >= 20 &&
+                  Date.now() - lastDomPasteAt.current > 250
+                ) {
                   cb.current.onCodeBurst?.(inserted);
                 }
               }
@@ -328,5 +515,11 @@ export function Editor({
     v.focus();
   }, [jump]);
 
-  return <div ref={host} className="h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface" />;
+  useEffect(() => {
+    const v = view.current;
+    if (!v || !searchSignal) return;
+    openFindPanel(v, searchSignal.mode);
+  }, [searchSignal]);
+
+  return <div ref={host} className="relative z-0 isolate h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface" />;
 }

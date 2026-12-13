@@ -346,6 +346,8 @@ export function PrefsMenu({
             <div className="space-y-1 px-3 py-1 font-mono text-xs text-ink/80">
               <p className="flex justify-between"><span>Run code</span><span>Ctrl/⌘+↵</span></p>
               <p className="flex justify-between"><span>Snapshot & sync</span><span>Ctrl/⌘+S</span></p>
+              <p className="flex justify-between"><span>Find / Replace</span><span>Ctrl/⌘+F / H</span></p>
+              <p className="flex justify-between"><span>Search files</span><span>Ctrl/⌘+⇧+F</span></p>
               <p className="flex justify-between"><span>New file</span><span>Alt+N</span></p>
               <p className="flex justify-between"><span>Toggle files</span><span>Alt+B</span></p>
               <p className="flex justify-between"><span>Toggle I/O</span><span>Alt+J</span></p>
