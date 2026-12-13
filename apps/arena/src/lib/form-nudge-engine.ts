@@ -696,8 +696,9 @@ export function detectAnswerFilterOptions(
   return result;
 }
 
-export function buildNudgeTitle(formTitle: string, mode: NudgeMode): string {
+export function buildNudgeTitle(formTitle: string, mode: NudgeMode, isDirectNote = false): string {
   const clean = formTitle.trim().slice(0, 120);
+  if (isDirectNote) return `Committee Note · ${clean}`;
   return mode === "mutual" ? `Connection Match · ${clean}` : `Recommended Connection · ${clean}`;
 }
 
@@ -735,6 +736,13 @@ export function buildNudgeBody(opts: {
   const first = firstNameOf(opts.recipientName);
   const greeting = first ? `Hey ${first}! ` : "";
   const note = opts.customNote?.trim();
+
+  if (opts.recommended.length === 0) {
+    lines.push(note ? `${greeting}${note}` : `${greeting}You have an update from the committee for "${opts.formTitle}".`);
+    lines.push("");
+    lines.push("Open the form page on PXL Arena for full details or to update your response.");
+    return lines.join("\n");
+  }
 
   if (note) {
     lines.push(`${greeting}${note}`);

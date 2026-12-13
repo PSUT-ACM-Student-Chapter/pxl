@@ -196,6 +196,30 @@ test("buildNudgeTitle and buildNudgeBody respect shareEmail and custom notes", (
     ],
   });
   assert.ok(!withoutEmail.includes("bob@psut.edu.jo"));
+
+  assert.equal(buildNudgeTitle("Cook the Code", "one_way", true), "Committee Note · Cook the Code");
+  const directNoteBody = buildNudgeBody({
+    formTitle: "Cook the Code",
+    mode: "one_way",
+    recipientName: "Rose Albawab",
+    customNote: "You can tell your team to edit their response to add you.",
+    shareEmail: true,
+    recommended: [],
+  });
+  assert.ok(directNoteBody.startsWith("Hey Rose! You can tell your team to edit their response to add you."));
+  assert.ok(directNoteBody.includes("update your response"));
+  assert.ok(!directNoteBody.includes("view their profile links"));
+
+  const emptyFallbackBody = buildNudgeBody({
+    formTitle: "Cook the Code",
+    mode: "one_way",
+    recipientName: "Rose Albawab",
+    customNote: "   ",
+    shareEmail: false,
+    recommended: [],
+  });
+  assert.ok(!emptyFallbackBody.includes("0 recommended peers"));
+  assert.ok(emptyFallbackBody.includes("Hey Rose!"));
 });
 
 test("helper formatters produce clean labels", () => {

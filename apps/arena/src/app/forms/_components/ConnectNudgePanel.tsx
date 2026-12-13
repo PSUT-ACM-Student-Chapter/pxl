@@ -215,6 +215,16 @@ export function ConnectNudgePanel({
     return list;
   }, [respondents, eligibleRespondents, directory, teamCap]);
 
+  // Full Arena pool (including full/locked respondents) for 1-person direct notes
+  const allMergedDirectory = useMemo(() => {
+    const respondentIds = new Set(respondents.map((r) => r.userId));
+    const list: NudgeCandidate[] = [...respondents];
+    for (const d of directory) {
+      if (!respondentIds.has(d.userId)) list.push(d);
+    }
+    return list;
+  }, [respondents, directory]);
+
   // Existing connected pairs from nudge history (to avoid recommending already-connected peers)
   const alreadyConnectedPairs = useMemo(() => {
     const set = new Set<string>();
@@ -339,9 +349,16 @@ export function ConnectNudgePanel({
     maxTeamSize,
   ]);
 
-  // Filtered list for Manual Connect (only teams/people looking for teammates — never full teams)
+  // Filtered list for Manual Connect (one_way includes everyone so managers can send direct notes to full/locked/solo users)
   const manualCandidates = useMemo(() => {
-    const base = manualPool === "respondents" ? eligibleRespondents : mergedDirectory;
+    const base =
+      composer.mode === "one_way"
+        ? manualPool === "respondents"
+          ? respondents
+          : allMergedDirectory
+        : manualPool === "respondents"
+          ? eligibleRespondents
+          : mergedDirectory;
     const q = manualQuery.trim().toLowerCase();
     return base
       .filter((c) => {
@@ -365,7 +382,17 @@ export function ConnectNudgePanel({
         return hay.includes(q);
       })
       .slice(0, 60);
-  }, [manualPool, eligibleRespondents, mergedDirectory, manualOnlyUnnudged, manualQuery, seekerByUserId]);
+  }, [
+    composer.mode,
+    manualPool,
+    respondents,
+    allMergedDirectory,
+    eligibleRespondents,
+    mergedDirectory,
+    manualOnlyUnnudged,
+    manualQuery,
+    seekerByUserId,
+  ]);
 
   // Stats for top overview strip
   const connectedRespondentCount = useMemo(
@@ -488,24 +515,25 @@ export function ConnectNudgePanel({
 
   function setOneWayRecipient(userId: string) {
     const rec = candidateById.get(userId);
-    if (Boolean(rec?.assignedTeamName) || (hasTeamForm && rec && !isEligibleForTeamNudge(rec, teamCap))) {
-      return;
-    }
+    const recIneligibleToMatch =
+      Boolean(rec?.assignedTeamName) || (hasTeamForm && rec != null && !isEligibleForTeamNudge(rec, teamCap));
     setActionKind("nudge");
     const recSize = rec ? partyHeadcount(rec) : 1;
     setComposer((prev) => ({
       mode: "one_way",
-      source: prev.source === "auto" ? "mixed" : "manual",
+      source: recIneligibleToMatch ? "manual" : prev.source === "auto" ? "mixed" : "manual",
       recipientIds: [userId],
-      recommendedIds: prev.recommendedIds
-        .filter((id) => {
-          if (id === userId) return false;
-          if (!hasTeamForm) return true;
-          const peer = candidateById.get(id);
-          if (!peer || !isEligibleForTeamNudge(peer, teamCap)) return false;
-          return recSize + partyHeadcount(peer) <= maxConnections;
-        })
-        .slice(0, maxOneWayRecs),
+      recommendedIds: recIneligibleToMatch
+        ? []
+        : prev.recommendedIds
+            .filter((id) => {
+              if (id === userId) return false;
+              if (!hasTeamForm) return true;
+              const peer = candidateById.get(id);
+              if (!peer || !isEligibleForTeamNudge(peer, teamCap)) return false;
+              return recSize + partyHeadcount(peer) <= maxConnections;
+            })
+            .slice(0, maxOneWayRecs),
       reasonsByUserId: prev.reasonsByUserId,
     }));
     setPreviewRecipientIdx(0);
@@ -563,27 +591,62 @@ export function ConnectNudgePanel({
 
   const selectedHeadcount = selectedRecipients.reduce((sum, c) => sum + partyHeadcount(c), 0);
 
+  const isFormTeam = actionKind === "form_team";
+  const trimmedNote = customNote.trim();
+  const isDirectNote =
+    !isFormTeam &&
+    composer.mode === "one_way" &&
+    selectedRecipients.length === 1 &&
+    selectedRecommended.length === 0 &&
+    trimmedNote.length > 0;
+
   const oneWayValid =
     selectedRecipients.length === 1 &&
-    selectedRecommended.length >= 1 &&
-    selectedRecommended.length <= maxOneWayRecs &&
-    (!hasTeamForm ||
-      (isEligibleForTeamNudge(selectedRecipients[0], teamCap) &&
-        selectedRecommended.every(
-          (peer) =>
-            isEligibleForTeamNudge(peer, teamCap) &&
-            partyHeadcount(selectedRecipients[0]) + partyHeadcount(peer) <= maxConnections,
-        )));
+    (isDirectNote ||
+      (selectedRecommended.length >= 1 &&
+        selectedRecommended.length <= maxOneWayRecs &&
+        (!hasTeamForm ||
+          (isEligibleForTeamNudge(selectedRecipients[0], teamCap) &&
+            selectedRecommended.every(
+              (peer) =>
+                isEligibleForTeamNudge(peer, teamCap) &&
+                partyHeadcount(selectedRecipients[0]) + partyHeadcount(peer) <= maxConnections,
+            )))));
 
-  const isFormTeam = actionKind === "form_team";
   const resolvedTeamNamePreview =
     teamName.trim() || nextDefaultTeamName(formedTeams.map((t) => t.name));
 
   const canSend =
-    (!hasTeamForm || maxConnections >= 2) &&
+    (isDirectNote || !hasTeamForm || maxConnections >= 2) &&
     (isFormTeam || composer.mode === "mutual"
       ? selectedRecipients.length >= 2 && selectedHeadcount <= maxConnections
       : oneWayValid);
+
+  const disabledReason = (() => {
+    if (readOnly || canSend) return null;
+    if (hasTeamForm && maxConnections < 2 && !isDirectNote) {
+      return "This form is solo-only (max team size 1). Write a personal note in 1-person mode to send a direct message.";
+    }
+    if (isFormTeam || composer.mode === "mutual") {
+      if (selectedRecipients.length < 2) {
+        return `Pick at least 2 people on the left (${selectedRecipients.length}/2 selected).`;
+      }
+      if (selectedHeadcount > maxConnections) {
+        return `Selected parties total ${selectedHeadcount} people, which exceeds the max team size (${maxConnections}).`;
+      }
+      return null;
+    }
+    if (selectedRecipients.length === 0) {
+      return "Pick 1 recipient on the left.";
+    }
+    if (selectedRecommended.length === 0 && trimmedNote.length === 0) {
+      return "Add at least 1 recommended person, or write a personal note above to send a direct message.";
+    }
+    if (selectedRecommended.length > maxOneWayRecs) {
+      return `You can recommend at most ${maxOneWayRecs} ${maxOneWayRecs === 1 ? "person" : "people"} at once.`;
+    }
+    return `Selected people aren't eligible to match (already full/locked or exceed max team size ${maxConnections}).`;
+  })();
 
   // Per-recipient live preview (each person in a mutual group receives a distinct personalized message)
   const safePreviewIdx = Math.min(previewRecipientIdx, Math.max(0, selectedRecipients.length - 1));
@@ -643,7 +706,7 @@ export function ConnectNudgePanel({
 
   const previewTitle = isFormTeam
     ? buildFormedTeamTitle(formTitle, resolvedTeamNamePreview)
-    : buildNudgeTitle(formTitle, composer.mode);
+    : buildNudgeTitle(formTitle, composer.mode, isDirectNote);
   const previewBody = useMemo(() => {
     if (isFormTeam) {
       if (!previewTeamTeammates.length) return "";
@@ -656,7 +719,7 @@ export function ConnectNudgePanel({
         shareEmail,
       });
     }
-    if (!previewPeers.length) return "";
+    if (!previewPeers.length && !isDirectNote) return "";
     return buildNudgeBody({
       formTitle,
       mode: composer.mode,
@@ -668,6 +731,7 @@ export function ConnectNudgePanel({
     });
   }, [
     isFormTeam,
+    isDirectNote,
     formTitle,
     resolvedTeamNamePreview,
     previewTeamTeammates,
@@ -716,7 +780,7 @@ export function ConnectNudgePanel({
       const res = await sendFormNudgeAction({
         formId,
         mode: composer.mode,
-        source: composer.source,
+        source: isDirectNote ? "manual" : composer.source,
         recipientUserIds: composer.recipientIds,
         recommendedUserIds: composer.mode === "one_way" ? composer.recommendedIds : [],
         customNote: customNote.trim() || undefined,
@@ -1340,10 +1404,12 @@ export function ConnectNudgePanel({
               <p className="text-xs text-ink/70">
                 {composer.mode === "mutual"
                   ? `Pick 2–${maxConnections} people below. Each person receives a personalized message introducing the other teammate${maxConnections > 2 ? "s" : ""} (with their Student ID & email).`
-                  : `Pick 1 person to nudge (Recipient), then pick up to ${maxOneWayRecs} ${maxOneWayRecs === 1 ? "person" : "people"} to recommend to them.`}
+                  : maxOneWayRecs === 0
+                    ? "Pick 1 person below and write a personal note in the composer to send them a direct message."
+                    : `Pick 1 person to nudge (Recipient), then optionally pick up to ${maxOneWayRecs} ${maxOneWayRecs === 1 ? "person" : "people"} to recommend — or just write a personal note.`}
               </p>
 
-              {excludedFullCount > 0 && (
+              {composer.mode === "mutual" && excludedFullCount > 0 && (
                 <p className="text-[11px] text-ink/70">
                   ℹ Hiding <strong>{excludedFullCount}</strong> full or non-seeking team
                   {excludedFullCount === 1 ? "" : "s"} — only teams and people looking for teammates are shown.
@@ -1352,7 +1418,11 @@ export function ConnectNudgePanel({
 
               {manualCandidates.length === 0 ? (
                 <p className="border-2 border-dashed border-ink/25 p-5 text-center text-xs text-ink/65">
-                  {manualPool === "respondents" && excludedFullCount > 0 && !manualQuery.trim() && !manualOnlyUnnudged
+                  {composer.mode === "mutual" &&
+                  manualPool === "respondents" &&
+                  excludedFullCount > 0 &&
+                  !manualQuery.trim() &&
+                  !manualOnlyUnnudged
                     ? "No teams or solo respondents are currently looking for teammates."
                     : "No people match your search."}
                 </p>
@@ -1363,11 +1433,16 @@ export function ConnectNudgePanel({
                     const isRecommended = composer.recommendedIds.includes(c.userId);
                     const isFullOnTeamForm =
                       Boolean(c.assignedTeamName) || (hasTeamForm && !isEligibleForTeamNudge(c, teamCap));
+                    const selectedRecipientIneligible =
+                      selectedRecipients[0] != null &&
+                      (Boolean(selectedRecipients[0].assignedTeamName) ||
+                        (hasTeamForm && !isEligibleForTeamNudge(selectedRecipients[0], teamCap)));
                     const mutualAtCap =
                       !isRecipient && (isFullOnTeamForm || selectedHeadcount + partyHeadcount(c) > maxConnections);
                     const oneWayAtCap =
                       !isRecommended &&
                       (isFullOnTeamForm ||
+                        selectedRecipientIneligible ||
                         composer.recommendedIds.length >= maxOneWayRecs ||
                         (hasTeamForm &&
                           selectedRecipients[0] != null &&
@@ -1412,25 +1487,30 @@ export function ConnectNudgePanel({
                             <>
                               <button
                                 type="button"
-                                disabled={isFullOnTeamForm}
                                 onClick={() => setOneWayRecipient(c.userId)}
-                                title={isFullOnTeamForm ? "Already on a full or non-seeking team" : undefined}
-                                className={`cursor-pointer border-2 border-line px-2 py-1 font-pixel text-[7px] disabled:opacity-40 ${
+                                title={
+                                  isFullOnTeamForm
+                                    ? "Already on a full/locked team — you can still send a direct note"
+                                    : undefined
+                                }
+                                className={`cursor-pointer border-2 border-line px-2 py-1 font-pixel text-[7px] ${
                                   isRecipient ? "bg-acm text-white" : "bg-panel text-ink hover:bg-sky/40"
                                 }`}
                               >
-                                {isRecipient ? "★ RECIPIENT" : isFullOnTeamForm ? "FULL" : "NUDGE"}
+                                {isRecipient ? "★ RECIPIENT" : isFullOnTeamForm ? "✉ NOTE" : "NUDGE"}
                               </button>
-                              <button
-                                type="button"
-                                disabled={isRecipient || oneWayAtCap}
-                                onClick={() => toggleManualMember(c.userId)}
-                                className={`cursor-pointer border-2 border-line px-2 py-1 font-pixel text-[7px] disabled:opacity-40 ${
-                                  isRecommended ? "bg-phosphor text-ink" : "bg-panel text-ink hover:bg-phosphor/30"
-                                }`}
-                              >
-                                {isRecommended ? "✔ RECOMMENDED" : "+ RECOMMEND"}
-                              </button>
+                              {maxOneWayRecs > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={isRecipient || oneWayAtCap}
+                                  onClick={() => toggleManualMember(c.userId)}
+                                  className={`cursor-pointer border-2 border-line px-2 py-1 font-pixel text-[7px] disabled:opacity-40 ${
+                                    isRecommended ? "bg-phosphor text-ink" : "bg-panel text-ink hover:bg-phosphor/30"
+                                  }`}
+                                >
+                                  {isRecommended ? "✔ RECOMMENDED" : "+ RECOMMEND"}
+                                </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -1524,22 +1604,28 @@ export function ConnectNudgePanel({
                     ? "OFFICIAL LOCKED TEAM"
                     : composer.mode === "mutual"
                       ? "MUTUAL CONNECTION"
-                      : "ONE-WAY RECOMMENDATION"}
+                      : isDirectNote
+                        ? "DIRECT NOTE"
+                        : "ONE-WAY RECOMMENDATION"}
                 </span>
                 <span
                   className={`px-2 py-0.5 font-pixel text-[7px] ${
-                    composer.source === "auto"
-                      ? "bg-phosphor text-ink"
-                      : composer.source === "mixed"
-                        ? "bg-amber text-ink"
-                        : "bg-sky text-ink"
+                    isDirectNote
+                      ? "bg-sky text-ink"
+                      : composer.source === "auto"
+                        ? "bg-phosphor text-ink"
+                        : composer.source === "mixed"
+                          ? "bg-amber text-ink"
+                          : "bg-sky text-ink"
                   }`}
                 >
-                  {composer.source === "auto"
-                    ? "✨ WEBSITE SUGGESTED"
-                    : composer.source === "mixed"
-                      ? "✨ MIXED"
-                      : "🤝 MANUAL"}
+                  {isDirectNote
+                    ? "🤝 MANUAL"
+                    : composer.source === "auto"
+                      ? "✨ WEBSITE SUGGESTED"
+                      : composer.source === "mixed"
+                        ? "✨ MIXED"
+                        : "🤝 MANUAL"}
                 </span>
               </div>
 
@@ -1634,7 +1720,10 @@ export function ConnectNudgePanel({
                       RECOMMENDED PEOPLE ({selectedRecommended.length}/{maxOneWayRecs})
                     </p>
                     {selectedRecommended.length === 0 ? (
-                      <p className="mt-1 text-xs text-ink/65">Add 1 or more people to recommend.</p>
+                      <p className="mt-1 text-xs text-ink/65">
+                        Add 1 or more people to recommend — or leave empty and write a personal note below to send a
+                        direct message.
+                      </p>
                     ) : (
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         {selectedRecommended.map((c) => (
@@ -1701,20 +1790,22 @@ export function ConnectNudgePanel({
 
               {/* Delivery & Privacy Options */}
               <div className="space-y-2.5 border-t-2 border-ink/10 pt-3 text-xs">
-                <label className="flex cursor-pointer items-start gap-2">
-                  <input
-                    type="checkbox"
-                    checked={shareEmail}
-                    onChange={(e) => setShareEmail(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <strong className="font-semibold text-title">Include PSUT email addresses</strong>
-                    <span className="block text-[11px] text-ink/70">
-                      Lets connected people reach out directly over email.
+                {!isDirectNote && (
+                  <label className="flex cursor-pointer items-start gap-2">
+                    <input
+                      type="checkbox"
+                      checked={shareEmail}
+                      onChange={(e) => setShareEmail(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <strong className="font-semibold text-title">Include PSUT email addresses</strong>
+                      <span className="block text-[11px] text-ink/70">
+                        Lets connected people reach out directly over email.
+                      </span>
                     </span>
-                  </span>
-                </label>
+                  </label>
+                )}
 
                 {!isFormTeam && canForceEmail && (
                   <label
@@ -1891,6 +1982,13 @@ export function ConnectNudgePanel({
                 </div>
               )}
 
+              {/* Inline reason when CTA is disabled */}
+              {disabledReason && (
+                <p className="border border-line/40 bg-panel/65 px-2.5 py-1.5 text-[11px] text-ink/80">
+                  ℹ {disabledReason}
+                </p>
+              )}
+
               {/* Send CTA */}
               <button
                 type="button"
@@ -1903,12 +2001,16 @@ export function ConnectNudgePanel({
                   : isPending
                     ? isFormTeam
                       ? "FORMING TEAM & NOTIFYING…"
-                      : "SENDING NUDGE…"
+                      : isDirectNote
+                        ? "SENDING NOTE…"
+                        : "SENDING NUDGE…"
                     : isFormTeam
                       ? `🔒 FORM TEAM & NOTIFY ALL (${hasTeamForm ? selectedHeadcount : selectedRecipients.length})`
                       : composer.mode === "mutual"
                         ? `⚡ SEND MUTUAL NUDGE (${selectedRecipients.length})`
-                        : `⚡ SEND NUDGE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`}
+                        : isDirectNote
+                          ? `✉ SEND NOTE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`
+                          : `⚡ SEND NUDGE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`}
               </button>
             </div>
           </div>
@@ -2041,7 +2143,11 @@ export function ConnectNudgePanel({
                         {n.source === "auto" ? "✨ WEBSITE" : n.source === "mixed" ? "✨ MIXED" : "🤝 MANUAL"}
                       </span>
                       <span className="bg-panel px-1.5 py-0.5 font-pixel text-[7px] uppercase text-ink">
-                        {n.mode === "mutual" ? "MUTUAL" : "RECOMMENDATION"}
+                        {n.mode === "mutual"
+                          ? "MUTUAL"
+                          : n.recommendedSnapshot.length === 0
+                            ? "DIRECT NOTE"
+                            : "RECOMMENDATION"}
                       </span>
                       <span className="font-semibold text-title">
                         {n.recipientHandle ? (
@@ -2052,24 +2158,33 @@ export function ConnectNudgePanel({
                           n.recipientName
                         )}
                       </span>
-                      <span className="text-ink/60">→ recommended:</span>
-                      <span className="flex flex-wrap items-center gap-1">
-                        {n.recommendedSnapshot.map((p) => (
-                          <span
-                            key={p.userId}
-                            className="border border-ink/20 bg-surface px-1.5 py-0.5 font-medium"
-                          >
-                            {p.handle ? (
-                              <Link href={`/u/${p.handle}`} className="hover:text-acm">
-                                {p.name} (@{p.handle})
-                              </Link>
-                            ) : (
-                              p.name
-                            )}
-                            {p.rating != null ? ` · ${p.rating}` : ""}
+                      {n.recommendedSnapshot.length > 0 ? (
+                        <>
+                          <span className="text-ink/60">→ recommended:</span>
+                          <span className="flex flex-wrap items-center gap-1">
+                            {n.recommendedSnapshot.map((p) => (
+                              <span
+                                key={p.userId}
+                                className="border border-ink/20 bg-surface px-1.5 py-0.5 font-medium"
+                              >
+                                {p.handle ? (
+                                  <Link href={`/u/${p.handle}`} className="hover:text-acm">
+                                    {p.name} (@{p.handle})
+                                  </Link>
+                                ) : (
+                                  p.name
+                                )}
+                                {p.rating != null ? ` · ${p.rating}` : ""}
+                              </span>
+                            ))}
                           </span>
-                        ))}
-                      </span>
+                        </>
+                      ) : (
+                        <span className="text-ink/70">
+                          · &ldquo;{n.message.slice(0, 90)}
+                          {n.message.length > 90 ? "…" : ""}&rdquo;
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 text-[11px] text-ink/65">
