@@ -9,6 +9,7 @@ import {
   labBlueprintsKvKey,
   parseLabBlueprints,
 } from "@/lib/icpc-seat-map";
+import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
 import { getKv } from "@/lib/kv";
 import { SeatMapClient } from "./SeatMapClient";
 
@@ -61,19 +62,23 @@ export default async function IcpcSeatMapPage({
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
-  const [allowed, canManage, canRunBalloons, canManageBalloons] = await Promise.all([
+  const [allowed, canManage, canManageGlobal, canRunBalloons, canManageBalloons] = await Promise.all([
     hasAnyIcpcPermission(
       user,
       ["icpc.manage", "icpc.judge", "icpc.balloons.run", "icpc.balloons.manage"],
       contest.id,
     ),
     hasAnyIcpcPermission(user, ["icpc.manage"], contest.id),
+    hasAnyIcpcPermission(user, ["icpc.manage"]),
     hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id),
     hasAnyIcpcPermission(user, ["icpc.balloons.manage"], contest.id),
   ]);
   if (!allowed) notFound();
 
-  const { rawBlueprints, teams, membersByTeam, serverNowMs } = await loadSeatMapInitialData(contest.id);
+  const [{ rawBlueprints, teams, membersByTeam, serverNowMs }, seatMapTemplates] = await Promise.all([
+    loadSeatMapInitialData(contest.id),
+    canManage ? listSeatMapTemplates() : Promise.resolve([]),
+  ]);
 
   const initialTeams = teams.map((t) => {
     const names = membersByTeam.get(t.id) ?? [];
@@ -94,11 +99,13 @@ export default async function IcpcSeatMapPage({
       contest={{ slug: contest.slug, title: contest.title }}
       currentUserId={user.id}
       canManage={canManage}
+      canManageGlobalTemplates={canManageGlobal}
       canRunBalloons={canRunBalloons}
       canManageBalloons={canManageBalloons}
       initialServerNowMs={serverNowMs}
       initialBlueprints={initialBlueprints}
       initialTeams={initialTeams}
+      initialTemplates={seatMapTemplates}
     />
   );
 }

@@ -74,9 +74,10 @@ export const PAIR_MENU = [
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
 
-// /icpc?tab=: CONTESTS (directory) and DOMJUDGE (jury UI, access policy & Cloudflare sync).
+// /icpc?tab=: CONTESTS (directory), SEAT MAPS (reusable lab layouts), and DOMJUDGE (jury UI, access policy & Cloudflare sync).
 export const ICPC_TABS = {
   contests: { label: "CONTESTS", icon: "🎈", hint: "hosted ICPC team contests, lab login and admin studio" },
+  seatMaps: { label: "SEAT MAPS", icon: "🗺", hint: "configure reusable lab seat maps ahead of time and attach them to contests" },
   domjudge: { label: "DOMJUDGE", icon: "⚖", hint: "jury UI, access policy and Cloudflare sync" },
 } as const;
 

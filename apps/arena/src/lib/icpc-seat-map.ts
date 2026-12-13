@@ -1049,3 +1049,107 @@ export function buildDefaultBlueprintsFromTeams(teams: readonly SeatMapTeam[]): 
     };
   });
 }
+
+// ---------------------------------------------------------------------------
+// Reusable Seat Map Templates (pre-contest lab configurations)
+// ---------------------------------------------------------------------------
+
+export const SEAT_MAP_TEMPLATES_INDEX_KEY = "icpc:seat-map-templates";
+export const MAX_SEAT_MAP_TEMPLATES = 30;
+export const MAX_TEMPLATE_NAME_CHARS = 80;
+export const MAX_TEMPLATE_DESC_CHARS = 240;
+export const SEAT_MAP_TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export type SeatMapTemplateMeta = {
+  id: string;
+  name: string;
+  description: string;
+  labCount: number;
+  totalPcs: number;
+  totalChairs: number;
+  updatedAt: string;
+};
+
+export function seatMapTemplateKvKey(templateId: string): string {
+  return `icpc:seat-map-template:${templateId}`;
+}
+
+export function isValidSeatMapTemplateId(id: string | null | undefined): id is string {
+  return typeof id === "string" && SEAT_MAP_TEMPLATE_ID_RE.test(id);
+}
+
+export function sanitizeTemplateName(raw: string | null | undefined): string {
+  return (raw ?? "").trim().replace(/\s+/g, " ").slice(0, MAX_TEMPLATE_NAME_CHARS);
+}
+
+export function sanitizeTemplateDescription(raw: string | null | undefined): string {
+  return (raw ?? "").trim().replace(/\s+/g, " ").slice(0, MAX_TEMPLATE_DESC_CHARS);
+}
+
+/** Aggregate lab count, active PCs, and total chairs across a set of lab blueprints. */
+export function summarizeBlueprintSet(blueprints: readonly LabBlueprint[]): {
+  labCount: number;
+  totalPcs: number;
+  totalChairs: number;
+} {
+  let totalPcs = 0;
+  let totalChairs = 0;
+  for (const lab of blueprints) {
+    const s = summarizeLabBlueprint(lab);
+    totalPcs += s.activePcs;
+    totalChairs += s.totalChairs;
+  }
+  return { labCount: blueprints.length, totalPcs, totalChairs };
+}
+
+/** Parse and sanitize the lightweight seat-map template index stored in `kv`. */
+export function parseSeatMapTemplateIndex(raw: string | null | undefined): SeatMapTemplateMeta[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: SeatMapTemplateMeta[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      if (!isValidSeatMapTemplateId(id) || seen.has(id)) continue;
+      const name = sanitizeTemplateName(typeof obj.name === "string" ? obj.name : "");
+      if (!name) continue;
+      seen.add(id);
+      const description = sanitizeTemplateDescription(typeof obj.description === "string" ? obj.description : "");
+      const labCount = Math.max(0, Math.min(MAX_BLUEPRINT_LABS, Math.round(Number(obj.labCount) || 0)));
+      const totalPcs = Math.max(0, Math.round(Number(obj.totalPcs) || 0));
+      const totalChairs = Math.max(0, Math.round(Number(obj.totalChairs) || 0));
+      const updatedAt =
+        typeof obj.updatedAt === "string" && !Number.isNaN(Date.parse(obj.updatedAt))
+          ? obj.updatedAt
+          : new Date(0).toISOString();
+      out.push({ id, name, description, labCount, totalPcs, totalChairs, updatedAt });
+      if (out.length >= MAX_SEAT_MAP_TEMPLATES) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Build a starter 1-lab blueprint for a newly created reusable seat map template. */
+export function buildDefaultTemplateBlueprints(labName = "Lab 1"): LabBlueprint[] {
+  const cleanName = labName.trim().slice(0, 60) || "Lab 1";
+  const prefix = `${extractLabCode(cleanName)}-`;
+  return [
+    {
+      id: "lab-1",
+      name: cleanName,
+      mode: "grid",
+      rows: 4,
+      cols: 6,
+      seatPrefix: prefix,
+      floorPlanDataUrl: null,
+      seats: generateGridSeats(4, 6, prefix),
+    },
+  ];
+}
+

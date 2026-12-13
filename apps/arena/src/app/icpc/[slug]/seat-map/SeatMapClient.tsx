@@ -28,14 +28,18 @@ import {
   type LabBlueprint,
   type LabLayoutPreset,
   type SeatMapTeam,
+  type SeatMapTemplateMeta,
   type SeatNumberingDirection,
   type SeatNumberingScheme,
 } from "@/lib/icpc-seat-map";
 import { formatDeskLabel, formatSeatWithTeam } from "@/lib/icpc-ops-alerts";
+import { saveSeatMapTemplateAction } from "../../seat-maps/actions";
 import { claimBalloonAction, deliverBalloonAction } from "../balloons/actions";
 import {
+  applySeatMapTemplateToContestAction,
   assignTeamToSeatAction,
   bulkAssignSeatsAction,
+  saveContestMapAsTemplateAction,
   saveLabBlueprintsAction,
 } from "./actions";
 
@@ -176,26 +180,42 @@ async function resizeFloorPlanImage(file: File): Promise<string> {
 
 export function SeatMapClient({
   contest,
+  templateMode,
   currentUserId,
   canManage,
+  canManageGlobalTemplates = false,
   canRunBalloons,
   canManageBalloons,
   initialServerNowMs,
   initialBlueprints,
   initialTeams,
+  initialTemplates = [],
 }: {
   contest: { slug: string; title: string };
+  templateMode?: { id: string; name: string; description: string };
   currentUserId: string;
   canManage: boolean;
+  canManageGlobalTemplates?: boolean;
   canRunBalloons: boolean;
   canManageBalloons: boolean;
   initialServerNowMs: number;
   initialBlueprints: LabBlueprint[];
   initialTeams: SeatMapTeam[];
+  initialTemplates?: SeatMapTemplateMeta[];
 }) {
+  const isTemplateMode = Boolean(templateMode);
+  const [templateName, setTemplateName] = useState(templateMode?.name ?? "");
+  const [templateDescription, setTemplateDescription] = useState(templateMode?.description ?? "");
+  const [templates, setTemplates] = useState<SeatMapTemplateMeta[]>(initialTemplates);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(initialTemplates[0]?.id ?? "");
+  const [confirmApplyTemplate, setConfirmApplyTemplate] = useState(false);
+  const [saveAsTemplateOpen, setSaveAsTemplateOpen] = useState(false);
+  const [saveAsName, setSaveAsName] = useState("");
+  const [saveAsDesc, setSaveAsDesc] = useState("");
+
   const [blueprints, setBlueprints] = useState<LabBlueprint[]>(initialBlueprints);
   const [activeLabId, setActiveLabId] = useState<string>(initialBlueprints[0]?.id ?? "");
-  const [mode, setMode] = useState<"live" | "edit">("live");
+  const [mode, setMode] = useState<"live" | "edit">(isTemplateMode ? "edit" : "live");
   const [editToolMode, setEditToolMode] = useState<"layout" | "teams">("layout");
   const [brush, setBrush] = useState<LayoutBrush>("seat");
   const [defaultChairs, setDefaultChairs] = useState<number>(1);
@@ -256,6 +276,7 @@ export function SeatMapClient({
   );
 
   const loadLive = useCallback(async () => {
+    if (isTemplateMode || !contest.slug) return;
     const seq = ++pollSeqRef.current;
     pollAbortRef.current?.abort();
     const controller = new AbortController();
@@ -275,9 +296,10 @@ export function SeatMapClient({
     } catch {
       // ignore transient network errors
     }
-  }, [contest.slug]);
+  }, [contest.slug, isTemplateMode]);
 
   useEffect(() => {
+    if (isTemplateMode) return;
     let active = true;
     const schedule = (delayMs: number) => {
       if (!active) return;
@@ -297,7 +319,7 @@ export function SeatMapClient({
       pollAbortRef.current?.abort();
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     };
-  }, [loadLive]);
+  }, [loadLive, isTemplateMode]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -435,7 +457,10 @@ export function SeatMapClient({
 
   function addLab() {
     if (blueprints.length >= MAX_BLUEPRINT_LABS) {
-      setFlash({ kind: "err", text: `Maximum ${MAX_BLUEPRINT_LABS} labs per contest.` });
+      setFlash({
+        kind: "err",
+        text: `Maximum ${MAX_BLUEPRINT_LABS} labs per ${isTemplateMode ? "seat map" : "contest"}.`,
+      });
       return;
     }
     editVersionRef.current += 1;
@@ -487,7 +512,10 @@ export function SeatMapClient({
           : preset === "team-pods"
             ? "Team-of-3 Pods"
             : "Standard Grid";
-    setFlash({ kind: "ok", text: `Applied "${label}" layout — drag items to customize, then Save Blueprint.` });
+    setFlash({
+      kind: "ok",
+      text: `Applied "${label}" layout — drag items to customize, then ${isTemplateMode ? "Save Seat Map" : "Save Blueprint"}.`,
+    });
   }
 
   function handleApplyRenumber() {
@@ -502,7 +530,9 @@ export function SeatMapClient({
     );
     setFlash({
       kind: "ok",
-      text: `Renumbered PCs in ${activeLab.name} — click Save Blueprint to update seated teams automatically.`,
+      text: isTemplateMode
+        ? `Renumbered PCs in ${activeLab.name} — click Save Seat Map to keep changes.`
+        : `Renumbered PCs in ${activeLab.name} — click Save Blueprint to update seated teams automatically.`,
     });
   }
 
@@ -518,7 +548,9 @@ export function SeatMapClient({
 
   async function persistBlueprintsNow(): Promise<boolean> {
     const savedVersion = editVersionRef.current;
-    const res = await saveLabBlueprintsAction(contest.slug, blueprints);
+    const res = templateMode
+      ? await saveSeatMapTemplateAction(templateMode.id, templateName, templateDescription, blueprints)
+      : await saveLabBlueprintsAction(contest.slug, blueprints);
     if (res.ok) {
       if (editVersionRef.current === savedVersion) setDirty(false);
       return true;
@@ -532,11 +564,72 @@ export function SeatMapClient({
       try {
         const ok = await persistBlueprintsNow();
         if (ok) {
-          setFlash({ kind: "ok", text: "Lab blueprints saved." });
-          await loadLive();
+          setFlash({
+            kind: "ok",
+            text: templateMode ? `Seat map "${templateName.trim() || templateMode.name}" saved.` : "Lab blueprints saved.",
+          });
+          if (!templateMode) await loadLive();
         }
       } catch {
-        setFlash({ kind: "err", text: "Network error saving lab blueprints." });
+        setFlash({ kind: "err", text: "Network error saving seat map." });
+      }
+    });
+  }
+
+  function handleApplyTemplate() {
+    if (!selectedTemplateId || isTemplateMode || pending) return;
+    const startVersion = editVersionRef.current;
+    startTransition(async () => {
+      try {
+        const res = await applySeatMapTemplateToContestAction(contest.slug, selectedTemplateId);
+        if (!res.ok) {
+          setFlash({ kind: "err", text: res.error });
+          return;
+        }
+        if (editVersionRef.current === startVersion) {
+          editVersionRef.current += 1;
+          setBlueprints(res.blueprints);
+          setActiveLabId(res.blueprints[0]?.id ?? "");
+          setSelectedSeatId(null);
+          setDirty(false);
+        }
+        setConfirmApplyTemplate(false);
+        setFlash({ kind: "ok", text: res.message });
+        await loadLive();
+      } catch {
+        setFlash({ kind: "err", text: "Network error applying seat map template." });
+      }
+    });
+  }
+
+  function handleSaveAsTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    if (isTemplateMode) return;
+    const trimmed = saveAsName.trim();
+    if (!trimmed) {
+      setFlash({ kind: "err", text: "Enter a name for the reusable seat map." });
+      return;
+    }
+    startTransition(async () => {
+      try {
+        const res = await saveContestMapAsTemplateAction(
+          contest.slug,
+          trimmed,
+          saveAsDesc.trim(),
+          blueprints,
+        );
+        if (!res.ok) {
+          setFlash({ kind: "err", text: res.error });
+          return;
+        }
+        setTemplates((prev) => [res.meta, ...prev]);
+        setSelectedTemplateId(res.meta.id);
+        setSaveAsTemplateOpen(false);
+        setSaveAsName("");
+        setSaveAsDesc("");
+        setFlash({ kind: "ok", text: res.message });
+      } catch {
+        setFlash({ kind: "err", text: "Network error saving seat map template." });
       }
     });
   }
@@ -880,15 +973,19 @@ export function SeatMapClient({
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
       {/* Calm Ops Header */}
-      <header className="space-y-2 border-b-2 border-line/30 pb-3">
+      <header className="space-y-3 border-b-2 border-line/30 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">
-              {contest.title} · Physical Seating &amp; Runner Map
+              {isTemplateMode
+                ? "ICPC Reusable Seat Map · Pre-Contest Lab Configuration"
+                : `${contest.title} · Physical Seating & Runner Map`}
             </p>
-            <h1 className="font-pixel text-base text-title sm:text-lg">VISUAL LAB SEAT MAP</h1>
+            <h1 className="font-pixel text-base text-title sm:text-lg">
+              {isTemplateMode ? (templateName.trim() || "CONFIGURE SEAT MAP") : "VISUAL LAB SEAT MAP"}
+            </h1>
           </div>
-          {canManage && (
+          {!isTemplateMode && canManage && (
             <div className="inline-flex border-2 border-line font-mono text-xs">
               <button
                 type="button"
@@ -913,36 +1010,91 @@ export function SeatMapClient({
             </div>
           )}
         </div>
-        <nav aria-label="Contest operations" className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink/65">
-          {canRunBalloons && (
-            <>
-              <Link
-                href={`/icpc/${encodeURIComponent(contest.slug)}/balloons`}
-                className="hover:text-ink hover:underline"
-              >
-                Balloon Queue
+
+        {isTemplateMode ? (
+          <div className="space-y-2.5">
+            <nav aria-label="Seat map templates" className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink/65">
+              <Link href="/icpc?tab=seat-maps" className="hover:text-ink hover:underline">
+                ← All Reusable Seat Maps
               </Link>
               <span aria-hidden="true">·</span>
-            </>
-          )}
-          <Link
-            href={`/icpc/${encodeURIComponent(contest.slug)}/print-queue`}
-            className="hover:text-ink hover:underline"
-          >
-            Print Queue
-          </Link>
-          {canManage && (
-            <>
-              <span aria-hidden="true">·</span>
-              <Link
-                href={`/icpc/${encodeURIComponent(contest.slug)}/admin`}
-                className="hover:text-ink hover:underline"
-              >
-                Admin Studio
+              <Link href="/icpc" className="hover:text-ink hover:underline">
+                ICPC Contests
               </Link>
-            </>
-          )}
-        </nav>
+            </nav>
+            <div className="grid gap-3 sm:grid-cols-2 border border-line/30 bg-panel/70 p-3 font-mono text-xs">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-bold uppercase text-ink/70">Seat Map Name</span>
+                <input
+                  type="text"
+                  value={templateName}
+                  maxLength={80}
+                  onChange={(e) => {
+                    editVersionRef.current += 1;
+                    setTemplateName(e.target.value);
+                    setDirty(true);
+                  }}
+                  placeholder="e.g. PSUT CS Labs (301 + 302)"
+                  className="w-full border border-line/60 bg-surface px-2.5 py-1.5 text-xs text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-bold uppercase text-ink/70">Notes / Description (optional)</span>
+                <input
+                  type="text"
+                  value={templateDescription}
+                  maxLength={240}
+                  onChange={(e) => {
+                    editVersionRef.current += 1;
+                    setTemplateDescription(e.target.value);
+                    setDirty(true);
+                  }}
+                  placeholder="e.g. Spaced seating for 3-member teams"
+                  className="w-full border border-line/60 bg-surface px-2.5 py-1.5 text-xs text-ink"
+                />
+              </label>
+            </div>
+          </div>
+        ) : (
+          <nav aria-label="Contest operations" className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink/65">
+            {canRunBalloons && (
+              <>
+                <Link
+                  href={`/icpc/${encodeURIComponent(contest.slug)}/balloons`}
+                  className="hover:text-ink hover:underline"
+                >
+                  Balloon Queue
+                </Link>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
+            <Link
+              href={`/icpc/${encodeURIComponent(contest.slug)}/print-queue`}
+              className="hover:text-ink hover:underline"
+            >
+              Print Queue
+            </Link>
+            {canManage && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Link
+                  href={`/icpc/${encodeURIComponent(contest.slug)}/admin`}
+                  className="hover:text-ink hover:underline"
+                >
+                  Admin Studio
+                </Link>
+                {canManageGlobalTemplates && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <Link href="/icpc?tab=seat-maps" className="hover:text-ink hover:underline">
+                      Seat Map Templates
+                    </Link>
+                  </>
+                )}
+              </>
+            )}
+          </nav>
+        )}
       </header>
 
       {/* Lab Tabs */}
@@ -983,15 +1135,19 @@ export function SeatMapClient({
               {activeLabSummary.blockedPcs > 0 && ` · 🚫 ${activeLabSummary.blockedPcs} buffer`}
             </span>
           )}
-          <span>
-            <span className="inline-block h-2 w-2 rounded-full bg-emerald-500 mr-1" />
-            Online
-          </span>
-          <span>
-            <span className="inline-block h-2 w-2 rounded-full bg-amber-400 mr-1" />
-            Checked in
-          </span>
-          <span>🎈 {totalPendingBalloonsInLab} pending</span>
+          {!isTemplateMode && (
+            <>
+              <span>
+                <span className="inline-block h-2 w-2 rounded-full bg-emerald-500 mr-1" />
+                Online
+              </span>
+              <span>
+                <span className="inline-block h-2 w-2 rounded-full bg-amber-400 mr-1" />
+                Checked in
+              </span>
+              <span>🎈 {totalPendingBalloonsInLab} pending</span>
+            </>
+          )}
           {mode === "edit" && canManage && (
             <button
               type="button"
@@ -999,7 +1155,7 @@ export function SeatMapClient({
               onClick={handleSaveBlueprints}
               className="btn btn-primary text-xs disabled:opacity-45"
             >
-              {dirty ? "💾 SAVE BLUEPRINT*" : "✓ SAVED"}
+              {dirty ? (isTemplateMode ? "💾 SAVE SEAT MAP*" : "💾 SAVE BLUEPRINT*") : "✓ SAVED"}
             </button>
           )}
         </div>
@@ -1017,6 +1173,126 @@ export function SeatMapClient({
           <button type="button" onClick={() => setFlash(null)} className="opacity-70 hover:opacity-100">
             ✕
           </button>
+        </div>
+      )}
+
+      {/* Contest Template Attach / Save-as-Template Bar */}
+      {!isTemplateMode && mode === "edit" && canManage && (
+        <div className="space-y-3 border-2 border-line/50 bg-panel/80 px-4 py-3 font-mono text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-ink/75">📥 Attach Seat Map Template:</span>
+              {templates.length > 0 ? (
+                <>
+                  <select
+                    value={selectedTemplateId}
+                    onChange={(e) => {
+                      setSelectedTemplateId(e.target.value);
+                      setConfirmApplyTemplate(false);
+                    }}
+                    className="border border-line/60 bg-surface px-2.5 py-1 text-xs text-ink"
+                  >
+                    {templates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name} ({tpl.labCount} {tpl.labCount === 1 ? "lab" : "labs"} · {tpl.totalPcs} PCs)
+                      </option>
+                    ))}
+                  </select>
+                  {confirmApplyTemplate ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={handleApplyTemplate}
+                        className="border-2 border-acm bg-acm px-2.5 py-1 text-xs font-bold text-paper"
+                      >
+                        CONFIRM REPLACE LAYOUT
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() => setConfirmApplyTemplate(false)}
+                        className="text-xs text-ink/70 underline"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={pending || !selectedTemplateId}
+                      onClick={() => setConfirmApplyTemplate(true)}
+                      className="btn btn-ghost text-xs"
+                    >
+                      LOAD TEMPLATE
+                    </button>
+                  )}
+                </>
+              ) : (
+                <span className="text-ink/60">
+                  No saved templates yet.{" "}
+                  {canManageGlobalTemplates && (
+                    <Link href="/icpc?tab=seat-maps" className="underline text-ink">
+                      Create one in Seat Maps →
+                    </Link>
+                  )}
+                </span>
+              )}
+            </div>
+
+            {canManageGlobalTemplates && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSaveAsTemplateOpen((v) => !v);
+                  if (!saveAsName) setSaveAsName(`${contest.title} Map`.slice(0, 80));
+                }}
+                className="btn btn-ghost text-xs"
+              >
+                {saveAsTemplateOpen ? "✕ Close" : "💾 Save Current Map as Template"}
+              </button>
+            )}
+          </div>
+
+          {confirmApplyTemplate && (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              ⚠ Loading a template replaces this contest&apos;s current lab layout (existing teams remain in the contest and match any seats with the same lab &amp; seat label).
+            </p>
+          )}
+
+          {saveAsTemplateOpen && canManageGlobalTemplates && (
+            <form
+              onSubmit={handleSaveAsTemplate}
+              className="flex flex-wrap items-end gap-2 border-t border-line/20 pt-2.5"
+            >
+              <label className="flex-1 min-w-48 space-y-1">
+                <span className="block text-[11px] text-ink/70">Template Name</span>
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={saveAsName}
+                  onChange={(e) => setSaveAsName(e.target.value)}
+                  placeholder="e.g. PSUT CS Labs (301 + 302)"
+                  className="w-full border border-line/60 bg-surface px-2.5 py-1 text-xs text-ink"
+                />
+              </label>
+              <label className="flex-1 min-w-48 space-y-1">
+                <span className="block text-[11px] text-ink/70">Description (optional)</span>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={saveAsDesc}
+                  onChange={(e) => setSaveAsDesc(e.target.value)}
+                  placeholder="Optional notes"
+                  className="w-full border border-line/60 bg-surface px-2.5 py-1 text-xs text-ink"
+                />
+              </label>
+              <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                {pending ? "SAVING…" : "SAVE TEMPLATE"}
+              </button>
+            </form>
+          )}
         </div>
       )}
 
@@ -1054,53 +1330,59 @@ export function SeatMapClient({
                 </button>
               </div>
 
-              <div className="inline-flex border border-acm/70">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditToolMode("layout");
-                    setSelectedTeamForTap(null);
-                  }}
-                  className={`px-2.5 py-1 ${
-                    editToolMode === "layout" ? "bg-acm text-paper font-bold" : "bg-surface text-ink"
-                  }`}
-                >
-                  🧱 MOVE &amp; BUILD
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditToolMode("teams");
-                    setPlacingPinMode(false);
-                  }}
-                  className={`px-2.5 py-1 ${
-                    editToolMode === "teams" ? "bg-acm text-paper font-bold" : "bg-surface text-ink"
-                  }`}
-                >
-                  👥 SEAT TEAMS
-                </button>
-              </div>
+              {!isTemplateMode && (
+                <div className="inline-flex border border-acm/70">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditToolMode("layout");
+                      setSelectedTeamForTap(null);
+                    }}
+                    className={`px-2.5 py-1 ${
+                      editToolMode === "layout" ? "bg-acm text-paper font-bold" : "bg-surface text-ink"
+                    }`}
+                  >
+                    🧱 MOVE &amp; BUILD
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditToolMode("teams");
+                      setPlacingPinMode(false);
+                    }}
+                    className={`px-2.5 py-1 ${
+                      editToolMode === "teams" ? "bg-acm text-paper font-bold" : "bg-surface text-ink"
+                    }`}
+                  >
+                    👥 SEAT TEAMS
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => handleAutoFill(false)}
-                className="btn btn-ghost text-xs"
-                title="Fill every open active (non-blocked) PC"
-              >
-                ⚡ AUTO-FILL ALL
-              </button>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => handleAutoFill(true)}
-                className="btn btn-ghost text-xs"
-                title="Skip adjacent PCs so teams do not sit right next to each other"
-              >
-                ↔ AUTO-FILL SPACED
-              </button>
+              {!isTemplateMode && (
+                <>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => handleAutoFill(false)}
+                    className="btn btn-ghost text-xs"
+                    title="Fill every open active (non-blocked) PC"
+                  >
+                    ⚡ AUTO-FILL ALL
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => handleAutoFill(true)}
+                    className="btn btn-ghost text-xs"
+                    title="Skip adjacent PCs so teams do not sit right next to each other"
+                  >
+                    ↔ AUTO-FILL SPACED
+                  </button>
+                </>
+              )}
               {blueprints.length > 1 && (
                 <button
                   type="button"
@@ -2420,17 +2702,30 @@ export function SeatMapClient({
                           </Link>
                         )}
                       </div>
-                    ) : (
+                    ) : !isTemplateMode ? (
                       <p className="text-ink/60">Seat is currently empty.</p>
-                    )}
+                    ) : null}
                   </>
                 )}
               </div>
             )}
           </div>
 
+          {isTemplateMode && (
+            <div className="border-2 border-line/60 bg-panel p-4 space-y-2 font-mono text-xs text-ink/75">
+              <p className="font-pixel text-[10px] text-title">USING THIS SEAT MAP</p>
+              <p className="leading-relaxed">
+                Save your layout here, then select this template when creating a new ICPC contest on{" "}
+                <Link href="/icpc" className="underline text-ink">
+                  /icpc
+                </Link>{" "}
+                — or click <strong>LOAD TEMPLATE</strong> inside any existing contest&apos;s Seat Map to attach it and seat teams.
+              </p>
+            </div>
+          )}
+
           {/* Unseated Teams Drawer (Edit Mode) */}
-          {mode === "edit" && canManage && (
+          {!isTemplateMode && mode === "edit" && canManage && (
             <div className="border-2 border-line bg-panel p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-pixel text-xs text-title">

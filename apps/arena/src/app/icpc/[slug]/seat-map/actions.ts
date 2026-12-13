@@ -12,7 +12,9 @@ import {
   parseLabBlueprints,
   validateLabBlueprints,
   type LabBlueprint,
+  type SeatMapTemplateMeta,
 } from "@/lib/icpc-seat-map";
+import { copyTemplateToContest, saveSeatMapTemplate } from "@/lib/icpc-seat-map-store";
 import { getKv, setKv } from "@/lib/kv";
 
 type SeatMapActionResult = { ok: true; message: string } | { ok: false; error: string };
@@ -250,3 +252,61 @@ export async function bulkAssignSeatsAction(
   revalidatePath(`/icpc/${slug}/balloons`);
   return { ok: true, message: `Auto-seated ${applied} team${applied === 1 ? "" : "s"}.` };
 }
+
+/** Attach/copy a reusable seat map template onto this contest (overwrites the contest's blueprint). */
+export async function applySeatMapTemplateToContestAction(
+  slug: string,
+  templateId: string,
+): Promise<
+  | { ok: true; message: string; blueprints: LabBlueprint[] }
+  | { ok: false; error: string }
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const res = await copyTemplateToContest(templateId, contest.id);
+  if (!res.ok) return res;
+
+  revalidatePath(`/icpc/${slug}/seat-map`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/balloons`);
+  return {
+    ok: true,
+    message: `Applied seat map "${res.meta.name}" (${res.meta.labCount} lab${res.meta.labCount === 1 ? "" : "s"}, ${res.meta.totalPcs} PCs).`,
+    blueprints: res.blueprints,
+  };
+}
+
+/** Save this contest's current seat map blueprints into the reusable template library. */
+export async function saveContestMapAsTemplateAction(
+  slug: string,
+  name: string,
+  description: string,
+  blueprints: LabBlueprint[],
+): Promise<
+  | { ok: true; message: string; meta: SeatMapTemplateMeta }
+  | { ok: false; error: string }
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return { ok: false, error: "You need global icpc.manage permission to save reusable seat map templates." };
+  }
+
+  const saved = await saveSeatMapTemplate({ name, description, blueprints });
+  if (!saved.ok) return saved;
+
+  revalidatePath("/icpc");
+  revalidatePath(`/icpc/${slug}/seat-map`);
+  return {
+    ok: true,
+    message: `Saved "${saved.meta.name}" to reusable Seat Maps.`,
+    meta: saved.meta,
+  };
+}
+

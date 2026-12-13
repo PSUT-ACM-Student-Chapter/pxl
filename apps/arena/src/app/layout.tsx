@@ -197,6 +197,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     formsManager: policy.can("forms.manage"),
     contestModeManager,
     icpcStaff,
+    icpcManager: Boolean(policy.isSuper || policy.can("icpc.manage")),
     judgeAccess,
     activeContestModes: contestModeManager ? activeContestModes : 0,
     gifts,

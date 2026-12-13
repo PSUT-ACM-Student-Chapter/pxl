@@ -21,6 +21,7 @@ export type Viewer = {
   formsManager?: boolean;
   contestModeManager?: boolean;
   icpcStaff?: boolean;
+  icpcManager?: boolean;
   judgeAccess?: boolean;
   activeContestModes?: number;
   gifts: { show: boolean; open: boolean; daysLeft: number };
@@ -236,6 +237,9 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     ...(v.coaching.manager && featOn(v, "coaching") ? tab("/coach/manage", "Coaching manager", MANAGE_TABS) : []),
     ...(v.coaching.hasCoach && v.handle && featOn(v, "coaching") ? pairTabs(v.handle, "My plan", true) : []),
     ...(featOn(v, "coaching") ? v.coaching.trainees.flatMap((h) => pairTabs(h, `Trainee: ${h}`, false)) : []),
+    ...(v.icpcManager
+      ? [{ href: "/icpc?tab=seat-maps", label: `ICPC Contests · ${ICPC_TABS.seatMaps.label}`, hint: ICPC_TABS.seatMaps.hint }]
+      : []),
     ...(v.judgeAccess
       ? [{ href: "/icpc?tab=domjudge", label: `ICPC Contests · ${ICPC_TABS.domjudge.label}`, hint: ICPC_TABS.domjudge.hint }]
       : []),

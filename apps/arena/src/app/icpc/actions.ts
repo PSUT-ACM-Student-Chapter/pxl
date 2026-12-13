@@ -62,10 +62,12 @@ import { getKv, setKv } from "@/lib/kv";
 import { setContestLockdown } from "@/lib/contest-lockdown";
 import {
   getActiveBlueprintSeats,
+  isValidSeatMapTemplateId,
   labBlueprintsKvKey,
   normalizeSeatKey,
   parseLabBlueprints,
 } from "@/lib/icpc-seat-map";
+import { copyTemplateToContest } from "@/lib/icpc-seat-map-store";
 import { saveIcpcExportPolicy } from "@/lib/icpc-export-access";
 import { normalizeEmailList, type IcpcExportPolicy } from "@/lib/icpc-export-formats";
 import {
@@ -128,6 +130,8 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const judgingMode = formData.get("judgingMode") === "auto_manual" ? "auto_manual" : "auto";
   const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
   const showSubmissionDetails = formData.get("showSubmissionDetails") === "on";
+  const rawSeatMapTemplateId = String(formData.get("seatMapTemplateId") ?? "").trim();
+  const seatMapTemplateId = isValidSeatMapTemplateId(rawSeatMapTemplateId) ? rawSeatMapTemplateId : null;
 
   if (!title || !slug) return { ok: false, error: "Title and valid slug are required." };
   const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
@@ -184,29 +188,50 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     }
   }
 
+  let createdId: string | undefined;
   try {
-    await db.insert(icpcContests).values({
-      slug,
-      shortCode,
-      title,
-      description,
-      domjudgeContestId,
-      projectorKey: randomBytes(24).toString("base64url"),
-      startsAt,
-      endsAt,
-      freezeMinutesBeforeEnd,
-      idePolicy,
-      judgingMode,
-      blockPostAcSubmissions,
-      showSubmissionDetails,
-      createdBy: user.id,
-    });
-    invalidateIcpcCache();
-    revalidatePath("/icpc");
-    return { ok: true, message: `Contest created.${djNote}`, data: { slug } };
+    const [created] = await db
+      .insert(icpcContests)
+      .values({
+        slug,
+        shortCode,
+        title,
+        description,
+        domjudgeContestId,
+        projectorKey: randomBytes(24).toString("base64url"),
+        startsAt,
+        endsAt,
+        freezeMinutesBeforeEnd,
+        idePolicy,
+        judgingMode,
+        blockPostAcSubmissions,
+        showSubmissionDetails,
+        createdBy: user.id,
+      })
+      .returning({ id: icpcContests.id });
+    createdId = created?.id;
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Could not create contest (slug or short code may already exist)." };
   }
+
+  let mapNote = "";
+  if (createdId && seatMapTemplateId) {
+    try {
+      const attached = await copyTemplateToContest(seatMapTemplateId, createdId);
+      if (attached.ok) {
+        mapNote = ` Attached seat map "${attached.meta.name}".`;
+      } else {
+        mapNote = " (Selected seat map template could not be attached — you can load one from the Seat Map page.)";
+      }
+    } catch (err) {
+      console.error("[icpc] attach seat map template failed:", err);
+      mapNote = " (Selected seat map template could not be attached — you can load one from the Seat Map page.)";
+    }
+  }
+
+  invalidateIcpcCache();
+  revalidatePath("/icpc");
+  return { ok: true, message: `Contest created.${djNote}${mapNote}`, data: { slug } };
 }
 
 export async function createDomjudgeContestAction(

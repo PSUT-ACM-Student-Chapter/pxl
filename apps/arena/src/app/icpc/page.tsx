@@ -5,9 +5,11 @@ import { ICPC_TABS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
 import { currentUser } from "@/lib/auth";
 import { hasIcpcPermission, listIcpcContests } from "@/lib/icpc";
+import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
 import { currentPolicy } from "@/lib/policy";
 import { CreateContestForm } from "./CreateContestForm";
 import { DomjudgeTab } from "./DomjudgeTab";
+import { SeatMapsTab } from "./SeatMapsTab";
 
 export const metadata: Metadata = { title: "ICPC Contests · PXL Arena" };
 
@@ -29,11 +31,19 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
   const canManage = await hasIcpcPermission(user, "icpc.manage");
   const canManagePolicy = policy.can("policy.manage");
   const canAccessDomjudge = policy.can("judge.access") || canManagePolicy;
+  const seatMapTemplates = canManage ? await listSeatMapTemplates() : [];
 
   const str = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
-  const tab = canAccessDomjudge && str(sp.tab) === "domjudge" ? "domjudge" : "contests";
+  const rawTab = str(sp.tab);
+  const tab =
+    canAccessDomjudge && rawTab === "domjudge"
+      ? "domjudge"
+      : canManage && rawTab === "seat-maps"
+        ? "seat-maps"
+        : "contests";
   const err = str(sp.err) || undefined;
   const contests = canManage ? allContests : allContests.filter((c) => c.status !== "draft");
+  const showTabs = canManage || canAccessDomjudge;
 
   return (
     <div className="space-y-8">
@@ -46,10 +56,12 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
               &gt; hosted ICPC-style team contests backed by DOMjudge, PXL IDE, and live balloon queues.
             </p>
           </div>
-          {canManage && tab === "contests" && <CreateContestForm />}
+          {canManage && tab === "contests" && (
+            <CreateContestForm seatMapTemplates={seatMapTemplates} />
+          )}
         </div>
 
-        {canAccessDomjudge && (
+        {showTabs && (
           <Tabs
             label="ICPC platform tabs"
             tabs={[
@@ -59,12 +71,26 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
                 label: ICPC_TABS.contests.label,
                 current: tab === "contests",
               },
-              {
-                href: "/icpc?tab=domjudge",
-                icon: ICPC_TABS.domjudge.icon,
-                label: ICPC_TABS.domjudge.label,
-                current: tab === "domjudge",
-              },
+              ...(canManage
+                ? [
+                    {
+                      href: "/icpc?tab=seat-maps",
+                      icon: ICPC_TABS.seatMaps.icon,
+                      label: `${ICPC_TABS.seatMaps.label}${seatMapTemplates.length > 0 ? ` (${seatMapTemplates.length})` : ""}`,
+                      current: tab === "seat-maps",
+                    },
+                  ]
+                : []),
+              ...(canAccessDomjudge
+                ? [
+                    {
+                      href: "/icpc?tab=domjudge",
+                      icon: ICPC_TABS.domjudge.icon,
+                      label: ICPC_TABS.domjudge.label,
+                      current: tab === "domjudge",
+                    },
+                  ]
+                : []),
             ]}
           />
         )}
@@ -72,6 +98,8 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
 
       {tab === "domjudge" ? (
         <DomjudgeTab canManagePolicy={canManagePolicy} err={err} />
+      ) : tab === "seat-maps" ? (
+        <SeatMapsTab templates={seatMapTemplates} />
       ) : contests.length === 0 ? (
         <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
           <p className="font-pixel text-sm text-title">NO ICPC CONTESTS YET</p>
