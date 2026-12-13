@@ -78,6 +78,7 @@ jobs:
           cache_scope: ide
           build_args: |
             NEXT_PUBLIC_RUN_URL=https://arena.psutacm.com/api/ide/public-run
+            NEXT_PUBLIC_CF_BEACON_TOKEN=${{ vars.NEXT_PUBLIC_CF_BEACON_TOKEN }}
 
       - name: Trigger Coolify deploy
         id: trigger

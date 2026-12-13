@@ -10,12 +10,12 @@ const PYODIDE_ORIGIN = "https://cdn.jsdelivr.net";
 
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' ${PYODIDE_ORIGIN}${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
+  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' ${PYODIDE_ORIGIN} https://static.cloudflareinsights.com${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
   "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  `connect-src 'self' ${process.env.NODE_ENV === "development" ? "ws: " : ""}wss: ${RUN_ORIGIN} ${PYODIDE_ORIGIN}`,
+  `connect-src 'self' ${process.env.NODE_ENV === "development" ? "ws: " : ""}wss: ${RUN_ORIGIN} ${PYODIDE_ORIGIN} https://cloudflareinsights.com`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",

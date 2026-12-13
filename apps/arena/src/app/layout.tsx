@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Gochi_Hand, IBM_Plex_Mono, IBM_Plex_Sans, Press_Start_2P, VT323 } from "next/font/google";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { Suspense } from "react";
 import { sql } from "drizzle-orm";
@@ -123,7 +124,10 @@ const TOURNAMENT_TONE: Record<string, string> = {
   champion: "bg-phosphor",
 };
 
+const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
+
 export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const nonce = CF_BEACON_TOKEN ? ((await headers()).get("x-nonce") ?? undefined) : undefined;
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
@@ -447,6 +451,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
         {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
         <PxlTour context={tourContext} />
+        {CF_BEACON_TOKEN && (
+          <script
+            defer
+            nonce={nonce}
+            src="https://static.cloudflareinsights.com/beacon.min.js"
+            data-cf-beacon={JSON.stringify({ token: CF_BEACON_TOKEN })}
+          />
+        )}
       </body>
     </html>
   );
