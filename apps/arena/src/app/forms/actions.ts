@@ -22,6 +22,7 @@ import {
 } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { currentUser, requireUser } from "@/lib/auth";
+import { trackServer } from "@/lib/posthog-server";
 import { setArenaUndoToast } from "@/lib/undo-toast";
 import {
   buildFormedTeamBody,
@@ -978,6 +979,20 @@ export async function submitFormResponseAction(
   });
 
   if (!txResult.ok) return txResult;
+
+  if (!isEdit && user) {
+    trackServer(
+      user.id,
+      "form_submitted",
+      {
+        form_slug: form.slug,
+        category: form.category,
+        signed_in: true,
+        has_team_finder: Boolean(form.schema.teamFinder?.enabled),
+      },
+      { isTestAccount: Boolean(user.testExpiresAt) },
+    );
+  }
 
   revalidatePath("/", "layout");
   revalidatePath("/forms");

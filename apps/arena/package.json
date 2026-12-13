@@ -20,6 +20,7 @@
     "next": "16.5.0",
     "postgres": "^3.4.9",
     "posthog-js": "^1.458.3",
+    "posthog-node": "^6.9.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "server-only": "^0.0.1",

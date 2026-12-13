@@ -391,7 +391,7 @@ export default async function FormViewPage({
                 {form.confirmationMessage?.trim() || "You have already submitted a response for this form."}
               </p>
 
-              <ArenaPromoCard viewer={user ? { handle: user.cfHandle } : null} />
+              <ArenaPromoCard viewer={user ? { handle: user.cfHandle } : null} formSlug={form.slug} />
 
               <div className="space-y-2 border-t-2 border-ink/15 pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">

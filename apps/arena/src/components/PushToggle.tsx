@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { showUndoToast } from "./UndoToast";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -88,6 +89,7 @@ export function PushToggle({
     try {
       const perm = await Notification.requestPermission();
       if (perm !== "granted") {
+        captureArenaEvent("web_push_prompt_result", { result: perm === "denied" ? "denied" : "dismissed" });
         broadcastState(perm === "denied" ? "denied" : "off");
         setMsg("Permission was not granted.");
         return false;
@@ -108,6 +110,7 @@ export function PushToggle({
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || "Could not save push subscription.");
       }
+      captureArenaEvent("web_push_prompt_result", { result: "granted", $set: { has_web_push: true } });
       broadcastState("on");
       setMsg("Enabled on this device. You'll receive alerts even when the browser is closed.");
       return true;
@@ -134,6 +137,7 @@ export function PushToggle({
         if (!res.ok) throw new Error("Couldn't remove subscription from server.");
         await sub.unsubscribe();
       }
+      captureArenaEvent("web_push_disabled", { $set: { has_web_push: false } });
       broadcastState("off");
       setMsg("Disabled on this device.");
       showUndoToast({

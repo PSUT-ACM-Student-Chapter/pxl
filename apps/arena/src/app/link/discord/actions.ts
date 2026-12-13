@@ -8,6 +8,7 @@ import { requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
 import { readLinkToken } from "@/lib/discord-bot";
 import { recordNotificationEvent } from "@/lib/notify";
+import { trackServer } from "@/lib/posthog-server";
 import { claimTleFor } from "@/lib/tle-legacy";
 import { onMemberWrappedProfileChanged } from "@/lib/wrapped";
 
@@ -25,6 +26,7 @@ export async function linkDiscord(form: FormData) {
   // Points from the old TLE bot, if this Discord account had any.
   await claimTleFor(me.id).catch((e) => console.error("tle claim failed", e));
   await recordNotificationEvent(me.id, "discord_linked", "bot");
+  trackServer(me.id, "discord_linked", { source: "bot" }, { $set: { has_discord: true } });
   bustTag("analytics");
   after(async () => {
     try {

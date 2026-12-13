@@ -14,6 +14,7 @@ import { encrypt } from "@/lib/crypto";
 import { evaluateBadges } from "@/lib/badges";
 import { getUserNotifyContext, recordNotificationEvent, sanitizeNotifySource, updateUserNotifyPrefs } from "@/lib/notify";
 import { type NotifyCategory, visibleCategoriesForRoles } from "@/lib/notify-rules";
+import { trackServer } from "@/lib/posthog-server";
 import { importMember } from "@/lib/sync";
 import { confirmHandleCheck, startHandleCheck } from "@/lib/verify";
 import { onMemberWrappedProfileChanged, syncNewMemberIntoWrapped } from "@/lib/wrapped";
@@ -22,14 +23,20 @@ export type FormState = { error?: string; ok?: string } | undefined;
 
 export async function startCheck(_prev: FormState, form: FormData): Promise<FormState> {
   const user = await requireUser();
-  const res = await startHandleCheck(user.id, String(form.get("handle") ?? ""));
+  const res = await startHandleCheck(user.id, String(form.get("handle") ?? ""), {
+    isTestAccount: Boolean(user.testExpiresAt),
+    isRelink: Boolean(user.cfHandle),
+  });
   revalidatePath("/me");
   return res.ok ? undefined : { error: res.error };
 }
 
 export async function confirmCheck(): Promise<FormState> {
   const user = await requireUser();
-  const res = await confirmHandleCheck(user.id);
+  const res = await confirmHandleCheck(user.id, {
+    isTestAccount: Boolean(user.testExpiresAt),
+    isRelink: Boolean(user.cfHandle),
+  });
   if (!res.ok) return { error: res.error };
   bustTag("boards");
   // Importing a long Codeforces history can take a few seconds: do it after responding.
@@ -66,6 +73,14 @@ export async function saveSettings(_prev: FormState, form: FormData): Promise<Fo
   const parsed = settingsSchema.safeParse({ batch: String(form.get("batch") ?? ""), hidden: form.get("hidden") === "on" });
   if (!parsed.success) return { error: "Pick your batch (the year you joined PSUT)." };
   await db.update(users).set({ batch: parsed.data.batch, hidden: parsed.data.hidden }).where(eq(users.id, user.id));
+  if (user.batch !== parsed.data.batch) {
+    trackServer(
+      user.id,
+      "batch_selected",
+      { batch: parsed.data.batch, is_first_time: user.batch == null },
+      { isTestAccount: Boolean(user.testExpiresAt), $set: { batch: parsed.data.batch } },
+    );
+  }
   bustTag("boards");
   after(async () => {
     try {
@@ -165,12 +180,27 @@ export async function saveNotificationPrefs(_prev: FormState, form: FormData): P
     ),
   ];
 
+  const source = sanitizeNotifySource(String(form.get("source") ?? ""), "me");
   await updateUserNotifyPrefs(user.id, {
     categories,
     mutedTracks,
     discordFallbackToEmail: form.get("discordFallbackToEmail") === "on",
   });
-  await recordNotificationEvent(user.id, "prefs_updated", sanitizeNotifySource(String(form.get("source") ?? ""), "me"));
+  await recordNotificationEvent(user.id, "prefs_updated", source);
+  const disabledEmail = visible.filter((cat) => categories[cat]?.email === false);
+  const disabledDiscord = visible.filter((cat) => categories[cat]?.discord === false);
+  trackServer(
+    user.id,
+    "notification_prefs_updated",
+    {
+      source,
+      disabled_email_categories: disabledEmail,
+      disabled_discord_categories: disabledDiscord,
+      muted_tracks_count: mutedTracks.length,
+      discord_fallback_to_email: form.get("discordFallbackToEmail") === "on",
+    },
+    { isTestAccount: Boolean(user.testExpiresAt) },
+  );
   revalidatePath("/me");
   return { ok: "Notification preferences saved." };
 }

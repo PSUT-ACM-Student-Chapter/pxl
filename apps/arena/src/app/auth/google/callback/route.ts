@@ -2,6 +2,7 @@ import { admit, startSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { finishGoogleLogin } from "@/lib/google";
 import { attachRedemptionUser, redeemInviteForEmail } from "@/lib/invites";
+import { trackServer } from "@/lib/posthog-server";
 import { loginHref } from "@/lib/safe-next";
 
 export async function GET(request: Request) {
@@ -28,6 +29,21 @@ export async function GET(request: Request) {
     await attachRedemptionUser(redeemedInviteId, identity.email, result.user.id);
   }
   await startSession(result.user);
+  const isTestAccount = Boolean(result.user.testExpiresAt);
+  if (result.isNew) {
+    trackServer(
+      result.user.id,
+      "account_created",
+      { kind: result.user.kind, from_invite: Boolean(redeemedInviteId) },
+      { isTestAccount, $set: { kind: result.user.kind, is_verified: false, has_discord: false } },
+    );
+  }
+  trackServer(
+    result.user.id,
+    "account_signed_in",
+    { provider: "google", is_verified: Boolean(result.user.cfHandle), is_new: result.isNew },
+    { isTestAccount },
+  );
   const destination = identity.next ?? (result.user.cfHandle ? "/" : "/me");
   return Response.redirect(new URL(destination, base), 303);
 }

@@ -171,6 +171,133 @@ const DASHBOARDS = [
       },
     ],
   },
+  {
+    name: "PXL · Arena Onboarding & Activation",
+    description: "Signup to Codeforces verification funnel, verification failures, Discord linking, and first post-onboarding actions.",
+    tags: ["pxl", "arena", "onboarding"],
+    insights: [
+      {
+        name: "Onboarding Funnel (Account → CF Verify → Discord → First Action)",
+        query: {
+          kind: "InsightVizNode",
+          source: {
+            kind: "FunnelsQuery",
+            dateRange: { date_from: "-30d" },
+            series: [
+              { kind: "EventsNode", event: "account_created", name: "Account Created" },
+              { kind: "EventsNode", event: "handle_verification_started", name: "CF Check Started" },
+              { kind: "EventsNode", event: "handle_verification_succeeded", name: "CF Verified" },
+              { kind: "EventsNode", event: "first_post_onboarding_action", name: "First Arena Action" },
+            ],
+            funnelsFilter: { funnelWindowInterval: 14, funnelWindowIntervalUnit: "day" },
+          },
+        },
+      },
+      {
+        name: "CF Verification Failures by Reason",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "handle_verification_failed", name: "Failed Checks", math: "total" }],
+          breakdown: "reason",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "First Action After Onboarding",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "first_post_onboarding_action", name: "New Members", math: "dau" }],
+          breakdown: "action",
+          display: "ActionsTable",
+        }),
+      },
+      {
+        name: "Discord Links by Source",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "discord_linked", name: "Discord Linked", math: "total" }],
+          breakdown: "source",
+          display: "ActionsPie",
+        }),
+      },
+    ],
+  },
+  {
+    name: "PXL · Arena Notifications & Reminders",
+    description: "Bell opens vs clicks, click-through by category/surface, Web Push opt-in, and email unsubscribes.",
+    tags: ["pxl", "arena", "notifications"],
+    insights: [
+      {
+        name: "Notification Clicks by Category",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "notification_clicked", name: "Clicks", math: "total" }],
+          breakdown: "category",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Bell Opens vs Clicks vs Mark-All-Read",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "notification_bell_opened", name: "Bell Opened", math: "total" },
+            { kind: "EventsNode", event: "notification_clicked", name: "Notification Clicked", math: "total" },
+            { kind: "EventsNode", event: "notifications_marked_all_read", name: "Marked All Read", math: "total" },
+          ],
+        }),
+      },
+      {
+        name: "Web Push Prompt Results",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "web_push_prompt_result", name: "Prompt Responses", math: "total" }],
+          breakdown: "result",
+          display: "ActionsPie",
+        }),
+      },
+      {
+        name: "Email Unsubscribes by Category",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "notification_email_unsubscribed", name: "Unsubscribes", math: "total" }],
+          breakdown: "category",
+          display: "ActionsBar",
+        }),
+      },
+    ],
+  },
+  {
+    name: "PXL · Arena Forms & Post-Submit Journeys",
+    description: "Form view-to-submission funnels, section progression, and what visitors do right after submitting.",
+    tags: ["pxl", "arena", "forms"],
+    insights: [
+      {
+        name: "Form Completion Funnel (View → Submit)",
+        query: {
+          kind: "InsightVizNode",
+          source: {
+            kind: "FunnelsQuery",
+            dateRange: { date_from: "-30d" },
+            series: [
+              { kind: "EventsNode", event: "form_viewed", name: "Form Viewed" },
+              { kind: "EventsNode", event: "form_submitted", name: "Form Submitted" },
+            ],
+            funnelsFilter: { funnelWindowInterval: 7, funnelWindowIntervalUnit: "day" },
+          },
+        },
+      },
+      {
+        name: "Form Submissions by Form Slug",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "form_submitted", name: "Submissions", math: "total" }],
+          breakdown: "form_slug",
+          display: "ActionsTable",
+        }),
+      },
+      {
+        name: "Post-Submit Actions Clicked",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "form_post_submit_clicked", name: "Post-Submit Clicks", math: "total" }],
+          breakdown: "cta",
+          display: "ActionsBar",
+        }),
+      },
+    ],
+  },
 ];
 
 async function posthogRequest(method, path, body) {
