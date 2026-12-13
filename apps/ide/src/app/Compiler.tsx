@@ -4,9 +4,15 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ShareModal, type CreateRoomOptions } from "@/components/CollabModals";
+import {
+  CompareOptionsBar,
+  describeCompareOptions,
+  readCompareOptions,
+  saveCompareOptions,
+} from "@/components/CompareOptionsBar";
 import { ContestModeBadge } from "@/components/ContestModeBadge";
-import type { Jump } from "@/components/Editor";
-import { FileExplorer } from "@/components/FileExplorer";
+import type { Jump, SearchSignal } from "@/components/Editor";
+import { type ExplorerTab, FileExplorer } from "@/components/FileExplorer";
 import { FileHistoryModal } from "@/components/FileHistoryModal";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
@@ -64,12 +70,14 @@ import {
 } from "@/lib/contest-mode";
 import {
   downloadName,
+  firstDiff,
   isLanguage,
   LANGUAGES,
   LIMITS,
   parseFileName,
   sameOutput,
   TEMPLATES,
+  type CompareOptions,
   type Language,
   type RunOutput,
   type RunResult,
@@ -208,6 +216,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // UI state
   const [jump, setJump] = useState<Jump | null>(null);
+  const [searchSignal, setSearchSignal] = useState<SearchSignal | null>(null);
+  const [searchFocusSignal, setSearchFocusSignal] = useState(0);
+  const [compareOpts, setCompareOpts] = useState<CompareOptions>({});
   const [note, setNote] = useState<{ text: string; undoId?: string; onUndo?: () => void } | null>(null);
   const [pendingReset, setPendingReset] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<IdeFile | null>(null);
@@ -235,9 +246,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [presentSize, setPresentSize] = useState(DEFAULT_PRESENT_SIZE);
   const [showIo, setShowIo] = useState(true);
   const [showExplorer, setShowExplorer] = useState(true);
-  const [explorerTab, setExplorerTab] = useState<"files" | "templates">("files");
+  const [explorerTab, setExplorerTab] = useState<ExplorerTab>("files");
   const [explorerWidth, setExplorerWidth] = useState(240);
   const [panel, setPanel] = useState(420);
+
+  useEffect(() => {
+    const t = setTimeout(() => setCompareOpts(readCompareOptions()), 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  const updateCompareOpts = useCallback((next: CompareOptions) => {
+    setCompareOpts(next);
+    saveCompareOptions(next);
+  }, []);
 
   // Contest Mode & Arena identity state
   const [arenaTarget, setArenaTarget] = useState<ArenaTarget>("default");
@@ -2109,6 +2130,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         shortcuts.current.saveAndSync();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyF") {
+        e.preventDefault();
+        setShowExplorer(true);
+        setExplorerTab("search");
+        setSearchFocusSignal((n) => n + 1);
+        return;
+      }
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.code === "KeyP") {
         e.preventDefault();
@@ -2161,6 +2189,30 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, [setDuckOpen]);
   const dismissRunReaction = useCallback(() => setRunReaction(null), []);
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
+  const triggerEditorSearch = (mode: "find" | "replace") => setSearchSignal((s) => ({ mode, n: (s?.n ?? 0) + 1 }));
+  const openSearchMatch = (fileId: string, line: number, col: number) => {
+    if (fileId === activeId) {
+      goTo({ line, col });
+      return;
+    }
+    openAndSelect(fileId);
+    // Defer jump by one tick when switching tabs so Editor swaps state before jumping.
+    setTimeout(() => goTo({ line, col }), 0);
+  };
+  const replaceInWorkspaceFiles = (
+    updates: { fileId: string; code: string; count: number }[],
+    replacement: string,
+  ) => {
+    const byId = new Map(updates.map((u) => [u.fileId, u.code]));
+    setFiles((prev) => prev.map((f) => (byId.has(f.id) ? { ...f, code: byId.get(f.id)! } : f)));
+    if (replacement.length >= 60 && replacement.trim().length >= 20) {
+      handleEditorBurst(replacement);
+    }
+    const total = updates.reduce((sum, u) => sum + u.count, 0);
+    setNote({
+      text: `Replaced ${total} match${total === 1 ? "" : "es"} in ${updates.length} file${updates.length === 1 ? "" : "s"}.`,
+    });
+  };
   const out = result?.data.ok ? result.data.runs[0] : null;
   const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
   const currentLang: Language = file?.language ?? "cpp";
@@ -2179,6 +2231,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const t = window.setTimeout(() => setRunReaction(picked), 350);
     return () => window.clearTimeout(t);
   }, [arenaUser, cats.enabled, duckOpen, file?.code, firstError, globalContestOpen, inContestMode, presenting, result]);
+
+  // Re-evaluate expected-output verdict live when compareOpts or expected text changes
+  // so toggling Ignore case / Ignore whitespace / Float tolerance needs no extra sandbox run.
+  const canLiveCompare =
+    out !== null &&
+    (out.verdict === "ok" || out.verdict === "accepted" || out.verdict === "wrong-answer");
+  const effectiveExpected = showExpected && file?.expected.trim() ? file.expected : undefined;
+  const outputDiff = useMemo(
+    () =>
+      canLiveCompare && effectiveExpected !== undefined && out
+        ? firstDiff(effectiveExpected, out.stdout, compareOpts)
+        : null,
+    [canLiveCompare, effectiveExpected, out, compareOpts],
+  );
+  const effectiveVerdict = canLiveCompare
+    ? effectiveExpected !== undefined
+      ? outputDiff === null
+        ? "accepted"
+        : "wrong-answer"
+      : "ok"
+    : out?.verdict;
+  const compareSummary = describeCompareOptions(compareOpts);
 
   const output = !result ? (
     <IdeWaitingCats
@@ -2207,11 +2281,18 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     out && (
       <>
         <p className="flex flex-wrap items-center gap-2">
-          <Badge verdict={out.verdict} />
+          <Badge verdict={effectiveVerdict ?? out.verdict} />
+          {compareSummary && (effectiveVerdict === "accepted" || effectiveVerdict === "wrong-answer") && (
+            <span className="border border-acm/60 bg-acm/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-acm">
+              {compareSummary}
+            </span>
+          )}
           <span className="font-term text-lg">{out.ms} ms</span>
           {out.exitCode !== 0 && out.verdict !== "time-limit" && <span className="font-term text-lg text-ink/70">exit code {out.exitCode}</span>}
         </p>
-        {out.verdict === "wrong-answer" && out.expected !== undefined && <OutputDiff expected={out.expected} got={out.stdout} />}
+        {effectiveVerdict === "wrong-answer" && effectiveExpected !== undefined && (
+          <OutputDiff expected={effectiveExpected} got={out.stdout} options={compareOpts} diff={outputDiff} />
+        )}
         {result.data.compile && <pre className="out !border-amber">{result.data.compile}</pre>}
         <pre className="out min-h-16">{out.stdout || "(nothing printed)"}</pre>
         {out.truncated && <p className="text-xs text-ink/70">Output cut after 64,000 characters.</p>}
@@ -2233,7 +2314,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       <style>{`.out{max-height:24rem;overflow:auto;border:2px solid var(--color-line);background:var(--color-surface);padding:.5rem;font-family:var(--font-plex-mono),monospace;font-size:var(--out-size,.8rem);white-space:pre-wrap}`}</style>
 
       {/* Title bar */}
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-2.5 sm:px-3">
+      <header className="relative z-30 flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-2.5 sm:px-3">
         <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
           {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
           {logo}
@@ -2939,7 +3020,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onOpenHistory={() => file && setShowHistory(true)}
               onOpenTrash={() => setShowTrash(true)}
               onCollapse={() => setShowExplorer(false)}
-              explorerTab={ideRestrictions.disableTemplates ? "files" : explorerTab}
+              searchFocusSignal={searchFocusSignal}
+              onOpenMatch={openSearchMatch}
+              onReplaceInFiles={replaceInWorkspaceFiles}
+              explorerTab={ideRestrictions.disableTemplates && explorerTab === "templates" ? "files" : explorerTab}
               onExplorerTabChange={(nextTab) => {
                 if (nextTab === "templates" && ideRestrictions.disableTemplates) {
                   setNote({ text: "Templates are disabled during Contest Mode." });
@@ -3062,6 +3146,23 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   <button type="button" onClick={() => addFile()} className="shrink-0 px-3 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">
                     ＋
                   </button>
+                  {file && (
+                    <span className="ml-auto flex shrink-0 items-center border-l border-line/30">
+                      <button
+                        type="button"
+                        onClick={() => triggerEditorSearch("find")}
+                        className="inline-flex h-full items-center gap-1 px-2.5 font-mono text-xs text-ink/70 hover:bg-ink/5 hover:text-acm"
+                        aria-label="Find in file"
+                        title="Find & Replace in file (Ctrl/⌘+F, Ctrl/⌘+H)"
+                      >
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                          <circle cx="7" cy="7" r="4.5" />
+                          <path d="M10.5 10.5L14 14" strokeLinecap="square" />
+                        </svg>
+                        <span className="hidden sm:inline">Find</span>
+                      </button>
+                    </span>
+                  )}
                 </>
               )}
             </div>
@@ -3078,6 +3179,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 label={`Code: ${file.name}`}
                 diagnostics={diagnostics}
                 jump={jump}
+                searchSignal={searchSignal}
                 fontSize={presenting ? presentSize : 15}
                 onCopyText={handleEditorCopy}
                 onPasteText={handleEditorPaste}
@@ -3190,6 +3292,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     placeholder="expected output"
                     className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
                   />
+                  <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
                 </>
               )}
             </div>

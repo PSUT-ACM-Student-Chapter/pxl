@@ -113,48 +113,122 @@ export function judgeLines(s: string) {
   return lines;
 }
 
+export type CompareOptions = {
+  /** Ignore uppercase/lowercase differences (e.g. "YES" vs "yes"). */
+  ignoreCase?: boolean;
+  /** Compare token-by-token, ignoring spaces, tabs, and line breaks. */
+  ignoreWhitespace?: boolean;
+  /** Treat numeric tokens within this absolute/relative tolerance as equal (e.g. 1e-6). */
+  floatTolerance?: number;
+};
+
+const FLOAT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function tokensEqual(a: string, b: string, opts?: CompareOptions): boolean {
+  if (opts?.ignoreCase ? a.toLowerCase() === b.toLowerCase() : a === b) return true;
+  const tol = opts?.floatTolerance;
+  if (tol && tol > 0 && FLOAT_RE.test(a) && FLOAT_RE.test(b)) {
+    const na = Number(a);
+    const nb = Number(b);
+    if (Number.isFinite(na) && Number.isFinite(nb)) {
+      return Math.abs(na - nb) <= tol * Math.max(1, Math.abs(na), Math.abs(nb));
+    }
+  }
+  return false;
+}
+
+function linesEqual(a: string, b: string, opts?: CompareOptions): boolean {
+  const tol = opts?.floatTolerance;
+  if (!tol || tol <= 0) {
+    return opts?.ignoreCase ? a.toLowerCase() === b.toLowerCase() : a === b;
+  }
+  const segA = a.match(/\S+|\s+/g) ?? [];
+  const segB = b.match(/\S+|\s+/g) ?? [];
+  if (segA.length !== segB.length) return false;
+  for (let i = 0; i < segA.length; i++) {
+    const sa = segA[i];
+    const sb = segB[i];
+    if (/^\s/.test(sa) || /^\s/.test(sb)) {
+      if (sa !== sb) return false;
+    } else if (!tokensEqual(sa, sb, opts)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function firstDiffCol(a: string, b: string, opts?: CompareOptions): number {
+  const tol = opts?.floatTolerance;
+  if (tol && tol > 0 && !opts?.ignoreWhitespace) {
+    const segA = a.match(/\S+|\s+/g) ?? [];
+    const segB = b.match(/\S+|\s+/g) ?? [];
+    let offset = 0;
+    const len = Math.min(segA.length, segB.length);
+    for (let i = 0; i < len; i++) {
+      const sa = segA[i];
+      const sb = segB[i];
+      const same = /^\s/.test(sa) || /^\s/.test(sb) ? sa === sb : tokensEqual(sa, sb, opts);
+      if (!same) return offset + 1;
+      offset += sb.length;
+    }
+    return offset + 1;
+  }
+  const ca = opts?.ignoreCase ? a.toLowerCase() : a;
+  const cb = opts?.ignoreCase ? b.toLowerCase() : b;
+  let col = 0;
+  while (col < ca.length && col < cb.length && ca[col] === cb[col]) col++;
+  return col + 1;
+}
+
 export type LineDiff = {
-  /** 1-based number of the first line that differs. */
+  /** Whether the diff was computed line-by-line or token-by-token (ignoreWhitespace). */
+  mode?: "line" | "token";
+  /** 1-based number of the first line (or token) that differs. */
   line: number;
-  /** 1-based column where that line first differs (null when one side has no such line). */
+  /** 1-based column where that line/token first differs (null when one side has no such line/token). */
   col: number | null;
   expected: string | null;
   got: string | null;
-  /** Every differing line number (1-based), for highlighting. */
+  /** Every differing line (or token) number (1-based), for highlighting. */
   bad: number[];
   expectedLines: string[];
   gotLines: string[];
 };
 
 /** Where the output first goes wrong (null if it matches, judged like sameOutput). */
-export function firstDiff(expected: string, got: string): LineDiff | null {
+export function firstDiff(expected: string, got: string, opts?: CompareOptions): LineDiff | null {
+  if (opts?.ignoreWhitespace) {
+    const e = expected.trim() ? expected.trim().split(/\s+/) : [];
+    const g = got.trim() ? got.trim().split(/\s+/) : [];
+    const bad: number[] = [];
+    for (let i = 0; i < Math.max(e.length, g.length); i++) {
+      if (e[i] === undefined || g[i] === undefined || !tokensEqual(e[i], g[i], opts)) bad.push(i + 1);
+    }
+    if (!bad.length) return null;
+    const i = bad[0] - 1;
+    const a = e[i] ?? null;
+    const b = g[i] ?? null;
+    const col = a !== null && b !== null ? firstDiffCol(a, b, opts) : null;
+    return { mode: "token", line: bad[0], col, expected: a, got: b, bad, expectedLines: e, gotLines: g };
+  }
+
   const e = judgeLines(expected);
   const g = judgeLines(got);
   const bad: number[] = [];
-  for (let i = 0; i < Math.max(e.length, g.length); i++) if (e[i] !== g[i]) bad.push(i + 1);
+  for (let i = 0; i < Math.max(e.length, g.length); i++) {
+    if (e[i] === undefined || g[i] === undefined || !linesEqual(e[i], g[i], opts)) bad.push(i + 1);
+  }
   if (!bad.length) return null;
   const i = bad[0] - 1;
   const a = e[i] ?? null;
   const b = g[i] ?? null;
-  let col: number | null = null;
-  if (a !== null && b !== null) {
-    col = 0;
-    while (col < a.length && col < b.length && a[col] === b[col]) col++;
-    col++;
-  }
-  return { line: bad[0], col, expected: a, got: b, bad, expectedLines: e, gotLines: g };
+  const col = a !== null && b !== null ? firstDiffCol(a, b, opts) : null;
+  return { mode: "line", line: bad[0], col, expected: a, got: b, bad, expectedLines: e, gotLines: g };
 }
 
-/** Compare outputs the way judges usually do: ignore trailing spaces and blank lines at the end. */
-export function sameOutput(a: string, b: string) {
-  const norm = (s: string) =>
-    s
-      .replace(/\r\n/g, "\n")
-      .split("\n")
-      .map((l) => l.trimEnd())
-      .join("\n")
-      .trimEnd();
-  return norm(a) === norm(b);
+/** Compare outputs the way judges usually do (or with relaxed CompareOptions). */
+export function sameOutput(a: string, b: string, opts?: CompareOptions) {
+  return firstDiff(a, b, opts) === null;
 }
 
 /**

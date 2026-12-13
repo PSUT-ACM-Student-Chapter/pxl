@@ -1,10 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { WorkspaceSearch } from "@/components/WorkspaceSearch";
 import { LANGUAGES, type Language } from "@/lib/ide";
 import { buildFileTree, type FolderNode, type IdeFile, type IdeTemplate } from "@/lib/workspace";
 
 const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
+
+export type ExplorerTab = "files" | "search" | "templates";
 
 export function FileExplorer({
   files,
@@ -31,6 +34,10 @@ export function FileExplorer({
   onOpenHistory,
   onOpenTrash,
   onCollapse,
+  // Search tab
+  searchFocusSignal,
+  onOpenMatch,
+  onReplaceInFiles,
   // Templates tab
   explorerTab,
   onExplorerTabChange,
@@ -68,8 +75,11 @@ export function FileExplorer({
   onOpenHistory: () => void;
   onOpenTrash: () => void;
   onCollapse: () => void;
-  explorerTab: "files" | "templates";
-  onExplorerTabChange: (t: "files" | "templates") => void;
+  searchFocusSignal?: number;
+  onOpenMatch: (fileId: string, line: number, col: number) => void;
+  onReplaceInFiles: (updates: { fileId: string; code: string; count: number }[], replacement: string) => void;
+  explorerTab: ExplorerTab;
+  onExplorerTabChange: (t: ExplorerTab) => void;
   templates: IdeTemplate[];
   currentLanguage: Language;
   onSaveAsTemplate: (name: string, setAsDefault: boolean) => void;
@@ -318,36 +328,56 @@ export function FileExplorer({
       className="hidden shrink-0 flex-col bg-panel md:flex md:w-[var(--explorer)]"
       style={{ "--explorer": `${width}px` } as React.CSSProperties}
     >
-      {/* Segmented header: FILES | TEMPLATES */}
+      {/* Segmented header: FILES | SEARCH | TEMPLATES */}
       <div className="flex items-center gap-1.5 border-b-2 border-line/35 bg-panel px-2 py-1.5">
-        <div role="tablist" aria-label="Explorer sections" className="grid min-w-0 flex-1 grid-cols-2 border-2 border-line bg-surface">
+        <div role="tablist" aria-label="Explorer sections" className="grid min-w-0 flex-1 grid-cols-3 border-2 border-line bg-surface">
           <button
             type="button"
             role="tab"
             aria-selected={explorerTab === "files"}
             onClick={() => onExplorerTabChange("files")}
-            className={`inline-flex items-center justify-center gap-1 px-2 py-1 font-mono text-xs transition ${
+            title="Files"
+            className={`inline-flex items-center justify-center gap-1 px-1 py-1 font-mono text-[11px] transition ${
               explorerTab === "files"
                 ? "bg-acm font-bold text-white shadow-inner"
                 : "text-ink/60 hover:bg-ink/5 hover:text-ink"
             }`}
           >
             <span aria-hidden>📁</span>
-            <span>Files</span>
+            <span className="truncate">Files</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={explorerTab === "search"}
+            onClick={() => onExplorerTabChange("search")}
+            title="Search across all files (Ctrl/⌘+Shift+F)"
+            className={`inline-flex items-center justify-center gap-1 border-l-2 border-line px-1 py-1 font-mono text-[11px] transition ${
+              explorerTab === "search"
+                ? "bg-acm font-bold text-white shadow-inner"
+                : "text-ink/60 hover:bg-ink/5 hover:text-ink"
+            }`}
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3 w-3 shrink-0" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="M10.5 10.5L14 14" strokeLinecap="square" />
+            </svg>
+            <span className="truncate">Search</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={explorerTab === "templates"}
             onClick={() => onExplorerTabChange("templates")}
-            className={`inline-flex items-center justify-center gap-1 border-l-2 border-line px-2 py-1 font-mono text-xs transition ${
+            title="Templates"
+            className={`inline-flex items-center justify-center gap-1 border-l-2 border-line px-1 py-1 font-mono text-[11px] transition ${
               explorerTab === "templates"
                 ? "bg-acm font-bold text-white shadow-inner"
                 : "text-ink/60 hover:bg-ink/5 hover:text-ink"
             }`}
           >
             <span aria-hidden>★</span>
-            <span>Templates</span>
+            <span className="truncate">Tpls</span>
           </button>
         </div>
         <button
@@ -361,7 +391,14 @@ export function FileExplorer({
         </button>
       </div>
 
-      {explorerTab === "files" ? (
+      {explorerTab === "search" ? (
+        <WorkspaceSearch
+          files={files}
+          focusSignal={searchFocusSignal}
+          onOpenMatch={onOpenMatch}
+          onReplaceInFiles={onReplaceInFiles}
+        />
+      ) : explorerTab === "files" ? (
         <>
           {/* Quick actions strip */}
           <div className="flex items-center justify-between gap-1 border-b border-line/20 px-2.5 py-1.5">
