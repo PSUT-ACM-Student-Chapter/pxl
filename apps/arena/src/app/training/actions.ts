@@ -12,6 +12,7 @@ import { bustTag } from "@/lib/cache";
 import { postLecture, postTrackAnnouncement, SITE } from "@/lib/discord";
 import { notifyMany } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
+import { trackServer } from "@/lib/posthog-server";
 import { recordTestReaction } from "@/lib/test-accounts";
 import { semesterFor } from "@/lib/semesters";
 import { refreshMember } from "@/lib/sync";
@@ -618,10 +619,14 @@ export async function toggleProblemCheck(form: FormData) {
       .delete(trackProblemChecks)
       .where(and(eq(trackProblemChecks.userId, user.id), eq(trackProblemChecks.trackProblemId, problemId.data)));
   } else {
-    await db
+    const inserted = await db
       .insert(trackProblemChecks)
       .values({ userId: user.id, trackProblemId: problemId.data })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: trackProblemChecks.trackProblemId });
+    if (inserted.length > 0) {
+      trackServer(user.id, "training_problem_checked", { track: track.data }, { isTestAccount: Boolean(user.testExpiresAt) });
+    }
   }
   refresh(track.data, itemId.data);
 }
@@ -804,7 +809,14 @@ export async function toggleLectureDone(form: FormData) {
   if (existing) {
     await db.delete(trackLectureDone).where(and(eq(trackLectureDone.userId, user.id), eq(trackLectureDone.itemId, itemId.data)));
   } else {
-    await db.insert(trackLectureDone).values({ userId: user.id, itemId: itemId.data }).onConflictDoNothing();
+    const inserted = await db
+      .insert(trackLectureDone)
+      .values({ userId: user.id, itemId: itemId.data })
+      .onConflictDoNothing()
+      .returning({ id: trackLectureDone.itemId });
+    if (inserted.length > 0) {
+      trackServer(user.id, "training_lecture_completed", { track: track.data }, { isTestAccount: Boolean(user.testExpiresAt) });
+    }
   }
   refresh(track.data, itemId.data);
 }

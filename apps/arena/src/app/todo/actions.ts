@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { guardFeatureWrite } from "@/lib/policy";
+import { trackServer } from "@/lib/posthog-server";
 import { addTask, createBlock, deleteBlock, deleteTask, moveTask, setBlockArchived, setSort, setTaskArchived, setTaskStatus, updateBlock, updateTask } from "@/lib/todo";
 import { LIMITS, oneLine, parseEstimate, parseLinks, PRIORITIES, TASK_STATUSES } from "@/lib/todo-rules";
 import { ammanDateTime } from "@/lib/track-input";
@@ -19,7 +20,7 @@ const blockRef = z.union([uuid, z.literal("")]).transform((v) => v || null);
 const text = (v: FormDataEntryValue | null) => (typeof v === "string" ? v : "");
 
 /** The signed-in member, if they may change their list; else the reason they can't. */
-async function me(): Promise<{ id: string } | { error: string }> {
+async function me(): Promise<{ id: string; testExpiresAt: Date | null } | { error: string }> {
   const user = await requireUser();
   const gate = await guardFeatureWrite("todo");
   return gate.ok ? user : { error: gate.error };
@@ -56,6 +57,9 @@ export async function saveBlockAction(_: TodoState, form: FormData): Promise<Tod
     return r;
   }
   const r = await createBlock(who, fields);
+  if (!("error" in r)) {
+    trackServer(who.id, "todo_task_changed", { action: "block_created", has_exam_date: Boolean(fields.examAt) }, { isTestAccount: Boolean(who.testExpiresAt) });
+  }
   refresh();
   return r;
 }
@@ -70,6 +74,9 @@ export async function quickAddAction(_: TodoState, form: FormData): Promise<Todo
   if (!title) return { error: "Type what to study first." };
   if (title.length > LIMITS.title) return { error: `Tasks are at most ${LIMITS.title} characters.` };
   const r = await addTask(who, block.data, title);
+  if (!("error" in r)) {
+    trackServer(who.id, "todo_task_changed", { action: "task_created", has_block: Boolean(block.data) }, { isTestAccount: Boolean(who.testExpiresAt) });
+  }
   refresh();
   return r;
 }
@@ -115,7 +122,10 @@ export async function taskStatusAction(form: FormData) {
   const who = await me();
   const p = z.object({ task: uuid, status: z.enum(TASK_STATUSES) }).safeParse({ task: form.get("task"), status: form.get("status") });
   if ("error" in who || !p.success) return;
-  await setTaskStatus(who, p.data.task, p.data.status);
+  const changed = await setTaskStatus(who, p.data.task, p.data.status);
+  if (changed && p.data.status === "done") {
+    trackServer(who.id, "todo_task_changed", { action: "task_completed" }, { isTestAccount: Boolean(who.testExpiresAt) });
+  }
   refresh();
 }
 

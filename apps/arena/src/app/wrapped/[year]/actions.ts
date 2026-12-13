@@ -6,6 +6,7 @@ import { currentUser, isTestUser, requireMember } from "@/lib/auth";
 import { linkButton, postToDiscord, SITE } from "@/lib/discord";
 import { tryLock, unlock } from "@/lib/kv";
 import { checkFeature, currentPolicy } from "@/lib/policy";
+import { trackServer } from "@/lib/posthog-server";
 import { recordTestReaction } from "@/lib/test-accounts";
 import { isValidCardTheme, isValidCostume } from "@/app/wrapped/_components/WrappedPxl";
 import { GOAL_PLEDGES } from "@/lib/wrapped-archetypes";
@@ -149,6 +150,12 @@ export async function shareWrappedToDiscordAction(_prev: WrappedActionState, fd:
     return { error: "Couldn't post to Discord right now (check that PXL Bot's #arena channel is connected)." };
   }
 
+  trackServer(
+    me.id,
+    "wrapped_shared",
+    { year, kind: picked.id, method: "discord" },
+    { isTestAccount: Boolean(me.testExpiresAt) },
+  );
   return { ok: `Shared your ${picked.label} to Discord #arena!` };
 }
 

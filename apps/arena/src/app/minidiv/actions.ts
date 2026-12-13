@@ -7,6 +7,7 @@ import { requireMember } from "@/lib/auth";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
 import { createContestSession } from "@/lib/ide-contest";
 import { cancelMinidiv, COUNTS, createMinidiv, DURATIONS, forceStartMinidiv, joinMinidiv, LETTERS_MODE, leaveMinidiv } from "@/lib/minidiv";
+import { trackServer } from "@/lib/posthog-server";
 
 export type MinidivState = { error?: string } | undefined;
 
@@ -56,6 +57,7 @@ export async function join(form: FormData) {
   const mid = id.parse(form.get("id"));
   const res = await joinMinidiv(mid, me.id);
   if (!res.ok) redirect(`/minidiv/${mid}?e=${encodeURIComponent(res.error)}`);
+  trackServer(me.id, "minidiv_joined", {}, { isTestAccount: Boolean(me.testExpiresAt) });
   revalidatePath(`/minidiv/${mid}`);
 }
 
