@@ -113,9 +113,10 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     }
   }
 
-  // Count how many nudges each user has already received in this form
+  // Count how many connection nudges each user has already received in this form (direct notes don't count as matches)
   const nudgeCountByUser = new Map<string, number>();
   for (const n of nudgeCtx.nudges) {
+    if (n.recommendedUserIds.length === 0) continue;
     nudgeCountByUser.set(n.recipientUserId, (nudgeCountByUser.get(n.recipientUserId) ?? 0) + 1);
   }
 

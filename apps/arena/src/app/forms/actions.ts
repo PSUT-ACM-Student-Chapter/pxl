@@ -1,6 +1,6 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, count, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
@@ -1067,12 +1067,13 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
   const hasTeamForm = formHasTeamStructure(form.schema);
   const maxConnections = hasTeamForm ? resolveTeamPolicy(form.schema.teamFinder).maxTeamSize : 6;
 
-  if (hasTeamForm && maxConnections < 2) {
-    return { ok: false, error: "This form is configured for solo-only participation (max team size is 1)." };
-  }
-
   const recipientIds = [...new Set(data.recipientUserIds)];
   const recommendedIds = [...new Set(data.recommendedUserIds)];
+  const isDirectNote = data.mode === "one_way" && recommendedIds.length === 0;
+
+  if (!isDirectNote && hasTeamForm && maxConnections < 2) {
+    return { ok: false, error: "This form is configured for solo-only participation (max team size is 1)." };
+  }
 
   if (data.mode === "mutual" && recipientIds.length < 2) {
     return { ok: false, error: "Select at least 2 people to connect mutually." };
@@ -1086,8 +1087,8 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
   if (data.mode === "one_way" && recipientIds.length !== 1) {
     return { ok: false, error: "Select exactly 1 recipient for a one-way recommendation." };
   }
-  if (data.mode === "one_way" && recommendedIds.length < 1) {
-    return { ok: false, error: "Select at least 1 person to recommend." };
+  if (data.mode === "one_way" && recommendedIds.length < 1 && !data.customNote?.trim()) {
+    return { ok: false, error: "Select at least 1 person to recommend, or write a personal note." };
   }
   if (data.mode === "one_way" && recommendedIds.length > Math.max(1, maxConnections - 1)) {
     return {
@@ -1110,12 +1111,14 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
       })
       .from(users)
       .where(inArray(users.id, allInvolvedIds)),
-    getCurrentSemesterTracksByUser(allInvolvedIds),
-    db
-      .select({ userId: formResponses.userId, answers: formResponses.answers })
-      .from(formResponses)
-      .where(and(eq(formResponses.formId, form.id), inArray(formResponses.userId, allInvolvedIds)))
-      .orderBy(desc(formResponses.submittedAt)),
+    isDirectNote ? Promise.resolve(new Map<string, string[]>()) : getCurrentSemesterTracksByUser(allInvolvedIds),
+    isDirectNote
+      ? Promise.resolve([])
+      : db
+          .select({ userId: formResponses.userId, answers: formResponses.answers })
+          .from(formResponses)
+          .where(and(eq(formResponses.formId, form.id), inArray(formResponses.userId, allInvolvedIds)))
+          .orderBy(desc(formResponses.submittedAt)),
     getNotifyConfig(),
   ]);
 
@@ -1136,23 +1139,27 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
     return { ok: false, error: "No valid recipients found." };
   }
 
-  // Never nudge members who are already locked into an official formed team on this form.
-  const lockedMembers = await db
-    .select({ userId: formTeamMembers.userId, teamName: formTeams.name })
-    .from(formTeamMembers)
-    .innerJoin(formTeams, eq(formTeams.id, formTeamMembers.teamId))
-    .where(and(eq(formTeamMembers.formId, form.id), inArray(formTeamMembers.userId, allInvolvedIds)));
-  if (lockedMembers.length > 0) {
-    const first = lockedMembers[0];
-    const who = userMap.get(first.userId)?.name ?? "A selected member";
-    return {
-      ok: false,
-      error: `${who} is already locked into official team "${first.teamName}".`,
-    };
+  // Never match/nudge members who are already locked into an official formed team on this form
+  // (direct notes without recommendations are still allowed).
+  if (!isDirectNote) {
+    const lockedMembers = await db
+      .select({ userId: formTeamMembers.userId, teamName: formTeams.name })
+      .from(formTeamMembers)
+      .innerJoin(formTeams, eq(formTeams.id, formTeamMembers.teamId))
+      .where(and(eq(formTeamMembers.formId, form.id), inArray(formTeamMembers.userId, allInvolvedIds)));
+    if (lockedMembers.length > 0) {
+      const first = lockedMembers[0];
+      const who = userMap.get(first.userId)?.name ?? "A selected member";
+      return {
+        ok: false,
+        error: `${who} is already locked into official team "${first.teamName}".`,
+      };
+    }
   }
 
-  // Enforce full-team exclusion and combined partySize headcount cap on team forms.
-  if (hasTeamForm) {
+  // Enforce full-team exclusion and combined partySize headcount cap on team forms
+  // (skipped for direct notes since no team matching is taking place).
+  if (!isDirectNote && hasTeamForm) {
     const partySizeByUser = new Map<string, number>();
     for (const uid of allInvolvedIds) {
       const ans = answersByUser.get(uid);
@@ -1216,10 +1223,14 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
     };
   };
 
+  const effectiveSource: NudgeSource = isDirectNote ? "manual" : data.source;
   const groupId = data.mode === "mutual" ? randomUUID() : null;
   const allowForceEmail = Boolean(data.forceEmail) && (actor.isAdmin || actor.isCommittee);
-  const title = buildNudgeTitle(form.title, data.mode);
+  const title = buildNudgeTitle(form.title, data.mode, isDirectNote);
   const dedupeBucket = Math.floor(Date.now() / 300_000); // 5-minute idempotency window
+  const directNoteHash = isDirectNote
+    ? createHash("sha256").update(data.customNote?.trim() ?? "").digest("hex").slice(0, 12)
+    : null;
 
   const deliveries = await Promise.all(
     validRecipients.map(async (recipient) => {
@@ -1231,7 +1242,7 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
               .map((id) => userMap.get(id))
               .filter((u): u is NonNullable<typeof u> => Boolean(u));
 
-      if (peerUsers.length === 0) return null;
+      if (peerUsers.length === 0 && !isDirectNote) return null;
 
       const snapshots = peerUsers.map(toSnapshot);
       const body = buildNudgeBody({
@@ -1244,7 +1255,8 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
         discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
       });
 
-      const peerKey = peerUsers.map((u) => u.id).sort().join(",");
+      const peerKey =
+        peerUsers.length > 0 ? peerUsers.map((u) => u.id).sort().join(",") : `direct-note:${directNoteHash}`;
       const delivery = await notifyMany([recipient.id], {
         category: "events",
         title,
@@ -1280,7 +1292,7 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
     nudgeRows.push({
       formId: form.id,
       recipientUserId: recipient.id,
-      source: data.source,
+      source: effectiveSource,
       mode: data.mode,
       groupId,
       recommendedUserIds: peerUsers.map((u) => u.id),
@@ -1315,7 +1327,7 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
     actor,
     "form.nudge",
     form.slug,
-    `${data.mode} (${data.source}) nudge to ${sentCount} member(s)`,
+    `${isDirectNote ? "direct_note" : data.mode} (${effectiveSource}) nudge to ${sentCount} member(s)`,
   );
 
   revalidatePath(`/forms/${form.slug}/responses`);
