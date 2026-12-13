@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildDefaultBlueprintsFromTeams,
+  buildDefaultTemplateBlueprints,
   checkSeatAssignableInBlueprints,
   evaluateTeamSeatFit,
   extractLabCode,
@@ -10,14 +11,20 @@ import {
   getActiveBlueprintSeats,
   getSeatChairCount,
   isSafeFloorPlanDataUrl,
+  isValidSeatMapTemplateId,
   matchTeamsToBlueprint,
   MAX_FLOORPLAN_DATA_URL_CHARS,
   moveFreeformSeat,
   moveOrSwapGridSeat,
   nextUniqueSeatLabel,
   normalizeLabForGridMode,
+  parseSeatMapTemplateIndex,
   planAutoFillSeats,
   renumberLabSeats,
+  sanitizeTemplateDescription,
+  sanitizeTemplateName,
+  seatMapTemplateKvKey,
+  summarizeBlueprintSet,
   summarizeLabBlueprint,
   validateLabBlueprints,
   type LabBlueprint,
@@ -418,5 +425,54 @@ describe("icpc-seat-map", () => {
       { teamId: "duo", lab: "Lab 301", seat: "301-03" },
       { teamId: "solo", lab: "Lab 301", seat: "301-01" },
     ]);
+  });
+
+  it("validates, summarizes, and parses reusable seat map templates", () => {
+    assert.equal(isValidSeatMapTemplateId("tpl_abc123"), true);
+    assert.equal(isValidSeatMapTemplateId("main-labs-2026"), true);
+    assert.equal(isValidSeatMapTemplateId("../bad"), false);
+    assert.equal(isValidSeatMapTemplateId(""), false);
+    assert.equal(seatMapTemplateKvKey("tpl_abc123"), "icpc:seat-map-template:tpl_abc123");
+
+    assert.equal(sanitizeTemplateName("  PSUT   CS   Labs  "), "PSUT CS Labs");
+    assert.equal(sanitizeTemplateDescription("  Spaced\n\t3-member  pods  "), "Spaced 3-member pods");
+
+    const starter = buildDefaultTemplateBlueprints("Lab 301");
+    assert.equal(starter.length, 1);
+    assert.equal(starter[0].name, "Lab 301");
+    assert.equal(starter[0].seatPrefix, "301-");
+    assert.equal(starter[0].seats[0].label, "301-01");
+    assert.deepEqual(summarizeBlueprintSet(starter), {
+      labCount: 1,
+      totalPcs: 24,
+      totalChairs: 24,
+    });
+
+    const rawIndex = JSON.stringify([
+      {
+        id: "tpl_1",
+        name: "  Main Labs ",
+        description: "301 + 302",
+        labCount: 2,
+        totalPcs: 48,
+        totalChairs: 96,
+        updatedAt: "2026-12-01T10:00:00.000Z",
+      },
+      { id: "tpl_1", name: "Duplicate ID ignored" },
+      { id: "INVALID ID!", name: "Bad ID ignored" },
+      { id: "tpl_empty", name: "   " },
+    ]);
+    const parsed = parseSeatMapTemplateIndex(rawIndex);
+    assert.equal(parsed.length, 1);
+    assert.deepEqual(parsed[0], {
+      id: "tpl_1",
+      name: "Main Labs",
+      description: "301 + 302",
+      labCount: 2,
+      totalPcs: 48,
+      totalChairs: 96,
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    });
+    assert.deepEqual(parseSeatMapTemplateIndex("not-json"), []);
   });
 });

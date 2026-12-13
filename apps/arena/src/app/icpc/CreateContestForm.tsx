@@ -1,10 +1,16 @@
 "use client";
 
+import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import type { SeatMapTemplateMeta } from "@/lib/icpc-seat-map";
 import { createIcpcContestAction } from "./actions";
 
-export function CreateContestForm() {
+export function CreateContestForm({
+  seatMapTemplates = [],
+}: {
+  seatMapTemplates?: SeatMapTemplateMeta[];
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [linkExistingDj, setLinkExistingDj] = useState(false);
@@ -120,6 +126,37 @@ export function CreateContestForm() {
             <option value="auto">Autojudge (Instant DOMjudge Verdicts)</option>
             <option value="auto_manual">Autojudge + Manual Verdict (Hybrid Review)</option>
           </select>
+        </div>
+
+        <div className="space-y-1 sm:col-span-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="block font-term text-sm uppercase text-ink/75">Seat Map Template (optional)</label>
+            <Link href="/icpc?tab=seat-maps" className="font-mono text-[11px] text-acm underline">
+              Configure Seat Maps →
+            </Link>
+          </div>
+          {seatMapTemplates.length > 0 ? (
+            <select
+              name="seatMapTemplateId"
+              defaultValue=""
+              className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+            >
+              <option value="">None (configure seat map later)</option>
+              {seatMapTemplates.map((tpl) => (
+                <option key={tpl.id} value={tpl.id}>
+                  {tpl.name} ({tpl.labCount} {tpl.labCount === 1 ? "lab" : "labs"} · {tpl.totalPcs} PCs)
+                </option>
+              ))}
+            </select>
+          ) : (
+            <p className="border border-line/30 bg-surface/60 px-3 py-2 font-mono text-xs text-ink/65">
+              No saved seat maps yet — configure one in{" "}
+              <Link href="/icpc?tab=seat-maps" className="underline text-ink">
+                Seat Maps
+              </Link>{" "}
+              to attach it automatically to new contests.
+            </p>
+          )}
         </div>
 
         {!linkExistingDj && <input type="hidden" name="autoCreateDomjudge" value="on" />}

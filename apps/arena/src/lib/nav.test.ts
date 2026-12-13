@@ -56,6 +56,8 @@ test("search only offers what the viewer can open", () => {
   assert.ok(!out.some((h) => h.startsWith("/coach")), "signed out: no coaching");
   assert.ok(out.includes("/login"));
   assert.ok(out.includes("#tour"), "anyone can start the tour from search");
+  assert.ok(!hrefs({ ...member, icpcStaff: true, icpcManager: false }).has("/icpc?tab=seat-maps"), "non-manager ICPC staff cannot open seat maps");
+  assert.ok(hrefs({ ...member, icpcStaff: true, icpcManager: true }).has("/icpc?tab=seat-maps"), "ICPC manager can open seat maps");
 });
 
 test("LEARN includes Coaching for signed-in members with pending badge and compact trainees", () => {
