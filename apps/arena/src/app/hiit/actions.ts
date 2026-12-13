@@ -7,6 +7,7 @@ import { z } from "zod";
 import { db, hiitChecks, hiitDays, hiitEditions } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
+import { trackServer } from "@/lib/posthog-server";
 import { bustTag } from "@/lib/cache";
 import { canManageHiit } from "@/lib/hiit";
 import { HIIT_STATUSES, hiitDayDate, isIsoDate } from "@/lib/hiit-rules";
@@ -291,7 +292,14 @@ export async function toggleHiitCheck(form: FormData) {
   if (existing) {
     await db.delete(hiitChecks).where(and(eq(hiitChecks.userId, user.id), eq(hiitChecks.hiitDayId, dayId.data)));
   } else {
-    await db.insert(hiitChecks).values({ userId: user.id, hiitDayId: dayId.data }).onConflictDoNothing();
+    const inserted = await db
+      .insert(hiitChecks)
+      .values({ userId: user.id, hiitDayId: dayId.data })
+      .onConflictDoNothing()
+      .returning({ id: hiitChecks.hiitDayId });
+    if (inserted.length > 0) {
+      trackServer(user.id, "hiit_checked_in", { source: "manual" }, { isTestAccount: Boolean(user.testExpiresAt) });
+    }
   }
   refreshHiit();
 }

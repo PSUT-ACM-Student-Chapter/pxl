@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import {
   getPageNudge,
   getRoleTips,
@@ -262,6 +263,7 @@ function PxlTourInner({ context }: { context: TourContext }) {
     (tourId: string) => {
       const found = tours.find((t) => t.id === tourId) ?? tours[0];
       if (!found) return;
+      captureArenaEvent("tour_started", { tour_id: found.id, steps_total: found.steps.length });
       setNudge(null);
       setPickerOpen(false);
       setActiveTourId(found.id);
@@ -270,21 +272,36 @@ function PxlTourInner({ context }: { context: TourContext }) {
     [tours],
   );
 
+  const stepRef = useRef(step);
+  useEffect(() => {
+    stepRef.current = step;
+  }, [step]);
+
   const closeTour = useCallback(
     (completed = false) => {
-      if (activeTourId && completed) markTourDone(activeTourId);
+      if (activeTourId) {
+        if (completed) {
+          markTourDone(activeTourId);
+          captureArenaEvent("tour_completed", { tour_id: activeTourId, steps_total: steps.length });
+        } else {
+          captureArenaEvent("tour_dismissed", {
+            tour_id: activeTourId,
+            at_step_index: stepRef.current,
+            steps_total: steps.length,
+          });
+        }
+      }
       setActiveTourId(null);
       setBox(null);
     },
-    [activeTourId],
+    [activeTourId, steps.length],
   );
 
   const stopShowingAll = useCallback(() => {
+    if (activeTourId) closeTour(stepRef.current >= steps.length);
     setMutedGlobal(true);
     setNudge(null);
-    setActiveTourId(null);
-    setBox(null);
-  }, []);
+  }, [activeTourId, closeTour, steps.length]);
 
   // Listen for `pxl:tour` from buttons, footer, account menu, and Ctrl/⌘+K.
   useEffect(() => {
@@ -680,9 +697,7 @@ function PxlTourInner({ context }: { context: TourContext }) {
                 type="button"
                 className="btn !px-4 !py-2"
                 onClick={() => {
-                  markTourDone(activeTour.id);
-                  setActiveTourId(null);
-                  setBox(null);
+                  closeTour(true);
                   setPickerOpen(true);
                 }}
               >

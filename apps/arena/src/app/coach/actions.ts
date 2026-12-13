@@ -15,6 +15,7 @@ import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions
 import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { notifyAdmins, notifyUser } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
+import { trackServer } from "@/lib/posthog-server";
 import { dayKey } from "@/lib/scoring";
 import { tleGoalTitle } from "@/lib/tle-sheet";
 import { ammanDateTime } from "@/lib/track-input";
@@ -134,6 +135,9 @@ export async function sendOfferAction(_prev: CoachState, form: FormData): Promis
     .safeParse({ trainee: form.get("trainee"), message: form.get("message") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const r = await sendOffer(me, parsed.data.trainee, parsed.data.message);
+  if (!("error" in r)) {
+    trackServer(me.id, "coach_action", { action: "offer_sent" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   refresh();
   return r;
 }
@@ -151,6 +155,9 @@ export async function acceptOfferAction(_prev: CoachState, form: FormData): Prom
   const id = uuid.safeParse(form.get("offer"));
   if (!id.success) return { error: "That offer is no longer open." };
   const r = await acceptOffer(me.id, id.data);
+  if (!("error" in r)) {
+    trackServer(me.id, "coach_action", { action: "offer_accepted" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   refresh();
   return r;
 }
@@ -306,7 +313,10 @@ export async function startSessionAction(form: FormData) {
   const me = await requireMember();
   const parsed = z.object({ what: z.enum(["assignment", "topic"]), id: uuid }).safeParse({ what: form.get("what"), id: form.get("id") });
   if (!parsed.success) return;
-  await startSession(me, parsed.data.what, parsed.data.id);
+  const r = await startSession(me, parsed.data.what, parsed.data.id);
+  if (!("error" in r)) {
+    trackServer(me.id, "coach_action", { action: "session_started", target: parsed.data.what }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   refresh();
 }
 
@@ -331,7 +341,10 @@ export async function openHintAction(form: FormData) {
   const me = await requireMember();
   const id = uuid.safeParse(form.get("hint"));
   if (!id.success) return;
-  await openHint(me, id.data);
+  const r = await openHint(me, id.data);
+  if (!("error" in r)) {
+    trackServer(me.id, "coach_action", { action: "hint_opened" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   refresh();
 }
 

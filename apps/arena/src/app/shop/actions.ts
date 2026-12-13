@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireMember } from "@/lib/auth";
 import { guardFeatureWrite } from "@/lib/policy";
 import { isCatId } from "@/lib/cats";
+import { trackServer } from "@/lib/posthog-server";
 import { assignCatOutfit, buy, buyCatUnlock, equip, feedCat, openPackage } from "@/lib/shop";
 import type { Slot } from "@/lib/shop-catalog";
 
@@ -32,7 +33,10 @@ export async function buyItem(itemId: string): Promise<ShopResult> {
   const id = z.string().min(1).max(60).safeParse(itemId);
   if (!id.success) return { ok: false, error: "That item doesn't exist." };
   const res = await buy(me.id, id.data);
-  if (res.ok) refresh(me.cfHandle);
+  if (res.ok) {
+    trackServer(me.id, "shop_item_purchased", { item_kind: "cosmetic", item_id: id.data }, { isTestAccount: Boolean(me.testExpiresAt) });
+    refresh(me.cfHandle);
+  }
   return res;
 }
 
@@ -43,7 +47,10 @@ export async function openPackageAction(): Promise<PackageResult> {
   const closed = await shopWritable();
   if (closed) return closed;
   const res = await openPackage(me.id);
-  if (res.ok) refresh(me.cfHandle);
+  if (res.ok) {
+    trackServer(me.id, "shop_item_purchased", { item_kind: "mystery_package", item_id: res.itemId }, { isTestAccount: Boolean(me.testExpiresAt) });
+    refresh(me.cfHandle);
+  }
   return res;
 }
 
@@ -65,7 +72,10 @@ export async function buyCatUnlockAction(itemId: string): Promise<ShopResult> {
   const id = z.string().min(1).max(60).safeParse(itemId);
   if (!id.success) return { ok: false, error: "That cat item doesn't exist." };
   const res = await buyCatUnlock(me.id, id.data);
-  if (res.ok) refresh(me.cfHandle);
+  if (res.ok) {
+    trackServer(me.id, "shop_item_purchased", { item_kind: "cat_unlock", item_id: id.data }, { isTestAccount: Boolean(me.testExpiresAt) });
+    refresh(me.cfHandle);
+  }
   return res;
 }
 
@@ -77,7 +87,10 @@ export async function feedCatAction(catId: string, treatId: string): Promise<Sho
   const t = z.string().min(1).max(60).safeParse(treatId);
   if (!t.success) return { ok: false, error: "That treat isn't on the menu." };
   const res = await feedCat(me.id, catId, t.data);
-  if (res.ok) refresh(me.cfHandle);
+  if (res.ok) {
+    trackServer(me.id, "shop_item_purchased", { item_kind: "cat_treat", item_id: t.data }, { isTestAccount: Boolean(me.testExpiresAt) });
+    refresh(me.cfHandle);
+  }
   return res;
 }
 

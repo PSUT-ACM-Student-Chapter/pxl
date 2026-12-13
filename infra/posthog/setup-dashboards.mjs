@@ -298,6 +298,144 @@ const DASHBOARDS = [
       },
     ],
   },
+  {
+    name: "PXL · Arena Practice & Gamification",
+    description: "Gitgud roll-to-solve funnel, practice modes, Daily Gud, HIIT check-ins, Shop purchases, and To-do usage.",
+    tags: ["pxl", "arena", "practice"],
+    insights: [
+      {
+        name: "Gitgud Funnel (Rolled → Solved)",
+        query: {
+          kind: "InsightVizNode",
+          source: {
+            kind: "FunnelsQuery",
+            dateRange: { date_from: "-30d" },
+            series: [
+              { kind: "EventsNode", event: "gitgud_rolled", name: "Rolled" },
+              {
+                kind: "EventsNode",
+                event: "gitgud_completed",
+                name: "Solved",
+                properties: [{ key: "outcome", value: ["solved"], operator: "exact", type: "event" }],
+              },
+            ],
+            funnelsFilter: { funnelWindowInterval: 7, funnelWindowIntervalUnit: "day" },
+          },
+        },
+      },
+      {
+        name: "Gitgud Rolls by Mode",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "gitgud_rolled", name: "Rolls", math: "total" }],
+          breakdown: "mode",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Gitgud Outcomes (Solved vs Abandoned)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "gitgud_completed", name: "Quests", math: "total" }],
+          breakdown: "outcome",
+          display: "ActionsPie",
+        }),
+      },
+      {
+        name: "Daily Gud, HIIT, Shop & To-do Activity",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "daily_checked", name: "Daily Gud", math: "total" },
+            { kind: "EventsNode", event: "hiit_checked_in", name: "HIIT Check-ins", math: "total" },
+            { kind: "EventsNode", event: "shop_item_purchased", name: "Shop Purchases", math: "total" },
+            { kind: "EventsNode", event: "todo_task_changed", name: "To-do Actions", math: "total" },
+          ],
+        }),
+      },
+    ],
+  },
+  {
+    name: "PXL · Arena Competitive & Discord",
+    description: "Duel acceptance & resignation, Mini Div hosting/joining, Tournament registrations, and Discord bot commands.",
+    tags: ["pxl", "arena", "competitive", "discord"],
+    insights: [
+      {
+        name: "Duel Challenge Resolutions (Accepted / Declined / Canceled)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "duel_challenge_resolved", name: "Resolutions", math: "total" }],
+          breakdown: "status",
+          display: "ActionsPie",
+        }),
+      },
+      {
+        name: "Competitive Participation (Duels, Mini Divs, Tournaments)",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "duel_challenged", name: "Duels Challenged", math: "total" },
+            { kind: "EventsNode", event: "minidiv_joined", name: "Mini Div Joins", math: "total" },
+            { kind: "EventsNode", event: "tournament_registered", name: "Tournament Regs", math: "total" },
+          ],
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Discord Bot Slash Commands by Command",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "discord_command_used", name: "Commands", math: "total" }],
+          breakdown: "command",
+          display: "ActionsTable",
+        }),
+      },
+    ],
+  },
+  {
+    name: "PXL · Arena Programs, Tours & Feedback",
+    description: "Training progress, Coaching activity, PXL Tour completion funnel, Home customization, and /help feedback.",
+    tags: ["pxl", "arena", "programs"],
+    insights: [
+      {
+        name: "Training & Coaching Activity",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "training_problem_checked", name: "Training Problems", math: "total" },
+            { kind: "EventsNode", event: "training_lecture_completed", name: "Lectures Done", math: "total" },
+            { kind: "EventsNode", event: "coach_action", name: "Coaching Actions", math: "total" },
+          ],
+        }),
+      },
+      {
+        name: "PXL Tour Completion Funnel (Started → Completed)",
+        query: {
+          kind: "InsightVizNode",
+          source: {
+            kind: "FunnelsQuery",
+            dateRange: { date_from: "-30d" },
+            series: [
+              { kind: "EventsNode", event: "tour_started", name: "Tour Started" },
+              { kind: "EventsNode", event: "tour_completed", name: "Tour Completed" },
+            ],
+            funnelsFilter: { funnelWindowInterval: 1, funnelWindowIntervalUnit: "day" },
+          },
+        },
+      },
+      {
+        name: "Help Feedback by Kind (Bug vs Idea)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "help_feedback_submitted", name: "Reports", math: "total" }],
+          breakdown: "kind",
+          display: "ActionsPie",
+        }),
+      },
+      {
+        name: "Home Layout Customization & Wrapped Shares",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "home_blocks_customized", name: "Home Customized", math: "total" },
+            { kind: "EventsNode", event: "wrapped_shared", name: "Wrapped Shared", math: "total" },
+          ],
+          display: "ActionsBar",
+        }),
+      },
+    ],
+  },
 ];
 
 async function posthogRequest(method, path, body) {

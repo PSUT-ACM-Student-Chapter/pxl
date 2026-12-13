@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { db, tournamentPlayers, tournaments } from "@/db";
 import { requireAdmin, requireMember, requireUser } from "@/lib/auth";
+import { trackServer } from "@/lib/posthog-server";
 import { logAdmin } from "@/lib/admin";
 import { notifyMany, resolveAudienceIds } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
@@ -140,6 +141,7 @@ export async function registerAction(form: FormData) {
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
+  trackServer(me.id, "tournament_registered", {}, { isTestAccount: Boolean(me.testExpiresAt) });
   redirect(flashUrl(`/tournaments/${id}`, "Registered! You will be auto-seeded when the bracket locks."));
 }
 
@@ -161,6 +163,9 @@ export async function registerInlineAction(form: FormData): Promise<{ ok?: boole
   const res = await registerPlayer(id, me.id);
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
+  if (res.ok) {
+    trackServer(me.id, "tournament_registered", {}, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   return res.ok ? { ok: true } : { error: res.error };
 }
 

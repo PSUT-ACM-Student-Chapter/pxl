@@ -6,6 +6,7 @@ import { db, users } from "@/db";
 import { getGlobalHomeLayout, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
 import { isTestUser, requireAdmin, requireUser } from "@/lib/auth";
 import { type HomeLayoutConfig, parseHomeLayout } from "@/lib/home-blocks";
+import { trackServer } from "@/lib/posthog-server";
 import { recordTestReaction } from "@/lib/test-accounts";
 
 export type HomeLayoutResult = { ok: true; layout: HomeLayoutConfig } | { ok: false; error: string };
@@ -16,6 +17,12 @@ export async function saveMyHomeLayout(layout: unknown): Promise<HomeLayoutResul
   const parsed = parseHomeLayout(layout);
   if (!parsed) return { ok: false, error: "Invalid home layout." };
   await db.update(users).set({ homeLayout: parsed }).where(eq(users.id, user.id));
+  trackServer(
+    user.id,
+    "home_blocks_customized",
+    { action: "save", hidden_count: parsed.hidden.length },
+    { isTestAccount: Boolean(user.testExpiresAt) },
+  );
   revalidatePath("/");
   return { ok: true, layout: parsed };
 }
@@ -24,6 +31,7 @@ export async function saveMyHomeLayout(layout: unknown): Promise<HomeLayoutResul
 export async function resetMyHomeLayout(): Promise<HomeLayoutResult> {
   const user = await requireUser();
   await db.update(users).set({ homeLayout: null }).where(eq(users.id, user.id));
+  trackServer(user.id, "home_blocks_customized", { action: "reset" }, { isTestAccount: Boolean(user.testExpiresAt) });
   const layout = await getGlobalHomeLayout();
   revalidatePath("/");
   return { ok: true, layout };

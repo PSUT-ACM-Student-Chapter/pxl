@@ -1,9 +1,11 @@
 import { after } from "next/server";
+import { hmac } from "@/lib/crypto";
 import { api, withArenaButton } from "@/lib/discord";
 import { type Interaction, PRIVATE_COMMANDS, quickReply, type Reply, slowReply, verifyInteraction } from "@/lib/discord-bot";
 import { OPS_PREFIX, type OpsButtonResult, type OpsModalResult, opsModalFor, pressOpsButton, submitOpsModal } from "@/lib/discord-ops";
 import { safeOpsError } from "@/lib/discord-ops-ui";
 import { type ButtonResult, pressButton } from "@/lib/discord-play";
+import { trackServer } from "@/lib/posthog-server";
 
 // POST /api/discord/interactions — Discord's "Interactions Endpoint URL" for
 // the PXL bot. Every slash command, button press and modal submission arrives
@@ -70,6 +72,15 @@ export async function POST(request: Request) {
   const interaction = JSON.parse(body) as Interaction;
   if (interaction.type === 1) return Response.json({ type: PONG });
 
+  const presser = interaction.member?.user ?? interaction.user;
+  if (interaction.type === 2 && interaction.data?.name && presser?.id) {
+    trackServer(`discord:${hmac(`ph-discord:${presser.id}`).slice(0, 24)}`, "discord_command_used", {
+      command: interaction.data.name,
+      in_guild: Boolean(interaction.guild_id),
+      $process_person_profile: false,
+    });
+  }
+
   try {
     const quick = await quickReply(interaction);
     if (quick) {
@@ -80,8 +91,6 @@ export async function POST(request: Request) {
     console.error("[discord] quick reply failed", (e as Error).message);
     return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: oops }) });
   }
-
-  const presser = interaction.member?.user ?? interaction.user;
 
   // Modal openers (/issue, ops:issue:modal, ops:banner:modal) must reply immediately with type 9.
   const modalTrigger =

@@ -103,8 +103,13 @@ export async function updateTask(me: Me, id: string, input: TaskInput): Promise<
   return { ok: "Saved." };
 }
 
-export async function setTaskStatus(me: Me, id: string, status: TaskStatus) {
-  await db.update(todoTasks).set({ status }).where(ownTask(me, id));
+export async function setTaskStatus(me: Me, id: string, status: TaskStatus): Promise<boolean> {
+  const updated = await db
+    .update(todoTasks)
+    .set({ status })
+    .where(and(ownTask(me, id), ne(todoTasks.status, status)))
+    .returning({ id: todoTasks.id });
+  return updated.length > 0;
 }
 
 /** Move a task one place up (-1) or down (1) among the shown (unarchived) tasks of its block; at either end it stays. */

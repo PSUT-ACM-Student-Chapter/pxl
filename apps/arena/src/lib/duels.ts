@@ -179,6 +179,7 @@ export async function respond(duelId: string, userId: string, action: "decline" 
       });
     });
   }
+  return updated.length > 0;
 }
 
 /** Problem keys either handle has ever submitted to. */
@@ -541,9 +542,9 @@ async function duelBadges(duelId: string) {
 }
 
 /** Give up: the other player wins (or the duel is cancelled if the problem isn't revealed yet, except tournament matches). */
-export async function resign(duelId: string, userId: string) {
+export async function resign(duelId: string, userId: string): Promise<"cancelled" | "resigned" | null> {
   const [duel] = await db.select().from(duels).where(and(eq(duels.id, duelId), eq(duels.status, "active")));
-  if (!duel || (duel.challengerId !== userId && duel.opponentId !== userId)) return;
+  if (!duel || (duel.challengerId !== userId && duel.opponentId !== userId)) return null;
   // Before the problem is revealed, backing out cancels casual duels — but tournament matches count as a forfeit.
   if (duel.startsAt && duel.startsAt > new Date()) {
     const [tm] = await db
@@ -552,13 +553,18 @@ export async function resign(duelId: string, userId: string) {
       .where(eq(tournamentMatches.duelId, duelId))
       .limit(1);
     if (!tm) {
-      await db.update(duels).set({ status: "cancelled" }).where(and(eq(duels.id, duelId), eq(duels.status, "active")));
-      return;
+      const updated = await db
+        .update(duels)
+        .set({ status: "cancelled" })
+        .where(and(eq(duels.id, duelId), eq(duels.status, "active")))
+        .returning({ id: duels.id });
+      return updated.length > 0 ? "cancelled" : null;
     }
   }
   await finish(duelId, userId === duel.challengerId ? duel.opponentId : duel.challengerId, userId);
   await duelBadges(duelId);
   await notifyTournamentHook(duelId);
+  return "resigned";
 }
 
 /** Poll every active duel whose page nobody is watching (called by the sync job). */

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireMember } from "@/lib/auth";
 import { accept, createChallenge, DURATIONS, resign, respond } from "@/lib/duels";
+import { trackServer } from "@/lib/posthog-server";
 
 export type ChallengeState = { error?: string } | undefined;
 
@@ -44,24 +45,36 @@ export async function acceptDuel(form: FormData) {
   const id = idSchema.parse(form.get("id"));
   const res = await accept(id, me.id);
   if (!res.ok) redirect(`/duels/${id}?e=${encodeURIComponent(res.error)}`);
+  trackServer(me.id, "duel_challenge_resolved", { status: "accepted", source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
   redirect(`/duels/${id}`);
 }
 
 export async function declineDuel(form: FormData) {
   const me = await requireMember();
-  await respond(idSchema.parse(form.get("id")), me.id, "decline");
+  const changed = await respond(idSchema.parse(form.get("id")), me.id, "decline");
+  if (changed) {
+    trackServer(me.id, "duel_challenge_resolved", { status: "declined", source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath("/duels");
 }
 
 export async function cancelDuel(form: FormData) {
   const me = await requireMember();
-  await respond(idSchema.parse(form.get("id")), me.id, "cancel");
+  const changed = await respond(idSchema.parse(form.get("id")), me.id, "cancel");
+  if (changed) {
+    trackServer(me.id, "duel_challenge_resolved", { status: "canceled", source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath("/duels");
 }
 
 export async function resignDuel(form: FormData) {
   const me = await requireMember();
   const id = idSchema.parse(form.get("id"));
-  await resign(id, me.id);
+  const outcome = await resign(id, me.id);
+  if (outcome === "cancelled") {
+    trackServer(me.id, "duel_challenge_resolved", { status: "canceled", source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  } else if (outcome === "resigned") {
+    trackServer(me.id, "duel_resigned", { source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath(`/duels/${id}`);
 }

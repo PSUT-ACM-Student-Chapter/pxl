@@ -6,6 +6,8 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { FEEDBACK_LIMITS, submitFeedback } from "@/lib/feedback";
 import { notifyAdmins } from "@/lib/notify";
+import { sanitizePostHogPath } from "@/lib/posthog";
+import { trackServer } from "@/lib/posthog-server";
 
 export type HelpState = { error?: string; ok?: string } | undefined;
 
@@ -28,6 +30,12 @@ export async function sendFeedback(_prev: HelpState, form: FormData): Promise<He
   if (!(await submitFeedback(me.id, parsed.data))) return { error: `That's ${FEEDBACK_LIMITS.perDay} today already. Thanks! Send more tomorrow.` };
   const who = me.cfHandle ?? me.name;
   const { kind, title, body, page } = parsed.data;
+  trackServer(
+    me.id,
+    "help_feedback_submitted",
+    { kind, from_path: sanitizePostHogPath(page) },
+    { isTestAccount: Boolean(me.testExpiresAt) },
+  );
   after(async () => {
     await notifyAdmins({
       includeDevelopers: kind === "bug",

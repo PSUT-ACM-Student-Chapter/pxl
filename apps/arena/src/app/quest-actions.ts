@@ -8,6 +8,7 @@ import { evaluateBadges } from "@/lib/badges";
 import { checkDaily } from "@/lib/daily";
 import { discordTick } from "@/lib/discord";
 import { GIT_GUD_TAGS, MAX_POSITIONS, parsePositions, positionsTag, ratingRange } from "@/lib/gitgud";
+import { trackServer } from "@/lib/posthog-server";
 import { abandonQuest, checkQuest, harderVersion, rerollQuest, rollHarderVersion, rollQuest, switchVersion } from "@/lib/quests";
 
 /** `next`: after a solve, the harder version on offer (e.g. "C2"). */
@@ -30,6 +31,9 @@ export async function questThis(form: FormData): Promise<ActionResult> {
   const from = rating.safeParse(form.get("from"));
   const to = rating.safeParse(form.get("to"));
   const res = from.success && to.success ? await rollQuest(me, from.data, null, { fixedKey: key.data, ratingTo: to.data }) : await rollQuest(me, 800, null, { fixedKey: key.data });
+  if (res.ok) {
+    trackServer(me.id, "gitgud_rolled", { mode: "picked", has_tag: false, source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true, message: "It's your gitgud now. The clock is running!" } : res;
 }
@@ -48,6 +52,14 @@ export async function roll(form: FormData): Promise<ActionResult> {
   if (!parsed.success) return { ok: false, error: "Pick ratings between 800 and 3500." };
   const { from, to } = ratingRange(parsed.data.rating, parsed.data.ratingTo);
   const res = await rollQuest(me, from, parsed.data.tag || null, { ratingTo: to });
+  if (res.ok) {
+    trackServer(
+      me.id,
+      "gitgud_rolled",
+      { mode: to && to > from ? "range" : "rating", has_tag: Boolean(parsed.data.tag), source: "web" },
+      { isTestAccount: Boolean(me.testExpiresAt) },
+    );
+  }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
 }
@@ -63,6 +75,9 @@ export async function rollByLetter(form: FormData): Promise<ActionResult> {
   const picks = parsePositions(`@${raw.join(",")}`);
   if (!raw.length || !picks) return { ok: false, error: "Add at least one division and letter." };
   const res = await rollQuest(me, 800, positionsTag(picks));
+  if (res.ok) {
+    trackServer(me.id, "gitgud_rolled", { mode: "letter", has_tag: false, source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
 }
@@ -71,6 +86,9 @@ export async function reroll(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
   const res = await rerollQuest(me.id);
+  if (res.ok) {
+    trackServer(me.id, "gitgud_rerolled", { source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
 }
@@ -79,6 +97,9 @@ export async function abandon(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
   const res = await abandonQuest(me.id);
+  if (res.ok) {
+    trackServer(me.id, "gitgud_completed", { outcome: "abandoned", source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
 }
@@ -89,6 +110,12 @@ export async function solvedIt(): Promise<ActionResult> {
   const res = await checkQuest(me);
   revalidatePath("/gitgud");
   if (!res.ok) return { ok: false, error: res.error };
+  trackServer(
+    me.id,
+    "gitgud_completed",
+    { outcome: "solved", gp_earned: res.gp, source: "web" },
+    { isTestAccount: Boolean(me.testExpiresAt) },
+  );
   await evaluateBadges([me.id]).catch(() => {});
   // A solved BY LETTER split problem (C1) offers its next harder version (C2).
   const harder = await harderVersion(me.id);
@@ -102,6 +129,9 @@ export async function switchTo(form: FormData): Promise<ActionResult> {
   const key = z.string().regex(/^\d+-[A-Z]\d$/).safeParse(form.get("problem"));
   if (!key.success) return { ok: false, error: "Unknown problem." };
   const res = await switchVersion(me.id, key.data);
+  if (res.ok) {
+    trackServer(me.id, "gitgud_version_switched", { source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
 }
@@ -111,6 +141,9 @@ export async function harder(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
   const res = await rollHarderVersion(me);
+  if (res.ok) {
+    trackServer(me.id, "gitgud_rolled", { mode: "harder_version", has_tag: false, source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+  }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
 }
@@ -122,6 +155,12 @@ export async function solvedDaily(): Promise<ActionResult> {
   revalidatePath("/gitgud");
   revalidatePath("/daily");
   if (!res.ok) return res;
+  trackServer(
+    me.id,
+    "daily_checked",
+    { tiers_count: res.tiers.length },
+    { isTestAccount: Boolean(me.testExpiresAt) },
+  );
   await evaluateBadges([me.id]).catch(() => {});
   // A first blood shows up in Discord right away instead of at the next sync.
   after(() => discordTick().catch(() => {}));
