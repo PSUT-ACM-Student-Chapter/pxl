@@ -70,13 +70,16 @@ import {
   type FormSchema,
   type FormStatus,
 } from "@/lib/form-schema";
+import { emailConfigured, sendEmail, sendEmailBatch } from "@/lib/email";
+import { detectFormTeamFieldMap } from "@/lib/form-teams-projection";
 import {
   formAcceptingState,
   getCurrentSemesterTracksByUser,
   requireFormManager,
   uniqueFormSlug,
 } from "@/lib/forms";
-import { getNotifyConfig, notifyMany, resolveAudienceIds } from "@/lib/notify";
+import { tryLock } from "@/lib/kv";
+import { getNotifyConfig, notifyMany, recordEmailStatus, resolveAudienceIds } from "@/lib/notify";
 import { guardFeatureWrite } from "@/lib/policy";
 import { upsertReminderRule } from "@/lib/reminders";
 import { ammanDateTime } from "@/lib/track-input";
@@ -1492,10 +1495,22 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
     }
 
     // Validate full-team exclusion and collect any Member 2 pair partners from `need_1` submissions.
+    const m2Slot = detectFormTeamFieldMap(form.schema).memberSlots.find((s) => s.slot === 2);
+    const m2NameKey = m2Slot?.nameId ?? "q_m2_name";
+    const m2SidKey = m2Slot?.studentIdId ?? "q_m2_sid";
+    const m2EmailKey = m2Slot?.emailId ?? "q_m2_email";
+    const m2HandleKey = m2Slot?.handleId ?? "q_m2_cf";
+
+    const readStr = (ans: FormAnswers, primaryKey: string, fallbackKey: string): string | null => {
+      const raw = ans[primaryKey] ?? ans[fallbackKey];
+      return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+    };
+
     const pairPartnersRaw: {
       submitterId: string;
       m2Name: string | null;
       m2Sid: string | null;
+      m2Email: string | null;
       m2Handle: string | null;
     }[] = [];
 
@@ -1516,35 +1531,42 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
           };
         }
         if (status.teamStatus === "need_1" || status.partySize === 2) {
-          const m2Name = typeof ans.q_m2_name === "string" && ans.q_m2_name.trim() ? ans.q_m2_name.trim() : null;
-          const m2Sid = typeof ans.q_m2_sid === "string" && ans.q_m2_sid.trim() ? ans.q_m2_sid.trim() : null;
-          const m2Handle =
-            typeof ans.q_m2_cf === "string" && ans.q_m2_cf.trim()
-              ? ans.q_m2_cf.trim().replace(/^@/, "")
-              : null;
-          if (m2Name || m2Sid || m2Handle) {
-            pairPartnersRaw.push({ submitterId: u.id, m2Name, m2Sid, m2Handle });
+          const m2Name = readStr(ans, m2NameKey, "q_m2_name");
+          const m2Sid = readStr(ans, m2SidKey, "q_m2_sid");
+          const rawEmail = readStr(ans, m2EmailKey, "q_m2_email");
+          const m2Email = rawEmail && isValidEmailAddress(rawEmail) ? rawEmail.toLowerCase() : null;
+          const rawHandle = readStr(ans, m2HandleKey, "q_m2_cf");
+          const m2Handle = rawHandle ? rawHandle.replace(/^@/, "") : null;
+          if (m2Name || m2Sid || m2Email || m2Handle) {
+            pairPartnersRaw.push({ submitterId: u.id, m2Name, m2Sid, m2Email, m2Handle });
           }
         }
       }
     }
 
     // Resolve any Member 2 pair partners against Arena accounts so they are locked & notified too.
-    const partnerBySid = new Map<string, ArenaMemberRow>();
-    const partnerByHandle = new Map<string, ArenaMemberRow>();
+    type MatchedPartnerRow = ArenaMemberRow & { banned: boolean };
+    const partnerBySid = new Map<string, MatchedPartnerRow>();
+    const partnerByEmail = new Map<string, MatchedPartnerRow>();
+    const partnerByHandle = new Map<string, MatchedPartnerRow>();
     if (pairPartnersRaw.length > 0) {
       const wantedSids = [
         ...new Set(pairPartnersRaw.filter((p) => p.m2Sid && /^\d{7,10}$/.test(p.m2Sid)).map((p) => p.m2Sid!)),
+      ];
+      const wantedEmails = [
+        ...new Set(pairPartnersRaw.filter((p) => p.m2Email).map((p) => p.m2Email!.toLowerCase())),
       ];
       const wantedHandles = [
         ...new Set(pairPartnersRaw.filter((p) => p.m2Handle).map((p) => p.m2Handle!.toLowerCase())),
       ];
       const predicates = [
         ...(wantedHandles.length > 0 ? [inArray(users.cfHandleLower, wantedHandles)] : []),
+        ...(wantedEmails.length > 0 ? [inArray(sql`lower(${users.email})`, wantedEmails)] : []),
         ...wantedSids.map((sid) => ilike(users.email, `%${sid}%`)),
       ];
       if (predicates.length > 0) {
         const wantedSidSet = new Set(wantedSids);
+        const wantedEmailSet = new Set(wantedEmails);
         const wantedHandleSet = new Set(wantedHandles);
         const matched = await tx
           .select({
@@ -1556,10 +1578,13 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
             cfRating: users.cfRating,
             batch: users.batch,
             discordId: users.discordId,
+            banned: users.banned,
           })
           .from(users)
-          .where(and(eq(users.banned, false), or(...predicates)));
+          .where(or(...predicates));
         for (const m of matched) {
+          const lowerEmail = m.email.trim().toLowerCase();
+          if (wantedEmailSet.has(lowerEmail)) partnerByEmail.set(lowerEmail, m);
           const sid = extractStudentIdFromEmail(m.email);
           if (sid && wantedSidSet.has(sid)) partnerBySid.set(sid, m);
           if (m.cfHandleLower && wantedHandleSet.has(m.cfHandleLower)) partnerByHandle.set(m.cfHandleLower, m);
@@ -1567,33 +1592,72 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
       }
     }
 
-    // Build unified list of Arena members + any non-Arena Member 2 snapshots.
+    // Build unified list of Arena members + any non-Arena Member 2 snapshots (deduplicated).
     const arenaMembers: ArenaMemberRow[] = [...orderedSelected];
     const arenaMemberIds = new Set(arenaMembers.map((u) => u.id));
+    const seenExtEmails = new Set(arenaMembers.map((u) => u.email.trim().toLowerCase()));
+    const seenExtSids = new Set(
+      arenaMembers.map((u) => extractStudentIdFromEmail(u.email)).filter((s): s is string => Boolean(s)),
+    );
+    const seenExtHandles = new Set(
+      arenaMembers.map((u) => u.cfHandle?.trim().toLowerCase()).filter((h): h is string => Boolean(h)),
+    );
     const externalSnapshots: FormTeamMemberSnapshot[] = [];
+    const externalEmailTargets: { name: string; email: string; snapshotIdx: number }[] = [];
 
     const newPartnerIds: string[] = [];
     for (const p of pairPartnersRaw) {
       const matched =
+        (p.m2Email ? partnerByEmail.get(p.m2Email.toLowerCase()) : undefined) ??
         (p.m2Sid ? partnerBySid.get(p.m2Sid) : undefined) ??
         (p.m2Handle ? partnerByHandle.get(p.m2Handle.toLowerCase()) : undefined);
       if (matched) {
+        if (matched.banned) {
+          return {
+            ok: false as const,
+            error: `${matched.name} is currently banned and cannot be assigned to a team.`,
+          };
+        }
         if (!arenaMemberIds.has(matched.id)) {
           arenaMemberIds.add(matched.id);
           arenaMembers.push(matched);
           newPartnerIds.push(matched.id);
+          seenExtEmails.add(matched.email.trim().toLowerCase());
+          const mSid = extractStudentIdFromEmail(matched.email);
+          if (mSid) seenExtSids.add(mSid);
+          if (matched.cfHandle) seenExtHandles.add(matched.cfHandle.trim().toLowerCase());
         }
       } else {
-        const inferred = inferBatchYear(null, null, p.m2Sid ? { q_sid: p.m2Sid } : undefined);
+        const cleanEmail = p.m2Email?.trim().toLowerCase() || null;
+        const cleanSid = p.m2Sid?.trim() || null;
+        const cleanHandle = p.m2Handle?.trim().toLowerCase() || null;
+        if (
+          (cleanEmail && seenExtEmails.has(cleanEmail)) ||
+          (cleanSid && seenExtSids.has(cleanSid)) ||
+          (cleanHandle && seenExtHandles.has(cleanHandle))
+        ) {
+          continue;
+        }
+        if (cleanEmail) seenExtEmails.add(cleanEmail);
+        if (cleanSid) seenExtSids.add(cleanSid);
+        if (cleanHandle) seenExtHandles.add(cleanHandle);
+
+        const inferred = inferBatchYear(null, cleanEmail, cleanSid ? { q_sid: cleanSid } : undefined);
+        const extName = p.m2Name ?? "Teammate";
+        const snapshotIdx = externalSnapshots.length;
         externalSnapshots.push({
           userId: null,
-          name: p.m2Name ?? "Teammate",
-          ...(p.m2Sid ? { studentId: p.m2Sid } : {}),
+          name: extName,
+          ...(cleanSid ? { studentId: cleanSid } : {}),
           handle: p.m2Handle,
           rating: null,
           batch: inferred.batch,
           tracks: [],
+          ...(data.shareEmail && cleanEmail ? { email: cleanEmail } : {}),
         });
+        if (cleanEmail) {
+          externalEmailTargets.push({ name: extName, email: cleanEmail, snapshotIdx });
+        }
       }
     }
 
@@ -1705,40 +1769,44 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
       team: createdTeam,
       arenaMembers,
       membersSnapshot,
+      externalEmailTargets,
     };
   });
 
   if (!txResult.ok) return txResult;
 
-  const { form, team, arenaMembers, membersSnapshot } = txResult;
+  const { form, team, arenaMembers, membersSnapshot, externalEmailTargets } = txResult;
   const title = buildFormedTeamTitle(form.title, team.name);
   const memberKey = arenaMembers.map((u) => u.id).sort().join(",");
   const dedupeBucket = Math.floor(Date.now() / 300_000); // 5-minute idempotency window
 
   // Inform every resolved Arena member via In-App notification + Forced Email + Discord DM (if linked).
-  const deliveries = await Promise.all(
-    arenaMembers.map(async (member) => {
-      const teammates = membersSnapshot.filter((m) => m.userId !== member.id);
-      const body = buildFormedTeamBody({
-        formTitle: form.title,
-        teamName: team.name,
-        teammates,
-        recipientName: member.name,
-        customNote: data.customNote,
-        shareEmail: data.shareEmail,
-      });
+  const [deliveries, notifyCfg] = await Promise.all([
+    Promise.all(
+      arenaMembers.map(async (member) => {
+        const teammates = membersSnapshot.filter((m) => m.userId !== member.id);
+        const body = buildFormedTeamBody({
+          formTitle: form.title,
+          teamName: team.name,
+          teammates,
+          recipientName: member.name,
+          customNote: data.customNote,
+          shareEmail: data.shareEmail,
+        });
 
-      return notifyMany([member.id], {
-        category: "events",
-        title,
-        body,
-        url: `/forms/${form.slug}`,
-        actorId: actor.id,
-        forceEmail: true,
-        dedupeKey: `form-team:${form.id}:${member.id}:${memberKey}:${dedupeBucket}`,
-      });
-    }),
-  );
+        return notifyMany([member.id], {
+          category: "events",
+          title,
+          body,
+          url: `/forms/${form.slug}`,
+          actorId: actor.id,
+          forceEmail: true,
+          dedupeKey: `form-team:${form.id}:${member.id}:${memberKey}:${dedupeBucket}`,
+        });
+      }),
+    ),
+    externalEmailTargets.length > 0 ? getNotifyConfig() : Promise.resolve(null),
+  ]);
 
   let notifiedCount = 0;
   let totalInApp = 0;
@@ -1749,6 +1817,56 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
     totalInApp += d.inApp;
     totalDiscord += d.discord;
     totalEmail += d.email;
+  }
+
+  // Also email any non-Arena pair partners whose email was captured on the form,
+  // respecting global email/events switches and 5-minute idempotency dedupe.
+  const canSendExternalEmail =
+    externalEmailTargets.length > 0 &&
+    emailConfigured() &&
+    (notifyCfg?.channels.email ?? true) &&
+    (notifyCfg?.categories.events ?? true);
+
+  if (canSendExternalEmail) {
+    const extInputs = [];
+    for (const ext of externalEmailTargets) {
+      const claimed = await tryLock(`form-team-ext:${form.id}:${ext.email}:${dedupeBucket}`, 300_000);
+      if (!claimed) continue;
+      const selfGlobalIdx = arenaMembers.length + ext.snapshotIdx;
+      const teammates = membersSnapshot.filter((_, idx) => idx !== selfGlobalIdx);
+      const body = buildFormedTeamBody({
+        formTitle: form.title,
+        teamName: team.name,
+        teammates,
+        recipientName: ext.name,
+        customNote: data.customNote,
+        shareEmail: data.shareEmail,
+      });
+      extInputs.push({
+        to: ext.email,
+        category: "events" as const,
+        title,
+        body,
+        url: `/forms/${form.slug}`,
+        discordInviteUrl: notifyCfg?.discordInviteUrl ?? null,
+        socialLinks: notifyCfg?.socialLinks ?? null,
+        forced: true,
+      });
+    }
+
+    if (extInputs.length === 1) {
+      const r = await sendEmail(extInputs[0]);
+      await recordEmailStatus(r.ok ? null : (r.error ?? "External team email failed"));
+      if (r.ok) {
+        notifiedCount++;
+        totalEmail++;
+      }
+    } else if (extInputs.length > 1) {
+      const batch = await sendEmailBatch(extInputs);
+      await recordEmailStatus(batch.failed > 0 ? (batch.error ?? "External team email batch failed") : null);
+      notifiedCount += batch.sent;
+      totalEmail += batch.sent;
+    }
   }
 
   await logAdmin(

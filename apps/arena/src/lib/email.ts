@@ -68,7 +68,8 @@ export function absoluteUrl(pathOrUrl: string | null | undefined): string {
 
 export type NotificationEmailInput = {
   to: string;
-  userId: string;
+  /** Arena user UUID when sending to an Arena member; omit for non-Arena external recipients. */
+  userId?: string | null;
   category: NotifyCategory;
   title: string;
   body: string;
@@ -87,7 +88,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
 } {
   const meta = NOTIFICATION_CATEGORIES[input.category];
   const ctaUrl = absoluteUrl(input.url);
-  const unsubUrl = unsubscribeUrl(input.userId, input.category);
+  const unsubUrl = input.userId ? unsubscribeUrl(input.userId, input.category) : null;
   const settingsUrl = `${SITE()}/me?src=email#notifications`;
   const discordConnectUrl = `${SITE()}/auth/discord?src=email`;
   const discordInvite = sanitizeDiscordInviteUrl(input.discordInviteUrl);
@@ -130,6 +131,12 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
           .join(" · ")}</div>`
       : "";
 
+  const manageLinksHtml = unsubUrl
+    ? `<br />
+        <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">Manage notification settings</a> ·
+        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>`
+    : "";
+
   const bodyHtml = escapeHtml(input.body).replaceAll("\n", "<br />");
   const emailReasonLabel = input.forced ? "this email" : "this backup email";
   const html = `<!doctype html>
@@ -153,9 +160,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
     </tr>${discordCalloutHtml}
     <tr>
       <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
-        You received ${emailReasonLabel} for <strong>${escapeHtml(meta.label)}</strong>.<br />
-        <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">Manage notification settings</a> ·
-        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>${socialFooterHtml}
+        You received ${emailReasonLabel} for <strong>${escapeHtml(meta.label)}</strong>.${manageLinksHtml}${socialFooterHtml}
       </td>
     </tr>
   </table>
@@ -182,16 +187,22 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
     "",
     discordCalloutText,
     ...socialText,
-    "",
-    "---",
-    `Manage settings: ${settingsUrl}`,
-    `Unsubscribe from ${meta.label}: ${unsubUrl}`,
+    ...(unsubUrl
+      ? [
+          "",
+          "---",
+          `Manage settings: ${settingsUrl}`,
+          `Unsubscribe from ${meta.label}: ${unsubUrl}`,
+        ]
+      : []),
   ].join("\n");
 
-  const headers: Record<string, string> = {
-    "List-Unsubscribe": `<${unsubUrl}>`,
-    "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-  };
+  const headers: Record<string, string> = unsubUrl
+    ? {
+        "List-Unsubscribe": `<${unsubUrl}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      }
+    : {};
 
   return { subject, html, text, headers };
 }
@@ -278,7 +289,9 @@ export async function sendEmailBatch(
         failed += chunk.length;
       } else {
         sent += chunk.length;
-        for (const item of chunk) deliveredUserIds.push(item.userId);
+        for (const item of chunk) {
+          if (item.userId) deliveredUserIds.push(item.userId);
+        }
       }
     } catch (e) {
       const msg = (e as Error).message;
