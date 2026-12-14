@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { AccountSections } from "@/lib/nav";
+import { IdleScreensaverMenuToggle } from "@/components/screensaver/IdleScreensaverProvider";
 import { isCurrent, MenuEntry, usePopover } from "./Dropdown";
 import { ThemeToggle } from "./ThemeToggle";
 
@@ -142,24 +143,27 @@ export function AccountMenu({
           )}
         </div>
 
-        {/* Sticky footer: Dark mode + Log out */}
-        <div
-          className={`shrink-0 border-t-2 border-ink/15 bg-surface ${
-            hasCommittee ? "divide-y divide-ink/10 sm:grid sm:grid-cols-2 sm:divide-x-2 sm:divide-y-0 sm:divide-ink/15" : "divide-y divide-ink/10"
-          }`}
-        >
-          <ThemeToggle initial={theme} variant="menu" />
-          <form action="/auth/logout" method="post">
-            <button
-              type="submit"
-              className="flex min-h-11 w-full items-center gap-2 px-3 py-2 font-sans text-sm font-semibold text-signal hover:bg-sky/60 sm:min-h-0"
-            >
-              <span aria-hidden className="w-4 text-center text-sm leading-none">
-                ⎋
-              </span>
-              <span>Log out</span>
-            </button>
-          </form>
+        {/* Sticky footer: Idle screensaver + Dark mode + Log out */}
+        <div className="shrink-0 divide-y divide-ink/10 border-t-2 border-ink/15 bg-surface">
+          <IdleScreensaverMenuToggle />
+          <div
+            className={
+              hasCommittee ? "divide-y divide-ink/10 sm:grid sm:grid-cols-2 sm:divide-x-2 sm:divide-y-0 sm:divide-ink/15" : "divide-y divide-ink/10"
+            }
+          >
+            <ThemeToggle initial={theme} variant="menu" />
+            <form action="/auth/logout" method="post">
+              <button
+                type="submit"
+                className="flex min-h-11 w-full items-center gap-2 px-3 py-2 font-sans text-sm font-semibold text-signal hover:bg-sky/60 sm:min-h-0"
+              >
+                <span aria-hidden className="w-4 text-center text-sm leading-none">
+                  ⎋
+                </span>
+                <span>Log out</span>
+              </button>
+            </form>
+          </div>
         </div>
       </div>
     </div>

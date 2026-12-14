@@ -197,7 +197,7 @@ export function IdleScreensaverMenuToggle() {
       type="button"
       onClick={() => update({ idleEnabled: !prefs.idleEnabled })}
       aria-pressed={prefs.idleEnabled}
-      className="flex w-full items-center justify-between border-t border-ink/10 px-3 py-2 font-sans text-sm font-semibold hover:bg-sky/60"
+      className="flex w-full items-center justify-between border-t border-ink/10 px-3 py-2 font-sans text-sm font-semibold first:border-t-0 hover:bg-sky/60"
     >
       <span>🖥 Idle screensaver ({prefs.idleMinutes}m)</span>
       <span className={`text-xs font-normal ${prefs.idleEnabled ? "text-acm-dark font-semibold" : "text-ink/60"}`}>
