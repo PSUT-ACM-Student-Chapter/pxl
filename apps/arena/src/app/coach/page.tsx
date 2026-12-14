@@ -31,6 +31,12 @@ import {
   sentOffers,
 } from "@/lib/coaching";
 import { checkFeature } from "@/lib/policy";
+import {
+  canCoachTeams,
+  canManageTeamCoaching,
+  listMyTeamsWithCoaching,
+  listTeamsCoachedByUser,
+} from "@/lib/team-coaching";
 import { ConfirmSubmit } from "../training/forms";
 import { answerRenewalAction, declineOfferAction, endPairAction, leavePoolAction, stopCoachingAction } from "./actions";
 import { CoachDashboardClient, type CoachTraineeItem } from "./CoachDashboardClient";
@@ -38,6 +44,7 @@ import { CoachingModeSwitch } from "./CoachingModeSwitch";
 import { CoachGuide } from "./CoachNudges";
 import { CoachPoolClient, type PoolCandidate } from "./CoachPoolClient";
 import { AcceptOffer, PoolForm, VolunteerForm } from "./forms";
+import { TeamCoachingPersonalTab } from "./teams/_components/TeamCoachingTab";
 import { TraineeCoachesClient } from "./TraineeCoachesClient";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -48,6 +55,7 @@ const TABS = Object.keys(COACHING_TABS) as Tab[];
 /**
  * Coaching (/coach) for students, coaches, and managers:
  * - ?tab=coach: Coach Dashboard (all trainees together, KPIs, triage, quick workspace links)
+ * - ?tab=teams: Team Coaching (teams I coach + my competition teams)
  * - ?tab=pool: Searchable pool of students looking for a coach
  * - ?tab=settings: Volunteer / capacity / bio / stop coaching (kept out of the dashboard)
  * - ?tab=trainee: Get coached (my coaching snapshot, incoming offers, browse coaches, pool note)
@@ -57,9 +65,11 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
   const gate = await checkFeature("coaching");
   if (!gate.visible) return <FeatureUnavailable title="1:1 Coaching" decision={gate} />;
   const now = new Date(await serverNow());
-  const [row, manager, coach, pool, questions] = await Promise.all([
+  const [row, manager, teamCoachCap, teamCoachingMgr, coach, pool, questions] = await Promise.all([
     coachRow(me.id),
     isManager(me),
+    canCoachTeams(me),
+    canManageTeamCoaching(me),
     myCoach(me.id),
     poolEntry(me.id),
     renewalQuestions(me.id),
@@ -70,15 +80,18 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
   const asked = (await searchParams).tab;
   const tab: Tab = TABS.includes(asked as Tab) ? (asked as Tab) : activeCoach ? "coach" : "trainee";
 
-  const [coachesOpen, offers, poolSeen, poolCounts, sent, trainees, pendingApprovals] = await Promise.all([
-    tab === "trainee" && pool && !coach ? openCoaches(me.id) : [],
-    pool && !coach ? offersFor(me.id) : [],
-    activeCoach && tab === "pool" ? poolFor(me.id) : [],
-    activeCoach && tab !== "pool" ? poolCountsFor(me.id) : null,
-    activeCoach && tab === "pool" ? sentOffers(me.id) : new Map<string, string>(),
-    activeCoach ? myTrainees(me.id) : [],
-    manager ? pendingCoachCount() : 0,
-  ]);
+  const [coachesOpen, offers, poolSeen, poolCounts, sent, trainees, pendingApprovals, coachedTeams, myTeamsCoached] =
+    await Promise.all([
+      tab === "trainee" && pool && !coach ? openCoaches(me.id) : [],
+      pool && !coach ? offersFor(me.id) : [],
+      activeCoach && tab === "pool" ? poolFor(me.id) : [],
+      activeCoach && tab !== "pool" ? poolCountsFor(me.id) : null,
+      activeCoach && tab === "pool" ? sentOffers(me.id) : new Map<string, string>(),
+      activeCoach ? myTrainees(me.id) : [],
+      manager ? pendingCoachCount() : 0,
+      tab === "teams" ? listTeamsCoachedByUser(me.id) : Promise.resolve([]),
+      tab === "teams" ? listMyTeamsWithCoaching(me.id) : Promise.resolve([]),
+    ]);
 
   const needCoachMetrics = activeCoach && tab === "coach";
   const needTraineeSummary = tab === "trainee" && Boolean(coach);
@@ -206,7 +219,22 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
     ],
   };
 
-  const groups: MenuGroup[] = activeCoach ? [coachingGroup, studentGroup] : [studentGroup, coachingGroup];
+  const teamCoachingGroup: MenuGroup = {
+    title: "TEAM COACHING",
+    items: [
+      {
+        id: "teams",
+        label: "TEAMS",
+        hint: teamCoachCap ? "teams you coach & your teams" : "your team coaching workspaces",
+        icon: "👥",
+        color: "bg-amber text-console",
+      },
+    ],
+  };
+
+  const groups: MenuGroup[] = activeCoach
+    ? [coachingGroup, teamCoachingGroup, studentGroup]
+    : [studentGroup, teamCoachingGroup, coachingGroup];
 
   const mySummary = coach ? (mySummaryMap.get(coach.id) ?? null) : null;
   const myPlanHref = me.cfHandle ? `/coach/${encodeURIComponent(me.cfHandle)}` : null;
@@ -220,7 +248,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
           <div>
             <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">COACHING</h1>
             <p className="font-term text-xl text-acm-dark">
-              &gt; get a coach who picks your problems and tracks your progress, or coach others.
+              &gt; get a coach who picks your problems and tracks your progress, or coach individuals and teams.
             </p>
           </div>
         </div>
@@ -230,7 +258,9 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
               MY PLAN ▶
             </Link>
           )}
-          {manager && <CoachingModeSwitch mode="personal" pendingApprovals={pendingApprovals} />}
+          {(manager || teamCoachingMgr) && (
+            <CoachingModeSwitch mode="personal" pendingApprovals={manager ? pendingApprovals : 0} />
+          )}
         </div>
       </div>
 
@@ -278,6 +308,15 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
           />
         }
       >
+        {/* ======================== TEAM COACHING ======================== */}
+        {tab === "teams" && (
+          <TeamCoachingPersonalTab
+            coachedTeams={coachedTeams}
+            myTeams={myTeamsCoached}
+            canCoach={teamCoachCap}
+          />
+        )}
+
         {/* ======================== COACH DASHBOARD ======================== */}
         {tab === "coach" && (
           <div className="space-y-6">

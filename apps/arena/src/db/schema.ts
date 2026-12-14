@@ -2833,3 +2833,86 @@ export const teamIdeRooms = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------------------
+// Arena Team Coaching (Phase 2 — coaches assigned to competition teams)
+// ---------------------------------------------------------------------------
+
+/** Active and historical coach <-> team assignments. */
+export const teamCoaches = pgTable(
+  "team_coaches",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    coachId: uuid("coach_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    assignedById: uuid("assigned_by_id").references(() => users.id, { onDelete: "set null" }),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("team_coaches_active_unique_idx").on(t.teamId, t.coachId).where(sql`${t.endedAt} is null`),
+    index("team_coaches_coach_active_idx").on(t.coachId, t.endedAt),
+    index("team_coaches_team_active_idx").on(t.teamId, t.endedAt),
+  ],
+);
+
+/** Practice problems, Codeforces gyms, or study links assigned by a team coach. */
+export const teamCoachAssignments = pgTable(
+  "team_coach_assignments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    kind: text("kind", { enum: ["problem", "gym", "link"] }).notNull().default("problem"),
+    title: text("title").notNull(),
+    problemKey: text("problem_key"),
+    url: text("url"),
+    note: text("note"),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+    doneById: uuid("done_by_id").references(() => users.id, { onDelete: "set null" }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("team_coach_assignments_team_idx").on(t.teamId, t.removedAt, t.createdAt)],
+);
+
+/** Team coaching milestones & targets. */
+export const teamCoachGoals = pgTable(
+  "team_coach_goals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    title: text("title").notNull(),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("team_coach_goals_team_idx").on(t.teamId, t.deletedAt, t.createdAt)],
+);
+
+/** Session feedback (shared with the team) and private coach-only notes. */
+export const teamCoachNotes = pgTable(
+  "team_coach_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    visibility: text("visibility", { enum: ["shared", "coach_only"] }).notNull().default("shared"),
+    body: text("body").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("team_coach_notes_team_idx").on(t.teamId, t.visibility, t.deletedAt, t.createdAt)],
+);

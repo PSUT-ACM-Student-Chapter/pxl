@@ -1,11 +1,12 @@
 import "server-only";
 import crypto from "node:crypto";
 import { and, asc, desc, eq, ilike, inArray, isNull, isNotNull, or, sql } from "drizzle-orm";
-import { db, teamIdeRooms, teamInvites, teamMembers, teams, users } from "@/db";
+import { db, teamCoaches, teamIdeRooms, teamInvites, teamMembers, teams, users } from "@/db";
 import type { User } from "./auth";
 import { extractStudentIdFromEmail } from "./form-schema";
 import { notifyUser } from "./notify";
 import { hasCapabilityByUserId } from "./policy";
+import { syncNewMemberToTeamCoach } from "./team-coaching";
 import {
   escapeLike,
   isUuid,
@@ -323,11 +324,25 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
   const viewerRole: TeamRole | null = myRow?.role ?? null;
   const isMember = Boolean(viewerRole);
 
-  // Private teams are invisible to non-members (unless viewer has teams.manage).
-  if (team.visibility === "private" && !isMember && !isManager) {
+  const [isCoach, isCoachingManager] = viewer
+    ? await Promise.all([
+        db
+          .select({ id: teamCoaches.id })
+          .from(teamCoaches)
+          .where(and(eq(teamCoaches.teamId, team.id), eq(teamCoaches.coachId, viewer.id), isNull(teamCoaches.endedAt)))
+          .then((r) => r.length > 0),
+        hasCapabilityByUserId(viewer, "team_coaching.manage"),
+      ])
+    : [false, false];
+
+  const canAccessIdeRooms = isMember || isManager || isCoach || isCoachingManager;
+
+  // Private teams are invisible to non-members (unless viewer is an assigned coach or manager).
+  if (team.visibility === "private" && !canAccessIdeRooms) {
     return null;
   }
 
+  // PII (emails, student IDs, joinCode, pendingInvites) stays strictly scoped to team members & teams.manage.
   const canSeePrivate = isMember || isManager;
   const canManage = viewerRole === "captain" || isManager;
 
@@ -360,9 +375,9 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
     ),
   );
 
-  const [pendingInvites, ideRooms] = canSeePrivate
-    ? await Promise.all([
-        db
+  const [pendingInvites, ideRooms] = await Promise.all([
+    canSeePrivate
+      ? db
           .select({
             id: teamInvites.id,
             inviteeId: users.id,
@@ -374,8 +389,10 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
           .from(teamInvites)
           .innerJoin(users, eq(users.id, teamInvites.inviteeId))
           .where(and(eq(teamInvites.teamId, team.id), eq(teamInvites.status, "pending")))
-          .orderBy(desc(teamInvites.createdAt)),
-        db
+          .orderBy(desc(teamInvites.createdAt))
+      : Promise.resolve([]),
+    canAccessIdeRooms
+      ? db
           .select({
             id: teamIdeRooms.id,
             roomId: teamIdeRooms.roomId,
@@ -388,9 +405,9 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
           .from(teamIdeRooms)
           .leftJoin(users, eq(users.id, teamIdeRooms.createdById))
           .where(and(eq(teamIdeRooms.teamId, team.id), isNull(teamIdeRooms.archivedAt)))
-          .orderBy(desc(teamIdeRooms.createdAt)),
-      ])
-    : [[], []];
+          .orderBy(desc(teamIdeRooms.createdAt))
+      : Promise.resolve([]),
+  ]);
 
   return {
     id: team.id,
@@ -710,10 +727,14 @@ export async function joinTeamByCode(
       .where(and(eq(teamInvites.teamId, team.id), eq(teamInvites.inviteeId, user.id), eq(teamInvites.status, "pending")));
     await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, team.id));
 
-    return { ok: `Joined ${team.name}!`, slug: team.slug } as const;
+    return { ok: `Joined ${team.name}!`, slug: team.slug, joinedTeamId: team.id } as const;
   });
 
-  return result;
+  if ("error" in result) return result;
+  if ("joinedTeamId" in result && result.joinedTeamId) {
+    await syncNewMemberToTeamCoach(result.joinedTeamId, user.id);
+  }
+  return { ok: result.ok, slug: result.slug };
 }
 
 export async function inviteMemberToTeam(
@@ -787,7 +808,7 @@ export async function respondToTeamInvite(
 ): Promise<TeamActionResult<{ slug?: string }>> {
   if (!isUuid(inviteId)) return { error: "Invite not found or already handled." };
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [inv] = await tx
       .select({ id: teamInvites.id, teamId: teamInvites.teamId })
       .from(teamInvites)
@@ -829,8 +850,14 @@ export async function respondToTeamInvite(
     await tx.update(teamInvites).set({ status: "accepted", decidedAt: new Date() }).where(eq(teamInvites.id, inviteId));
     await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, team.id));
 
-    return { ok: `Joined ${team.name}!`, slug: team.slug };
+    return { ok: `Joined ${team.name}!`, slug: team.slug, joinedTeamId: team.id };
   });
+
+  if ("joinedTeamId" in result && result.joinedTeamId) {
+    await syncNewMemberToTeamCoach(result.joinedTeamId, user.id);
+    return { ok: result.ok, slug: result.slug };
+  }
+  return result;
 }
 
 export async function cancelTeamInvite(
@@ -1013,13 +1040,20 @@ export async function createTeamIdeRoom(
   if (!team) return { error: "Team not found." };
   if (team.archivedAt) return { error: "Restore the team before creating new IDE rooms." };
 
-  const [membership] = await db
-    .select({ role: teamMembers.role })
-    .from(teamMembers)
-    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id)));
-  const isManager = await canManageTeams(user);
-  if (!membership && !isManager) {
-    return { error: "Only team members can create IDE rooms for this team." };
+  const [[membership], [coachRow], isManager, isCoachingManager] = await Promise.all([
+    db
+      .select({ role: teamMembers.role })
+      .from(teamMembers)
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id))),
+    db
+      .select({ id: teamCoaches.id })
+      .from(teamCoaches)
+      .where(and(eq(teamCoaches.teamId, teamId), eq(teamCoaches.coachId, user.id), isNull(teamCoaches.endedAt))),
+    canManageTeams(user),
+    hasCapabilityByUserId(user, "team_coaching.manage"),
+  ]);
+  if (!membership && !coachRow && !isManager && !isCoachingManager) {
+    return { error: "Only team members or assigned coaches can create IDE rooms for this team." };
   }
 
   const parsed = parseIdeRoomTitle(rawTitle);
@@ -1054,9 +1088,9 @@ export async function createTeamIdeRoom(
 }
 
 /**
- * Verify team membership for a team IDE room launch and ensure the room still
- * exists on the PXL IDE server with a team-only passcode (re-provisioning
- * atomically with a row lock if needed, e.g. after a dev-mode IDE restart).
+ * Verify team membership (or active team coach / manager role) for a team IDE room
+ * launch and ensure the room still exists on the PXL IDE server with a team-only
+ * passcode (re-provisioning atomically with a row lock if needed).
  */
 export async function resolveTeamIdeRoomForLaunch(
   user: User,
@@ -1081,12 +1115,19 @@ export async function resolveTeamIdeRoomForLaunch(
   if (!record) return { allowed: true, roomId, roomSecret: null };
   if (record.archivedAt) return { allowed: false };
 
-  const [membership] = await db
-    .select({ userId: teamMembers.userId })
-    .from(teamMembers)
-    .where(and(eq(teamMembers.teamId, record.teamId), eq(teamMembers.userId, user.id)));
-  const isManager = await canManageTeams(user);
-  if (!membership && !isManager) return { allowed: false };
+  const [[membership], [coachRow], isManager, isCoachingManager] = await Promise.all([
+    db
+      .select({ userId: teamMembers.userId })
+      .from(teamMembers)
+      .where(and(eq(teamMembers.teamId, record.teamId), eq(teamMembers.userId, user.id))),
+    db
+      .select({ id: teamCoaches.id })
+      .from(teamCoaches)
+      .where(and(eq(teamCoaches.teamId, record.teamId), eq(teamCoaches.coachId, user.id), isNull(teamCoaches.endedAt))),
+    canManageTeams(user),
+    hasCapabilityByUserId(user, "team_coaching.manage"),
+  ]);
+  if (!membership && !coachRow && !isManager && !isCoachingManager) return { allowed: false };
 
   // Fast path: room already has a secret and exists on the IDE server.
   if (record.roomSecret && (await ideRoomExistsOnServer(record.roomId))) {
@@ -1144,13 +1185,28 @@ export async function archiveTeamIdeRoom(
     .where(and(eq(teamIdeRooms.id, ideRoomId), eq(teamIdeRooms.teamId, teamId), isNull(teamIdeRooms.archivedAt)));
   if (!room) return { error: "Room not found." };
 
-  const [membership] = await db
-    .select({ role: teamMembers.role })
-    .from(teamMembers)
-    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id)));
-  const isManager = await canManageTeams(user);
-  const canArchive = isManager || membership?.role === "captain" || room.createdById === user.id;
-  if (!canArchive) return { error: "Only the room creator, team captain, or a manager can archive this room." };
+  const [[membership], [coachRow], isManager, isCoachingManager] = await Promise.all([
+    db
+      .select({ role: teamMembers.role })
+      .from(teamMembers)
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id))),
+    db
+      .select({ id: teamCoaches.id })
+      .from(teamCoaches)
+      .where(and(eq(teamCoaches.teamId, teamId), eq(teamCoaches.coachId, user.id), isNull(teamCoaches.endedAt))),
+    canManageTeams(user),
+    hasCapabilityByUserId(user, "team_coaching.manage"),
+  ]);
+  const isActiveParticipant = Boolean(membership || coachRow);
+  const canArchive =
+    isManager ||
+    isCoachingManager ||
+    Boolean(coachRow) ||
+    membership?.role === "captain" ||
+    (isActiveParticipant && room.createdById === user.id);
+  if (!canArchive) {
+    return { error: "Only an active room creator, team captain, assigned coach, or manager can archive this room." };
+  }
 
   await db.update(teamIdeRooms).set({ archivedAt: new Date() }).where(eq(teamIdeRooms.id, ideRoomId));
   return { ok: "Room archived.", slug: team.slug };

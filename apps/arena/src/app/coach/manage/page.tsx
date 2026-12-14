@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { dayMonthFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Meter } from "@/components/Meter";
@@ -13,11 +14,18 @@ import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { sortTrainees, traineeFlags, treeRoots } from "@/lib/coach-stats";
 import { coachingTree, coachList, isManager, managerPoolList, MAX_MANAGER_CAPACITY, traineeTable } from "@/lib/coaching";
+import { checkFeature } from "@/lib/policy";
 import { rankInk } from "@/lib/scoring";
+import {
+  canManageTeamCoaching,
+  listAllTeamsForCoachingManager,
+  listEligibleTeamCoaches,
+} from "@/lib/team-coaching";
 import { ConfirmSubmit } from "../../training/forms";
 import { approveCoachAction, endPairAction, removeCoachAction, setCapacityAction } from "../actions";
 import { CoachingModeSwitch } from "../CoachingModeSwitch";
 import { PairForm } from "../forms";
+import { TeamCoachingManageTab } from "../teams/_components/TeamCoachingTab";
 import { ManagerTraineesClient } from "./ManagerTraineesClient";
 
 export const metadata: Metadata = { title: "Coaching manager · PXL Arena" };
@@ -26,7 +34,6 @@ type Pair = Awaited<ReturnType<typeof coachingTree>>[number];
 type CoachRow = Awaited<ReturnType<typeof coachList>>[number];
 
 type Tab = keyof typeof MANAGE_TABS;
-const TABS = Object.keys(MANAGE_TABS) as Tab[];
 
 const APPROVE_BTN =
   "inline-flex min-h-9 items-center justify-center border-2 border-control bg-acm px-3.5 py-1.5 font-pixel text-[8px] text-white shadow-[2px_2px_0_0_var(--color-shadow)] cursor-pointer hover:bg-acm-dark active:translate-x-[2px] active:translate-y-[2px] active:shadow-none";
@@ -130,27 +137,39 @@ function Branch({
 }
 
 /**
- * The Coaching Manager Panel (/coach/manage) for admins and heads of training:
- * - overview: club-wide coaching KPIs, pending approvals, top flagged trainees, pool snapshot
- * - trainees: full searchable/filterable/sortable table of every active pair
- * - coaches: approvals, active coach roster with live load/capacity meters, direct pairing, pool directory
- * - tree: visual coaching hierarchy with direct links into each pair's workspace
+ * The Coaching Manager Panel (/coach/manage) for coaching managers and team coaching managers:
+ * - overview / trainees / coaches / tree: solo coaching management (`coaching.manage`)
+ * - teams: team coaching assignment & monitoring (`team_coaching.manage`)
  */
 export default async function ManageCoachingPage({ searchParams }: PageProps<"/coach/manage">) {
   const me = await requireUser();
-  if (!(await isManager(me))) notFound();
+  const [gate, soloMgr, teamMgr] = await Promise.all([
+    checkFeature("coaching"),
+    isManager(me),
+    canManageTeamCoaching(me),
+  ]);
+  if (!gate.visible) return <FeatureUnavailable title="Coaching" decision={gate} />;
+  if (!soloMgr && !teamMgr) notFound();
 
+  const writable = gate.access === "full";
   const { tab: asked, sort } = await searchParams;
-  const tab: Tab = TABS.includes(asked as Tab) ? (asked as Tab) : "overview";
+  const allowedTabs: Tab[] = [
+    ...(soloMgr ? (["overview", "trainees", "coaches", "tree"] as Tab[]) : []),
+    ...(teamMgr ? (["teams"] as Tab[]) : []),
+  ];
+  const defaultTab: Tab = soloMgr ? "overview" : "teams";
+  const tab: Tab = allowedTabs.includes(asked as Tab) ? (asked as Tab) : defaultTab;
   const now = new Date(await serverNow());
 
-  const needTable = tab === "overview" || tab === "trainees";
-  const needPool = tab === "overview" || tab === "coaches";
+  const needTable = soloMgr && (tab === "overview" || tab === "trainees");
+  const needPool = soloMgr && (tab === "overview" || tab === "coaches");
 
-  const [list, tree, pool] = await Promise.all([
-    coachList(),
-    coachingTree(),
+  const [list, tree, pool, managedTeams, eligibleTeamCoaches] = await Promise.all([
+    soloMgr ? coachList() : Promise.resolve([]),
+    soloMgr ? coachingTree() : Promise.resolve([]),
     needPool ? managerPoolList() : Promise.resolve([]),
+    teamMgr && tab === "teams" ? listAllTeamsForCoachingManager() : Promise.resolve([]),
+    teamMgr && tab === "teams" ? listEligibleTeamCoaches() : Promise.resolve([]),
   ]);
   const table = needTable ? await traineeTable(now, tree) : [];
 
@@ -189,34 +208,49 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
     {
       title: "COACHING MANAGER",
       items: [
-        {
-          id: "overview",
-          label: "OVERVIEW",
-          hint: "club health & to-dos",
-          icon: "◉",
-          color: "bg-navy text-paper",
-        },
-        {
-          id: "trainees",
-          label: "TRAINEES",
-          hint: `${tree.filter((p) => p.traineeId).length} active pairs`,
-          icon: "🚩",
-          color: "bg-signal text-white",
-        },
-        {
-          id: "coaches",
-          label: "COACHES & POOL",
-          hint: waiting.length > 0 ? `${waiting.length} waiting approval` : `${active.length} coaches · cap & pair`,
-          icon: "🧑‍🏫",
-          color: "bg-acm text-white",
-        },
-        {
-          id: "tree",
-          label: "TREE",
-          hint: `${roots.length} root${roots.length === 1 ? "" : "s"} · ${tree.length} pairs`,
-          icon: "🌳",
-          color: "bg-phosphor",
-        },
+        ...(soloMgr
+          ? [
+              {
+                id: "overview",
+                label: "OVERVIEW",
+                hint: "club health & to-dos",
+                icon: "◉",
+                color: "bg-navy text-paper",
+              },
+              {
+                id: "trainees",
+                label: "TRAINEES",
+                hint: `${tree.filter((p) => p.traineeId).length} active pairs`,
+                icon: "🚩",
+                color: "bg-signal text-white",
+              },
+              {
+                id: "coaches",
+                label: "COACHES & POOL",
+                hint: waiting.length > 0 ? `${waiting.length} waiting approval` : `${active.length} coaches · cap & pair`,
+                icon: "🧑‍🏫",
+                color: "bg-acm text-white",
+              },
+              {
+                id: "tree",
+                label: "TREE",
+                hint: `${roots.length} root${roots.length === 1 ? "" : "s"} · ${tree.length} pairs`,
+                icon: "🌳",
+                color: "bg-phosphor",
+              },
+            ]
+          : []),
+        ...(teamMgr
+          ? [
+              {
+                id: "teams",
+                label: "TEAM COACHING",
+                hint: "assign coaches to teams",
+                icon: "👥",
+                color: "bg-amber text-console",
+              },
+            ]
+          : []),
       ],
     },
   ];
@@ -230,13 +264,21 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
           <div>
             <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">COACHING MANAGER</h1>
             <p className="font-term text-xl text-acm-dark">
-              &gt; {active.length} coach{active.length === 1 ? "" : "es"} · {waiting.length} waiting · {tree.length} pair
-              {tree.length === 1 ? "" : "s"} · {freeSlots} free slot{freeSlots === 1 ? "" : "s"}
+              {soloMgr ? (
+                <>
+                  &gt; {active.length} coach{active.length === 1 ? "" : "es"} · {waiting.length} waiting · {tree.length} pair
+                  {tree.length === 1 ? "" : "s"} · {freeSlots} free slot{freeSlots === 1 ? "" : "s"}
+                </>
+              ) : (
+                <>&gt; assign team coaches and monitor competition teams.</>
+              )}
             </p>
           </div>
         </div>
         <CoachingModeSwitch mode="manage" pendingApprovals={waiting.length} />
       </div>
+
+      {!writable && <FeatureReadOnlyBanner title="Coaching" decision={gate} />}
 
       <WithSideMenu
         menu={
@@ -248,8 +290,17 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
           />
         }
       >
+        {/* ======================== TEAM COACHING ======================== */}
+        {tab === "teams" && teamMgr && (
+          <TeamCoachingManageTab
+            teams={managedTeams}
+            eligibleCoaches={eligibleTeamCoaches}
+            writable={writable}
+          />
+        )}
+
         {/* ======================== OVERVIEW ======================== */}
-        {tab === "overview" && (
+        {tab === "overview" && soloMgr && (
           <div className="space-y-6">
             {/* Program KPI cards */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
