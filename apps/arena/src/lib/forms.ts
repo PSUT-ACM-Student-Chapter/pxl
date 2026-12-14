@@ -552,33 +552,6 @@ export async function getUserAssignedFormTeam(formId: string, userId: string) {
   return row;
 }
 
-/** Map of userId -> assigned official team info for a form (used by Responses, Connect, and Export). */
-export async function getAssignedTeamByUserMap(formId: string) {
-  const rows = await db
-    .select({
-      userId: formTeamMembers.userId,
-      teamId: formTeams.id,
-      teamName: formTeams.name,
-      membersSnapshot: formTeams.membersSnapshot,
-    })
-    .from(formTeamMembers)
-    .innerJoin(formTeams, eq(formTeams.id, formTeamMembers.teamId))
-    .where(eq(formTeamMembers.formId, formId));
-
-  const map = new Map<
-    string,
-    { teamId: string; teamName: string; membersSnapshot: (typeof formTeams.$inferSelect)["membersSnapshot"] }
-  >();
-  for (const r of rows) {
-    map.set(r.userId, {
-      teamId: r.teamId,
-      teamName: r.teamName,
-      membersSnapshot: r.membersSnapshot,
-    });
-  }
-  return map;
-}
-
 /** List respondents who are looking for a team ("solo" or "need_1") on a Team Finder form. */
 export async function listTeamSeekers(
   formId: string,

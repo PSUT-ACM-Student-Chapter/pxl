@@ -26,6 +26,7 @@ export type AnalyticsResponseInput = {
   userDiscordLinked?: boolean | null;
   userKind?: string | null;
   answers: FormAnswers;
+  lockedTeam?: { memberCount: number };
 };
 
 export type DetectedMember = {
@@ -727,6 +728,9 @@ export function computeFormAnalytics(
       if (modeHint != null && structure.memberSlots.length === 0) {
         partySize = modeHint;
       }
+    }
+    if (r.lockedTeam?.memberCount) {
+      partySize = Math.max(partySize, r.lockedTeam.memberCount);
     }
 
     if (partySize > maxObservedSize) maxObservedSize = partySize;
