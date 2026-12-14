@@ -1,11 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  alignCanvasItems,
   buildDefaultBlueprintsFromTeams,
   buildDefaultTemplateBlueprints,
   checkSeatAssignableInBlueprints,
+  createCanvasSeatRow,
+  duplicateCanvasItems,
+  ensureCanvasLab,
   evaluateTeamSeatFit,
   extractLabCode,
+  generateCanvasShapePreset,
   generateGridSeats,
   generatePresetGridSeats,
   getActiveBlueprintSeats,
@@ -14,6 +19,7 @@ import {
   isValidSeatMapTemplateId,
   matchTeamsToBlueprint,
   MAX_FLOORPLAN_DATA_URL_CHARS,
+  moveCanvasItems,
   moveFreeformSeat,
   moveOrSwapGridSeat,
   nextUniqueSeatLabel,
@@ -21,6 +27,7 @@ import {
   parseSeatMapTemplateIndex,
   planAutoFillSeats,
   renumberLabSeats,
+  resizeCanvasItem,
   sanitizeTemplateDescription,
   sanitizeTemplateName,
   seatMapTemplateKvKey,
@@ -474,5 +481,178 @@ describe("icpc-seat-map", () => {
       updatedAt: "2026-12-01T10:00:00.000Z",
     });
     assert.deepEqual(parseSeatMapTemplateIndex("not-json"), []);
+  });
+
+  it("projects legacy grid/floorplan labs to 2D canvas and supports row stamping, group move, resize, align, and duplicate", () => {
+    const legacyGrid: LabBlueprint = {
+      id: "lab-l",
+      name: "Lab L-Shape",
+      mode: "grid",
+      rows: 2,
+      cols: 2,
+      floorPlanDataUrl: null,
+      seats: generateGridSeats(2, 2, "L-"),
+    };
+    const canvasLab = ensureCanvasLab(legacyGrid);
+    assert.equal(canvasLab.mode, "canvas");
+    assert.equal(canvasLab.seats.length, 4);
+    assert.equal(typeof canvasLab.seats[0].x, "number");
+    assert.equal(typeof canvasLab.seats[0].y, "number");
+    assert.equal(canvasLab.seats[0].id, legacyGrid.seats[0].id);
+
+    // Stamp a vertical row of 3 seats with collision-free labels
+    const extraRow = createCanvasSeatRow({
+      existingSeats: canvasLab.seats,
+      startX: 600,
+      startY: 120,
+      count: 3,
+      direction: "vertical",
+      canvasWidth: 1200,
+      canvasHeight: 800,
+      prefix: "L-",
+      idSeed: "row1",
+    });
+    assert.equal(extraRow.length, 3);
+    assert.deepEqual(
+      extraRow.map((s) => s.label),
+      ["L-05", "L-06", "L-07"],
+    );
+    assert.ok((extraRow[1].y ?? 0) > (extraRow[0].y ?? 0));
+
+    // Group move preserves relative offsets & clamps at boundary
+    const allSeats = [...canvasLab.seats, ...extraRow];
+    const rowIds = new Set(extraRow.map((s) => s.id));
+    const moved = moveCanvasItems(allSeats, rowIds, 40, -20, { width: 1200, height: 800 }, 20);
+    const movedFirst = moved.find((s) => s.id === extraRow[0].id)!;
+    const movedSecond = moved.find((s) => s.id === extraRow[1].id)!;
+    assert.equal(movedFirst.x, 640);
+    assert.equal(movedFirst.y, 100);
+    assert.equal((movedSecond.y ?? 0) - (movedFirst.y ?? 0), (extraRow[1].y ?? 0) - (extraRow[0].y ?? 0));
+
+    // Resize wall/landmark
+    const withWall = [
+      ...moved,
+      {
+        id: "wall-1",
+        label: "Wall",
+        kind: "landmark" as const,
+        landmarkType: "wall" as const,
+        row: 0,
+        col: 0,
+        xPct: 30,
+        yPct: 30,
+        x: 300,
+        y: 200,
+        w: 200,
+        h: 24,
+      },
+    ];
+    const resized = resizeCanvasItem(withWall, "wall-1", 333, 45, { width: 1200, height: 800 }, 20);
+    const wall = resized.find((s) => s.id === "wall-1")!;
+    assert.equal(wall.w, 340);
+    assert.equal(wall.h, 40);
+
+    // Align left & duplicate
+    const aligned = alignCanvasItems(
+      resized,
+      new Set([allSeats[0].id, extraRow[0].id]),
+      "left",
+      { width: 1200, height: 800 },
+    );
+    const a0 = aligned.find((s) => s.id === allSeats[0].id)!;
+    const a1 = aligned.find((s) => s.id === extraRow[0].id)!;
+    assert.equal(a0.x, a1.x);
+
+    const dup = duplicateCanvasItems(aligned, new Set([extraRow[0].id]), { width: 1200, height: 800 }, 40, "L-", "dup1");
+    assert.equal(dup.createdIds.length, 1);
+    const dupSeat = dup.seats.find((s) => s.id === dup.createdIds[0])!;
+    assert.equal(dupSeat.label, "L-08");
+  });
+
+  it("validates canvas blueprints, per-map occupancyMode, selective canvas renumbering, and spaced canvas auto-fill", () => {
+    const rawCanvas: LabBlueprint = {
+      id: "lab-c",
+      name: "Lab 204",
+      mode: "canvas",
+      rows: 4,
+      cols: 6,
+      canvasWidth: 1200,
+      canvasHeight: 800,
+      gridSize: 20,
+      occupancyMode: "individual",
+      seatPrefix: "204-",
+      floorPlanDataUrl: null,
+      seats: [
+        { id: "c1", label: "S1", kind: "seat", row: 0, col: 0, xPct: 10, yPct: 10, x: 100, y: 100, w: 100, h: 72, rotation: 90, seatCount: 1 },
+        { id: "c2", label: "S2", kind: "seat", row: 0, col: 1, xPct: 20, yPct: 10, x: 220, y: 100, w: 100, h: 72, seatCount: 1 },
+        { id: "c3", label: "S3", kind: "seat", row: 0, col: 2, xPct: 40, yPct: 10, x: 440, y: 100, w: 100, h: 72, seatCount: 1 },
+      ],
+    };
+
+    const validated = validateLabBlueprints([rawCanvas]);
+    assert.equal(validated.ok, true);
+    if (!validated.ok) return;
+    assert.equal(validated.blueprints[0].mode, "canvas");
+    assert.equal(validated.blueprints[0].occupancyMode, "individual");
+    assert.equal(validated.blueprints[0].seats[0].rotation, 90);
+
+    // Selective renumbering only touches selected IDs
+    const renumbered = renumberLabSeats(validated.blueprints[0], {
+      scheme: "custom",
+      customPrefix: "W-",
+      onlySeatIds: new Set(["c2", "c3"]),
+    });
+    assert.deepEqual(
+      renumbered.seats.map((s) => s.label),
+      ["S1", "W-01", "W-02"],
+    );
+
+    // Individual mode always reports seat fit as "ok" even if team metadata has 3 members
+    const fit = evaluateTeamSeatFit(
+      renumbered,
+      renumbered.seats[0],
+      { id: "t1", name: "Solo", lab: "Lab 204", seat: "S1", category: "official", lastSeenAt: null, memberCount: 3 },
+      new Map(),
+    );
+    assert.equal(fit.status, "ok");
+
+    // Spaced auto-fill in canvas mode skips c2 (120px away from c1 < 160px) and picks c3 (340px away)
+    const plan = planAutoFillSeats(
+      renumbered,
+      [
+        { id: "t1", name: "Alpha", lab: null, seat: null, category: "official", lastSeenAt: null },
+        { id: "t2", name: "Beta", lab: null, seat: null, category: "official", lastSeenAt: null },
+      ],
+      [renumbered],
+      { spaced: true },
+    );
+    assert.deepEqual(plan, [
+      { teamId: "t1", lab: "Lab 204", seat: "S1" },
+      { teamId: "t2", lab: "Lab 204", seat: "W-02" },
+    ]);
+  });
+
+  it("generates valid L-shape, U-shape, and Island Cluster weird-lab canvas presets", () => {
+    for (const shape of ["l-shape", "u-shape", "islands"] as const) {
+      const items = generateCanvasShapePreset(shape, { prefix: "301-", seatCount: 3 });
+      const pcCount = items.filter((s) => s.kind === "seat").length;
+      const landmarkOrDesk = items.filter((s) => s.kind !== "seat").length;
+      assert.ok(pcCount >= 15, `${shape} should create at least 15 PCs`);
+      assert.ok(landmarkOrDesk >= 2, `${shape} should include orientation landmarks/walls`);
+      const validated = validateLabBlueprints([
+        {
+          id: `lab-${shape}`,
+          name: `Lab ${shape}`,
+          mode: "canvas",
+          rows: 4,
+          cols: 6,
+          canvasWidth: 1200,
+          canvasHeight: 800,
+          floorPlanDataUrl: null,
+          seats: items,
+        },
+      ]);
+      assert.equal(validated.ok, true, `${shape} preset must pass validateLabBlueprints`);
+    }
   });
 });

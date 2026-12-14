@@ -136,20 +136,25 @@ export default async function IcpcContestHubPage({
 
         <div className="flex flex-wrap items-center gap-2">
           {activeTeam ? (
-            <div className="flex items-center gap-2 border-2 border-acm bg-acm/10 px-3 py-1 font-term text-sm">
-              <span>
-                Team: <strong>{activeTeam.name}</strong>
-                {activeTeam.lab ? ` · ${activeTeam.lab}` : ""}
-                {activeTeam.seat ? ` / ${activeTeam.seat}` : ""}
-              </span>
-              {hasTeamCookie && (
-                <form action={teamLogoutAction.bind(null, `/c/${contest.shortCode}`)}>
-                  <button type="submit" className="font-mono text-xs underline text-ink/70 hover:text-ink">
-                    SIGN OUT
-                  </button>
-                </form>
-              )}
-            </div>
+            <>
+              <div className="flex items-center gap-2 border-2 border-acm bg-acm/10 px-3 py-1 font-term text-sm">
+                <span>
+                  Team: <strong>{activeTeam.name}</strong>
+                  {activeTeam.lab ? ` · ${activeTeam.lab}` : ""}
+                  {activeTeam.seat ? ` / ${activeTeam.seat}` : ""}
+                </span>
+                {hasTeamCookie && (
+                  <form action={teamLogoutAction.bind(null, `/c/${contest.shortCode}`)}>
+                    <button type="submit" className="font-mono text-xs underline text-ink/70 hover:text-ink">
+                      SIGN OUT
+                    </button>
+                  </form>
+                )}
+              </div>
+              <Link href={`/icpc/${contest.slug}/seat-map`} className="btn btn-ghost text-xs">
+                🗺 FIND MY SEAT
+              </Link>
+            </>
           ) : (
             <Link href={`/c/${contest.shortCode}`} className="btn btn-primary text-xs">
               TEAM LOGIN
