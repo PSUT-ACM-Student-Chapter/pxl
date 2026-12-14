@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { allowlist, db, users } from "@/db";
 import { batchFromStudentEmail, STUDENT_DOMAIN } from "./batch";
 import { hmac, safeEqual } from "./crypto";
+import { extractStudentIdFromEmail } from "./form-schema";
 
 export { STUDENT_DOMAIN };
 
@@ -174,12 +175,21 @@ export async function admit(emailRaw: string, name: string) {
     return { ok: false as const, reason: expired ? ("expired" as const) : ("domain" as const) };
   }
 
+  const extractedStudentId = extractStudentIdFromEmail(email);
+
   if (existing) {
     if (existing.banned) return { ok: false as const, reason: "banned" as const };
-    if (isBootstrapAdmin && !existing.isAdmin) {
-      await db.update(users).set({ isAdmin: true }).where(eq(users.id, existing.id));
+    const patch: Partial<typeof users.$inferInsert> = {};
+    if (isBootstrapAdmin && !existing.isAdmin) patch.isAdmin = true;
+    if (!existing.studentId && extractedStudentId) patch.studentId = extractedStudentId;
+    if (Object.keys(patch).length > 0) {
+      await db.update(users).set(patch).where(eq(users.id, existing.id));
     }
-    return { ok: true as const, user: existing, isNew: false as const };
+    return {
+      ok: true as const,
+      user: Object.keys(patch).length > 0 ? { ...existing, ...patch } : existing,
+      isNew: false as const,
+    };
   }
 
   const [created] = await db
@@ -189,6 +199,7 @@ export async function admit(emailRaw: string, name: string) {
       name: name.trim().slice(0, 80) || email.split("@")[0],
       kind: isStudent ? "student" : (allowed?.kind ?? "trainer"),
       batch: batchFromStudentEmail(email),
+      studentId: extractedStudentId,
       isAdmin: isBootstrapAdmin,
     })
     .returning();

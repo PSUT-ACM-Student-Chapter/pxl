@@ -1,7 +1,7 @@
 "use server";
 
 import { createHash, randomUUID } from "node:crypto";
-import { and, count, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
@@ -18,11 +18,13 @@ import {
   icpcContests,
   icpcTeams,
   reminderRules,
+  teams,
   users,
 } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { currentUser, requireUser } from "@/lib/auth";
 import { trackServer } from "@/lib/posthog-server";
+import { createArenaTeamFromFormLock } from "@/lib/teams";
 import { setArenaUndoToast } from "@/lib/undo-toast";
 import {
   buildFormedTeamBody,
@@ -1562,7 +1564,7 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
       const predicates = [
         ...(wantedHandles.length > 0 ? [inArray(users.cfHandleLower, wantedHandles)] : []),
         ...(wantedEmails.length > 0 ? [inArray(sql`lower(${users.email})`, wantedEmails)] : []),
-        ...wantedSids.map((sid) => ilike(users.email, `%${sid}%`)),
+        ...(wantedSids.length > 0 ? [inArray(users.studentId, wantedSids)] : []),
       ];
       if (predicates.length > 0) {
         const wantedSidSet = new Set(wantedSids);
@@ -1573,6 +1575,7 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
             id: users.id,
             name: users.name,
             email: users.email,
+            studentId: users.studentId,
             cfHandle: users.cfHandle,
             cfHandleLower: users.cfHandleLower,
             cfRating: users.cfRating,
@@ -1585,7 +1588,7 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
         for (const m of matched) {
           const lowerEmail = m.email.trim().toLowerCase();
           if (wantedEmailSet.has(lowerEmail)) partnerByEmail.set(lowerEmail, m);
-          const sid = extractStudentIdFromEmail(m.email);
+          const sid = m.studentId ?? extractStudentIdFromEmail(m.email);
           if (sid && wantedSidSet.has(sid)) partnerBySid.set(sid, m);
           if (m.cfHandleLower && wantedHandleSet.has(m.cfHandleLower)) partnerByHandle.set(m.cfHandleLower, m);
         }
@@ -1742,6 +1745,17 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
 
     const finalTeamName = data.teamName?.trim() || nextDefaultTeamName(existingTeamRows.map((r) => r.name));
 
+    const teamsWriteGate = await guardFeatureWrite("teams");
+    const arenaTeam = teamsWriteGate.ok
+      ? await createArenaTeamFromFormLock(tx, {
+          name: finalTeamName,
+          contestLabel: form.title,
+          bio: data.customNote?.trim() || null,
+          memberUserIds: allArenaIds,
+          createdBy: actor.id,
+        })
+      : null;
+
     const [createdTeam] = await tx
       .insert(formTeams)
       .values({
@@ -1751,6 +1765,7 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
         source: data.source,
         membersSnapshot,
         shareEmail: data.shareEmail,
+        arenaTeamId: arenaTeam?.id ?? null,
         createdBy: actor.id,
       })
       .returning({ id: formTeams.id, name: formTeams.name });
@@ -1767,6 +1782,7 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
       ok: true as const,
       form,
       team: createdTeam,
+      arenaTeam,
       arenaMembers,
       membersSnapshot,
       externalEmailTargets,
@@ -1879,6 +1895,8 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
   revalidatePath(`/forms/${form.slug}/responses`);
   revalidatePath(`/forms/${form.slug}`);
   revalidatePath("/forms");
+  revalidatePath("/teams");
+  if (txResult.arenaTeam) revalidatePath(`/teams/${txResult.arenaTeam.slug}`);
 
   return {
     ok: true,
@@ -1919,18 +1937,40 @@ export async function dissolveFormTeamAction(
     .where(and(eq(forms.id, parsedForm.data), isNull(forms.deletedAt)));
   if (!form) return { ok: false, error: "Form not found." };
 
-  const [removed] = await db
-    .delete(formTeams)
-    .where(and(eq(formTeams.id, parsedTeam.data), eq(formTeams.formId, form.id)))
-    .returning({ id: formTeams.id, name: formTeams.name });
+  const teamsWriteGate = await guardFeatureWrite("teams");
+  const dissolveResult = await db.transaction(async (tx) => {
+    const [removed] = await tx
+      .delete(formTeams)
+      .where(and(eq(formTeams.id, parsedTeam.data), eq(formTeams.formId, form.id)))
+      .returning({ id: formTeams.id, name: formTeams.name, arenaTeamId: formTeams.arenaTeamId });
 
-  if (!removed) return { ok: false, error: "That team no longer exists." };
+    if (!removed) return null;
 
-  await logAdmin(actor, "form.team.dissolve", form.slug, `Dissolved "${removed.name}"`);
+    // Archive the linked Arena team atomically (preserving history without hard-deleting).
+    let archivedSlug: string | null = null;
+    if (removed.arenaTeamId && teamsWriteGate.ok) {
+      const [archived] = await tx
+        .update(teams)
+        .set({ archivedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(teams.id, removed.arenaTeamId), isNull(teams.archivedAt)))
+        .returning({ slug: teams.slug });
+      archivedSlug = archived?.slug ?? null;
+    }
+
+    return { removed, archivedSlug };
+  });
+
+  if (!dissolveResult) return { ok: false, error: "That team no longer exists." };
+
+  await logAdmin(actor, "form.team.dissolve", form.slug, `Dissolved "${dissolveResult.removed.name}"`);
 
   revalidatePath(`/forms/${form.slug}/responses`);
   revalidatePath(`/forms/${form.slug}`);
   revalidatePath("/forms");
+  revalidatePath("/teams");
+  if (dissolveResult.archivedSlug) {
+    revalidatePath(`/teams/${dissolveResult.archivedSlug}`);
+  }
 
   return { ok: true };
 }

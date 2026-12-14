@@ -33,6 +33,7 @@ import { clubCatalog, earnedBadges, measureBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { HANDLE_RE, problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
+import { checkFeature } from "@/lib/policy";
 import { comboMultiplier, dayKey, rankColor, rankInk } from "@/lib/scoring";
 import { memberSolvesWithTries, stalk } from "@/lib/stalk";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
@@ -43,6 +44,7 @@ import { MarkSolves, ProgressTable, WeaknessTable } from "@/components/Progress"
 import { TleProgress } from "@/components/TleProgress";
 import { memberProgress, recentForMarking } from "@/lib/progress";
 import { sheetSummary } from "@/lib/sheet";
+import { listProfileTeams } from "@/lib/teams";
 import { setHelp, toggleShowcase } from "./actions";
 import { PROFILE_TABS } from "@/components/sections";
 
@@ -176,7 +178,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const isMe = viewer?.id === member.id;
   const needBadges = tab === "overview" || member.showcase.length > 0;
   // Everything below needs only the member, so it's fetched at once, and only for the tab that shows it.
-  const [now, discord, [semester, roles, trainees], shop, owned, prog, toMark, tleSummary, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna] = await Promise.all([
+  const [now, discord, [semester, roles, trainees], shop, owned, prog, toMark, tleSummary, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna, profileTeams] = await Promise.all([
     serverNow(),
     // Their Discord username, so members can message them (signed-in viewers only).
     viewer && member.discordId ? discordName(member.discordId) : null,
@@ -220,6 +222,9 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         ])
       : null,
     tab === "contests" ? contestDnaFor(member.cfHandle!, p.history) : null,
+    tab === "overview"
+      ? checkFeature("teams").then((g) => (g.visible ? listProfileTeams(member.id, viewer) : []))
+      : Promise.resolve([]),
   ]);
   const paint = equippedItem(member.equipped, "name");
   const glow = equippedItem(member.equipped, "effect");
@@ -421,6 +426,44 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
       {tab === "overview" && (
         <>
+          {profileTeams.length > 0 && (
+            <Window title={`COMPETITION_TEAMS · ${profileTeams.length}`}>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {profileTeams.map((t) => (
+                  <Link
+                    key={t.id}
+                    href={`/teams/${t.slug}`}
+                    className="group flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-surface px-3.5 py-2.5 shadow-[2px_2px_0_0_var(--color-shadow)] transition-transform hover:-translate-y-0.5"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="break-words font-pixel text-[10px] text-title group-hover:underline">
+                          {t.name}
+                        </span>
+                        {t.role === "captain" && (
+                          <span className="border border-line bg-amber px-1 py-0.5 font-pixel text-[7px] text-console">
+                            ★ CAPTAIN
+                          </span>
+                        )}
+                        {t.visibility === "private" && (
+                          <span className="border border-line bg-console px-1 py-0.5 font-pixel text-[7px] text-paper">
+                            PRIVATE
+                          </span>
+                        )}
+                      </div>
+                      {t.contestLabel && (
+                        <p className="truncate font-mono text-[11px] text-ink/75">{t.contestLabel}</p>
+                      )}
+                    </div>
+                    <span className="shrink-0 border-2 border-line bg-panel px-2 py-0.5 font-pixel text-[8px] text-ink">
+                      {t.memberCount}/{t.maxSize}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </Window>
+          )}
+
           <Window title="RATING_HEATMAP.MAP" tour="profile-activity">
             <RatingHeatmap days={[...p.ratingPerDay.entries()]} todayKey={dayKey(new Date(now))} />
           </Window>

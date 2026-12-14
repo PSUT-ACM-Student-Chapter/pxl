@@ -59,6 +59,7 @@ export type SerializedFormTeam = {
   source: NudgeSource;
   membersSnapshot: FormTeamMemberSnapshot[];
   shareEmail: boolean;
+  arenaTeamSlug?: string | null;
   creatorName: string | null;
   creatorHandle: string | null;
   createdLabel: string;
@@ -2201,6 +2202,14 @@ export function ConnectNudgePanel({
                             ? ` · by ${team.creatorHandle ?? team.creatorName}`
                             : ""}
                         </span>
+                        {team.arenaTeamSlug && (
+                          <Link
+                            href={`/teams/${team.arenaTeamSlug}`}
+                            className="border border-acm bg-acm/15 px-2 py-0.5 font-pixel text-[7px] text-title hover:bg-acm hover:text-white"
+                          >
+                            ARENA TEAM ↗
+                          </Link>
+                        )}
                         {!readOnly && (
                           <button
                             type="button"

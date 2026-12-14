@@ -24,9 +24,11 @@ import {
   listUserFormResponses,
   recordFormOpen,
 } from "@/lib/forms";
+import { hasTeamPrefillTargets } from "@/lib/form-teams-projection";
 import { googleConfigured } from "@/lib/google";
 import { checkFeature } from "@/lib/policy";
 import { googleAuthHref, loginHref } from "@/lib/safe-next";
+import { listMyTeamsForFormPrefill } from "@/lib/teams";
 import { deleteOwnResponseAction } from "../actions";
 import { ArenaPromoCard } from "../_components/ArenaPromoCard";
 import { ConfirmActionButton, CopyShareButton } from "../_components/CopyShareButton";
@@ -98,12 +100,20 @@ export default async function FormViewPage({
   const userLookingForTeam = !assignedTeam && (existingTfStatus === "solo" || existingTfStatus === "need_1");
   const canViewTeamFinder = Boolean(form.schema.teamFinder?.enabled && (isManager || userLookingForTeam));
   const viewerStudentId = user ? extractStudentIdFromEmail(user.email) : null;
-  const [teamSeekers, listedByTeammate] = await Promise.all([
+  const willRenderRunner = Boolean(
+    user && ((state.open && !assignedTeam && (!existingResponse || form.allowMultiple)) || isEditing),
+  );
+  const [teamsGate, teamSeekers, listedByTeammate] = await Promise.all([
+    checkFeature("teams"),
     canViewTeamFinder ? listTeamSeekers(form.id, { includeTeammateContacts: isManager }) : Promise.resolve([]),
     !existingResponse && !assignedTeam && user && (viewerStudentId || user.email)
       ? findResponseMentioningStudentId(form.id, form.schema, viewerStudentId, user.id, user.email)
       : Promise.resolve(null),
   ]);
+  const arenaTeamsForPrefill =
+    user && teamsGate.visible && willRenderRunner && !listedByTeammate && hasTeamPrefillTargets(form.schema)
+      ? await listMyTeamsForFormPrefill(user.id)
+      : [];
   const shouldTrackOpen = Boolean(
     user && state.open && !assignedTeam && (!existingResponse || form.allowMultiple) && !isEditing && !listedByTeammate,
   );
@@ -158,13 +168,23 @@ export default async function FormViewPage({
                 </span>
               </div>
 
-              <div>
-                <h2 className="font-pixel text-sm leading-relaxed text-title">{assignedTeam.name}</h2>
-                <p className="mt-1 text-xs text-ink/80">
-                  The committee has officially formed and locked your team for <strong>{form.title}</strong>. Reach out
-                  to your teammates below to coordinate — you can still edit your response if needed, while your team
-                  assignment stays locked.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-pixel text-sm leading-relaxed text-title">{assignedTeam.name}</h2>
+                  <p className="mt-1 text-xs text-ink/80">
+                    The committee has officially formed and locked your team for <strong>{form.title}</strong>. Reach out
+                    to your teammates below to coordinate — you can still edit your response if needed, while your team
+                    assignment stays locked.
+                  </p>
+                </div>
+                {teamsGate.visible && assignedTeam.arenaTeamSlug && (
+                  <Link
+                    href={`/teams/${assignedTeam.arenaTeamSlug}`}
+                    className="inline-flex min-h-8 shrink-0 items-center justify-center border-2 border-control bg-acm px-3 py-1 font-mono text-xs font-semibold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110"
+                  >
+                    Open Arena Team ↗
+                  </Link>
+                )}
               </div>
 
               {assignedTeam.note && (
@@ -654,7 +674,8 @@ export default async function FormViewPage({
             spotsLeft={spotsLeft}
             initialDraft={isEditing && existingResponse ? existingResponse.answers : (engagement?.draftAnswers ?? null)}
             editingResponseId={isEditing && existingResponse ? existingResponse.id : null}
-            viewer={user ? { name: user.name, email: user.email, handle: user.cfHandle } : null}
+            viewer={user ? { id: user.id, name: user.name, email: user.email, handle: user.cfHandle } : null}
+            arenaTeams={arenaTeamsForPrefill}
             disableDraftSave={Boolean(listedByTeammate)}
           />
           {user && form.allowMultiple && userResponses.length > 0 && (

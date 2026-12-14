@@ -1,4 +1,5 @@
 import {
+  deriveTeamFinderStatusFromMode,
   extractStudentIdFromEmail,
   resolveTeamPolicy,
   TEAM_FINDER_STATUS_KEY,
@@ -400,4 +401,91 @@ export function buildIcpcDraftsWithFormedTeams(opts: {
 
   const remainingResponses = opts.responses.filter((r) => !claimedResponseIds.has(r.id));
   return { remainingResponses, formedTeamDrafts, skippedLockedTeamNames };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: One-click Arena Team Prefill for FormRunner
+// ---------------------------------------------------------------------------
+
+export type ArenaTeamPrefillMember = {
+  userId: string;
+  name: string;
+  email: string;
+  studentId: string | null;
+  cfHandle: string | null;
+  role: "captain" | "member";
+};
+
+export type ArenaTeamPrefillOption = {
+  id: string;
+  slug: string;
+  name: string;
+  contestLabel: string | null;
+  members: ArenaTeamPrefillMember[];
+};
+
+/** True when a form schema has a Team Name question or >= 2 member slots that can be prefilled from an Arena Team. */
+export function hasTeamPrefillTargets(schema: FormSchema): boolean {
+  const map = detectFormTeamFieldMap(schema);
+  return Boolean(map.teamNameFieldId || map.memberSlots.length >= 2);
+}
+
+/**
+ * Build a partial `FormAnswers` patch from an Arena Team roster.
+ * Places `viewerId` in Member Slot 1 (if present) so the submitter's own details
+ * stay in slot 1, and fills teammates into slots 2..N, along with Team Name and
+ * Participation Mode / Team Size when detected.
+ */
+export function buildTeamPrefillAnswers(
+  schema: FormSchema,
+  team: ArenaTeamPrefillOption,
+  viewerId?: string | null,
+): FormAnswers {
+  const fieldMap = detectFormTeamFieldMap(schema);
+  const patch: FormAnswers = {};
+
+  if (fieldMap.teamNameFieldId) {
+    patch[fieldMap.teamNameFieldId] = team.name;
+  }
+
+  const orderedMembers = [...team.members].sort((a, b) => {
+    if (viewerId) {
+      if (a.userId === viewerId && b.userId !== viewerId) return -1;
+      if (b.userId === viewerId && a.userId !== viewerId) return 1;
+    }
+    if (a.role === "captain" && b.role !== "captain") return -1;
+    if (b.role === "captain" && a.role !== "captain") return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  if (fieldMap.modeField && orderedMembers.length > 0) {
+    const modeVal = pickModeOptionForSize(fieldMap.modeField, orderedMembers.length);
+    if (modeVal !== null) {
+      patch[fieldMap.modeField.id] = modeVal;
+      if (schema.teamFinder?.enabled && typeof modeVal === "string") {
+        const derived = deriveTeamFinderStatusFromMode(modeVal);
+        if (derived) patch[TEAM_FINDER_STATUS_KEY] = derived;
+      }
+    }
+  }
+
+  // Fill slots up to the number of members in the team; clear leftover slots so switching teams doesn't leave stale teammates.
+  for (let i = 0; i < fieldMap.memberSlots.length; i++) {
+    const slot = fieldMap.memberSlots[i];
+    const member = orderedMembers[i];
+    if (member) {
+      if (slot.nameId) patch[slot.nameId] = member.name;
+      if (slot.emailId) patch[slot.emailId] = member.email;
+      const sid = member.studentId ?? extractStudentIdFromEmail(member.email);
+      if (slot.studentIdId) patch[slot.studentIdId] = sid ?? "";
+      if (slot.handleId) patch[slot.handleId] = member.cfHandle ?? "";
+    } else if (i > 0) {
+      if (slot.nameId) patch[slot.nameId] = "";
+      if (slot.emailId) patch[slot.emailId] = "";
+      if (slot.studentIdId) patch[slot.studentIdId] = "";
+      if (slot.handleId) patch[slot.handleId] = "";
+    }
+  }
+
+  return patch;
 }

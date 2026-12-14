@@ -22,6 +22,7 @@ import {
   type FormSchema,
   type TeamFinderStatus,
 } from "@/lib/form-schema";
+import { buildTeamPrefillAnswers, detectFormTeamFieldMap, type ArenaTeamPrefillOption } from "@/lib/form-teams-projection";
 import { saveFormDraftAction, submitFormResponseAction } from "../actions";
 import { ArenaPromoCard } from "./ArenaPromoCard";
 import { CopyShareButton } from "./CopyShareButton";
@@ -39,7 +40,9 @@ export type FormRunnerProps = {
   spotsLeft?: number | null;
   initialDraft?: FormAnswers | null;
   editingResponseId?: string | null;
-  viewer?: { name: string; email: string; handle: string | null } | null;
+  viewer?: { id?: string; name: string; email: string; handle: string | null } | null;
+  /** Active Arena teams the signed-in viewer belongs to, for 1-click form prefill. */
+  arenaTeams?: ArenaTeamPrefillOption[];
   /** When true, runs locally in the builder preview without writing to the database. */
   preview?: boolean;
   /** Compact spacing for split-screen live preview. */
@@ -60,6 +63,7 @@ export function FormRunner({
   initialDraft,
   editingResponseId,
   viewer,
+  arenaTeams,
   preview = false,
   compact = false,
   disableDraftSave = false,
@@ -80,6 +84,8 @@ export function FormRunner({
     }
     return ids;
   });
+  const [selectedArenaTeamId, setSelectedArenaTeamId] = useState<string>(() => arenaTeams?.[0]?.id ?? "");
+  const [prefilledTeamBanner, setPrefilledTeamBanner] = useState<string | null>(null);
   const [otherText, setOtherText] = useState<Record<string, string>>({});
   const [otherSelected, setOtherSelected] = useState<Record<string, boolean>>({});
   const [guestEmail, setGuestEmail] = useState("");
@@ -457,6 +463,38 @@ export function FormRunner({
     return filtered.length > 0 ? { ...q, options: filtered } : q;
   }
 
+  function handlePrefillFromTeam() {
+    if (!arenaTeams || arenaTeams.length === 0) return;
+    const team = arenaTeams.find((t) => t.id === selectedArenaTeamId) ?? arenaTeams[0];
+    if (!team) return;
+    const patch = buildTeamPrefillAnswers(schema, team, viewer?.id);
+    const slotCount = detectFormTeamFieldMap(schema).memberSlots.length;
+    interactedRef.current = true;
+    setDraftSaved(false);
+    setAnswers((prev) => {
+      const next = { ...prev };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === "") delete next[k];
+        else next[k] = v;
+      }
+      return next;
+    });
+    setErrors((prev) => {
+      const next = { ...prev };
+      for (const k of Object.keys(patch)) delete next[k];
+      return next;
+    });
+    if (slotCount > 0 && team.members.length > slotCount) {
+      setPrefilledTeamBanner(
+        `Prefilled ${slotCount} of ${team.members.length} members from ${team.name} — this form only has ${slotCount} member slot${slotCount === 1 ? "" : "s"}.`,
+      );
+    } else {
+      setPrefilledTeamBanner(
+        `Prefilled from ${team.name} (${team.members.length} member${team.members.length === 1 ? "" : "s"}). You can still review and edit any field.`,
+      );
+    }
+  }
+
   return (
     <form onSubmit={handleContinueOrSubmit} noValidate className={`${compact ? "space-y-4" : "mx-auto max-w-2xl space-y-5"}`}>
       {/* Form Header Card */}
@@ -546,6 +584,73 @@ export function FormRunner({
           )}
           {currentSection.description && (
             <p className="mt-1 whitespace-pre-line text-xs text-glow/90">{currentSection.description}</p>
+          )}
+        </div>
+      )}
+
+      {!preview && arenaTeams && arenaTeams.length > 0 && safeIdx === 0 && (
+        <div className="border-2 border-line border-l-4 border-l-acm bg-surface px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="font-pixel text-[8px] uppercase tracking-wider text-title">
+                QUICK-FILL FROM ARENA TEAM
+              </p>
+              <p className="mt-0.5 text-xs text-ink/75">
+                {arenaTeams.length === 1 ? (
+                  <>
+                    Fill team name &amp; verified details from{" "}
+                    <strong className="font-semibold text-ink">{arenaTeams[0].name}</strong>{" "}
+                    <span className="text-ink/65">
+                      ({arenaTeams[0].members.length} member{arenaTeams[0].members.length === 1 ? "" : "s"})
+                    </span>
+                    .
+                  </>
+                ) : (
+                  "Auto-fill team name and teammates\u2019 verified names, student IDs, and CF handles."
+                )}
+              </p>
+            </div>
+            <div className="flex min-w-0 flex-wrap items-center gap-2 sm:shrink-0 sm:flex-nowrap">
+              {arenaTeams.length > 1 && (
+                <select
+                  aria-label="Choose an Arena team to prefill"
+                  value={selectedArenaTeamId}
+                  onChange={(e) => setSelectedArenaTeamId(e.target.value)}
+                  className="field !min-h-8 !py-1 min-w-0 flex-1 text-xs sm:w-48 sm:flex-none"
+                >
+                  {arenaTeams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.members.length})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={handlePrefillFromTeam}
+                className="btn !min-h-8 !px-3.5 !py-1 !text-[9px] shrink-0"
+              >
+                {prefilledTeamBanner ? "RE-APPLY" : "PREFILL"}
+              </button>
+            </div>
+          </div>
+          {prefilledTeamBanner && (
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/20 pt-2 text-xs text-ink/85">
+              <span className="flex items-center gap-1.5">
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center bg-acm/15 font-mono text-[10px] font-bold text-acm-dark">
+                  ✓
+                </span>
+                <span>{prefilledTeamBanner}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setPrefilledTeamBanner(null)}
+                aria-label="Dismiss prefill confirmation"
+                className="shrink-0 cursor-pointer px-1 font-mono text-xs text-ink/55 hover:text-ink"
+              >
+                ×
+              </button>
+            </div>
           )}
         </div>
       )}
