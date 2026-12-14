@@ -61,7 +61,9 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   const [responses, engagements, teamSeekers, nudgeCtx, formedTeams, notifyCfg, nowMs] = await Promise.all([
     listFormResponses(form.id),
     listFormEngagements(form.id),
-    form.schema.teamFinder?.enabled ? listTeamSeekers(form.id, { includeTeammateContacts: true }) : Promise.resolve([]),
+    form.schema.teamFinder?.enabled
+      ? listTeamSeekers(form.id, { includeTeammateContacts: true, schema: form.schema })
+      : Promise.resolve([]),
     nudgesVisible
       ? listFormNudgeContext(form.id)
       : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),

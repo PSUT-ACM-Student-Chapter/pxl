@@ -24,6 +24,7 @@ import {
   emailQuestionIds,
   extractStudentIdFromEmail,
   formatEventSchedule,
+  isValidEmailAddress,
   isValidSlug,
   slugifyFormTitle,
   studentIdQuestionIds,
@@ -37,6 +38,7 @@ import {
   type TeamSeeker,
   type TeamSeekerTeammate,
 } from "./form-schema";
+import { detectFormTeamFieldMap } from "./form-teams-projection";
 import { formTrashCutoff } from "./form-trash";
 import { policyForUser } from "./policy";
 
@@ -555,10 +557,10 @@ export async function getUserAssignedFormTeam(formId: string, userId: string) {
 /** List respondents who are looking for a team ("solo" or "need_1") on a Team Finder form. */
 export async function listTeamSeekers(
   formId: string,
-  options?: { includeTeammateContacts?: boolean },
+  options?: { includeTeammateContacts?: boolean; schema?: FormSchema },
 ): Promise<TeamSeeker[]> {
   const includeTeammateContacts = Boolean(options?.includeTeammateContacts);
-  const [rows, assignedMembers] = await Promise.all([
+  const [rows, assignedMembers, formRow] = await Promise.all([
     db
       .select({
         id: formResponses.id,
@@ -580,15 +582,34 @@ export async function listTeamSeekers(
       .select({ userId: formTeamMembers.userId })
       .from(formTeamMembers)
       .where(eq(formTeamMembers.formId, formId)),
+    options?.schema
+      ? Promise.resolve(null)
+      : db
+          .select({ schema: forms.schema })
+          .from(forms)
+          .where(eq(forms.id, formId))
+          .limit(1)
+          .then((r) => r[0] ?? null),
   ]);
   const assignedUserIds = new Set(assignedMembers.map((m) => m.userId));
+  const resolvedSchema = options?.schema ?? formRow?.schema ?? null;
+  const m2Slot = resolvedSchema ? detectFormTeamFieldMap(resolvedSchema).memberSlots.find((s) => s.slot === 2) : undefined;
+  const m2NameKey = m2Slot?.nameId ?? "q_m2_name";
+  const m2SidKey = m2Slot?.studentIdId ?? "q_m2_sid";
+  const m2EmailKey = m2Slot?.emailId ?? "q_m2_email";
+  const m2HandleKey = m2Slot?.handleId ?? "q_m2_cf";
+  const readStr = (ans: FormAnswers, primaryKey: string, fallbackKey: string): string | null => {
+    const raw = ans[primaryKey] ?? ans[fallbackKey];
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  };
 
-  // Collect Member 2 student IDs / handles for pairs so we can enrich their profiles in one filtered query.
+  // Collect Member 2 student IDs / emails / handles for pairs so we can enrich their profiles in one filtered query.
   const rawEntries: {
     r: (typeof rows)[number];
     status: "solo" | "need_1";
     m2Name: string | null;
     m2Sid: string | null;
+    m2Email: string | null;
     m2Handle: string | null;
   }[] = [];
 
@@ -604,30 +625,40 @@ export async function listTeamSeekers(
     }
     if (!status) continue;
 
-    const m2Name = typeof r.answers.q_m2_name === "string" && r.answers.q_m2_name.trim() ? r.answers.q_m2_name.trim() : null;
-    const m2Sid = typeof r.answers.q_m2_sid === "string" && r.answers.q_m2_sid.trim() ? r.answers.q_m2_sid.trim() : null;
-    const m2Handle =
-      typeof r.answers.q_m2_cf === "string" && r.answers.q_m2_cf.trim()
-        ? r.answers.q_m2_cf.trim().replace(/^@/, "")
-        : null;
-    rawEntries.push({ r, status, m2Name, m2Sid, m2Handle });
+    const m2Name = readStr(r.answers, m2NameKey, "q_m2_name");
+    const m2Sid = readStr(r.answers, m2SidKey, "q_m2_sid");
+    const rawEmail = readStr(r.answers, m2EmailKey, "q_m2_email");
+    const m2Email = rawEmail && isValidEmailAddress(rawEmail) ? rawEmail.toLowerCase() : null;
+    const rawHandle = readStr(r.answers, m2HandleKey, "q_m2_cf");
+    const m2Handle = rawHandle ? rawHandle.replace(/^@/, "") : null;
+    rawEntries.push({ r, status, m2Name, m2Sid, m2Email, m2Handle });
   }
 
   // Resolve teammates from users table using a targeted SQL filter (never a full table scan).
-  const userBySid = new Map<
-    string,
-    { id: string; name: string; email: string; cfHandle: string | null; cfRating: number | null; discordId: string | null }
-  >();
-  const userByHandle = new Map<
-    string,
-    { id: string; name: string; email: string; cfHandle: string | null; cfRating: number | null; discordId: string | null }
-  >();
+  type MatchedTeammateUser = {
+    id: string;
+    name: string;
+    email: string;
+    cfHandle: string | null;
+    cfRating: number | null;
+    discordId: string | null;
+  };
+  const userBySid = new Map<string, MatchedTeammateUser>();
+  const userByEmail = new Map<string, MatchedTeammateUser>();
+  const userByHandle = new Map<string, MatchedTeammateUser>();
 
   const wantedSids = [
     ...new Set(
       rawEntries
         .filter((e) => e.status === "need_1" && e.m2Sid && /^\d{7,10}$/.test(e.m2Sid))
         .map((e) => e.m2Sid!),
+    ),
+  ];
+  const wantedEmails = [
+    ...new Set(
+      rawEntries
+        .filter((e) => e.status === "need_1" && e.m2Email)
+        .map((e) => e.m2Email!.toLowerCase()),
     ),
   ];
   const wantedHandles = [
@@ -640,11 +671,13 @@ export async function listTeamSeekers(
 
   const userPredicates = [
     ...(wantedHandles.length > 0 ? [inArray(users.cfHandleLower, wantedHandles)] : []),
+    ...(wantedEmails.length > 0 ? [inArray(sql`lower(${users.email})`, wantedEmails)] : []),
     ...wantedSids.map((sid) => ilike(users.email, `%${sid}%`)),
   ];
 
   if (userPredicates.length > 0) {
     const wantedSidSet = new Set(wantedSids);
+    const wantedEmailSet = new Set(wantedEmails);
     const wantedHandleSet = new Set(wantedHandles);
     const matchedUsers = await db
       .select({
@@ -660,6 +693,8 @@ export async function listTeamSeekers(
       .where(and(eq(users.banned, false), or(...userPredicates)));
 
     for (const u of matchedUsers) {
+      const lowerEmail = u.email.trim().toLowerCase();
+      if (wantedEmailSet.has(lowerEmail)) userByEmail.set(lowerEmail, u);
       const sid = extractStudentIdFromEmail(u.email);
       if (sid && wantedSidSet.has(sid)) userBySid.set(sid, u);
       if (u.cfHandleLower && wantedHandleSet.has(u.cfHandleLower)) userByHandle.set(u.cfHandleLower, u);
@@ -667,7 +702,7 @@ export async function listTeamSeekers(
   }
 
   const seekers: TeamSeeker[] = [];
-  for (const { r, status, m2Name, m2Sid, m2Handle } of rawEntries) {
+  for (const { r, status, m2Name, m2Sid, m2Email, m2Handle } of rawEntries) {
     const note = typeof r.answers[TEAM_FINDER_NOTE_KEY] === "string" ? r.answers[TEAM_FINDER_NOTE_KEY] : null;
     const teamName = typeof r.answers.q_tname === "string" && r.answers.q_tname.trim() ? r.answers.q_tname.trim() : null;
     const name =
@@ -677,18 +712,19 @@ export async function listTeamSeekers(
       "PSUT Student";
 
     let teammate: TeamSeekerTeammate | null = null;
-    if (status === "need_1" && (m2Name || m2Sid || m2Handle)) {
+    if (status === "need_1" && (m2Name || m2Sid || m2Email || m2Handle)) {
       const matched =
+        (m2Email ? userByEmail.get(m2Email.toLowerCase()) : undefined) ??
         (m2Sid ? userBySid.get(m2Sid) : undefined) ??
         (m2Handle ? userByHandle.get(m2Handle.toLowerCase()) : undefined);
       if (matched && assignedUserIds.has(matched.id)) continue;
       teammate = {
         name: matched?.name ?? m2Name ?? "Teammate",
-        studentId: includeTeammateContacts ? m2Sid : null,
+        studentId: includeTeammateContacts ? (m2Sid ?? extractStudentIdFromEmail(matched?.email ?? m2Email)) : null,
         handle: matched?.cfHandle ?? m2Handle,
         rating: matched?.cfRating ?? null,
         // Only expose a non-submitting teammate's private email/Discord to managers; students contact the submitter.
-        email: includeTeammateContacts ? (matched?.email ?? null) : null,
+        email: includeTeammateContacts ? (matched?.email ?? m2Email) : null,
         discordId: includeTeammateContacts ? (matched?.discordId ?? null) : null,
       };
     }

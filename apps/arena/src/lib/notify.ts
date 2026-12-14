@@ -590,6 +590,9 @@ export async function updateUserNotifyPrefs(
 }
 
 export async function unsubscribeEmailCategory(userId: string, category: NotifyCategory): Promise<boolean> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+    return false;
+  }
   return db.transaction(async (tx) => {
     const [row] = await tx
       .select({ notifyPrefs: users.notifyPrefs })

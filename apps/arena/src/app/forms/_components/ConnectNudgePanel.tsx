@@ -653,13 +653,134 @@ export function ConnectNudgePanel({
     return `Selected people aren't eligible to match (already full/locked or exceed max team size ${maxConnections}).`;
   })();
 
-  // Per-recipient live preview (each person in a mutual group receives a distinct personalized message)
-  const safePreviewIdx = Math.min(previewRecipientIdx, Math.max(0, selectedRecipients.length - 1));
-  const previewRecipient = selectedRecipients[safePreviewIdx] ?? null;
+  const directoryLookups = useMemo(() => {
+    const bySid = new Map<string, NudgeCandidate>();
+    const byHandle = new Map<string, NudgeCandidate>();
+    const byEmail = new Map<string, NudgeCandidate>();
+    for (const d of allMergedDirectory) {
+      if (d.studentId?.trim()) bySid.set(d.studentId.trim().toLowerCase(), d);
+      if (d.handle?.trim()) byHandle.set(d.handle.trim().toLowerCase(), d);
+      if (d.email?.trim()) byEmail.set(d.email.trim().toLowerCase(), d);
+    }
+    return { bySid, byHandle, byEmail };
+  }, [allMergedDirectory]);
+
+  // Resolve full team roster (selected recipients + any Member 2 pair partners, matched to Arena accounts when available)
+  const resolvedTeamMembers = useMemo(() => {
+    const seenIds = new Set<string>();
+    const seenSids = new Set<string>();
+    const seenHandles = new Set<string>();
+    const seenEmails = new Set<string>();
+    const { bySid: dirBySid, byHandle: dirByHandle, byEmail: dirByEmail } = directoryLookups;
+
+    const list: Array<{
+      key: string;
+      userId: string | null;
+      name: string;
+      studentId: string | null;
+      handle: string | null;
+      rating: number | null;
+      batch: number | null;
+      tracks: string[];
+      email: string | null;
+      hasDiscord: boolean;
+      viaPartnerName: string | null;
+    }> = [];
+
+    for (const c of selectedRecipients) {
+      seenIds.add(c.userId);
+      if (c.studentId?.trim()) seenSids.add(c.studentId.trim().toLowerCase());
+      if (c.handle?.trim()) seenHandles.add(c.handle.trim().toLowerCase());
+      if (c.email?.trim()) seenEmails.add(c.email.trim().toLowerCase());
+      list.push({
+        key: c.userId,
+        userId: c.userId,
+        name: c.name,
+        studentId: c.studentId ?? null,
+        handle: c.handle,
+        rating: c.rating,
+        batch: c.batch,
+        tracks: c.tracks,
+        email: c.email,
+        hasDiscord: c.hasDiscord,
+        viaPartnerName: null,
+      });
+    }
+
+    for (const c of selectedRecipients) {
+      const seeker = seekerByUserId.get(c.userId);
+      if (!seeker?.teammate) continue;
+      const tm = seeker.teammate;
+      const tmSid = tm.studentId?.trim().toLowerCase() ?? "";
+      const tmHandle = tm.handle?.trim().toLowerCase() ?? "";
+      const tmEmail = tm.email?.trim().toLowerCase() ?? "";
+
+      const matched =
+        (tmEmail ? dirByEmail.get(tmEmail) : undefined) ??
+        (tmSid ? dirBySid.get(tmSid) : undefined) ??
+        (tmHandle ? dirByHandle.get(tmHandle) : undefined);
+
+      if (matched && seenIds.has(matched.userId)) continue;
+      if ((tmSid && seenSids.has(tmSid)) || (tmHandle && seenHandles.has(tmHandle)) || (tmEmail && seenEmails.has(tmEmail))) {
+        continue;
+      }
+
+      if (matched) {
+        seenIds.add(matched.userId);
+        if (matched.studentId?.trim()) seenSids.add(matched.studentId.trim().toLowerCase());
+        if (matched.handle?.trim()) seenHandles.add(matched.handle.trim().toLowerCase());
+        if (matched.email?.trim()) seenEmails.add(matched.email.trim().toLowerCase());
+        list.push({
+          key: `partner:${matched.userId}`,
+          userId: matched.userId,
+          name: matched.name,
+          studentId: matched.studentId ?? tm.studentId ?? null,
+          handle: matched.handle ?? tm.handle ?? null,
+          rating: matched.rating ?? tm.rating ?? null,
+          batch: matched.batch,
+          tracks: matched.tracks,
+          email: matched.email ?? tm.email ?? null,
+          hasDiscord: matched.hasDiscord,
+          viaPartnerName: c.name.split(" ")[0] || c.name,
+        });
+      } else {
+        if (tmSid) seenSids.add(tmSid);
+        if (tmHandle) seenHandles.add(tmHandle);
+        if (tmEmail) seenEmails.add(tmEmail);
+        list.push({
+          key: `partner:ext:${c.userId}:${tm.name}`,
+          userId: null,
+          name: tm.name,
+          studentId: tm.studentId ?? null,
+          handle: tm.handle ?? null,
+          rating: tm.rating ?? null,
+          batch: null,
+          tracks: [],
+          email: tm.email ?? null,
+          hasDiscord: false,
+          viaPartnerName: c.name.split(" ")[0] || c.name,
+        });
+      }
+    }
+
+    return list;
+  }, [selectedRecipients, seekerByUserId, directoryLookups]);
+
+  const resolvedPairPartners = useMemo(
+    () => resolvedTeamMembers.filter((m) => m.viaPartnerName !== null),
+    [resolvedTeamMembers],
+  );
+
+  // Per-recipient live preview (each person in a formed team or mutual group receives a distinct personalized message)
+  const previewTargets = isFormTeam ? resolvedTeamMembers : selectedRecipients;
+  const safePreviewIdx = Math.min(previewRecipientIdx, Math.max(0, previewTargets.length - 1));
+  const previewRecipient = isFormTeam
+    ? (resolvedTeamMembers[safePreviewIdx] ?? null)
+    : (selectedRecipients[safePreviewIdx] ?? null);
 
   const previewPeers = useMemo(() => {
     if (isFormTeam || composer.mode === "mutual") {
-      if (!previewRecipient) return [];
+      if (!previewRecipient || !previewRecipient.userId) return [];
       return selectedRecipients
         .filter((c) => c.userId !== previewRecipient.userId)
         .map((c) => candidateToSnapshot(c, shareEmail, composer.reasonsByUserId[c.userId]));
@@ -670,44 +791,22 @@ export function ConnectNudgePanel({
   }, [isFormTeam, composer.mode, composer.reasonsByUserId, previewRecipient, selectedRecipients, selectedRecommended, shareEmail]);
 
   const previewTeamTeammates = useMemo<FormTeamMemberSnapshot[]>(() => {
-    if (!isFormTeam || !previewRecipient) return [];
-    const seenSids = new Set(selectedRecipients.map((c) => c.studentId?.trim().toLowerCase()).filter(Boolean));
-    const seenHandles = new Set(selectedRecipients.map((c) => c.handle?.trim().toLowerCase()).filter(Boolean));
-    const list: FormTeamMemberSnapshot[] = [];
-    for (const c of selectedRecipients) {
-      if (c.userId !== previewRecipient.userId) {
-        list.push({
-          userId: c.userId,
-          name: c.name,
-          studentId: c.studentId ?? null,
-          handle: c.handle,
-          rating: c.rating,
-          batch: c.batch,
-          tracks: c.tracks,
-          email: shareEmail ? c.email : null,
-        });
-      }
-      const seeker = seekerByUserId.get(c.userId);
-      if (seeker?.teammate) {
-        const tmSid = seeker.teammate.studentId?.trim().toLowerCase();
-        const tmHandle = seeker.teammate.handle?.trim().toLowerCase();
-        if ((tmSid && seenSids.has(tmSid)) || (tmHandle && seenHandles.has(tmHandle))) continue;
-        if (tmSid) seenSids.add(tmSid);
-        if (tmHandle) seenHandles.add(tmHandle);
-        list.push({
-          userId: null,
-          name: seeker.teammate.name,
-          studentId: seeker.teammate.studentId ?? null,
-          handle: seeker.teammate.handle ?? null,
-          rating: seeker.teammate.rating ?? null,
-          batch: null,
-          tracks: [],
-          email: shareEmail ? seeker.teammate.email : null,
-        });
-      }
-    }
-    return list;
-  }, [isFormTeam, previewRecipient, selectedRecipients, seekerByUserId, shareEmail]);
+    if (!isFormTeam) return [];
+    const target = resolvedTeamMembers[safePreviewIdx];
+    if (!target) return [];
+    return resolvedTeamMembers
+      .filter((m) => m.key !== target.key)
+      .map((m) => ({
+        userId: m.userId,
+        name: m.name,
+        studentId: m.studentId,
+        handle: m.handle,
+        rating: m.rating,
+        batch: m.batch,
+        tracks: m.tracks,
+        email: shareEmail ? m.email : null,
+      }));
+  }, [isFormTeam, resolvedTeamMembers, safePreviewIdx, shareEmail]);
 
   const previewTitle = isFormTeam
     ? buildFormedTeamTitle(formTitle, resolvedTeamNamePreview)
@@ -1689,6 +1788,29 @@ export function ConnectNudgePanel({
                           </button>
                         </span>
                       ))}
+                      {isFormTeam &&
+                        resolvedPairPartners.map((p) => (
+                          <span
+                            key={p.key}
+                            className="inline-flex items-center gap-1.5 border-2 border-dashed border-line/70 bg-phosphor/20 px-2 py-1 text-xs font-medium"
+                            title={
+                              p.userId
+                                ? `Arena account linked — receives In-App + Email${p.hasDiscord ? " + Discord DM" : ""}`
+                                : p.email
+                                  ? `No Arena account yet — will receive direct email (${p.email})`
+                                  : "No Arena account or email on file"
+                            }
+                          >
+                            <span>
+                              {p.name}
+                              {p.studentId ? ` · ID ${p.studentId}` : p.handle ? ` (@${p.handle})` : ""}
+                            </span>
+                            <span className="bg-panel px-1 py-0.5 font-pixel text-[6px] text-ink/80">
+                              PAIR W/ {p.viaPartnerName?.toUpperCase()}
+                            </span>
+                            <span>{p.hasDiscord ? "💬" : p.email ? "✉" : "⚠"}</span>
+                          </span>
+                        ))}
                     </div>
                   )}
                 </div>
@@ -1841,12 +1963,18 @@ export function ConnectNudgePanel({
                 {selectedRecipients.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
                     <span className="border border-ink/20 bg-surface px-1.5 py-0.5 font-medium text-ink/85">
-                      🔔 {selectedRecipients.length}
-                      {isFormTeam && selectedHeadcount > selectedRecipients.length ? "+" : ""} In-App
+                      🔔{" "}
+                      {isFormTeam
+                        ? resolvedTeamMembers.filter((m) => Boolean(m.userId)).length
+                        : selectedRecipients.length}{" "}
+                      In-App
                     </span>
                     <span className="border border-ink/20 bg-surface px-1.5 py-0.5 font-medium text-ink/85">
-                      💬 {selectedRecipients.filter((r) => r.hasDiscord).length}
-                      {isFormTeam && selectedHeadcount > selectedRecipients.length ? "+" : ""} Discord DM
+                      💬{" "}
+                      {isFormTeam
+                        ? resolvedTeamMembers.filter((m) => m.hasDiscord).length
+                        : selectedRecipients.filter((r) => r.hasDiscord).length}{" "}
+                      Discord DM
                     </span>
                     <span
                       className={`border px-1.5 py-0.5 font-medium ${
@@ -1857,7 +1985,7 @@ export function ConnectNudgePanel({
                     >
                       ✉{" "}
                       {isFormTeam
-                        ? `${selectedRecipients.filter((r) => Boolean(r.email)).length}${selectedHeadcount > selectedRecipients.length ? "+" : ""} Email (always sent)`
+                        ? `${resolvedTeamMembers.filter((m) => Boolean(m.email)).length} Email (always sent)`
                         : canForceEmail && forceEmail
                           ? `${selectedRecipients.filter((r) => Boolean(r.email)).length} Email (forced)`
                           : `${selectedRecipients.filter((r) => !r.hasDiscord && Boolean(r.email)).length} Backup Email`}
@@ -1908,15 +2036,15 @@ export function ConnectNudgePanel({
                   </div>
 
                   {/* Per-Recipient Selector Tabs (shows each person gets a unique personalized notification) */}
-                  {showPreview && (isFormTeam || composer.mode === "mutual") && selectedRecipients.length > 1 && (
+                  {showPreview && (isFormTeam || composer.mode === "mutual") && previewTargets.length > 1 && (
                     <div className="mt-2.5 space-y-1 border-t border-ink/15 pt-2">
                       <p className="text-[10px] font-medium text-ink/70">
                         Each member receives their own personalized notification:
                       </p>
                       <div className="flex flex-wrap gap-1.5">
-                        {selectedRecipients.map((r, idx) => (
+                        {previewTargets.map((r, idx) => (
                           <button
-                            key={r.userId}
+                            key={"key" in r ? r.key : r.userId}
                             type="button"
                             onClick={() => setPreviewRecipientIdx(idx)}
                             aria-pressed={safePreviewIdx === idx}
@@ -1939,7 +2067,11 @@ export function ConnectNudgePanel({
                       <p className="whitespace-pre-line text-ink/90">{previewBody}</p>
                       <p className="pt-1 text-[11px] text-ink/60">
                         {isFormTeam
-                          ? "Delivered via In-App + Email + Discord DM (if linked) and locked on their form page."
+                          ? previewRecipient && !previewRecipient.userId
+                            ? previewRecipient.email
+                              ? `Delivered via direct email (${previewRecipient.email}) — no Arena account linked yet.`
+                              : "No Arena account or email on file — notify via their pair partner."
+                            : "Delivered via In-App + Email + Discord DM (if linked) and locked on their form page."
                           : `Delivered via In-App + Discord DM${canForceEmail && forceEmail ? " + Forced Email" : " (or Email backup)"} and saved on their form receipt.`}
                       </p>
                     </div>

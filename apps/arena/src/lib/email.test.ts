@@ -117,6 +117,20 @@ test("renderNotificationEmail renders sanitized club social media links", () => 
   assert.ok(!email.html.includes("javascript:"));
 });
 
+test("renderNotificationEmail omits unsubscribe headers and account links when userId is omitted", () => {
+  const email = renderNotificationEmail({
+    to: "partner@std.psut.edu.jo",
+    category: "events",
+    title: "Team Assigned: Team #1",
+    body: "You are on Team #1!",
+    forced: true,
+  });
+  assert.deepEqual(email.headers, {});
+  assert.ok(!email.html.includes("/api/notifications/unsubscribe"));
+  assert.ok(!email.text.includes("/api/notifications/unsubscribe"));
+  assert.ok(!email.html.includes("Manage notification settings"));
+});
+
 test("emailConfigured and emailFrom ignore blank or whitespace-only env vars", () => {
   const prevKey = process.env.RESEND_API_KEY;
   const prevFrom = process.env.EMAIL_FROM;
