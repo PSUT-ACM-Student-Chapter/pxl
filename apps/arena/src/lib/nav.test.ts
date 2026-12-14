@@ -132,4 +132,6 @@ test("accountSections separates personal and committee tools without duplicates"
   assert.ok(!compete.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in compete for staff");
   assert.ok(hrefs(staffViewer).has("/icpc?tab=domjudge"), "DOMjudge tab is searchable for judge staff");
   assert.ok(!hrefs(member).has("/icpc?tab=domjudge"), "regular member does not see DOMjudge tab in search");
+  assert.ok(hrefs(staffViewer).has("/icpc?tab=pc2"), "PC² tab is searchable for judge staff");
+  assert.ok(!hrefs(member).has("/icpc?tab=pc2"), "regular member does not see PC² tab in search");
 });

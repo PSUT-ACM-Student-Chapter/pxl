@@ -241,7 +241,10 @@ export function searchEntries(v: Viewer): SearchEntry[] {
       ? [{ href: "/icpc?tab=seat-maps", label: `ICPC Contests · ${ICPC_TABS.seatMaps.label}`, hint: ICPC_TABS.seatMaps.hint }]
       : []),
     ...(v.judgeAccess
-      ? [{ href: "/icpc?tab=domjudge", label: `ICPC Contests · ${ICPC_TABS.domjudge.label}`, hint: ICPC_TABS.domjudge.hint }]
+      ? [
+          { href: "/icpc?tab=domjudge", label: `ICPC Contests · ${ICPC_TABS.domjudge.label}`, hint: ICPC_TABS.domjudge.hint },
+          { href: "/icpc?tab=pc2", label: `ICPC Contests · ${ICPC_TABS.pc2.label}`, hint: ICPC_TABS.pc2.hint },
+        ]
       : []),
     ...ADMIN_GROUPS.flatMap((g) => g.items)
       .filter((s) => v.adminSections.includes(s.id))
