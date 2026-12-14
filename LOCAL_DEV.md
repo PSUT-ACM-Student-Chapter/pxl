@@ -6,8 +6,14 @@ This guide covers running every app in the `pxl` monorepo locally, setting requi
 
 ## Prerequisites
 
-- **Node.js 22+** (CI and Docker use **Node 24**) and **npm**
+- **Node.js 22+** (CI and Docker use **Node 24**) and **npm**. Note: running `apps/ide` on Node 21 or older fails on `@tailwindcss/node` ESM `require()`; switch to Node 22/24 (e.g. `nvm use 24`).
 - Run all `npm` commands **inside the app's folder** (`apps/arena`, `apps/reviews`, `apps/ide`, or `apps/site`).
+- **Always sync with the latest `origin/main` before running or testing locally:**
+  ```bash
+  git fetch origin main
+  git log --oneline HEAD..origin/main   # if non-empty, merge or rebase origin/main first!
+  ```
+  Then ensure `apps/arena/.env.local` has a 32+ char `APP_SECRET` + `DEV_LOGIN=1` + `ADMIN_EMAILS=admin@seed.local`, and run `npm run db:migrate && npm run db:seed` against local PGlite (`:5434`).
 - **Make sure you're running the current `HEAD` (and a free port):** always start `npm run dev` from the **current worktree's `HEAD`** (check `git log -1 --oneline HEAD` vs `origin/main` so you aren't testing a branch created from a stale local `main`).
 
 ### Running multiple worktrees or tests in parallel

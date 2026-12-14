@@ -1,4 +1,5 @@
 import { currentUser } from "@/lib/auth";
+import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 
 // GET /api/ide/me — lets ide.psutacm.com pre-fill the visitor's public Arena
 // profile (display name, Codeforces handle, member kind, profile URL) when
@@ -18,6 +19,7 @@ function cors(origin: string | null): Record<string, string> {
         "Access-Control-Allow-Origin": origin!,
         "Access-Control-Allow-Credentials": "true",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
+        "Access-Control-Allow-Headers": "Authorization",
         "Access-Control-Max-Age": "86400",
         "Cache-Control": "no-store",
         Vary: "Origin",
@@ -34,15 +36,17 @@ export async function GET(request: Request) {
   const origin = request.headers.get("origin");
   const headers = cors(origin);
   if (!allowed(origin)) return Response.json({ name: null, handle: null, kind: null, profileUrl: null }, { status: 403, headers });
-  const user = await currentUser();
+  const bearer = extractBearerToken(request);
+  const user = (bearer ? await verifyIdeToken(bearer) : null) ?? (await currentUser());
   if (!user) return Response.json({ name: null, handle: null, kind: null, profileUrl: null }, { status: 200, headers });
   const appOrigin = (process.env.NEXT_PUBLIC_APP_URL ?? new URL(request.url).origin).replace(/\/+$/, "");
   const handle = user.cfHandle?.trim().slice(0, 32) || null;
+  const kind = "kind" in user && typeof user.kind === "string" ? user.kind.trim().slice(0, 24) || null : null;
   return Response.json(
     {
       name: user.name?.trim().slice(0, 32) || null,
       handle,
-      kind: user.kind?.trim().slice(0, 24) || null,
+      kind,
       profileUrl: handle ? `${appOrigin}/u/${encodeURIComponent(handle)}` : null,
     },
     { status: 200, headers },

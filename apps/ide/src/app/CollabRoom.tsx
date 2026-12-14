@@ -48,7 +48,7 @@ import {
   type ArenaEndpoints,
   type WorkspaceStorageKeys,
 } from "@/lib/arena-target";
-import { randomId } from "@/lib/contest-mode";
+import { ARENA_TOKEN_KEY, parseArenaAuthHash, randomId } from "@/lib/contest-mode";
 import { downloadName, firstDiff, LANGUAGES, LIMITS, type CompareOptions, type Language, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
@@ -104,6 +104,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   const [arenaName, setArenaName] = useState<string | null>(null);
   const [arenaProfile, setArenaProfile] = useState<ArenaProfile | null>(null);
   const arenaProfileRef = useRef<ArenaProfile | null>(null);
+  const roomKeyRef = useRef<string>("");
   const endpointsRef = useRef<ArenaEndpoints>(resolveArenaEndpoints("default", DEFAULT_RUN_URL));
   const storageKeysRef = useRef<WorkspaceStorageKeys>(storageKeysForTarget("default"));
 
@@ -147,10 +148,40 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       endpointsRef.current = endpoints;
       storageKeysRef.current = storageKeysForTarget(target);
       setSavedName(getSavedDisplayName());
-      fetch(`${endpoints.arenaOrigin}/api/ide/me`, { credentials: "include" })
+      let token: string | null = null;
+      try {
+        token = localStorage.getItem(ARENA_TOKEN_KEY);
+      } catch {}
+      const rawHash = window.location.hash;
+      const hashParams = new URLSearchParams(rawHash.replace(/^#/, ""));
+      const roomKeyFromHash = hashParams.get("room-key")?.trim() || "";
+      if (roomKeyFromHash) {
+        roomKeyRef.current = roomKeyFromHash;
+      }
+      const authHash = parseArenaAuthHash(rawHash);
+      if (authHash) {
+        token = authHash.token;
+        try {
+          localStorage.setItem(ARENA_TOKEN_KEY, token);
+        } catch {}
+        history.replaceState(null, "", window.location.pathname + window.location.search);
+      } else if (roomKeyFromHash) {
+        history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      fetch(`${endpoints.arenaOrigin}/api/ide/me`, { credentials: "include", headers })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { name?: unknown; handle?: unknown; kind?: unknown; profileUrl?: unknown } | null) => {
-          if (typeof d?.name === "string" && d.name.trim()) setArenaName(d.name.trim().slice(0, 32));
+          if (typeof d?.name === "string" && d.name.trim()) {
+            const cleanName = d.name.trim().slice(0, 32);
+            setArenaName(cleanName);
+            if (roomKeyRef.current && !getSavedDisplayName()) {
+              saveDisplayName(cleanName);
+              setSavedName(cleanName);
+              collabRef.current?.renameSelf(cleanName);
+            }
+          }
           const handle = typeof d?.handle === "string" && d.handle.trim() ? d.handle.trim().slice(0, 32) : null;
           const kind = typeof d?.kind === "string" && d.kind.trim() ? d.kind.trim().slice(0, 24) : null;
           const profileUrl = typeof d?.profileUrl === "string" && d.profileUrl.trim() ? d.profileUrl.trim() : null;
@@ -166,6 +197,17 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     return () => clearTimeout(t);
   }, []);
 
+  // Ensure display name & Arena profile propagate if /api/ide/me resolved before WS connected.
+  useEffect(() => {
+    if (collabState?.phase !== "connected") return;
+    if (roomKeyRef.current && arenaName) {
+      collabRef.current?.renameSelf(arenaName);
+    }
+    if (arenaProfileRef.current) {
+      collabRef.current?.updateArena(arenaProfileRef.current);
+    }
+  }, [collabState?.phase, arenaName, arenaProfile]);
+
   // Connect to the collaborative room.
   useEffect(() => {
     let cancelled = false;
@@ -173,9 +215,12 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     try {
       existingToken = localStorage.getItem(roomTokenKey(roomId));
     } catch {}
+    const initialHashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const initialRoomKey = initialHashParams.get("room-key")?.trim() || roomKeyRef.current || "";
+    if (initialRoomKey) roomKeyRef.current = initialRoomKey;
     const token = getOrCreateRoomToken(roomId);
     const initialName = getSavedDisplayName() || "Guest";
-    const client = new CollabClient(roomId, token, initialName, "", arenaProfileRef.current);
+    const client = new CollabClient(roomId, token, initialName, initialRoomKey, arenaProfileRef.current);
     collabRef.current = client;
 
     const syncFiles = () => {
@@ -212,7 +257,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       if (cancelled) return;
       setCollabClient(client);
       setCollabState(client.getState());
-      if (existingToken && existingToken.length >= 16) {
+      if ((existingToken && existingToken.length >= 16) || initialRoomKey) {
         setNeedsNamePrompt(false);
         client.connect();
         return;

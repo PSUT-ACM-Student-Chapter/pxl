@@ -267,6 +267,19 @@ async function main() {
       userByEmail.set(m.email, inserted.id);
     }
 
+    // Allowlist @seed.local demo accounts so DEV_LOGIN=1 can sign in as any of them
+    // without failing the @std.psut.edu.jo domain check in admit().
+    await db
+      .insert(schema.allowlist)
+      .values(
+        SEED_MEMBERS.map((m) => ({
+          email: m.email,
+          kind: m.kind,
+          note: "Local dev seed account",
+        })),
+      )
+      .onConflictDoNothing();
+
     const adminId = userByEmail.get("admin@seed.local")!;
     const trainerId = userByEmail.get("trainer@seed.local")!;
     const saraId = userByEmail.get("sara@seed.local")!;
@@ -713,6 +726,80 @@ async function main() {
           ],
         },
       });
+    }
+
+    // 14. Demo competition teams (one public with IDE room + pending invite, one private).
+    const existingSeedTeam = await db
+      .select({ id: schema.teams.id })
+      .from(schema.teams)
+      .where(eq(schema.teams.slug, "psut-dragons"))
+      .limit(1);
+    if (!existingSeedTeam.length) {
+      const [dragons] = await db
+        .insert(schema.teams)
+        .values({
+          slug: "psut-dragons",
+          name: "PSUT Dragons",
+          contestLabel: "PCPC 2026",
+          cfTeamName: "PSUT_Dragons",
+          bio: "Practicing weekly 5-hour ICPC gyms ahead of PCPC and JCPC.",
+          maxSize: 3,
+          visibility: "public",
+          joinCode: "DRGN2026",
+          createdBy: saraId,
+        })
+        .returning({ id: schema.teams.id });
+
+      await db
+        .insert(schema.teamMembers)
+        .values([
+          { teamId: dragons.id, userId: saraId, role: "captain" },
+          { teamId: dragons.id, userId: omarId, role: "member" },
+        ])
+        .onConflictDoNothing();
+
+      await db
+        .insert(schema.teamInvites)
+        .values({
+          teamId: dragons.id,
+          inviteeId: linaId,
+          invitedById: saraId,
+          status: "pending",
+        })
+        .onConflictDoNothing();
+
+      await db
+        .insert(schema.teamIdeRooms)
+        .values({
+          teamId: dragons.id,
+          roomId: "tm-psut-dragons-pcpc1",
+          title: "PCPC Practice #1",
+          createdById: saraId,
+        })
+        .onConflictDoNothing();
+
+      const [bitmasks] = await db
+        .insert(schema.teams)
+        .values({
+          slug: "secret-bitmasks",
+          name: "Secret Bitmasks",
+          contestLabel: "JCPC 2026",
+          cfTeamName: "PSUT_Bitmasks",
+          bio: "Private scrimmage team.",
+          maxSize: 3,
+          visibility: "private",
+          joinCode: "MASK2026",
+          createdBy: adminId,
+        })
+        .returning({ id: schema.teams.id });
+
+      await db
+        .insert(schema.teamMembers)
+        .values([
+          { teamId: bitmasks.id, userId: adminId, role: "captain" },
+          { teamId: bitmasks.id, userId: zaidId, role: "member" },
+        ])
+        .onConflictDoNothing();
     }
 
     console.log("");
