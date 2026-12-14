@@ -32,9 +32,8 @@ export async function canManageTeams(user: TeamWho | null | undefined): Promise<
 function randomCode(len = 8): string {
   // Unambiguous uppercase alphabet (no 0/O, 1/I/L).
   const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-  const bytes = crypto.randomBytes(len);
   let out = "";
-  for (let i = 0; i < len; i++) out += alphabet[bytes[i] % alphabet.length];
+  for (let i = 0; i < len; i++) out += alphabet[crypto.randomInt(0, alphabet.length)];
   return out;
 }
 
