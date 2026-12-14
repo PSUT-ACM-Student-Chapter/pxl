@@ -589,6 +589,13 @@
       "when": 1798396800000,
       "tag": "0083_team_coaching",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1798483200000,
+      "tag": "0084_form_team_arena_link",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, gt, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { redirect } from "next/navigation";
 import {
@@ -14,6 +14,7 @@ import {
   formTemplates,
   reminderRules,
   semesters,
+  teams,
   tracks,
   trackStudents,
   users,
@@ -520,6 +521,8 @@ export async function listFormTeams(formId: string) {
       source: formTeams.source,
       membersSnapshot: formTeams.membersSnapshot,
       shareEmail: formTeams.shareEmail,
+      arenaTeamId: formTeams.arenaTeamId,
+      arenaTeamSlug: teams.slug,
       createdBy: formTeams.createdBy,
       createdAt: formTeams.createdAt,
       creatorName: users.name,
@@ -527,6 +530,7 @@ export async function listFormTeams(formId: string) {
     })
     .from(formTeams)
     .leftJoin(users, eq(users.id, formTeams.createdBy))
+    .leftJoin(teams, eq(teams.id, formTeams.arenaTeamId))
     .where(eq(formTeams.formId, formId))
     .orderBy(desc(formTeams.createdAt));
 
@@ -543,10 +547,12 @@ export async function getUserAssignedFormTeam(formId: string, userId: string) {
       source: formTeams.source,
       membersSnapshot: formTeams.membersSnapshot,
       shareEmail: formTeams.shareEmail,
+      arenaTeamSlug: teams.slug,
       createdAt: formTeams.createdAt,
     })
     .from(formTeamMembers)
     .innerJoin(formTeams, eq(formTeams.id, formTeamMembers.teamId))
+    .leftJoin(teams, eq(teams.id, formTeams.arenaTeamId))
     .where(and(eq(formTeamMembers.formId, formId), eq(formTeamMembers.userId, userId)))
     .limit(1);
 
@@ -672,7 +678,7 @@ export async function listTeamSeekers(
   const userPredicates = [
     ...(wantedHandles.length > 0 ? [inArray(users.cfHandleLower, wantedHandles)] : []),
     ...(wantedEmails.length > 0 ? [inArray(sql`lower(${users.email})`, wantedEmails)] : []),
-    ...wantedSids.map((sid) => ilike(users.email, `%${sid}%`)),
+    ...(wantedSids.length > 0 ? [inArray(users.studentId, wantedSids)] : []),
   ];
 
   if (userPredicates.length > 0) {
@@ -684,6 +690,7 @@ export async function listTeamSeekers(
         id: users.id,
         name: users.name,
         email: users.email,
+        studentId: users.studentId,
         cfHandle: users.cfHandle,
         cfHandleLower: users.cfHandleLower,
         cfRating: users.cfRating,
@@ -695,7 +702,7 @@ export async function listTeamSeekers(
     for (const u of matchedUsers) {
       const lowerEmail = u.email.trim().toLowerCase();
       if (wantedEmailSet.has(lowerEmail)) userByEmail.set(lowerEmail, u);
-      const sid = extractStudentIdFromEmail(u.email);
+      const sid = u.studentId ?? extractStudentIdFromEmail(u.email);
       if (sid && wantedSidSet.has(sid)) userBySid.set(sid, u);
       if (u.cfHandleLower && wantedHandleSet.has(u.cfHandleLower)) userByHandle.set(u.cfHandleLower, u);
     }

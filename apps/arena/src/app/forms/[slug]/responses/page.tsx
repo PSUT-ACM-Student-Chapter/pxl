@@ -48,9 +48,10 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   if (!found) notFound();
 
   const { form, responseCount } = found;
-  const [formsPolicy, nudgesPolicy] = await Promise.all([
+  const [formsPolicy, nudgesPolicy, teamsPolicy] = await Promise.all([
     checkFeature("forms"),
     checkFeature("form_nudges"),
+    checkFeature("teams"),
   ]);
   const nudgesVisible = nudgesPolicy.visible;
   const nudgesWritable = formsPolicy.writable && nudgesPolicy.writable;
@@ -275,6 +276,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     source: t.source,
     membersSnapshot: t.membersSnapshot,
     shareEmail: t.shareEmail,
+    arenaTeamSlug: teamsPolicy.visible ? (t.arenaTeamSlug ?? null) : null,
     creatorName: t.creatorName,
     creatorHandle: t.creatorHandle,
     createdLabel: dateTimeFmt.format(t.createdAt),

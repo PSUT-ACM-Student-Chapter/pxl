@@ -62,6 +62,8 @@ export const users = pgTable(
     isCommittee: boolean("is_committee").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
+    // PSUT student ID extracted from @std.psut.edu.jo email for fast indexed lookups.
+    studentId: text("student_id"),
     // Hidden members don't appear on public boards or profiles.
     hidden: boolean("hidden").notNull().default(false),
     banned: boolean("banned").notNull().default(false),
@@ -125,7 +127,11 @@ export const users = pgTable(
 
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("users_rating_idx").on(t.cfRating), index("users_test_expires_idx").on(t.testExpiresAt)],
+  (t) => [
+    index("users_rating_idx").on(t.cfRating),
+    index("users_test_expires_idx").on(t.testExpiresAt),
+    index("users_student_id_idx").on(t.studentId).where(sql`${t.studentId} IS NOT NULL`),
+  ],
 );
 
 /** Non-student emails an admin has let in (alumni, trainers, other admins). */
@@ -1923,10 +1929,15 @@ export const formTeams = pgTable(
     source: text("source", { enum: ["auto", "manual", "mixed"] }).notNull().default("manual"),
     membersSnapshot: jsonb("members_snapshot").$type<FormTeamMemberSnapshot[]>().notNull().default([]),
     shareEmail: boolean("share_email").notNull().default(true),
+    // Optional link to the Arena Team automatically created in `teams` when this form team is locked.
+    arenaTeamId: uuid("arena_team_id").references(() => teams.id, { onDelete: "set null" }),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("form_teams_form_time_idx").on(t.formId, t.createdAt)],
+  (t) => [
+    index("form_teams_form_time_idx").on(t.formId, t.createdAt),
+    index("form_teams_arena_team_idx").on(t.arenaTeamId),
+  ],
 );
 
 /**

@@ -4,6 +4,7 @@ import { and, asc, desc, eq, ilike, inArray, isNull, isNotNull, or, sql } from "
 import { db, teamCoaches, teamIdeRooms, teamInvites, teamMembers, teams, users } from "@/db";
 import type { User } from "./auth";
 import { extractStudentIdFromEmail } from "./form-schema";
+import type { ArenaTeamPrefillOption } from "./form-teams-projection";
 import { notifyUser } from "./notify";
 import { hasCapabilityByUserId } from "./policy";
 import { syncNewMemberToTeamCoach } from "./team-coaching";
@@ -1248,4 +1249,196 @@ export async function listActiveMembersForInvite(teamId: string) {
     .limit(250);
 
   return rows.filter((r): r is { id: string; name: string; cfHandle: string; batch: number | null } => Boolean(r.cfHandle));
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Forms Prefill, Form-Lock -> Arena Team Sync & Profile Teams
+// ---------------------------------------------------------------------------
+
+/**
+ * Active Arena teams that `userId` belongs to, hydrated with member emails &
+ * auto-extracted student IDs for one-click prefill on `/forms/[slug]`.
+ * Only ever called for the signed-in viewer's own teams.
+ */
+export async function listMyTeamsForFormPrefill(userId: string): Promise<ArenaTeamPrefillOption[]> {
+  if (!isUuid(userId)) return [];
+  const teamRows = await db
+    .select({
+      id: teams.id,
+      slug: teams.slug,
+      name: teams.name,
+      contestLabel: teams.contestLabel,
+    })
+    .from(teamMembers)
+    .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+    .where(and(eq(teamMembers.userId, userId), isNull(teams.archivedAt)))
+    .orderBy(desc(teams.updatedAt))
+    .limit(20);
+
+  if (teamRows.length === 0) return [];
+  const teamIds = teamRows.map((t) => t.id);
+
+  const memberRows = await db
+    .select({
+      teamId: teamMembers.teamId,
+      userId: users.id,
+      role: teamMembers.role,
+      name: users.name,
+      email: users.email,
+      studentId: users.studentId,
+      cfHandle: users.cfHandle,
+    })
+    .from(teamMembers)
+    .innerJoin(users, eq(users.id, teamMembers.userId))
+    .where(and(inArray(teamMembers.teamId, teamIds), eq(users.banned, false)))
+    .orderBy(asc(teamMembers.joinedAt));
+
+  const byTeam = new Map<string, ArenaTeamPrefillOption["members"]>();
+  for (const m of memberRows) {
+    const list = byTeam.get(m.teamId) ?? [];
+    list.push({
+      userId: m.userId,
+      name: m.name,
+      email: m.email,
+      studentId: m.studentId ?? extractStudentIdFromEmail(m.email),
+      cfHandle: m.cfHandle,
+      role: m.role,
+    });
+    byTeam.set(m.teamId, list);
+  }
+
+  return teamRows.map((t) => ({
+    ...t,
+    members: byTeam.get(t.id) ?? [],
+  }));
+}
+
+export interface ProfileTeamItem {
+  id: string;
+  slug: string;
+  name: string;
+  contestLabel: string | null;
+  visibility: TeamVisibility;
+  maxSize: number;
+  memberCount: number;
+  role: TeamRole;
+}
+
+/**
+ * Active Arena teams displayed on a member's profile (`/u/[handle]`).
+ * Private teams are only included when the viewer is the profile owner, holds `teams.manage`,
+ * or is a fellow member of that private team.
+ */
+export async function listProfileTeams(
+  targetUserId: string,
+  viewer: TeamWho | null | undefined,
+): Promise<ProfileTeamItem[]> {
+  if (!isUuid(targetUserId)) return [];
+  const canSeeAllPrivate = Boolean(viewer && (viewer.id === targetUserId || (await canManageTeams(viewer))));
+
+  const conds = [eq(teamMembers.userId, targetUserId), isNull(teams.archivedAt)];
+  if (!canSeeAllPrivate) {
+    if (viewer && isUuid(viewer.id)) {
+      conds.push(
+        or(
+          eq(teams.visibility, "public"),
+          sql`exists (select 1 from team_members tm_viewer where tm_viewer.team_id = ${teams.id} and tm_viewer.user_id = ${viewer.id})`,
+        )!,
+      );
+    } else {
+      conds.push(eq(teams.visibility, "public"));
+    }
+  }
+
+  const rows = await db
+    .select({
+      id: teams.id,
+      slug: teams.slug,
+      name: teams.name,
+      contestLabel: teams.contestLabel,
+      visibility: teams.visibility,
+      maxSize: teams.maxSize,
+      role: teamMembers.role,
+    })
+    .from(teamMembers)
+    .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+    .where(and(...conds))
+    .orderBy(desc(teams.updatedAt))
+    .limit(12);
+
+  if (rows.length === 0) return [];
+  const counts = await db
+    .select({ teamId: teamMembers.teamId, n: sql<number>`count(*)::int` })
+    .from(teamMembers)
+    .where(inArray(teamMembers.teamId, rows.map((r) => r.id)))
+    .groupBy(teamMembers.teamId);
+  const countMap = new Map(counts.map((c) => [c.teamId, c.n]));
+
+  return rows.map((r) => ({
+    ...r,
+    memberCount: countMap.get(r.id) ?? 1,
+  }));
+}
+
+/**
+ * Automatically create an Arena Team (`teams` + `team_members`) inside the same
+ * DB transaction as `formTeamFromConnectAction`, so teams formed in a form
+ * immediately appear on `/teams` and on every teammate's profile.
+ */
+export async function createArenaTeamFromFormLock(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  params: {
+    name: string;
+    contestLabel: string | null;
+    bio: string | null;
+    memberUserIds: string[];
+    createdBy: string;
+  },
+): Promise<{ id: string; slug: string } | null> {
+  const uniqueIds = Array.from(new Set(params.memberUserIds.filter((id) => isUuid(id))));
+  if (uniqueIds.length === 0 || uniqueIds.length > 5) return null;
+
+  const cleanName = params.name.trim().slice(0, 60) || "Arena Team";
+  const cleanContest = params.contestLabel?.trim().slice(0, 48) || null;
+  const cleanBio = params.bio?.trim().slice(0, 300) || null;
+  const maxSize = Math.max(2, uniqueIds.length);
+
+  // Allocate a unique slug race-safely via ON CONFLICT DO NOTHING retry inside the transaction.
+  const base = slugifyTeamName(cleanName);
+  let created: { id: string; slug: string } | undefined;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const candidate = attempt === 0 ? base : `${base.slice(0, 34)}-${randomHex(6)}`;
+    const [row] = await tx
+      .insert(teams)
+      .values({
+        slug: candidate,
+        name: cleanName,
+        contestLabel: cleanContest,
+        bio: cleanBio,
+        maxSize,
+        visibility: "public",
+        joinCode: null,
+        createdBy: isUuid(params.createdBy) ? params.createdBy : null,
+      })
+      .onConflictDoNothing({ target: teams.slug })
+      .returning({ id: teams.id, slug: teams.slug });
+    if (row) {
+      created = row;
+      break;
+    }
+  }
+  if (!created) return null;
+
+  await tx
+    .insert(teamMembers)
+    .values(
+      uniqueIds.map((userId, idx) => ({
+        teamId: created.id,
+        userId,
+        role: (idx === 0 ? "captain" : "member") as TeamRole,
+      })),
+    )
+    .onConflictDoNothing();
+
+  return created;
 }

@@ -3,7 +3,9 @@ import test from "node:test";
 import { FORM_TEMPLATES, TEAM_FINDER_STATUS_KEY } from "./form-schema";
 import {
   buildIcpcDraftsWithFormedTeams,
+  buildTeamPrefillAnswers,
   detectFormTeamFieldMap,
+  hasTeamPrefillTargets,
   mergeFormedTeamsIntoResponses,
   synthesizeFormedTeamAnswers,
   type FormedTeamInput,
@@ -171,4 +173,87 @@ test("buildIcpcDraftsWithFormedTeams deduplicates by team name, reports skipped 
     existingTeamNames: new Set(),
   });
   assert.equal(withCat.formedTeamDrafts[0].category, "unofficial");
+});
+
+test("hasTeamPrefillTargets & buildTeamPrefillAnswers: fills viewer in slot 1, teammates in 2..N, and clears unused slots", () => {
+  assert.equal(hasTeamPrefillTargets(CONTEST_SCHEMA), true);
+  assert.equal(
+    hasTeamPrefillTargets({
+      version: 1,
+      sections: [
+        {
+          id: "s1",
+          title: "Feedback",
+          afterAction: "submit",
+          questions: [{ id: "q1", type: "short_text", label: "Comments", required: false }],
+        },
+      ],
+    }),
+    false,
+  );
+
+  const patch = buildTeamPrefillAnswers(
+    CONTEST_SCHEMA,
+    {
+      id: "t1",
+      slug: "psut-dragons",
+      name: "PSUT Dragons",
+      contestLabel: "PCPC 2026",
+      members: [
+        {
+          userId: "u1",
+          name: "Sara Captain",
+          email: "20230101@std.psut.edu.jo",
+          studentId: "20230101",
+          cfHandle: "sara_cp",
+          role: "captain",
+        },
+        {
+          userId: "u2",
+          name: "Omar Member",
+          email: "20230202@std.psut.edu.jo",
+          studentId: "20230202",
+          cfHandle: "omar_h",
+          role: "member",
+        },
+      ],
+    },
+    "u2", // Viewer is Omar -> Omar goes to slot 1, Sara goes to slot 2, slot 3 cleared!
+  );
+
+  const map = detectFormTeamFieldMap(CONTEST_SCHEMA);
+  assert.equal(patch[map.teamNameFieldId!], "PSUT Dragons");
+  assert.equal(patch[map.memberSlots[0].nameId!], "Omar Member");
+  assert.equal(patch[map.memberSlots[0].studentIdId!], "20230202");
+  if (map.memberSlots[0].emailId) {
+    assert.equal(patch[map.memberSlots[0].emailId], "20230202@std.psut.edu.jo");
+  }
+  if (map.memberSlots[0].handleId) {
+    assert.equal(patch[map.memberSlots[0].handleId], "omar_h");
+  }
+  assert.equal(patch[map.memberSlots[1].nameId!], "Sara Captain");
+  assert.equal(patch[map.memberSlots[1].studentIdId!], "20230101");
+  if (map.memberSlots[1].emailId) {
+    assert.equal(patch[map.memberSlots[1].emailId], "20230101@std.psut.edu.jo");
+  }
+  if (map.memberSlots[2]?.nameId) {
+    assert.equal(patch[map.memberSlots[2].nameId], "");
+  }
+
+  // Switching to a member without studentId/cfHandle must clear those fields instead of leaving stale values.
+  const clearPatch = buildTeamPrefillAnswers(
+    CONTEST_SCHEMA,
+    {
+      id: "t2",
+      slug: "coaches",
+      name: "Coaches",
+      contestLabel: null,
+      members: [
+        { userId: "u1", name: "Sara", email: "sara@gmail.com", studentId: null, cfHandle: null, role: "captain" },
+      ],
+    },
+    "u1",
+  );
+  if (map.memberSlots[0].studentIdId) assert.equal(clearPatch[map.memberSlots[0].studentIdId], "");
+  if (map.memberSlots[0].handleId) assert.equal(clearPatch[map.memberSlots[0].handleId], "");
 });
