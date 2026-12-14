@@ -4,7 +4,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { Suspense } from "react";
 import { sql } from "drizzle-orm";
-import { dailySolves, db, duels, feedback, notifications } from "@/db";
+import { dailySolves, db, duels, feedback, notifications, teamInvites, teams } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { FallingGifts } from "@/components/FallingGifts";
 import { FormBanner } from "@/components/FormBanner";
@@ -96,6 +96,7 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
     replies: number;
     daily_done: number;
     unread_notifications: number;
+    team_invites: number;
   }>(sql`
     select
       (select count(*)::int from ${duels}
@@ -113,13 +114,19 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
       } as daily_done,
       (select count(*)::int from ${notifications}
         where ${notifications.userId} = ${userId}
-          and ${notifications.readAt} is null) as unread_notifications
+          and ${notifications.readAt} is null) as unread_notifications,
+      (select count(*)::int from ${teamInvites} ti
+        inner join ${teams} t on t.id = ti.team_id
+        where ti.invitee_id = ${userId}
+          and ti.status = 'pending'
+          and t.archived_at is null) as team_invites
   `);
   return {
     incoming: row?.incoming ?? 0,
     replies: row?.replies ?? 0,
     dailyDone: row?.daily_done ?? 1,
     unreadNotifications: row?.unread_notifications ?? 0,
+    teamInvites: row?.team_invites ?? 0,
   };
 }
 
@@ -132,7 +139,6 @@ const TOURNAMENT_TONE: Record<string, string> = {
   open: "bg-amber",
   champion: "bg-phosphor",
 };
-
 const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
@@ -146,7 +152,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     currentPolicy(),
     currentTheme(),
     currentLook(),
-    user ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, replies: 0, dailyDone: 1, unreadNotifications: 0 },
+    user ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, replies: 0, dailyDone: 1, unreadNotifications: 0, teamInvites: 0 },
     cachedLiveContests(),
     getAnnouncement(),
     activeTournamentBanner().catch(() => null),
@@ -165,7 +171,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? findActiveContestForUser(user.id).catch(() => null) : null,
     getContestLockdown().catch(() => false),
   ]);
-  const { incoming, replies, dailyDone, unreadNotifications } = counts;
+  const { incoming, replies, dailyDone, unreadNotifications, teamInvites: pendingTeamInvites } = counts;
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
   const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
@@ -199,6 +205,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     training,
     coaching: { hasCoach: false, trainees: [], pending: 0, ...coaching, manager: policy.can("coaching.manage") },
     formsManager: policy.can("forms.manage"),
+    teamsManager: policy.can("teams.manage"),
+    teamInvites: pendingTeamInvites,
     contestModeManager,
     icpcStaff,
     icpcManager: Boolean(policy.isSuper || policy.can("icpc.manage")),

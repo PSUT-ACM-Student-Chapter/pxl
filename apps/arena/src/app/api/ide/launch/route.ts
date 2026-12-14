@@ -17,9 +17,13 @@ import {
   mintIdeToken,
 } from "@/lib/ide-contest";
 import { isAllowedIdeOrigin } from "@/lib/ide-cors";
+import { checkFeature } from "@/lib/policy";
+import { normalizeIdeRoomId } from "@/lib/team-rules";
+import { resolveTeamIdeRoomForLaunch } from "@/lib/teams";
 
 // GET /api/ide/launch — seamless, verified Arena -> PXL IDE handoff.
-// Supports both standard Arena users (`#arena-auth=<token>`) and ICPC contests
+// Supports standard Arena users (`#arena-auth=<token>`), shared team rooms
+// (`?room=<roomId>` -> `/r/<roomId>#arena-auth=<token>`), and ICPC contests
 // (`?icpc=<slug>` -> `#icpc=<slug>&icpc-token=<token>`), including standalone
 // lab-PC team sessions with zero Google OAuth required.
 
@@ -50,6 +54,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const code = url.searchParams.get("code")?.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) ?? "";
   const icpcSlug = url.searchParams.get("icpc")?.trim().toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 64) ?? "";
+  const room = normalizeIdeRoomId(url.searchParams.get("room"));
   const returnOrigin = resolveIdeOrigin(url.searchParams.get("return_to"));
   const targetOrigin = returnOrigin ?? IDE_URL;
   const origin = await baseUrl();
@@ -143,15 +148,33 @@ export async function GET(request: Request) {
   if (!user) {
     const nextParams = new URLSearchParams();
     if (code) nextParams.set("code", code);
+    if (room) nextParams.set("room", room);
     if (returnOrigin) nextParams.set("return_to", returnOrigin);
     const qs = nextParams.toString();
     const next = `/api/ide/launch${qs ? `?${qs}` : ""}`;
     return NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(next)}`, origin), { headers: NO_STORE });
   }
 
+  let resolvedRoom = room;
+  let roomSecret: string | null = null;
+  if (room) {
+    const gate = await checkFeature("teams");
+    if (!gate.visible) {
+      return NextResponse.redirect(new URL("/teams", origin), { headers: NO_STORE });
+    }
+    const check = await resolveTeamIdeRoomForLaunch(user, room);
+    if (!check.allowed) {
+      return NextResponse.redirect(new URL("/teams", origin), { headers: NO_STORE });
+    }
+    resolvedRoom = check.roomId;
+    roomSecret = check.roomSecret;
+  }
+
   const token = mintIdeToken(user);
   const hashParts = [`arena-auth=${encodeURIComponent(token)}`];
   if (code) hashParts.push(`contest=${encodeURIComponent(code)}`);
+  if (roomSecret) hashParts.push(`room-key=${encodeURIComponent(roomSecret)}`);
   hashParts.push(arenaFlag);
-  return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
+  const targetPath = resolvedRoom ? `/r/${encodeURIComponent(resolvedRoom)}` : "/";
+  return NextResponse.redirect(`${targetOrigin}${targetPath}#${hashParts.join("&")}`, { headers: NO_STORE });
 }

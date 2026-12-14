@@ -1,0 +1,1195 @@
+import "server-only";
+import crypto from "node:crypto";
+import { and, asc, desc, eq, ilike, inArray, isNull, isNotNull, or, sql } from "drizzle-orm";
+import { db, teamIdeRooms, teamInvites, teamMembers, teams, users } from "@/db";
+import type { User } from "./auth";
+import { extractStudentIdFromEmail } from "./form-schema";
+import { notifyUser } from "./notify";
+import { hasCapabilityByUserId } from "./policy";
+import {
+  escapeLike,
+  isUuid,
+  normalizeJoinCode,
+  parseIdeRoomTitle,
+  parseTeamInput,
+  slugifyTeamName,
+  sortTeamMembers,
+  TEAM_MAX_ACTIVE_ROOMS,
+  type TeamExportRow,
+  type TeamRole,
+  type TeamVisibility,
+} from "./team-rules";
+
+export type TeamWho = Pick<User, "id" | "isAdmin">;
+export type TeamActionResult<T = Record<string, never>> = ({ ok: string } & T) | { error: string };
+
+/** Anyone whose policy grants `teams.manage` (admins by default, or custom roles). */
+export async function canManageTeams(user: TeamWho | null | undefined): Promise<boolean> {
+  if (!user) return false;
+  return hasCapabilityByUserId(user, "teams.manage");
+}
+
+function randomCode(len = 8): string {
+  // Unambiguous uppercase alphabet (no 0/O, 1/I/L).
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let out = "";
+  for (let i = 0; i < len; i++) out += alphabet[crypto.randomInt(0, alphabet.length)];
+  return out;
+}
+
+function randomHex(len = 6): string {
+  return crypto.randomBytes(Math.ceil(len / 2)).toString("hex").slice(0, len);
+}
+
+async function allocateUniqueSlug(name: string): Promise<string> {
+  const base = slugifyTeamName(name);
+  const [existing] = await db.select({ id: teams.id }).from(teams).where(eq(teams.slug, base));
+  if (!existing) return base;
+  for (let i = 0; i < 6; i++) {
+    const candidate = `${base.slice(0, 36)}-${randomHex(4)}`;
+    const [clash] = await db.select({ id: teams.id }).from(teams).where(eq(teams.slug, candidate));
+    if (!clash) return candidate;
+  }
+  return `${base.slice(0, 30)}-${randomHex(8)}`;
+}
+
+async function allocateUniqueJoinCode(): Promise<string> {
+  for (let i = 0; i < 8; i++) {
+    const code = randomCode(8);
+    const [clash] = await db.select({ id: teams.id }).from(teams).where(eq(teams.joinCode, code));
+    if (!clash) return code;
+  }
+  return randomCode(10);
+}
+
+export type PublicTeamMember = {
+  userId: string;
+  role: TeamRole;
+  name: string;
+  cfHandle: string | null;
+  cfRating: number | null;
+  batch: number | null;
+  kind: string;
+  joinedAt: Date;
+};
+
+export type FullTeamMember = PublicTeamMember & {
+  email: string;
+  studentId: string | null;
+  discordLinked: boolean;
+};
+
+export type TeamSummary = {
+  id: string;
+  slug: string;
+  name: string;
+  contestLabel: string | null;
+  cfTeamName: string | null;
+  bio: string | null;
+  maxSize: number;
+  visibility: TeamVisibility;
+  archivedAt: Date | null;
+  createdAt: Date;
+  myRole?: TeamRole;
+  members: PublicTeamMember[];
+};
+
+export type PendingTeamInvite = {
+  id: string;
+  teamId: string;
+  teamSlug: string;
+  teamName: string;
+  visibility: TeamVisibility;
+  contestLabel: string | null;
+  maxSize: number;
+  memberCount: number;
+  invitedByName: string | null;
+  invitedByHandle: string | null;
+  createdAt: Date;
+};
+
+export type TeamIdeRoomRow = {
+  id: string;
+  roomId: string;
+  title: string;
+  createdById: string | null;
+  createdByName: string | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+};
+
+export type TeamDetail = {
+  id: string;
+  slug: string;
+  name: string;
+  contestLabel: string | null;
+  cfTeamName: string | null;
+  bio: string | null;
+  maxSize: number;
+  visibility: TeamVisibility;
+  archivedAt: Date | null;
+  createdAt: Date;
+  viewerRole: TeamRole | null;
+  isManager: boolean;
+  canSeePrivate: boolean;
+  canManage: boolean;
+  joinCode: string | null;
+  members: (PublicTeamMember | FullTeamMember)[];
+  pendingInvites: {
+    id: string;
+    inviteeId: string;
+    inviteeName: string;
+    inviteeHandle: string | null;
+    inviteeEmail: string;
+    createdAt: Date;
+  }[];
+  ideRooms: TeamIdeRoomRow[];
+};
+
+async function attachPublicMembers<T extends { id: string }>(
+  teamRows: T[],
+): Promise<Map<string, PublicTeamMember[]>> {
+  const map = new Map<string, PublicTeamMember[]>();
+  if (teamRows.length === 0) return map;
+  const ids = teamRows.map((t) => t.id);
+  const memberRows = await db
+    .select({
+      teamId: teamMembers.teamId,
+      userId: users.id,
+      role: teamMembers.role,
+      name: users.name,
+      cfHandle: users.cfHandle,
+      cfRating: users.cfRating,
+      batch: users.batch,
+      kind: users.kind,
+      joinedAt: teamMembers.joinedAt,
+    })
+    .from(teamMembers)
+    .innerJoin(users, eq(users.id, teamMembers.userId))
+    .where(inArray(teamMembers.teamId, ids));
+
+  for (const row of memberRows) {
+    const list = map.get(row.teamId) ?? [];
+    list.push({
+      userId: row.userId,
+      role: row.role,
+      name: row.name,
+      cfHandle: row.cfHandle,
+      cfRating: row.cfRating,
+      batch: row.batch,
+      kind: row.kind,
+      joinedAt: row.joinedAt,
+    });
+    map.set(row.teamId, list);
+  }
+  for (const [tid, list] of map) {
+    map.set(tid, sortTeamMembers(list));
+  }
+  return map;
+}
+
+/** Count of pending team invites for a user (used for nav badge). */
+export async function countPendingTeamInvites(userId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(teamInvites)
+    .innerJoin(teams, eq(teams.id, teamInvites.teamId))
+    .where(and(eq(teamInvites.inviteeId, userId), eq(teamInvites.status, "pending"), isNull(teams.archivedAt)));
+  return row?.n ?? 0;
+}
+
+/** Teams the signed-in user belongs to (active first, then archived). */
+export async function listMyTeams(userId: string): Promise<TeamSummary[]> {
+  const rows = await db
+    .select({
+      id: teams.id,
+      slug: teams.slug,
+      name: teams.name,
+      contestLabel: teams.contestLabel,
+      cfTeamName: teams.cfTeamName,
+      bio: teams.bio,
+      maxSize: teams.maxSize,
+      visibility: teams.visibility,
+      archivedAt: teams.archivedAt,
+      createdAt: teams.createdAt,
+      myRole: teamMembers.role,
+    })
+    .from(teamMembers)
+    .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+    .where(eq(teamMembers.userId, userId))
+    .orderBy(sql`${teams.archivedAt} is not null`, desc(teams.updatedAt));
+
+  const byTeam = await attachPublicMembers(rows);
+  return rows.map((r) => ({
+    ...r,
+    members: byTeam.get(r.id) ?? [],
+  }));
+}
+
+/** Public active teams for the /teams directory. */
+export async function listPublicTeams(query?: string): Promise<TeamSummary[]> {
+  const q = query?.trim();
+  const conds = [eq(teams.visibility, "public"), isNull(teams.archivedAt)];
+  if (q) {
+    const pattern = `%${escapeLike(q)}%`;
+    conds.push(or(ilike(teams.name, pattern), ilike(teams.contestLabel, pattern), ilike(teams.cfTeamName, pattern))!);
+  }
+
+  const rows = await db
+    .select({
+      id: teams.id,
+      slug: teams.slug,
+      name: teams.name,
+      contestLabel: teams.contestLabel,
+      cfTeamName: teams.cfTeamName,
+      bio: teams.bio,
+      maxSize: teams.maxSize,
+      visibility: teams.visibility,
+      archivedAt: teams.archivedAt,
+      createdAt: teams.createdAt,
+    })
+    .from(teams)
+    .where(and(...conds))
+    .orderBy(desc(teams.createdAt))
+    .limit(100);
+
+  const byTeam = await attachPublicMembers(rows);
+  return rows.map((r) => ({
+    ...r,
+    members: byTeam.get(r.id) ?? [],
+  }));
+}
+
+/** Pending invites received by a user for active teams. */
+export async function listPendingInvitesForUser(userId: string): Promise<PendingTeamInvite[]> {
+  const rows = await db
+    .select({
+      id: teamInvites.id,
+      teamId: teams.id,
+      teamSlug: teams.slug,
+      teamName: teams.name,
+      visibility: teams.visibility,
+      contestLabel: teams.contestLabel,
+      maxSize: teams.maxSize,
+      invitedByName: users.name,
+      invitedByHandle: users.cfHandle,
+      createdAt: teamInvites.createdAt,
+    })
+    .from(teamInvites)
+    .innerJoin(teams, eq(teams.id, teamInvites.teamId))
+    .leftJoin(users, eq(users.id, teamInvites.invitedById))
+    .where(and(eq(teamInvites.inviteeId, userId), eq(teamInvites.status, "pending"), isNull(teams.archivedAt)))
+    .orderBy(desc(teamInvites.createdAt));
+
+  if (rows.length === 0) return [];
+  const teamIds = [...new Set(rows.map((r) => r.teamId))];
+  const counts = await db
+    .select({ teamId: teamMembers.teamId, n: sql<number>`count(*)::int` })
+    .from(teamMembers)
+    .where(inArray(teamMembers.teamId, teamIds))
+    .groupBy(teamMembers.teamId);
+  const countMap = new Map(counts.map((c) => [c.teamId, c.n]));
+
+  return rows.map((r) => ({
+    ...r,
+    memberCount: countMap.get(r.teamId) ?? 0,
+  }));
+}
+
+/** Load a single team with strict visibility and privacy enforcement. */
+export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promise<TeamDetail | null> {
+  const [team] = await db.select().from(teams).where(eq(teams.slug, slug));
+  if (!team) return null;
+
+  const isManager = await canManageTeams(viewer);
+  const memberRows = await db
+    .select({
+      userId: users.id,
+      role: teamMembers.role,
+      name: users.name,
+      email: users.email,
+      cfHandle: users.cfHandle,
+      cfRating: users.cfRating,
+      batch: users.batch,
+      kind: users.kind,
+      discordId: users.discordId,
+      joinedAt: teamMembers.joinedAt,
+    })
+    .from(teamMembers)
+    .innerJoin(users, eq(users.id, teamMembers.userId))
+    .where(eq(teamMembers.teamId, team.id));
+
+  const myRow = viewer ? memberRows.find((m) => m.userId === viewer.id) : null;
+  const viewerRole: TeamRole | null = myRow?.role ?? null;
+  const isMember = Boolean(viewerRole);
+
+  // Private teams are invisible to non-members (unless viewer has teams.manage).
+  if (team.visibility === "private" && !isMember && !isManager) {
+    return null;
+  }
+
+  const canSeePrivate = isMember || isManager;
+  const canManage = viewerRole === "captain" || isManager;
+
+  const sortedMembers = sortTeamMembers(
+    memberRows.map((m) =>
+      canSeePrivate
+        ? ({
+            userId: m.userId,
+            role: m.role,
+            name: m.name,
+            email: m.email,
+            studentId: extractStudentIdFromEmail(m.email),
+            cfHandle: m.cfHandle,
+            cfRating: m.cfRating,
+            batch: m.batch,
+            kind: m.kind,
+            discordLinked: Boolean(m.discordId),
+            joinedAt: m.joinedAt,
+          } satisfies FullTeamMember)
+        : ({
+            userId: m.userId,
+            role: m.role,
+            name: m.name,
+            cfHandle: m.cfHandle,
+            cfRating: m.cfRating,
+            batch: m.batch,
+            kind: m.kind,
+            joinedAt: m.joinedAt,
+          } satisfies PublicTeamMember),
+    ),
+  );
+
+  const [pendingInvites, ideRooms] = canSeePrivate
+    ? await Promise.all([
+        db
+          .select({
+            id: teamInvites.id,
+            inviteeId: users.id,
+            inviteeName: users.name,
+            inviteeHandle: users.cfHandle,
+            inviteeEmail: users.email,
+            createdAt: teamInvites.createdAt,
+          })
+          .from(teamInvites)
+          .innerJoin(users, eq(users.id, teamInvites.inviteeId))
+          .where(and(eq(teamInvites.teamId, team.id), eq(teamInvites.status, "pending")))
+          .orderBy(desc(teamInvites.createdAt)),
+        db
+          .select({
+            id: teamIdeRooms.id,
+            roomId: teamIdeRooms.roomId,
+            title: teamIdeRooms.title,
+            createdById: teamIdeRooms.createdById,
+            createdByName: users.name,
+            archivedAt: teamIdeRooms.archivedAt,
+            createdAt: teamIdeRooms.createdAt,
+          })
+          .from(teamIdeRooms)
+          .leftJoin(users, eq(users.id, teamIdeRooms.createdById))
+          .where(and(eq(teamIdeRooms.teamId, team.id), isNull(teamIdeRooms.archivedAt)))
+          .orderBy(desc(teamIdeRooms.createdAt)),
+      ])
+    : [[], []];
+
+  return {
+    id: team.id,
+    slug: team.slug,
+    name: team.name,
+    contestLabel: team.contestLabel,
+    cfTeamName: team.cfTeamName,
+    bio: team.bio,
+    maxSize: team.maxSize,
+    visibility: team.visibility,
+    archivedAt: team.archivedAt,
+    createdAt: team.createdAt,
+    viewerRole,
+    isManager,
+    canSeePrivate,
+    canManage,
+    joinCode: canSeePrivate ? team.joinCode : null,
+    members: sortedMembers,
+    pendingInvites,
+    ideRooms,
+  };
+}
+
+/** Preview a team by join code (for /teams/join/[code] landing page; no private details leaked). */
+export async function getTeamByJoinCode(rawCode: string) {
+  const code = normalizeJoinCode(rawCode);
+  if (!code) return null;
+  const [team] = await db.select().from(teams).where(eq(teams.joinCode, code));
+  if (!team) return null;
+  const members = await db
+    .select({
+      userId: users.id,
+      role: teamMembers.role,
+      name: users.name,
+      cfHandle: users.cfHandle,
+      cfRating: users.cfRating,
+      batch: users.batch,
+      kind: users.kind,
+      joinedAt: teamMembers.joinedAt,
+    })
+    .from(teamMembers)
+    .innerJoin(users, eq(users.id, teamMembers.userId))
+    .where(eq(teamMembers.teamId, team.id));
+  return {
+    id: team.id,
+    slug: team.slug,
+    name: team.name,
+    contestLabel: team.contestLabel,
+    bio: team.bio,
+    maxSize: team.maxSize,
+    visibility: team.visibility,
+    archivedAt: team.archivedAt,
+    members: sortTeamMembers(members),
+  };
+}
+
+/** Manager view & CSV export dataset (includes private/archived teams & full member details). */
+export async function listTeamsForManager(opts?: {
+  status?: "active" | "archived" | "all";
+  query?: string;
+  limit?: number;
+}): Promise<TeamExportRow[]> {
+  const status = opts?.status ?? "active";
+  const q = opts?.query?.trim();
+  const limit = Math.min(Math.max(opts?.limit ?? 500, 1), 2000);
+  const conds = [];
+  if (status === "active") conds.push(isNull(teams.archivedAt));
+  if (status === "archived") conds.push(isNotNull(teams.archivedAt));
+  if (q) {
+    const pattern = `%${escapeLike(q)}%`;
+    conds.push(or(ilike(teams.name, pattern), ilike(teams.contestLabel, pattern), ilike(teams.cfTeamName, pattern))!);
+  }
+
+  const teamRows = await db
+    .select({
+      id: teams.id,
+      name: teams.name,
+      slug: teams.slug,
+      contestLabel: teams.contestLabel,
+      cfTeamName: teams.cfTeamName,
+      visibility: teams.visibility,
+      archivedAt: teams.archivedAt,
+      maxSize: teams.maxSize,
+      createdAt: teams.createdAt,
+    })
+    .from(teams)
+    .where(conds.length ? and(...conds) : undefined)
+    .orderBy(sql`${teams.archivedAt} is not null`, desc(teams.createdAt))
+    .limit(limit);
+
+  if (teamRows.length === 0) return [];
+  const ids = teamRows.map((t) => t.id);
+  const memberRows = await db
+    .select({
+      teamId: teamMembers.teamId,
+      role: teamMembers.role,
+      name: users.name,
+      email: users.email,
+      cfHandle: users.cfHandle,
+      cfRating: users.cfRating,
+      batch: users.batch,
+      discordId: users.discordId,
+    })
+    .from(teamMembers)
+    .innerJoin(users, eq(users.id, teamMembers.userId))
+    .where(inArray(teamMembers.teamId, ids));
+
+  const byTeam = new Map<string, TeamExportRow["members"]>();
+  for (const m of memberRows) {
+    const list = byTeam.get(m.teamId) ?? [];
+    list.push({
+      role: m.role,
+      name: m.name,
+      email: m.email,
+      cfHandle: m.cfHandle,
+      cfRating: m.cfRating,
+      batch: m.batch,
+      discordLinked: Boolean(m.discordId),
+    });
+    byTeam.set(m.teamId, list);
+  }
+
+  return teamRows.map((t) => ({
+    name: t.name,
+    slug: t.slug,
+    contestLabel: t.contestLabel,
+    cfTeamName: t.cfTeamName,
+    visibility: t.visibility,
+    archivedAt: t.archivedAt,
+    maxSize: t.maxSize,
+    createdAt: t.createdAt,
+    members: sortTeamMembers(byTeam.get(t.id) ?? []),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Mutations
+// ---------------------------------------------------------------------------
+
+export async function createTeam(
+  user: User,
+  raw: {
+    name?: string | null;
+    contestLabel?: string | null;
+    cfTeamName?: string | null;
+    bio?: string | null;
+    maxSize?: string | number | null;
+    visibility?: string | null;
+  },
+): Promise<TeamActionResult<{ slug: string }>> {
+  const parsed = parseTeamInput(raw);
+  if (!parsed.ok) return { error: parsed.error };
+
+  const slug = await allocateUniqueSlug(parsed.data.name);
+  const joinCode = await allocateUniqueJoinCode();
+
+  await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(teams)
+      .values({
+        slug,
+        name: parsed.data.name,
+        contestLabel: parsed.data.contestLabel,
+        cfTeamName: parsed.data.cfTeamName,
+        bio: parsed.data.bio,
+        maxSize: parsed.data.maxSize,
+        visibility: parsed.data.visibility,
+        joinCode,
+        createdBy: user.id,
+      })
+      .returning({ id: teams.id });
+
+    await tx.insert(teamMembers).values({
+      teamId: created.id,
+      userId: user.id,
+      role: "captain",
+    });
+  });
+
+  return { ok: "Team created.", slug };
+}
+
+async function requireTeamManagerOrCaptain(
+  user: TeamWho,
+  teamId: string,
+): Promise<{ error: string } | { team: typeof teams.$inferSelect; isManager: boolean; isCaptain: boolean }> {
+  if (!isUuid(teamId)) return { error: "Team not found." };
+  const [team] = await db.select().from(teams).where(eq(teams.id, teamId));
+  if (!team) return { error: "Team not found." };
+  const [membership] = await db
+    .select({ role: teamMembers.role })
+    .from(teamMembers)
+    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id)));
+  const isManager = await canManageTeams(user);
+  if (membership?.role !== "captain" && !isManager) {
+    return { error: "Only the team captain or a teams manager can do that." };
+  }
+  return { team, isManager, isCaptain: membership?.role === "captain" };
+}
+
+export async function updateTeam(
+  user: TeamWho,
+  teamId: string,
+  raw: {
+    name?: string | null;
+    contestLabel?: string | null;
+    cfTeamName?: string | null;
+    bio?: string | null;
+    maxSize?: string | number | null;
+    visibility?: string | null;
+  },
+): Promise<TeamActionResult<{ slug: string }>> {
+  const check = await requireTeamManagerOrCaptain(user, teamId);
+  if ("error" in check) return { error: check.error };
+  const parsed = parseTeamInput(raw);
+  if (!parsed.ok) return { error: parsed.error };
+
+  const preservedCfTeamName = raw.cfTeamName === undefined ? check.team.cfTeamName : parsed.data.cfTeamName;
+
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select({ id: teams.id, slug: teams.slug }).from(teams).where(eq(teams.id, teamId)).for("update");
+    if (!locked) return { error: "Team not found." };
+
+    const [{ n: currentCount }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, teamId));
+    if (parsed.data.maxSize < currentCount) {
+      return { error: `Team already has ${currentCount} members — remove someone before lowering the cap.` };
+    }
+
+    await tx
+      .update(teams)
+      .set({
+        name: parsed.data.name,
+        contestLabel: parsed.data.contestLabel,
+        cfTeamName: preservedCfTeamName,
+        bio: parsed.data.bio,
+        maxSize: parsed.data.maxSize,
+        visibility: parsed.data.visibility,
+        updatedAt: new Date(),
+      })
+      .where(eq(teams.id, teamId));
+
+    return { ok: "Team details saved.", slug: locked.slug };
+  });
+}
+
+export async function setTeamArchived(
+  user: TeamWho,
+  teamId: string,
+  archived: boolean,
+): Promise<TeamActionResult<{ slug: string }>> {
+  const check = await requireTeamManagerOrCaptain(user, teamId);
+  if ("error" in check) return { error: check.error };
+
+  await db
+    .update(teams)
+    .set({ archivedAt: archived ? new Date() : null, updatedAt: new Date() })
+    .where(eq(teams.id, teamId));
+
+  return { ok: archived ? "Team archived." : "Team restored.", slug: check.team.slug };
+}
+
+export async function setTeamJoinCode(
+  user: TeamWho,
+  teamId: string,
+  mode: "rotate" | "disable",
+): Promise<TeamActionResult<{ slug: string }>> {
+  const check = await requireTeamManagerOrCaptain(user, teamId);
+  if ("error" in check) return { error: check.error };
+  const joinCode = mode === "disable" ? null : await allocateUniqueJoinCode();
+  await db.update(teams).set({ joinCode, updatedAt: new Date() }).where(eq(teams.id, teamId));
+  return {
+    ok: mode === "disable" ? "Join link disabled." : "New join link generated.",
+    slug: check.team.slug,
+  };
+}
+
+export async function joinTeamByCode(
+  user: User,
+  rawCode: string,
+): Promise<TeamActionResult<{ slug: string }>> {
+  const code = normalizeJoinCode(rawCode);
+  if (!code) return { error: "Enter a valid join code." };
+
+  const result = await db.transaction(async (tx) => {
+    const [team] = await tx
+      .select({
+        id: teams.id,
+        slug: teams.slug,
+        name: teams.name,
+        maxSize: teams.maxSize,
+        archivedAt: teams.archivedAt,
+      })
+      .from(teams)
+      .where(eq(teams.joinCode, code))
+      .for("update");
+    if (!team) return { error: "No team matches that join code." } as const;
+    if (team.archivedAt) return { error: "This team is archived and no longer accepting members." } as const;
+
+    const members = await tx
+      .select({ userId: teamMembers.userId })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, team.id));
+    if (members.some((m) => m.userId === user.id)) {
+      return { ok: "You're already on this team.", slug: team.slug } as const;
+    }
+    if (members.length >= team.maxSize) {
+      return { error: `This team is full (${team.maxSize}/${team.maxSize}).` } as const;
+    }
+
+    await tx.insert(teamMembers).values({ teamId: team.id, userId: user.id, role: "member" });
+    await tx
+      .update(teamInvites)
+      .set({ status: "accepted", decidedAt: new Date() })
+      .where(and(eq(teamInvites.teamId, team.id), eq(teamInvites.inviteeId, user.id), eq(teamInvites.status, "pending")));
+    await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, team.id));
+
+    return { ok: `Joined ${team.name}!`, slug: team.slug } as const;
+  });
+
+  return result;
+}
+
+export async function inviteMemberToTeam(
+  user: User,
+  teamId: string,
+  identifier: string,
+): Promise<TeamActionResult<{ slug: string }>> {
+  const check = await requireTeamManagerOrCaptain(user, teamId);
+  if ("error" in check) return { error: check.error };
+  if (check.team.archivedAt) return { error: "Restore the team before inviting new members." };
+
+  const q = identifier.trim();
+  if (!q) return { error: "Enter a Codeforces handle or PSUT email." };
+
+  const lower = q.toLowerCase();
+  const [target] = await db
+    .select({ id: users.id, name: users.name })
+    .from(users)
+    .where(and(eq(users.banned, false), or(eq(users.cfHandleLower, lower), eq(users.email, lower))));
+  if (!target) {
+    return { error: `No Arena member found matching "${q}". Try their exact Codeforces handle or university email.` };
+  }
+
+  const members = await db
+    .select({ userId: teamMembers.userId })
+    .from(teamMembers)
+    .where(eq(teamMembers.teamId, teamId));
+  if (members.some((m) => m.userId === target.id)) {
+    return { error: `${target.name} is already on this team.` };
+  }
+  if (members.length >= check.team.maxSize) {
+    return { error: `Team is full (${check.team.maxSize}/${check.team.maxSize}).` };
+  }
+
+  const [inserted] = await db
+    .insert(teamInvites)
+    .values({
+      teamId,
+      inviteeId: target.id,
+      invitedById: user.id,
+      status: "pending",
+    })
+    .onConflictDoNothing()
+    .returning({ id: teamInvites.id });
+
+  if (!inserted) {
+    return { error: `${target.name} already has a pending invite to this team.` };
+  }
+
+  const delivery = await notifyUser(target.id, {
+    category: "events",
+    title: `Team invite: ${check.team.name}`,
+    body: `${user.name} invited you to join ${check.team.name}${check.team.contestLabel ? ` (${check.team.contestLabel})` : ""}.`,
+    url: "/teams",
+    actorId: user.id,
+    dedupeKey: `team-invite:${inserted.id}`,
+  }).catch(() => null);
+
+  const delivered: string[] = [];
+  if (delivery?.inApp) delivered.push("in-app");
+  if (delivery?.discord) delivered.push("Discord");
+  if (delivery?.email) delivered.push("email");
+  const channels = delivered.length ? ` (${delivered.join(", ")} notified)` : "";
+  return { ok: `Invite sent to ${target.name}${channels}.`, slug: check.team.slug };
+}
+
+export async function respondToTeamInvite(
+  user: User,
+  inviteId: string,
+  accept: boolean,
+): Promise<TeamActionResult<{ slug?: string }>> {
+  if (!isUuid(inviteId)) return { error: "Invite not found or already handled." };
+
+  return db.transaction(async (tx) => {
+    const [inv] = await tx
+      .select({ id: teamInvites.id, teamId: teamInvites.teamId })
+      .from(teamInvites)
+      .where(and(eq(teamInvites.id, inviteId), eq(teamInvites.inviteeId, user.id), eq(teamInvites.status, "pending")));
+    if (!inv) return { error: "Invite not found or already handled." };
+
+    const [team] = await tx
+      .select({
+        id: teams.id,
+        slug: teams.slug,
+        name: teams.name,
+        maxSize: teams.maxSize,
+        archivedAt: teams.archivedAt,
+      })
+      .from(teams)
+      .where(eq(teams.id, inv.teamId))
+      .for("update");
+    if (!team) return { error: "Team no longer exists." };
+
+    if (!accept) {
+      await tx.update(teamInvites).set({ status: "declined", decidedAt: new Date() }).where(eq(teamInvites.id, inviteId));
+      return { ok: `Declined invite to ${team.name}.` };
+    }
+
+    if (team.archivedAt) return { error: "This team was archived." };
+    const members = await tx
+      .select({ userId: teamMembers.userId })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, team.id));
+    if (members.some((m) => m.userId === user.id)) {
+      await tx.update(teamInvites).set({ status: "accepted", decidedAt: new Date() }).where(eq(teamInvites.id, inviteId));
+      return { ok: `Already on ${team.name}.`, slug: team.slug };
+    }
+    if (members.length >= team.maxSize) {
+      return { error: `${team.name} is already full (${team.maxSize}/${team.maxSize}).` };
+    }
+
+    await tx.insert(teamMembers).values({ teamId: team.id, userId: user.id, role: "member" });
+    await tx.update(teamInvites).set({ status: "accepted", decidedAt: new Date() }).where(eq(teamInvites.id, inviteId));
+    await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, team.id));
+
+    return { ok: `Joined ${team.name}!`, slug: team.slug };
+  });
+}
+
+export async function cancelTeamInvite(
+  user: TeamWho,
+  teamId: string,
+  inviteId: string,
+): Promise<TeamActionResult<{ slug: string }>> {
+  if (!isUuid(inviteId)) return { error: "Invite not found." };
+  const check = await requireTeamManagerOrCaptain(user, teamId);
+  if ("error" in check) return { error: check.error };
+  await db
+    .update(teamInvites)
+    .set({ status: "cancelled", decidedAt: new Date() })
+    .where(and(eq(teamInvites.id, inviteId), eq(teamInvites.teamId, teamId), eq(teamInvites.status, "pending")));
+  return { ok: "Invite cancelled.", slug: check.team.slug };
+}
+
+export async function removeTeamMember(
+  user: TeamWho,
+  teamId: string,
+  targetUserId: string,
+): Promise<TeamActionResult<{ slug: string }>> {
+  if (!isUuid(targetUserId)) return { error: "Member not found on this team." };
+  const check = await requireTeamManagerOrCaptain(user, teamId);
+  if ("error" in check) return { error: check.error };
+
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select({ id: teams.id, slug: teams.slug }).from(teams).where(eq(teams.id, teamId)).for("update");
+    if (!locked) return { error: "Team not found." };
+
+    const members = await tx
+      .select({ userId: teamMembers.userId, role: teamMembers.role })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, teamId));
+    const target = members.find((m) => m.userId === targetUserId);
+    if (!target) return { error: "Member not found on this team." };
+    if (target.role === "captain" && members.length > 1) {
+      return { error: "Transfer captaincy to another member before removing the captain." };
+    }
+
+    await tx.delete(teamMembers).where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, targetUserId)));
+    if (members.length <= 1) {
+      await tx.update(teams).set({ archivedAt: new Date(), updatedAt: new Date() }).where(eq(teams.id, teamId));
+    } else {
+      await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, teamId));
+    }
+    return { ok: "Member removed.", slug: locked.slug };
+  });
+}
+
+export async function leaveTeam(
+  user: User,
+  teamId: string,
+): Promise<TeamActionResult<{ slug: string; archived: boolean }>> {
+  if (!isUuid(teamId)) return { error: "Team not found." };
+
+  return db.transaction(async (tx) => {
+    const [team] = await tx
+      .select({ id: teams.id, slug: teams.slug, name: teams.name, archivedAt: teams.archivedAt })
+      .from(teams)
+      .where(eq(teams.id, teamId))
+      .for("update");
+    if (!team) return { error: "Team not found." };
+
+    const members = await tx
+      .select({ userId: teamMembers.userId, role: teamMembers.role })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, teamId));
+    const me = members.find((m) => m.userId === user.id);
+    if (!me) return { error: "You are not on this team." };
+    if (me.role === "captain" && members.length > 1) {
+      return { error: "Transfer captaincy to a teammate before leaving." };
+    }
+
+    const shouldArchive = members.length <= 1;
+    await tx.delete(teamMembers).where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id)));
+    await tx
+      .update(teams)
+      .set({ archivedAt: shouldArchive ? new Date() : team.archivedAt, updatedAt: new Date() })
+      .where(eq(teams.id, teamId));
+
+    return {
+      ok: shouldArchive ? `Left ${team.name} (team archived).` : `Left ${team.name}.`,
+      slug: team.slug,
+      archived: shouldArchive,
+    };
+  });
+}
+
+export async function transferCaptaincy(
+  user: TeamWho,
+  teamId: string,
+  newCaptainId: string,
+): Promise<TeamActionResult<{ slug: string }>> {
+  if (!isUuid(newCaptainId)) return { error: "Target user is not on this team." };
+  const check = await requireTeamManagerOrCaptain(user, teamId);
+  if ("error" in check) return { error: check.error };
+
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select({ id: teams.id, slug: teams.slug }).from(teams).where(eq(teams.id, teamId)).for("update");
+    if (!locked) return { error: "Team not found." };
+
+    const [target] = await tx
+      .select({ role: teamMembers.role })
+      .from(teamMembers)
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, newCaptainId)));
+    if (!target) return { error: "Target user is not on this team." };
+    if (target.role === "captain") return { ok: "Already the captain.", slug: locked.slug };
+
+    await tx
+      .update(teamMembers)
+      .set({ role: "member" })
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.role, "captain")));
+    await tx
+      .update(teamMembers)
+      .set({ role: "captain" })
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, newCaptainId)));
+    await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, teamId));
+
+    return { ok: "Captaincy transferred.", slug: locked.slug };
+  });
+}
+
+const IDE_SERVER_URL = (process.env.IDE_INTERNAL_URL?.trim() || process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com").replace(/\/+$/, "");
+
+async function provisionIdeRoomOnServer(opts: {
+  title: string;
+  ownerName: string;
+  ownerHandle?: string | null;
+}): Promise<{ ok: true; roomId: string; roomSecret: string } | { ok: false; error: string }> {
+  const roomSecret = crypto.randomBytes(24).toString("base64url");
+  try {
+    const res = await fetch(`${IDE_SERVER_URL}/api/rooms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: opts.title.slice(0, 60),
+        ownerName: opts.ownerName.slice(0, 32) || "Captain",
+        joinMode: "open",
+        defaultRole: "editor",
+        password: roomSecret,
+        ...(opts.ownerHandle ? { ownerArena: { handle: opts.ownerHandle } } : {}),
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      return { ok: false, error: data?.error || `PXL IDE returned HTTP ${res.status}.` };
+    }
+    const created = (await res.json()) as { id?: string };
+    if (!created.id) return { ok: false, error: "PXL IDE did not return a room ID." };
+    return { ok: true, roomId: created.id, roomSecret };
+  } catch {
+    return { ok: false, error: "Could not reach the PXL IDE room server. Make sure PXL IDE is running." };
+  }
+}
+
+async function ideRoomExistsOnServer(roomId: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${IDE_SERVER_URL}/api/rooms/${encodeURIComponent(roomId)}`, {
+      method: "GET",
+      signal: AbortSignal.timeout(4000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function createTeamIdeRoom(
+  user: User,
+  teamId: string,
+  rawTitle: string,
+): Promise<TeamActionResult<{ slug: string; roomId: string }>> {
+  if (!isUuid(teamId)) return { error: "Team not found." };
+  const [team] = await db
+    .select({ id: teams.id, slug: teams.slug, name: teams.name, archivedAt: teams.archivedAt })
+    .from(teams)
+    .where(eq(teams.id, teamId));
+  if (!team) return { error: "Team not found." };
+  if (team.archivedAt) return { error: "Restore the team before creating new IDE rooms." };
+
+  const [membership] = await db
+    .select({ role: teamMembers.role })
+    .from(teamMembers)
+    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id)));
+  const isManager = await canManageTeams(user);
+  if (!membership && !isManager) {
+    return { error: "Only team members can create IDE rooms for this team." };
+  }
+
+  const parsed = parseIdeRoomTitle(rawTitle);
+  if (!parsed.ok) return { error: parsed.error };
+
+  const [{ n: activeCount }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(teamIdeRooms)
+    .where(and(eq(teamIdeRooms.teamId, teamId), isNull(teamIdeRooms.archivedAt)));
+  if (activeCount >= TEAM_MAX_ACTIVE_ROOMS) {
+    return { error: `Teams can have up to ${TEAM_MAX_ACTIVE_ROOMS} active IDE rooms. Archive an older room first.` };
+  }
+
+  const provisioned = await provisionIdeRoomOnServer({
+    title: `${team.name} · ${parsed.title}`,
+    ownerName: user.name,
+    ownerHandle: user.cfHandle,
+  });
+  if (!provisioned.ok) {
+    return { error: provisioned.error };
+  }
+
+  await db.insert(teamIdeRooms).values({
+    teamId,
+    roomId: provisioned.roomId,
+    roomSecret: provisioned.roomSecret,
+    title: parsed.title,
+    createdById: user.id,
+  });
+
+  return { ok: `Created team-only room "${parsed.title}".`, slug: team.slug, roomId: provisioned.roomId };
+}
+
+/**
+ * Verify team membership for a team IDE room launch and ensure the room still
+ * exists on the PXL IDE server with a team-only passcode (re-provisioning
+ * atomically with a row lock if needed, e.g. after a dev-mode IDE restart).
+ */
+export async function resolveTeamIdeRoomForLaunch(
+  user: User,
+  roomId: string,
+): Promise<{ allowed: true; roomId: string; roomSecret: string | null } | { allowed: false }> {
+  const [record] = await db
+    .select({
+      id: teamIdeRooms.id,
+      teamId: teamIdeRooms.teamId,
+      roomId: teamIdeRooms.roomId,
+      roomSecret: teamIdeRooms.roomSecret,
+      title: teamIdeRooms.title,
+      archivedAt: teamIdeRooms.archivedAt,
+      teamName: teams.name,
+    })
+    .from(teamIdeRooms)
+    .innerJoin(teams, eq(teams.id, teamIdeRooms.teamId))
+    .where(eq(teamIdeRooms.roomId, roomId))
+    .limit(1);
+
+  // Not a team-owned room: pass through to PXL IDE's own room ACL.
+  if (!record) return { allowed: true, roomId, roomSecret: null };
+  if (record.archivedAt) return { allowed: false };
+
+  const [membership] = await db
+    .select({ userId: teamMembers.userId })
+    .from(teamMembers)
+    .where(and(eq(teamMembers.teamId, record.teamId), eq(teamMembers.userId, user.id)));
+  const isManager = await canManageTeams(user);
+  if (!membership && !isManager) return { allowed: false };
+
+  // Fast path: room already has a secret and exists on the IDE server.
+  if (record.roomSecret && (await ideRoomExistsOnServer(record.roomId))) {
+    return { allowed: true, roomId: record.roomId, roomSecret: record.roomSecret };
+  }
+
+  // Serialize re-provisioning with a row lock so concurrent launches don't split-brain.
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({
+        id: teamIdeRooms.id,
+        roomId: teamIdeRooms.roomId,
+        roomSecret: teamIdeRooms.roomSecret,
+        archivedAt: teamIdeRooms.archivedAt,
+      })
+      .from(teamIdeRooms)
+      .where(eq(teamIdeRooms.id, record.id))
+      .for("update");
+    if (!locked || locked.archivedAt) return { allowed: false } as const;
+
+    if (locked.roomSecret && (await ideRoomExistsOnServer(locked.roomId))) {
+      return { allowed: true, roomId: locked.roomId, roomSecret: locked.roomSecret } as const;
+    }
+
+    const provisioned = await provisionIdeRoomOnServer({
+      title: `${record.teamName} · ${record.title}`,
+      ownerName: user.name,
+      ownerHandle: user.cfHandle,
+    });
+    if (!provisioned.ok) {
+      return locked.roomSecret
+        ? ({ allowed: true, roomId: locked.roomId, roomSecret: locked.roomSecret } as const)
+        : ({ allowed: false } as const);
+    }
+
+    await tx
+      .update(teamIdeRooms)
+      .set({ roomId: provisioned.roomId, roomSecret: provisioned.roomSecret })
+      .where(eq(teamIdeRooms.id, locked.id));
+    return { allowed: true, roomId: provisioned.roomId, roomSecret: provisioned.roomSecret } as const;
+  });
+}
+
+export async function archiveTeamIdeRoom(
+  user: TeamWho,
+  teamId: string,
+  ideRoomId: string,
+): Promise<TeamActionResult<{ slug: string }>> {
+  if (!isUuid(teamId) || !isUuid(ideRoomId)) return { error: "Room not found." };
+  const [team] = await db.select({ id: teams.id, slug: teams.slug }).from(teams).where(eq(teams.id, teamId));
+  if (!team) return { error: "Team not found." };
+  const [room] = await db
+    .select({ id: teamIdeRooms.id, createdById: teamIdeRooms.createdById })
+    .from(teamIdeRooms)
+    .where(and(eq(teamIdeRooms.id, ideRoomId), eq(teamIdeRooms.teamId, teamId), isNull(teamIdeRooms.archivedAt)));
+  if (!room) return { error: "Room not found." };
+
+  const [membership] = await db
+    .select({ role: teamMembers.role })
+    .from(teamMembers)
+    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id)));
+  const isManager = await canManageTeams(user);
+  const canArchive = isManager || membership?.role === "captain" || room.createdById === user.id;
+  if (!canArchive) return { error: "Only the room creator, team captain, or a manager can archive this room." };
+
+  await db.update(teamIdeRooms).set({ archivedAt: new Date() }).where(eq(teamIdeRooms.id, ideRoomId));
+  return { ok: "Room archived.", slug: team.slug };
+}
+
+/**
+ * Public verified-handle directory for captain invite autocomplete.
+ * Never returns emails or student IDs (captains who know a teammate's email can
+ * type it directly into the invite input).
+ */
+export async function listActiveMembersForInvite(teamId: string) {
+  if (!isUuid(teamId)) return [];
+  const currentMembers = await db
+    .select({ userId: teamMembers.userId })
+    .from(teamMembers)
+    .where(eq(teamMembers.teamId, teamId));
+  const excludeIds = currentMembers.map((m) => m.userId);
+
+  const conds = [
+    eq(users.banned, false),
+    eq(users.hidden, false),
+    isNull(users.testExpiresAt),
+    isNotNull(users.cfHandle),
+  ];
+  if (excludeIds.length > 0) {
+    conds.push(sql`${users.id} not in (${sql.join(excludeIds.map((id) => sql`${id}`), sql`, `)})`);
+  }
+
+  const rows = await db
+    .select({
+      id: users.id,
+      name: users.name,
+      cfHandle: users.cfHandle,
+      batch: users.batch,
+    })
+    .from(users)
+    .where(and(...conds))
+    .orderBy(asc(users.name))
+    .limit(250);
+
+  return rows.filter((r): r is { id: string; name: string; cfHandle: string; batch: number | null } => Boolean(r.cfHandle));
+}

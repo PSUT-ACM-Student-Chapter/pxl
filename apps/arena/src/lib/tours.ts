@@ -222,10 +222,10 @@ export const TOURS: TourDef[] = [
   {
     id: "compete",
     title: "Compete & Tournaments",
-    summary: "Upcoming rounds & calendar sync, Live standings, Round Results, Duels, Mini Divs, and Tournaments.",
+    summary: "Upcoming rounds & calendar sync, Live standings, Round Results, Duels, Mini Divs, Tournaments, and Teams.",
     icon: "⚔",
     audience: "everyone",
-    matchPaths: ["/contests", "/duels", "/minidiv", "/tournaments", "/contest-mode"],
+    matchPaths: ["/contests", "/duels", "/minidiv", "/tournaments", "/teams", "/contest-mode"],
     available: () => true,
     steps: [
       {
@@ -264,6 +264,13 @@ export const TOURS: TourDef[] = [
         text: "Register during the window, get auto-seeded by Codeforces rating, and watch matches automatically spawn Arena duels with adaptive Easy, Medium, and Hard problems.",
         path: "/tournaments",
         targets: ["tournaments-list"],
+      },
+      {
+        section: "COMPETE · TEAMS",
+        title: "Competition teams & shared IDE rooms",
+        text: "Form ICPC/PCPC teams, invite teammates by handle or shareable join link, keep verified student IDs ready, and open shared PXL IDE rooms together.",
+        path: "/teams",
+        targets: [],
       },
       {
         section: "COMPETE · TOURNAMENTS",

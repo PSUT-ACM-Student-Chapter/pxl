@@ -564,7 +564,11 @@ export function RoomPanelModal({
         </div>
         <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] text-ink/75">
           <span className="border border-line/35 bg-surface px-2 py-0.5">
-            {state.room?.joinMode === "approval" ? "Host approves" : "Anyone with link"}
+            {state.room?.joinMode === "approval"
+              ? "Host approves"
+              : state.room?.hasPassword
+                ? "Team / passcode only"
+                : "Anyone with link"}
           </span>
           <span className="border border-line/35 bg-surface px-2 py-0.5">
             Default: {state.room?.defaultRole === "viewer" ? "View only" : "Can edit"}

@@ -2740,3 +2740,96 @@ export const icpcJudgeAuditLog = pgTable(
     index("icpc_judge_audit_log_target_idx").on(t.contestId, t.targetType, t.targetId, t.createdAt),
   ],
 );
+// Teams: competition teams formed on Arena (ICPC / PCPC / JCPC / practice),
+// with auto-derived verified member details (PSUT student ID from email, CF
+// handle/rating, batch), direct invites + join links, named PXL IDE rooms,
+// and manager CSV exports.
+// ---------------------------------------------------------------------------
+
+export const teams = pgTable(
+  "teams",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    contestLabel: text("contest_label"),
+    cfTeamName: text("cf_team_name"),
+    bio: text("bio"),
+    // Configurable cap (2–5, default 3 for ICPC).
+    maxSize: integer("max_size").notNull().default(3),
+    visibility: text("visibility", { enum: ["public", "private"] }).notNull().default("public"),
+    // Shareable join code; null when join-by-link is turned off.
+    joinCode: text("join_code").unique(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("teams_visibility_archived_idx").on(t.visibility, t.archivedAt, t.createdAt),
+    index("teams_archived_created_idx").on(t.archivedAt, t.createdAt),
+  ],
+);
+
+export const teamMembers = pgTable(
+  "team_members",
+  {
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["captain", "member"] }).notNull().default("member"),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.teamId, t.userId] }),
+    index("team_members_user_idx").on(t.userId),
+  ],
+);
+
+export const teamInvites = pgTable(
+  "team_invites",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    inviteeId: uuid("invitee_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    invitedById: uuid("invited_by_id").references(() => users.id, { onDelete: "set null" }),
+    status: text("status", { enum: ["pending", "accepted", "declined", "cancelled"] }).notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("team_invites_one_pending_idx").on(t.teamId, t.inviteeId).where(sql`${t.status} = 'pending'`),
+    index("team_invites_invitee_status_idx").on(t.inviteeId, t.status, t.createdAt),
+    index("team_invites_team_status_idx").on(t.teamId, t.status, t.createdAt),
+  ],
+);
+
+/** Named shared PXL IDE collaborative rooms belonging to a team. */
+export const teamIdeRooms = pgTable(
+  "team_ide_rooms",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    roomId: text("room_id").notNull(),
+    // Random per-room passcode set on the PXL IDE server so outsiders with the URL cannot enter.
+    roomSecret: text("room_secret"),
+    title: text("title").notNull(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("team_ide_rooms_room_id_idx").on(t.roomId),
+    index("team_ide_rooms_team_created_idx").on(t.teamId, t.archivedAt, t.createdAt),
+  ],
+);
+

@@ -110,7 +110,7 @@ test("accountSections separates personal and committee tools without duplicates"
   assert.equal(regular.profile.href, "/u/tourist");
   assert.deepEqual(
     regular.personal.map((i) => i.href),
-    ["/me", "/trash", "/help", "#tour"],
+    ["/teams", "/me", "/trash", "/help", "#tour"],
   );
   assert.deepEqual(regular.committee, []);
   const community = navGroups(member).find((g) => g.label === "community")!;

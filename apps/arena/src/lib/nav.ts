@@ -19,6 +19,8 @@ export type Viewer = {
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean; pending?: number };
   formsManager?: boolean;
+  teamsManager?: boolean;
+  teamInvites?: number;
   contestModeManager?: boolean;
   icpcStaff?: boolean;
   icpcManager?: boolean;
@@ -98,6 +100,16 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(featOn(v, "duels") ? [{ href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming }] : []),
     ...(featOn(v, "tournaments") ? [{ href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" }] : []),
     ...(featOn(v, "minidiv") ? [{ href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" }] : []),
+    ...(featOn(v, "teams")
+      ? [
+          {
+            href: "/teams",
+            label: "Teams",
+            hint: v.teamInvites ? "you have a pending team invite" : "form competition teams, view rosters and open shared IDE rooms",
+            badge: v.teamInvites || undefined,
+          },
+        ]
+      : []),
     ...(v.features?.icpc === true && !v.icpcStaff
       ? [{ href: "/icpc", label: "ICPC Contests", hint: "hosted ICPC team contests, PXL IDE cockpit, judging & balloons" }]
       : []),
@@ -123,7 +135,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
     ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training", "/coach"], items: learnItems }] : []),
     ...(competeItems.length
-      ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", ...(v.features?.icpc === true && !v.icpcStaff ? ["/icpc"] : [])], items: competeItems }]
+      ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/teams", ...(v.features?.icpc === true && !v.icpcStaff ? ["/icpc"] : [])], items: competeItems }]
       : []),
     ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/wrapped"], items: communityItems }] : []),
   ];
@@ -167,6 +179,17 @@ export function accountSections(v: Viewer): AccountSections | null {
     ? { href: `/u/${v.handle}`, label: "Your profile", hint: v.handle, icon: "☺" }
     : { href: "/me", label: "Link your handle", hint: "to get on the scoreboards", icon: "🔗", match: "never" };
   const personal: NavItem[] = [
+    ...(featOn(v, "teams")
+      ? [
+          {
+            href: "/teams",
+            label: "Teams",
+            hint: v.teamInvites ? "you have a pending team invite" : "your competition teams & shared IDE rooms",
+            badge: v.teamInvites || undefined,
+            icon: "👥",
+          },
+        ]
+      : []),
     { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key", icon: "⚙", match: "exact" },
     { href: "/trash", label: "Trash", hint: "recover deleted to-dos, forms, training, HIIT, coach & IDE items", icon: "🗑" },
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies, icon: "?" },
@@ -174,6 +197,7 @@ export function accountSections(v: Viewer): AccountSections | null {
   ];
   const committee: NavItem[] = [
     ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel, icon: "🛡" }] : []),
+    ...(v.teamsManager && featOn(v, "teams") ? [{ href: "/teams/manage", label: "Teams manager", hint: "all teams, student IDs & CSV exports", icon: "👥" }] : []),
     ...(v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "contest studio, judging & balloons", icon: "🎈" }] : []),
     ...(v.contestModeManager
       ? [
