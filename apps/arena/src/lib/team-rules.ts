@@ -148,6 +148,7 @@ export type TeamExportMember = {
   cfHandle: string | null;
   cfRating: number | null;
   batch: number | null;
+  studentId?: string | null;
   discordLinked: boolean;
 };
 
@@ -223,7 +224,7 @@ export function buildTeamsCsvByTeam(rows: readonly TeamExportRow[]): string {
           m.role,
           m.name,
           m.email,
-          extractStudentIdFromEmail(m.email) ?? "",
+          m.studentId ?? extractStudentIdFromEmail(m.email) ?? "",
           m.cfHandle ?? "",
           m.cfRating ?? "",
           m.batch ?? "",
@@ -264,7 +265,7 @@ export function buildTeamsCsvByMember(rows: readonly TeamExportRow[]): string {
           m.role,
           m.name,
           m.email,
-          extractStudentIdFromEmail(m.email) ?? "",
+          m.studentId ?? extractStudentIdFromEmail(m.email) ?? "",
           m.cfHandle ?? "",
           m.cfRating ?? "",
           m.batch ?? "",

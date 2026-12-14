@@ -725,7 +725,7 @@ export async function loadFormResponsesForImport(formId: string) {
  */
 export async function findOrLinkIcpcTeamForUser(
   contestId: string,
-  user: Pick<User, "id" | "email">,
+  user: Pick<User, "id" | "email"> & { studentId?: string | null },
 ): Promise<{ id: string; name: string; domjudgeTeamId: string | null; lab: string | null; seat: string | null } | null> {
   const selectTeam = {
     id: icpcTeams.id,
@@ -745,7 +745,7 @@ export async function findOrLinkIcpcTeamForUser(
   if (direct) return direct;
 
   const lowerEmail = user.email?.trim().toLowerCase() || null;
-  const studentId = extractStudentIdFromEmail(lowerEmail);
+  const studentId = user.studentId ?? extractStudentIdFromEmail(lowerEmail);
   if (!studentId && !lowerEmail) return null;
 
   const selectCandidate = {

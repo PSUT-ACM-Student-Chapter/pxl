@@ -838,7 +838,7 @@ export type ActiveFormBanner = {
  * (neither directly nor listed as a teammate via their PSUT Student ID).
  */
 export async function activeFormBanner(
-  viewer?: { id: string; email?: string | null } | null,
+  viewer?: { id: string; email?: string | null; studentId?: string | null } | null,
 ): Promise<ActiveFormBanner | null> {
   const now = new Date();
   const openForms = await db
@@ -870,7 +870,7 @@ export async function activeFormBanner(
   if (eligible.length === 0) return null;
 
   const eligibleIds = eligible.map((f) => f.id);
-  const viewerSid = viewer?.email ? extractStudentIdFromEmail(viewer.email)?.toLowerCase() ?? null : null;
+  const viewerSid = (viewer?.studentId ?? (viewer?.email ? extractStudentIdFromEmail(viewer.email) : null))?.toLowerCase() ?? null;
   const userMatchCondition = viewer
     ? viewerSid
       ? or(
