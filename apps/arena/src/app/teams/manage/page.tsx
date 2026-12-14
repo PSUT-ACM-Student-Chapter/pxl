@@ -154,7 +154,7 @@ export default async function TeamsManagePage({
                           </td>
                           <td className="py-1.5 pr-3 font-medium">{m.name}</td>
                           <td className="py-1.5 pr-3 font-mono font-semibold text-title">
-                            {extractStudentIdFromEmail(m.email) ?? "—"}
+                            {m.studentId ?? extractStudentIdFromEmail(m.email) ?? "—"}
                           </td>
                           <td className="py-1.5 pr-3 font-mono">{m.email}</td>
                           <td className="py-1.5 pr-3 font-mono">

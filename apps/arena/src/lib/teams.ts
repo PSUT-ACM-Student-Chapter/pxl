@@ -313,6 +313,7 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
       cfHandle: users.cfHandle,
       cfRating: users.cfRating,
       batch: users.batch,
+      studentId: users.studentId,
       kind: users.kind,
       discordId: users.discordId,
       joinedAt: teamMembers.joinedAt,
@@ -355,7 +356,7 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
             role: m.role,
             name: m.name,
             email: m.email,
-            studentId: extractStudentIdFromEmail(m.email),
+            studentId: m.studentId ?? extractStudentIdFromEmail(m.email),
             cfHandle: m.cfHandle,
             cfRating: m.cfRating,
             batch: m.batch,
@@ -510,6 +511,7 @@ export async function listTeamsForManager(opts?: {
       cfHandle: users.cfHandle,
       cfRating: users.cfRating,
       batch: users.batch,
+      studentId: users.studentId,
       discordId: users.discordId,
     })
     .from(teamMembers)
@@ -526,6 +528,7 @@ export async function listTeamsForManager(opts?: {
       cfHandle: m.cfHandle,
       cfRating: m.cfRating,
       batch: m.batch,
+      studentId: m.studentId,
       discordLinked: Boolean(m.discordId),
     });
     byTeam.set(m.teamId, list);

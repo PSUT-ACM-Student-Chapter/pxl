@@ -99,7 +99,7 @@ export default async function FormViewPage({
     : null;
   const userLookingForTeam = !assignedTeam && (existingTfStatus === "solo" || existingTfStatus === "need_1");
   const canViewTeamFinder = Boolean(form.schema.teamFinder?.enabled && (isManager || userLookingForTeam));
-  const viewerStudentId = user ? extractStudentIdFromEmail(user.email) : null;
+  const viewerStudentId = user ? (user.studentId ?? extractStudentIdFromEmail(user.email)) : null;
   const willRenderRunner = Boolean(
     user && ((state.open && !assignedTeam && (!existingResponse || form.allowMultiple)) || isEditing),
   );

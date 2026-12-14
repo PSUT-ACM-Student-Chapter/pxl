@@ -2,7 +2,7 @@
 
 import { randomBytes, randomInt } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, asc, eq, ilike, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   db,
@@ -1857,21 +1857,9 @@ async function insertTeamDrafts(
       : Promise.resolve([]),
     allStudentIds.length > 0
       ? db
-          .select({ id: users.id, email: users.email })
+          .select({ id: users.id, email: users.email, studentId: users.studentId })
           .from(users)
-          .where(
-            and(
-              activeUserFilter,
-              ilike(users.email, "%@std.psut.edu.jo"),
-              sql`coalesce(
-                substring(lower(${users.email}) from '(?:^|[^0-9])(20[0-9]{6})(?:[^0-9]|@)'),
-                substring(lower(${users.email}) from '(?:^|[^0-9])([0-9]{7,10})(?:[^0-9]|@)')
-              ) in (${sql.join(
-                allStudentIds.map((sid) => sql`${sid}`),
-                sql`, `,
-              )})`,
-            ),
-          )
+          .where(and(activeUserFilter, inArray(users.studentId, allStudentIds)))
           .orderBy(asc(users.createdAt))
       : Promise.resolve([]),
   ]);
@@ -1885,7 +1873,7 @@ async function insertTeamDrafts(
   const wantedSidSet = new Set(allStudentIds);
   const userBySid = new Map<string, { id: string; email: string }>();
   for (const u of matchedBySid) {
-    const sid = extractStudentIdFromEmail(u.email);
+    const sid = u.studentId ?? extractStudentIdFromEmail(u.email);
     if (sid && wantedSidSet.has(sid) && !userBySid.has(sid)) {
       userBySid.set(sid, u);
     }

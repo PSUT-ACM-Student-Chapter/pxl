@@ -119,26 +119,49 @@ export const MEMBER_STATUSES = ["all", "visible", "hidden", "banned", "admins", 
 export type MemberStatus = (typeof MEMBER_STATUSES)[number];
 export const MEMBERS_PER_PAGE = 50;
 
-/** Members matching a search (handle, name or email), type and status, one page at a time. */
+/** Members matching a search (handle, name, email, or student ID), type and status, one page at a time. */
 export async function searchMembers({ q, kind, status, page }: { q: string; kind: string; status: MemberStatus; page: number }) {
-  const where: (SQL | undefined)[] = [isNull(users.testExpiresAt)];
-  if (q) {
-    const like = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
+  const baseWhere: (SQL | undefined)[] = [isNull(users.testExpiresAt)];
+  if (kind) baseWhere.push(eq(users.kind, kind));
+  if (status === "visible") baseWhere.push(notHidden);
+  if (status === "hidden") baseWhere.push(eq(users.hidden, true));
+  if (status === "banned") baseWhere.push(eq(users.banned, true));
+  if (status === "admins") baseWhere.push(eq(users.isAdmin, true));
+  if (status === "unlinked") baseWhere.push(isNull(users.cfHandle));
+
+  const trimmed = q.trim();
+  const orderBy = [desc(users.isAdmin), sql`${users.cfHandleLower} asc nulls last`, asc(users.email)];
+
+  // Fast-path: exact 7–10 digit student ID hits users_student_id_idx directly (O(log N)).
+  if (/^\d{7,10}$/.test(trimmed)) {
+    const sidFilter = and(...baseWhere, eq(users.studentId, trimmed));
+    const [sidRows, [{ n: sidTotal }]] = await Promise.all([
+      db
+        .select()
+        .from(users)
+        .where(sidFilter)
+        .orderBy(...orderBy)
+        .limit(MEMBERS_PER_PAGE)
+        .offset((page - 1) * MEMBERS_PER_PAGE),
+      db.select({ n: count() }).from(users).where(sidFilter),
+    ]);
+    if (sidTotal > 0) {
+      return { rows: sidRows, total: sidTotal, pages: Math.max(1, Math.ceil(sidTotal / MEMBERS_PER_PAGE)) };
+    }
+  }
+
+  const where = [...baseWhere];
+  if (trimmed) {
+    const like = `%${trimmed.replace(/[%_\\]/g, "\\$&")}%`;
     where.push(or(ilike(users.cfHandle, like), ilike(users.name, like), ilike(users.email, like)));
   }
-  if (kind) where.push(eq(users.kind, kind));
-  if (status === "visible") where.push(notHidden);
-  if (status === "hidden") where.push(eq(users.hidden, true));
-  if (status === "banned") where.push(eq(users.banned, true));
-  if (status === "admins") where.push(eq(users.isAdmin, true));
-  if (status === "unlinked") where.push(isNull(users.cfHandle));
   const filter = and(...where);
   const [rows, [{ n }]] = await Promise.all([
     db
       .select()
       .from(users)
       .where(filter)
-      .orderBy(desc(users.isAdmin), sql`${users.cfHandleLower} asc nulls last`, asc(users.email))
+      .orderBy(...orderBy)
       .limit(MEMBERS_PER_PAGE)
       .offset((page - 1) * MEMBERS_PER_PAGE),
     db.select({ n: count() }).from(users).where(filter),
