@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import type { AccountSections, NavGroup } from "@/lib/nav";
 import { MenuEntry } from "./Dropdown";
 import { ThemeToggle } from "./ThemeToggle";
+import { IdleScreensaverMenuToggle } from "@/components/screensaver/IdleScreensaverProvider";
 
 const QUICK_LINKS = [
   { href: "/daily", icon: "▶", label: "Daily Gud" },
@@ -114,6 +115,7 @@ export function MoreSheet({
 
         <div className="border-2 border-line/25 bg-surface">
           <ThemeToggle initial={theme} variant="menu" />
+          <IdleScreensaverMenuToggle />
         </div>
 
         {sections.map((s) => (

@@ -193,6 +193,7 @@ export function accountSections(v: Viewer): AccountSections | null {
     { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key", icon: "⚙", match: "exact" },
     { href: "/trash", label: "Trash", hint: "recover deleted to-dos, forms, training, HIIT, coach & IDE items", icon: "🗑" },
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies, icon: "?" },
+    { href: "/screensaver", label: "Screensaver", hint: "PXL, cats, Panda Bo, and retro CRT modes", icon: "🖥" },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour", icon: "🗺" },
   ];
   const committee: NavItem[] = [
@@ -241,6 +242,7 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     ...(v.signedIn ? [] : [{ href: "/login", label: "Log in", hint: "sign in with your university Google account" }]),
     ...(v.handle && featOn(v, "shop") ? [{ href: "/shop", label: "Shop", hint: "spend GIT GUD points on looks" }] : []),
     ...(featOn(v, "leaderboard") ? [{ href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" }] : []),
+    { href: "/screensaver", label: "Screensaver", hint: "PXL, cats, Panda Bo, and retro CRT modes" },
     { href: "/privacy", label: "Privacy", hint: "what the Arena stores" },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena" },
     // Tabs.
