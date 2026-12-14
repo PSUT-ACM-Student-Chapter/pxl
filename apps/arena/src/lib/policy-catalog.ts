@@ -40,6 +40,8 @@ export const ARENA_CAPABILITIES = [
   { key: "forms.manage", label: "Forms & Events", group: "TRAINING & COMMUNITY", description: "Build event/registration forms, export responses, and send connection nudges" },
   { key: "tournaments.manage", label: "Tournaments", group: "TRAINING & COMMUNITY", description: "Create, seed, and moderate chapter tournaments" },
   { key: "teams.manage", label: "Teams & Rosters", group: "TRAINING & COMMUNITY", description: "View all teams (including private/archived), student IDs, and export CSV rosters" },
+  { key: "team_coaching.coach", label: "Team Coach", group: "TRAINING & COMMUNITY", description: "Coach assigned competition teams: manage practice sets, goals, notes, and join team PXL IDE rooms" },
+  { key: "team_coaching.manage", label: "Team Coaching Manager", group: "TRAINING & COMMUNITY", description: "Assign and unassign team coaches, view all team coaching workspaces, and monitor team progress" },
 
   // ICPC Contests
   { key: "icpc.manage", label: "ICPC Contest Admin", group: "ICPC CONTESTS", description: "Create/edit ICPC contests, manage teams & form imports, generate credentials & packets, and toggle freeze" },

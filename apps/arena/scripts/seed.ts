@@ -192,6 +192,7 @@ async function main() {
 
     if (reset) {
       console.log("[seed] --reset: removing previous seeded records...");
+      await db.delete(schema.teams).where(inArray(schema.teams.slug, ["psut-dragons", "secret-bitmasks", "amman-graphs"]));
       await db.delete(schema.forms).where(eq(schema.forms.slug, SEED_PUBLIC_FORM_SLUG));
       await db.delete(schema.hiitEditions).where(eq(schema.hiitEditions.slug, SEED_HIIT_SLUG));
       await db.delete(schema.tournaments).where(eq(schema.tournaments.title, SEED_TOURNAMENT_TITLE));
@@ -770,12 +771,20 @@ async function main() {
 
       await db
         .insert(schema.teamIdeRooms)
-        .values({
-          teamId: dragons.id,
-          roomId: "tm-psut-dragons-pcpc1",
-          title: "PCPC Practice #1",
-          createdById: saraId,
-        })
+        .values([
+          {
+            teamId: dragons.id,
+            roomId: "tm-psut-dragons-pcpc1",
+            title: "PCPC Practice #1",
+            createdById: saraId,
+          },
+          {
+            teamId: dragons.id,
+            roomId: "tm-psut-dragons-gym105578",
+            title: "Gym 105578 Virtual Session",
+            createdById: adminId,
+          },
+        ])
         .onConflictDoNothing();
 
       const [bitmasks] = await db
@@ -800,6 +809,206 @@ async function main() {
           { teamId: bitmasks.id, userId: zaidId, role: "member" },
         ])
         .onConflictDoNothing();
+
+      const [ammanGraphs] = await db
+        .insert(schema.teams)
+        .values({
+          slug: "amman-graphs",
+          name: "Amman Graphs",
+          contestLabel: "PCPC 2026",
+          bio: "Sophomore team looking for a coach ahead of PCPC qualifiers.",
+          maxSize: 3,
+          visibility: "public",
+          joinCode: "GRPH2026",
+          createdBy: linaId,
+        })
+        .returning({ id: schema.teams.id });
+
+      await db
+        .insert(schema.teamMembers)
+        .values([
+          { teamId: ammanGraphs.id, userId: linaId, role: "captain" },
+          { teamId: ammanGraphs.id, userId: zaidId, role: "member" },
+        ])
+        .onConflictDoNothing();
+
+      // 15. Demo Team Coaching (Phase 2) on PSUT Dragons (unified with 1:1 student pairs)
+      await db
+        .insert(schema.roles)
+        .values({
+          slug: "team-coach",
+          name: "Team Coach",
+          description: "Assigned to coach competition teams on PXL Arena.",
+          color: "bg-amber text-console",
+          isSystem: false,
+          isSuper: false,
+          capabilities: ["team_coaching.coach"],
+          priority: 40,
+        })
+        .onConflictDoNothing();
+
+      await db
+        .insert(schema.userRoles)
+        .values({ userId: trainerId, roleSlug: "team-coach", assignedBy: adminId })
+        .onConflictDoNothing();
+
+      await db
+        .insert(schema.coaches)
+        .values([
+          { userId: adminId, capacity: 5, approvedAt: new Date(), approvedBy: adminId },
+          { userId: trainerId, capacity: 4, approvedAt: new Date(), approvedBy: adminId },
+        ])
+        .onConflictDoNothing();
+
+      const insertedPairs = await db
+        .insert(schema.coachings)
+        .values([
+          { coachId: adminId, traineeId: saraId },
+          { coachId: adminId, traineeId: omarId },
+        ])
+        .onConflictDoNothing()
+        .returning({ id: schema.coachings.id, traineeId: schema.coachings.traineeId });
+
+      // Seed 1:1 assignments & goals on Sara's and Omar's pairs so "1:1 Plan ▶" is populated.
+      for (const pair of insertedPairs) {
+        const isSara = pair.traineeId === saraId;
+        await db.insert(schema.coachAssignments).values([
+          {
+            coachingId: pair.id,
+            problemKey: isSara ? "1950-E" : "1985-F",
+            name: isSara ? "Nearly Shortest Repeating Substring" : "Final Boss",
+            rating: isSara ? 1500 : 1500,
+            tags: isSara ? ["strings", "number theory"] : ["binary search", "greedy"],
+            note: isSara
+              ? "Focus on clean divisor enumeration without TLE."
+              : "Binary search on answer; watch out for 64-bit overflow.",
+            dueAt: new Date(Date.now() + 4 * 86_400_000),
+          },
+        ]);
+        await db.insert(schema.coachGoals).values({
+          coachingId: pair.id,
+          kind: "rating",
+          title: isSara ? "Reach 1600 (Expert) before PCPC" : "Reach 1450 (Specialist) before PCPC",
+          target: isSara ? 1600 : 1450,
+          dueAt: new Date(Date.now() + 30 * 86_400_000),
+        });
+      }
+
+      // Seed a CF solve for Sara on 1950-E so Team Coaching auto-tracks 1/2 solved!
+      await db
+        .insert(schema.solves)
+        .values({
+          userId: saraId,
+          problemKey: "1950-E",
+          contestId: 1950,
+          problemIndex: "E",
+          problemName: "Nearly Shortest Repeating Substring",
+          problemRating: 1500,
+          tags: ["strings", "number theory"],
+          submissionId: 289900101,
+          solvedAt: new Date(Date.now() - 18 * 3_600_000),
+          points: 20,
+        })
+        .onConflictDoNothing();
+
+      await db
+        .insert(schema.teamCoaches)
+        .values({
+          teamId: dragons.id,
+          coachId: adminId,
+          assignedById: adminId,
+        })
+        .onConflictDoNothing();
+
+      await db.insert(schema.teamCoachAssignments).values([
+        {
+          teamId: dragons.id,
+          createdById: adminId,
+          kind: "problem",
+          title: "CF 1950-E · Nearly Shortest Repeating Substring",
+          problemKey: "1950-E",
+          url: "https://codeforces.com/problemset/problem/1950/E",
+          note: "Warmup problem — make sure both teammates agree on divisor complexity before coding.",
+          dueAt: new Date(Date.now() + 5 * 86_400_000),
+        },
+        {
+          teamId: dragons.id,
+          createdById: adminId,
+          kind: "problem",
+          title: "CF 1985-F · Final Boss",
+          problemKey: "1985-F",
+          url: "https://codeforces.com/problemset/problem/1985/F",
+          note: "Binary search on answer — great for practicing overflow-safe checks.",
+          dueAt: new Date(Date.now() + 4 * 86_400_000),
+        },
+        {
+          teamId: dragons.id,
+          createdById: adminId,
+          kind: "problem",
+          title: "CF 1915-G · Bicycles",
+          problemKey: "1915-G",
+          url: "https://codeforces.com/problemset/problem/1915/G",
+          note: "Dijkstra on state graph (node, slowest bike so far). Upsolve from last week's virtual.",
+          dueAt: new Date(Date.now() - 2 * 86_400_000),
+        },
+        {
+          teamId: dragons.id,
+          createdById: adminId,
+          kind: "gym",
+          title: "2024 ICPC Regional Virtual + Upsolve A-E",
+          url: "https://codeforces.com/gym/105578",
+          note: "Run a 5-hour virtual in the shared PXL IDE room, then debrief in coaching notes.",
+          dueAt: new Date(Date.now() + 10 * 86_400_000),
+        },
+      ]);
+
+      await db.insert(schema.teamCoachGoals).values([
+        {
+          teamId: dragons.id,
+          createdById: adminId,
+          title: "Set up shared C++ template & stress-testing script in PXL IDE",
+          doneAt: new Date(Date.now() - 3 * 86_400_000),
+        },
+        {
+          teamId: dragons.id,
+          createdById: adminId,
+          title: "Complete 3 full 5-hour ICPC virtual contests before PCPC",
+          dueAt: new Date(Date.now() + 21 * 86_400_000),
+        },
+        {
+          teamId: dragons.id,
+          createdById: adminId,
+          title: "Solve at least 6 problems in a single regional gym virtual",
+          dueAt: new Date(Date.now() + 30 * 86_400_000),
+        },
+      ]);
+
+      await db.insert(schema.teamCoachNotes).values([
+        {
+          teamId: dragons.id,
+          authorId: adminId,
+          visibility: "shared",
+          body: "Strong first virtual! Next session, let's practice faster problem triage during the first 30 minutes and split implementation cleanly.",
+        },
+        {
+          teamId: dragons.id,
+          authorId: adminId,
+          visibility: "shared",
+          body: "Great job on CF 1950-E Sara — Omar, make sure to upsolve 1915-G before Thursday's IDE session so we can review state-graph Dijkstra together.",
+        },
+        {
+          teamId: dragons.id,
+          authorId: adminId,
+          visibility: "coach_only",
+          body: "Private coach note: Sara is quick on graphs; pair Omar on geometry/implementation next week.",
+        },
+        {
+          teamId: dragons.id,
+          authorId: adminId,
+          visibility: "coach_only",
+          body: "Watch penalty minutes during virtuals — they submitted 3 WAs on D before writing a brute-force stress test.",
+        },
+      ]);
     }
 
     console.log("");

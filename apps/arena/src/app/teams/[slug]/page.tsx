@@ -7,6 +7,7 @@ import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { checkFeature } from "@/lib/policy";
+import { canManageTeamCoaching, listCoachesForTeam } from "@/lib/team-coaching";
 import { getTeamDetail, listActiveMembersForInvite, type FullTeamMember } from "@/lib/teams";
 import {
   archiveIdeRoomAction,
@@ -37,14 +38,22 @@ export default async function TeamDetailPage({
   const team = await getTeamDetail(slug, user);
   if (!team) notFound();
 
-  const [origin, inviteCandidates] = await Promise.all([
+  const [origin, inviteCandidates, assignedCoaches, isTeamCoachingManager] = await Promise.all([
     team.canSeePrivate && team.joinCode ? baseUrl() : Promise.resolve(""),
     team.canManage && !team.archivedAt && (gate.access === "full") ? listActiveMembersForInvite(team.id) : Promise.resolve([]),
+    listCoachesForTeam(team.id),
+    canManageTeamCoaching(user),
   ]);
 
   const joinUrl = team.joinCode ? `${origin}/teams/join/${team.joinCode}` : "";
   const isFull = team.members.length >= team.maxSize;
-  const canCreateRoom = Boolean((team.viewerRole || team.isManager) && !team.archivedAt && (gate.access === "full"));
+  const isAssignedCoach = Boolean(user && assignedCoaches.some((c) => c.coachId === user.id));
+  const canOpenCoaching = Boolean(team.viewerRole || isAssignedCoach || isTeamCoachingManager);
+  const canCreateRoom = Boolean(
+    (team.viewerRole || team.isManager || isAssignedCoach || isTeamCoachingManager) &&
+      !team.archivedAt &&
+      gate.access === "full",
+  );
 
   return (
     <div className="space-y-6">
@@ -75,6 +84,12 @@ export default async function TeamDetailPage({
             )}
           </div>
           {team.bio && <p className="mt-2 max-w-2xl text-sm text-ink/90">{team.bio}</p>}
+          {assignedCoaches.length > 0 && (
+            <p className="mt-1.5 font-mono text-xs text-ink/80">
+              Coach{assignedCoaches.length === 1 ? "" : "es"}:{" "}
+              {assignedCoaches.map((c) => (c.cfHandle ? `${c.name} (@${c.cfHandle})` : c.name)).join(", ")}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -85,6 +100,14 @@ export default async function TeamDetailPage({
           >
             {team.members.length}/{team.maxSize} MEMBERS
           </span>
+          {canOpenCoaching && (
+            <Link
+              href={`/coach/teams/${team.slug}`}
+              className="inline-flex min-h-8 items-center justify-center border-2 border-control bg-acm px-3 py-1 font-mono text-xs font-semibold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:bg-acm-dark"
+            >
+              Coaching workspace ▶
+            </Link>
+          )}
           {team.isManager && (
             <Link href="/teams/manage" className="chip">
               Manager view
@@ -204,11 +227,11 @@ export default async function TeamDetailPage({
         )}
       </Window>
 
-      {/* Shared PXL IDE Rooms (members & managers only) */}
-      {team.canSeePrivate && (
+      {/* Shared PXL IDE Rooms (members, assigned coaches, & managers) */}
+      {(team.canSeePrivate || isAssignedCoach || isTeamCoachingManager) && (
         <Window title={`SHARED PXL IDE ROOMS (${team.ideRooms.length})`}>
           <p className="mb-3 font-term text-base text-ink/85">
-            Spin up a private, team-only PXL IDE room for a practice contest or gym session. Only members of this team can open and edit it from Arena.
+            Spin up a private, team-only PXL IDE room for a practice contest or gym session. Only team members, assigned coaches, and managers can open and edit it from Arena.
           </p>
 
           {canCreateRoom && (
@@ -222,9 +245,13 @@ export default async function TeamDetailPage({
           ) : (
             <div className="grid gap-2.5 sm:grid-cols-2">
               {team.ideRooms.map((room) => {
+                const isActiveParticipant = Boolean(team.viewerRole || isAssignedCoach);
                 const canArchiveRoom = Boolean(
-                  (gate.access === "full") &&
-                    (team.canManage || (user && room.createdById === user.id)),
+                  gate.access === "full" &&
+                    (team.canManage ||
+                      isAssignedCoach ||
+                      isTeamCoachingManager ||
+                      (isActiveParticipant && user && room.createdById === user.id)),
                 );
                 return (
                   <div
