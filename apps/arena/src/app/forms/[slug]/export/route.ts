@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { logAdmin } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { allQuestions, buildResponsesExport } from "@/lib/form-schema";
-import { canManageForms, getAssignedTeamByUserMap, getFormBySlug, listFormResponses } from "@/lib/forms";
+import { mergeFormedTeamsIntoResponses } from "@/lib/form-teams-projection";
+import { canManageForms, getFormBySlug, listFormResponses, listFormTeams } from "@/lib/forms";
 
 // GET /forms/[slug]/export?format=csv|tsv: download all responses as formula-safe CSV or TSV.
 // Accessible to admins, heads of training, and committee members.
@@ -23,36 +24,44 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
 
   const { form } = found;
   const questions = allQuestions(form.schema);
-  const [responses, assignedByUser] = await Promise.all([
+  const [responses, formedTeams] = await Promise.all([
     listFormResponses(form.id),
-    getAssignedTeamByUserMap(form.id),
+    listFormTeams(form.id),
   ]);
 
-  const body = buildResponsesExport(
-    questions,
-    responses.map((r) => {
-      const assigned = r.userId ? assignedByUser.get(r.userId) : undefined;
-      const teammates = assigned
-        ? assigned.membersSnapshot
-            .filter((m) => m.userId !== r.userId)
-            .map((m) => `${m.name}${m.studentId ? ` (${m.studentId})` : ""}`)
-            .join(", ")
-        : null;
-      return {
-        submittedAt: r.submittedAt,
-        accountHandle: r.userHandle,
-        accountName: r.userName ?? r.respondentName,
-        accountEmail: r.userEmail ?? r.respondentEmail,
-        answers: r.answers,
-        assignedTeam: assigned?.teamName ?? null,
-        assignedTeammates: teammates,
-      };
+  const exportRows = mergeFormedTeamsIntoResponses(
+    form.schema,
+    responses.map((r) => ({
+      id: r.id,
+      userId: r.userId,
+      submittedAt: r.submittedAt,
+      accountHandle: r.userHandle,
+      accountName: r.userName ?? r.respondentName,
+      accountEmail: r.userEmail ?? r.respondentEmail,
+      answers: r.answers,
+      assignedTeam: null as string | null,
+      assignedTeammates: null as string | null,
+    })),
+    formedTeams,
+    (team, answers, lead) => ({
+      id: lead?.id ?? `team:${team.id}`,
+      userId: lead?.userId ?? team.membersSnapshot[0]?.userId ?? null,
+      submittedAt: team.createdAt,
+      accountHandle: lead?.accountHandle ?? team.membersSnapshot[0]?.handle ?? null,
+      accountName: lead?.accountName ?? team.membersSnapshot[0]?.name ?? team.name,
+      accountEmail: lead?.accountEmail ?? team.membersSnapshot[0]?.email ?? null,
+      answers,
+      assignedTeam: team.name,
+      assignedTeammates: team.membersSnapshot
+        .map((m) => `${m.name}${m.studentId ? ` (${m.studentId})` : ""}`)
+        .join(", "),
     }),
-    delimiter,
   );
 
+  const body = buildResponsesExport(questions, exportRows, delimiter);
+
   if (user) {
-    await logAdmin(user, "form.export", form.slug, `${responses.length} responses (${format.toUpperCase()})`);
+    await logAdmin(user, "form.export", form.slug, `${exportRows.length} rows (${format.toUpperCase()})`);
   }
 
   const ext = format === "tsv" ? "tsv" : "csv";

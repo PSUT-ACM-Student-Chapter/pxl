@@ -18,6 +18,8 @@ import {
 import type { IcpcBalloonRules } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { extractStudentIdFromEmail } from "@/lib/form-schema";
+import { buildIcpcDraftsWithFormedTeams } from "@/lib/form-teams-projection";
+import { listFormTeams } from "@/lib/forms";
 import {
   deleteContestStorageDir,
   deleteProblemStorageDir,
@@ -2126,26 +2128,45 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
       return { ok: false, error: "Selected form was deleted or not found." };
     }
 
-    const [responses, existing] = await Promise.all([
+    const [responses, formedTeams, existing] = await Promise.all([
       loadFormResponsesForImport(formId),
-      db.select({ sourceResponseId: icpcTeams.sourceResponseId }).from(icpcTeams).where(eq(icpcTeams.contestId, contest.id)),
+      listFormTeams(formId),
+      db
+        .select({ sourceResponseId: icpcTeams.sourceResponseId, name: icpcTeams.name })
+        .from(icpcTeams)
+        .where(eq(icpcTeams.contestId, contest.id)),
     ]);
     const already = new Set(existing.map((e) => e.sourceResponseId).filter((x): x is string => Boolean(x)));
+    const existingTeamNames = new Set(existing.map((e) => e.name.trim().toLowerCase()));
 
-    const drafts = extractTeamsFromFormResponses(
+    const mapping = {
+      teamNameFieldId,
+      affiliationFieldId,
+      categoryFieldId,
+      memberNameFieldIds,
+      memberStudentIdFieldIds,
+      memberEmailFieldIds,
+    };
+
+    const { remainingResponses, formedTeamDrafts, skippedLockedTeamNames } = buildIcpcDraftsWithFormedTeams({
       responses,
-      {
-        teamNameFieldId,
-        affiliationFieldId,
-        categoryFieldId,
-        memberNameFieldIds,
-        memberStudentIdFieldIds,
-        memberEmailFieldIds,
-      },
-      already,
-    );
+      formedTeams,
+      mapping,
+      alreadyImportedResponseIds: already,
+      existingTeamNames,
+    });
+
+    const skippedNote =
+      skippedLockedTeamNames.length > 0
+        ? ` Note: skipped locked team${skippedLockedTeamNames.length === 1 ? "" : "s"} (${skippedLockedTeamNames.join(", ")}) because a member was imported earlier — remove the old solo team and re-sync to import the merged team.`
+        : "";
+
+    const drafts = [
+      ...formedTeamDrafts,
+      ...extractTeamsFromFormResponses(remainingResponses, mapping, already),
+    ];
     if (drafts.length === 0) {
-      return { ok: true, message: "No new active form responses to import." };
+      return { ok: true, message: `No new active form responses to import.${skippedNote}` };
     }
 
     const { createdCount, linkedUserCount } = await insertTeamDrafts(contest.id, drafts, {
@@ -2163,7 +2184,7 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
     revalidatePath(`/icpc/${slug}/print`);
     return {
       ok: true,
-      message: `Imported ${createdCount} new team(s) from active form responses${linkedNote}.${syncNote}`,
+      message: `Imported ${createdCount} new team(s) from active form responses${linkedNote}.${syncNote}${skippedNote}`,
     };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Form import failed." };

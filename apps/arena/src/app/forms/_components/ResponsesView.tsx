@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Pagination } from "@/components/Pagination";
 import { formHasTeamStructure, isEligibleForTeamNudge, type NudgeCandidate } from "@/lib/form-nudge-engine";
+import type { LockedTeamBadgeMeta } from "@/lib/form-teams-projection";
 import { paginate } from "@/lib/pagination";
 import {
   buildAnalyticsClipboardSummary,
@@ -41,6 +42,7 @@ export type SerializedResponse = {
   userDiscordLinked?: boolean | null;
   userKind?: string | null;
   answers: FormAnswers;
+  lockedTeam?: LockedTeamBadgeMeta;
 };
 
 export type ResponseDashboardStats = {
@@ -1153,6 +1155,14 @@ export function ResponsesView({
                               <td className="whitespace-nowrap px-3 py-2 font-medium">
                                 <div className="flex items-center gap-1.5">
                                   <span>{r.accountHandle ? `@${r.accountHandle}` : r.accountName ?? "Public"}</span>
+                                  {r.lockedTeam && (
+                                    <span
+                                      className="bg-navy px-1.5 py-0.5 font-pixel text-[7px] text-paper"
+                                      title={`Official locked team "${r.lockedTeam.name}" (${r.lockedTeam.memberCount} members)`}
+                                    >
+                                      🔒 LOCKED TEAM
+                                    </span>
+                                  )}
                                   {hasConflict && (
                                     <span
                                       className="bg-signal px-1 py-0.5 font-pixel text-[7px] text-white"
@@ -1249,13 +1259,25 @@ export function ResponsesView({
                               ⚡ FIND MATCHES / NUDGE
                             </button>
                           )}
-                          <ConfirmActionButton
-                            action={deleteResponseAction}
-                            fields={{ responseId: currentInd.id, slug }}
-                            label="DELETE RESPONSE"
-                            confirmText="Delete this response permanently?"
-                            danger
-                          />
+                          {currentInd.lockedTeam ? (
+                            nudgeData.visible && (
+                              <button
+                                type="button"
+                                onClick={() => setTab("nudge")}
+                                className="chip !min-h-7 text-xs"
+                              >
+                                🔒 MANAGE IN CONNECT &amp; TEAMS
+                              </button>
+                            )
+                          ) : (
+                            <ConfirmActionButton
+                              action={deleteResponseAction}
+                              fields={{ responseId: currentInd.id, slug }}
+                              label="DELETE RESPONSE"
+                              confirmText="Delete this response permanently?"
+                              danger
+                            />
+                          )}
                         </div>
                       </div>
 
@@ -1267,6 +1289,11 @@ export function ResponsesView({
                                 className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${sizeBadgeClass(size)}`}
                               >
                                 {size === 1 ? "SOLO" : `TEAM OF ${size}`}
+                              </span>
+                            )}
+                            {currentInd.lockedTeam && (
+                              <span className="bg-navy px-2 py-0.5 font-pixel text-[8px] text-paper">
+                                🔒 OFFICIAL LOCKED TEAM
                               </span>
                             )}
                             <span className="text-sm font-semibold text-title">

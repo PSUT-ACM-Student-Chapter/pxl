@@ -835,17 +835,35 @@ export async function submitFormResponseAction(
     // Serialize concurrent submissions to this form so maxResponses, allowMultiple, and unique fields are race-free.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${form.id}))`);
 
-    if (user && !isEdit) {
+    let isLockedFirstSubmit = false;
+    let lockedTeammateUserIds = new Set<string>();
+    if (user) {
       const [assignedLock] = await tx
-        .select({ id: formTeamMembers.id })
+        .select({ id: formTeamMembers.id, teamId: formTeamMembers.teamId })
         .from(formTeamMembers)
         .where(and(eq(formTeamMembers.formId, form.id), eq(formTeamMembers.userId, user.id)))
         .limit(1);
       if (assignedLock) {
-        return {
-          ok: false as const,
-          error: "You have been assigned to an official team by the committee. You can edit your existing response, or contact an organizer for team changes.",
-        };
+        const mates = await tx
+          .select({ userId: formTeamMembers.userId })
+          .from(formTeamMembers)
+          .where(eq(formTeamMembers.teamId, assignedLock.teamId));
+        lockedTeammateUserIds = new Set(mates.map((m) => m.userId));
+
+        if (!isEdit) {
+          const [existingResp] = await tx
+            .select({ id: formResponses.id })
+            .from(formResponses)
+            .where(and(eq(formResponses.formId, form.id), eq(formResponses.userId, user.id)))
+            .limit(1);
+          if (existingResp) {
+            return {
+              ok: false as const,
+              error: "You have been assigned to an official team by the committee. You can edit your existing response, or contact an organizer for team changes.",
+            };
+          }
+          isLockedFirstSubmit = true;
+        }
       }
     }
 
@@ -854,9 +872,9 @@ export async function submitFormResponseAction(
       .from(formResponses)
       .where(eq(formResponses.formId, form.id));
 
-    // When editing an existing response, don't block on maxResponses cap (they already hold a spot).
+    // When editing an existing response (or submitting as an already-assigned team member), don't block on maxResponses cap.
     const accepting = formAcceptingState(
-      { status: form.status, closesAt: form.closesAt, maxResponses: isEdit ? null : form.maxResponses },
+      { status: form.status, closesAt: form.closesAt, maxResponses: isEdit || isLockedFirstSubmit ? null : form.maxResponses },
       n,
     );
     if (!accepting.open) {
@@ -874,6 +892,7 @@ export async function submitFormResponseAction(
       const others = await tx
         .select({
           id: formResponses.id,
+          userId: formResponses.userId,
           respondentName: formResponses.respondentName,
           answers: formResponses.answers,
         })
@@ -887,6 +906,7 @@ export async function submitFormResponseAction(
         const clash = others.find(
           (row) =>
             row.id !== editingResponseId &&
+            !(row.userId && lockedTeammateUserIds.has(row.userId)) &&
             fieldsToCheck.some((fid) => String(row.answers[fid] ?? "").trim().toLowerCase() === mine),
         );
         if (clash) {

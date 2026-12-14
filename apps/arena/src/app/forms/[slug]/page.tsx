@@ -82,13 +82,12 @@ export default async function FormViewPage({
         Awaited<ReturnType<typeof getUserAssignedFormTeam>>,
       ]);
   const existingResponse = userResponses[0] ?? null;
-  const canEditExisting = Boolean(
-    existingResponse &&
-      form.schema.allowEdit !== false &&
-      form.status === "open" &&
-      (!form.closesAt || form.closesAt > now),
+  const formOpenBeforeDeadline = Boolean(
+    form.status === "open" && (!form.closesAt || form.closesAt > now),
   );
-  const isEditing = Boolean(sp.edit === "1" && canEditExisting && existingResponse);
+  const canEditExisting = Boolean(existingResponse && form.schema.allowEdit !== false && formOpenBeforeDeadline);
+  const canFillAsLockedMember = Boolean(assignedTeam && !existingResponse && formOpenBeforeDeadline);
+  const isEditing = Boolean(sp.edit === "1" && (canEditExisting || canFillAsLockedMember));
   const existingTfStatus = existingResponse
     ? existingResponse.answers[TEAM_FINDER_STATUS_KEY] === "solo" ||
       existingResponse.answers[TEAM_FINDER_STATUS_KEY] === "need_1" ||
@@ -246,6 +245,17 @@ export default async function FormViewPage({
                   );
                 })}
               </div>
+
+              {!isEditing && (canEditExisting || canFillAsLockedMember) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/10 pt-3">
+                  <span className="text-[11px] text-ink/70">
+                    Need to update your form details? Your official team assignment stays locked.
+                  </span>
+                  <Link href={`${formPath}?edit=1`} className="btn !px-3 !py-1.5 !text-[9px]">
+                    {existingResponse ? "✎ EDIT MY RESPONSE" : "✎ FILL MY RESPONSE"}
+                  </Link>
+                </div>
+              )}
             </div>
           </Window>
         </div>
@@ -479,7 +489,7 @@ export default async function FormViewPage({
             />
           )}
         </div>
-      ) : !state.open && !isEditing ? (
+      ) : !state.open && !isEditing && !(assignedTeam && state.reason === "full") ? (
         /* Case 3: Closed / Expired / Full */
         <div className="mx-auto max-w-2xl space-y-5">
           <Window title="FORM CLOSED">
@@ -601,9 +611,9 @@ export default async function FormViewPage({
                 don&apos;t need to submit this form again.
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                {canEditExisting && (
+                {(canEditExisting || canFillAsLockedMember) && (
                   <Link href={`${formPath}?edit=1`} className="btn !px-3 !py-1.5 !text-[9px]">
-                    ✎ EDIT MY RESPONSE
+                    {existingResponse ? "✎ EDIT MY RESPONSE" : "✎ FILL MY RESPONSE"}
                   </Link>
                 )}
                 <CopyShareButton path={formPath} />

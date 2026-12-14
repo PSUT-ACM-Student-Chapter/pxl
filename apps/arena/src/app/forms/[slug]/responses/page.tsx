@@ -4,6 +4,10 @@ import { dateTimeFmt } from "@/components/format";
 import { serverNow } from "@/lib/clock";
 import { computeFormAnalytics } from "@/lib/form-analytics";
 import {
+  mergeFormedTeamsIntoResponses,
+  type LockedTeamBadgeMeta,
+} from "@/lib/form-teams-projection";
+import {
   extractCandidateStudentId,
   inferBatchYear,
   resolveCandidateTeamStatus,
@@ -61,7 +65,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     nudgesVisible
       ? listFormNudgeContext(form.id)
       : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),
-    nudgesVisible ? listFormTeams(form.id) : Promise.resolve([]),
+    listFormTeams(form.id),
     nudgesVisible ? getNotifyConfig() : Promise.resolve({ discordInviteUrl: null }),
     serverNow(),
   ]);
@@ -82,7 +86,24 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
           ? { label: "Closed (deadline passed)", tone: "warn" as const }
           : { label: "Closed", tone: "closed" as const };
 
-  const serialized = responses.map((r) => ({
+  const serialized: Array<{
+    id: string;
+    userId: string | null;
+    submittedIso: string;
+    submittedDay: string;
+    submittedLabel: string;
+    accountHandle: string | null;
+    accountName: string | null;
+    accountEmail: string | null;
+    userRating: number | null;
+    userCreatedAtIso: string | null;
+    userBatch: number | null;
+    userLastSolvedIso: string | null;
+    userDiscordLinked: boolean;
+    userKind: string | null;
+    answers: typeof responses[number]["answers"];
+    lockedTeam?: LockedTeamBadgeMeta;
+  }> = responses.map((r) => ({
     id: r.id,
     userId: r.userId,
     submittedIso: r.submittedAt.toISOString(),
@@ -100,7 +121,32 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     answers: r.answers,
   }));
 
-  const analytics = computeFormAnalytics(form.schema, serialized, {
+  // Reflect committee-formed & locked teams as canonical team rows in Summary, Table, and Individual views
+  const mergedResponses = mergeFormedTeamsIntoResponses(
+    form.schema,
+    serialized,
+    formedTeams,
+    (team, answers, lead, meta) => ({
+      id: lead?.id ?? `team:${team.id}`,
+      userId: lead?.userId ?? team.membersSnapshot[0]?.userId ?? null,
+      submittedIso: team.createdAt.toISOString(),
+      submittedDay: dayKey(team.createdAt),
+      submittedLabel: dateTimeFmt.format(team.createdAt),
+      accountHandle: lead?.accountHandle ?? team.membersSnapshot[0]?.handle ?? null,
+      accountName: lead?.accountName ?? team.membersSnapshot[0]?.name ?? team.name,
+      accountEmail: lead?.accountEmail ?? team.membersSnapshot[0]?.email ?? null,
+      userRating: lead?.userRating ?? team.membersSnapshot[0]?.rating ?? null,
+      userCreatedAtIso: lead?.userCreatedAtIso ?? null,
+      userBatch: lead?.userBatch ?? team.membersSnapshot[0]?.batch ?? null,
+      userLastSolvedIso: lead?.userLastSolvedIso ?? null,
+      userDiscordLinked: lead?.userDiscordLinked ?? Boolean(team.membersSnapshot[0]?.discordId),
+      userKind: lead?.userKind ?? null,
+      answers,
+      lockedTeam: meta,
+    }),
+  );
+
+  const analytics = computeFormAnalytics(form.schema, mergedResponses, {
     category: form.category,
     nowMs,
   });
@@ -303,7 +349,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
         formCategory={form.category}
         slug={form.slug}
         schema={form.schema}
-        responses={serialized}
+        responses={mergedResponses}
         analytics={analytics}
         engagements={serializedEngagements}
         teamSeekers={teamSeekers}
