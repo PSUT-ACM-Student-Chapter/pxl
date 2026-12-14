@@ -8,7 +8,20 @@ This guide covers running every app in the `pxl` monorepo locally, setting requi
 
 - **Node.js 22+** (CI and Docker use **Node 24**) and **npm**
 - Run all `npm` commands **inside the app's folder** (`apps/arena`, `apps/reviews`, `apps/ide`, or `apps/site`).
-- **Make sure you're running the current `HEAD` (and right port):** always start `npm run dev` from the **current worktree's `HEAD`** (check `git log -1 --oneline HEAD` vs `origin/main` so you aren't testing a branch created from a stale local `main`). If another version is already running on `:3000`, you can leave it running and start this version on its own port (`npm run dev -- -p 3001`), then open **that exact port** rather than `:3000`.
+- **Make sure you're running the current `HEAD` (and a free port):** always start `npm run dev` from the **current worktree's `HEAD`** (check `git log -1 --oneline HEAD` vs `origin/main` so you aren't testing a branch created from a stale local `main`).
+
+### Running multiple worktrees or tests in parallel
+
+When another worktree or test is already running locally, keep each copy isolated instead of stopping or overwriting the other one:
+
+- **App ports:** check what's already listening (`ss -tlnp | grep ':30'`) and pass an unused port (`npm run dev -- -p 3005`), then open that exact port.
+- **Database (PGlite):** if you're testing read-only or compatible changes, you can reuse the already-running PGlite on `:5434` (Arena) / `:5433` (Reviews). If your branch adds migrations, seeds, or destructive changes, start an isolated PGlite instance on a separate port and data dir:
+  ```bash
+  npx pglite-server --db=.pglite-alt --port=5435 --max-connections=10
+  ```
+  and point `DATABASE_URL=postgres://postgres:postgres@localhost:5435/postgres` in that worktree's `.env.local`.
+- **Sign-ins & cookies:** browsers share cookies across different ports on `localhost`. If two worktrees have different `APP_SECRET` values or you're signed in as different users, they will log each other out — open the second app in an **incognito window / separate browser profile** (or use `http://127.0.0.1:<port>` vs `http://localhost:<port>`).
+- **Cross-app URLs:** when testing Arena + IDE or OAuth/redirects on a non-default port, point `NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_RUN_URL` at that specific port (e.g. `http://localhost:3005`).
 
 ---
 

@@ -79,6 +79,7 @@ export const ICPC_TABS = {
   contests: { label: "CONTESTS", icon: "🎈", hint: "hosted ICPC team contests, lab login and admin studio" },
   seatMaps: { label: "SEAT MAPS", icon: "🗺", hint: "configure reusable lab seat maps ahead of time and attach them to contests" },
   domjudge: { label: "DOMJUDGE", icon: "⚖", hint: "jury UI, access policy and Cloudflare sync" },
+  pc2: { label: "PC²", icon: "🖥", hint: "launch the standalone PC² backup server (WTI, Admin noVNC, Files)" },
 } as const;
 
 // /admin?section=, grouped for its SideMenu (filtered by capabilities in policy-catalog.ts).

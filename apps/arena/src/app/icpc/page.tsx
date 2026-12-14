@@ -9,6 +9,7 @@ import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
 import { currentPolicy } from "@/lib/policy";
 import { CreateContestForm } from "./CreateContestForm";
 import { DomjudgeTab } from "./DomjudgeTab";
+import { Pc2Tab } from "./Pc2Tab";
 import { SeatMapsTab } from "./SeatMapsTab";
 
 export const metadata: Metadata = { title: "ICPC Contests · PXL Arena" };
@@ -38,9 +39,11 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
   const tab =
     canAccessDomjudge && rawTab === "domjudge"
       ? "domjudge"
-      : canManage && rawTab === "seat-maps"
-        ? "seat-maps"
-        : "contests";
+      : canAccessDomjudge && rawTab === "pc2"
+        ? "pc2"
+        : canManage && rawTab === "seat-maps"
+          ? "seat-maps"
+          : "contests";
   const err = str(sp.err) || undefined;
   const contests = canManage ? allContests : allContests.filter((c) => c.status !== "draft");
   const showTabs = canManage || canAccessDomjudge;
@@ -89,6 +92,12 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
                       label: ICPC_TABS.domjudge.label,
                       current: tab === "domjudge",
                     },
+                    {
+                      href: "/icpc?tab=pc2",
+                      icon: ICPC_TABS.pc2.icon,
+                      label: ICPC_TABS.pc2.label,
+                      current: tab === "pc2",
+                    },
                   ]
                 : []),
             ]}
@@ -98,6 +107,8 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
 
       {tab === "domjudge" ? (
         <DomjudgeTab canManagePolicy={canManagePolicy} err={err} />
+      ) : tab === "pc2" ? (
+        <Pc2Tab />
       ) : tab === "seat-maps" ? (
         <SeatMapsTab templates={seatMapTemplates} />
       ) : contests.length === 0 ? (
