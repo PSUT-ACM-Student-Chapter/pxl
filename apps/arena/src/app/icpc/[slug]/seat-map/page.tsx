@@ -2,8 +2,13 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { asc, eq, inArray } from "drizzle-orm";
 import { db, icpcTeamMembers, icpcTeams } from "@/db";
-import { requireUser } from "@/lib/auth";
-import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
+import { currentUser } from "@/lib/auth";
+import {
+  findOrLinkIcpcTeamForUser,
+  getCurrentIcpcTeamSession,
+  getIcpcContestBySlug,
+  hasAnyIcpcPermission,
+} from "@/lib/icpc";
 import {
   buildDefaultBlueprintsFromTeams,
   labBlueprintsKvKey,
@@ -58,37 +63,87 @@ export default async function IcpcSeatMapPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const user = await requireUser();
-  const contest = await getIcpcContestBySlug(slug);
+  const [user, teamSession, contest] = await Promise.all([
+    currentUser(),
+    getCurrentIcpcTeamSession(),
+    getIcpcContestBySlug(slug),
+  ]);
   if (!contest) notFound();
 
-  const [allowed, canManage, canManageGlobal, canRunBalloons, canManageBalloons] = await Promise.all([
-    hasAnyIcpcPermission(
-      user,
-      ["icpc.manage", "icpc.judge", "icpc.balloons.run", "icpc.balloons.manage"],
-      contest.id,
-    ),
-    hasAnyIcpcPermission(user, ["icpc.manage"], contest.id),
-    hasAnyIcpcPermission(user, ["icpc.manage"]),
-    hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id),
-    hasAnyIcpcPermission(user, ["icpc.balloons.manage"], contest.id),
-  ]);
-  if (!allowed) notFound();
+  let activeTeam: { id: string; name: string; lab: string | null; seat: string | null } | null = null;
+  let hasTeamCookie = false;
+
+  if (teamSession && teamSession.contestId === contest.id) {
+    const [team] = await db
+      .select({ id: icpcTeams.id, name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.id, teamSession.teamId))
+      .limit(1);
+    if (team) {
+      activeTeam = team;
+      hasTeamCookie = true;
+    }
+  } else if (user) {
+    activeTeam = await findOrLinkIcpcTeamForUser(contest.id, user);
+  }
+
+  const [staffAllowed, canManage, canManageGlobal, canRunBalloons, canManageBalloons] = user
+    ? await Promise.all([
+        hasAnyIcpcPermission(
+          user,
+          ["icpc.manage", "icpc.judge", "icpc.balloons.run", "icpc.balloons.manage"],
+          contest.id,
+        ),
+        hasAnyIcpcPermission(user, ["icpc.manage"], contest.id),
+        hasAnyIcpcPermission(user, ["icpc.manage"]),
+        hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id),
+        hasAnyIcpcPermission(user, ["icpc.balloons.manage"], contest.id),
+      ])
+    : [false, false, false, false, false];
+
+  // Respect contestant view when an admin signs in via lab team cookie (/c/[shortCode])
+  const effectiveStaff = staffAllowed && !hasTeamCookie;
+  const isParticipantView = !effectiveStaff && Boolean(activeTeam);
+  if (!effectiveStaff && !isParticipantView) notFound();
 
   const [{ rawBlueprints, teams, membersByTeam, serverNowMs }, seatMapTemplates] = await Promise.all([
     loadSeatMapInitialData(contest.id),
-    canManage ? listSeatMapTemplates() : Promise.resolve([]),
+    effectiveStaff && canManage ? listSeatMapTemplates() : Promise.resolve([]),
   ]);
 
-  const initialTeams = teams.map((t) => {
-    const names = membersByTeam.get(t.id) ?? [];
-    return {
-      ...t,
-      lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
-      memberCount: Math.max(1, names.length),
-      memberNames: names,
-    };
-  });
+  const initialTeams = isParticipantView
+    ? teams
+        .filter((t) => t.id === activeTeam?.id || Boolean(t.lab && t.seat))
+        .map((t, idx) => {
+          if (t.id === activeTeam?.id) {
+            const names = membersByTeam.get(t.id) ?? [];
+            return {
+              ...t,
+              lastSeenAt: null,
+              memberCount: Math.max(1, names.length),
+              memberNames: names,
+            };
+          }
+          return {
+            id: `occupied-${idx}`,
+            name: "Occupied",
+            lab: t.lab,
+            seat: t.seat,
+            category: "",
+            lastSeenAt: null,
+            memberCount: 1,
+            memberNames: [],
+          };
+        })
+    : teams.map((t) => {
+        const names = membersByTeam.get(t.id) ?? [];
+        return {
+          ...t,
+          lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
+          memberCount: Math.max(1, names.length),
+          memberNames: names,
+        };
+      });
 
   const savedBlueprints = parseLabBlueprints(rawBlueprints);
   const initialBlueprints =
@@ -97,11 +152,13 @@ export default async function IcpcSeatMapPage({
   return (
     <SeatMapClient
       contest={{ slug: contest.slug, title: contest.title }}
-      currentUserId={user.id}
-      canManage={canManage}
-      canManageGlobalTemplates={canManageGlobal}
-      canRunBalloons={canRunBalloons}
-      canManageBalloons={canManageBalloons}
+      currentUserId={user?.id ?? null}
+      canManage={effectiveStaff && canManage}
+      canManageGlobalTemplates={effectiveStaff && canManageGlobal}
+      canRunBalloons={effectiveStaff && canRunBalloons}
+      canManageBalloons={effectiveStaff && canManageBalloons}
+      isParticipantView={isParticipantView}
+      participantTeam={activeTeam}
       initialServerNowMs={serverNowMs}
       initialBlueprints={initialBlueprints}
       initialTeams={initialTeams}

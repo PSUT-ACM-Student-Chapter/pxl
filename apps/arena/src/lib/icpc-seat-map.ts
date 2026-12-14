@@ -2,6 +2,10 @@
 
 export type BlueprintSeatKind = "seat" | "desk" | "separator" | "landmark";
 export type SeparatorOrientation = "vertical" | "horizontal";
+export type LabOccupancyMode = "team" | "individual";
+/** Orientation rotation in degrees (0..359, free rotation supported) */
+export type SeatRotation = number;
+export type LandmarkType = "door" | "board" | "pillar" | "wall" | "proctor" | "zone";
 
 export type BlueprintSeat = {
   id: string;
@@ -13,6 +17,18 @@ export type BlueprintSeat = {
   xPct: number;
   /** 0..100 vertical percentage for floor-plan / freeform mode */
   yPct: number;
+  /** World X coordinate (px) in 2D canvas mode */
+  x?: number;
+  /** World Y coordinate (px) in 2D canvas mode */
+  y?: number;
+  /** Item width (px) in 2D canvas mode */
+  w?: number;
+  /** Item height (px) in 2D canvas mode */
+  h?: number;
+  /** Orientation rotation in degrees (0..359) */
+  rotation?: SeatRotation;
+  /** Visual subtype for landmarks/obstacles on the canvas */
+  landmarkType?: LandmarkType;
   /** Number of physical chairs/seats at this PC station (1..6, default 1) */
   seatCount?: number;
   /** When true, this PC is kept empty as a spacing buffer (skipped by Auto-Fill & seating) */
@@ -24,12 +40,20 @@ export type BlueprintSeat = {
 export type LabBlueprint = {
   id: string;
   name: string;
-  mode: "grid" | "floorplan";
+  mode: "canvas" | "grid" | "floorplan";
   rows: number;
   cols: number;
+  /** Canvas world width in px (default 1200) */
+  canvasWidth?: number;
+  /** Canvas world height in px (default 800) */
+  canvasHeight?: number;
+  /** Snap grid step in px (default 20) */
+  gridSize?: number;
+  /** Whether seats in this lab hold teams or individual students (default "team") */
+  occupancyMode?: LabOccupancyMode;
   /** Optional default prefix for newly placed PCs in this lab (e.g. "301-", "PC-") */
   seatPrefix?: string;
-  /** Validated safe data:image/(png|jpeg|webp);base64,... URL for floor-plan mode */
+  /** Validated safe data:image/(png|jpeg|webp);base64,... URL for optional background floor plan */
   floorPlanDataUrl: string | null;
   seats: BlueprintSeat[];
 };
@@ -38,6 +62,13 @@ export const MAX_BLUEPRINT_LABS = 20;
 export const MAX_GRID_DIM = 20;
 export const MAX_SEATS_PER_LAB = 400;
 export const MAX_SEAT_CHAIRS = 6;
+export const DEFAULT_CANVAS_WIDTH = 1200;
+export const DEFAULT_CANVAS_HEIGHT = 800;
+export const DEFAULT_CANVAS_GRID = 20;
+export const MIN_CANVAS_WIDTH = 400;
+export const MAX_CANVAS_WIDTH = 3600;
+export const MIN_CANVAS_HEIGHT = 300;
+export const MAX_CANVAS_HEIGHT = 2400;
 export const MAX_FLOORPLAN_DATA_URL_CHARS = 450_000; // ~330 KB raw image after base64
 export const MAX_TOTAL_BLUEPRINTS_CHARS = 2_500_000; // 2.5 MB total KV row cap
 
@@ -198,6 +229,8 @@ export type RenumberLabSeatsOptions = {
   customPrefix?: string;
   skipBlocked?: boolean;
   startAt?: number;
+  /** Optional subset of seat IDs to renumber (preserves all other seat labels). */
+  onlySeatIds?: ReadonlySet<string>;
 };
 
 function rowIndexToLetters(row: number): string {
@@ -211,7 +244,7 @@ function rowIndexToLetters(row: number): string {
 }
 
 /**
- * Renumber all PC seats in a lab blueprint according to a composite numbering scheme
+ * Renumber all (or selected) PC seats in a lab blueprint according to a composite numbering scheme
  * (e.g. `301-01`, `301-A01`, `A01`, `PC-01`, or custom prefix) and traversal order.
  * Preserves seat IDs so saving cascades renames cleanly to already-seated teams.
  */
@@ -223,6 +256,7 @@ export function renumberLabSeats(
   const skipBlocked = options.skipBlocked ?? true;
   const startAt = Math.max(1, Math.min(999, Math.round(options.startAt ?? 1)));
   const labCode = extractLabCode(lab.name);
+  const subset = options.onlySeatIds && options.onlySeatIds.size > 0 ? options.onlySeatIds : null;
 
   let resolvedPrefix = "PC-";
   if (options.scheme === "lab-num") {
@@ -236,13 +270,32 @@ export function renumberLabSeats(
     resolvedPrefix = clean || `${labCode}-`;
   }
 
-  const pcSeats = lab.seats.filter((s) => s.kind === "seat");
+  const allPcSeats = lab.seats.filter((s) => s.kind === "seat");
+  const pcSeats = subset ? allPcSeats.filter((s) => subset.has(s.id)) : allPcSeats;
   if (pcSeats.length === 0) {
     return { ...lab, seatPrefix: resolvedPrefix || "PC-" };
   }
 
   // Sort PCs by physical layout direction
   const sortedPcs = [...pcSeats].sort((a, b) => {
+    if (lab.mode === "canvas") {
+      const ax = a.x ?? (a.xPct / 100) * (lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH);
+      const ay = a.y ?? (a.yPct / 100) * (lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT);
+      const bx = b.x ?? (b.xPct / 100) * (lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH);
+      const by = b.y ?? (b.yPct / 100) * (lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT);
+      if (direction === "col-ttb") {
+        const colBandA = Math.floor(ax / 60);
+        const colBandB = Math.floor(bx / 60);
+        return colBandA !== colBandB ? colBandA - colBandB : ay - by;
+      }
+      const bandA = Math.floor(ay / 48);
+      const bandB = Math.floor(by / 48);
+      if (bandA !== bandB) return bandA - bandB;
+      if (direction === "row-rtl") return bx - ax;
+      if (direction === "snake") return bandA % 2 === 1 ? bx - ax : ax - bx;
+      return ax - bx;
+    }
+
     if (lab.mode === "floorplan") {
       const bandA = Math.floor(a.yPct / 6);
       const bandB = Math.floor(b.yPct / 6);
@@ -272,6 +325,12 @@ export function renumberLabSeats(
   const padWidth = activeTargets.length + startAt - 1 >= 100 ? 3 : 2;
   const newLabelById = new Map<string, string>();
   const usedNorm = new Set<string>();
+  // Reserve labels of unselected seats when renumbering a subset
+  if (subset) {
+    for (const s of allPcSeats) {
+      if (!subset.has(s.id)) usedNorm.add(normalizeSeatKey(s.label));
+    }
+  }
 
   const claimUnique = (candidate: string): string => {
     const trimmed = candidate.trim().slice(0, 32) || "PC-01";
@@ -291,9 +350,21 @@ export function renumberLabSeats(
   };
 
   if (options.scheme === "lab-row-col" || options.scheme === "row-col") {
+    // Compress distinct row bands to 0, 1, 2... so canvas labs always start at row A
+    const bandIndexMap = new Map<number, number>();
     const rowCounters = new Map<number, number>();
     for (const s of activeTargets) {
-      const rKey = lab.mode === "grid" ? s.row : Math.floor(s.yPct / 10);
+      const rawBand =
+        lab.mode === "grid"
+          ? s.row
+          : lab.mode === "canvas"
+            ? Math.floor((s.y ?? (s.yPct / 100) * (lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT)) / 60)
+            : Math.floor(s.yPct / 10);
+      let rKey = bandIndexMap.get(rawBand);
+      if (rKey === undefined) {
+        rKey = lab.mode === "grid" ? rawBand : bandIndexMap.size;
+        bandIndexMap.set(rawBand, rKey);
+      }
       const countInRow = (rowCounters.get(rKey) ?? 0) + 1;
       rowCounters.set(rKey, countInRow);
       const rowLetters = rowIndexToLetters(rKey);
@@ -509,6 +580,571 @@ export function moveFreeformSeat(
   return seats.map((s) => (s.id === sourceId ? { ...s, xPct: clampedX, yPct: clampedY } : s));
 }
 
+// ---------------------------------------------------------------------------
+// 2D Interactive Canvas Geometry & Layout Helpers
+// ---------------------------------------------------------------------------
+
+export function snapToCanvasGrid(value: number, gridSize = DEFAULT_CANVAS_GRID): number {
+  const step = Math.max(1, Math.round(gridSize));
+  return Math.round(value / step) * step;
+}
+
+export function defaultCanvasItemSize(
+  kind: BlueprintSeatKind,
+  orientation?: SeparatorOrientation,
+  landmarkType?: LandmarkType,
+): { w: number; h: number } {
+  if (kind === "seat") return { w: 100, h: 72 };
+  if (kind === "desk") return { w: 120, h: 60 };
+  if (kind === "separator") {
+    return orientation === "horizontal" ? { w: 140, h: 20 } : { w: 20, h: 120 };
+  }
+  switch (landmarkType) {
+    case "board":
+      return { w: 220, h: 36 };
+    case "door":
+      return { w: 80, h: 36 };
+    case "pillar":
+      return { w: 60, h: 60 };
+    case "wall":
+      return { w: 200, h: 24 };
+    case "proctor":
+      return { w: 140, h: 64 };
+    case "zone":
+    default:
+      return { w: 140, h: 44 };
+  }
+}
+
+export function inferLandmarkType(seat: Pick<BlueprintSeat, "kind" | "label" | "landmarkType">): LandmarkType {
+  if (seat.landmarkType) return seat.landmarkType;
+  const lower = seat.label.toLowerCase();
+  if (lower.includes("door") || lower.includes("exit") || lower.includes("entrance")) return "door";
+  if (lower.includes("board") || lower.includes("screen") || lower.includes("proj") || lower.includes("front")) return "board";
+  if (lower.includes("pillar") || lower.includes("column") || lower.includes("post")) return "pillar";
+  if (lower.includes("wall") || lower.includes("partition")) return "wall";
+  if (lower.includes("proctor") || lower.includes("judge") || lower.includes("staff") || lower.includes("podium")) return "proctor";
+  return "zone";
+}
+
+function syncItemPct(
+  seat: BlueprintSeat,
+  canvasWidth: number,
+  canvasHeight: number,
+): BlueprintSeat {
+  const dims = defaultCanvasItemSize(seat.kind, seat.orientation, seat.landmarkType);
+  const w = seat.w ?? dims.w;
+  const h = seat.h ?? dims.h;
+  const x = seat.x ?? 0;
+  const y = seat.y ?? 0;
+  const xPct = Math.max(0, Math.min(100, Math.round(((x + w / 2) / Math.max(1, canvasWidth)) * 1000) / 10));
+  const yPct = Math.max(0, Math.min(100, Math.round(((y + h / 2) / Math.max(1, canvasHeight)) * 1000) / 10));
+  return { ...seat, x, y, w, h, xPct, yPct };
+}
+
+/**
+ * Normalize any lab blueprint (including legacy "grid" and "floorplan" labs) into
+ * explicit 2D canvas coordinates without losing IDs, labels, or seat metadata.
+ */
+export function ensureCanvasLab(lab: LabBlueprint): LabBlueprint {
+  const gridSize = Math.max(10, Math.min(80, Math.round(lab.gridSize ?? DEFAULT_CANVAS_GRID)));
+  const occupancyMode: LabOccupancyMode = lab.occupancyMode === "individual" ? "individual" : "team";
+
+  if (lab.mode === "canvas") {
+    const canvasWidth = Math.max(MIN_CANVAS_WIDTH, Math.min(MAX_CANVAS_WIDTH, Math.round(lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH)));
+    const canvasHeight = Math.max(MIN_CANVAS_HEIGHT, Math.min(MAX_CANVAS_HEIGHT, Math.round(lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT)));
+    const seats = lab.seats.map((s) => {
+      const dims = defaultCanvasItemSize(s.kind, s.orientation, s.landmarkType);
+      const w = Math.max(20, Math.min(canvasWidth, s.w ?? dims.w));
+      const h = Math.max(20, Math.min(canvasHeight, s.h ?? dims.h));
+      const rawX = s.x ?? snapToCanvasGrid((s.xPct / 100) * canvasWidth - w / 2, gridSize);
+      const rawY = s.y ?? snapToCanvasGrid((s.yPct / 100) * canvasHeight - h / 2, gridSize);
+      const x = Math.max(0, Math.min(canvasWidth - w, Math.round(rawX)));
+      const y = Math.max(0, Math.min(canvasHeight - h, Math.round(rawY)));
+      return syncItemPct({ ...s, x, y, w, h }, canvasWidth, canvasHeight);
+    });
+    return { ...lab, mode: "canvas", canvasWidth, canvasHeight, gridSize, occupancyMode, seats };
+  }
+
+  if (lab.mode === "grid") {
+    const active = getActiveBlueprintSeats(lab);
+    const padX = 60;
+    const padY = 80;
+    const stepX = 120;
+    const stepY = 100;
+    const neededW = padX * 2 + Math.max(1, lab.cols) * stepX;
+    const neededH = padY * 2 + Math.max(1, lab.rows) * stepY;
+    const canvasWidth = Math.max(DEFAULT_CANVAS_WIDTH, Math.min(MAX_CANVAS_WIDTH, snapToCanvasGrid(neededW, gridSize)));
+    const canvasHeight = Math.max(DEFAULT_CANVAS_HEIGHT, Math.min(MAX_CANVAS_HEIGHT, snapToCanvasGrid(neededH, gridSize)));
+    const seats = active.map((s) => {
+      const dims = defaultCanvasItemSize(s.kind, s.orientation, s.landmarkType);
+      const w = s.w ?? dims.w;
+      const h = s.h ?? dims.h;
+      const cellX = padX + s.col * stepX;
+      const cellY = padY + s.row * stepY;
+      const x = Math.max(0, Math.min(canvasWidth - w, snapToCanvasGrid(cellX + (stepX - w) / 2, gridSize)));
+      const y = Math.max(0, Math.min(canvasHeight - h, snapToCanvasGrid(cellY + (stepY - h) / 2, gridSize)));
+      return syncItemPct({ ...s, x, y, w, h }, canvasWidth, canvasHeight);
+    });
+    return { ...lab, mode: "canvas", canvasWidth, canvasHeight, gridSize, occupancyMode, seats };
+  }
+
+  // Legacy floorplan -> canvas
+  const canvasWidth = Math.max(MIN_CANVAS_WIDTH, Math.min(MAX_CANVAS_WIDTH, Math.round(lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH)));
+  const canvasHeight = Math.max(MIN_CANVAS_HEIGHT, Math.min(MAX_CANVAS_HEIGHT, Math.round(lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT)));
+  const seats = lab.seats.map((s) => {
+    const dims = defaultCanvasItemSize(s.kind, s.orientation, s.landmarkType);
+    const w = s.w ?? dims.w;
+    const h = s.h ?? dims.h;
+    const x = Math.max(0, Math.min(canvasWidth - w, Math.round((s.xPct / 100) * canvasWidth - w / 2)));
+    const y = Math.max(0, Math.min(canvasHeight - h, Math.round((s.yPct / 100) * canvasHeight - h / 2)));
+    return syncItemPct({ ...s, x, y, w, h }, canvasWidth, canvasHeight);
+  });
+  return { ...lab, mode: "canvas", canvasWidth, canvasHeight, gridSize, occupancyMode, seats };
+}
+
+/** Stamp a horizontal or vertical row of N PC seats onto the canvas with collision-free labels. */
+export function createCanvasSeatRow(options: {
+  existingSeats: readonly BlueprintSeat[];
+  startX: number;
+  startY: number;
+  count: number;
+  direction: "horizontal" | "vertical";
+  canvasWidth: number;
+  canvasHeight: number;
+  gap?: number;
+  prefix?: string;
+  seatCount?: number;
+  blocked?: boolean;
+  rotation?: SeatRotation;
+  idSeed?: string;
+}): BlueprintSeat[] {
+  const count = Math.max(1, Math.min(30, Math.round(options.count)));
+  const dims = defaultCanvasItemSize("seat");
+  const gap = Math.max(0, Math.round(options.gap ?? 20));
+  const seed = options.idSeed ?? Date.now().toString(36);
+  const working: BlueprintSeat[] = [...options.existingSeats];
+  const created: BlueprintSeat[] = [];
+
+  for (let i = 0; i < count; i++) {
+    if (working.length >= MAX_SEATS_PER_LAB) break;
+    const rawX = options.direction === "horizontal" ? options.startX + i * (dims.w + gap) : options.startX;
+    const rawY = options.direction === "vertical" ? options.startY + i * (dims.h + gap) : options.startY;
+    const x = Math.max(0, Math.min(options.canvasWidth - dims.w, Math.round(rawX)));
+    const y = Math.max(0, Math.min(options.canvasHeight - dims.h, Math.round(rawY)));
+    const label = nextUniqueSeatLabel(working, options.blocked ? "BUF-" : options.prefix ?? "PC-");
+    const item = syncItemPct(
+      {
+        id: `s-${seed}-${i + 1}`,
+        label,
+        kind: "seat",
+        row: 0,
+        col: i,
+        xPct: 50,
+        yPct: 50,
+        x,
+        y,
+        w: dims.w,
+        h: dims.h,
+        ...(options.rotation ? { rotation: options.rotation } : {}),
+        ...(options.seatCount !== undefined ? { seatCount: options.seatCount } : {}),
+        ...(options.blocked ? { blocked: true } : {}),
+      },
+      options.canvasWidth,
+      options.canvasHeight,
+    );
+    working.push(item);
+    created.push(item);
+  }
+  return created;
+}
+
+export type CanvasShapePreset = "l-shape" | "u-shape" | "islands";
+
+/**
+ * Generate non-rectangular weird-lab starter layouts directly in 2D canvas coordinates:
+ * - "l-shape": L-shaped room with structural walls, board, door, and top + left seating wings
+ * - "u-shape": U-shaped perimeter benches facing inward with board at front and door at back
+ * - "islands": 4 collaborative 4-PC island clusters around shared desks
+ */
+export function generateCanvasShapePreset(
+  shape: CanvasShapePreset,
+  options?: { prefix?: string; seatCount?: number; canvasWidth?: number; canvasHeight?: number },
+): BlueprintSeat[] {
+  const canvasWidth = options?.canvasWidth ?? DEFAULT_CANVAS_WIDTH;
+  const canvasHeight = options?.canvasHeight ?? DEFAULT_CANVAS_HEIGHT;
+  const prefix = (options?.prefix ?? "PC-").trim().slice(0, 16) || "PC-";
+  const seatCount = parseSeatCount(options?.seatCount) ?? 1;
+  const out: BlueprintSeat[] = [];
+  let seatIdx = 1;
+  let objIdx = 1;
+
+  const addSeat = (x: number, y: number, rotation?: SeatRotation) => {
+    const dims = defaultCanvasItemSize("seat");
+    const label = `${prefix}${String(seatIdx).padStart(2, "0")}`.slice(0, 32);
+    out.push(
+      syncItemPct(
+        {
+          id: `s-${shape}-${seatIdx}`,
+          label,
+          kind: "seat",
+          row: 0,
+          col: seatIdx - 1,
+          xPct: 50,
+          yPct: 50,
+          x,
+          y,
+          w: dims.w,
+          h: dims.h,
+          ...(rotation ? { rotation } : {}),
+          seatCount,
+        },
+        canvasWidth,
+        canvasHeight,
+      ),
+    );
+    seatIdx++;
+  };
+
+  const addLandmark = (
+    landmarkType: LandmarkType,
+    label: string,
+    x: number,
+    y: number,
+    w?: number,
+    h?: number,
+  ) => {
+    const dims = defaultCanvasItemSize("landmark", undefined, landmarkType);
+    out.push(
+      syncItemPct(
+        {
+          id: `lm-${shape}-${objIdx++}`,
+          label,
+          kind: "landmark",
+          landmarkType,
+          row: 0,
+          col: 0,
+          xPct: 50,
+          yPct: 50,
+          x,
+          y,
+          w: w ?? dims.w,
+          h: h ?? dims.h,
+        },
+        canvasWidth,
+        canvasHeight,
+      ),
+    );
+  };
+
+  const addDesk = (x: number, y: number, w: number, h: number) => {
+    out.push(
+      syncItemPct(
+        {
+          id: `d-${shape}-${objIdx++}`,
+          label: "Table",
+          kind: "desk",
+          row: 0,
+          col: 0,
+          xPct: 50,
+          yPct: 50,
+          x,
+          y,
+          w,
+          h,
+        },
+        canvasWidth,
+        canvasHeight,
+      ),
+    );
+  };
+
+  if (shape === "l-shape") {
+    addLandmark("board", "Board / Screen", 420, 20, 260, 36);
+    addLandmark("door", "Door", 960, 20, 80, 36);
+    // Inner cutout walls forming the L-shape
+    addLandmark("wall", "Wall", 520, 340, 560, 24);
+    addLandmark("wall", "Wall", 520, 360, 24, 380);
+    // Top wing (2 rows × 7 seats)
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 7; c++) {
+        addSeat(120 + c * 120, 100 + r * 100, 0);
+      }
+    }
+    // Left lower wing (3 rows × 3 seats)
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        addSeat(120 + c * 120, 360 + r * 100, 0);
+      }
+    }
+    return out;
+  }
+
+  if (shape === "u-shape") {
+    addLandmark("board", "Board / Screen", 460, 20, 280, 36);
+    addLandmark("proctor", "Proctor Desk", 520, 100, 160, 60);
+    addLandmark("door", "Door", 560, 720, 80, 36);
+    // Left arm facing right (90°)
+    for (let i = 0; i < 5; i++) addSeat(120, 140 + i * 100, 90);
+    // Right arm facing left (270°)
+    for (let i = 0; i < 5; i++) addSeat(980, 140 + i * 100, 270);
+    // Bottom crossbar facing front (0°)
+    for (let i = 0; i < 5; i++) addSeat(260 + i * 140, 580, 0);
+    return out;
+  }
+
+  // "islands": 4 collaborative 4-PC island clusters around shared desks
+  addLandmark("board", "Board / Screen", 460, 20, 280, 36);
+  addLandmark("door", "Door", 1040, 720, 80, 36);
+  const origins = [
+    { x: 140, y: 120 },
+    { x: 640, y: 120 },
+    { x: 140, y: 440 },
+    { x: 640, y: 440 },
+  ];
+  for (const o of origins) {
+    // Top pair facing down (180°), shared table in middle, bottom pair facing up (0°)
+    addSeat(o.x, o.y, 180);
+    addSeat(o.x + 140, o.y, 180);
+    addDesk(o.x, o.y + 84, 240, 40);
+    addSeat(o.x, o.y + 136, 0);
+    addSeat(o.x + 140, o.y + 136, 0);
+  }
+  return out;
+}
+
+/** Move 1 or more selected items together by (dx, dy), clamped to canvas bounds. */
+export function moveCanvasItems(
+  seats: readonly BlueprintSeat[],
+  itemIds: ReadonlySet<string>,
+  dx: number,
+  dy: number,
+  bounds: { width: number; height: number },
+  snapGrid?: number,
+): BlueprintSeat[] {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || itemIds.size === 0) return [...seats];
+  const selected = seats.filter((s) => itemIds.has(s.id));
+  if (selected.length === 0) return [...seats];
+
+  // Clamp group delta so the relative layout of multi-selected items never collapses at canvas edges
+  let minAllowedDx = -Infinity;
+  let maxAllowedDx = Infinity;
+  let minAllowedDy = -Infinity;
+  let maxAllowedDy = Infinity;
+  for (const s of selected) {
+    const dims = defaultCanvasItemSize(s.kind, s.orientation, s.landmarkType);
+    const x = s.x ?? 0;
+    const y = s.y ?? 0;
+    const w = s.w ?? dims.w;
+    const h = s.h ?? dims.h;
+    minAllowedDx = Math.max(minAllowedDx, -x);
+    maxAllowedDx = Math.min(maxAllowedDx, bounds.width - w - x);
+    minAllowedDy = Math.max(minAllowedDy, -y);
+    maxAllowedDy = Math.min(maxAllowedDy, bounds.height - h - y);
+  }
+
+  let appliedDx = Math.max(minAllowedDx, Math.min(maxAllowedDx, dx));
+  let appliedDy = Math.max(minAllowedDy, Math.min(maxAllowedDy, dy));
+  if (snapGrid && snapGrid > 1) {
+    appliedDx = snapToCanvasGrid(appliedDx, snapGrid);
+    appliedDy = snapToCanvasGrid(appliedDy, snapGrid);
+    appliedDx = Math.max(minAllowedDx, Math.min(maxAllowedDx, appliedDx));
+    appliedDy = Math.max(minAllowedDy, Math.min(maxAllowedDy, appliedDy));
+  }
+
+  return seats.map((s) => {
+    if (!itemIds.has(s.id)) return s;
+    const dims = defaultCanvasItemSize(s.kind, s.orientation, s.landmarkType);
+    const w = s.w ?? dims.w;
+    const h = s.h ?? dims.h;
+    const nextX = Math.max(0, Math.min(bounds.width - w, Math.round((s.x ?? 0) + appliedDx)));
+    const nextY = Math.max(0, Math.min(bounds.height - h, Math.round((s.y ?? 0) + appliedDy)));
+    return syncItemPct({ ...s, x: nextX, y: nextY, w, h }, bounds.width, bounds.height);
+  });
+}
+
+/** Normalize any degree angle into 0..359. */
+export function normalizeRotation(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  const mod = Math.round(deg) % 360;
+  return mod < 0 ? mod + 360 : mod;
+}
+
+/** Resize a single canvas item (wall, desk, landmark, separator, etc.) clamped to safe bounds. */
+export function resizeCanvasItem(
+  seats: readonly BlueprintSeat[],
+  itemId: string,
+  width: number,
+  height: number,
+  bounds: { width: number; height: number },
+  snapGrid?: number,
+): BlueprintSeat[] {
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return [...seats];
+  return seats.map((s) => {
+    if (s.id !== itemId) return s;
+    const rawW = snapGrid && snapGrid > 1 ? snapToCanvasGrid(width, snapGrid) : Math.round(width);
+    const rawH = snapGrid && snapGrid > 1 ? snapToCanvasGrid(height, snapGrid) : Math.round(height);
+    const minW = s.kind === "seat" ? 64 : 20;
+    const minH = s.kind === "seat" ? 48 : 20;
+    const x = s.x ?? 0;
+    const y = s.y ?? 0;
+    const w = Math.max(minW, Math.min(bounds.width - x, Math.min(1200, rawW)));
+    const h = Math.max(minH, Math.min(bounds.height - y, Math.min(1200, rawH)));
+    return syncItemPct({ ...s, w, h }, bounds.width, bounds.height);
+  });
+}
+
+/** Resize a single canvas item by updating both (x, y) and (w, h) — used by all 4 corner handles. */
+export function resizeCanvasItemRect(
+  seats: readonly BlueprintSeat[],
+  itemId: string,
+  rect: { x: number; y: number; w: number; h: number },
+  bounds: { width: number; height: number },
+  snapGrid?: number,
+): BlueprintSeat[] {
+  if (
+    !Number.isFinite(rect.x) ||
+    !Number.isFinite(rect.y) ||
+    !Number.isFinite(rect.w) ||
+    !Number.isFinite(rect.h)
+  ) {
+    return [...seats];
+  }
+  return seats.map((s) => {
+    if (s.id !== itemId) return s;
+    const minW = s.kind === "seat" ? 64 : 20;
+    const minH = s.kind === "seat" ? 48 : 20;
+    const rawX = snapGrid && snapGrid > 1 ? snapToCanvasGrid(rect.x, snapGrid) : Math.round(rect.x);
+    const rawY = snapGrid && snapGrid > 1 ? snapToCanvasGrid(rect.y, snapGrid) : Math.round(rect.y);
+    const rawW = snapGrid && snapGrid > 1 ? snapToCanvasGrid(rect.w, snapGrid) : Math.round(rect.w);
+    const rawH = snapGrid && snapGrid > 1 ? snapToCanvasGrid(rect.h, snapGrid) : Math.round(rect.h);
+    const x = Math.max(0, Math.min(bounds.width - minW, rawX));
+    const y = Math.max(0, Math.min(bounds.height - minH, rawY));
+    const w = Math.max(minW, Math.min(bounds.width - x, Math.min(1200, rawW)));
+    const h = Math.max(minH, Math.min(bounds.height - y, Math.min(1200, rawH)));
+    return syncItemPct({ ...s, x, y, w, h }, bounds.width, bounds.height);
+  });
+}
+
+export type CanvasAlignAxis =
+  | "left"
+  | "right"
+  | "top"
+  | "bottom"
+  | "center-x"
+  | "center-y"
+  | "distribute-x"
+  | "distribute-y";
+
+/** Align or evenly distribute 2+ selected canvas items. */
+export function alignCanvasItems(
+  seats: readonly BlueprintSeat[],
+  itemIds: ReadonlySet<string>,
+  axis: CanvasAlignAxis,
+  bounds: { width: number; height: number },
+): BlueprintSeat[] {
+  const selected = seats.filter((s) => itemIds.has(s.id));
+  if (selected.length < 2) return [...seats];
+
+  const getBox = (s: BlueprintSeat) => {
+    const dims = defaultCanvasItemSize(s.kind, s.orientation, s.landmarkType);
+    return { id: s.id, x: s.x ?? 0, y: s.y ?? 0, w: s.w ?? dims.w, h: s.h ?? dims.h };
+  };
+  const boxes = selected.map(getBox);
+  const posById = new Map<string, { x: number; y: number }>();
+
+  if (axis === "left") {
+    const minX = Math.min(...boxes.map((b) => b.x));
+    for (const b of boxes) posById.set(b.id, { x: minX, y: b.y });
+  } else if (axis === "right") {
+    const maxRight = Math.max(...boxes.map((b) => b.x + b.w));
+    for (const b of boxes) posById.set(b.id, { x: Math.max(0, maxRight - b.w), y: b.y });
+  } else if (axis === "top") {
+    const minY = Math.min(...boxes.map((b) => b.y));
+    for (const b of boxes) posById.set(b.id, { x: b.x, y: minY });
+  } else if (axis === "bottom") {
+    const maxBottom = Math.max(...boxes.map((b) => b.y + b.h));
+    for (const b of boxes) posById.set(b.id, { x: b.x, y: Math.max(0, maxBottom - b.h) });
+  } else if (axis === "center-x") {
+    const avgCx = boxes.reduce((acc, b) => acc + b.x + b.w / 2, 0) / boxes.length;
+    for (const b of boxes) {
+      posById.set(b.id, { x: Math.max(0, Math.min(bounds.width - b.w, Math.round(avgCx - b.w / 2))), y: b.y });
+    }
+  } else if (axis === "center-y") {
+    const avgCy = boxes.reduce((acc, b) => acc + b.y + b.h / 2, 0) / boxes.length;
+    for (const b of boxes) {
+      posById.set(b.id, { x: b.x, y: Math.max(0, Math.min(bounds.height - b.h, Math.round(avgCy - b.h / 2))) });
+    }
+  } else if (axis === "distribute-x" && boxes.length >= 3) {
+    const sorted = [...boxes].sort((a, b) => a.x - b.x);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const totalW = sorted.reduce((acc, b) => acc + b.w, 0);
+    const span = last.x + last.w - first.x;
+    const gap = (span - totalW) / (sorted.length - 1);
+    let cursor = first.x;
+    for (const b of sorted) {
+      posById.set(b.id, { x: Math.max(0, Math.min(bounds.width - b.w, Math.round(cursor))), y: b.y });
+      cursor += b.w + gap;
+    }
+  } else if (axis === "distribute-y" && boxes.length >= 3) {
+    const sorted = [...boxes].sort((a, b) => a.y - b.y);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const totalH = sorted.reduce((acc, b) => acc + b.h, 0);
+    const span = last.y + last.h - first.y;
+    const gap = (span - totalH) / (sorted.length - 1);
+    let cursor = first.y;
+    for (const b of sorted) {
+      posById.set(b.id, { x: b.x, y: Math.max(0, Math.min(bounds.height - b.h, Math.round(cursor))) });
+      cursor += b.h + gap;
+    }
+  }
+
+  return seats.map((s) => {
+    const next = posById.get(s.id);
+    if (!next) return s;
+    return syncItemPct({ ...s, x: next.x, y: next.y }, bounds.width, bounds.height);
+  });
+}
+
+/** Duplicate 1 or more selected canvas items with fresh IDs and collision-free seat labels. */
+export function duplicateCanvasItems(
+  seats: readonly BlueprintSeat[],
+  itemIds: ReadonlySet<string>,
+  bounds: { width: number; height: number },
+  offset = 40,
+  seatPrefix?: string,
+  idSeed?: string,
+): { seats: BlueprintSeat[]; createdIds: string[] } {
+  const selected = seats.filter((s) => itemIds.has(s.id));
+  if (selected.length === 0) return { seats: [...seats], createdIds: [] };
+
+  const seed = idSeed ?? Date.now().toString(36);
+  const working: BlueprintSeat[] = [...seats];
+  const createdIds: string[] = [];
+
+  for (let i = 0; i < selected.length; i++) {
+    if (working.length >= MAX_SEATS_PER_LAB) break;
+    const src = selected[i];
+    const dims = defaultCanvasItemSize(src.kind, src.orientation, src.landmarkType);
+    const w = src.w ?? dims.w;
+    const h = src.h ?? dims.h;
+    const x = Math.max(0, Math.min(bounds.width - w, Math.round((src.x ?? 0) + offset)));
+    const y = Math.max(0, Math.min(bounds.height - h, Math.round((src.y ?? 0) + offset)));
+    const label =
+      src.kind === "seat"
+        ? nextUniqueSeatLabel(working, src.blocked ? "BUF-" : seatPrefix ?? "PC-")
+        : src.label;
+    const id = `${src.kind === "seat" ? "s" : "i"}-${seed}-${i + 1}`;
+    const copy = syncItemPct({ ...src, id, label, x, y, w, h }, bounds.width, bounds.height);
+    working.push(copy);
+    createdIds.push(id);
+  }
+
+  return { seats: working, createdIds };
+}
+
 /**
  * Resolve any colliding or out-of-bounds `(row, col)` coordinates when switching a lab from
  * freeform/floorplan mode back to grid mode, placing each item in its nearest open cell.
@@ -590,6 +1226,28 @@ export function checkSeatAssignableInBlueprints(
   return { ok: true };
 }
 
+function parseRotation(value: unknown): SeatRotation | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return undefined;
+  const norm = normalizeRotation(n);
+  return norm === 0 ? undefined : norm;
+}
+
+function parseLandmarkType(value: unknown): LandmarkType | undefined {
+  if (
+    value === "door" ||
+    value === "board" ||
+    value === "pillar" ||
+    value === "wall" ||
+    value === "proctor" ||
+    value === "zone"
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
 /** Validate and sanitize an untrusted array of lab blueprints before storing in kv. */
 export function validateLabBlueprints(
   input: unknown,
@@ -602,6 +1260,7 @@ export function validateLabBlueprints(
   }
 
   const seenLabNames = new Set<string>();
+  const seenLabIds = new Set<string>();
   const out: LabBlueprint[] = [];
 
   for (let i = 0; i < input.length; i++) {
@@ -618,13 +1277,34 @@ export function validateLabBlueprints(
     }
     seenLabNames.add(normName);
 
-    const id =
+    let id =
       typeof obj.id === "string" && obj.id.trim()
         ? obj.id.trim().slice(0, 64)
         : `lab-${i + 1}`;
-    const mode = obj.mode === "floorplan" ? "floorplan" : "grid";
+    if (seenLabIds.has(id)) id = `lab-${i + 1}-${seenLabIds.size + 1}`;
+    seenLabIds.add(id);
+    const mode: LabBlueprint["mode"] =
+      obj.mode === "canvas" ? "canvas" : obj.mode === "floorplan" ? "floorplan" : "grid";
     const rows = Math.max(1, Math.min(MAX_GRID_DIM, Math.round(Number(obj.rows) || 4)));
     const cols = Math.max(1, Math.min(MAX_GRID_DIM, Math.round(Number(obj.cols) || 6)));
+    const canvasWidth =
+      obj.canvasWidth !== undefined && Number.isFinite(Number(obj.canvasWidth))
+        ? Math.max(MIN_CANVAS_WIDTH, Math.min(MAX_CANVAS_WIDTH, Math.round(Number(obj.canvasWidth))))
+        : undefined;
+    const canvasHeight =
+      obj.canvasHeight !== undefined && Number.isFinite(Number(obj.canvasHeight))
+        ? Math.max(MIN_CANVAS_HEIGHT, Math.min(MAX_CANVAS_HEIGHT, Math.round(Number(obj.canvasHeight))))
+        : undefined;
+    const gridSize =
+      obj.gridSize !== undefined && Number.isFinite(Number(obj.gridSize))
+        ? Math.max(10, Math.min(80, Math.round(Number(obj.gridSize))))
+        : undefined;
+    const occupancyMode: LabOccupancyMode | undefined =
+      obj.occupancyMode === "individual"
+        ? "individual"
+        : obj.occupancyMode === "team"
+          ? "team"
+          : undefined;
     const seatPrefix =
       typeof obj.seatPrefix === "string" && obj.seatPrefix.trim()
         ? obj.seatPrefix.trim().slice(0, 16)
@@ -649,8 +1329,12 @@ export function validateLabBlueprints(
       };
     }
 
+    const effectiveCanvasW = canvasWidth ?? DEFAULT_CANVAS_WIDTH;
+    const effectiveCanvasH = canvasHeight ?? DEFAULT_CANVAS_HEIGHT;
+
     const seats: BlueprintSeat[] = [];
     const seenSeatLabels = new Set<string>();
+    const seenSeatIds = new Set<string>();
     const seenGridCells = new Set<string>();
     for (let sIdx = 0; sIdx < rawSeats.length; sIdx++) {
       const sRaw = rawSeats[sIdx];
@@ -660,7 +1344,7 @@ export function validateLabBlueprints(
       const rawLabel = typeof s.label === "string" ? s.label.trim().slice(0, 32) : "";
       const label =
         rawLabel ||
-        (kind === "separator" ? "Divider" : kind === "desk" ? "Desk" : "");
+        (kind === "separator" ? "Divider" : kind === "desk" ? "Desk" : kind === "landmark" ? "Zone" : "");
       if (!label) continue;
       const row = Math.max(0, Math.min(MAX_GRID_DIM - 1, Math.round(Number(s.row) || 0)));
       const col = Math.max(0, Math.min(MAX_GRID_DIM - 1, Math.round(Number(s.col) || 0)));
@@ -694,18 +1378,50 @@ export function validateLabBlueprints(
             ? "horizontal"
             : "vertical"
           : undefined;
+      const rotation = parseRotation(s.rotation);
+      const landmarkType = kind === "landmark" ? parseLandmarkType(s.landmarkType) : undefined;
+
+      const defaultDims = defaultCanvasItemSize(kind, orientation, landmarkType);
+      const w =
+        s.w !== undefined && Number.isFinite(Number(s.w))
+          ? Math.max(20, Math.min(effectiveCanvasW, Math.min(1200, Math.round(Number(s.w)))))
+          : undefined;
+      const h =
+        s.h !== undefined && Number.isFinite(Number(s.h))
+          ? Math.max(20, Math.min(effectiveCanvasH, Math.min(1200, Math.round(Number(s.h)))))
+          : undefined;
+      const effW = w ?? defaultDims.w;
+      const effH = h ?? defaultDims.h;
+      const x =
+        s.x !== undefined && Number.isFinite(Number(s.x))
+          ? Math.max(0, Math.min(effectiveCanvasW - effW, Math.round(Number(s.x))))
+          : undefined;
+      const y =
+        s.y !== undefined && Number.isFinite(Number(s.y))
+          ? Math.max(0, Math.min(effectiveCanvasH - effH, Math.round(Number(s.y))))
+          : undefined;
+
+      let seatId =
+        typeof s.id === "string" && s.id.trim()
+          ? s.id.trim().slice(0, 64)
+          : `seat-${sIdx + 1}`;
+      if (seenSeatIds.has(seatId)) seatId = `seat-${sIdx + 1}-${seenSeatIds.size + 1}`;
+      seenSeatIds.add(seatId);
 
       seats.push({
-        id:
-          typeof s.id === "string" && s.id.trim()
-            ? s.id.trim().slice(0, 64)
-            : `seat-${sIdx + 1}`,
+        id: seatId,
         label,
         kind,
         row,
         col,
         xPct,
         yPct,
+        ...(x !== undefined ? { x } : {}),
+        ...(y !== undefined ? { y } : {}),
+        ...(w !== undefined ? { w } : {}),
+        ...(h !== undefined ? { h } : {}),
+        ...(rotation !== undefined ? { rotation } : {}),
+        ...(landmarkType !== undefined ? { landmarkType } : {}),
         ...(seatCount !== undefined ? { seatCount } : {}),
         ...(blocked ? { blocked: true } : {}),
         ...(orientation ? { orientation } : {}),
@@ -718,6 +1434,10 @@ export function validateLabBlueprints(
       mode,
       rows,
       cols,
+      ...(canvasWidth !== undefined ? { canvasWidth } : {}),
+      ...(canvasHeight !== undefined ? { canvasHeight } : {}),
+      ...(gridSize !== undefined ? { gridSize } : {}),
+      ...(occupancyMode !== undefined ? { occupancyMode } : {}),
       ...(seatPrefix ? { seatPrefix } : {}),
       floorPlanDataUrl,
       seats,
@@ -777,10 +1497,40 @@ export function evaluateTeamSeatFit(
   team: SeatMapTeam,
   teamBySeatId: ReadonlyMap<string, SeatMapTeam>,
 ): TeamSeatFit {
+  if (lab.occupancyMode === "individual") {
+    return { memberCount: 1, pcChairs: getSeatChairCount(seat), adjacentFreeSlots: 0, status: "ok" };
+  }
   const memberCount = Math.max(1, Math.round(team.memberCount ?? 1));
   const pcChairs = getSeatChairCount(seat);
   if (pcChairs >= memberCount) {
     return { memberCount, pcChairs, adjacentFreeSlots: 0, status: "ok" };
+  }
+
+  if (lab.mode === "canvas") {
+    const sx = seat.x ?? 0;
+    const sy = seat.y ?? 0;
+    const sw = seat.w ?? defaultCanvasItemSize(seat.kind).w;
+    const sh = seat.h ?? defaultCanvasItemSize(seat.kind).h;
+    const scx = sx + sw / 2;
+    const scy = sy + sh / 2;
+    let adjacentFreeSlots = 0;
+    for (const s of lab.seats) {
+      if (s.id === seat.id) continue;
+      if (s.kind !== "seat" && s.kind !== "desk") continue;
+      if (s.kind === "seat" && teamBySeatId.has(s.id)) continue;
+      const dims = defaultCanvasItemSize(s.kind, s.orientation, s.landmarkType);
+      const ncx = (s.x ?? 0) + (s.w ?? dims.w) / 2;
+      const ncy = (s.y ?? 0) + (s.h ?? dims.h) / 2;
+      if (Math.abs(ncy - scy) <= 60 && Math.abs(ncx - scx) <= 160) {
+        adjacentFreeSlots += 1;
+      }
+    }
+    return {
+      memberCount,
+      pcChairs,
+      adjacentFreeSlots,
+      status: pcChairs + adjacentFreeSlots >= memberCount ? "adjacent" : "tight",
+    };
   }
 
   if (lab.mode !== "grid") {
@@ -875,8 +1625,8 @@ export function matchTeamsToBlueprint<T extends SeatMapTeam>(
 /**
  * Plan 1-click auto-placement of unseated teams into open, non-blocked physical PCs in a lab.
  * - When `options.spaced` is true, skips PCs immediately adjacent to already-occupied or planned PCs
- *   (same row, col ± 1 in grid mode; within 12% distance in floor-plan mode).
- * - When `options.respectTeamSize` is true (default when any team has `memberCount > 1`), places
+ *   (same row, col ± 1 in grid mode; within 160px in canvas mode; within 12% distance in floor-plan mode).
+ * - When `options.respectTeamSize` is true (default when any team has `memberCount > 1` in team mode), places
  *   larger teams (3 → 2 → 1 members) first into PCs with `seatCount >= memberCount` and ensures
  *   enough side-by-side spacing when `spaced` is enabled so teammates always sit next to each other.
  */
@@ -891,6 +1641,15 @@ export function planAutoFillSeats(
   const emptySeats = activeSeats
     .filter((s) => s.kind === "seat" && !s.blocked && !teamBySeatId.has(s.id))
     .sort((a, b) => {
+      if (lab.mode === "canvas") {
+        const ay = a.y ?? (a.yPct / 100) * (lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT);
+        const by = b.y ?? (b.yPct / 100) * (lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT);
+        const ax = a.x ?? (a.xPct / 100) * (lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH);
+        const bx = b.x ?? (b.xPct / 100) * (lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH);
+        const bandA = Math.floor(ay / 48);
+        const bandB = Math.floor(by / 48);
+        return bandA !== bandB ? bandA - bandB : ax - bx;
+      }
       if (lab.mode === "floorplan") {
         const bandA = Math.floor(a.yPct / 5);
         const bandB = Math.floor(b.yPct / 5);
@@ -901,7 +1660,8 @@ export function planAutoFillSeats(
 
   if (unseatedTeams.length === 0 || emptySeats.length === 0) return [];
 
-  const hasVariedSizes = unseatedTeams.some((t) => (t.memberCount ?? 1) > 1);
+  const isIndividual = lab.occupancyMode === "individual";
+  const hasVariedSizes = !isIndividual && unseatedTeams.some((t) => (t.memberCount ?? 1) > 1);
   const respectTeamSize = options?.respectTeamSize ?? hasVariedSizes;
 
   const sortedTeams = [...unseatedTeams].sort((a, b) => {
@@ -916,7 +1676,7 @@ export function planAutoFillSeats(
     .filter((s) => s.kind === "seat" && teamBySeatId.has(s.id))
     .map((seat) => {
       const t = teamBySeatId.get(seat.id);
-      const members = Math.max(1, t?.memberCount ?? 1);
+      const members = isIndividual ? 1 : Math.max(1, t?.memberCount ?? 1);
       const overflow = Math.max(0, members - getSeatChairCount(seat));
       return { seat, extraReach: overflow };
     });
@@ -928,6 +1688,13 @@ export function planAutoFillSeats(
     if (!options?.spaced) return false;
     const candOverflow = Math.max(0, teamMembers - getSeatChairCount(candidate));
     return taken.some(({ seat: other, extraReach }) => {
+      if (lab.mode === "canvas") {
+        const ox = other.x ?? (other.xPct / 100) * (lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH);
+        const oy = other.y ?? (other.yPct / 100) * (lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT);
+        const cx = candidate.x ?? (candidate.xPct / 100) * (lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH);
+        const cy = candidate.y ?? (candidate.yPct / 100) * (lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT);
+        return Math.hypot(ox - cx, oy - cy) < 160;
+      }
       if (lab.mode === "grid") {
         if (other.row !== candidate.row) return false;
         const minGap = 1 + Math.max(candOverflow, extraReach);
@@ -938,7 +1705,7 @@ export function planAutoFillSeats(
   };
 
   for (const team of sortedTeams) {
-    const members = Math.max(1, team.memberCount ?? 1);
+    const members = isIndividual ? 1 : Math.max(1, team.memberCount ?? 1);
     const available = emptySeats.filter(
       (s) => !usedSeatIds.has(s.id) && !isSeatTooClose(s, members),
     );
@@ -952,6 +1719,11 @@ export function planAutoFillSeats(
         directFits.sort((a, b) => {
           const chairDiff = getSeatChairCount(a) - getSeatChairCount(b);
           if (chairDiff !== 0) return chairDiff;
+          if (lab.mode === "canvas") {
+            const ay = a.y ?? 0;
+            const by = b.y ?? 0;
+            return Math.floor(ay / 48) !== Math.floor(by / 48) ? ay - by : (a.x ?? 0) - (b.x ?? 0);
+          }
           return a.row !== b.row ? a.row - b.row : a.col - b.col;
         });
         picked = directFits[0];
@@ -1140,7 +1912,7 @@ export function buildDefaultTemplateBlueprints(labName = "Lab 1"): LabBlueprint[
   const cleanName = labName.trim().slice(0, 60) || "Lab 1";
   const prefix = `${extractLabCode(cleanName)}-`;
   return [
-    {
+    ensureCanvasLab({
       id: "lab-1",
       name: cleanName,
       mode: "grid",
@@ -1149,7 +1921,7 @@ export function buildDefaultTemplateBlueprints(labName = "Lab 1"): LabBlueprint[
       seatPrefix: prefix,
       floorPlanDataUrl: null,
       seats: generateGridSeats(4, 6, prefix),
-    },
+    }),
   ];
 }
 
