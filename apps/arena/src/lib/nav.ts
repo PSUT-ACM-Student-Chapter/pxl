@@ -129,6 +129,7 @@ export function navGroups(v: Viewer): NavGroup[] {
       ? [{ href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" }]
       : []),
     ...(v.signedIn && featOn(v, "todo") ? [{ href: "/todo", label: "To-do list", hint: "your study list: blocks per exam, tasks, notes and links" }] : []),
+    { href: "/screensaver", label: "Screensaver", hint: "PXL, cats, Panda Bo, and retro CRT modes" },
   ];
 
   const groups: NavGroup[] = [
@@ -137,7 +138,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(competeItems.length
       ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/teams", ...(v.features?.icpc === true && !v.icpcStaff ? ["/icpc"] : [])], items: competeItems }]
       : []),
-    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/wrapped"], items: communityItems }] : []),
+    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/wrapped", "/screensaver"], items: communityItems }] : []),
   ];
   return groups;
 }

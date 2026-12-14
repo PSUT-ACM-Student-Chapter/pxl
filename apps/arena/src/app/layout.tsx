@@ -19,6 +19,7 @@ import { NotificationBell } from "@/components/nav/NotificationBell";
 import { CatCompanions, CatFooterButton } from "@/components/CatCompanions";
 import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
+import { IdleScreensaverProvider } from "@/components/screensaver/IdleScreensaverProvider";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { StaleActionGuard } from "@/components/StaleActionGuard";
 import { TestModeBanner } from "@/components/TestModeBanner";
@@ -473,6 +474,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               Reviews ↗
             </a>
             <span aria-hidden>·</span>
+            <Link href="/screensaver" className="hover:text-paper hover:underline">
+              Screensaver
+            </Link>
+            <span aria-hidden>·</span>
             <Link href="/privacy" className="hover:text-paper hover:underline">
               Privacy
             </Link>
@@ -510,6 +515,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           />
           {!isContestLockedForUser && <CommandPalette pages={searchEntries(viewer)} />}
           {!contestLockdown && <LookFx look={look.look} on={look.on} />}
+          {!contestLockdown && <IdleScreensaverProvider />}
           {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
           {!contestLockdown && member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
           {!contestLockdown && <CatCompanions />}

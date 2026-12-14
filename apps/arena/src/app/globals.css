@@ -1012,3 +1012,7 @@ summary.chip::-webkit-details-marker {
 }
 
 
+@keyframes pxl-screensaver-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
