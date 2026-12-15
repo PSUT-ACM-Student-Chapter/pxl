@@ -59,6 +59,7 @@ export type InitialFormData = {
   maxUsers?: number | null;
   allowUserCapOverflow?: boolean;
   closesAt: string; // Amman datetime-local string or ""
+  autoCreateTeamsOnClose?: boolean;
   confirmationMessage: string;
   deadlineNudge?: DeadlineNudgeConfig;
   schema: FormSchema;
@@ -156,6 +157,9 @@ export function FormBuilder({
     Boolean(initial.allowUserCapOverflow),
   );
   const [closesAt, setClosesAt] = useState(initial.closesAt);
+  const [autoCreateTeamsOnClose, setAutoCreateTeamsOnClose] = useState<boolean>(
+    Boolean(initial.autoCreateTeamsOnClose),
+  );
   const [nudgeEnabled, setNudgeEnabled] = useState<boolean>(
     initial.deadlineNudge?.enabled ?? Boolean(initial.closesAt),
   );
@@ -638,6 +642,7 @@ export function FormBuilder({
         maxUsers: parsedMaxUsers,
         allowUserCapOverflow: parsedMaxUsers !== null ? allowUserCapOverflow : false,
         closesAt: closesAt || undefined,
+        autoCreateTeamsOnClose,
         confirmationMessage,
         notifyMembers,
         forceEmail,
@@ -1397,6 +1402,27 @@ export function FormBuilder({
                     Shown prominently to students with a live countdown on the form and directory.
                   </p>
                 </div>
+
+                <label className="flex cursor-pointer items-start gap-2.5 border-2 border-line/25 bg-panel p-3.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={autoCreateTeamsOnClose}
+                    onChange={(e) => {
+                      setAutoCreateTeamsOnClose(e.target.checked);
+                      markDirty();
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-[var(--color-acm)]"
+                  />
+                  <span>
+                    <strong className="text-title">Auto-create Arena Teams on close</strong>
+                    <span className="block text-xs text-ink/75">
+                      When this form closes (manually or at the deadline), automatically create{" "}
+                      <code className="font-mono">/teams</code> rosters for multi-member responses (2+ members) and
+                      locked Connect teams. Solo responses are skipped; non-Arena teammates appear as external entries
+                      and auto-link when they sign in.
+                    </span>
+                  </span>
+                </label>
 
                 {closesAt && (
                   <div className="space-y-3 border-2 border-line/25 bg-panel p-3.5">

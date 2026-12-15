@@ -39,7 +39,8 @@ export default async function JoinTeamPage({
   }
 
   const alreadyMember = Boolean(user && team.members.some((m) => m.userId === user.id));
-  const isFull = team.members.length >= team.maxSize;
+  const totalMembers = team.members.length + team.externalMembers.length;
+  const isFull = totalMembers >= team.maxSize;
   const showRosterPreview =
     team.visibility === "public" || alreadyMember || (Boolean(user) && !isFull && !team.archivedAt);
 
@@ -57,7 +58,7 @@ export default async function JoinTeamPage({
               </span>
             )}
             <span className="border-2 border-line bg-panel px-2 py-0.5 font-pixel text-[9px] text-ink">
-              {team.members.length}/{team.maxSize} MEMBERS
+              {totalMembers}/{team.maxSize} MEMBERS
             </span>
           </div>
 
@@ -75,6 +76,19 @@ export default async function JoinTeamPage({
                     {m.role === "captain" && <span title="Captain">★</span>}
                     <span className="font-medium">{m.name}</span>
                     {m.cfHandle && <span className="font-mono text-acm-dark">@{m.cfHandle}</span>}
+                  </span>
+                ))}
+                {team.externalMembers.map((m) => (
+                  <span
+                    key={`ext:${m.id}`}
+                    className="inline-flex items-center gap-1 border-2 border-dashed border-line/70 bg-panel/70 px-2 py-0.5 text-xs text-ink/85"
+                  >
+                    {m.role === "captain" && <span title="Captain">★</span>}
+                    <span className="font-medium">{m.name}</span>
+                    {m.cfHandle && <span className="font-mono text-acm-dark">@{m.cfHandle}</span>}
+                    <span className="border border-line/50 bg-surface px-1 py-px font-pixel text-[7px] text-ink/75">
+                      EXT
+                    </span>
                   </span>
                 ))}
               </div>

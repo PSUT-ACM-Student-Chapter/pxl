@@ -147,21 +147,32 @@ export default async function TeamsManagePage({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line/15">
-                      {team.members.map((m) => (
-                        <tr key={`${team.slug}-${m.email}`}>
+                      {team.members.map((m, idx) => (
+                        <tr key={`${team.slug}-${m.email || m.name}-${idx}`}>
                           <td className="py-1.5 pr-3 font-pixel text-[8px]">
                             {m.role === "captain" ? "★ CAPTAIN" : "MEMBER"}
                           </td>
-                          <td className="py-1.5 pr-3 font-medium">{m.name}</td>
+                          <td className="py-1.5 pr-3 font-medium">
+                            {m.name}
+                            {m.isExternal && (
+                              <span className="ml-1.5 border border-line/60 bg-panel px-1 py-px font-pixel text-[7px] text-ink/75">
+                                EXT
+                              </span>
+                            )}
+                          </td>
                           <td className="py-1.5 pr-3 font-mono font-semibold text-title">
                             {m.studentId ?? extractStudentIdFromEmail(m.email) ?? "—"}
                           </td>
-                          <td className="py-1.5 pr-3 font-mono">{m.email}</td>
+                          <td className="py-1.5 pr-3 font-mono">{m.email || "—"}</td>
                           <td className="py-1.5 pr-3 font-mono">
                             {m.cfHandle ? (
-                              <Link href={`/u/${encodeURIComponent(m.cfHandle)}`} className="text-acm-dark hover:underline">
-                                {m.cfHandle}
-                              </Link>
+                              m.isExternal ? (
+                                <span>{m.cfHandle}</span>
+                              ) : (
+                                <Link href={`/u/${encodeURIComponent(m.cfHandle)}`} className="text-acm-dark hover:underline">
+                                  {m.cfHandle}
+                                </Link>
+                              )
                             ) : (
                               "—"
                             )}

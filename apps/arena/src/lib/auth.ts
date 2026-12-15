@@ -185,9 +185,16 @@ export async function admit(emailRaw: string, name: string) {
     if (Object.keys(patch).length > 0) {
       await db.update(users).set(patch).where(eq(users.id, existing.id));
     }
+    const resolvedUser = Object.keys(patch).length > 0 ? { ...existing, ...patch } : existing;
+    const { claimExternalTeamMemberships } = await import("./teams");
+    await claimExternalTeamMemberships({
+      id: resolvedUser.id,
+      email: resolvedUser.email,
+      studentId: resolvedUser.studentId,
+    }).catch((e) => console.error("[auth] claimExternalTeamMemberships failed", e));
     return {
       ok: true as const,
-      user: Object.keys(patch).length > 0 ? { ...existing, ...patch } : existing,
+      user: resolvedUser,
       isNew: false as const,
     };
   }
@@ -203,5 +210,11 @@ export async function admit(emailRaw: string, name: string) {
       isAdmin: isBootstrapAdmin,
     })
     .returning();
+  const { claimExternalTeamMemberships } = await import("./teams");
+  await claimExternalTeamMemberships({
+    id: created.id,
+    email: created.email,
+    studentId: created.studentId,
+  }).catch((e) => console.error("[auth] claimExternalTeamMemberships failed", e));
   return { ok: true as const, user: created, isNew: true as const };
 }

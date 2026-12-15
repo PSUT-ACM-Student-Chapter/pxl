@@ -42,6 +42,7 @@ export default async function EditFormPage({ params }: { params: Promise<{ slug:
         maxUsers: form.maxUsers,
         allowUserCapOverflow: form.allowUserCapOverflow,
         closesAt: form.closesAt ? toAmmanInput(form.closesAt) : "",
+        autoCreateTeamsOnClose: form.autoCreateTeamsOnClose,
         confirmationMessage: form.confirmationMessage ?? "",
         deadlineNudge: nudgeRule
           ? {

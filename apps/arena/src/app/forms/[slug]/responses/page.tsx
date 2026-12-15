@@ -30,10 +30,13 @@ import {
 } from "@/lib/forms";
 import { getNotifyConfig } from "@/lib/notify";
 import { checkFeature } from "@/lib/policy";
+import { isTeamStructuredForm } from "@/lib/form-auto-teams";
+import { countSyncedArenaTeamsForForm } from "@/lib/form-auto-teams-server";
 import { dayKey } from "@/lib/scoring";
 import { setFormStatusAction } from "../../actions";
 import { ConfirmActionButton, CopyShareButton } from "../../_components/CopyShareButton";
 import { ResponsesView } from "../../_components/ResponsesView";
+import { SyncArenaTeamsBar } from "../../_components/SyncArenaTeamsBar";
 
 export const metadata = {
   title: "Form Responses · PXL Arena",
@@ -59,19 +62,21 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     ? (nudgesPolicy.message || formsPolicy.message || "Form connection nudges are currently in read-only mode by policy.")
     : null;
 
-  const [responses, engagements, teamSeekers, nudgeCtx, formedTeams, notifyCfg, nowMs] = await Promise.all([
-    listFormResponses(form.id),
-    listFormEngagements(form.id),
-    form.schema.teamFinder?.enabled
-      ? listTeamSeekers(form.id, { includeTeammateContacts: true, schema: form.schema })
-      : Promise.resolve([]),
-    nudgesVisible
-      ? listFormNudgeContext(form.id)
-      : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),
-    listFormTeams(form.id),
-    nudgesVisible ? getNotifyConfig() : Promise.resolve({ discordInviteUrl: null }),
-    serverNow(),
-  ]);
+  const [responses, engagements, teamSeekers, nudgeCtx, formedTeams, notifyCfg, syncedTeamsCount, nowMs] =
+    await Promise.all([
+      listFormResponses(form.id),
+      listFormEngagements(form.id),
+      form.schema.teamFinder?.enabled
+        ? listTeamSeekers(form.id, { includeTeammateContacts: true, schema: form.schema })
+        : Promise.resolve([]),
+      nudgesVisible
+        ? listFormNudgeContext(form.id)
+        : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),
+      listFormTeams(form.id),
+      nudgesVisible ? getNotifyConfig() : Promise.resolve({ discordInviteUrl: null }),
+      teamsPolicy.visible ? countSyncedArenaTeamsForForm(form.id) : Promise.resolve(0),
+      serverNow(),
+    ]);
   const now = new Date(nowMs);
   const accepting = formAcceptingState(form, { responseCount, userCount }, now);
   const cat = FORM_CATEGORIES[form.category];
@@ -348,11 +353,27 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
                 action={setFormStatusAction}
                 fields={{ id: form.id, status: "closed" }}
                 label="CLOSE FORM"
-                confirmText={`Close "${form.title}"? Students will no longer be able to submit responses.`}
+                confirmText={
+                  form.autoCreateTeamsOnClose
+                    ? `Close "${form.title}"? Students will no longer be able to submit responses, and Arena Teams (/teams) will be created automatically for multi-member teams.`
+                    : `Close "${form.title}"? Students will no longer be able to submit responses.`
+                }
               />
             )}
           </div>
         </div>
+
+        {teamsPolicy.visible &&
+          (form.status === "closed" || (!accepting.open && accepting.reason === "expired")) &&
+          (isTeamStructuredForm(form.schema) || formedTeams.length > 0 || syncedTeamsCount > 0) && (
+            <SyncArenaTeamsBar
+              formId={form.id}
+              formTitle={form.title}
+              syncedTeamsCount={syncedTeamsCount}
+              autoCreateEnabled={form.autoCreateTeamsOnClose}
+              teamsWritable={teamsPolicy.writable}
+            />
+          )}
       </div>
 
       <ResponsesView

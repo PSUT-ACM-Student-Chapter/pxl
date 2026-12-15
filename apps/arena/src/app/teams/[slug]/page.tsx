@@ -8,10 +8,16 @@ import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { checkFeature } from "@/lib/policy";
 import { canManageTeamCoaching, listCoachesForTeam } from "@/lib/team-coaching";
-import { getTeamDetail, listActiveMembersForInvite, type FullTeamMember } from "@/lib/teams";
+import {
+  getTeamDetail,
+  listActiveMembersForInvite,
+  type FullExternalTeamMember,
+  type FullTeamMember,
+} from "@/lib/teams";
 import {
   archiveIdeRoomAction,
   cancelInviteAction,
+  removeExternalMemberAction,
   setJoinCodeAction,
   setTeamArchivedAction,
 } from "../actions";
@@ -46,7 +52,8 @@ export default async function TeamDetailPage({
   ]);
 
   const joinUrl = team.joinCode ? `${origin}/teams/join/${team.joinCode}` : "";
-  const isFull = team.members.length >= team.maxSize;
+  const totalMembers = team.members.length + team.externalMembers.length;
+  const isFull = totalMembers >= team.maxSize;
   const isAssignedCoach = Boolean(user && assignedCoaches.some((c) => c.coachId === user.id));
   const canOpenCoaching = Boolean(team.viewerRole || isAssignedCoach || isTeamCoachingManager);
   const canCreateRoom = Boolean(
@@ -98,7 +105,7 @@ export default async function TeamDetailPage({
               isFull ? "bg-phosphor text-console" : "bg-panel text-ink"
             }`}
           >
-            {team.members.length}/{team.maxSize} MEMBERS
+            {totalMembers}/{team.maxSize} MEMBERS
           </span>
           {canOpenCoaching && (
             <Link
@@ -119,7 +126,7 @@ export default async function TeamDetailPage({
       {!(gate.access === "full") && <FeatureReadOnlyBanner title="Teams" decision={gate} />}
 
       {/* Roster */}
-      <Window title={`TEAM ROSTER (${team.members.length}/${team.maxSize})`}>
+      <Window title={`TEAM ROSTER (${totalMembers}/${team.maxSize})`}>
         {team.canSeePrivate && (
           <p className="mb-3 font-term text-base text-ink/80">
             Student IDs are automatically extracted from each member&apos;s PSUT email. Private roster details are visible only to team members and managers.
@@ -209,9 +216,80 @@ export default async function TeamDetailPage({
                   </tr>
                 );
               })}
+              {team.externalMembers.map((m) => {
+                const full = team.canSeePrivate ? (m as FullExternalTeamMember) : null;
+                return (
+                  <tr key={`ext:${m.id}`} className="align-top bg-panel/35">
+                    <td className="py-2.5 pr-3 font-medium text-ink">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{m.name}</span>
+                        <span
+                          title="Not signed up on PXL Arena yet — automatically links when they sign in with their PSUT email."
+                          className="border border-dashed border-line/70 bg-surface px-1.5 py-0.5 font-pixel text-[7px] text-ink/75"
+                        >
+                          EXTERNAL
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <span
+                        className={`inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] ${
+                          m.role === "captain" ? "bg-amber text-console" : "bg-panel text-ink"
+                        }`}
+                      >
+                        {m.role === "captain" ? "★ CAPTAIN" : "MEMBER"}
+                      </span>
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono text-xs whitespace-nowrap">
+                      {m.cfHandle ? (
+                        <span className="inline-flex items-center">
+                          <span>{m.cfHandle}</span>
+                          <CopyTextButton value={m.cfHandle} label="Copy handle" />
+                        </span>
+                      ) : (
+                        <span className="text-ink/50">—</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono text-xs text-ink/50">—</td>
+                    <td className="py-2.5 pr-3 font-mono text-xs text-ink/50">—</td>
+                    {full && (
+                      <>
+                        <td className="py-2.5 pr-3 font-mono text-xs font-semibold text-title">
+                          {full.studentId ?? <span className="font-normal text-ink/50">—</span>}
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono text-xs text-ink/85">
+                          {full.email ?? <span className="text-ink/50">—</span>}
+                        </td>
+                        <td className="py-2.5 pr-3 text-xs text-ink/50">not on Arena</td>
+                      </>
+                    )}
+                    {team.canManage && (gate.access === "full") && (
+                      <td className="py-2.5">
+                        <form action={removeExternalMemberAction}>
+                          <input type="hidden" name="teamId" value={team.id} />
+                          <input type="hidden" name="externalMemberId" value={m.id} />
+                          <ConfirmButton
+                            message={`Remove ${m.name} (external) from ${team.name}?`}
+                            danger
+                            className="border-2 border-line bg-surface px-2 py-0.5 font-pixel text-[8px] text-signal hover:bg-rose/10"
+                          >
+                            REMOVE
+                          </ConfirmButton>
+                        </form>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+
+        {team.externalMembers.length > 0 && (
+          <p className="mt-3 font-term text-sm text-ink/70">
+            External teammates don&apos;t have a PXL Arena account yet — they&apos;ll automatically link to this team once they sign in with their matching email or PSUT student ID.
+          </p>
+        )}
 
         {team.viewerRole && (gate.access === "full") && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t-2 border-line/25 pt-3">

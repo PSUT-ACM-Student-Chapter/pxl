@@ -25,6 +25,7 @@ import { ConnectNudgePanel, type SerializedFormNudge, type SerializedFormTeam } 
 import { ConfirmActionButton } from "./CopyShareButton";
 import { hasParticipantInsights, ParticipantInsightsCard } from "./ParticipantInsightsCard";
 import { EngagementPanel, type SerializedEngagement } from "./EngagementPanel";
+import { ResponseEditPanel } from "./ResponseEditPanel";
 
 export type SerializedResponse = {
   id: string;
@@ -148,6 +149,8 @@ export function ResponsesView({
   const [velocityMetric, setVelocityMetric] = useState<"users" | "responses">(
     analytics.hasTeamStructure ? "users" : "responses",
   );
+  const [editingResponseId, setEditingResponseId] = useState<string | null>(null);
+  const [savedResponseId, setSavedResponseId] = useState<string | null>(null);
 
   const openedTotal = engagements.length;
   const startedUnfinished = engagements.filter((e) => e.stage === "started").length;
@@ -256,8 +259,10 @@ export function ResponsesView({
     if (tab !== "table" && tab !== "individual") setTab("table");
   }
 
-  function openIndividualAt(filteredIndex: number) {
+  function openIndividualAt(filteredIndex: number, editResponseId?: string) {
     setIndIdx(filteredIndex);
+    setEditingResponseId(editResponseId ?? null);
+    setSavedResponseId(null);
     setTab("individual");
   }
 
@@ -1165,13 +1170,25 @@ export function ResponsesView({
                               className={hasConflict ? "bg-signal/10 hover:bg-signal/15" : "hover:bg-sky/20"}
                             >
                               <td className="whitespace-nowrap px-3 py-2">
-                                <button
-                                  type="button"
-                                  onClick={() => openIndividualAt(globalIdx)}
-                                  className="border border-line bg-panel px-2 py-0.5 font-pixel text-[7px] text-ink hover:bg-sky/40"
-                                >
-                                  OPEN
-                                </button>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => openIndividualAt(globalIdx)}
+                                    className="border border-line bg-panel px-2 py-0.5 font-pixel text-[7px] text-ink hover:bg-sky/40"
+                                  >
+                                    OPEN
+                                  </button>
+                                  {!r.lockedTeam && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openIndividualAt(globalIdx, r.id)}
+                                      className="border border-line bg-surface px-2 py-0.5 font-pixel text-[7px] text-title hover:bg-amber/40"
+                                      title="Edit this form entry"
+                                    >
+                                      ✎ EDIT
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td className="whitespace-nowrap px-3 py-2 text-ink/75">{r.submittedLabel}</td>
                               <td className="whitespace-nowrap px-3 py-2 font-medium">
@@ -1250,7 +1267,11 @@ export function ResponsesView({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setIndIdx((i) => Math.max(0, i - 1))}
+                            onClick={() => {
+                              setEditingResponseId(null);
+                              setSavedResponseId(null);
+                              setIndIdx((i) => Math.max(0, i - 1));
+                            }}
                             disabled={safeIndIdx === 0}
                             className="chip !min-h-7 text-xs"
                           >
@@ -1261,7 +1282,11 @@ export function ResponsesView({
                           </span>
                           <button
                             type="button"
-                            onClick={() => setIndIdx((i) => Math.min(filtered.length - 1, i + 1))}
+                            onClick={() => {
+                              setEditingResponseId(null);
+                              setSavedResponseId(null);
+                              setIndIdx((i) => Math.min(filtered.length - 1, i + 1));
+                            }}
                             disabled={safeIndIdx >= filtered.length - 1}
                             className="chip !min-h-7 text-xs"
                           >
@@ -1292,13 +1317,25 @@ export function ResponsesView({
                               </button>
                             )
                           ) : (
-                            <ConfirmActionButton
-                              action={deleteResponseAction}
-                              fields={{ responseId: currentInd.id, slug }}
-                              label="DELETE RESPONSE"
-                              confirmText="Delete this response permanently?"
-                              danger
-                            />
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSavedResponseId(null);
+                                  setEditingResponseId((cur) => (cur === currentInd.id ? null : currentInd.id));
+                                }}
+                                className="chip !min-h-7 text-xs"
+                              >
+                                {editingResponseId === currentInd.id ? "✕ CLOSE EDITOR" : "✎ EDIT ENTRY"}
+                              </button>
+                              <ConfirmActionButton
+                                action={deleteResponseAction}
+                                fields={{ responseId: currentInd.id, slug }}
+                                label="DELETE RESPONSE"
+                                confirmText="Delete this response permanently?"
+                                danger
+                              />
+                            </>
                           )}
                         </div>
                       </div>
@@ -1335,6 +1372,12 @@ export function ResponsesView({
                           <span className="text-ink/70">{currentInd.submittedLabel}</span>
                         </div>
 
+                        {savedResponseId === currentInd.id && editingResponseId !== currentInd.id && (
+                          <p role="status" className="mt-3 border-2 border-acm bg-panel px-3 py-1.5 text-xs text-title">
+                            Response entry updated.
+                          </p>
+                        )}
+
                         {conflicts.length > 0 && (
                           <div className="mt-3 border border-signal bg-signal/10 px-3 py-2 text-xs text-signal">
                             <strong>⚠ Flagged:</strong> {conflicts.join(" · ")}
@@ -1355,18 +1398,35 @@ export function ResponsesView({
                           </div>
                         )}
 
-                        <dl className="mt-4 grid gap-3 sm:grid-cols-2">
-                          {questions.map((q) => {
-                            const val = formatAnswerValue(currentInd.answers[q.id]);
-                            if (!val) return null;
-                            return (
-                              <div key={q.id} className="border border-ink/15 bg-panel/35 p-3 text-xs">
-                                <dt className="font-semibold text-ink/70">{q.label}</dt>
-                                <dd className="mt-1 whitespace-pre-line text-sm text-ink">{val}</dd>
-                              </div>
-                            );
-                          })}
-                        </dl>
+                        {editingResponseId === currentInd.id && !currentInd.lockedTeam ? (
+                          <ResponseEditPanel
+                            key={currentInd.id}
+                            responseId={currentInd.id}
+                            questions={questions}
+                            initialAnswers={currentInd.answers}
+                            isLinkedAccount={Boolean(currentInd.userId)}
+                            initialRespondentName={currentInd.accountName}
+                            initialRespondentEmail={currentInd.accountEmail}
+                            onCancel={() => setEditingResponseId(null)}
+                            onSaved={() => {
+                              setEditingResponseId(null);
+                              setSavedResponseId(currentInd.id);
+                            }}
+                          />
+                        ) : (
+                          <dl className="mt-4 grid gap-3 sm:grid-cols-2">
+                            {questions.map((q) => {
+                              const val = formatAnswerValue(currentInd.answers[q.id]);
+                              if (!val) return null;
+                              return (
+                                <div key={q.id} className="border border-ink/15 bg-panel/35 p-3 text-xs">
+                                  <dt className="font-semibold text-ink/70">{q.label}</dt>
+                                  <dd className="mt-1 whitespace-pre-line text-sm text-ink">{val}</dd>
+                                </div>
+                              );
+                            })}
+                          </dl>
+                        )}
                       </div>
                     </>
                   );
