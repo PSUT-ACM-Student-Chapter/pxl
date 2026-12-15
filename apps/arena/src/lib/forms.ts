@@ -20,6 +20,17 @@ import {
   users,
 } from "@/db";
 import { requireUser, type User } from "./auth";
+import { createPartySizeCounter } from "./form-analytics";
+import {
+  buildCapacityTransitionNotice,
+  evaluateFormAcceptingState,
+  type AcceptingState,
+  type CapacityTransition,
+  type CapacityTransitionTrigger,
+  type FormCapacityConfig,
+  type FormCapacityCounts,
+  type FullReason,
+} from "./form-capacity";
 import {
   deriveTeamFinderStatusFromMode,
   emailQuestionIds,
@@ -41,6 +52,7 @@ import {
 } from "./form-schema";
 import { detectFormTeamFieldMap } from "./form-teams-projection";
 import { formTrashCutoff } from "./form-trash";
+import { notifyMany } from "./notify";
 import { policyForUser } from "./policy";
 
 // Server-side queries and permissions for custom event / registration forms.
@@ -69,24 +81,126 @@ export async function requireFormManager() {
   return user;
 }
 
-export type AcceptingState =
-  | { open: true }
-  | { open: false; reason: "draft" | "closed" | "expired" | "full" };
+export type { AcceptingState, FormCapacityCounts, FullReason };
 
 export function formAcceptingState(
-  form: Pick<FormRow, "status" | "closesAt" | "maxResponses">,
-  responseCount: number,
+  form: FormCapacityConfig,
+  counts: number | FormCapacityCounts,
   now = new Date(),
 ): AcceptingState {
-  if (form.status === "draft") return { open: false, reason: "draft" };
-  if (form.status === "closed") return { open: false, reason: "closed" };
-  if (form.closesAt && form.closesAt <= now) return { open: false, reason: "expired" };
-  if (form.maxResponses != null && responseCount >= form.maxResponses) return { open: false, reason: "full" };
-  return { open: true };
+  return evaluateFormAcceptingState(form, counts, now);
+}
+
+/**
+ * Notify all active admins, committee members, and the form's creator when a form
+ * automatically becomes full or reopens after a response is removed/shrunk.
+ */
+export async function notifyFormCapacityTransition(input: {
+  transition: CapacityTransition;
+  trigger: CapacityTransitionTrigger;
+  form: {
+    id: string;
+    slug: string;
+    title: string;
+    createdBy: string | null;
+    maxResponses: number | null;
+    maxUsers: number | null;
+  };
+  afterCounts: FormCapacityCounts;
+  fullBy?: FullReason;
+  actorId?: string | null;
+}) {
+  const { transition, trigger, form, afterCounts, fullBy, actorId } = input;
+  const recipientWhere = form.createdBy
+    ? and(
+        eq(users.banned, false),
+        isNull(users.testExpiresAt),
+        or(eq(users.isAdmin, true), eq(users.isCommittee, true), eq(users.id, form.createdBy)),
+      )
+    : and(
+        eq(users.banned, false),
+        isNull(users.testExpiresAt),
+        or(eq(users.isAdmin, true), eq(users.isCommittee, true)),
+      );
+  const rows = await db.select({ id: users.id }).from(users).where(recipientWhere);
+  const ids =
+    trigger === "delete_manager" && actorId
+      ? rows.map((r) => r.id).filter((id) => id !== actorId)
+      : rows.map((r) => r.id);
+  if (ids.length === 0) return;
+
+  const { title, body } = buildCapacityTransitionNotice({
+    transition,
+    trigger,
+    formTitle: form.title,
+    maxResponses: form.maxResponses,
+    maxUsers: form.maxUsers,
+    afterCounts,
+    fullBy,
+  });
+
+  await notifyMany(ids, {
+    category: "admin_ops",
+    title,
+    body,
+    url: `/forms/${form.slug}/responses`,
+    actorId: actorId ?? null,
+    // Bucketed 5-minute dedupe prevents boundary submit/delete flapping from flooding admins/committee.
+    dedupeKey: `form:cap:${form.id}:${transition}:${Math.floor(Date.now() / 300_000)}`,
+    skipRateLimit: true,
+  });
+}
+
+type DbOrTx = Pick<typeof db, "select" | "update">;
+
+/**
+ * Recompute cached `partySize` for all existing responses on a form in batched updates.
+ * Accepts an optional transaction executor so callers can run it atomically under
+ * `pg_advisory_xact_lock(hashtext(formId))`.
+ */
+export async function syncFormResponsePartySizes(
+  formId: string,
+  schema: FormSchema,
+  category: FormCategory,
+  executor: DbOrTx = db,
+) {
+  const existing = await executor
+    .select({ id: formResponses.id, answers: formResponses.answers, partySize: formResponses.partySize })
+    .from(formResponses)
+    .where(eq(formResponses.formId, formId));
+  if (existing.length === 0) return;
+
+  const countPartySize = createPartySizeCounter(schema, category);
+  const idsBySize = new Map<number, string[]>();
+  for (const row of existing) {
+    const computed = countPartySize(row.answers);
+    if (computed !== row.partySize) {
+      const list = idsBySize.get(computed);
+      if (list) list.push(row.id);
+      else idsBySize.set(computed, [row.id]);
+    }
+  }
+
+  for (const [partySize, ids] of idsBySize) {
+    await executor.update(formResponses).set({ partySize }).where(inArray(formResponses.id, ids));
+  }
+}
+
+function formResponseStatsSubquery() {
+  return db
+    .select({
+      formId: formResponses.formId,
+      responseCount: sql<number>`count(*)::int`.as("response_count"),
+      userCount: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`.as("user_count"),
+    })
+    .from(formResponses)
+    .groupBy(formResponses.formId)
+    .as("form_response_stats");
 }
 
 /** Public directory of open, listed forms for students & visitors. */
 export async function listPublicForms(userId?: string | null) {
+  const stats = formResponseStatsSubquery();
   const rows = await db
     .select({
       id: forms.id,
@@ -99,13 +213,17 @@ export async function listPublicForms(userId?: string | null) {
       listed: forms.listed,
       allowMultiple: forms.allowMultiple,
       maxResponses: forms.maxResponses,
+      maxUsers: forms.maxUsers,
+      allowUserCapOverflow: forms.allowUserCapOverflow,
       closesAt: forms.closesAt,
       schema: forms.schema,
       createdAt: forms.createdAt,
       updatedAt: forms.updatedAt,
-      responseCount: sql<number>`(select count(*)::int from ${formResponses} where ${formResponses.formId} = ${forms.id})`,
+      responseCount: sql<number>`coalesce(${stats.responseCount}, 0)::int`,
+      userCount: sql<number>`coalesce(${stats.userCount}, 0)::int`,
     })
     .from(forms)
+    .leftJoin(stats, eq(stats.formId, forms.id))
     .where(and(eq(forms.status, "open"), eq(forms.listed, true), isNull(forms.deletedAt)))
     .orderBy(desc(forms.updatedAt));
 
@@ -123,6 +241,7 @@ export async function listPublicForms(userId?: string | null) {
 
 /** Full list of all active forms (drafts, open, closed, unlisted) for form managers. */
 export async function listManagedForms() {
+  const stats = formResponseStatsSubquery();
   return db
     .select({
       id: forms.id,
@@ -135,15 +254,19 @@ export async function listManagedForms() {
       listed: forms.listed,
       allowMultiple: forms.allowMultiple,
       maxResponses: forms.maxResponses,
+      maxUsers: forms.maxUsers,
+      allowUserCapOverflow: forms.allowUserCapOverflow,
       closesAt: forms.closesAt,
       createdAt: forms.createdAt,
       updatedAt: forms.updatedAt,
       creatorName: users.name,
       creatorHandle: users.cfHandle,
-      responseCount: sql<number>`(select count(*)::int from ${formResponses} where ${formResponses.formId} = ${forms.id})`,
+      responseCount: sql<number>`coalesce(${stats.responseCount}, 0)::int`,
+      userCount: sql<number>`coalesce(${stats.userCount}, 0)::int`,
     })
     .from(forms)
     .leftJoin(users, eq(users.id, forms.createdBy))
+    .leftJoin(stats, eq(stats.formId, forms.id))
     .where(isNull(forms.deletedAt))
     .orderBy(desc(forms.updatedAt));
 }
@@ -203,11 +326,14 @@ export async function getFormBySlug(slug: string) {
     .from(forms)
     .where(and(eq(forms.slug, slug), isNull(forms.deletedAt)));
   if (!form) return null;
-  const [{ n }] = await db
-    .select({ n: count() })
+  const [agg] = await db
+    .select({
+      n: count(),
+      u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+    })
     .from(formResponses)
     .where(eq(formResponses.formId, form.id));
-  return { form, responseCount: n };
+  return { form, responseCount: agg?.n ?? 0, userCount: agg?.u ?? 0 };
 }
 
 export async function getUserLatestResponse(formId: string, userId: string) {
@@ -850,9 +976,12 @@ export async function activeFormBanner(
       category: forms.category,
       closesAt: forms.closesAt,
       maxResponses: forms.maxResponses,
+      maxUsers: forms.maxUsers,
+      allowUserCapOverflow: forms.allowUserCapOverflow,
       showBanner: sql<boolean | null>`(${forms.schema}->>'showBanner')::boolean`,
       bannerNote: sql<string | null>`${forms.schema}->>'bannerNote'`,
       eventDetails: sql<FormEventDetails | null>`${forms.schema}->'eventDetails'`,
+      teamFinder: sql<FormSchema["teamFinder"] | null>`${forms.schema}->'teamFinder'`,
       updatedAt: forms.updatedAt,
     })
     .from(forms)
@@ -884,7 +1013,11 @@ export async function activeFormBanner(
 
   const [counts, userSubs, userTeamAssignments] = await Promise.all([
     db
-      .select({ formId: formResponses.formId, n: count() })
+      .select({
+        formId: formResponses.formId,
+        n: count(),
+        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+      })
       .from(formResponses)
       .where(inArray(formResponses.formId, eligibleIds))
       .groupBy(formResponses.formId),
@@ -902,7 +1035,7 @@ export async function activeFormBanner(
       : Promise.resolve([]),
   ]);
 
-  const countMap = new Map(counts.map((c) => [c.formId, c.n]));
+  const countMap = new Map(counts.map((c) => [c.formId, { responseCount: c.n, userCount: c.u }]));
   const submittedSet = new Set([
     ...userSubs.map((s) => s.formId),
     ...userTeamAssignments.map((a) => a.formId),
@@ -910,8 +1043,20 @@ export async function activeFormBanner(
 
   const candidates = eligible.filter((f) => {
     if (submittedSet.has(f.id)) return false;
-    if (f.maxResponses != null && (countMap.get(f.id) ?? 0) >= f.maxResponses) return false;
-    return true;
+    const agg = countMap.get(f.id) ?? { responseCount: 0, userCount: 0 };
+    const state = evaluateFormAcceptingState(
+      {
+        status: "open",
+        closesAt: f.closesAt,
+        maxResponses: f.maxResponses,
+        maxUsers: f.maxUsers,
+        allowUserCapOverflow: f.allowUserCapOverflow,
+        schema: { teamFinder: f.teamFinder ?? undefined },
+      },
+      agg,
+      now,
+    );
+    return state.open;
   });
   if (candidates.length === 0) return null;
 

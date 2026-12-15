@@ -1779,6 +1779,10 @@ export const forms = pgTable(
     listed: boolean("listed").notNull().default(true),
     allowMultiple: boolean("allow_multiple").notNull().default(false),
     maxResponses: integer("max_responses"),
+    maxUsers: integer("max_users"),
+    // When false (strict), reject a submission if currentUsers + incomingPartySize > maxUsers.
+    // When true (soft), allow submissions while currentUsers < maxUsers even if the last team overflows the cap.
+    allowUserCapOverflow: boolean("allow_user_cap_overflow").notNull().default(false),
     closesAt: timestamp("closes_at", { withTimezone: true }),
     confirmationMessage: text("confirmation_message"),
     schema: jsonb("schema").$type<FormSchema>().notNull(),
@@ -1807,6 +1811,8 @@ export const formResponses = pgTable(
     respondentName: text("respondent_name"),
     respondentEmail: text("respondent_email"),
     answers: jsonb("answers").$type<FormAnswers>().notNull(),
+    // Cached participant headcount for this submission (1 for solo/individual, 2+ for teams).
+    partySize: integer("party_size").notNull().default(1),
     submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

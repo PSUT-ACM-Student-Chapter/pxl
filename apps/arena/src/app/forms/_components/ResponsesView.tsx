@@ -49,6 +49,7 @@ export type ResponseDashboardStats = {
   statusLabel: string;
   statusTone: "open" | "closed" | "draft" | "warn";
   maxResponses: number | null;
+  maxUsers?: number | null;
   deadlineLabel: string | null;
   last24hCount: number;
   latestLabel: string | null;
@@ -227,6 +228,10 @@ export function ResponsesView({
     stats.maxResponses != null && stats.maxResponses > 0
       ? Math.min(100, Math.round((responses.length / stats.maxResponses) * 100))
       : null;
+  const userCapacityPct =
+    stats.maxUsers != null && stats.maxUsers > 0
+      ? Math.min(100, Math.round((analytics.totalUsers / stats.maxUsers) * 100))
+      : null;
 
   const maxVelocityVal = Math.max(
     1,
@@ -309,8 +314,12 @@ export function ResponsesView({
           <p className="font-pixel text-[8px] text-ink/70">REGISTERED USERS</p>
           <p className="mt-2 font-pixel text-2xl text-title">
             {analytics.totalUsers}
-            {!analytics.hasTeamStructure && stats.maxResponses != null && (
-              <span className="text-xs text-ink/60"> / {stats.maxResponses}</span>
+            {stats.maxUsers != null ? (
+              <span className="text-xs text-ink/60"> / {stats.maxUsers}</span>
+            ) : (
+              !analytics.hasTeamStructure && stats.maxResponses != null && (
+                <span className="text-xs text-ink/60"> / {stats.maxResponses}</span>
+              )
             )}
           </p>
           {analytics.hasTeamStructure ? (
@@ -320,24 +329,37 @@ export function ResponsesView({
                 {analytics.totalResponses === 1 ? "" : "s"}
                 {stats.maxResponses != null ? ` (cap ${stats.maxResponses})` : ""}
               </p>
+              {userCapacityPct != null && (
+                <div className="space-y-0.5">
+                  <div className="h-2 w-full border border-line bg-panel" title={`${userCapacityPct}% of participant cap`}>
+                    <div
+                      className={`h-full ${userCapacityPct >= 100 ? "bg-signal" : "bg-acm"}`}
+                      style={{ width: `${userCapacityPct}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-ink/65">{userCapacityPct}% of participant cap</p>
+                </div>
+              )}
               {capacityPct != null && (
                 <div className="h-2 w-full border border-line bg-panel" title={`${capacityPct}% of submission cap`}>
                   <div
-                    className={`h-full ${capacityPct >= 100 ? "bg-signal" : "bg-acm"}`}
+                    className={`h-full ${capacityPct >= 100 ? "bg-signal" : "bg-grape"}`}
                     style={{ width: `${capacityPct}%` }}
                   />
                 </div>
               )}
             </div>
-          ) : capacityPct != null ? (
+          ) : (userCapacityPct ?? capacityPct) != null ? (
             <div className="mt-2 space-y-1">
               <div className="h-2.5 w-full border border-line bg-panel">
                 <div
-                  className={`h-full ${capacityPct >= 100 ? "bg-signal" : "bg-acm"}`}
-                  style={{ width: `${capacityPct}%` }}
+                  className={`h-full ${(userCapacityPct ?? capacityPct)! >= 100 ? "bg-signal" : "bg-acm"}`}
+                  style={{ width: `${(userCapacityPct ?? capacityPct)!}%` }}
                 />
               </div>
-              <p className="text-xs text-ink/70">{capacityPct}% of capacity</p>
+              <p className="text-xs text-ink/70">
+                {userCapacityPct != null ? `${userCapacityPct}% of participant cap` : `${capacityPct}% of capacity`}
+              </p>
             </div>
           ) : (
             <p className="mt-1.5 text-xs text-ink/75">

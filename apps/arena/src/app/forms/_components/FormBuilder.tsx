@@ -56,6 +56,8 @@ export type InitialFormData = {
   listed: boolean;
   allowMultiple: boolean;
   maxResponses: number | null;
+  maxUsers?: number | null;
+  allowUserCapOverflow?: boolean;
   closesAt: string; // Amman datetime-local string or ""
   confirmationMessage: string;
   deadlineNudge?: DeadlineNudgeConfig;
@@ -146,6 +148,12 @@ export function FormBuilder({
   const [forceEmail, setForceEmail] = useState(false);
   const [maxResponses, setMaxResponses] = useState<string>(
     initial.maxResponses != null ? String(initial.maxResponses) : "",
+  );
+  const [maxUsers, setMaxUsers] = useState<string>(
+    initial.maxUsers != null ? String(initial.maxUsers) : "",
+  );
+  const [allowUserCapOverflow, setAllowUserCapOverflow] = useState<boolean>(
+    Boolean(initial.allowUserCapOverflow),
   );
   const [closesAt, setClosesAt] = useState(initial.closesAt);
   const [nudgeEnabled, setNudgeEnabled] = useState<boolean>(
@@ -608,6 +616,12 @@ export function FormBuilder({
       setTab("settings");
       return;
     }
+    const parsedMaxUsers = maxUsers.trim() ? Number(maxUsers.trim()) : null;
+    if (parsedMaxUsers !== null && (!Number.isInteger(parsedMaxUsers) || parsedMaxUsers < 1)) {
+      setMessage({ kind: "error", text: "Max participants must be a positive whole number." });
+      setTab("settings");
+      return;
+    }
 
     startTransition(async () => {
       const res = await saveFormAction({
@@ -621,6 +635,8 @@ export function FormBuilder({
         listed,
         allowMultiple,
         maxResponses: parsedMax,
+        maxUsers: parsedMaxUsers,
+        allowUserCapOverflow: parsedMaxUsers !== null ? allowUserCapOverflow : false,
         closesAt: closesAt || undefined,
         confirmationMessage,
         notifyMembers,
@@ -1447,23 +1463,99 @@ export function FormBuilder({
                   </div>
                 )}
 
-                <div>
-                  <label htmlFor="form-max" className="label block">
-                    Maximum responses
-                  </label>
-                  <input
-                    id="form-max"
-                    type="number"
-                    min={1}
-                    max={100000}
-                    value={maxResponses}
-                    onChange={(e) => {
-                      setMaxResponses(e.target.value);
-                      markDirty();
-                    }}
-                    placeholder="Unlimited"
-                    className="mt-1 h-10 w-48 border-2 border-control bg-surface px-3 text-sm text-ink focus:border-acm focus:outline-none"
-                  />
+                <div className="space-y-3">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="form-max" className="label block">
+                        Maximum responses / teams
+                      </label>
+                      <input
+                        id="form-max"
+                        type="number"
+                        min={1}
+                        max={100000}
+                        value={maxResponses}
+                        onChange={(e) => {
+                          setMaxResponses(e.target.value);
+                          markDirty();
+                        }}
+                        placeholder="Unlimited"
+                        className="mt-1 h-10 w-full max-w-48 border-2 border-control bg-surface px-3 text-sm text-ink focus:border-acm focus:outline-none"
+                      />
+                      <p className="mt-1 text-[11px] text-ink/65">
+                        Caps total submissions (e.g. 30 teams).
+                      </p>
+                    </div>
+
+                    <div>
+                      <label htmlFor="form-max-users" className="label block">
+                        Maximum participants / students
+                      </label>
+                      <input
+                        id="form-max-users"
+                        type="number"
+                        min={1}
+                        max={100000}
+                        value={maxUsers}
+                        onChange={(e) => {
+                          setMaxUsers(e.target.value);
+                          markDirty();
+                        }}
+                        placeholder="Unlimited"
+                        className="mt-1 h-10 w-full max-w-48 border-2 border-control bg-surface px-3 text-sm text-ink focus:border-acm focus:outline-none"
+                      />
+                      <p className="mt-1 text-[11px] text-ink/65">
+                        Caps total people across all responses (counts teammates too).
+                      </p>
+                    </div>
+                  </div>
+
+                  {(maxResponses.trim() !== "" || maxUsers.trim() !== "") && (
+                    <p className="text-[11px] text-ink/70">
+                      Whichever limit is reached first automatically closes the form (and reopens if a response is deleted).
+                      Admins, the form creator, and committee are notified on both transitions.
+                    </p>
+                  )}
+
+                  {maxUsers.trim() !== "" && (
+                    <div className="space-y-2 border-2 border-line/25 bg-panel/60 p-3">
+                      <p className="font-pixel text-[8px] text-title">WHEN FEW PARTICIPANT SPOTS REMAIN</p>
+                      <div className="space-y-1.5">
+                        <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                          <input
+                            type="radio"
+                            name="user-cap-mode"
+                            checked={!allowUserCapOverflow}
+                            onChange={() => {
+                              setAllowUserCapOverflow(false);
+                              markDirty();
+                            }}
+                            className="mt-0.5 h-4 w-4 shrink-0 accent-acm"
+                          />
+                          <span>
+                            <strong>Strict fit (recommended)</strong> — reject a team if it would exceed the remaining
+                            participant spots (e.g. 2 spots left blocks a team of 3, while a solo or pair can still register).
+                          </span>
+                        </label>
+                        <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                          <input
+                            type="radio"
+                            name="user-cap-mode"
+                            checked={allowUserCapOverflow}
+                            onChange={() => {
+                              setAllowUserCapOverflow(true);
+                              markDirty();
+                            }}
+                            className="mt-0.5 h-4 w-4 shrink-0 accent-acm"
+                          />
+                          <span>
+                            <strong>Allow last team to overflow</strong> — keep accepting while under the cap, even if the
+                            final team pushes total participants slightly over, then close immediately.
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 

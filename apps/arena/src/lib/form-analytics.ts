@@ -369,6 +369,56 @@ function cleanText(raw: unknown): string | null {
   return s ? s : null;
 }
 
+function computePartySizeForAnswers(structure: DetectedFormStructure, answers: FormAnswers): number {
+  let filledSlots = 1; // Primary respondent (slot 1)
+  for (const slot of structure.memberSlots) {
+    if (slot.allIds.some((id) => cleanText(answers[id]) !== null)) {
+      filledSlots++;
+    }
+  }
+
+  let partySize = filledSlots;
+  if (structure.teamSizeQuestion) {
+    const hinted = parsePartySizeHint(answers[structure.teamSizeQuestion.id]);
+    if (hinted != null) {
+      partySize = Math.max(partySize, hinted);
+    }
+  } else if (partySize === 1 && structure.modeQuestion) {
+    // Only use mode question hint when no member slots were filled
+    const modeHint = parsePartySizeHint(answers[structure.modeQuestion.id]);
+    if (modeHint != null && structure.memberSlots.length === 0) {
+      partySize = modeHint;
+    }
+  }
+
+  return Math.max(1, partySize);
+}
+
+/**
+ * Build a reusable party-size counter for a form schema so callers processing
+ * multiple responses only run `detectFormStructure` once.
+ */
+export function createPartySizeCounter(
+  schema: FormSchema,
+  category?: FormCategory,
+): (answers: FormAnswers) => number {
+  const structure = detectFormStructure(schema, category);
+  return (answers: FormAnswers) => computePartySizeForAnswers(structure, answers);
+}
+
+/**
+ * Count how many participants/users a single form submission represents
+ * (1 for an individual/solo response, 2+ for team submissions).
+ * Uses the exact same structure detection as `computeFormAnalytics`.
+ */
+export function computeResponsePartySize(
+  schema: FormSchema,
+  answers: FormAnswers,
+  category?: FormCategory,
+): number {
+  return createPartySizeCounter(schema, category)(answers);
+}
+
 function normalizeKey(s: string): string {
   return s.trim().replace(/\s+/g, " ").toLowerCase();
 }
@@ -716,19 +766,7 @@ export function computeFormAnalytics(
     }
 
     // Determine party size
-    let partySize = members.length;
-    if (structure.teamSizeQuestion) {
-      const hinted = parsePartySizeHint(r.answers[structure.teamSizeQuestion.id]);
-      if (hinted != null) {
-        partySize = Math.max(partySize, hinted);
-      }
-    } else if (partySize === 1 && structure.modeQuestion) {
-      // Only use mode question hint when no member slots were filled
-      const modeHint = parsePartySizeHint(r.answers[structure.modeQuestion.id]);
-      if (modeHint != null && structure.memberSlots.length === 0) {
-        partySize = modeHint;
-      }
-    }
+    let partySize = computePartySizeForAnswers(structure, r.answers);
     if (r.lockedTeam?.memberCount) {
       partySize = Math.max(partySize, r.lockedTeam.memberCount);
     }

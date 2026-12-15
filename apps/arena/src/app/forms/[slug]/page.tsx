@@ -4,6 +4,7 @@ import { Window } from "@/components/Window";
 import { dateTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
+import { fullStateMessage, remainingCapacityInfo } from "@/lib/form-capacity";
 import { cfRatingBadge } from "@/lib/form-nudge-engine";
 import {
   allQuestions,
@@ -57,7 +58,7 @@ export default async function FormViewPage({
   const [found, user] = await Promise.all([getFormBySlug(slug), currentUser()]);
   if (!found) notFound();
 
-  const { form, responseCount } = found;
+  const { form, responseCount, userCount } = found;
   const isManager = await canManageForms(user);
 
   // Draft forms are hidden from non-managers.
@@ -66,7 +67,8 @@ export default async function FormViewPage({
   }
 
   const now = new Date(await serverNow());
-  const state = formAcceptingState(form, responseCount, now);
+  const counts = { responseCount, userCount };
+  const state = formAcceptingState(form, counts, now);
   const nudgesFeature = await checkFeature("form_nudges");
   const [userResponses, receivedNudges, assignedTeam] = user
     ? await Promise.all([
@@ -119,7 +121,7 @@ export default async function FormViewPage({
   );
   const engagement =
     shouldTrackOpen && user ? await recordFormOpen(form.id, user.id, allQuestions(form.schema).length) : null;
-  const spotsLeft = form.maxResponses != null ? Math.max(0, form.maxResponses - responseCount) : null;
+  const capInfo = remainingCapacityInfo(form, counts);
   const deadlineLabel = form.closesAt ? dateTimeFmt.format(form.closesAt) : null;
   const closesAtIso = form.closesAt ? form.closesAt.toISOString() : null;
   const cat = FORM_CATEGORIES[form.category];
@@ -135,7 +137,17 @@ export default async function FormViewPage({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-pixel text-[8px] text-title">MANAGER TOOLS</span>
             <span className="bg-surface px-1.5 py-0.5 font-semibold uppercase">{form.status}</span>
-            <span className="text-ink/75">{responseCount} response{responseCount === 1 ? "" : "s"}</span>
+            <span className="text-ink/75">
+              {responseCount} response{responseCount === 1 ? "" : "s"}
+              {form.maxResponses != null ? ` / ${form.maxResponses}` : ""}
+              {(form.maxUsers != null || userCount !== responseCount) && (
+                <>
+                  {" · "}
+                  {userCount} participant{userCount === 1 ? "" : "s"}
+                  {form.maxUsers != null ? ` / ${form.maxUsers}` : ""}
+                </>
+              )}
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <CopyShareButton path={formPath} />
@@ -520,7 +532,7 @@ export default async function FormViewPage({
               {form.description && <p className="whitespace-pre-line text-sm text-ink/80">{form.description}</p>}
               <p className="border-t-2 border-ink/15 pt-3 text-sm font-semibold text-signal">
                 {state.reason === "full"
-                  ? "This form has reached its maximum number of responses."
+                  ? fullStateMessage(state.fullBy)
                   : state.reason === "expired"
                     ? `Registration closed on ${deadlineLabel}.`
                     : state.reason === "draft"
@@ -592,9 +604,9 @@ export default async function FormViewPage({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
-                {spotsLeft != null && (
+                {capInfo.badgeLabel && (
                   <span className="bg-sky px-2 py-0.5 text-xs font-semibold text-ink">
-                    {spotsLeft} spot{spotsLeft === 1 ? "" : "s"} left
+                    {capInfo.badgeLabel}
                   </span>
                 )}
               </div>
@@ -671,7 +683,7 @@ export default async function FormViewPage({
             schema={form.schema}
             confirmationMessage={form.confirmationMessage}
             closesAt={closesAtIso}
-            spotsLeft={spotsLeft}
+            capacityLabel={capInfo.badgeLabel}
             initialDraft={isEditing && existingResponse ? existingResponse.answers : (engagement?.draftAnswers ?? null)}
             editingResponseId={isEditing && existingResponse ? existingResponse.id : null}
             viewer={user ? { id: user.id, name: user.name, email: user.email, handle: user.cfHandle } : null}

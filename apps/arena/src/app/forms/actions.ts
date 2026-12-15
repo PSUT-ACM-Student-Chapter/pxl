@@ -73,11 +73,18 @@ import {
   type FormStatus,
 } from "@/lib/form-schema";
 import { emailConfigured, sendEmail, sendEmailBatch } from "@/lib/email";
+import { computeResponsePartySize } from "@/lib/form-analytics";
+import {
+  checkSubmissionCapacity,
+  detectCapacityTransition,
+  evaluateFormAcceptingState,
+} from "@/lib/form-capacity";
 import { detectFormTeamFieldMap } from "@/lib/form-teams-projection";
 import {
-  formAcceptingState,
   getCurrentSemesterTracksByUser,
+  notifyFormCapacityTransition,
   requireFormManager,
+  syncFormResponsePartySizes,
   uniqueFormSlug,
 } from "@/lib/forms";
 import { tryLock } from "@/lib/kv";
@@ -107,6 +114,8 @@ const savePayloadSchema = z.object({
   listed: z.boolean(),
   allowMultiple: z.boolean(),
   maxResponses: z.number().int().min(1).max(100000).nullable(),
+  maxUsers: z.number().int().min(1).max(100000).nullable().optional(),
+  allowUserCapOverflow: z.boolean().optional(),
   closesAt: z.string().trim().max(40).optional(),
   confirmationMessage: z.string().trim().max(2000).optional(),
   notifyMembers: z.boolean().optional(),
@@ -133,6 +142,8 @@ export type SaveFormInput = {
   listed: boolean;
   allowMultiple: boolean;
   maxResponses: number | null;
+  maxUsers?: number | null;
+  allowUserCapOverflow?: boolean;
   closesAt?: string;
   confirmationMessage?: string;
   notifyMembers?: boolean;
@@ -219,26 +230,32 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
     // Keep the existing share link stable when editing title/questions; only change slug if explicitly edited.
     const slug = data.slug ? await uniqueFormSlug(desiredSlug, data.id) : existing.slug;
 
-    await db
-      .update(forms)
-      .set({
-        slug,
-        title: data.title,
-        description: data.description || null,
-        category: data.category,
-        status: data.status,
-        access: data.access,
-        listed: data.listed,
-        allowMultiple: data.allowMultiple,
-        maxResponses: data.maxResponses,
-        closesAt: closesAtDate,
-        confirmationMessage: data.confirmationMessage || null,
-        schema: data.schema,
-        updatedBy: actor.id,
-        updatedAt: new Date(),
-      })
-      .where(eq(forms.id, existing.id));
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${existing.id}))`);
+      await tx
+        .update(forms)
+        .set({
+          slug,
+          title: data.title,
+          description: data.description || null,
+          category: data.category,
+          status: data.status,
+          access: data.access,
+          listed: data.listed,
+          allowMultiple: data.allowMultiple,
+          maxResponses: data.maxResponses,
+          maxUsers: data.maxUsers ?? null,
+          allowUserCapOverflow: Boolean(data.allowUserCapOverflow),
+          closesAt: closesAtDate,
+          confirmationMessage: data.confirmationMessage || null,
+          schema: data.schema,
+          updatedBy: actor.id,
+          updatedAt: new Date(),
+        })
+        .where(eq(forms.id, existing.id));
 
+      await syncFormResponsePartySizes(existing.id, data.schema, data.category, tx);
+    });
     await syncDeadlineNudge(existing.id);
     await logAdmin(actor, "form.update", slug, `${data.title} (${data.status})`);
     queueFormNotice(existing.id, slug);
@@ -265,6 +282,8 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
       listed: data.listed,
       allowMultiple: data.allowMultiple,
       maxResponses: data.maxResponses,
+      maxUsers: data.maxUsers ?? null,
+      allowUserCapOverflow: Boolean(data.allowUserCapOverflow),
       closesAt: closesAtDate,
       confirmationMessage: data.confirmationMessage || null,
       schema: data.schema,
@@ -314,6 +333,8 @@ export async function duplicateFormAction(formData: FormData) {
     listed: orig.listed,
     allowMultiple: orig.allowMultiple,
     maxResponses: orig.maxResponses,
+    maxUsers: orig.maxUsers,
+    allowUserCapOverflow: orig.allowUserCapOverflow,
     closesAt: null,
     confirmationMessage: orig.confirmationMessage,
     schema: orig.schema,
@@ -420,6 +441,44 @@ export async function deleteResponseAction(formData: FormData) {
   const responseId = uuid.parse(formData.get("responseId"));
   const slug = String(formData.get("slug") ?? "");
   const removed = await db.transaction(async (tx) => {
+    const [target] = await tx
+      .select({ id: formResponses.id, formId: formResponses.formId })
+      .from(formResponses)
+      .where(eq(formResponses.id, responseId))
+      .limit(1);
+    if (!target) return null;
+
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${target.formId}))`);
+
+    const [formRow] = await tx
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        title: forms.title,
+        status: forms.status,
+        closesAt: forms.closesAt,
+        maxResponses: forms.maxResponses,
+        maxUsers: forms.maxUsers,
+        allowUserCapOverflow: forms.allowUserCapOverflow,
+        schema: forms.schema,
+        createdBy: forms.createdBy,
+        deletedAt: forms.deletedAt,
+      })
+      .from(forms)
+      .where(eq(forms.id, target.formId))
+      .limit(1);
+    if (!formRow) return null;
+
+    const [beforeAgg] = await tx
+      .select({
+        n: count(),
+        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+      })
+      .from(formResponses)
+      .where(eq(formResponses.formId, target.formId));
+    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
+
     const linkedTeams = await tx
       .select({ id: icpcTeams.id, contestSlug: icpcContests.slug })
       .from(icpcTeams)
@@ -431,15 +490,51 @@ export async function deleteResponseAction(formData: FormData) {
     const [row] = await tx
       .delete(formResponses)
       .where(eq(formResponses.id, responseId))
-      .returning({ id: formResponses.id, respondentEmail: formResponses.respondentEmail });
-    return row ? { ...row, affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))] } : null;
+      .returning({ id: formResponses.id, respondentEmail: formResponses.respondentEmail, partySize: formResponses.partySize });
+    if (!row) return null;
+
+    const afterCounts = {
+      responseCount: Math.max(0, beforeCounts.responseCount - 1),
+      userCount: Math.max(0, beforeCounts.userCount - (row.partySize || 1)),
+    };
+    const afterState = evaluateFormAcceptingState(formRow, afterCounts);
+    const transition = formRow.deletedAt ? null : detectCapacityTransition(beforeState, afterState);
+
+    return {
+      ...row,
+      form: formRow,
+      transition,
+      afterCounts,
+      affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))],
+    };
   });
   if (removed) {
     await logAdmin(actor, "form.response.delete", slug || removed.id, removed.respondentEmail ?? "anonymous");
-    if (slug) {
-      revalidatePath(`/forms/${slug}`);
-      revalidatePath(`/forms/${slug}/responses`);
+    if (removed.transition) {
+      const { transition, form: f, afterCounts } = removed;
+      after(async () => {
+        await notifyFormCapacityTransition({
+          transition,
+          trigger: "delete_manager",
+          form: {
+            id: f.id,
+            slug: f.slug,
+            title: f.title,
+            createdBy: f.createdBy,
+            maxResponses: f.maxResponses,
+            maxUsers: f.maxUsers,
+          },
+          afterCounts,
+          actorId: actor.id,
+        });
+      });
     }
+    const effectiveSlug = slug || removed.form.slug;
+    if (effectiveSlug) {
+      revalidatePath(`/forms/${effectiveSlug}`);
+      revalidatePath(`/forms/${effectiveSlug}/responses`);
+    }
+    revalidatePath("/", "layout");
     revalidatePath("/forms");
     for (const cSlug of removed.affectedContests) {
       revalidatePath(`/icpc/${cSlug}/admin`);
@@ -455,10 +550,9 @@ export async function deleteOwnResponseAction(formData: FormData) {
 
   const removed = await db.transaction(async (tx) => {
     const [target] = await tx
-      .select({ id: formResponses.id, formId: formResponses.formId, slug: forms.slug, schema: forms.schema })
+      .select({ id: formResponses.id, formId: formResponses.formId })
       .from(formResponses)
-      .innerJoin(forms, eq(forms.id, formResponses.formId))
-      .where(and(eq(formResponses.id, responseId), eq(formResponses.userId, user.id), isNull(forms.deletedAt)))
+      .where(and(eq(formResponses.id, responseId), eq(formResponses.userId, user.id)))
       .limit(1);
 
     if (!target) return null;
@@ -466,12 +560,40 @@ export async function deleteOwnResponseAction(formData: FormData) {
     // Serialize with formTeamFromConnectAction / submitFormResponseAction on this form.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${target.formId}))`);
 
+    const [formRow] = await tx
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        title: forms.title,
+        status: forms.status,
+        closesAt: forms.closesAt,
+        maxResponses: forms.maxResponses,
+        maxUsers: forms.maxUsers,
+        allowUserCapOverflow: forms.allowUserCapOverflow,
+        schema: forms.schema,
+        createdBy: forms.createdBy,
+      })
+      .from(forms)
+      .where(and(eq(forms.id, target.formId), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!formRow) return null;
+
     const [assignedLock] = await tx
       .select({ id: formTeamMembers.id })
       .from(formTeamMembers)
       .where(and(eq(formTeamMembers.formId, target.formId), eq(formTeamMembers.userId, user.id)))
       .limit(1);
     if (assignedLock) return null;
+
+    const [beforeAgg] = await tx
+      .select({
+        n: count(),
+        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+      })
+      .from(formResponses)
+      .where(eq(formResponses.formId, target.formId));
+    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
 
     const linkedTeams = await tx
       .select({ id: icpcTeams.id, contestSlug: icpcContests.slug })
@@ -482,9 +604,18 @@ export async function deleteOwnResponseAction(formData: FormData) {
       await tx.delete(icpcTeams).where(inArray(icpcTeams.id, linkedTeams.map((t) => t.id)));
     }
 
-    await tx
+    const [deletedRow] = await tx
       .delete(formResponses)
-      .where(and(eq(formResponses.id, target.id), eq(formResponses.userId, user.id)));
+      .where(and(eq(formResponses.id, target.id), eq(formResponses.userId, user.id)))
+      .returning({ id: formResponses.id, partySize: formResponses.partySize });
+    if (!deletedRow) return null;
+
+    const afterCounts = {
+      responseCount: Math.max(0, beforeCounts.responseCount - 1),
+      userCount: Math.max(0, beforeCounts.userCount - (deletedRow.partySize || 1)),
+    };
+    const afterState = evaluateFormAcceptingState(formRow, afterCounts);
+    const transition = detectCapacityTransition(beforeState, afterState);
 
     const [{ remaining }] = await tx
       .select({ remaining: count() })
@@ -493,7 +624,7 @@ export async function deleteOwnResponseAction(formData: FormData) {
 
     if (remaining === 0) {
       const now = new Date();
-      const totalQ = allQuestions(target.schema).length;
+      const totalQ = allQuestions(formRow.schema).length;
       await tx
         .insert(formEngagements)
         .values({
@@ -518,13 +649,38 @@ export async function deleteOwnResponseAction(formData: FormData) {
         });
     }
 
-    return { ...target, affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))] };
+    return {
+      form: formRow,
+      transition,
+      afterCounts,
+      affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))],
+    };
   });
 
   if (removed) {
+    if (removed.transition) {
+      const { transition, form: f, afterCounts } = removed;
+      after(async () => {
+        await notifyFormCapacityTransition({
+          transition,
+          trigger: "delete_own",
+          form: {
+            id: f.id,
+            slug: f.slug,
+            title: f.title,
+            createdBy: f.createdBy,
+            maxResponses: f.maxResponses,
+            maxUsers: f.maxUsers,
+          },
+          afterCounts,
+          actorId: user.id,
+        });
+      });
+    }
+    revalidatePath("/", "layout");
     revalidatePath("/forms");
-    revalidatePath(`/forms/${removed.slug}`);
-    revalidatePath(`/forms/${removed.slug}/responses`);
+    revalidatePath(`/forms/${removed.form.slug}`);
+    revalidatePath(`/forms/${removed.form.slug}/responses`);
     for (const cSlug of removed.affectedContests) {
       revalidatePath(`/icpc/${cSlug}/admin`);
       revalidatePath(`/icpc/${cSlug}/print`);
@@ -836,8 +992,10 @@ export async function submitFormResponseAction(
     }
   }
 
+  const incomingPartySize = computeResponsePartySize(form.schema, validated.answers, form.category);
+
   const txResult = await db.transaction(async (tx) => {
-    // Serialize concurrent submissions to this form so maxResponses, allowMultiple, and unique fields are race-free.
+    // Serialize concurrent submissions to this form so maxResponses, maxUsers, allowMultiple, and unique fields are race-free.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${form.id}))`);
 
     let isLockedFirstSubmit = false;
@@ -872,24 +1030,63 @@ export async function submitFormResponseAction(
       }
     }
 
-    const [{ n }] = await tx
-      .select({ n: count() })
+    let ownedForEdit: { id: string; partySize: number } | null = null;
+    if (isEdit && editingResponseId && user) {
+      const [owned] = await tx
+        .select({ id: formResponses.id, partySize: formResponses.partySize })
+        .from(formResponses)
+        .where(
+          and(
+            eq(formResponses.id, editingResponseId),
+            eq(formResponses.formId, form.id),
+            eq(formResponses.userId, user.id),
+          ),
+        )
+        .limit(1);
+      if (!owned) {
+        return { ok: false as const, error: "Could not find your previous response to edit." };
+      }
+      ownedForEdit = owned;
+    }
+
+    const [freshForm] = await tx
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        title: forms.title,
+        status: forms.status,
+        closesAt: forms.closesAt,
+        maxResponses: forms.maxResponses,
+        maxUsers: forms.maxUsers,
+        allowUserCapOverflow: forms.allowUserCapOverflow,
+        schema: forms.schema,
+        createdBy: forms.createdBy,
+      })
+      .from(forms)
+      .where(and(eq(forms.id, form.id), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!freshForm) {
+      return { ok: false as const, error: "This form is no longer available." };
+    }
+
+    const [beforeAgg] = await tx
+      .select({
+        n: count(),
+        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+      })
       .from(formResponses)
       .where(eq(formResponses.formId, form.id));
+    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const beforeState = evaluateFormAcceptingState(freshForm, beforeCounts);
 
-    // When editing an existing response (or submitting as an already-assigned team member), don't block on maxResponses cap.
-    const accepting = formAcceptingState(
-      { status: form.status, closesAt: form.closesAt, maxResponses: isEdit || isLockedFirstSubmit ? null : form.maxResponses },
-      n,
-    );
-    if (!accepting.open) {
-      const msg =
-        accepting.reason === "full"
-          ? "This form has reached its maximum number of responses."
-          : accepting.reason === "expired"
-            ? "The deadline for this form has passed."
-            : "This form is no longer accepting responses.";
-      return { ok: false as const, error: msg };
+    const capCheck = checkSubmissionCapacity(freshForm, beforeCounts, {
+      incomingPartySize,
+      isEdit: Boolean(ownedForEdit),
+      oldPartySize: ownedForEdit?.partySize ?? 0,
+      isLockedFirstSubmit,
+    });
+    if (!capCheck.ok) {
+      return { ok: false as const, error: capCheck.error };
     }
 
     if (uniqueQuestions.length > 0) {
@@ -932,25 +1129,16 @@ export async function submitFormResponseAction(
       }
     }
 
-    if (isEdit && editingResponseId && user) {
-      const [owned] = await tx
-        .select({ id: formResponses.id })
-        .from(formResponses)
-        .where(
-          and(
-            eq(formResponses.id, editingResponseId),
-            eq(formResponses.formId, form.id),
-            eq(formResponses.userId, user.id),
-          ),
-        )
-        .limit(1);
-      if (!owned) {
-        return { ok: false as const, error: "Could not find your previous response to edit." };
-      }
+    let afterCounts = beforeCounts;
+    if (ownedForEdit) {
       await tx
         .update(formResponses)
-        .set({ answers: validated.answers, submittedAt: new Date() })
-        .where(eq(formResponses.id, owned.id));
+        .set({ answers: validated.answers, partySize: incomingPartySize, submittedAt: new Date() })
+        .where(eq(formResponses.id, ownedForEdit.id));
+      afterCounts = {
+        responseCount: beforeCounts.responseCount,
+        userCount: Math.max(0, beforeCounts.userCount - (ownedForEdit.partySize || 1) + incomingPartySize),
+      };
     } else {
       if (user && !form.allowMultiple) {
         const [existing] = await tx
@@ -970,12 +1158,20 @@ export async function submitFormResponseAction(
         respondentName: user?.name ?? null,
         respondentEmail,
         answers: validated.answers,
+        partySize: incomingPartySize,
       });
+      afterCounts = {
+        responseCount: beforeCounts.responseCount + 1,
+        userCount: beforeCounts.userCount + incomingPartySize,
+      };
     }
+
+    const afterState = evaluateFormAcceptingState(freshForm, afterCounts);
+    const transition = detectCapacityTransition(beforeState, afterState);
 
     if (user) {
       const now = new Date();
-      const totalQ = allQuestions(form.schema).length;
+      const totalQ = allQuestions(freshForm.schema).length;
       const nextStage = isEdit ? "edited" : "submitted";
       await tx
         .insert(formEngagements)
@@ -1000,10 +1196,37 @@ export async function submitFormResponseAction(
           },
         });
     }
-    return { ok: true as const };
+    return {
+      ok: true as const,
+      transition,
+      afterCounts,
+      fullBy: !afterState.open && afterState.reason === "full" ? afterState.fullBy : undefined,
+      freshForm,
+    };
   });
 
   if (!txResult.ok) return txResult;
+
+  if (txResult.transition) {
+    const { transition, afterCounts, fullBy, freshForm } = txResult;
+    after(async () => {
+      await notifyFormCapacityTransition({
+        transition,
+        trigger: isEdit ? "edit" : "submission",
+        form: {
+          id: freshForm.id,
+          slug: freshForm.slug,
+          title: freshForm.title,
+          createdBy: freshForm.createdBy,
+          maxResponses: freshForm.maxResponses,
+          maxUsers: freshForm.maxUsers,
+        },
+        afterCounts,
+        fullBy,
+        actorId: user?.id ?? null,
+      });
+    });
+  }
 
   if (!isEdit && user) {
     trackServer(
