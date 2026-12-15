@@ -24,6 +24,7 @@ import {
 import { logAdmin } from "@/lib/admin";
 import { currentUser, requireUser } from "@/lib/auth";
 import { trackServer } from "@/lib/posthog-server";
+import { MAX_BULK_IMPORT_ROWS } from "@/lib/form-bulk-import";
 import { syncFormArenaTeams, type FormArenaTeamsSyncResult } from "@/lib/form-auto-teams-server";
 import { createArenaTeamFromFormLock } from "@/lib/teams";
 import { setArenaUndoToast } from "@/lib/undo-toast";
@@ -690,6 +691,689 @@ export async function adminEditFormResponseAction(
   revalidatePath(`/forms/${result.slug}/responses`);
   revalidatePath("/forms");
   return { ok: true };
+}
+
+export type AdminAddFormResponseInput = {
+  formId: string;
+  answers: Record<string, unknown>;
+  respondentName?: string | null;
+  respondentEmail?: string | null;
+};
+
+export type AdminAddFormResponseResult =
+  | { ok: true; responseId: string; linkedUser: boolean }
+  | { ok: false; error: string };
+
+/** Allow form managers/admins to manually add a single response entry (works on open or closed forms). */
+export async function adminAddFormResponseAction(
+  input: AdminAddFormResponseInput,
+): Promise<AdminAddFormResponseResult> {
+  const actor = await requireFormManager();
+  const idParsed = uuid.safeParse(input?.formId);
+  if (!idParsed.success) return { ok: false, error: "Invalid form ID." };
+
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
+  const rawEmail =
+    typeof input.respondentEmail === "string"
+      ? input.respondentEmail.trim().toLowerCase().slice(0, 160) || null
+      : null;
+  if (rawEmail && !isValidEmailAddress(rawEmail)) {
+    return { ok: false, error: "Enter a valid respondent email address." };
+  }
+  const cleanName = typeof input.respondentName === "string" ? input.respondentName.trim().slice(0, 120) || null : null;
+
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${idParsed.data}))`);
+
+    const [formRow] = await tx
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        title: forms.title,
+        status: forms.status,
+        closesAt: forms.closesAt,
+        maxResponses: forms.maxResponses,
+        maxUsers: forms.maxUsers,
+        allowUserCapOverflow: forms.allowUserCapOverflow,
+        category: forms.category,
+        schema: forms.schema,
+        createdBy: forms.createdBy,
+      })
+      .from(forms)
+      .where(and(eq(forms.id, idParsed.data), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!formRow) return { ok: false as const, error: "Form not found or is in Trash." };
+
+    const rawAnswers = input.answers && typeof input.answers === "object" ? input.answers : {};
+    const sanitizedAnswers = sanitizeAdminEditedAnswers(formRow.schema, rawAnswers);
+    const resolvedEmail = rawEmail ?? extractRespondentEmail(formRow.schema, sanitizedAnswers) ?? null;
+
+    if (Object.keys(sanitizedAnswers).length === 0 && !cleanName && !resolvedEmail) {
+      return { ok: false as const, error: "Enter at least one answer or respondent detail before saving." };
+    }
+
+    const [beforeAgg] = await tx
+      .select({
+        n: count(),
+        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+      })
+      .from(formResponses)
+      .where(eq(formResponses.formId, formRow.id));
+    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
+
+    // Auto-link to an existing non-banned Arena account if email or PSUT student ID matches.
+    let linkedUser: { id: string; name: string; email: string } | null = null;
+    if (resolvedEmail) {
+      const sid = extractStudentIdFromEmail(resolvedEmail);
+      const matchConds = [eq(users.email, resolvedEmail)];
+      if (sid) matchConds.push(eq(users.studentId, sid));
+      const [u] = await tx
+        .select({ id: users.id, name: users.name, email: users.email })
+        .from(users)
+        .where(and(eq(users.banned, false), or(...matchConds)!))
+        .limit(1);
+      if (u) linkedUser = u;
+    }
+
+    const partySize = computeResponsePartySize(formRow.schema, sanitizedAnswers, formRow.category);
+
+    const [inserted] = await tx
+      .insert(formResponses)
+      .values({
+        formId: formRow.id,
+        userId: linkedUser?.id ?? null,
+        respondentName: cleanName ?? linkedUser?.name ?? null,
+        respondentEmail: resolvedEmail ?? linkedUser?.email ?? null,
+        answers: sanitizedAnswers,
+        partySize,
+      })
+      .returning({ id: formResponses.id });
+
+    const afterCounts = {
+      responseCount: beforeCounts.responseCount + 1,
+      userCount: beforeCounts.userCount + partySize,
+    };
+    const afterState = evaluateFormAcceptingState(formRow, afterCounts);
+    const transition = detectCapacityTransition(beforeState, afterState);
+
+    return {
+      ok: true as const,
+      form: formRow,
+      transition,
+      afterCounts,
+      responseId: inserted.id,
+      linkedUser: Boolean(linkedUser),
+      who: resolvedEmail ?? cleanName ?? "manual entry",
+    };
+  });
+
+  if (!result.ok) return result;
+
+  if (result.transition) {
+    const f = result.form;
+    const transition = result.transition;
+    const afterCounts = result.afterCounts;
+    after(async () => {
+      await notifyFormCapacityTransition({
+        transition,
+        trigger: "submission",
+        form: {
+          id: f.id,
+          slug: f.slug,
+          title: f.title,
+          createdBy: f.createdBy,
+          maxResponses: f.maxResponses,
+          maxUsers: f.maxUsers,
+        },
+        afterCounts,
+        actorId: actor.id,
+      });
+    });
+  }
+
+  await logAdmin(actor, "form.response.add", result.form.slug, `added entry (${result.who})`);
+  revalidatePath("/", "layout");
+  revalidatePath(`/forms/${result.form.slug}`);
+  revalidatePath(`/forms/${result.form.slug}/responses`);
+  revalidatePath("/forms");
+  return { ok: true, responseId: result.responseId, linkedUser: result.linkedUser };
+}
+
+export type AdminBulkImportInput = {
+  formId: string;
+  entries: Array<{
+    respondentName?: string | null;
+    respondentEmail?: string | null;
+    answers: Record<string, unknown>;
+  }>;
+  skipDuplicateEmails?: boolean;
+};
+
+export type AdminBulkImportResult =
+  | {
+      ok: true;
+      imported: number;
+      linkedUsers: number;
+      skippedDuplicates: number;
+      skippedEmpty: number;
+    }
+  | { ok: false; error: string };
+
+/** Bulk import form responses from CSV / spreadsheet paste (up to 500 rows per batch). */
+export async function adminBulkImportFormResponsesAction(
+  input: AdminBulkImportInput,
+): Promise<AdminBulkImportResult> {
+  const actor = await requireFormManager();
+  const idParsed = uuid.safeParse(input?.formId);
+  if (!idParsed.success) return { ok: false, error: "Invalid form ID." };
+
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
+  const incoming = Array.isArray(input.entries) ? input.entries : [];
+  if (incoming.length === 0) return { ok: false, error: "No rows to import." };
+  if (incoming.length > MAX_BULK_IMPORT_ROWS) {
+    return { ok: false, error: `Import up to ${MAX_BULK_IMPORT_ROWS} rows at a time.` };
+  }
+
+  const skipDupes = Boolean(input.skipDuplicateEmails);
+
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${idParsed.data}))`);
+
+    const [formRow] = await tx
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        title: forms.title,
+        status: forms.status,
+        closesAt: forms.closesAt,
+        maxResponses: forms.maxResponses,
+        maxUsers: forms.maxUsers,
+        allowUserCapOverflow: forms.allowUserCapOverflow,
+        category: forms.category,
+        schema: forms.schema,
+        createdBy: forms.createdBy,
+      })
+      .from(forms)
+      .where(and(eq(forms.id, idParsed.data), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!formRow) return { ok: false as const, error: "Form not found or is in Trash." };
+
+    const [beforeAgg] = await tx
+      .select({
+        n: count(),
+        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+      })
+      .from(formResponses)
+      .where(eq(formResponses.formId, formRow.id));
+    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
+
+    const prepared: Array<{
+      respondentName: string | null;
+      respondentEmail: string | null;
+      studentId: string | null;
+      answers: FormAnswers;
+      partySize: number;
+    }> = [];
+    let skippedEmpty = 0;
+
+    for (const item of incoming) {
+      if (!item || typeof item !== "object") {
+        skippedEmpty++;
+        continue;
+      }
+      const rawAnswers = item.answers && typeof item.answers === "object" ? item.answers : {};
+      const answers = sanitizeAdminEditedAnswers(formRow.schema, rawAnswers);
+      const explicitEmail =
+        typeof item.respondentEmail === "string"
+          ? item.respondentEmail.trim().toLowerCase().slice(0, 160) || null
+          : null;
+      const validExplicitEmail = explicitEmail && isValidEmailAddress(explicitEmail) ? explicitEmail : null;
+      const resolvedEmail = validExplicitEmail ?? extractRespondentEmail(formRow.schema, answers) ?? null;
+      const cleanName =
+        typeof item.respondentName === "string" ? item.respondentName.trim().slice(0, 120) || null : null;
+
+      if (Object.keys(answers).length === 0 && !cleanName && !resolvedEmail) {
+        skippedEmpty++;
+        continue;
+      }
+
+      prepared.push({
+        respondentName: cleanName,
+        respondentEmail: resolvedEmail,
+        studentId: extractStudentIdFromEmail(resolvedEmail),
+        answers,
+        partySize: computeResponsePartySize(formRow.schema, answers, formRow.category),
+      });
+    }
+
+    if (prepared.length === 0) {
+      return { ok: false as const, error: "None of the selected rows contained valid data to import." };
+    }
+
+    // Batch-lookup Arena users matching any candidate email or PSUT student ID in one query.
+    const candidateEmails = new Set<string>();
+    const candidateSids = new Set<string>();
+    for (const p of prepared) {
+      if (p.respondentEmail) candidateEmails.add(p.respondentEmail);
+      if (p.studentId) candidateSids.add(p.studentId);
+    }
+
+    const userByEmail = new Map<string, { id: string; name: string; email: string }>();
+    const userBySid = new Map<string, { id: string; name: string; email: string }>();
+    const matchConds = [];
+    if (candidateEmails.size > 0) matchConds.push(inArray(users.email, [...candidateEmails]));
+    if (candidateSids.size > 0) matchConds.push(inArray(users.studentId, [...candidateSids]));
+
+    if (matchConds.length > 0) {
+      const matchedUsers = await tx
+        .select({ id: users.id, name: users.name, email: users.email, studentId: users.studentId })
+        .from(users)
+        .where(and(eq(users.banned, false), or(...matchConds)!));
+      for (const u of matchedUsers) {
+        userByEmail.set(u.email.toLowerCase(), u);
+        const sid = u.studentId ?? extractStudentIdFromEmail(u.email);
+        if (sid) userBySid.set(sid, u);
+      }
+    }
+
+    const existingEmails = new Set<string>();
+    const existingUserIds = new Set<string>();
+    if (skipDupes) {
+      const existingRows = await tx
+        .select({
+          userId: formResponses.userId,
+          respondentEmail: formResponses.respondentEmail,
+          userEmail: users.email,
+        })
+        .from(formResponses)
+        .leftJoin(users, eq(users.id, formResponses.userId))
+        .where(eq(formResponses.formId, formRow.id));
+      for (const r of existingRows) {
+        if (r.userId) existingUserIds.add(r.userId);
+        if (r.respondentEmail) existingEmails.add(r.respondentEmail.toLowerCase());
+        if (r.userEmail) existingEmails.add(r.userEmail.toLowerCase());
+      }
+    }
+
+    let skippedDuplicates = 0;
+    let linkedUsers = 0;
+    let addedPartySize = 0;
+    const toInsert: Array<typeof formResponses.$inferInsert> = [];
+
+    for (const p of prepared) {
+      const matchedUser =
+        (p.respondentEmail ? userByEmail.get(p.respondentEmail) : undefined) ??
+        (p.studentId ? userBySid.get(p.studentId) : undefined) ??
+        null;
+
+      const finalEmail = p.respondentEmail ?? matchedUser?.email.toLowerCase() ?? null;
+      if (skipDupes) {
+        const isDupe =
+          (matchedUser && existingUserIds.has(matchedUser.id)) ||
+          (finalEmail && existingEmails.has(finalEmail));
+        if (isDupe) {
+          skippedDuplicates++;
+          continue;
+        }
+        if (matchedUser) existingUserIds.add(matchedUser.id);
+        if (finalEmail) existingEmails.add(finalEmail);
+      }
+
+      if (matchedUser) linkedUsers++;
+      addedPartySize += p.partySize;
+      toInsert.push({
+        formId: formRow.id,
+        userId: matchedUser?.id ?? null,
+        respondentName: p.respondentName ?? matchedUser?.name ?? null,
+        respondentEmail: finalEmail,
+        answers: p.answers,
+        partySize: p.partySize,
+      });
+    }
+
+    if (toInsert.length > 0) {
+      await tx.insert(formResponses).values(toInsert);
+    }
+
+    const afterCounts = {
+      responseCount: beforeCounts.responseCount + toInsert.length,
+      userCount: beforeCounts.userCount + addedPartySize,
+    };
+    const afterState = evaluateFormAcceptingState(formRow, afterCounts);
+    const transition = toInsert.length > 0 ? detectCapacityTransition(beforeState, afterState) : null;
+
+    return {
+      ok: true as const,
+      form: formRow,
+      transition,
+      afterCounts,
+      imported: toInsert.length,
+      linkedUsers,
+      skippedDuplicates,
+      skippedEmpty,
+    };
+  });
+
+  if (!result.ok) return result;
+
+  if (result.transition) {
+    const f = result.form;
+    const transition = result.transition;
+    const afterCounts = result.afterCounts;
+    after(async () => {
+      await notifyFormCapacityTransition({
+        transition,
+        trigger: "submission",
+        form: {
+          id: f.id,
+          slug: f.slug,
+          title: f.title,
+          createdBy: f.createdBy,
+          maxResponses: f.maxResponses,
+          maxUsers: f.maxUsers,
+        },
+        afterCounts,
+        actorId: actor.id,
+      });
+    });
+  }
+
+  await logAdmin(
+    actor,
+    "form.response.bulk_import",
+    result.form.slug,
+    `imported ${result.imported} entr${result.imported === 1 ? "y" : "ies"} (${result.linkedUsers} linked, ${result.skippedDuplicates} dupes skipped)`,
+  );
+  revalidatePath("/", "layout");
+  revalidatePath(`/forms/${result.form.slug}`);
+  revalidatePath(`/forms/${result.form.slug}/responses`);
+  revalidatePath("/forms");
+  return {
+    ok: true,
+    imported: result.imported,
+    linkedUsers: result.linkedUsers,
+    skippedDuplicates: result.skippedDuplicates,
+    skippedEmpty: result.skippedEmpty,
+  };
+}
+
+export type AdminBulkDeleteResult = { ok: true; deleted: number } | { ok: false; error: string };
+
+/** Bulk delete selected form responses for a form (scoped strictly to formId; skips locked team members). */
+export async function adminBulkDeleteResponsesAction(input: {
+  formId: string;
+  responseIds: string[];
+}): Promise<AdminBulkDeleteResult> {
+  const actor = await requireFormManager();
+  const formIdParsed = uuid.safeParse(input?.formId);
+  if (!formIdParsed.success) return { ok: false, error: "Invalid form ID." };
+
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
+  const uniqueIds = Array.from(
+    new Set((input.responseIds ?? []).filter((id) => uuid.safeParse(id).success)),
+  );
+  if (uniqueIds.length === 0) return { ok: false, error: "Select at least one entry to delete." };
+  if (uniqueIds.length > MAX_BULK_IMPORT_ROWS) {
+    return { ok: false, error: `Select up to ${MAX_BULK_IMPORT_ROWS} entries at a time.` };
+  }
+
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${formIdParsed.data}))`);
+
+    const [formRow] = await tx
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        title: forms.title,
+        status: forms.status,
+        closesAt: forms.closesAt,
+        maxResponses: forms.maxResponses,
+        maxUsers: forms.maxUsers,
+        allowUserCapOverflow: forms.allowUserCapOverflow,
+        createdBy: forms.createdBy,
+      })
+      .from(forms)
+      .where(and(eq(forms.id, formIdParsed.data), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!formRow) return { ok: false as const, error: "Form not found or is in Trash." };
+
+    const [beforeAgg, lockedMembers, targetRows] = await Promise.all([
+      tx
+        .select({
+          n: count(),
+          u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+        })
+        .from(formResponses)
+        .where(eq(formResponses.formId, formRow.id)),
+      tx
+        .select({ userId: formTeamMembers.userId })
+        .from(formTeamMembers)
+        .where(eq(formTeamMembers.formId, formRow.id)),
+      tx
+        .select({ id: formResponses.id, userId: formResponses.userId })
+        .from(formResponses)
+        .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, uniqueIds))),
+    ]);
+
+    const lockedUserIds = new Set(lockedMembers.map((m) => m.userId));
+    const scopedIds = targetRows
+      .filter((r) => !(r.userId && lockedUserIds.has(r.userId)))
+      .map((r) => r.id);
+
+    if (scopedIds.length === 0) {
+      if (targetRows.length > 0) {
+        return { ok: false as const, error: "Selected entries belong to locked teams and must be managed in Connect & Teams." };
+      }
+      return {
+        ok: true as const,
+        form: formRow,
+        deleted: 0,
+        transition: null,
+        afterCounts: { responseCount: beforeAgg[0]?.n ?? 0, userCount: beforeAgg[0]?.u ?? 0 },
+        affectedContests: [] as string[],
+      };
+    }
+
+    const beforeCounts = { responseCount: beforeAgg[0]?.n ?? 0, userCount: beforeAgg[0]?.u ?? 0 };
+    const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
+
+    const linkedTeams = await tx
+      .select({ id: icpcTeams.id, contestSlug: icpcContests.slug })
+      .from(icpcTeams)
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(inArray(icpcTeams.sourceResponseId, scopedIds), inArray(icpcContests.status, ["draft", "scheduled"])));
+    if (linkedTeams.length > 0) {
+      await tx.delete(icpcTeams).where(inArray(icpcTeams.id, linkedTeams.map((t) => t.id)));
+    }
+
+    const deletedRows = await tx
+      .delete(formResponses)
+      .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, scopedIds)))
+      .returning({ id: formResponses.id, partySize: formResponses.partySize });
+
+    const removedUsers = deletedRows.reduce((sum, r) => sum + (r.partySize || 1), 0);
+    const afterCounts = {
+      responseCount: Math.max(0, beforeCounts.responseCount - deletedRows.length),
+      userCount: Math.max(0, beforeCounts.userCount - removedUsers),
+    };
+    const afterState = evaluateFormAcceptingState(formRow, afterCounts);
+    const transition = detectCapacityTransition(beforeState, afterState);
+
+    return {
+      ok: true as const,
+      form: formRow,
+      deleted: deletedRows.length,
+      transition,
+      afterCounts,
+      affectedContests: [...new Set(linkedTeams.map((t) => t.contestSlug))],
+    };
+  });
+
+  if (!result.ok) return result;
+
+  if (result.transition) {
+    const f = result.form;
+    const transition = result.transition;
+    const afterCounts = result.afterCounts;
+    after(async () => {
+      await notifyFormCapacityTransition({
+        transition,
+        trigger: "delete_manager",
+        form: {
+          id: f.id,
+          slug: f.slug,
+          title: f.title,
+          createdBy: f.createdBy,
+          maxResponses: f.maxResponses,
+          maxUsers: f.maxUsers,
+        },
+        afterCounts,
+        actorId: actor.id,
+      });
+    });
+  }
+
+  if (result.deleted > 0) {
+    await logAdmin(actor, "form.response.bulk_delete", result.form.slug, `deleted ${result.deleted} response(s)`);
+    revalidatePath("/", "layout");
+    revalidatePath(`/forms/${result.form.slug}`);
+    revalidatePath(`/forms/${result.form.slug}/responses`);
+    revalidatePath("/forms");
+    for (const cSlug of result.affectedContests) {
+      revalidatePath(`/icpc/${cSlug}/admin`);
+      revalidatePath(`/icpc/${cSlug}/print`);
+    }
+  }
+
+  return { ok: true, deleted: result.deleted };
+}
+
+export type AdminBulkEditResult = { ok: true; updated: number } | { ok: false; error: string };
+
+/** Bulk update or clear a single question's answer across multiple selected form entries (batched UPDATE). */
+export async function adminBulkEditResponsesAction(input: {
+  formId: string;
+  responseIds: string[];
+  questionId: string;
+  mode: "set" | "clear";
+  value?: unknown;
+}): Promise<AdminBulkEditResult> {
+  const actor = await requireFormManager();
+  const formIdParsed = uuid.safeParse(input?.formId);
+  if (!formIdParsed.success) return { ok: false, error: "Invalid form ID." };
+
+  if (input.mode !== "set" && input.mode !== "clear") {
+    return { ok: false, error: "Invalid edit mode." };
+  }
+
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
+  const uniqueIds = Array.from(
+    new Set((input.responseIds ?? []).filter((id) => uuid.safeParse(id).success)),
+  );
+  if (uniqueIds.length === 0) return { ok: false, error: "Select at least one entry to edit." };
+  if (uniqueIds.length > MAX_BULK_IMPORT_ROWS) {
+    return { ok: false, error: `Select up to ${MAX_BULK_IMPORT_ROWS} entries at a time.` };
+  }
+
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${formIdParsed.data}))`);
+
+    const [formRow] = await tx
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        category: forms.category,
+        schema: forms.schema,
+      })
+      .from(forms)
+      .where(and(eq(forms.id, formIdParsed.data), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!formRow) return { ok: false as const, error: "Form not found or is in Trash." };
+
+    const targetQuestion = allQuestions(formRow.schema).find((q) => q.id === input.questionId);
+    if (!targetQuestion) return { ok: false as const, error: "Selected question does not exist on this form." };
+
+    // Validate coerced value upfront so an invalid "set" value never silently clears existing answers.
+    if (input.mode === "set") {
+      const probed = sanitizeAdminEditedAnswers(formRow.schema, { [targetQuestion.id]: input.value });
+      if (probed[targetQuestion.id] === undefined) {
+        return { ok: false as const, error: `Enter a valid value for "${targetQuestion.label}".` };
+      }
+    }
+
+    const [lockedMembers, rows] = await Promise.all([
+      tx
+        .select({ userId: formTeamMembers.userId })
+        .from(formTeamMembers)
+        .where(eq(formTeamMembers.formId, formRow.id)),
+      tx
+        .select({ id: formResponses.id, userId: formResponses.userId, answers: formResponses.answers })
+        .from(formResponses)
+        .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, uniqueIds))),
+    ]);
+
+    const lockedUserIds = new Set(lockedMembers.map((m) => m.userId));
+    const editableRows = rows.filter((r) => !(r.userId && lockedUserIds.has(r.userId)));
+
+    if (editableRows.length === 0) {
+      if (rows.length > 0) {
+        return { ok: false as const, error: "Selected entries belong to locked teams and must be managed in Connect & Teams." };
+      }
+      return { ok: true as const, slug: formRow.slug, updated: 0, questionLabel: targetQuestion.label };
+    }
+
+    const valueTuples = editableRows.map((row) => {
+      const nextRaw: Record<string, unknown> = { ...row.answers };
+      if (input.mode === "clear") {
+        delete nextRaw[targetQuestion.id];
+      } else {
+        nextRaw[targetQuestion.id] = input.value;
+      }
+      const sanitized = sanitizeAdminEditedAnswers(formRow.schema, nextRaw, row.answers);
+      const partySize = computeResponsePartySize(formRow.schema, sanitized, formRow.category);
+      return sql`(${row.id}::uuid, ${JSON.stringify(sanitized)}::jsonb, ${partySize}::int)`;
+    });
+
+    await tx.execute(sql`
+      update form_responses as fr
+      set answers = v.answers, party_size = v.party_size
+      from (values ${sql.join(valueTuples, sql`, `)}) as v(id, answers, party_size)
+      where fr.id = v.id and fr.form_id = ${formRow.id}::uuid
+    `);
+
+    return {
+      ok: true as const,
+      slug: formRow.slug,
+      updated: editableRows.length,
+      questionLabel: targetQuestion.label,
+    };
+  });
+
+  if (!result.ok) return result;
+
+  if (result.updated > 0) {
+    await logAdmin(
+      actor,
+      "form.response.bulk_edit",
+      result.slug,
+      `${input.mode === "clear" ? "cleared" : "updated"} "${result.questionLabel}" on ${result.updated} response(s)`,
+    );
+    revalidatePath(`/forms/${result.slug}`);
+    revalidatePath(`/forms/${result.slug}/responses`);
+    revalidatePath("/forms");
+  }
+
+  return { ok: true, updated: result.updated };
 }
 
 /** Allow any signed-in user to delete their own submission on an active form. */
