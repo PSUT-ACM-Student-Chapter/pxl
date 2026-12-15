@@ -12,8 +12,8 @@ import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
-import { sortTrainees, traineeFlags, treeRoots } from "@/lib/coach-stats";
-import { coachingTree, coachList, isManager, managerPoolList, MAX_MANAGER_CAPACITY, traineeTable } from "@/lib/coaching";
+import { EMPTY_COACH_LOAD, formatLoadBreakdown, sortTrainees, traineeFlags, treeRoots } from "@/lib/coach-stats";
+import { coachingTree, coachList, coachLoads, getCoachCapacityConfig, isManager, managerPoolList, traineeTable } from "@/lib/coaching";
 import { checkFeature } from "@/lib/policy";
 import { rankInk } from "@/lib/scoring";
 import {
@@ -24,7 +24,7 @@ import {
 import { ConfirmSubmit } from "../../training/forms";
 import { approveCoachAction, endPairAction, removeCoachAction, setCapacityAction } from "../actions";
 import { CoachingModeSwitch } from "../CoachingModeSwitch";
-import { PairForm } from "../forms";
+import { CapacityConfigForm, PairForm } from "../forms";
 import { TeamCoachingManageTab } from "../teams/_components/TeamCoachingTab";
 import { ManagerTraineesClient } from "./ManagerTraineesClient";
 
@@ -164,9 +164,11 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
   const needTable = soloMgr && (tab === "overview" || tab === "trainees");
   const needPool = soloMgr && (tab === "overview" || tab === "coaches");
 
-  const [list, tree, pool, managedTeams, eligibleTeamCoaches] = await Promise.all([
+  const [list, tree, loadMap, capacityConfig, pool, managedTeams, eligibleTeamCoaches] = await Promise.all([
     soloMgr ? coachList() : Promise.resolve([]),
     soloMgr ? coachingTree() : Promise.resolve([]),
+    soloMgr ? coachLoads() : Promise.resolve(new Map()),
+    soloMgr && tab === "coaches" ? getCoachCapacityConfig() : Promise.resolve(null),
     needPool ? managerPoolList() : Promise.resolve([]),
     teamMgr && tab === "teams" ? listAllTeamsForCoachingManager() : Promise.resolve([]),
     teamMgr && tab === "teams" ? listEligibleTeamCoaches() : Promise.resolve([]),
@@ -186,8 +188,8 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
   }
 
   const totalCapacity = active.reduce((n, c) => n + c.capacity, 0);
-  const filledSlots = active.reduce((n, c) => n + (traineesByCoach.get(c.id)?.length ?? 0), 0);
-  const freeSlots = active.reduce((n, c) => n + Math.max(0, c.capacity - (traineesByCoach.get(c.id)?.length ?? 0)), 0);
+  const filledSlots = active.reduce((n, c) => n + (loadMap.get(c.id)?.total ?? 0), 0);
+  const freeSlots = active.reduce((n, c) => n + Math.max(0, c.capacity - (loadMap.get(c.id)?.total ?? 0)), 0);
 
   const flaggedRows = table.filter((r) => {
     const f = traineeFlags(r);
@@ -512,7 +514,10 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                 <div className="space-y-3">
                   {active.map((c) => {
                     const mine = traineesByCoach.get(c.id) ?? [];
-                    const free = Math.max(0, c.capacity - mine.length);
+                    const load = loadMap.get(c.id) ?? EMPTY_COACH_LOAD;
+                    const free = Math.max(0, c.capacity - load.total);
+                    const breakdown = formatLoadBreakdown(load);
+                    const capSelectMax = Math.max(capacityConfig?.maxManagerCapacity ?? c.capacity, c.capacity);
                     return (
                       <div
                         key={c.id}
@@ -525,15 +530,16 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                               {c.name} · {c.rating ?? "unrated"}
                             </span>
                           </div>
-                          <div className="max-w-xs">
+                          <div className="max-w-xs space-y-1">
                             <Meter
                               label="Load"
-                              value={mine.length}
+                              value={load.total}
                               max={c.capacity}
                               color={free === 0 ? "bg-amber" : "bg-acm"}
                             >
-                              {mine.length}/{c.capacity} ({free} free)
+                              {load.total}/{c.capacity} ({free} free)
                             </Meter>
+                            {breakdown && <p className="text-[11px] text-ink/65">{breakdown}</p>}
                           </div>
                           {mine.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -563,7 +569,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                               aria-label={`${c.handle}'s cap`}
                               className="field w-auto py-1"
                             >
-                              {Array.from({ length: MAX_MANAGER_CAPACITY }, (_, i) => i + 1).map((n) => (
+                              {Array.from({ length: capSelectMax }, (_, i) => i + 1).map((n) => (
                                 <option key={n} value={n}>
                                   {n}
                                 </option>
@@ -582,6 +588,17 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                 </div>
               )}
             </Window>
+
+            {capacityConfig && (
+              <Window title="CAPACITY_SETTINGS.EXE">
+                <div className="space-y-3">
+                  <p className="text-sm text-ink/80">
+                    Configure default and maximum slot limits for coaches. Each active coached team counts as 1 slot (regardless of team size); solo trainees outside a coached team count as 1 slot each.
+                  </p>
+                  <CapacityConfigForm config={capacityConfig} />
+                </div>
+              </Window>
+            )}
 
             <Window title="PAIR_DIRECTLY.EXE">
               <div className="space-y-3">

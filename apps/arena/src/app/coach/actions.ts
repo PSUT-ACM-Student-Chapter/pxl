@@ -7,10 +7,10 @@ import { z } from "zod";
 import { coachings, db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, markLink, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, coachRow, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, getCoachCapacityConfig, isManager, joinPool, leavePool, markLink, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveCoachCapacityConfig, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
-import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, MAX_HINTS, normalizeLetterTargets, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
+import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, HARD_MAX_CAPACITY, HARD_MIN_CAPACITY, MAX_HINTS, normalizeLetterTargets, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
 import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions";
 import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { notifyAdmins, notifyUser } from "@/lib/notify";
@@ -72,7 +72,7 @@ export async function volunteerAction(_prev: CoachState, form: FormData): Promis
   const me = await requireMember();
   const parsed = z
     .object({
-      capacity: z.coerce.number().int().min(1, "Pick at least 1.").max(MAX_MANAGER_CAPACITY),
+      capacity: z.coerce.number().int().min(HARD_MIN_CAPACITY, "Pick at least 1.").max(HARD_MAX_CAPACITY),
       bio: text.max(500, "Keep it under 500 characters."),
     })
     .safeParse({ capacity: form.get("capacity"), bio: form.get("bio") ?? "" });
@@ -685,11 +685,52 @@ export async function removeCoachAction(form: FormData) {
 export async function setCapacityAction(form: FormData) {
   const me = await requireManager();
   const id = uuid.safeParse(form.get("user"));
-  const cap = z.coerce.number().int().min(1).max(MAX_MANAGER_CAPACITY).safeParse(form.get("capacity"));
-  if (!me || !id.success || !cap.success) return;
+  if (!me || !id.success) return;
+  const [config, existing] = await Promise.all([getCoachCapacityConfig(), coachRow(id.data)]);
+  const maxAllowed = Math.max(config.maxManagerCapacity, existing && !existing.leftAt ? existing.capacity : 0);
+  const cap = z.coerce.number().int().min(HARD_MIN_CAPACITY).max(maxAllowed).safeParse(form.get("capacity"));
+  if (!cap.success) return;
   await setCapacity(id.data, cap.data);
   await logAdmin(me, "coaching.capacity", id.data, String(cap.data));
   refresh();
+}
+
+export async function saveCapacityConfigAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireManager();
+  if (!me) return { error: "Only coaching managers can update capacity limits." };
+  const capField = z.coerce
+    .number()
+    .int("Use whole numbers.")
+    .min(HARD_MIN_CAPACITY, `Minimum is ${HARD_MIN_CAPACITY}.`)
+    .max(HARD_MAX_CAPACITY, `Maximum is ${HARD_MAX_CAPACITY}.`);
+  const parsed = z
+    .object({
+      defaultCapacity: capField,
+      maxSelfCapacity: capField,
+      maxManagerCapacity: capField,
+    })
+    .safeParse({
+      defaultCapacity: form.get("defaultCapacity"),
+      maxSelfCapacity: form.get("maxSelfCapacity"),
+      maxManagerCapacity: form.get("maxManagerCapacity"),
+    });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the capacity limits." };
+  const { defaultCapacity, maxSelfCapacity, maxManagerCapacity } = parsed.data;
+  if (defaultCapacity > maxSelfCapacity) {
+    return { error: "Default capacity cannot exceed the coach self-serve maximum." };
+  }
+  if (maxSelfCapacity > maxManagerCapacity) {
+    return { error: "Coach self-serve maximum cannot exceed the manager maximum." };
+  }
+  const saved = await saveCoachCapacityConfig({ defaultCapacity, maxSelfCapacity, maxManagerCapacity });
+  await logAdmin(
+    me,
+    "coaching.capacity_config",
+    null,
+    `default ${saved.defaultCapacity} · self max ${saved.maxSelfCapacity} · manager max ${saved.maxManagerCapacity}`,
+  );
+  refresh();
+  return { ok: "Capacity limits saved." };
 }
 
 export async function pairDirectlyAction(_prev: CoachState, form: FormData): Promise<CoachState> {

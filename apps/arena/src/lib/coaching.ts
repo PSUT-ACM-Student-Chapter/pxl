@@ -2,11 +2,13 @@ import "server-only";
 import { cache } from "react";
 import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, ne, or, type SQL, sql, like } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, teamCoaches, teamMembers, teams, users } from "@/db";
 import type { User } from "./auth";
-import { assignmentState, blockProblem, blockState, classifyContestType, contestsTaken, decidingProblems, type GoalKind, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { bustTag, cached } from "./cache";
+import { assignmentState, blockProblem, blockState, classifyContestType, type CoachCapacityConfig, type CoachLoad, computeCoachLoads, contestsTaken, decidingProblems, DEFAULT_COACH_CAPACITY_CONFIG, EMPTY_COACH_LOAD, type GoalKind, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeCoachCapacityConfig, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { md, SITE } from "./discord";
 import { visibleMember } from "./filters";
+import { getKv, setKv } from "./kv";
 import { notifyUser } from "./notify";
 import { hasCapabilityByUserId } from "./policy";
 import { addDaysKey, dayKey } from "./scoring";
@@ -21,9 +23,37 @@ import { cleanText } from "./user-text";
 export type Who = Pick<User, "id" | "isAdmin">;
 export type Result = { error: string } | { ok: string };
 
-/** The most trainees a coach picks for themselves; a manager can go up to MAX_MANAGER_CAPACITY. */
-export const MAX_CAPACITY = 5;
-export const MAX_MANAGER_CAPACITY = 10;
+const CAPACITY_CONFIG_KEY = "coaching:capacity-config";
+const CAPACITY_CONFIG_TAG = "coaching-capacity-config";
+
+async function readCoachCapacityConfigUncached(): Promise<CoachCapacityConfig> {
+  const raw = await getKv(CAPACITY_CONFIG_KEY);
+  if (!raw) return DEFAULT_COACH_CAPACITY_CONFIG;
+  try {
+    return normalizeCoachCapacityConfig(JSON.parse(raw));
+  } catch {
+    return DEFAULT_COACH_CAPACITY_CONFIG;
+  }
+}
+
+const loadCoachCapacityConfig = cached(
+  readCoachCapacityConfigUncached,
+  ["arena:coaching-capacity-config:v1"],
+  { revalidate: 300, tags: [CAPACITY_CONFIG_TAG] },
+);
+
+/** Admin-configurable coach capacity limits (falls back to defaults when unset). */
+export async function getCoachCapacityConfig(): Promise<CoachCapacityConfig> {
+  return loadCoachCapacityConfig();
+}
+
+/** Persist updated coach capacity limits in `kv` and bust the cache. */
+export async function saveCoachCapacityConfig(config: CoachCapacityConfig): Promise<CoachCapacityConfig> {
+  const normalized = normalizeCoachCapacityConfig(config);
+  await setKv(CAPACITY_CONFIG_KEY, JSON.stringify(normalized));
+  bustTag(CAPACITY_CONFIG_TAG);
+  return normalized;
+}
 
 /** Anyone whose policy grants `coaching.manage` (admins, custom roles, current semester heads). */
 export async function isManager(user: Who) {
@@ -48,10 +78,13 @@ export const isActiveCoach = (row: typeof coaches.$inferSelect | null) => Boolea
 /** Volunteer to coach, or update your cap and bio. New (and returning) coaches wait for a manager. */
 export async function volunteer(user: User, input: { capacity: number; bio: string }): Promise<Result> {
   if (!canTakePart(user)) return { error: "Link your Codeforces handle (and don't hide your profile) to coach." };
-  const existing = await coachRow(user.id);
+  const [existing, config] = await Promise.all([coachRow(user.id), getCoachCapacityConfig()]);
   const active = existing && !existing.leftAt;
-  // Above MAX_CAPACITY only if a manager already set it that high.
-  if (input.capacity > Math.max(MAX_CAPACITY, active ? existing.capacity : 0)) return { error: `Pick ${MAX_CAPACITY} or fewer (the head of training can raise it).` };
+  // Above maxSelfCapacity only if a manager already set it that high.
+  const allowedMax = Math.max(config.maxSelfCapacity, active ? existing.capacity : 0);
+  if (input.capacity > allowedMax) {
+    return { error: `Pick ${allowedMax} or fewer (the head of training can raise it).` };
+  }
   const bio = input.bio || null;
   if (active) {
     // Approval is of the member, not the bio: edits go live without a new review.
@@ -93,7 +126,7 @@ export async function approveCoach(manager: Who, userId: string) {
     .where(and(eq(coaches.userId, userId), isNull(coaches.approvedAt), isNull(coaches.leftAt)));
 }
 
-/** A manager sets a coach's cap (1–MAX_MANAGER_CAPACITY, checked by the action). */
+/** A manager sets a coach's cap (1 to configured manager max, checked by the action). */
 export async function setCapacity(userId: string, capacity: number) {
   await db.update(coaches).set({ capacity }).where(and(eq(coaches.userId, userId), isNull(coaches.leftAt)));
 }
@@ -251,10 +284,35 @@ export async function coachBadge(userId: string) {
   return row.n;
 }
 
-/** Each coach's number of active trainees. */
-async function loads(tx: Tx | typeof db = db) {
-  const rows = await tx.select({ coachId: coachings.coachId, n: count() }).from(coachings).where(isNull(coachings.endedAt)).groupBy(coachings.coachId);
-  return new Map(rows.map((r) => [r.coachId, r.n]));
+/**
+ * Each coach's capacity load: every active (non-archived) team coached by them
+ * counts as 1 slot (regardless of team size), and every active 1:1 trainee not
+ * in one of their coached teams counts as 1 solo slot.
+ */
+export async function coachLoads(tx: Tx | typeof db = db, coachIds?: string[]): Promise<Map<string, CoachLoad>> {
+  if (coachIds && coachIds.length === 0) return new Map();
+  const pairWhere = coachIds
+    ? and(isNull(coachings.endedAt), inArray(coachings.coachId, coachIds))
+    : isNull(coachings.endedAt);
+  const teamWhere = coachIds
+    ? and(isNull(teamCoaches.endedAt), isNull(teams.archivedAt), inArray(teamCoaches.coachId, coachIds))
+    : and(isNull(teamCoaches.endedAt), isNull(teams.archivedAt));
+
+  const [activePairs, activeTeamLinks] = await Promise.all([
+    tx.select({ coachId: coachings.coachId, traineeId: coachings.traineeId }).from(coachings).where(pairWhere),
+    tx
+      .select({ coachId: teamCoaches.coachId, teamId: teamCoaches.teamId, memberUserId: teamMembers.userId })
+      .from(teamCoaches)
+      .innerJoin(teams, eq(teams.id, teamCoaches.teamId))
+      .leftJoin(teamMembers, eq(teamMembers.teamId, teamCoaches.teamId))
+      .where(teamWhere),
+  ]);
+  return computeCoachLoads(activePairs, activeTeamLinks);
+}
+
+/** A single coach's team-aware capacity load. */
+export async function coachLoad(coachId: string): Promise<CoachLoad> {
+  return (await coachLoads(db, [coachId])).get(coachId) ?? EMPTY_COACH_LOAD;
 }
 
 /**
@@ -270,12 +328,15 @@ export async function openCoaches(userId: string) {
       .where(and(isNotNull(coaches.approvedAt), isNull(coaches.leftAt), visibleMember))
       .orderBy(asc(users.cfHandleLower)),
     coachOfMap(),
-    loads(),
+    coachLoads(),
     db.select({ coachId: coachStars.coachId }).from(coachStars).where(eq(coachStars.traineeId, userId)),
   ]);
   const starred = new Set(stars.map((s) => s.coachId));
   return rows
-    .map((c) => ({ ...c, handle: c.handle!, trainees: load.get(c.id) ?? 0, starred: starred.has(c.id) }))
+    .map((c) => {
+      const l = load.get(c.id) ?? EMPTY_COACH_LOAD;
+      return { ...c, handle: c.handle!, trainees: l.total, starred: starred.has(c.id) };
+    })
     .filter((c) => c.trainees < c.capacity && !wouldCycle(coachOf, c.id, userId));
 }
 
@@ -408,7 +469,7 @@ async function cantPair(tx: Tx, coachId: string, traineeId: string, anyCap = fal
   const coachOf = await coachOfMap(tx);
   if (coachOf.has(traineeId)) return "They already have a coach.";
   if (wouldCycle(coachOf, coachId, traineeId)) return "That would make a loop: the trainee is above the coach in the coaching tree.";
-  if (!anyCap && ((await loads(tx)).get(coachId) ?? 0) >= c.capacity) return "That coach has no free slot.";
+  if (!anyCap && ((await coachLoads(tx, [coachId])).get(coachId)?.total ?? 0) >= c.capacity) return "That coach has no free slot.";
   return null;
 }
 
