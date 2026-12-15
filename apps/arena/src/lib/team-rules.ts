@@ -150,6 +150,7 @@ export type TeamExportMember = {
   batch: number | null;
   studentId?: string | null;
   discordLinked: boolean;
+  isExternal?: boolean;
 };
 
 export type TeamExportRow = {

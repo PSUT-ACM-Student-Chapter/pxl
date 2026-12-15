@@ -1806,3 +1806,65 @@ export const FORM_TEMPLATES: FormTemplate[] = [
     },
   },
 ];
+
+/**
+ * Sanitize admin/manager edits to an existing form response against the form schema.
+ * Preserves internal metadata keys (e.g. `_team_finder_status`) and coerces each
+ * question's value to its expected type without enforcing student-side required gates
+ * so admins can fix typos, add missing teammate details, or clear invalid entries.
+ */
+export function sanitizeAdminEditedAnswers(
+  schema: FormSchema,
+  incoming: Record<string, unknown>,
+  existing?: FormAnswers | null,
+): FormAnswers {
+  const out: FormAnswers = {};
+
+  // Preserve internal underscore-prefixed metadata keys (e.g. TEAM_FINDER_STATUS_KEY) unless overridden.
+  if (existing) {
+    for (const [k, v] of Object.entries(existing)) {
+      if (k.startsWith("_") && v !== undefined) {
+        out[k] = v;
+      }
+    }
+  }
+  for (const [k, v] of Object.entries(incoming)) {
+    if (k.startsWith("_") && typeof v === "string" && v.trim()) {
+      out[k] = v.trim().slice(0, 100);
+    }
+  }
+
+  for (const sec of schema.sections) {
+    for (const q of sec.questions) {
+      const raw = incoming[q.id];
+      if (raw === undefined || raw === null) continue;
+
+      if (q.type === "multiple_choice") {
+        const list = Array.isArray(raw) ? raw : typeof raw === "string" && raw.trim() ? [raw] : [];
+        const cleaned = Array.from(
+          new Set(
+            list
+              .map((item) => (typeof item === "string" ? item.trim().slice(0, 300) : ""))
+              .filter(Boolean),
+          ),
+        );
+        if (cleaned.length > 0) out[q.id] = cleaned;
+      } else if (q.type === "number" || q.type === "linear_scale") {
+        if (typeof raw === "number" && Number.isFinite(raw)) {
+          out[q.id] = raw;
+        } else if (typeof raw === "string" && raw.trim() !== "") {
+          const n = Number(raw.trim());
+          if (Number.isFinite(n)) out[q.id] = n;
+        }
+      } else {
+        const s = typeof raw === "string" ? raw.trim() : typeof raw === "number" && Number.isFinite(raw) ? String(raw) : "";
+        if (s) {
+          out[q.id] = s.slice(0, q.type === "long_text" ? 4000 : 500);
+        }
+      }
+    }
+  }
+
+  return out;
+}
+

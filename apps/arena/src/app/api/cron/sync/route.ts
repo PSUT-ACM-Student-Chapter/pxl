@@ -10,6 +10,7 @@ import { safeEqual } from "@/lib/crypto";
 import { newRatedRounds } from "@/lib/rated-rounds";
 import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
 import { purgeExpiredArenaTrash } from "@/lib/arena-trash-server";
+import { syncClosedFormsArenaTeams } from "@/lib/form-auto-teams-server";
 import { purgeExpiredTrashedForms } from "@/lib/forms";
 import { purgeExpiredTestAccounts } from "@/lib/test-accounts";
 import { processDueTournamentSlots } from "@/lib/tournaments";
@@ -47,6 +48,8 @@ export async function GET(request: Request) {
     pollStaleMinidivs().catch((e) => console.error("[cron] minidiv poll failed", e)),
     // Safety net for scheduled tournament registration closes and match slot spawns.
     processDueTournamentSlots().catch((e) => console.error("[cron] tournaments failed", e)),
+    // Safety net for forms configured to auto-create Arena Teams on close.
+    syncClosedFormsArenaTeams().catch((e) => console.error("[cron] form auto-teams failed", e)),
     // Keeps the LIVE badge current even when nobody opens /live, then fills in anyone /live missed.
     contestsState()
       .catch((e) => console.error("[cron] contest list failed", e))

@@ -1811,6 +1811,10 @@ export const forms = pgTable(
     // When true (soft), allow submissions while currentUsers < maxUsers even if the last team overflows the cap.
     allowUserCapOverflow: boolean("allow_user_cap_overflow").notNull().default(false),
     closesAt: timestamp("closes_at", { withTimezone: true }),
+    // When true, automatically create Arena Teams (/teams) from multi-member responses & locked teams upon close.
+    autoCreateTeamsOnClose: boolean("auto_create_teams_on_close").notNull().default(false),
+    // Timestamp of the last automatic/manual Arena Teams sync for this form.
+    teamsSyncedAt: timestamp("teams_synced_at", { withTimezone: true }),
     confirmationMessage: text("confirmation_message"),
     schema: jsonb("schema").$type<FormSchema>().notNull(),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
@@ -2804,6 +2808,9 @@ export const teams = pgTable(
     visibility: text("visibility", { enum: ["public", "private"] }).notNull().default("public"),
     // Shareable join code; null when join-by-link is turned off.
     joinCode: text("join_code").unique(),
+    // Optional lineage when a team was auto-created or synced from a form / form response.
+    sourceFormId: uuid("source_form_id").references(() => forms.id, { onDelete: "set null" }),
+    sourceResponseId: uuid("source_response_id").references(() => formResponses.id, { onDelete: "set null" }),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -2812,6 +2819,8 @@ export const teams = pgTable(
   (t) => [
     index("teams_visibility_archived_idx").on(t.visibility, t.archivedAt, t.createdAt),
     index("teams_archived_created_idx").on(t.archivedAt, t.createdAt),
+    index("teams_source_form_idx").on(t.sourceFormId).where(sql`${t.sourceFormId} is not null`),
+    uniqueIndex("teams_source_response_unique_idx").on(t.sourceResponseId).where(sql`${t.sourceResponseId} is not null`),
   ],
 );
 
@@ -2830,6 +2839,28 @@ export const teamMembers = pgTable(
   (t) => [
     primaryKey({ columns: [t.teamId, t.userId] }),
     index("team_members_user_idx").on(t.userId),
+  ],
+);
+
+/** Non-Arena roster entries (e.g. teammates from form submissions who haven't signed up on Arena yet). Automatically promoted to `team_members` if they later sign in with a matching email or student ID. */
+export const teamExternalMembers = pgTable(
+  "team_external_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    email: text("email"),
+    studentId: text("student_id"),
+    cfHandle: text("cf_handle"),
+    role: text("role", { enum: ["captain", "member"] }).notNull().default("member"),
+    addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("team_external_members_team_idx").on(t.teamId),
+    index("team_external_members_email_idx").on(t.email).where(sql`${t.email} is not null`),
+    index("team_external_members_sid_idx").on(t.studentId).where(sql`${t.studentId} is not null`),
   ],
 );
 

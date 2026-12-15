@@ -24,6 +24,7 @@ import {
 import { logAdmin } from "@/lib/admin";
 import { currentUser, requireUser } from "@/lib/auth";
 import { trackServer } from "@/lib/posthog-server";
+import { syncFormArenaTeams, type FormArenaTeamsSyncResult } from "@/lib/form-auto-teams-server";
 import { createArenaTeamFromFormLock } from "@/lib/teams";
 import { setArenaUndoToast } from "@/lib/undo-toast";
 import {
@@ -60,6 +61,7 @@ import {
   isValidSlug,
   questionSchema,
   resolveTeamPolicy,
+  sanitizeAdminEditedAnswers,
   slugifyFormTitle,
   TEAM_FINDER_NOTE_KEY,
   TEAM_FINDER_STATUS_KEY,
@@ -117,6 +119,7 @@ const savePayloadSchema = z.object({
   maxUsers: z.number().int().min(1).max(100000).nullable().optional(),
   allowUserCapOverflow: z.boolean().optional(),
   closesAt: z.string().trim().max(40).optional(),
+  autoCreateTeamsOnClose: z.boolean().optional(),
   confirmationMessage: z.string().trim().max(2000).optional(),
   notifyMembers: z.boolean().optional(),
   forceEmail: z.boolean().optional(),
@@ -145,6 +148,7 @@ export type SaveFormInput = {
   maxUsers?: number | null;
   allowUserCapOverflow?: boolean;
   closesAt?: string;
+  autoCreateTeamsOnClose?: boolean;
   confirmationMessage?: string;
   notifyMembers?: boolean;
   forceEmail?: boolean;
@@ -229,6 +233,7 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
 
     // Keep the existing share link stable when editing title/questions; only change slug if explicitly edited.
     const slug = data.slug ? await uniqueFormSlug(desiredSlug, data.id) : existing.slug;
+    const autoCreate = Boolean(data.autoCreateTeamsOnClose);
 
     await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${existing.id}))`);
@@ -247,6 +252,8 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
           maxUsers: data.maxUsers ?? null,
           allowUserCapOverflow: Boolean(data.allowUserCapOverflow),
           closesAt: closesAtDate,
+          autoCreateTeamsOnClose: autoCreate,
+          ...(data.status === "open" ? { teamsSyncedAt: null } : {}),
           confirmationMessage: data.confirmationMessage || null,
           schema: data.schema,
           updatedBy: actor.id,
@@ -256,6 +263,16 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
 
       await syncFormResponsePartySizes(existing.id, data.schema, data.category, tx);
     });
+    if (data.status === "closed" && autoCreate) {
+      const syncRes = await syncFormArenaTeams(existing.id, { actorId: actor.id }).catch((e) => {
+        console.error("[forms] auto-create Arena teams failed on save", e);
+        return null;
+      });
+      if (syncRes?.ok && syncRes.created > 0) {
+        revalidatePath("/teams");
+        revalidatePath("/teams/manage");
+      }
+    }
     await syncDeadlineNudge(existing.id);
     await logAdmin(actor, "form.update", slug, `${data.title} (${data.status})`);
     queueFormNotice(existing.id, slug);
@@ -285,6 +302,7 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
       maxUsers: data.maxUsers ?? null,
       allowUserCapOverflow: Boolean(data.allowUserCapOverflow),
       closesAt: closesAtDate,
+      autoCreateTeamsOnClose: Boolean(data.autoCreateTeamsOnClose),
       confirmationMessage: data.confirmationMessage || null,
       schema: data.schema,
       createdBy: actor.id,
@@ -305,15 +323,55 @@ export async function setFormStatusAction(formData: FormData) {
   const status = z.enum(FORM_STATUSES).parse(formData.get("status"));
   const [updated] = await db
     .update(forms)
-    .set({ status, updatedBy: actor.id, updatedAt: new Date() })
+    .set({
+      status,
+      ...(status === "open" ? { teamsSyncedAt: null } : {}),
+      updatedBy: actor.id,
+      updatedAt: new Date(),
+    })
     .where(and(eq(forms.id, id), isNull(forms.deletedAt)))
-    .returning({ slug: forms.slug, title: forms.title });
+    .returning({
+      slug: forms.slug,
+      title: forms.title,
+      autoCreateTeamsOnClose: forms.autoCreateTeamsOnClose,
+    });
   if (updated) {
+    if (status === "closed" && updated.autoCreateTeamsOnClose) {
+      const syncRes = await syncFormArenaTeams(id, { actorId: actor.id }).catch((e) => {
+        console.error("[forms] auto-create Arena teams failed on close", e);
+        return null;
+      });
+      if (syncRes?.ok && syncRes.created > 0) {
+        revalidatePath("/teams");
+        revalidatePath("/teams/manage");
+      }
+    }
     await logAdmin(actor, "form.status", updated.slug, `${updated.title} → ${status}`);
     revalidatePath("/forms");
     revalidatePath(`/forms/${updated.slug}`);
     revalidatePath(`/forms/${updated.slug}/responses`);
   }
+}
+
+/** Manually trigger Arena Team creation/sync from a closed form's responses (idempotent). */
+export async function syncFormArenaTeamsAction(formId: string): Promise<FormArenaTeamsSyncResult> {
+  const actor = await requireFormManager();
+  const idParsed = uuid.safeParse(formId);
+  if (!idParsed.success) return { ok: false, error: "Invalid form." };
+
+  const res = await syncFormArenaTeams(idParsed.data, { actorId: actor.id });
+  if (!res.ok) return res;
+
+  await logAdmin(
+    actor,
+    "form.sync_teams",
+    res.formSlug,
+    `${res.formTitle}: created ${res.created} team(s) (${res.externalMembersCount} external), skipped ${res.skippedExisting} existing / ${res.skippedSolo} solo`,
+  );
+  revalidatePath("/teams");
+  revalidatePath("/teams/manage");
+  revalidatePath(`/forms/${res.formSlug}/responses`);
+  return res;
 }
 
 export async function duplicateFormAction(formData: FormData) {
@@ -336,6 +394,7 @@ export async function duplicateFormAction(formData: FormData) {
     maxUsers: orig.maxUsers,
     allowUserCapOverflow: orig.allowUserCapOverflow,
     closesAt: null,
+    autoCreateTeamsOnClose: orig.autoCreateTeamsOnClose,
     confirmationMessage: orig.confirmationMessage,
     schema: orig.schema,
     createdBy: actor.id,
@@ -541,6 +600,96 @@ export async function deleteResponseAction(formData: FormData) {
       revalidatePath(`/icpc/${cSlug}/print`);
     }
   }
+}
+
+export type AdminEditFormResponseInput = {
+  responseId: string;
+  answers: Record<string, unknown>;
+  respondentName?: string | null;
+  respondentEmail?: string | null;
+};
+
+export type AdminEditFormResponseResult = { ok: true } | { ok: false; error: string };
+
+/** Allow form managers/admins to edit a submitted form entry's answers (and public respondent info). */
+export async function adminEditFormResponseAction(
+  input: AdminEditFormResponseInput,
+): Promise<AdminEditFormResponseResult> {
+  const actor = await requireFormManager();
+  const idParsed = uuid.safeParse(input.responseId);
+  if (!idParsed.success) return { ok: false, error: "Invalid response ID." };
+
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
+  const result = await db.transaction(async (tx) => {
+    const [target] = await tx
+      .select({
+        id: formResponses.id,
+        formId: formResponses.formId,
+        userId: formResponses.userId,
+        respondentName: formResponses.respondentName,
+        respondentEmail: formResponses.respondentEmail,
+        answers: formResponses.answers,
+      })
+      .from(formResponses)
+      .where(eq(formResponses.id, idParsed.data))
+      .limit(1);
+    if (!target) return { ok: false as const, error: "Response not found." };
+
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${target.formId}))`);
+
+    const [formRow] = await tx
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        title: forms.title,
+        category: forms.category,
+        schema: forms.schema,
+      })
+      .from(forms)
+      .where(and(eq(forms.id, target.formId), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!formRow) return { ok: false as const, error: "Form not found or is in Trash." };
+
+    const sanitizedAnswers = sanitizeAdminEditedAnswers(formRow.schema, input.answers ?? {}, target.answers);
+    const partySize = computeResponsePartySize(formRow.schema, sanitizedAnswers, formRow.category);
+
+    const patch: Partial<typeof formResponses.$inferInsert> = {
+      answers: sanitizedAnswers,
+      partySize,
+    };
+
+    // Only allow editing respondentName/respondentEmail directly on public (unlinked) responses.
+    if (!target.userId) {
+      if (input.respondentName !== undefined) {
+        patch.respondentName = input.respondentName?.trim().slice(0, 120) || null;
+      }
+      if (input.respondentEmail !== undefined) {
+        const cleanEmail = input.respondentEmail?.trim().toLowerCase().slice(0, 160) || null;
+        if (cleanEmail && !isValidEmailAddress(cleanEmail)) {
+          return { ok: false as const, error: "Enter a valid respondent email address." };
+        }
+        patch.respondentEmail = cleanEmail;
+      }
+    }
+
+    await tx.update(formResponses).set(patch).where(eq(formResponses.id, target.id));
+
+    return {
+      ok: true as const,
+      slug: formRow.slug,
+      who: target.respondentEmail ?? target.respondentName ?? target.userId?.slice(0, 8) ?? "entry",
+    };
+  });
+
+  if (!result.ok) return result;
+
+  await logAdmin(actor, "form.response.edit", result.slug, `edited response ${idParsed.data.slice(0, 8)} (${result.who})`);
+  revalidatePath(`/forms/${result.slug}`);
+  revalidatePath(`/forms/${result.slug}/responses`);
+  revalidatePath("/forms");
+  return { ok: true };
 }
 
 /** Allow any signed-in user to delete their own submission on an active form. */
@@ -1975,6 +2124,13 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
           contestLabel: form.title,
           bio: data.customNote?.trim() || null,
           memberUserIds: allArenaIds,
+          externalMembers: externalSnapshots.map((ext) => ({
+            name: ext.name,
+            email: ext.email ?? null,
+            studentId: ext.studentId ?? null,
+            cfHandle: ext.handle ?? null,
+          })),
+          sourceFormId: form.id,
           createdBy: actor.id,
         })
       : null;

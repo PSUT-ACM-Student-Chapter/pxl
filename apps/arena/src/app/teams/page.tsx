@@ -18,7 +18,8 @@ export const metadata = {
 };
 
 function TeamCard({ team }: { team: TeamSummary }) {
-  const full = team.members.length >= team.maxSize;
+  const totalMembers = team.members.length + team.externalMembers.length;
+  const full = totalMembers >= team.maxSize;
   return (
     <Link
       href={`/teams/${team.slug}`}
@@ -50,7 +51,7 @@ function TeamCard({ team }: { team: TeamSummary }) {
             full ? "bg-phosphor text-console" : "bg-acm text-white"
           }`}
         >
-          {team.members.length}/{team.maxSize}
+          {totalMembers}/{team.maxSize}
         </span>
       </div>
 
@@ -69,6 +70,24 @@ function TeamCard({ team }: { team: TeamSummary }) {
             )}
             <span className="font-medium">{m.name}</span>
             {m.cfHandle && <span className="font-mono text-[11px] text-acm-dark">@{m.cfHandle}</span>}
+          </span>
+        ))}
+        {team.externalMembers.map((m) => (
+          <span
+            key={`ext:${m.id}`}
+            title="External teammate (not on Arena yet)"
+            className="inline-flex items-center gap-1 border-2 border-dashed border-line/70 bg-panel/70 px-2 py-0.5 text-xs text-ink/85"
+          >
+            {m.role === "captain" && (
+              <span title="Captain" aria-label="Captain">
+                ★
+              </span>
+            )}
+            <span className="font-medium">{m.name}</span>
+            {m.cfHandle && <span className="font-mono text-[11px] text-acm-dark">@{m.cfHandle}</span>}
+            <span className="border border-line/50 bg-surface px-1 py-px font-pixel text-[7px] text-ink/75">
+              EXT
+            </span>
           </span>
         ))}
       </div>

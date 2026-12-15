@@ -56,6 +56,7 @@ export default async function NewFormPage({
           maxUsers: null,
           allowUserCapOverflow: false,
           closesAt: "",
+          autoCreateTeamsOnClose: false,
           confirmationMessage: chosen.confirmationMessage,
           schema: chosen.schema,
         }}

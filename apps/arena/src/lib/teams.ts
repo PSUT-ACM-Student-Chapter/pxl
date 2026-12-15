@@ -1,7 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { and, asc, desc, eq, ilike, inArray, isNull, isNotNull, or, sql } from "drizzle-orm";
-import { db, teamCoaches, teamIdeRooms, teamInvites, teamMembers, teams, users } from "@/db";
+import { db, teamCoaches, teamExternalMembers, teamIdeRooms, teamInvites, teamMembers, teams, users } from "@/db";
 import type { User } from "./auth";
 import { extractStudentIdFromEmail } from "./form-schema";
 import type { ArenaTeamPrefillOption } from "./form-teams-projection";
@@ -81,6 +81,19 @@ export type FullTeamMember = PublicTeamMember & {
   discordLinked: boolean;
 };
 
+export type PublicExternalTeamMember = {
+  id: string;
+  role: TeamRole;
+  name: string;
+  cfHandle: string | null;
+  addedAt: Date;
+};
+
+export type FullExternalTeamMember = PublicExternalTeamMember & {
+  email: string | null;
+  studentId: string | null;
+};
+
 export type TeamSummary = {
   id: string;
   slug: string;
@@ -94,6 +107,7 @@ export type TeamSummary = {
   createdAt: Date;
   myRole?: TeamRole;
   members: PublicTeamMember[];
+  externalMembers: PublicExternalTeamMember[];
 };
 
 export type PendingTeamInvite = {
@@ -137,6 +151,7 @@ export type TeamDetail = {
   canManage: boolean;
   joinCode: string | null;
   members: (PublicTeamMember | FullTeamMember)[];
+  externalMembers: (PublicExternalTeamMember | FullExternalTeamMember)[];
   pendingInvites: {
     id: string;
     inviteeId: string;
@@ -190,6 +205,41 @@ async function attachPublicMembers<T extends { id: string }>(
   return map;
 }
 
+async function attachPublicExternalMembers<T extends { id: string }>(
+  teamRows: T[],
+): Promise<Map<string, PublicExternalTeamMember[]>> {
+  const map = new Map<string, PublicExternalTeamMember[]>();
+  if (teamRows.length === 0) return map;
+  const ids = teamRows.map((t) => t.id);
+  const rows = await db
+    .select({
+      id: teamExternalMembers.id,
+      teamId: teamExternalMembers.teamId,
+      role: teamExternalMembers.role,
+      name: teamExternalMembers.name,
+      cfHandle: teamExternalMembers.cfHandle,
+      addedAt: teamExternalMembers.addedAt,
+    })
+    .from(teamExternalMembers)
+    .where(inArray(teamExternalMembers.teamId, ids));
+
+  for (const row of rows) {
+    const list = map.get(row.teamId) ?? [];
+    list.push({
+      id: row.id,
+      role: row.role,
+      name: row.name,
+      cfHandle: row.cfHandle,
+      addedAt: row.addedAt,
+    });
+    map.set(row.teamId, list);
+  }
+  for (const [tid, list] of map) {
+    map.set(tid, sortTeamMembers(list));
+  }
+  return map;
+}
+
 /** Count of pending team invites for a user (used for nav badge). */
 export async function countPendingTeamInvites(userId: string): Promise<number> {
   const [row] = await db
@@ -221,10 +271,14 @@ export async function listMyTeams(userId: string): Promise<TeamSummary[]> {
     .where(eq(teamMembers.userId, userId))
     .orderBy(sql`${teams.archivedAt} is not null`, desc(teams.updatedAt));
 
-  const byTeam = await attachPublicMembers(rows);
+  const [byTeam, extByTeam] = await Promise.all([
+    attachPublicMembers(rows),
+    attachPublicExternalMembers(rows),
+  ]);
   return rows.map((r) => ({
     ...r,
     members: byTeam.get(r.id) ?? [],
+    externalMembers: extByTeam.get(r.id) ?? [],
   }));
 }
 
@@ -255,10 +309,14 @@ export async function listPublicTeams(query?: string): Promise<TeamSummary[]> {
     .orderBy(desc(teams.createdAt))
     .limit(100);
 
-  const byTeam = await attachPublicMembers(rows);
+  const [byTeam, extByTeam] = await Promise.all([
+    attachPublicMembers(rows),
+    attachPublicExternalMembers(rows),
+  ]);
   return rows.map((r) => ({
     ...r,
     members: byTeam.get(r.id) ?? [],
+    externalMembers: extByTeam.get(r.id) ?? [],
   }));
 }
 
@@ -285,16 +343,24 @@ export async function listPendingInvitesForUser(userId: string): Promise<Pending
 
   if (rows.length === 0) return [];
   const teamIds = [...new Set(rows.map((r) => r.teamId))];
-  const counts = await db
-    .select({ teamId: teamMembers.teamId, n: sql<number>`count(*)::int` })
-    .from(teamMembers)
-    .where(inArray(teamMembers.teamId, teamIds))
-    .groupBy(teamMembers.teamId);
+  const [counts, extCounts] = await Promise.all([
+    db
+      .select({ teamId: teamMembers.teamId, n: sql<number>`count(*)::int` })
+      .from(teamMembers)
+      .where(inArray(teamMembers.teamId, teamIds))
+      .groupBy(teamMembers.teamId),
+    db
+      .select({ teamId: teamExternalMembers.teamId, n: sql<number>`count(*)::int` })
+      .from(teamExternalMembers)
+      .where(inArray(teamExternalMembers.teamId, teamIds))
+      .groupBy(teamExternalMembers.teamId),
+  ]);
   const countMap = new Map(counts.map((c) => [c.teamId, c.n]));
+  const extCountMap = new Map(extCounts.map((c) => [c.teamId, c.n]));
 
   return rows.map((r) => ({
     ...r,
-    memberCount: countMap.get(r.teamId) ?? 0,
+    memberCount: (countMap.get(r.teamId) ?? 0) + (extCountMap.get(r.teamId) ?? 0),
   }));
 }
 
@@ -377,7 +443,19 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
     ),
   );
 
-  const [pendingInvites, ideRooms] = await Promise.all([
+  const [externalRows, pendingInvites, ideRooms] = await Promise.all([
+    db
+      .select({
+        id: teamExternalMembers.id,
+        role: teamExternalMembers.role,
+        name: teamExternalMembers.name,
+        email: teamExternalMembers.email,
+        studentId: teamExternalMembers.studentId,
+        cfHandle: teamExternalMembers.cfHandle,
+        addedAt: teamExternalMembers.addedAt,
+      })
+      .from(teamExternalMembers)
+      .where(eq(teamExternalMembers.teamId, team.id)),
     canSeePrivate
       ? db
           .select({
@@ -411,6 +489,28 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
       : Promise.resolve([]),
   ]);
 
+  const sortedExternalMembers = sortTeamMembers(
+    externalRows.map((m) =>
+      canSeePrivate
+        ? ({
+            id: m.id,
+            role: m.role,
+            name: m.name,
+            email: m.email,
+            studentId: m.studentId ?? extractStudentIdFromEmail(m.email),
+            cfHandle: m.cfHandle,
+            addedAt: m.addedAt,
+          } satisfies FullExternalTeamMember)
+        : ({
+            id: m.id,
+            role: m.role,
+            name: m.name,
+            cfHandle: m.cfHandle,
+            addedAt: m.addedAt,
+          } satisfies PublicExternalTeamMember),
+    ),
+  );
+
   return {
     id: team.id,
     slug: team.slug,
@@ -428,6 +528,7 @@ export async function getTeamDetail(slug: string, viewer: TeamWho | null): Promi
     canManage,
     joinCode: canSeePrivate ? team.joinCode : null,
     members: sortedMembers,
+    externalMembers: sortedExternalMembers,
     pendingInvites,
     ideRooms,
   };
@@ -439,20 +540,32 @@ export async function getTeamByJoinCode(rawCode: string) {
   if (!code) return null;
   const [team] = await db.select().from(teams).where(eq(teams.joinCode, code));
   if (!team) return null;
-  const members = await db
-    .select({
-      userId: users.id,
-      role: teamMembers.role,
-      name: users.name,
-      cfHandle: users.cfHandle,
-      cfRating: users.cfRating,
-      batch: users.batch,
-      kind: users.kind,
-      joinedAt: teamMembers.joinedAt,
-    })
-    .from(teamMembers)
-    .innerJoin(users, eq(users.id, teamMembers.userId))
-    .where(eq(teamMembers.teamId, team.id));
+  const [members, externalMembers] = await Promise.all([
+    db
+      .select({
+        userId: users.id,
+        role: teamMembers.role,
+        name: users.name,
+        cfHandle: users.cfHandle,
+        cfRating: users.cfRating,
+        batch: users.batch,
+        kind: users.kind,
+        joinedAt: teamMembers.joinedAt,
+      })
+      .from(teamMembers)
+      .innerJoin(users, eq(users.id, teamMembers.userId))
+      .where(eq(teamMembers.teamId, team.id)),
+    db
+      .select({
+        id: teamExternalMembers.id,
+        role: teamExternalMembers.role,
+        name: teamExternalMembers.name,
+        cfHandle: teamExternalMembers.cfHandle,
+        addedAt: teamExternalMembers.addedAt,
+      })
+      .from(teamExternalMembers)
+      .where(eq(teamExternalMembers.teamId, team.id)),
+  ]);
   return {
     id: team.id,
     slug: team.slug,
@@ -463,6 +576,7 @@ export async function getTeamByJoinCode(rawCode: string) {
     visibility: team.visibility,
     archivedAt: team.archivedAt,
     members: sortTeamMembers(members),
+    externalMembers: sortTeamMembers(externalMembers),
   };
 }
 
@@ -502,21 +616,34 @@ export async function listTeamsForManager(opts?: {
 
   if (teamRows.length === 0) return [];
   const ids = teamRows.map((t) => t.id);
-  const memberRows = await db
-    .select({
-      teamId: teamMembers.teamId,
-      role: teamMembers.role,
-      name: users.name,
-      email: users.email,
-      cfHandle: users.cfHandle,
-      cfRating: users.cfRating,
-      batch: users.batch,
-      studentId: users.studentId,
-      discordId: users.discordId,
-    })
-    .from(teamMembers)
-    .innerJoin(users, eq(users.id, teamMembers.userId))
-    .where(inArray(teamMembers.teamId, ids));
+  const [memberRows, externalRows] = await Promise.all([
+    db
+      .select({
+        teamId: teamMembers.teamId,
+        role: teamMembers.role,
+        name: users.name,
+        email: users.email,
+        cfHandle: users.cfHandle,
+        cfRating: users.cfRating,
+        batch: users.batch,
+        studentId: users.studentId,
+        discordId: users.discordId,
+      })
+      .from(teamMembers)
+      .innerJoin(users, eq(users.id, teamMembers.userId))
+      .where(inArray(teamMembers.teamId, ids)),
+    db
+      .select({
+        teamId: teamExternalMembers.teamId,
+        role: teamExternalMembers.role,
+        name: teamExternalMembers.name,
+        email: teamExternalMembers.email,
+        studentId: teamExternalMembers.studentId,
+        cfHandle: teamExternalMembers.cfHandle,
+      })
+      .from(teamExternalMembers)
+      .where(inArray(teamExternalMembers.teamId, ids)),
+  ]);
 
   const byTeam = new Map<string, TeamExportRow["members"]>();
   for (const m of memberRows) {
@@ -532,6 +659,21 @@ export async function listTeamsForManager(opts?: {
       discordLinked: Boolean(m.discordId),
     });
     byTeam.set(m.teamId, list);
+  }
+  for (const ext of externalRows) {
+    const list = byTeam.get(ext.teamId) ?? [];
+    list.push({
+      role: ext.role,
+      name: ext.name,
+      email: ext.email ?? "",
+      cfHandle: ext.cfHandle,
+      cfRating: null,
+      batch: null,
+      studentId: ext.studentId ?? extractStudentIdFromEmail(ext.email),
+      discordLinked: false,
+      isExternal: true,
+    });
+    byTeam.set(ext.teamId, list);
   }
 
   return teamRows.map((t) => ({
@@ -635,10 +777,17 @@ export async function updateTeam(
     const [locked] = await tx.select({ id: teams.id, slug: teams.slug }).from(teams).where(eq(teams.id, teamId)).for("update");
     if (!locked) return { error: "Team not found." };
 
-    const [{ n: currentCount }] = await tx
-      .select({ n: sql<number>`count(*)::int` })
-      .from(teamMembers)
-      .where(eq(teamMembers.teamId, teamId));
+    const [[{ n: arenaCount }], [{ n: extCount }]] = await Promise.all([
+      tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(teamMembers)
+        .where(eq(teamMembers.teamId, teamId)),
+      tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(teamExternalMembers)
+        .where(eq(teamExternalMembers.teamId, teamId)),
+    ]);
+    const currentCount = arenaCount + extCount;
     if (parsed.data.maxSize < currentCount) {
       return { error: `Team already has ${currentCount} members — remove someone before lowering the cap.` };
     }
@@ -713,14 +862,20 @@ export async function joinTeamByCode(
     if (!team) return { error: "No team matches that join code." } as const;
     if (team.archivedAt) return { error: "This team is archived and no longer accepting members." } as const;
 
-    const members = await tx
-      .select({ userId: teamMembers.userId })
-      .from(teamMembers)
-      .where(eq(teamMembers.teamId, team.id));
+    const [members, [{ n: extCount }]] = await Promise.all([
+      tx
+        .select({ userId: teamMembers.userId })
+        .from(teamMembers)
+        .where(eq(teamMembers.teamId, team.id)),
+      tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(teamExternalMembers)
+        .where(eq(teamExternalMembers.teamId, team.id)),
+    ]);
     if (members.some((m) => m.userId === user.id)) {
       return { ok: "You're already on this team.", slug: team.slug } as const;
     }
-    if (members.length >= team.maxSize) {
+    if (members.length + extCount >= team.maxSize) {
       return { error: `This team is full (${team.maxSize}/${team.maxSize}).` } as const;
     }
 
@@ -762,14 +917,20 @@ export async function inviteMemberToTeam(
     return { error: `No Arena member found matching "${q}". Try their exact Codeforces handle or university email.` };
   }
 
-  const members = await db
-    .select({ userId: teamMembers.userId })
-    .from(teamMembers)
-    .where(eq(teamMembers.teamId, teamId));
+  const [members, [{ n: extCount }]] = await Promise.all([
+    db
+      .select({ userId: teamMembers.userId })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, teamId)),
+    db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(teamExternalMembers)
+      .where(eq(teamExternalMembers.teamId, teamId)),
+  ]);
   if (members.some((m) => m.userId === target.id)) {
     return { error: `${target.name} is already on this team.` };
   }
-  if (members.length >= check.team.maxSize) {
+  if (members.length + extCount >= check.team.maxSize) {
     return { error: `Team is full (${check.team.maxSize}/${check.team.maxSize}).` };
   }
 
@@ -838,15 +999,21 @@ export async function respondToTeamInvite(
     }
 
     if (team.archivedAt) return { error: "This team was archived." };
-    const members = await tx
-      .select({ userId: teamMembers.userId })
-      .from(teamMembers)
-      .where(eq(teamMembers.teamId, team.id));
+    const [members, [{ n: extCount }]] = await Promise.all([
+      tx
+        .select({ userId: teamMembers.userId })
+        .from(teamMembers)
+        .where(eq(teamMembers.teamId, team.id)),
+      tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(teamExternalMembers)
+        .where(eq(teamExternalMembers.teamId, team.id)),
+    ]);
     if (members.some((m) => m.userId === user.id)) {
       await tx.update(teamInvites).set({ status: "accepted", decidedAt: new Date() }).where(eq(teamInvites.id, inviteId));
       return { ok: `Already on ${team.name}.`, slug: team.slug };
     }
-    if (members.length >= team.maxSize) {
+    if (members.length + extCount >= team.maxSize) {
       return { error: `${team.name} is already full (${team.maxSize}/${team.maxSize}).` };
     }
 
@@ -892,10 +1059,17 @@ export async function removeTeamMember(
     const [locked] = await tx.select({ id: teams.id, slug: teams.slug }).from(teams).where(eq(teams.id, teamId)).for("update");
     if (!locked) return { error: "Team not found." };
 
-    const members = await tx
-      .select({ userId: teamMembers.userId, role: teamMembers.role })
-      .from(teamMembers)
-      .where(eq(teamMembers.teamId, teamId));
+    const [members, extMembers] = await Promise.all([
+      tx
+        .select({ userId: teamMembers.userId, role: teamMembers.role })
+        .from(teamMembers)
+        .where(eq(teamMembers.teamId, teamId)),
+      tx
+        .select({ id: teamExternalMembers.id, role: teamExternalMembers.role })
+        .from(teamExternalMembers)
+        .where(eq(teamExternalMembers.teamId, teamId))
+        .orderBy(asc(teamExternalMembers.addedAt)),
+    ]);
     const target = members.find((m) => m.userId === targetUserId);
     if (!target) return { error: "Member not found on this team." };
     if (target.role === "captain" && members.length > 1) {
@@ -903,7 +1077,14 @@ export async function removeTeamMember(
     }
 
     await tx.delete(teamMembers).where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, targetUserId)));
-    if (members.length <= 1) {
+    const shouldArchive = members.length <= 1 && extMembers.length === 0;
+    if (members.length <= 1 && extMembers.length > 0 && !extMembers.some((e) => e.role === "captain")) {
+      await tx
+        .update(teamExternalMembers)
+        .set({ role: "captain" })
+        .where(eq(teamExternalMembers.id, extMembers[0].id));
+    }
+    if (shouldArchive) {
       await tx.update(teams).set({ archivedAt: new Date(), updatedAt: new Date() }).where(eq(teams.id, teamId));
     } else {
       await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, teamId));
@@ -926,18 +1107,31 @@ export async function leaveTeam(
       .for("update");
     if (!team) return { error: "Team not found." };
 
-    const members = await tx
-      .select({ userId: teamMembers.userId, role: teamMembers.role })
-      .from(teamMembers)
-      .where(eq(teamMembers.teamId, teamId));
+    const [members, extMembers] = await Promise.all([
+      tx
+        .select({ userId: teamMembers.userId, role: teamMembers.role })
+        .from(teamMembers)
+        .where(eq(teamMembers.teamId, teamId)),
+      tx
+        .select({ id: teamExternalMembers.id, role: teamExternalMembers.role })
+        .from(teamExternalMembers)
+        .where(eq(teamExternalMembers.teamId, teamId))
+        .orderBy(asc(teamExternalMembers.addedAt)),
+    ]);
     const me = members.find((m) => m.userId === user.id);
     if (!me) return { error: "You are not on this team." };
     if (me.role === "captain" && members.length > 1) {
       return { error: "Transfer captaincy to a teammate before leaving." };
     }
 
-    const shouldArchive = members.length <= 1;
+    const shouldArchive = members.length <= 1 && extMembers.length === 0;
     await tx.delete(teamMembers).where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, user.id)));
+    if (members.length <= 1 && extMembers.length > 0 && !extMembers.some((e) => e.role === "captain")) {
+      await tx
+        .update(teamExternalMembers)
+        .set({ role: "captain" })
+        .where(eq(teamExternalMembers.id, extMembers[0].id));
+    }
     await tx
       .update(teams)
       .set({ archivedAt: shouldArchive ? new Date() : team.archivedAt, updatedAt: new Date() })
@@ -1281,20 +1475,35 @@ export async function listMyTeamsForFormPrefill(userId: string): Promise<ArenaTe
   if (teamRows.length === 0) return [];
   const teamIds = teamRows.map((t) => t.id);
 
-  const memberRows = await db
-    .select({
-      teamId: teamMembers.teamId,
-      userId: users.id,
-      role: teamMembers.role,
-      name: users.name,
-      email: users.email,
-      studentId: users.studentId,
-      cfHandle: users.cfHandle,
-    })
-    .from(teamMembers)
-    .innerJoin(users, eq(users.id, teamMembers.userId))
-    .where(and(inArray(teamMembers.teamId, teamIds), eq(users.banned, false)))
-    .orderBy(asc(teamMembers.joinedAt));
+  const [memberRows, extRows] = await Promise.all([
+    db
+      .select({
+        teamId: teamMembers.teamId,
+        userId: users.id,
+        role: teamMembers.role,
+        name: users.name,
+        email: users.email,
+        studentId: users.studentId,
+        cfHandle: users.cfHandle,
+      })
+      .from(teamMembers)
+      .innerJoin(users, eq(users.id, teamMembers.userId))
+      .where(and(inArray(teamMembers.teamId, teamIds), eq(users.banned, false)))
+      .orderBy(asc(teamMembers.joinedAt)),
+    db
+      .select({
+        id: teamExternalMembers.id,
+        teamId: teamExternalMembers.teamId,
+        role: teamExternalMembers.role,
+        name: teamExternalMembers.name,
+        email: teamExternalMembers.email,
+        studentId: teamExternalMembers.studentId,
+        cfHandle: teamExternalMembers.cfHandle,
+      })
+      .from(teamExternalMembers)
+      .where(inArray(teamExternalMembers.teamId, teamIds))
+      .orderBy(asc(teamExternalMembers.addedAt)),
+  ]);
 
   const byTeam = new Map<string, ArenaTeamPrefillOption["members"]>();
   for (const m of memberRows) {
@@ -1308,6 +1517,18 @@ export async function listMyTeamsForFormPrefill(userId: string): Promise<ArenaTe
       role: m.role,
     });
     byTeam.set(m.teamId, list);
+  }
+  for (const ext of extRows) {
+    const list = byTeam.get(ext.teamId) ?? [];
+    list.push({
+      userId: `ext:${ext.id}`,
+      name: ext.name,
+      email: ext.email ?? "",
+      studentId: ext.studentId ?? extractStudentIdFromEmail(ext.email),
+      cfHandle: ext.cfHandle,
+      role: ext.role,
+    });
+    byTeam.set(ext.teamId, list);
   }
 
   return teamRows.map((t) => ({
@@ -1370,23 +1591,40 @@ export async function listProfileTeams(
     .limit(12);
 
   if (rows.length === 0) return [];
-  const counts = await db
-    .select({ teamId: teamMembers.teamId, n: sql<number>`count(*)::int` })
-    .from(teamMembers)
-    .where(inArray(teamMembers.teamId, rows.map((r) => r.id)))
-    .groupBy(teamMembers.teamId);
+  const teamIds = rows.map((r) => r.id);
+  const [counts, extCounts] = await Promise.all([
+    db
+      .select({ teamId: teamMembers.teamId, n: sql<number>`count(*)::int` })
+      .from(teamMembers)
+      .where(inArray(teamMembers.teamId, teamIds))
+      .groupBy(teamMembers.teamId),
+    db
+      .select({ teamId: teamExternalMembers.teamId, n: sql<number>`count(*)::int` })
+      .from(teamExternalMembers)
+      .where(inArray(teamExternalMembers.teamId, teamIds))
+      .groupBy(teamExternalMembers.teamId),
+  ]);
   const countMap = new Map(counts.map((c) => [c.teamId, c.n]));
+  const extCountMap = new Map(extCounts.map((c) => [c.teamId, c.n]));
 
   return rows.map((r) => ({
     ...r,
-    memberCount: countMap.get(r.id) ?? 1,
+    memberCount: (countMap.get(r.id) ?? 1) + (extCountMap.get(r.id) ?? 0),
   }));
 }
 
+export type ExternalTeamMemberInput = {
+  name: string;
+  email: string | null;
+  studentId: string | null;
+  cfHandle: string | null;
+  role?: TeamRole;
+};
+
 /**
- * Automatically create an Arena Team (`teams` + `team_members`) inside the same
- * DB transaction as `formTeamFromConnectAction`, so teams formed in a form
- * immediately appear on `/teams` and on every teammate's profile.
+ * Automatically create an Arena Team (`teams` + `team_members` + `team_external_members`)
+ * inside a DB transaction (used by Connect team lock and automatic form-close team sync),
+ * so teams formed in a form immediately appear on `/teams` and on every teammate's profile.
  */
 export async function createArenaTeamFromFormLock(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
@@ -1395,16 +1633,35 @@ export async function createArenaTeamFromFormLock(
     contestLabel: string | null;
     bio: string | null;
     memberUserIds: string[];
-    createdBy: string;
+    externalMembers?: readonly ExternalTeamMemberInput[];
+    maxSize?: number;
+    sourceFormId?: string | null;
+    sourceResponseId?: string | null;
+    createdBy: string | null;
   },
 ): Promise<{ id: string; slug: string } | null> {
   const uniqueIds = Array.from(new Set(params.memberUserIds.filter((id) => isUuid(id))));
-  if (uniqueIds.length === 0 || uniqueIds.length > 5) return null;
+  const externalList = (params.externalMembers ?? [])
+    .filter((m) => m.name.trim().length > 0)
+    .slice(0, Math.max(0, 5 - uniqueIds.length));
+  const totalCount = uniqueIds.length + externalList.length;
+  if (totalCount === 0 || totalCount > 5) return null;
 
   const cleanName = params.name.trim().slice(0, 60) || "Arena Team";
   const cleanContest = params.contestLabel?.trim().slice(0, 48) || null;
   const cleanBio = params.bio?.trim().slice(0, 300) || null;
-  const maxSize = Math.max(2, uniqueIds.length);
+  const maxSize = Math.max(2, Math.min(5, Math.max(totalCount, params.maxSize ?? totalCount)));
+  const sourceFormId = params.sourceFormId && isUuid(params.sourceFormId) ? params.sourceFormId : null;
+  const sourceResponseId = params.sourceResponseId && isUuid(params.sourceResponseId) ? params.sourceResponseId : null;
+
+  // Guard against duplicate creation for the same form response inside the transaction.
+  if (sourceResponseId) {
+    const [existing] = await tx
+      .select({ id: teams.id, slug: teams.slug })
+      .from(teams)
+      .where(eq(teams.sourceResponseId, sourceResponseId));
+    if (existing) return null;
+  }
 
   // Allocate a unique slug race-safely via ON CONFLICT DO NOTHING retry inside the transaction.
   const base = slugifyTeamName(cleanName);
@@ -1421,7 +1678,9 @@ export async function createArenaTeamFromFormLock(
         maxSize,
         visibility: "public",
         joinCode: null,
-        createdBy: isUuid(params.createdBy) ? params.createdBy : null,
+        sourceFormId,
+        sourceResponseId,
+        createdBy: params.createdBy && isUuid(params.createdBy) ? params.createdBy : null,
       })
       .onConflictDoNothing({ target: teams.slug })
       .returning({ id: teams.id, slug: teams.slug });
@@ -1432,16 +1691,157 @@ export async function createArenaTeamFromFormLock(
   }
   if (!created) return null;
 
-  await tx
-    .insert(teamMembers)
-    .values(
-      uniqueIds.map((userId, idx) => ({
+  if (uniqueIds.length > 0) {
+    await tx
+      .insert(teamMembers)
+      .values(
+        uniqueIds.map((userId, idx) => ({
+          teamId: created.id,
+          userId,
+          role: (idx === 0 ? "captain" : "member") as TeamRole,
+        })),
+      )
+      .onConflictDoNothing();
+  }
+
+  if (externalList.length > 0) {
+    await tx.insert(teamExternalMembers).values(
+      externalList.map((ext, idx) => ({
         teamId: created.id,
-        userId,
-        role: (idx === 0 ? "captain" : "member") as TeamRole,
+        name: ext.name.trim().slice(0, 80),
+        email: ext.email?.trim().toLowerCase().slice(0, 160) || null,
+        studentId: ext.studentId?.trim().slice(0, 20) || null,
+        cfHandle: ext.cfHandle?.trim().slice(0, 48) || null,
+        role: (ext.role ?? (uniqueIds.length === 0 && idx === 0 ? "captain" : "member")) as TeamRole,
       })),
-    )
-    .onConflictDoNothing();
+    );
+  }
 
   return created;
+}
+
+/** Remove an external (non-Arena) roster entry from a team. */
+export async function removeExternalTeamMember(
+  user: TeamWho,
+  teamId: string,
+  externalMemberId: string,
+): Promise<TeamActionResult<{ slug: string }>> {
+  if (!isUuid(externalMemberId)) return { error: "External member not found on this team." };
+  const check = await requireTeamManagerOrCaptain(user, teamId);
+  if ("error" in check) return { error: check.error };
+
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ id: teams.id, slug: teams.slug })
+      .from(teams)
+      .where(eq(teams.id, teamId))
+      .for("update");
+    if (!locked) return { error: "Team not found." };
+
+    const [removed] = await tx
+      .delete(teamExternalMembers)
+      .where(and(eq(teamExternalMembers.id, externalMemberId), eq(teamExternalMembers.teamId, teamId)))
+      .returning({ id: teamExternalMembers.id, name: teamExternalMembers.name, role: teamExternalMembers.role });
+
+    if (!removed) return { error: "External member not found on this team." };
+
+    const [[{ n: arenaCount }], remainingExt] = await Promise.all([
+      tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(teamMembers)
+        .where(eq(teamMembers.teamId, teamId)),
+      tx
+        .select({ id: teamExternalMembers.id, role: teamExternalMembers.role })
+        .from(teamExternalMembers)
+        .where(eq(teamExternalMembers.teamId, teamId))
+        .orderBy(asc(teamExternalMembers.addedAt)),
+    ]);
+
+    if (arenaCount === 0 && remainingExt.length === 0) {
+      await tx.update(teams).set({ archivedAt: new Date(), updatedAt: new Date() }).where(eq(teams.id, teamId));
+    } else {
+      if (arenaCount === 0 && remainingExt.length > 0 && !remainingExt.some((e) => e.role === "captain")) {
+        await tx
+          .update(teamExternalMembers)
+          .set({ role: "captain" })
+          .where(eq(teamExternalMembers.id, remainingExt[0].id));
+      }
+      await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, teamId));
+    }
+
+    return { ok: `Removed ${removed.name} from the roster.`, slug: locked.slug };
+  });
+}
+
+/**
+ * Promote any `team_external_members` entries matching a user's verified email or
+ * PSUT student ID into real `team_members` rows when they sign in to Arena.
+ */
+export async function claimExternalTeamMemberships(user: {
+  id: string;
+  email: string;
+  studentId?: string | null;
+}): Promise<number> {
+  if (!isUuid(user.id)) return 0;
+  const cleanEmail = user.email.trim().toLowerCase();
+  const cleanSid = user.studentId?.trim() || extractStudentIdFromEmail(cleanEmail);
+  const matchConds = [eq(teamExternalMembers.email, cleanEmail)];
+  if (cleanSid) matchConds.push(eq(teamExternalMembers.studentId, cleanSid));
+
+  const matches = await db
+    .select({
+      id: teamExternalMembers.id,
+      teamId: teamExternalMembers.teamId,
+    })
+    .from(teamExternalMembers)
+    .innerJoin(teams, eq(teams.id, teamExternalMembers.teamId))
+    .where(and(isNull(teams.archivedAt), or(...matchConds)!));
+
+  if (matches.length === 0) return 0;
+
+  let promoted = 0;
+  const promotedTeamIds: string[] = [];
+
+  await db.transaction(async (tx) => {
+    for (const m of matches) {
+      const [lockedTeam] = await tx
+        .select({ id: teams.id, archivedAt: teams.archivedAt })
+        .from(teams)
+        .where(eq(teams.id, m.teamId))
+        .for("update");
+      if (!lockedTeam || lockedTeam.archivedAt) continue;
+
+      // Atomically claim the external row first so concurrent logins or removals cannot double-promote.
+      const [claimed] = await tx
+        .delete(teamExternalMembers)
+        .where(and(eq(teamExternalMembers.id, m.id), eq(teamExternalMembers.teamId, m.teamId)))
+        .returning({ id: teamExternalMembers.id, role: teamExternalMembers.role });
+      if (!claimed) continue;
+
+      const existingMembers = await tx
+        .select({ userId: teamMembers.userId, role: teamMembers.role })
+        .from(teamMembers)
+        .where(eq(teamMembers.teamId, m.teamId));
+
+      const hasCaptain = existingMembers.some((e) => e.role === "captain");
+      const role: TeamRole = !hasCaptain && claimed.role === "captain" ? "captain" : "member";
+
+      if (!existingMembers.some((e) => e.userId === user.id)) {
+        await tx
+          .insert(teamMembers)
+          .values({ teamId: m.teamId, userId: user.id, role })
+          .onConflictDoNothing();
+        promoted++;
+        promotedTeamIds.push(m.teamId);
+      }
+
+      await tx.update(teams).set({ updatedAt: new Date() }).where(eq(teams.id, m.teamId));
+    }
+  });
+
+  for (const tid of promotedTeamIds) {
+    await syncNewMemberToTeamCoach(tid, user.id).catch(() => {});
+  }
+
+  return promoted;
 }

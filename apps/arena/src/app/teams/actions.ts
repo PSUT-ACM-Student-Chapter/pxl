@@ -12,6 +12,7 @@ import {
   inviteMemberToTeam,
   joinTeamByCode,
   leaveTeam,
+  removeExternalTeamMember,
   removeTeamMember,
   respondToTeamInvite,
   setTeamArchived,
@@ -143,6 +144,16 @@ export async function removeMemberAction(_prev: ActionState, formData: FormData)
   if ("error" in res) return { error: res.error };
   revalidateTeamPaths(res.slug);
   return { ok: res.ok };
+}
+
+export async function removeExternalMemberAction(formData: FormData): Promise<void> {
+  const gate = await guardFeatureWrite("teams");
+  if (!gate.ok) return;
+  const user = await requireUser();
+  const teamId = String(formData.get("teamId") ?? "");
+  const externalMemberId = String(formData.get("externalMemberId") ?? "");
+  const res = await removeExternalTeamMember(user, teamId, externalMemberId);
+  revalidateTeamPaths("slug" in res ? res.slug : undefined);
 }
 
 export async function transferCaptaincyAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
