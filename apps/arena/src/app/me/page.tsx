@@ -328,7 +328,6 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
 
       <MeTabs
         initialTab={initialTab}
-        showGuidedSetup={false}
         status={{
           cfHandle: user.cfHandle,
           hasDiscord: Boolean(user.discordId),

@@ -2,6 +2,7 @@ import { admit, startSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { finishGoogleLogin } from "@/lib/google";
 import { attachRedemptionUser, redeemInviteForEmail } from "@/lib/invites";
+import { postLoginDestination } from "@/lib/onboarding-rules";
 import { trackServer } from "@/lib/posthog-server";
 import { loginHref } from "@/lib/safe-next";
 
@@ -44,6 +45,6 @@ export async function GET(request: Request) {
     { provider: "google", is_verified: Boolean(result.user.cfHandle), is_new: result.isNew },
     { isTestAccount },
   );
-  const destination = identity.next ?? (result.user.cfHandle ? "/" : "/me");
+  const destination = postLoginDestination(result.user, identity.next);
   return Response.redirect(new URL(destination, base), 303);
 }

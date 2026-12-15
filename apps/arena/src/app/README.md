@@ -48,7 +48,8 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/wrapup` | `wrapup/page.tsx` + `Report.tsx` | no | Every weekly wrap-up as a month of weeks with their headlines; `?month=YYYY-MM` picks the month (back to the first member's join), `?week=YYYY-MM-DD` opens that week's full wrap-up in a dialog |
 | `/ratings` | `ratings/page.tsx` | no | Rating changes after every rated round PSUT played: rank-ups, rank drops and everyone's delta; `?round=<contest id>` picks the round (newest by default) |
 | `/stalk` | `stalk/page.tsx` | no | Solved list for a handle |
-| `/me` | `me/page.tsx` | required | Handle verification, batch, notification preferences (In-App, Discord DM, Email, per-track mutes, Discord-first fallback), API key, Discord unlink, hide from public, log out everywhere (`actions.ts`, `forms.tsx`) |
+| `/welcome` | `welcome/page.tsx` | required | 3-step guided account creation wizard (`WelcomeClient.tsx`, `actions.ts`) with Luna, Whiskers & Socks (`OnboardingCatGuide.tsx`): Step 1 Discord & Codeforces (both optional), Step 2 auto-filled batch + notification presets + phone push guide, Step 3 optional CF API key & finish |
+| `/me` | `me/page.tsx` | required | Simplified tabbed settings hub (`MeTabs.tsx`: status strip + Accounts, Profile & Privacy, Notifications) for handle verification, Discord link/unlink, collapsible API key, auto-filled batch, phone push, notification preferences, cats/tips toggles, privacy, and log out (`actions.ts`, `forms.tsx`) |
 | `/login` | `login/page.tsx` | no | Google button (and dev login when `DEV_LOGIN=1`) |
 | `/admin` | [`admin/`](admin/README.md) | admin / developer | Admin panel (see `admin/README.md`) |
 | `/privacy` | `privacy/page.tsx` | no | Privacy statement |

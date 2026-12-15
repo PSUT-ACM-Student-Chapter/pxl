@@ -40,7 +40,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
             ) : (
               <>
                 Sign in with your PSUT student Google account. Only <strong>@{STUDENT_DOMAIN}</strong> accounts are
-                allowed. Then link your Codeforces handle and you&apos;re in.
+                allowed. Quick 3-step setup — Discord &amp; Codeforces are optional.
               </>
             )}
           </p>
