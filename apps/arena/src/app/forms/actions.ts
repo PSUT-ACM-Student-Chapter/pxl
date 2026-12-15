@@ -17,6 +17,7 @@ import {
   formTemplates,
   icpcContests,
   icpcTeams,
+  kv,
   reminderRules,
   teams,
   users,
@@ -24,7 +25,12 @@ import {
 import { logAdmin } from "@/lib/admin";
 import { currentUser, requireUser } from "@/lib/auth";
 import { trackServer } from "@/lib/posthog-server";
-import { MAX_BULK_IMPORT_ROWS } from "@/lib/form-bulk-import";
+import {
+  buildEntryAddedNotification,
+  extractEntryEmails,
+  extractEntryStudentIds,
+  MAX_BULK_IMPORT_ROWS,
+} from "@/lib/form-bulk-import";
 import { syncFormArenaTeams, type FormArenaTeamsSyncResult } from "@/lib/form-auto-teams-server";
 import { createArenaTeamFromFormLock } from "@/lib/teams";
 import { setArenaUndoToast } from "@/lib/undo-toast";
@@ -50,6 +56,7 @@ import {
   deriveTeamFinderStatusFromMode,
   describeDeadline,
   detectFlowIssues,
+  emailQuestionIds,
   extractRespondentEmail,
   extractStudentIdFromEmail,
   FORM_ACCESS,
@@ -64,6 +71,7 @@ import {
   resolveTeamPolicy,
   sanitizeAdminEditedAnswers,
   slugifyFormTitle,
+  studentIdQuestionIds,
   TEAM_FINDER_NOTE_KEY,
   TEAM_FINDER_STATUS_KEY,
   validateSubmission,
@@ -693,15 +701,202 @@ export async function adminEditFormResponseAction(
   return { ok: true };
 }
 
+export type EntryNotificationDelivery = {
+  reached: number;
+  inApp: number;
+  discord: number;
+  email: number;
+};
+
+/**
+ * Notify people whose email, student ID, or linked Arena account appears in manually-added
+ * or bulk-imported form entries.
+ * Matched Arena members receive In-App (+ Web Push) + Discord DM (if linked) + Forced Email
+ * via `notifyMany`; non-Arena emails receive the same PXL Arena branded email directly via Resend.
+ */
+async function notifyAddedFormEntryRecipients(params: {
+  form: {
+    id: string;
+    slug: string;
+    title: string;
+    schema: FormSchema;
+    confirmationMessage: string | null;
+  };
+  emails: string[];
+  studentIds?: string[];
+  userIds?: string[];
+  actorId: string;
+}): Promise<EntryNotificationDelivery> {
+  try {
+    const uniqueEmails = [...new Set(params.emails.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+    const extraSids = (params.studentIds ?? []).map((s) => s.trim()).filter(Boolean);
+    const directUserIds = [...new Set((params.userIds ?? []).filter(Boolean))];
+
+    const candidateSids = [
+      ...new Set([
+        ...extraSids,
+        ...uniqueEmails.map((e) => extractStudentIdFromEmail(e)).filter((s): s is string => Boolean(s)),
+      ]),
+    ];
+
+    if (uniqueEmails.length === 0 && candidateSids.length === 0 && directUserIds.length === 0) {
+      return { reached: 0, inApp: 0, discord: 0, email: 0 };
+    }
+
+    const matchConds = [];
+    if (uniqueEmails.length > 0) matchConds.push(inArray(users.email, uniqueEmails));
+    if (candidateSids.length > 0) matchConds.push(inArray(users.studentId, candidateSids));
+    if (directUserIds.length > 0) matchConds.push(inArray(users.id, directUserIds));
+
+    const matchedUsers = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        studentId: users.studentId,
+        banned: users.banned,
+      })
+      .from(users)
+      .where(or(...matchConds)!);
+
+    const userById = new Map<string, (typeof matchedUsers)[number]>();
+    const userByEmail = new Map<string, (typeof matchedUsers)[number]>();
+    const userBySid = new Map<string, (typeof matchedUsers)[number]>();
+    for (const u of matchedUsers) {
+      userById.set(u.id, u);
+      const lowerEmail = u.email.toLowerCase();
+      const prevEmail = userByEmail.get(lowerEmail);
+      if (!prevEmail || (prevEmail.banned && !u.banned)) userByEmail.set(lowerEmail, u);
+      const sid = u.studentId ?? extractStudentIdFromEmail(u.email);
+      if (sid) {
+        const prevSid = userBySid.get(sid);
+        if (!prevSid || (prevSid.banned && !u.banned)) userBySid.set(sid, u);
+      }
+    }
+
+    const arenaUserIds = new Set<string>();
+    for (const uid of directUserIds) {
+      const matched = userById.get(uid);
+      if (matched && !matched.banned) arenaUserIds.add(matched.id);
+    }
+    for (const sid of extraSids) {
+      const matched = userBySid.get(sid);
+      if (matched && !matched.banned) arenaUserIds.add(matched.id);
+    }
+
+    const externalEmails: string[] = [];
+    for (const email of uniqueEmails) {
+      const sid = extractStudentIdFromEmail(email);
+      const matched = userByEmail.get(email) ?? (sid ? userBySid.get(sid) : undefined);
+      if (matched) {
+        if (!matched.banned) arenaUserIds.add(matched.id);
+      } else {
+        externalEmails.push(email);
+      }
+    }
+
+    if (arenaUserIds.size === 0 && externalEmails.length === 0) {
+      return { reached: 0, inApp: 0, discord: 0, email: 0 };
+    }
+
+    const { title, body } = buildEntryAddedNotification(params.form);
+    const url = `/forms/${params.form.slug}`;
+    const dedupeBucket = Math.floor(Date.now() / 300_000); // 5-minute idempotency window
+
+    const [arenaDelivery, notifyCfg] = await Promise.all([
+      arenaUserIds.size > 0
+        ? notifyMany([...arenaUserIds], {
+            category: "events",
+            title,
+            body,
+            url,
+            actorId: params.actorId,
+            forceEmail: true,
+            skipRateLimit: true,
+            dedupeKey: `form:entry-added:${params.form.id}:${dedupeBucket}`,
+          })
+        : Promise.resolve(null),
+      externalEmails.length > 0 ? getNotifyConfig() : Promise.resolve(null),
+    ]);
+
+    let externalEmailsSent = 0;
+
+    const canSendExternalEmail =
+      externalEmails.length > 0 &&
+      emailConfigured() &&
+      (notifyCfg?.channels.email ?? true) &&
+      (notifyCfg?.categories.events ?? true);
+
+    if (canSendExternalEmail) {
+      const nowIso = new Date().toISOString();
+      const keyedEmails = externalEmails.map((email) => {
+        const emailHash = createHash("sha256").update(email).digest("hex").slice(0, 24);
+        return {
+          email,
+          key: `form-entry-added-ext:${params.form.id}:${emailHash}:${dedupeBucket}`,
+        };
+      });
+      const claimedRows = await db
+        .insert(kv)
+        .values(keyedEmails.map(({ key }) => ({ key, value: nowIso })))
+        .onConflictDoNothing()
+        .returning({ key: kv.key });
+      const claimedKeys = new Set(claimedRows.map((r) => r.key));
+      const claimedKeyList = [...claimedKeys];
+
+      const extInputs = keyedEmails
+        .filter(({ key }) => claimedKeys.has(key))
+        .map(({ email }) => ({
+          to: email,
+          category: "events" as const,
+          title,
+          body,
+          url,
+          discordInviteUrl: notifyCfg?.discordInviteUrl ?? null,
+          socialLinks: notifyCfg?.socialLinks ?? null,
+          forced: true,
+        }));
+
+      if (extInputs.length === 1) {
+        const r = await sendEmail(extInputs[0]);
+        await recordEmailStatus(r.ok ? null : (r.error ?? "External form entry email failed"));
+        if (r.ok) {
+          externalEmailsSent += 1;
+        } else if (claimedKeyList.length > 0) {
+          await db.delete(kv).where(inArray(kv.key, claimedKeyList)).catch(() => {});
+        }
+      } else if (extInputs.length > 1) {
+        const batch = await sendEmailBatch(extInputs);
+        await recordEmailStatus(batch.failed > 0 ? (batch.error ?? "External form entry email batch failed") : null);
+        externalEmailsSent += batch.sent;
+        if (batch.sent === 0 && batch.failed > 0 && claimedKeyList.length > 0) {
+          await db.delete(kv).where(inArray(kv.key, claimedKeyList)).catch(() => {});
+        }
+      }
+    }
+
+    return {
+      reached: (arenaDelivery?.reached ?? 0) + externalEmailsSent,
+      inApp: arenaDelivery?.inApp ?? 0,
+      discord: arenaDelivery?.discord ?? 0,
+      email: (arenaDelivery?.email ?? 0) + externalEmailsSent,
+    };
+  } catch (e) {
+    console.error("[forms] entry-added notify failed", (e as Error).message);
+    return { reached: 0, inApp: 0, discord: 0, email: 0 };
+  }
+}
+
 export type AdminAddFormResponseInput = {
   formId: string;
   answers: Record<string, unknown>;
   respondentName?: string | null;
   respondentEmail?: string | null;
+  /** Notify people in the entry via email, plus in-app & Discord if linked to an Arena account (defaults to true). */
+  notify?: boolean;
 };
 
 export type AdminAddFormResponseResult =
-  | { ok: true; responseId: string; linkedUser: boolean }
+  | { ok: true; responseId: string; linkedUser: boolean; notified: EntryNotificationDelivery }
   | { ok: false; error: string };
 
 /** Allow form managers/admins to manually add a single response entry (works on open or closed forms). */
@@ -738,6 +933,7 @@ export async function adminAddFormResponseAction(
         maxUsers: forms.maxUsers,
         allowUserCapOverflow: forms.allowUserCapOverflow,
         category: forms.category,
+        confirmationMessage: forms.confirmationMessage,
         schema: forms.schema,
         createdBy: forms.createdBy,
       })
@@ -799,6 +995,9 @@ export async function adminAddFormResponseAction(
     const afterState = evaluateFormAcceptingState(formRow, afterCounts);
     const transition = detectCapacityTransition(beforeState, afterState);
 
+    const entryEmails = extractEntryEmails(formRow.schema, sanitizedAnswers, [resolvedEmail, linkedUser?.email]);
+    const entryStudentIds = extractEntryStudentIds(formRow.schema, sanitizedAnswers);
+
     return {
       ok: true as const,
       form: formRow,
@@ -806,6 +1005,9 @@ export async function adminAddFormResponseAction(
       afterCounts,
       responseId: inserted.id,
       linkedUser: Boolean(linkedUser),
+      linkedUserId: linkedUser?.id ?? null,
+      entryEmails,
+      entryStudentIds,
       who: resolvedEmail ?? cleanName ?? "manual entry",
     };
   });
@@ -834,12 +1036,26 @@ export async function adminAddFormResponseAction(
     });
   }
 
+  let notified: EntryNotificationDelivery = { reached: 0, inApp: 0, discord: 0, email: 0 };
+  if (
+    input.notify !== false &&
+    (result.entryEmails.length > 0 || result.entryStudentIds.length > 0 || result.linkedUserId)
+  ) {
+    notified = await notifyAddedFormEntryRecipients({
+      form: result.form,
+      emails: result.entryEmails,
+      studentIds: result.entryStudentIds,
+      userIds: result.linkedUserId ? [result.linkedUserId] : [],
+      actorId: actor.id,
+    });
+  }
+
   await logAdmin(actor, "form.response.add", result.form.slug, `added entry (${result.who})`);
   revalidatePath("/", "layout");
   revalidatePath(`/forms/${result.form.slug}`);
   revalidatePath(`/forms/${result.form.slug}/responses`);
   revalidatePath("/forms");
-  return { ok: true, responseId: result.responseId, linkedUser: result.linkedUser };
+  return { ok: true, responseId: result.responseId, linkedUser: result.linkedUser, notified };
 }
 
 export type AdminBulkImportInput = {
@@ -850,6 +1066,8 @@ export type AdminBulkImportInput = {
     answers: Record<string, unknown>;
   }>;
   skipDuplicateEmails?: boolean;
+  /** Notify people in imported rows via email, plus in-app & Discord if linked to an Arena account (defaults to true). */
+  notify?: boolean;
 };
 
 export type AdminBulkImportResult =
@@ -859,6 +1077,7 @@ export type AdminBulkImportResult =
       linkedUsers: number;
       skippedDuplicates: number;
       skippedEmpty: number;
+      notificationsQueued: number;
     }
   | { ok: false; error: string };
 
@@ -895,6 +1114,7 @@ export async function adminBulkImportFormResponsesAction(
         maxUsers: forms.maxUsers,
         allowUserCapOverflow: forms.allowUserCapOverflow,
         category: forms.category,
+        confirmationMessage: forms.confirmationMessage,
         schema: forms.schema,
         createdBy: forms.createdBy,
       })
@@ -1005,6 +1225,11 @@ export async function adminBulkImportFormResponsesAction(
     let linkedUsers = 0;
     let addedPartySize = 0;
     const toInsert: Array<typeof formResponses.$inferInsert> = [];
+    const importedEmails = new Set<string>();
+    const importedStudentIds = new Set<string>();
+    const importedUserIds = new Set<string>();
+    const emailQIds = emailQuestionIds(formRow.schema);
+    const sidQIds = studentIdQuestionIds(formRow.schema);
 
     for (const p of prepared) {
       const matchedUser =
@@ -1025,8 +1250,17 @@ export async function adminBulkImportFormResponsesAction(
         if (finalEmail) existingEmails.add(finalEmail);
       }
 
-      if (matchedUser) linkedUsers++;
+      if (matchedUser) {
+        linkedUsers++;
+        importedUserIds.add(matchedUser.id);
+      }
       addedPartySize += p.partySize;
+      for (const e of extractEntryEmails(formRow.schema, p.answers, [finalEmail, matchedUser?.email], emailQIds)) {
+        importedEmails.add(e);
+      }
+      for (const sid of extractEntryStudentIds(formRow.schema, p.answers, sidQIds)) {
+        importedStudentIds.add(sid);
+      }
       toInsert.push({
         formId: formRow.id,
         userId: matchedUser?.id ?? null,
@@ -1057,6 +1291,9 @@ export async function adminBulkImportFormResponsesAction(
       linkedUsers,
       skippedDuplicates,
       skippedEmpty,
+      entryEmails: [...importedEmails],
+      entryStudentIds: [...importedStudentIds],
+      linkedUserIds: [...importedUserIds],
     };
   });
 
@@ -1084,6 +1321,34 @@ export async function adminBulkImportFormResponsesAction(
     });
   }
 
+  const hasTargets =
+    result.entryEmails.length > 0 || result.entryStudentIds.length > 0 || result.linkedUserIds.length > 0;
+  const shouldNotify = input.notify !== false && hasTargets;
+  if (shouldNotify) {
+    const f = result.form;
+    const emails = result.entryEmails;
+    const studentIds = result.entryStudentIds;
+    const userIds = result.linkedUserIds;
+    after(async () => {
+      await notifyAddedFormEntryRecipients({
+        form: f,
+        emails,
+        studentIds,
+        userIds,
+        actorId: actor.id,
+      });
+    });
+  }
+
+  // Approximate unique recipients queued: count distinct emails plus any extra student IDs not already represented by an email.
+  const emailSids = new Set(
+    result.entryEmails.map((e) => extractStudentIdFromEmail(e)).filter((s): s is string => Boolean(s)),
+  );
+  const extraSidCount = result.entryStudentIds.filter((s) => !emailSids.has(s)).length;
+  const notificationsQueued = shouldNotify
+    ? Math.max(result.entryEmails.length + extraSidCount, result.linkedUserIds.length)
+    : 0;
+
   await logAdmin(
     actor,
     "form.response.bulk_import",
@@ -1100,6 +1365,7 @@ export async function adminBulkImportFormResponsesAction(
     linkedUsers: result.linkedUsers,
     skippedDuplicates: result.skippedDuplicates,
     skippedEmpty: result.skippedEmpty,
+    notificationsQueued,
   };
 }
 

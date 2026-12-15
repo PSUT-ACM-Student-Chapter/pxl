@@ -119,6 +119,7 @@ export function ResponsesView({
   formId,
   formTitle,
   formCategory,
+  formStatus,
   slug,
   schema,
   responses,
@@ -131,6 +132,7 @@ export function ResponsesView({
   formId: string;
   formTitle: string;
   formCategory: FormCategory;
+  formStatus?: "draft" | "open" | "closed";
   slug: string;
   schema: FormSchema;
   responses: SerializedResponse[];
@@ -806,6 +808,27 @@ export function ResponsesView({
         </div>
       </div>
 
+      {bulkFeedback && (
+        <div
+          role={bulkFeedback.kind === "error" ? "alert" : "status"}
+          className={`flex items-center justify-between gap-3 border-2 px-3 py-2 text-xs ${
+            bulkFeedback.kind === "ok"
+              ? "border-acm bg-panel text-title"
+              : "border-signal bg-surface text-signal"
+          }`}
+        >
+          <span>{bulkFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setBulkFeedback(null)}
+            className="shrink-0 font-mono text-[11px] opacity-70 hover:opacity-100"
+            aria-label="Dismiss notice"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {responses.length === 0 ? (
         <div className="space-y-5">
           {nudgeData.visible && (
@@ -1274,19 +1297,6 @@ export function ResponsesView({
 
             return (
               <div className="space-y-2.5">
-                {bulkFeedback && (
-                  <p
-                    role={bulkFeedback.kind === "error" ? "alert" : "status"}
-                    className={`border-2 px-3 py-2 text-xs ${
-                      bulkFeedback.kind === "ok"
-                        ? "border-acm bg-panel text-title"
-                        : "border-signal bg-surface text-signal"
-                    }`}
-                  >
-                    {bulkFeedback.text}
-                  </p>
-                )}
-
                 {activeSelectedIds.length > 0 && (
                   <div className="space-y-2 border-2 border-acm bg-panel px-4 py-2.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1716,10 +1726,15 @@ export function ResponsesView({
         <AddResponsesModal
           initialMode={addModalMode}
           formId={formId}
+          formStatus={formStatus}
           slug={slug}
           schema={schema}
           questions={questions}
           onClose={() => setAddModalMode(null)}
+          onCompleted={(msg) => {
+            setAddModalMode(null);
+            setBulkFeedback({ kind: "ok", text: msg });
+          }}
         />
       )}
 

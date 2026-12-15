@@ -426,7 +426,11 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
           .where(
             and(
               lt(kv.updatedAt, new Date(now - 86400_000)),
-              or(like(kv.key, "retry:%"), and(like(kv.key, "lock:refresh:%"), eq(kv.value, "0"))),
+              or(
+                like(kv.key, "retry:%"),
+                like(kv.key, "form-entry-added-ext:%"),
+                and(like(kv.key, "lock:refresh:%"), eq(kv.value, "0")),
+              ),
             ),
           ),
       ]);
