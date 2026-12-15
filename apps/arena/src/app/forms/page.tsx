@@ -4,6 +4,7 @@ import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { dateTimeFmt } from "@/components/format";
+import { remainingCapacityInfo } from "@/lib/form-capacity";
 import { describeDeadline, FORM_CATEGORIES, formatEventSchedule, type FormCategory } from "@/lib/form-schema";
 import { formTrashDaysLeft } from "@/lib/form-trash";
 import {
@@ -121,8 +122,9 @@ export default async function FormsPage({
           <div className="grid gap-4 sm:grid-cols-2">
             {filteredPublic.map((f) => {
               const cat = FORM_CATEGORIES[f.category];
-              const state = formAcceptingState(f, f.responseCount, now);
-              const spotsLeft = f.maxResponses != null ? Math.max(0, f.maxResponses - f.responseCount) : null;
+              const counts = { responseCount: f.responseCount, userCount: f.userCount };
+              const state = formAcceptingState(f, counts, now);
+              const capInfo = remainingCapacityInfo(f, counts);
               const schedule = formatEventSchedule(f.schema?.eventDetails);
               const deadline = describeDeadline(f.closesAt, now);
               return (
@@ -181,12 +183,8 @@ export default async function FormsPage({
                           ⏳ {deadline.countdown} · {deadline.label}
                         </p>
                       )}
-                      {spotsLeft != null && (
-                        <p>
-                          {spotsLeft} of {f.maxResponses} spot{f.maxResponses === 1 ? "" : "s"} left
-                        </p>
-                      )}
-                      {!deadline && spotsLeft == null && <p>Open for responses</p>}
+                      {capInfo.badgeLabel && <p>{capInfo.badgeLabel}</p>}
+                      {!deadline && !capInfo.badgeLabel && <p>Open for responses</p>}
                     </div>
 
                     <Link href={`/forms/${f.slug}`} className="chip">
@@ -249,6 +247,15 @@ export default async function FormsPage({
                             {f.responseCount} response{f.responseCount === 1 ? "" : "s"}
                           </strong>
                           {f.maxResponses != null ? ` / ${f.maxResponses}` : ""}
+                          {(f.maxUsers != null || f.userCount !== f.responseCount) && (
+                            <>
+                              {" · "}
+                              <strong>
+                                {f.userCount} participant{f.userCount === 1 ? "" : "s"}
+                              </strong>
+                              {f.maxUsers != null ? ` / ${f.maxUsers}` : ""}
+                            </>
+                          )}
                           {f.creatorHandle || f.creatorName ? ` · by ${f.creatorHandle ?? f.creatorName}` : ""}
                         </p>
                       </div>

@@ -596,6 +596,13 @@
       "when": 1798483200000,
       "tag": "0084_form_team_arena_link",
       "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1798569600000,
+      "tag": "0085_form_user_capacity",
+      "breakpoints": true
     }
   ]
 }

@@ -37,7 +37,7 @@ export type FormRunnerProps = {
   schema: FormSchema;
   confirmationMessage?: string | null;
   closesAt?: string | null;
-  spotsLeft?: number | null;
+  capacityLabel?: string | null;
   initialDraft?: FormAnswers | null;
   editingResponseId?: string | null;
   viewer?: { id?: string; name: string; email: string; handle: string | null } | null;
@@ -59,7 +59,7 @@ export function FormRunner({
   schema,
   confirmationMessage,
   closesAt,
-  spotsLeft,
+  capacityLabel,
   initialDraft,
   editingResponseId,
   viewer,
@@ -505,9 +505,9 @@ export function FormRunner({
             <div className="flex flex-wrap items-center gap-2">
               <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
               {preview && <span className="bg-amber px-2 py-0.5 font-pixel text-[8px] text-ink">LIVE PREVIEW</span>}
-              {spotsLeft != null && (
+              {capacityLabel && (
                 <span className="bg-sky px-2 py-0.5 text-xs font-semibold text-ink">
-                  {spotsLeft} spot{spotsLeft === 1 ? "" : "s"} left
+                  {capacityLabel}
                 </span>
               )}
             </div>

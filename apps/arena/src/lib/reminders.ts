@@ -23,6 +23,7 @@ import {
   trackStudents,
   users,
 } from "@/db";
+import { evaluateFormAcceptingState, remainingCapacityInfo } from "./form-capacity";
 import {
   collectRegisteredIdentifiers,
   formatEventSchedule,
@@ -535,6 +536,7 @@ async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: n
         userId: formResponses.userId,
         answers: formResponses.answers,
         respondentEmail: formResponses.respondentEmail,
+        partySize: formResponses.partySize,
       })
       .from(formResponses)
       .where(eq(formResponses.formId, form.id)),
@@ -548,8 +550,15 @@ async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: n
       .where(and(eq(users.banned, false), isNull(users.testExpiresAt))),
   ]);
 
-  if (form.maxResponses != null && responses.length >= form.maxResponses) {
-    await disableRule(rule.id);
+  const userCount = responses.reduce((sum, r) => sum + (r.partySize || 1), 0);
+  const counts = { responseCount: responses.length, userCount };
+  const accepting = evaluateFormAcceptingState(form, counts, now);
+  if (!accepting.open) {
+    // Only permanently disable for non-reversible states (closed/expired/draft);
+    // a full form can reopen automatically if a response is deleted.
+    if (accepting.reason !== "full") {
+      await disableRule(rule.id);
+    }
     return 0;
   }
 
@@ -571,7 +580,7 @@ async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: n
     else buckets.unopened.push(u.id);
   }
 
-  const spotsLeft = form.maxResponses != null ? Math.max(0, form.maxResponses - responses.length) : null;
+  const spotsLeft = remainingCapacityInfo(form, counts).nudgeSpotsLeft;
   const schedule = formatEventSchedule(form.schema?.eventDetails);
 
   let sent = 0;

@@ -47,7 +47,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   const found = await getFormBySlug(slug);
   if (!found) notFound();
 
-  const { form, responseCount } = found;
+  const { form, responseCount, userCount } = found;
   const [formsPolicy, nudgesPolicy, teamsPolicy] = await Promise.all([
     checkFeature("forms"),
     checkFeature("form_nudges"),
@@ -73,7 +73,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     serverNow(),
   ]);
   const now = new Date(nowMs);
-  const accepting = formAcceptingState(form, responseCount, now);
+  const accepting = formAcceptingState(form, { responseCount, userCount }, now);
   const cat = FORM_CATEGORIES[form.category];
 
   const dayAgo = nowMs - DAY_MS;
@@ -84,7 +84,15 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     : accepting.reason === "draft"
       ? { label: "Draft (hidden)", tone: "draft" as const }
       : accepting.reason === "full"
-        ? { label: "Full (cap reached)", tone: "warn" as const }
+        ? {
+            label:
+              accepting.fullBy === "users"
+                ? "Full (participant cap reached)"
+                : accepting.fullBy === "both"
+                  ? "Full (response & participant caps reached)"
+                  : "Full (response cap reached)",
+            tone: "warn" as const,
+          }
         : accepting.reason === "expired"
           ? { label: "Closed (deadline passed)", tone: "warn" as const }
           : { label: "Closed", tone: "closed" as const };
@@ -361,6 +369,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
           statusLabel: statusMeta.label,
           statusTone: statusMeta.tone,
           maxResponses: form.maxResponses,
+          maxUsers: form.maxUsers,
           deadlineLabel: form.closesAt ? dateTimeFmt.format(form.closesAt) : null,
           last24hCount,
           latestLabel: responses[0] ? dateTimeFmt.format(responses[0].submittedAt) : null,

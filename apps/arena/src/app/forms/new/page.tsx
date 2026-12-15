@@ -53,6 +53,8 @@ export default async function NewFormPage({
           listed: true,
           allowMultiple: false,
           maxResponses: null,
+          maxUsers: null,
+          allowUserCapOverflow: false,
           closesAt: "",
           confirmationMessage: chosen.confirmationMessage,
           schema: chosen.schema,
