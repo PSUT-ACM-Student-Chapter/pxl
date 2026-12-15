@@ -2,6 +2,7 @@ import { admit, startSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { sanitizeInviteCode } from "@/lib/invite-rules";
 import { attachRedemptionUser, redeemInviteForEmail } from "@/lib/invites";
+import { postLoginDestination } from "@/lib/onboarding-rules";
 import { sameOrigin } from "@/lib/origin";
 import { loginHref, sanitizeNextPath } from "@/lib/safe-next";
 
@@ -34,6 +35,6 @@ export async function POST(request: Request) {
     await attachRedemptionUser(redeemedInviteId, email, result.user.id);
   }
   await startSession(result.user);
-  const destination = next ?? (result.user.cfHandle ? "/" : "/me");
+  const destination = postLoginDestination(result.user, next);
   return Response.redirect(new URL(destination, base), 303);
 }

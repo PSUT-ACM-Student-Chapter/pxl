@@ -15,6 +15,7 @@ import {
   notificationBatches,
   notificationEvents,
   notifications,
+  onboardingEvents,
   publicRuns,
   purchases,
   quests,
@@ -235,6 +236,7 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
     [badgesRow],
     [notifEngageRow],
     [notifEventsRow],
+    [onboardingEventsRow],
   ] = await Promise.all([
     db
       .select({ active: sql<number>`count(distinct ${solves.userId})::int`, events: count() })
@@ -367,10 +369,30 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
         prefsFromNotif: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'prefs_updated' and ${notificationEvents.source} in ('nudge', 'bell', 'inbox', 'email'))::int`,
         linkedFromMe: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'discord_linked' and ${notificationEvents.source} = 'me')::int`,
         linkedFromBot: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'discord_linked' and ${notificationEvents.source} = 'bot')::int`,
+        linkedFromOnboarding: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'discord_linked' and ${notificationEvents.source} = 'onboarding')::int`,
       })
       .from(notificationEvents)
       .innerJoin(users, eq(users.id, notificationEvents.userId))
       .where(rangeSince ? and(realUser, gte(notificationEvents.createdAt, rangeSince)) : realUser),
+    db
+      .select({
+        started: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} in ('started', 'step_viewed'))::int`,
+        step1Viewed: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'step_viewed' and ${onboardingEvents.step} = 1)::int`,
+        step2Viewed: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'step_viewed' and ${onboardingEvents.step} = 2)::int`,
+        step3Viewed: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'step_viewed' and ${onboardingEvents.step} = 3)::int`,
+        discordLinked: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'discord_linked')::int`,
+        cfVerified: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'cf_verified')::int`,
+        profileSaved: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'profile_saved')::int`,
+        pushEnabled: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'push_enabled')::int`,
+        apiKeyConnected: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'apikey_connected')::int`,
+        skippedStep1: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'step_skipped' and ${onboardingEvents.step} = 1)::int`,
+        skippedStep2: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'step_skipped' and ${onboardingEvents.step} = 2)::int`,
+        skippedStep3: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'step_skipped' and ${onboardingEvents.step} = 3)::int`,
+        completed: sql<number>`count(distinct ${onboardingEvents.userId}) filter (where ${onboardingEvents.event} = 'completed')::int`,
+      })
+      .from(onboardingEvents)
+      .innerJoin(users, eq(users.id, onboardingEvents.userId))
+      .where(rangeSince ? and(realUser, gte(onboardingEvents.createdAt, rangeSince)) : realUser),
   ]);
 
   // Pillar 1: Growth & Acquisition (strictly nested monotonic funnel)
@@ -526,6 +548,23 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
       prefsFromNotif: notifEventsRow.prefsFromNotif,
       linkedFromMe: notifEventsRow.linkedFromMe,
       linkedFromBot: notifEventsRow.linkedFromBot,
+      linkedFromOnboarding: notifEventsRow.linkedFromOnboarding,
+    },
+    onboarding: {
+      started: onboardingEventsRow.started,
+      step1Viewed: onboardingEventsRow.step1Viewed,
+      step2Viewed: onboardingEventsRow.step2Viewed,
+      step3Viewed: onboardingEventsRow.step3Viewed,
+      discordLinked: onboardingEventsRow.discordLinked,
+      cfVerified: onboardingEventsRow.cfVerified,
+      profileSaved: onboardingEventsRow.profileSaved,
+      pushEnabled: onboardingEventsRow.pushEnabled,
+      apiKeyConnected: onboardingEventsRow.apiKeyConnected,
+      skippedStep1: onboardingEventsRow.skippedStep1,
+      skippedStep2: onboardingEventsRow.skippedStep2,
+      skippedStep3: onboardingEventsRow.skippedStep3,
+      completed: onboardingEventsRow.completed,
+      completionPct: Math.min(100, pct(onboardingEventsRow.completed, onboardingEventsRow.started)),
     },
   };
 }
