@@ -22,9 +22,11 @@ type State = "loading" | "unconfigured" | "ios-install" | "unsupported" | "denie
 export function PushToggle({
   publicKey,
   variant = "card",
+  onEnabled,
 }: {
   publicKey: string | null;
   variant?: "card" | "compact";
+  onEnabled?: () => void;
 }) {
   const [state, setState] = useState<State>(publicKey ? "loading" : "unconfigured");
   const [busy, setBusy] = useState(false);
@@ -111,6 +113,7 @@ export function PushToggle({
         throw new Error(data.error || "Could not save push subscription.");
       }
       captureArenaEvent("web_push_prompt_result", { result: "granted", $set: { has_web_push: true } });
+      onEnabled?.();
       broadcastState("on");
       setMsg("Enabled on this device. You'll receive alerts even when the browser is closed.");
       return true;

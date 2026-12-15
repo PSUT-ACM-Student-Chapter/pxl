@@ -104,6 +104,9 @@ export const users = pgTable(
     // When the member last opened /help: replies newer than this light the dot on "help".
     helpSeenAt: timestamp("help_seen_at", { withTimezone: true }),
 
+    // When the member finished or skipped the /welcome onboarding wizard.
+    onboardingCompletedAt: timestamp("onboarding_completed_at", { withTimezone: true }),
+
     // Per-category notification preferences (in-app, Discord DM, email, muted tracks, fallback).
     notifyPrefs: jsonb("notify_prefs").$type<NotifyPrefs>().notNull().default({}),
 
@@ -1508,6 +1511,30 @@ export const notificationEvents = pgTable(
   (t) => [
     index("notification_events_time_kind_idx").on(t.createdAt, t.kind),
     index("notification_events_user_kind_idx").on(t.userId, t.kind, t.createdAt),
+  ],
+);
+
+/**
+ * Funnel telemetry for the 3-step /welcome onboarding flow:
+ * tracks step views, Discord/CF links, skips, batch/preset saves, push opt-ins, and completion.
+ */
+export const onboardingEvents = pgTable(
+  "onboarding_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** 'started' | 'step_viewed' | 'discord_clicked' | 'discord_linked' | 'cf_started' | 'cf_verified' | 'step_skipped' | 'profile_saved' | 'push_enabled' | 'apikey_connected' | 'completed' */
+    event: text("event").notNull(),
+    /** 1, 2, or 3 when scoped to an onboarding step. */
+    step: integer("step"),
+    meta: jsonb("meta").$type<Record<string, string | number | boolean | null>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("onboarding_events_time_event_idx").on(t.createdAt, t.event),
+    index("onboarding_events_user_event_idx").on(t.userId, t.event, t.createdAt),
   ],
 );
 
