@@ -2,31 +2,40 @@ import type { ReactNode } from "react";
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { db, handleChecks } from "@/db";
+import { CatPreferenceToggle } from "@/components/CatCompanions";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { CopyButton } from "@/components/CopyButton";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { PushToggle } from "@/components/PushToggle";
 import { Pxl } from "@/components/Pxl";
-import { CatPreferenceToggle } from "@/components/CatCompanions";
-import { PostActionTip, TipsPreferenceToggle } from "@/components/TipsAndTricks";
+import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getSetupOrder } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
-import { batchFromStudentEmail } from "@/lib/batch";
 import { problemUrl } from "@/lib/cf";
-import { discordOAuthConfigured } from "@/lib/discord-oauth";
+import { serverNow } from "@/lib/clock";
 import { emailConfigured } from "@/lib/email";
 import { getNotifyConfig, getUserNotifyContext, sanitizeNotifySource, unreadNotificationCount } from "@/lib/notify";
 import { visibleCategoriesForRoles } from "@/lib/notify-rules";
+import { batchFromStudentEmail } from "@/lib/batch";
 import type { SetupBlockId } from "@/lib/setup-blocks";
 import { CHECK_MINUTES } from "@/lib/verify";
 import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
 import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
 import { ApiKeyForm, ConfirmCheckForm, NotificationPrefsForm, SettingsForm, StartCheckForm } from "./forms";
+import { MeTabs, type MeTabId } from "./MeTabs";
 import { unlinkDiscord } from "../link/discord/actions";
 
+function resolveInitialTab(raw: string | string[] | undefined): MeTabId {
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (val === "profile" || val === "settings") return "profile";
+  if (val === "notifications") return "notifications";
+  return "accounts";
+}
+
 export default async function MePage({ searchParams }: PageProps<"/me">) {
-  const [user, sp] = await Promise.all([requireUser(), searchParams]);
+  const [user, sp, nowMs] = await Promise.all([requireUser(), searchParams, serverNow()]);
   const [[check], notifyCtx, notifyGlobal, setupOrder, unreadNotifications] = await Promise.all([
     db.select().from(handleChecks).where(eq(handleChecks.userId, user.id)),
     getUserNotifyContext(user),
@@ -34,148 +43,83 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
     getSetupOrder(),
     unreadNotificationCount(user.id),
   ]);
-  const checkLive = check && check.expiresAt > new Date();
+  const checkLive = check && check.expiresAt.getTime() > nowMs;
   const visibleCategories = visibleCategoriesForRoles(notifyCtx.roles);
   const emailReady = emailConfigured() && notifyGlobal.channels.email;
-  const discordOAuthReady = discordOAuthConfigured();
   const pushPublicKey = pushConfigured() ? vapidPublicKey() : null;
   const notifySource = sanitizeNotifySource(typeof sp.src === "string" ? sp.src : null, "me");
   const discordBanner = typeof sp.discord === "string" ? sp.discord : null;
+  const inferredBatch = user.batch == null ? batchFromStudentEmail(user.email) : null;
+  const initialTab = resolveInitialTab(sp.tab);
 
-  const sections: Record<SetupBlockId, ReactNode> = {
+  const accountBlocks: Record<"handle" | "discord" | "apikey", ReactNode> = {
     handle: (
-      <Window key="handle" title="LINK_HANDLE.EXE" tour="me-handle">
-        {user.cfHandle && !check ? (
-          <div className="space-y-3">
-            <p>
-              Linked to <Handle handle={user.cfHandle} rating={user.cfRating} /> on Codeforces. ✓
-            </p>
-            <details>
-              <summary className="chip">USE A DIFFERENT HANDLE</summary>
-              <div className="mt-3 space-y-2">
-                <p className="text-sm">Your solves and rating history will be replaced by the new handle&apos;s.</p>
-                <StartCheckForm />
-              </div>
-            </details>
-          </div>
-        ) : checkLive ? (
-          <div className="space-y-4">
-            <p className="font-term text-xl">&gt; prove <strong>{check.handle}</strong> is yours:</p>
-            <ol className="list-decimal space-y-2 pl-5">
-              <li>
-                Log in to Codeforces as <strong>{check.handle}</strong>.
-              </li>
-              <li>
-                Open{" "}
-                <a href={problemUrl(`${check.contestId}-${check.problemIndex}`)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
-                  {check.contestId}
-                  {check.problemIndex} · {check.problemName}
-                </a>{" "}
-                and submit anything that <strong>doesn&apos;t compile</strong> (e.g. <code className="bg-surface px-1">hello pxl</code>).
-              </li>
-              <li>
-                Come back and press the button before{" "}
-                <strong>
-                  {check.expiresAt.toLocaleTimeString("en-GB", { timeZone: "Asia/Amman", hour: "2-digit", minute: "2-digit" })}
-                </strong>{" "}
-                (Amman time).
-              </li>
-            </ol>
-            <p className="text-xs text-ink/70">A compilation error doesn&apos;t affect your Codeforces rating or stats.</p>
-            <ConfirmCheckForm />
-            <form action={cancelCheck}>
-              <ConfirmButton message="Cancel this Codeforces handle check?">CANCEL</ConfirmButton>
-            </form>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {check && <p className="text-sm text-signal">Your last check expired. Start again.</p>}
-            <p>
-              Enter your Codeforces handle. You&apos;ll prove it&apos;s yours by submitting a compile error to a problem we
-              pick, within {CHECK_MINUTES} minutes.
-            </p>
-            <StartCheckForm current={check?.handle} />
-          </div>
-        )}
-      </Window>
-    ),
-    apikey: user.cfHandle ? (
-      <Window key="apikey" title="PRIVATE_GROUP_SOLVES" tour="me-apikey">
-        <p className="mb-3">
-          Codeforces hides solves inside <strong>private groups and mashups</strong> (like ACM training sheets) from public
-          data, so your Arena count can be lower than your Codeforces profile. To count them, connect your own
-          <strong> read-only API key</strong>.
-        </p>
-        {user.cfApiKeyEnc ? (
-          <div className="space-y-3">
-            <Flash kind="ok">🔑 Key connected. Private group solves are counted (their names are never shown to others).</Flash>
-            <form action={disconnectApiKey}>
-              <ConfirmButton
-                message="Remove your Codeforces API key? This also deletes the private group solves it imported."
-                confirmLabel="REMOVE KEY"
-                className="btn btn-ghost"
-              >
-                REMOVE KEY
-              </ConfirmButton>
-            </form>
-            <p className="text-sm text-ink/75">Removing it also deletes the private solves it imported. You can delete the key on Codeforces too.</p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <ol className="list-decimal space-y-1 pl-5 text-sm">
-              <li>
-                Open{" "}
-                <a href="https://codeforces.com/settings/api" target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
-                  codeforces.com/settings/api ↗
-                </a>{" "}
-                and press <strong>Add API key</strong> (name it &quot;PXL Arena&quot;).
-              </li>
-              <li>Paste the key and the secret below.</li>
-            </ol>
-            <ApiKeyForm />
-            <p className="text-sm text-ink/75">
-              Stored encrypted, used only to read your own submissions, never shown back. Problem names from private
-              groups stay hidden on your public profile, Stalk and the live feed.
-            </p>
-          </div>
-        )}
-      </Window>
-    ) : null,
-    settings: (() => {
-      const inferredBatch = user.batch == null ? batchFromStudentEmail(user.email) : null;
-      return (
-        <Window key="settings" title="SETTINGS.CFG" tour="me-settings">
-          <div className="space-y-4">
-            <SettingsForm batch={user.batch ?? inferredBatch} batchInferred={inferredBatch != null} hidden={user.hidden} />
-            <TipsPreferenceToggle />
-            <CatPreferenceToggle />
-          </div>
-        </Window>
-      );
-    })(),
-    notifications: (
-      <div key="notifications" id="notifications" className="scroll-mt-20">
-        <Window title="NOTIFICATIONS.CFG" tour="me-notifications">
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="min-w-0 flex-1 text-sm text-ink/80">
-                Alerts reach you in-app, via browser/phone push, and via Discord DM — email ({user.email}) is only sent as a backup if Discord isn&apos;t working or linked.
+      <div key="handle" id="handle" className="scroll-mt-20">
+        <Window title="LINK_HANDLE.EXE" tour="me-handle">
+          {user.cfHandle && !check ? (
+            <div className="space-y-3">
+              <p>
+                Linked to <Handle handle={user.cfHandle} rating={user.cfRating} /> on Codeforces. ✓
               </p>
-              <Link href="/notifications" className="chip shrink-0">
-                🔔 OPEN INBOX{unreadNotifications > 0 ? ` (${unreadNotifications})` : ""} ▶
-              </Link>
+              <details>
+                <summary className="chip">USE A DIFFERENT HANDLE</summary>
+                <div className="mt-3 space-y-2">
+                  <p className="text-sm">Your solves and rating history will be replaced by the new handle&apos;s.</p>
+                  <StartCheckForm />
+                </div>
+              </details>
             </div>
-            <PushToggle publicKey={pushPublicKey} />
-            <NotificationPrefsForm
-              prefs={user.notifyPrefs ?? {}}
-              categories={visibleCategories}
-              enrolledTracks={notifyCtx.enrolledTracks}
-              hasDiscord={Boolean(user.discordId)}
-              emailReady={emailReady}
-              discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
-              source={notifySource}
-            />
-          </div>
+          ) : checkLive ? (
+            <div className="space-y-4">
+              <p className="font-term text-xl">&gt; prove <strong>{check.handle}</strong> is yours:</p>
+              <ol className="list-decimal space-y-2 pl-5">
+                <li>
+                  Log in to Codeforces as <strong>{check.handle}</strong>.
+                </li>
+                <li>
+                  Open{" "}
+                  <a href={problemUrl(`${check.contestId}-${check.problemIndex}`)} target="_blank" rel="noreferrer" className="font-semibold text-acm underline">
+                    {check.contestId}
+                    {check.problemIndex} · {check.problemName} ↗
+                  </a>{" "}
+                  and submit anything that <strong>doesn&apos;t compile</strong>:
+                  <span className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <code className="border border-line/30 bg-surface px-2 py-0.5 font-mono text-xs text-title">
+                      hello pxl
+                    </code>
+                    <CopyButton text="hello pxl" label="📋 COPY SNIPPET" className="chip text-xs" />
+                  </span>
+                </li>
+                <li>
+                  Come back and press the button before{" "}
+                  <strong>
+                    {check.expiresAt.toLocaleTimeString("en-GB", { timeZone: "Asia/Amman", hour: "2-digit", minute: "2-digit" })}
+                  </strong>{" "}
+                  (Amman time).
+                </li>
+              </ol>
+              <p className="text-xs text-ink/70">A compilation error doesn&apos;t affect your Codeforces rating or stats.</p>
+              <ConfirmCheckForm />
+              <form action={cancelCheck}>
+                <ConfirmButton message="Cancel this Codeforces handle check?">CANCEL</ConfirmButton>
+              </form>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {check && <p className="text-sm text-signal">Your last check expired. Start again.</p>}
+              <p className="text-sm">
+                <strong>You&apos;ll use Codeforces a lot in PSUT ACM</strong> — enter your handle and prove it&apos;s
+                yours with a quick compile-error submission within {CHECK_MINUTES} minutes.
+              </p>
+              <StartCheckForm current={check?.handle} />
+              <p className="text-xs text-ink/70">
+                New to Codeforces?{" "}
+                <a href="https://codeforces.com/register" target="_blank" rel="noreferrer noopener" className="font-semibold text-acm underline">
+                  Create a free account in 1 min ↗
+                </a>
+              </p>
+            </div>
+          )}
         </Window>
       </div>
     ),
@@ -183,11 +127,11 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
       <div key="discord" id="discord" className="scroll-mt-20">
         <Window title="DISCORD.LNK" tour="me-discord">
           {discordBanner === "linked" && <Flash kind="ok">✓ Discord connected! PXL can now DM you directly.</Flash>}
-          {discordBanner === "setup" && <Flash>1-click Discord connect isn&apos;t configured yet. Use /link in #arena on the club Discord server.</Flash>}
+          {discordBanner === "setup" && <Flash>1-click Discord connect isn&apos;t configured on this server yet. Use /link in #arena on the club Discord server.</Flash>}
           {discordBanner === "error" && <Flash>Couldn&apos;t connect Discord. Try again or run /link in the server.</Flash>}
           {user.discordId ? (
             <div className="flex flex-wrap items-center gap-3">
-              <p className="flex-1">
+              <p className="flex-1 text-sm">
                 ✓ Your Discord account is connected
                 {user.discordLinkedAt ? ` (since ${user.discordLinkedAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" })})` : ""}. The PXL
                 bot knows you for /rank, /profile, and DM alerts.
@@ -200,20 +144,16 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
             </div>
           ) : (
             <div className="space-y-3">
-              <p>
-                {discordOAuthReady
-                  ? "Connect your Discord account in 1 click to get instant DM alerts for duels, sheets, and tournaments."
-                  : "Not connected. Join the PSUT ACM Discord server, type /link in #arena, and open the private link PXL sends you."}
+              <p className="text-sm">
+                Connect your Discord account in 1 click to get instant DM alerts for duels, sheets, and tournaments.
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                {discordOAuthReady && (
-                  <a
-                    href={`/auth/discord?src=${notifySource}&next=${encodeURIComponent("/me#discord")}${notifySource !== "me" ? "&logged=1" : ""}`}
-                    className="btn inline-flex"
-                  >
-                    💬 CONNECT DISCORD ▶
-                  </a>
-                )}
+                <a
+                  href={`/auth/discord?src=${notifySource}&next=${encodeURIComponent("/me#discord")}${notifySource !== "me" ? "&logged=1" : ""}`}
+                  className="btn inline-flex"
+                >
+                  💬 CONNECT DISCORD (1 CLICK) ▶
+                </a>
                 {notifyGlobal.discordInviteUrl && (
                   <a
                     href={notifyGlobal.discordInviteUrl}
@@ -225,27 +165,151 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
                   </a>
                 )}
               </div>
-              {discordOAuthReady && (
-                <p className="text-xs text-ink/70">
-                  Or type <code className="bg-surface px-1">/link</code> in <code className="bg-surface px-1">#arena</code> on the club Discord server.
-                </p>
-              )}
+              <p className="text-xs text-ink/70">
+                Or join the club Discord server and type <code className="bg-surface px-1">/link</code> in{" "}
+                <code className="bg-surface px-1">#arena</code>.
+              </p>
             </div>
           )}
         </Window>
       </div>
     ),
+    apikey: user.cfHandle ? (
+      <div key="apikey" id="apikey" className="scroll-mt-20">
+        <Window title="PRIVATE_GROUP_SOLVES" tour="me-apikey">
+          {user.cfApiKeyEnc ? (
+            <div className="space-y-3">
+              <Flash kind="ok">🔑 Key connected. Private group solves are counted (their names are never shown to others).</Flash>
+              <form action={disconnectApiKey}>
+                <ConfirmButton
+                  message="Remove your Codeforces API key? This also deletes the private group solves it imported."
+                  confirmLabel="REMOVE KEY"
+                  className="btn btn-ghost"
+                >
+                  REMOVE KEY
+                </ConfirmButton>
+              </form>
+              <p className="text-xs text-ink/75">Removing it also deletes the private solves it imported. You can delete the key on Codeforces too.</p>
+            </div>
+          ) : (
+            <details>
+              <summary className="cursor-pointer list-none">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-title">Count private ACM group &amp; mashup solves</p>
+                    <p className="text-xs text-ink/70">Optional — connect a read-only Codeforces API key.</p>
+                  </div>
+                  <span className="chip text-xs">CONNECT KEY ▸</span>
+                </div>
+              </summary>
+              <div className="mt-4 space-y-3 border-t-2 border-line/15 pt-3">
+                <ol className="list-decimal space-y-1 pl-5 text-sm">
+                  <li>
+                    Open{" "}
+                    <a href="https://codeforces.com/settings/api" target="_blank" rel="noreferrer" className="font-semibold text-acm underline">
+                      codeforces.com/settings/api ↗
+                    </a>{" "}
+                    and press <strong>Add API key</strong> (name it &quot;PXL Arena&quot;).
+                  </li>
+                  <li>Paste the key and the secret below.</li>
+                </ol>
+                <ApiKeyForm />
+                <p className="text-xs text-ink/75">
+                  Stored encrypted, used only to read your own submissions, never shown back. Problem names from private
+                  groups stay hidden on your public profile, Stalk and the live feed.
+                </p>
+              </div>
+            </details>
+          )}
+        </Window>
+      </div>
+    ) : null,
   };
 
+  const accountOrder = setupOrder.filter(
+    (id): id is Extract<SetupBlockId, "handle" | "discord" | "apikey"> =>
+      id === "handle" || id === "discord" || id === "apikey",
+  );
+
+  const accountsContent = <>{accountOrder.map((id) => accountBlocks[id])}</>;
+
+  const profileContent = (
+    <>
+      <Window title="SETTINGS.CFG" tour="me-settings">
+        <div className="space-y-4">
+          <SettingsForm batch={user.batch ?? inferredBatch} batchInferred={inferredBatch != null} hidden={user.hidden} />
+          <TipsPreferenceToggle />
+          <CatPreferenceToggle />
+        </div>
+      </Window>
+
+      <div className="flex flex-wrap gap-3">
+        <form action="/auth/logout" method="post">
+          <button className="btn btn-ghost">⏏ LOG OUT</button>
+        </form>
+        <form action={logoutEverywhere}>
+          <button className="btn btn-ghost">⏏ LOG OUT EVERYWHERE</button>
+        </form>
+      </div>
+    </>
+  );
+
+  const notificationsContent = (
+    <div id="notifications" className="scroll-mt-20 space-y-5">
+      <Window title="NOTIFICATIONS.CFG" tour="me-notifications">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="min-w-0 flex-1 text-sm text-ink/80">
+              Alerts reach you in-app, via browser/phone push, and via Discord DM — email ({user.email}) is only sent as a backup if Discord isn&apos;t working or linked.
+            </p>
+            <Link href="/notifications" className="chip shrink-0">
+              🔔 OPEN INBOX{unreadNotifications > 0 ? ` (${unreadNotifications})` : ""} ▶
+            </Link>
+          </div>
+          {pushPublicKey && (
+            <>
+              <PushToggle publicKey={pushPublicKey} />
+              <details className="border-2 border-line/25 bg-surface px-3.5 py-2.5 text-xs">
+                <summary className="cursor-pointer font-semibold text-title">
+                  📱 How to enable push notifications on iPhone, Android &amp; Desktop
+                </summary>
+                <div className="mt-2 space-y-1.5 border-t border-line/15 pt-2 text-ink/80">
+                  <p>
+                    <strong className="text-title">iPhone / iPad (iOS 16.4+ · Safari):</strong> Tap{" "}
+                    <strong>Share</strong> (□↑) → <strong>Add to Home Screen</strong> → open the installed PXL Arena
+                    icon → tap <strong>ENABLE PUSH</strong>.
+                  </p>
+                  <p>
+                    <strong className="text-title">Android &amp; Desktop:</strong> Tap <strong>ENABLE PUSH</strong>{" "}
+                    above and choose <strong>Allow</strong>.
+                  </p>
+                </div>
+              </details>
+            </>
+          )}
+          <NotificationPrefsForm
+            prefs={user.notifyPrefs ?? {}}
+            categories={visibleCategories}
+            enrolledTracks={notifyCtx.enrolledTracks}
+            hasDiscord={Boolean(user.discordId)}
+            emailReady={emailReady}
+            discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
+            source={notifySource}
+          />
+        </div>
+      </Window>
+    </div>
+  );
+
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="mx-auto max-w-2xl space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex items-end gap-4">
-          <Pxl mood={user.cfHandle ? "happy" : "think"} size={72} />
+          <Pxl mood={user.cfHandle ? "happy" : "think"} size={64} />
           <div>
-            <p className="font-term text-xl text-acm-dark">&gt; player 1</p>
+            <p className="font-term text-xl text-acm">&gt; player 1</p>
             <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
-            <p className="text-sm">
+            <p className="text-sm text-ink/85">
               {user.email} · {user.kind}
             </p>
           </div>
@@ -262,25 +326,19 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
         </div>
       </div>
 
-      <PostActionTip surface="settings" variant="inline" heading="PXL SETTINGS TIP" />
-
-      {setupOrder.map((id) => sections[id])}
-
-      <div className="flex flex-wrap gap-3">
-        <form action="/auth/logout" method="post">
-          <button className="btn btn-ghost">⏏ LOG OUT</button>
-        </form>
-        <form action={logoutEverywhere}>
-          <ConfirmButton
-            title="LOG OUT EVERYWHERE"
-            message="Sign out of PXL Arena on every browser and device? You will need to sign in again."
-            confirmLabel="LOG OUT EVERYWHERE"
-            className="btn btn-ghost"
-          >
-            ⏏ LOG OUT EVERYWHERE
-          </ConfirmButton>
-        </form>
-      </div>
+      <MeTabs
+        initialTab={initialTab}
+        showGuidedSetup={false}
+        status={{
+          cfHandle: user.cfHandle,
+          hasDiscord: Boolean(user.discordId),
+          batch: user.batch ?? inferredBatch,
+          hasApiKey: Boolean(user.cfApiKeyEnc),
+        }}
+        accountsContent={accountsContent}
+        profileContent={profileContent}
+        notificationsContent={notificationsContent}
+      />
     </div>
   );
 }
