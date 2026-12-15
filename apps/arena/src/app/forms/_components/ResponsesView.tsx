@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { Pagination } from "@/components/Pagination";
 import { formHasTeamStructure, isEligibleForTeamNudge, type NudgeCandidate } from "@/lib/form-nudge-engine";
 import type { LockedTeamBadgeMeta } from "@/lib/form-teams-projection";
@@ -20,7 +21,9 @@ import {
   type FormSchema,
   type TeamSeeker,
 } from "@/lib/form-schema";
-import { deleteResponseAction } from "../actions";
+import { adminBulkDeleteResponsesAction, deleteResponseAction } from "../actions";
+import { AddResponsesModal } from "./AddResponsesModal";
+import { BulkEditModal } from "./BulkEditModal";
 import { ConnectNudgePanel, type SerializedFormNudge, type SerializedFormTeam } from "./ConnectNudgePanel";
 import { ConfirmActionButton } from "./CopyShareButton";
 import { hasParticipantInsights, ParticipantInsightsCard } from "./ParticipantInsightsCard";
@@ -149,8 +152,24 @@ export function ResponsesView({
   const [velocityMetric, setVelocityMetric] = useState<"users" | "responses">(
     analytics.hasTeamStructure ? "users" : "responses",
   );
+  const router = useRouter();
+  const [bulkPending, startBulkTransition] = useTransition();
   const [editingResponseId, setEditingResponseId] = useState<string | null>(null);
   const [savedResponseId, setSavedResponseId] = useState<string | null>(null);
+  const [addModalMode, setAddModalMode] = useState<"single" | "bulk" | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkFeedback, setBulkFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!bulkDeleteOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !bulkPending) setBulkDeleteOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [bulkDeleteOpen, bulkPending]);
 
   const openedTotal = engagements.length;
   const startedUnfinished = engagements.filter((e) => e.stage === "started").length;
@@ -224,6 +243,16 @@ export function ResponsesView({
     });
   }, [responses, partyFilter, conflictIdSet, analytics.byResponseId, qLower, searchIndex]);
 
+  const filteredSelectableIdSet = useMemo(
+    () => new Set(filtered.filter((r) => !r.lockedTeam).map((r) => r.id)),
+    [filtered],
+  );
+  const activeSelectedIds = useMemo(
+    () => [...selectedIds].filter((id) => filteredSelectableIdSet.has(id)),
+    [selectedIds, filteredSelectableIdSet],
+  );
+  const activeSelectedSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds]);
+
   const safeIndIdx = Math.min(indIdx, Math.max(0, filtered.length - 1));
   const currentInd = filtered[safeIndIdx];
 
@@ -264,6 +293,64 @@ export function ResponsesView({
     setEditingResponseId(editResponseId ?? null);
     setSavedResponseId(null);
     setTab("individual");
+  }
+
+  function toggleRowSelected(id: string) {
+    setBulkFeedback(null);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function exportSelectedCsv() {
+    const chosen = responses.filter((r) => activeSelectedSet.has(r.id));
+    if (chosen.length === 0) return;
+    const csv =
+      "\uFEFF" +
+      buildResponsesExport(
+        questions,
+        chosen.map((r) => ({
+          submittedAt: r.submittedIso,
+          accountHandle: r.accountHandle,
+          accountName: r.accountName,
+          accountEmail: r.accountEmail,
+          answers: r.answers,
+        })),
+        ",",
+      );
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slug}-selected-${chosen.length}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleConfirmBulkDelete() {
+    if (activeSelectedIds.length === 0) return;
+    const idsToDelete = [...activeSelectedIds];
+    setBulkFeedback(null);
+    startBulkTransition(async () => {
+      const res = await adminBulkDeleteResponsesAction({
+        formId,
+        responseIds: idsToDelete,
+      });
+      setBulkDeleteOpen(false);
+      if (!res.ok) {
+        setBulkFeedback({ kind: "error", text: res.error });
+        return;
+      }
+      setSelectedIds(new Set());
+      setBulkFeedback({
+        kind: "ok",
+        text: `Deleted ${res.deleted} entr${res.deleted === 1 ? "y" : "ies"}.`,
+      });
+      router.refresh();
+    });
   }
 
   async function copyForSheets() {
@@ -664,12 +751,26 @@ export function ResponsesView({
         </div>
       )}
 
-      {/* Export & Share Summary Bar */}
+      {/* Manage, Import & Export Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
         <div className="text-xs text-ink/80">
-          <strong className="font-pixel text-[8px] text-title">EXPORT &amp; SHARE:</strong> Copy stats for Discord, paste into Sheets, or download CSV/TSV.
+          <strong className="font-pixel text-[8px] text-title">MANAGE &amp; EXPORT:</strong> Add entries, bulk import CSV/Sheets, or export results.
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAddModalMode("single")}
+            className="btn !px-3 !py-1.5 !text-[9px]"
+          >
+            + ADD ENTRY
+          </button>
+          <button
+            type="button"
+            onClick={() => setAddModalMode("bulk")}
+            className="chip text-xs"
+          >
+            ↑ BULK IMPORT (CSV / SHEETS)
+          </button>
           <button
             type="button"
             onClick={copySummary}
@@ -688,9 +789,9 @@ export function ResponsesView({
             type="button"
             onClick={copyForSheets}
             disabled={responses.length === 0}
-            className="btn !px-3.5 !py-1.5 !text-[9px]"
+            className="chip text-xs"
           >
-            {sheetsCopied ? "✔ COPIED — PASTE IN SHEETS" : "📋 COPY FOR GOOGLE SHEETS"}
+            {sheetsCopied ? "✔ COPIED — PASTE IN SHEETS" : "📋 COPY FOR SHEETS"}
           </button>
           {sheetsCopied && (
             <a
@@ -757,8 +858,24 @@ export function ResponsesView({
                 <div className="p-8 text-center">
                   <p className="font-term text-2xl text-ink/75">&gt; no responses yet.</p>
                   <p className="mt-1 text-xs text-ink/65">
-                    Share the form link with students — submissions, team counts, and charts will appear here live.
+                    Share the form link with students, or add entries manually / import from a spreadsheet.
                   </p>
+                  <div className="mt-4 flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAddModalMode("single")}
+                      className="btn !px-3.5 !py-1.5 !text-[9px]"
+                    >
+                      + ADD ENTRY
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddModalMode("bulk")}
+                      className="chip text-xs"
+                    >
+                      ↑ BULK IMPORT (CSV / SHEETS)
+                    </button>
+                  </div>
                 </div>
               </div>
               {activityCount > 0 && (
@@ -1134,8 +1251,102 @@ export function ResponsesView({
           {/* TABLE VIEW (Spreadsheet Preview) */}
           {tab === "table" && (() => {
             const pagedTable = paginate(filtered, tablePage, tablePageSize);
+            const pageSelectableIds = pagedTable.items.filter((r) => !r.lockedTeam).map((r) => r.id);
+            const filteredSelectableIds = filtered.filter((r) => !r.lockedTeam).map((r) => r.id);
+            const allPageSelected =
+              pageSelectableIds.length > 0 && pageSelectableIds.every((id) => activeSelectedSet.has(id));
+            const somePageSelected = pageSelectableIds.some((id) => activeSelectedSet.has(id));
+            const allFilteredSelected =
+              filteredSelectableIds.length > 0 && filteredSelectableIds.every((id) => activeSelectedSet.has(id));
+
+            function togglePageSelectAll() {
+              setBulkFeedback(null);
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+                if (allPageSelected) {
+                  for (const id of pageSelectableIds) next.delete(id);
+                } else {
+                  for (const id of pageSelectableIds) next.add(id);
+                }
+                return next;
+              });
+            }
+
             return (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
+                {bulkFeedback && (
+                  <p
+                    role={bulkFeedback.kind === "error" ? "alert" : "status"}
+                    className={`border-2 px-3 py-2 text-xs ${
+                      bulkFeedback.kind === "ok"
+                        ? "border-acm bg-panel text-title"
+                        : "border-signal bg-surface text-signal"
+                    }`}
+                  >
+                    {bulkFeedback.text}
+                  </p>
+                )}
+
+                {activeSelectedIds.length > 0 && (
+                  <div className="space-y-2 border-2 border-acm bg-panel px-4 py-2.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="border-2 border-line bg-acm px-2 py-0.5 font-pixel text-[8px] text-white">
+                          {activeSelectedIds.length} SELECTED
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedIds(new Set())}
+                          className="text-xs font-medium text-ink/75 underline hover:text-ink"
+                        >
+                          Clear selection
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {questions.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={bulkPending}
+                            onClick={() => setBulkEditOpen(true)}
+                            className="chip !min-h-7 text-xs"
+                          >
+                            ✎ BULK EDIT
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={bulkPending}
+                          onClick={exportSelectedCsv}
+                          className="chip !min-h-7 text-xs"
+                        >
+                          ↓ EXPORT SELECTED (CSV)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkPending}
+                          onClick={() => setBulkDeleteOpen(true)}
+                          className="border-2 border-signal bg-surface px-2.5 py-1 font-pixel text-[8px] text-signal hover:bg-signal hover:text-white disabled:opacity-50"
+                        >
+                          ✕ DELETE SELECTED
+                        </button>
+                      </div>
+                    </div>
+
+                    {allPageSelected && !allFilteredSelected && filteredSelectableIds.length > pageSelectableIds.length && (
+                      <p className="border-t border-line/20 pt-2 text-xs text-ink/80">
+                        All {pageSelectableIds.length} editable entries on this page are selected.{" "}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedIds(new Set(filteredSelectableIds))}
+                          className="font-semibold text-acm-dark underline hover:opacity-80"
+                        >
+                          Select all {filteredSelectableIds.length} matching entries
+                        </button>
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <div className="overflow-x-auto border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
                   {filtered.length === 0 ? (
                     <p className="p-6 text-center text-sm text-ink/70">
@@ -1145,6 +1356,21 @@ export function ResponsesView({
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b-2 border-line bg-navy text-paper">
+                          <th className="w-10 px-1 py-1.5 text-center">
+                            <label className="inline-flex cursor-pointer items-center justify-center p-1.5">
+                              <input
+                                type="checkbox"
+                                aria-label="Select all entries on this page"
+                                checked={allPageSelected}
+                                ref={(el) => {
+                                  if (el) el.indeterminate = !allPageSelected && somePageSelected;
+                                }}
+                                disabled={pageSelectableIds.length === 0}
+                                onChange={togglePageSelectAll}
+                                className="h-3.5 w-3.5 cursor-pointer accent-[var(--color-phosphor)] disabled:opacity-40"
+                              />
+                            </label>
+                          </th>
                           <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">VIEW</th>
                           <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">SUBMITTED</th>
                           <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">ACCOUNT</th>
@@ -1164,11 +1390,39 @@ export function ResponsesView({
                           const hasConflict = (enrich?.conflictReasons.length ?? 0) > 0;
                           const size = enrich?.partySize ?? 1;
                           const globalIdx = pagedTable.start - 1 + rowIdx;
+                          const isSelected = activeSelectedSet.has(r.id);
                           return (
                             <tr
                               key={r.id}
-                              className={hasConflict ? "bg-signal/10 hover:bg-signal/15" : "hover:bg-sky/20"}
+                              className={
+                                isSelected
+                                  ? "bg-acm/12 hover:bg-acm/18"
+                                  : hasConflict
+                                    ? "bg-signal/10 hover:bg-signal/15"
+                                    : "hover:bg-sky/20"
+                              }
                             >
+                              <td className="px-1 py-1 text-center">
+                                {r.lockedTeam ? (
+                                  <span
+                                    title="Official locked team — manage in Connect & Teams"
+                                    className="inline-block p-1.5 text-[11px] text-ink/50"
+                                    aria-label="Locked team"
+                                  >
+                                    🔒
+                                  </span>
+                                ) : (
+                                  <label className="inline-flex cursor-pointer items-center justify-center p-1.5">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Select entry from ${r.accountName ?? "Public respondent"}`}
+                                      checked={isSelected}
+                                      onChange={() => toggleRowSelected(r.id)}
+                                      className="h-3.5 w-3.5 cursor-pointer accent-[var(--color-acm)]"
+                                    />
+                                  </label>
+                                )}
+                              </td>
                               <td className="whitespace-nowrap px-3 py-2">
                                 <div className="flex items-center gap-1">
                                   <button
@@ -1456,6 +1710,76 @@ export function ResponsesView({
             />
           )}
         </>
+      )}
+
+      {addModalMode !== null && (
+        <AddResponsesModal
+          initialMode={addModalMode}
+          formId={formId}
+          slug={slug}
+          schema={schema}
+          questions={questions}
+          onClose={() => setAddModalMode(null)}
+        />
+      )}
+
+      {bulkEditOpen && activeSelectedIds.length > 0 && (
+        <BulkEditModal
+          formId={formId}
+          selectedIds={activeSelectedIds}
+          questions={questions}
+          onClose={() => setBulkEditOpen(false)}
+          onCompleted={(msg) => {
+            setBulkEditOpen(false);
+            setSelectedIds(new Set());
+            setBulkFeedback({ kind: "ok", text: msg });
+          }}
+        />
+      )}
+
+      {bulkDeleteOpen && activeSelectedIds.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-delete-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !bulkPending) setBulkDeleteOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md border-[3px] border-line bg-surface shadow-[6px_6px_0_0_var(--color-shadow)]">
+            <div className="border-b-2 border-line bg-panel px-4 py-3">
+              <h2 id="bulk-delete-title" className="font-pixel text-xs uppercase text-signal">
+                DELETE {activeSelectedIds.length} SELECTED ENTR{activeSelectedIds.length === 1 ? "Y" : "IES"}?
+              </h2>
+            </div>
+            <div className="space-y-4 p-4 text-xs text-ink">
+              <p>
+                This will permanently delete <strong>{activeSelectedIds.length}</strong> selected form{" "}
+                {activeSelectedIds.length === 1 ? "response" : "responses"} (and any linked draft/scheduled ICPC
+                contest teams imported from them). This cannot be undone.
+              </p>
+              <div className="flex items-center justify-end gap-2 border-t border-line/20 pt-3">
+                <button
+                  type="button"
+                  disabled={bulkPending}
+                  onClick={() => setBulkDeleteOpen(false)}
+                  className="chip text-xs"
+                >
+                  CANCEL
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkPending}
+                  onClick={handleConfirmBulkDelete}
+                  className="border-2 border-line bg-signal px-3.5 py-1.5 font-pixel text-[9px] text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
+                >
+                  {bulkPending ? "DELETING…" : "DELETE PERMANENTLY"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
