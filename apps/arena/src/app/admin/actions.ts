@@ -13,6 +13,7 @@ import {
   botGuilds,
   createTrackedDiscordInvite,
   discordConfigured,
+  DiscordError,
   DISCORD_EVENTS,
   DISCORD_PINGS,
   type DiscordEvent,
@@ -23,6 +24,7 @@ import {
   removeTrackedDiscordInvite,
   saveDiscordConfig,
   setupChannels,
+  syncArenaRoleForLinkedMembers,
   syncTrackedDiscordInvites,
 } from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
@@ -853,6 +855,29 @@ export async function publishDiscordWelcome(): Promise<AdminState> {
     return { ok: `The welcome is in #arena-announcements${pinned ? " and pinned" : ". Pin it by hand (hover → ⋯ → Pin): the bot isn't allowed to pin"}.` };
   } catch (e) {
     return { error: `Discord said: ${(e as Error).message}` };
+  }
+}
+
+/** Grant the @Arena role to all currently linked members on demand. */
+export async function syncDiscordArenaRole(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const sim = await testIntercept(admin, "discord", "discord.arena-role", "Sync @Arena role to linked members");
+  if (sim) return sim;
+  if (!discordConfigured()) return { error: "DISCORD_BOT_TOKEN is not set." };
+  const config = await getDiscordConfig();
+  if (!config.guildId || !config.arenaRoleId) return { error: "Create the Discord channels and @Arena role first (step 4)." };
+  try {
+    const r = await syncArenaRoleForLinkedMembers();
+    const parts = [`Granted @Arena to ${r.granted} of ${r.total} linked member${r.total === 1 ? "" : "s"}`];
+    if (r.notInServer) parts.push(`${r.notInServer} not in server`);
+    if (r.failed) parts.push(`${r.failed} failed`);
+    if (r.remaining) parts.push(`${r.remaining} remaining (run again to continue)`);
+    const summary = `${parts.join(" · ")}.`;
+    await logAdmin(admin, "discord.arena-role", null, summary);
+    return { ok: summary };
+  } catch (e) {
+    if (e instanceof DiscordError) return { error: `Discord said: ${e.message}` };
+    return { error: (e as Error).message };
   }
 }
 

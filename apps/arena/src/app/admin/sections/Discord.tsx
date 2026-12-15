@@ -1,7 +1,7 @@
 import { Window } from "@/components/Window";
 import { botGuilds, botIdentity, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, getDiscordConfig, inviteUrl, roundEventsError } from "@/lib/discord";
 import { COMMANDS } from "@/lib/discord-bot";
-import { DiscordCommandsForm, DiscordEventsForm, DiscordGuildForm, DiscordSetupForm, DiscordTestForm } from "../forms";
+import { DiscordArenaRoleSyncForm, DiscordCommandsForm, DiscordEventsForm, DiscordGuildForm, DiscordSetupForm, DiscordTestForm } from "../forms";
 
 function Step({ n, title, done, defaultOpen, children }: { n: number; title: string; done: boolean; defaultOpen?: boolean; children: React.ReactNode }) {
   return (
@@ -180,6 +180,11 @@ export async function Discord() {
             Posts run with the scheduled sync (every 30 minutes and daily at 04:00 Amman); first bloods post immediately. 1-hour round reminders are checked every 5 minutes.
           </p>
           {eventsError && <p className="font-term text-xl text-signal">&gt; round events: {eventsError}</p>}
+          {config.guildId && config.arenaRoleId && (
+            <div className="border-t-2 border-ink/10 pt-3">
+              <DiscordArenaRoleSyncForm />
+            </div>
+          )}
         </div>
       </Window>
 

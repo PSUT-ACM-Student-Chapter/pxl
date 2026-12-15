@@ -33,8 +33,8 @@ export default async function LinkDiscordPage({ searchParams }: PageProps<"/link
               Connect the Discord account <strong>{link.username}</strong> to your Arena account <strong>{user.cfHandle ?? user.email}</strong>?
             </p>
             <p className="text-sm text-ink/80">
-              The bot will then know who you are for <strong>/rank</strong>, <strong>/profile</strong> and pings. The Arena only stores your Discord user ID. You can
-              disconnect anytime in your settings.
+              The bot will then know who you are for <strong>/rank</strong>, <strong>/profile</strong> and <strong>@Arena</strong> pings (you can turn pings
+              off anytime with <strong>/pings</strong> in Discord). The Arena only stores your Discord user ID. You can disconnect anytime in your settings.
             </p>
             <button className="btn">✔ CONNECT</button>
           </form>

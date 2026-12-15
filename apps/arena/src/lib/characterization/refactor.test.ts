@@ -286,6 +286,109 @@ describe("Discord helpers", () => {
       assert.notEqual(perms.deny & SEND_MESSAGES, BigInt(0));
     }
   });
+
+  test("grantArenaRole: PUTs the @Arena role, skips invalid ids or missing config, never throws on 404/500", async () => {
+    await d.saveDiscordConfig({ guildId: "g1", arenaRoleId: "role-arena" });
+
+    calls = [];
+    answers = [{ status: 204 }];
+    assert.equal(await d.grantArenaRole("123456789012345678"), true);
+    assert.deepEqual(
+      calls.map((c) => `${c.method} ${c.path}`),
+      ["PUT /guilds/g1/members/123456789012345678/roles/role-arena"],
+    );
+
+    // Invalid Discord ID makes no API call.
+    calls = [];
+    assert.equal(await d.grantArenaRole("not-a-snowflake"), false);
+    assert.equal(calls.length, 0);
+
+    // User not in server (404) or server error (500) returns false without throwing.
+    calls = [];
+    answers = [{ status: 404, json: { message: "Unknown Member", code: 10007 } }];
+    assert.equal(await d.grantArenaRole("123456789012345678"), false);
+
+    answers = [{ status: 500, json: { message: "down" } }];
+    assert.equal(await d.grantArenaRole("123456789012345678"), false);
+
+    // Unconfigured guild or role makes no API call.
+    await d.saveDiscordConfig({ guildId: null, arenaRoleId: "role-arena" });
+    calls = [];
+    assert.equal(await d.grantArenaRole("123456789012345678"), false);
+    assert.equal(calls.length, 0);
+  });
+
+  test("syncArenaRoleForLinkedMembers: grants @Arena to active linked users, retries 429, counts 404/500, skips banned and test accounts", async () => {
+    const { db, users } = await load("@/db");
+    const { inArray } = await load("drizzle-orm");
+    const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const emails = ["ok1", "retry2", "missing3", "err4", "banned5", "test6"].map((n) => `sync-${n}-${suffix}@example.com`);
+    const ids = ["111111111111111111", "222222222222222222", "333333333333333333", "444444444444444444", "555555555555555555", "666666666666666666"];
+
+    // Clear any pre-existing linked users in test DB? Only assert on our calls by inspecting paths.
+    await db.insert(users).values([
+      { email: emails[0], name: "ok1", discordId: ids[0] },
+      { email: emails[1], name: "retry2", discordId: ids[1] },
+      { email: emails[2], name: "missing3", discordId: ids[2] },
+      { email: emails[3], name: "err4", discordId: ids[3] },
+      { email: emails[4], name: "banned5", discordId: ids[4], banned: true },
+      { email: emails[5], name: "test6", discordId: ids[5], testExpiresAt: new Date(Date.now() + 60_000) },
+    ]);
+
+    try {
+      await d.saveDiscordConfig({ guildId: "g1", arenaRoleId: "role-arena" });
+      calls = [];
+      let retry2Count = 0;
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const p = url.pathname.replace(/^\/api\/v10/, "");
+        calls.push({ method: init?.method ?? "GET", path: p, body: undefined });
+        if (p.includes(ids[1]) && retry2Count++ === 0) {
+          return new Response(JSON.stringify({ message: "rate limited", retry_after: 0.05 }), { status: 429, headers: { "content-type": "application/json" } });
+        }
+        if (p.includes(ids[2])) {
+          return new Response(JSON.stringify({ message: "Unknown Member", code: 10007 }), { status: 404, headers: { "content-type": "application/json" } });
+        }
+        if (p.includes(ids[3])) {
+          return new Response(JSON.stringify({ message: "Server error" }), { status: 500, headers: { "content-type": "application/json" } });
+        }
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+
+      try {
+        const res = await d.syncArenaRoleForLinkedMembers();
+        assert.ok(res.total >= 4);
+        assert.ok(res.granted >= 2);
+        assert.equal(res.notInServer, 1);
+        assert.equal(res.failed, 1);
+        assert.equal(res.remaining, 0);
+        assert.equal(calls.some((c) => c.path.includes(ids[0])), true);
+        assert.equal(calls.filter((c) => c.path.includes(ids[1])).length, 2);
+        assert.equal(calls.some((c) => c.path.includes(ids[4])), false);
+        assert.equal(calls.some((c) => c.path.includes(ids[5])), false);
+
+        // Fails fast on 404 Unknown Role (10011) instead of miscounting as notInServer.
+        calls = [];
+        globalThis.fetch = (async () =>
+          new Response(JSON.stringify({ message: "Unknown Role", code: 10011 }), { status: 404, headers: { "content-type": "application/json" } })) as typeof fetch;
+        await assert.rejects(d.syncArenaRoleForLinkedMembers(), (e: Error & { code?: number }) => e.code === 10011);
+
+        // Fails fast on 403 Missing Permissions after 1 request.
+        let permCalls = 0;
+        globalThis.fetch = (async () => {
+          permCalls++;
+          return new Response(JSON.stringify({ message: "Missing Permissions", code: 50013 }), { status: 403, headers: { "content-type": "application/json" } });
+        }) as typeof fetch;
+        await assert.rejects(d.syncArenaRoleForLinkedMembers(), (e: Error & { status?: number }) => e.status === 403);
+        assert.equal(permCalls, 1);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    } finally {
+      await db.delete(users).where(inArray(users.email, emails));
+    }
+  });
 });
 
 after(async () => {

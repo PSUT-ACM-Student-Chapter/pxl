@@ -52,6 +52,7 @@ import {
   rerollDaily,
   saveContestFilterAction,
   saveHomeLayout,
+  syncDiscordArenaRole,
   saveSetupOrder,
   saveTrackSettings,
   saveDiscordEvents,
@@ -465,6 +466,22 @@ export function DiscordEventsForm({
         <p className="text-xs text-ink/70">First bloods, duels and Mini Divs never ping. Nothing ever pings @everyone.</p>
       </fieldset>
       <SubmitButton>SAVE</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+export function DiscordArenaRoleSyncForm() {
+  const [state, action] = useActionState<AdminState, FormData>(syncDiscordArenaRole, undefined);
+  return (
+    <form action={action} className="space-y-2">
+      <SubmitButton className="btn btn-ghost" pendingText="SYNCING…">
+        🔔 SYNC @ARENA ROLE
+      </SubmitButton>
+      <p className="text-xs text-ink/70">
+        Grants @Arena to everyone with a linked Discord account (new links get it automatically). Note: re-running also re-grants @Arena to members who turned
+        pings off with /pings.
+      </p>
       <FormResult state={state} />
     </form>
   );
