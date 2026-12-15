@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   autoMapSheetHeaders,
+  buildEntryAddedNotification,
   buildImportRecordsFromSheet,
   buildImportTemplateCsv,
   detectDelimiter,
+  extractEntryEmails,
+  extractEntryStudentIds,
   parseDelimitedSheet,
 } from "./form-bulk-import";
 import type { FormSchema } from "./form-schema";
@@ -138,5 +141,112 @@ describe("autoMapSheetHeaders & buildImportRecordsFromSheet", () => {
     assert.deepEqual(records[0].answers.q_tracks, ["Graphs", "Math, Geometry"]);
     // Invalid explicit respondentEmail is ignored and falls back to the valid email answer.
     assert.equal(records[0].respondentEmail, "alice@std.psut.edu.jo");
+  });
+});
+
+describe("extractEntryEmails", () => {
+  it("collects and deduplicates valid emails from respondent/linked metadata and all email questions", () => {
+    const teamSchema: FormSchema = {
+      version: 1,
+      sections: [
+        {
+          id: "s1",
+          title: "Team",
+          afterAction: "continue",
+          questions: [
+            { id: "q_cap_email", type: "email", label: "Captain Email", required: true },
+            { id: "q_m2_email", type: "short_text", label: "Member 2 Email", required: false },
+            { id: "q_m3_email", type: "short_text", label: "Member 3 E-mail", required: false },
+            { id: "q_notes", type: "short_text", label: "Notes", required: false },
+          ],
+        },
+      ],
+    };
+
+    const emails = extractEntryEmails(
+      teamSchema,
+      {
+        q_cap_email: "  ALICE@std.psut.edu.jo ",
+        q_m2_email: "bob@gmail.com",
+        q_m3_email: "not-an-email",
+        q_notes: "ignore@example.com",
+      },
+      ["alice@std.psut.edu.jo", "charlie@psut.edu.jo", null, "invalid"],
+    );
+
+    assert.deepEqual(emails, [
+      "alice@std.psut.edu.jo",
+      "charlie@psut.edu.jo",
+      "bob@gmail.com",
+    ]);
+  });
+
+  it("returns an empty array when no valid email is present and rejects malformed CSV emails", () => {
+    const emails = extractEntryEmails(SAMPLE_SCHEMA, { q_team: "No Email Team", q_email: "" }, [
+      null,
+      "",
+      "alice,bob@gmail.com",
+      "foo@bar..com",
+      'a"b@example.com',
+      ".foo@bar.com",
+    ]);
+    assert.deepEqual(emails, []);
+  });
+});
+
+describe("buildEntryAddedNotification", () => {
+  it("includes form title, optional event schedule, and optional confirmation message", () => {
+    const plain = buildEntryAddedNotification({
+      title: "Spring Workshop",
+      schema: SAMPLE_SCHEMA,
+      confirmationMessage: null,
+    });
+    assert.equal(plain.title, "You've been added to Spring Workshop");
+    assert.ok(plain.body.includes('An organizer has added you to "Spring Workshop" on PXL Arena.'));
+
+    const rich = buildEntryAddedNotification({
+      title: "ICPC Qualifiers",
+      schema: {
+        ...SAMPLE_SCHEMA,
+        eventDetails: {
+          enabled: true,
+          location: "PSUT Lab 1",
+          startsAt: "2026-12-20T10:00",
+        },
+      },
+      confirmationMessage: "Bring your university ID!",
+    });
+    assert.ok(rich.body.includes("Where: PSUT Lab 1"));
+    assert.ok(rich.body.includes("Bring your university ID!"));
+  });
+});
+
+describe("extractEntryStudentIds", () => {
+  it("extracts and normalizes student IDs across submitter and teammate fields", () => {
+    const sidSchema: FormSchema = {
+      version: 1,
+      sections: [
+        {
+          id: "s1",
+          title: "Team",
+          afterAction: "continue",
+          questions: [
+            { id: "q_sid1", type: "short_text", label: "Student ID", prefill: "student_id", required: true },
+            { id: "q_sid2", type: "short_text", label: "Member 2 University ID", required: false },
+            { id: "q_sid3", type: "number", label: "Member 3 SID", required: false },
+            { id: "q_other", type: "short_text", label: "Notes", required: false },
+          ],
+        },
+      ],
+    };
+
+    const sids = extractEntryStudentIds(sidSchema, {
+      q_sid1: "2023-0001",
+      q_sid2: "moh20241012",
+      q_sid3: 20230001,
+      q_other: "20259999",
+    });
+
+    assert.deepEqual(sids, ["20230001", "20241012"]);
   });
 });

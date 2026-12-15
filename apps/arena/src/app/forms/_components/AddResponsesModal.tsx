@@ -6,13 +6,14 @@ import {
   autoMapSheetHeaders,
   buildImportRecordsFromSheet,
   buildImportTemplateCsv,
+  extractEntryEmails,
   mappingTargetKey,
   MAX_BULK_IMPORT_ROWS,
   parseDelimitedSheet,
   parseMappingTargetKey,
   type ColumnMappingTarget,
 } from "@/lib/form-bulk-import";
-import { formatAnswerValue, type FormQuestion, type FormSchema } from "@/lib/form-schema";
+import { emailQuestionIds, formatAnswerValue, type FormQuestion, type FormSchema } from "@/lib/form-schema";
 import { adminAddFormResponseAction, adminBulkImportFormResponsesAction } from "../actions";
 
 type ModalMode = "single" | "bulk";
@@ -30,21 +31,27 @@ function emptyDraft(questions: FormQuestion[]): Record<string, string | string[]
 export function AddResponsesModal({
   initialMode = "single",
   formId,
+  formStatus,
   slug,
   schema,
   questions,
   onClose,
+  onCompleted,
 }: {
   initialMode?: ModalMode;
   formId: string;
+  formStatus?: "draft" | "open" | "closed";
   slug: string;
   schema: FormSchema;
   questions: FormQuestion[];
   onClose: () => void;
+  onCompleted?: (message: string) => void;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<ModalMode>(initialMode);
   const [pending, startTransition] = useTransition();
+  const isDraftForm = formStatus === "draft";
+  const [notify, setNotify] = useState(!isDraftForm);
 
   // Single-entry state
   const [respondentName, setRespondentName] = useState("");
@@ -117,6 +124,23 @@ export function AddResponsesModal({
     return buildImportRecordsFromSheet(parsedSheet.rows, effectiveMapping, schema);
   }, [parsedSheet, effectiveMapping, schema]);
 
+  const emailQIds = useMemo(() => emailQuestionIds(schema), [schema]);
+
+  const singleDetectedEmails = useMemo(
+    () => extractEntryEmails(schema, draft, [respondentEmail], emailQIds),
+    [schema, draft, respondentEmail, emailQIds],
+  );
+
+  const bulkDetectedEmails = useMemo(() => {
+    const all = new Set<string>();
+    for (const rec of builtPreview.records) {
+      for (const email of extractEntryEmails(schema, rec.answers, [rec.respondentEmail], emailQIds)) {
+        all.add(email);
+      }
+    }
+    return [...all];
+  }, [builtPreview.records, schema, emailQIds]);
+
   function setSingleField(qId: string, val: string | string[]) {
     setDraft((prev) => ({ ...prev, [qId]: val }));
   }
@@ -131,28 +155,45 @@ export function AddResponsesModal({
   function handleSingleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSingleFeedback(null);
+    const hadEmailTargets = singleDetectedEmails.length > 0;
     startTransition(async () => {
       const res = await adminAddFormResponseAction({
         formId,
         answers: draft,
         respondentName: respondentName.trim() || null,
         respondentEmail: respondentEmail.trim() || null,
+        notify,
       });
       if (!res.ok) {
         setSingleFeedback({ kind: "error", text: res.error });
         return;
       }
       router.refresh();
+      const baseMsg = res.linkedUser
+        ? "Entry added and linked to the matching Arena account"
+        : "Entry added";
+      const channels: string[] = [];
+      if (res.notified.email > 0) channels.push(`${res.notified.email} email`);
+      if (res.notified.inApp > 0) channels.push(`${res.notified.inApp} in-app`);
+      if (res.notified.discord > 0) channels.push(`${res.notified.discord} Discord`);
+      const notifyPart =
+        res.notified.reached > 0
+          ? ` · notified ${res.notified.reached} ${res.notified.reached === 1 ? "person" : "people"}${
+              channels.length > 0 ? ` (${channels.join(", ")})` : ""
+            }`
+          : notify && (hadEmailTargets || res.linkedUser)
+            ? " · no notification sent (already notified recently or delivery disabled)"
+            : "";
       if (keepOpen) {
         setRespondentName("");
         setRespondentEmail("");
         setDraft(emptyDraft(questions));
         setSingleFeedback({
           kind: "ok",
-          text: res.linkedUser
-            ? "Entry added and linked to the matching Arena account! Ready for the next entry."
-            : "Entry added! Ready for the next entry.",
+          text: `${baseMsg}${notifyPart}. Ready for the next entry.`,
         });
+      } else if (onCompleted) {
+        onCompleted(`${baseMsg}${notifyPart}.`);
       } else {
         onClose();
       }
@@ -202,6 +243,7 @@ export function AddResponsesModal({
           answers: r.answers,
         })),
         skipDuplicateEmails: skipDuplicates,
+        notify,
       });
       if (!res.ok) {
         setBulkFeedback({ kind: "error", text: res.error });
@@ -213,6 +255,11 @@ export function AddResponsesModal({
           res.linkedUsers > 0 ? ` (${res.linkedUsers} auto-linked to Arena accounts)` : ""
         }`,
       ];
+      if (res.notificationsQueued > 0) {
+        parts.push(
+          `queued notifications for up to ${res.notificationsQueued} ${res.notificationsQueued === 1 ? "person" : "people"} (email, in-app & Discord)`,
+        );
+      }
       const skipped: string[] = [];
       if (res.skippedDuplicates > 0) skipped.push(`${res.skippedDuplicates} duplicate email${res.skippedDuplicates === 1 ? "" : "s"}`);
       if (res.skippedEmpty + builtPreview.skippedBlank > 0) {
@@ -580,7 +627,7 @@ export function AddResponsesModal({
                         type="checkbox"
                         checked={skipDuplicates}
                         onChange={(e) => setSkipDuplicates(e.target.checked)}
-                        className="h-3.5 w-3.5 accent-[var(--color-acm)]"
+                        className="h-3.5 w-3.5 shrink-0 accent-[var(--color-acm)]"
                       />
                       <span>Skip duplicate emails</span>
                     </label>
@@ -660,15 +707,36 @@ export function AddResponsesModal({
         <div className="flex flex-wrap items-center justify-between gap-3 border-t-2 border-line bg-panel px-4 py-3 sm:px-5">
           {mode === "single" ? (
             <>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink">
-                <input
-                  type="checkbox"
-                  checked={keepOpen}
-                  onChange={(e) => setKeepOpen(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[var(--color-acm)]"
-                />
-                <span>Keep open to add another</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    checked={notify}
+                    onChange={(e) => setNotify(e.target.checked)}
+                    className="h-3.5 w-3.5 shrink-0 accent-[var(--color-acm)]"
+                  />
+                  <span>
+                    Notify added people (email, in-app &amp; Discord)
+                    {singleDetectedEmails.length > 0 && (
+                      <span className="ml-1 font-mono text-[11px] text-ink/70">
+                        ({singleDetectedEmails.length} {singleDetectedEmails.length === 1 ? "email" : "emails"})
+                      </span>
+                    )}
+                    {isDraftForm && (
+                      <span className="ml-1 text-[11px] text-ink/60">(draft form)</span>
+                    )}
+                  </span>
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    checked={keepOpen}
+                    onChange={(e) => setKeepOpen(e.target.checked)}
+                    className="h-3.5 w-3.5 shrink-0 accent-[var(--color-acm)]"
+                  />
+                  <span>Keep open to add another</span>
+                </label>
+              </div>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={onClose} disabled={pending} className="chip text-xs">
                   CANCEL
@@ -685,11 +753,32 @@ export function AddResponsesModal({
             </>
           ) : (
             <>
-              <span className="text-xs text-ink/75">
-                {builtPreview.records.length > 0
-                  ? `${builtPreview.records.length} row${builtPreview.records.length === 1 ? "" : "s"} parsed`
-                  : "Upload a CSV or paste rows from Google Sheets / Excel"}
-              </span>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    checked={notify}
+                    onChange={(e) => setNotify(e.target.checked)}
+                    className="h-3.5 w-3.5 shrink-0 accent-[var(--color-acm)]"
+                  />
+                  <span>
+                    Notify added people (email, in-app &amp; Discord)
+                    {bulkDetectedEmails.length > 0 && (
+                      <span className="ml-1 font-mono text-[11px] text-ink/70">
+                        ({bulkDetectedEmails.length} {bulkDetectedEmails.length === 1 ? "email" : "emails"})
+                      </span>
+                    )}
+                    {isDraftForm && (
+                      <span className="ml-1 text-[11px] text-ink/60">(draft form)</span>
+                    )}
+                  </span>
+                </label>
+                <span className="text-xs text-ink/70">
+                  {builtPreview.records.length > 0
+                    ? `${builtPreview.records.length} row${builtPreview.records.length === 1 ? "" : "s"} parsed`
+                    : "Upload a CSV or paste rows"}
+                </span>
+              </div>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={onClose} disabled={pending} className="chip text-xs">
                   CLOSE

@@ -4,9 +4,12 @@
 
 import {
   allQuestions,
+  emailQuestionIds,
   extractRespondentEmail,
+  formatEventSchedule,
   isValidEmailAddress,
   sanitizeAdminEditedAnswers,
+  studentIdQuestionIds,
   type FormAnswers,
   type FormQuestion,
   type FormSchema,
@@ -332,4 +335,96 @@ export function buildImportRecordsFromSheet(
 export function buildImportTemplateCsv(questions: readonly FormQuestion[]): string {
   const headers = ["Respondent Name", "Respondent Email", ...questions.map((q) => q.label)];
   return "\uFEFF" + headers.map(csvCell).join(",") + "\r\n";
+}
+
+const UNSAFE_EMAIL_CHARS_RE = /[,;"<>\\]/;
+
+function isSafeOutboundEmail(email: string): boolean {
+  if (!isValidEmailAddress(email) || UNSAFE_EMAIL_CHARS_RE.test(email)) return false;
+  const at = email.indexOf("@");
+  if (at <= 0 || email.indexOf("@", at + 1) !== -1) return false;
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return false;
+  if (domain.startsWith(".") || domain.endsWith(".") || domain.includes("..")) return false;
+  return true;
+}
+
+/**
+ * Extract all unique, valid, normalized (trimmed lowercase) email addresses associated
+ * with a form entry — checking explicit respondent/linked emails plus every email field
+ * in the form schema (including teammate email slots).
+ */
+export function extractEntryEmails(
+  schema: FormSchema,
+  answers: FormAnswers,
+  extraEmails?: ReadonlyArray<string | null | undefined>,
+  precomputedEmailQIds?: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const record = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const clean = raw.trim().toLowerCase();
+    if (clean && isSafeOutboundEmail(clean)) seen.add(clean);
+  };
+
+  if (extraEmails) {
+    for (const email of extraEmails) record(email);
+  }
+  const qIds = precomputedEmailQIds ?? emailQuestionIds(schema);
+  for (const qid of qIds) {
+    record(answers[qid]);
+  }
+
+  return [...seen];
+}
+
+/**
+ * Extract all unique normalized student IDs (e.g. `20230001`) from student-ID questions
+ * in a form entry, so Arena accounts can also be matched and notified via In-App/Discord/Email
+ * even when no explicit email was entered.
+ */
+export function extractEntryStudentIds(
+  schema: FormSchema,
+  answers: FormAnswers,
+  precomputedSidQIds?: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const qIds = precomputedSidQIds ?? studentIdQuestionIds(schema);
+  for (const qid of qIds) {
+    const val = answers[qid];
+    if (typeof val !== "string" && typeof val !== "number") continue;
+    const compact = String(val).trim().replace(/[\s-]+/g, "");
+    if (!compact) continue;
+    if (/^\d{7,10}$/.test(compact)) {
+      seen.add(compact);
+    } else {
+      const embedded = compact.match(/(?:^|\D)(20\d{6})(?:\D|$)/);
+      if (embedded) seen.add(embedded[1]);
+    }
+  }
+  return [...seen];
+}
+
+/** Build the notification/email title and body sent when an organizer adds someone to a form. */
+export function buildEntryAddedNotification(form: {
+  title: string;
+  schema: FormSchema;
+  confirmationMessage?: string | null;
+}): { title: string; body: string } {
+  const schedule = formatEventSchedule(form.schema.eventDetails);
+  const metaParts: string[] = [];
+  if (schedule?.when) metaParts.push(`When: ${schedule.when}`);
+  if (schedule?.location) metaParts.push(`Where: ${schedule.location}`);
+
+  const lines: string[] = [`An organizer has added you to "${form.title}" on PXL Arena.`];
+  if (metaParts.length > 0) lines.push(metaParts.join(" · "));
+  const customMsg = form.confirmationMessage?.trim();
+  if (customMsg) lines.push(customMsg);
+  lines.push("You can view the form details anytime on PXL Arena.");
+
+  return {
+    title: `You've been added to ${form.title}`,
+    body: lines.join("\n\n"),
+  };
 }

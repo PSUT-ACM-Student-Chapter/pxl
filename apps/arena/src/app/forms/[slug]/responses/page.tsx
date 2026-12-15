@@ -380,6 +380,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
         formId={form.id}
         formTitle={form.title}
         formCategory={form.category}
+        formStatus={form.status}
         slug={form.slug}
         schema={form.schema}
         responses={mergedResponses}
