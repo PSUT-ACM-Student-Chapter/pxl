@@ -120,6 +120,7 @@ export class DiscordError extends Error {
     message: string,
     readonly status: number,
     readonly code?: number,
+    readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -137,13 +138,25 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     cache: "no-store",
   });
   if (res.status === 204) return undefined as T;
-  const data = (await res.json().catch(() => ({}))) as { message?: string; code?: number };
-  if (!res.ok) throw new DiscordError(data.message ?? `Discord answered ${res.status}`, res.status, data.code);
+  const data = (await res.json().catch(() => ({}))) as { message?: string; code?: number; retry_after?: number };
+  if (!res.ok) {
+    const headerRetry = Number(res.headers.get("retry-after"));
+    const retryAfter =
+      typeof data.retry_after === "number" && Number.isFinite(data.retry_after)
+        ? data.retry_after
+        : Number.isFinite(headerRetry) && headerRetry > 0
+          ? headerRetry
+          : undefined;
+    throw new DiscordError(data.message ?? `Discord answered ${res.status}`, res.status, data.code, retryAfter);
+  }
   return data as T;
 }
 
 /** Discord answered 404: the message, event or endpoint isn't there (any other error is real). */
 const isNotFound = (e: unknown) => e instanceof DiscordError && e.status === 404;
+/** Discord answered 404 Unknown Member (user is not in the server). */
+const isUnknownMember = (e: unknown) => e instanceof DiscordError && e.status === 404 && e.code === 10007;
+const SNOWFLAKE = /^\d{5,25}$/;
 
 // ---------------------------------------------------------------------------
 // Permissions (Discord sends them as bit strings)
@@ -451,6 +464,101 @@ export async function sendDmResult(discordId: string, content: string, component
 /** DM a member who linked Discord (with optional button rows). Never throws: a failed DM is logged and skipped, never retried. */
 export async function sendDm(discordId: string, content: string, components?: unknown[]) {
   return (await sendDmResult(discordId, content, components)).ok;
+}
+
+/**
+ * Give a linked member the @Arena ping role in the configured server (PUT is
+ * idempotent). Never throws: returns false when Discord or the role isn't set
+ * up, the user isn't in the server (404), or Discord errors. Members can still
+ * opt out anytime via /pings.
+ */
+export async function grantArenaRole(discordId: string): Promise<boolean> {
+  if (!discordConfigured() || !SNOWFLAKE.test(discordId)) return false;
+  const config = await getDiscordConfig();
+  if (!config.guildId || !config.arenaRoleId) return false;
+  try {
+    await api(`/guilds/${config.guildId}/members/${discordId}/roles/${config.arenaRoleId}`, { method: "PUT" });
+    return true;
+  } catch (e) {
+    if (!isUnknownMember(e)) console.error("[discord] grant @Arena role failed", (e as Error).message);
+    return false;
+  }
+}
+
+export type ArenaRoleSyncResult = {
+  total: number;
+  granted: number;
+  notInServer: number;
+  failed: number;
+  remaining: number;
+};
+
+let arenaRoleSyncRunning = false;
+const ARENA_ROLE_SYNC_BUDGET_MS = 75_000;
+
+const isFatalRoleSyncError = (e: unknown) =>
+  e instanceof DiscordError &&
+  (e.status === 401 || e.status === 403 || (e.status === 404 && (e.code === 10011 || e.code === 10004)));
+
+/**
+ * Grant the @Arena role to every non-banned, non-test member who has linked
+ * Discord. Fails fast on auth/permission/missing-role errors, retries 429s,
+ * guards against concurrent runs, and stops cleanly before request timeouts.
+ */
+export async function syncArenaRoleForLinkedMembers(): Promise<ArenaRoleSyncResult> {
+  if (!discordConfigured()) throw new Error("DISCORD_BOT_TOKEN is not set.");
+  const config = await getDiscordConfig();
+  if (!config.guildId || !config.arenaRoleId) throw new Error("Create the Discord channels and @Arena role first (step 4).");
+  if (arenaRoleSyncRunning) throw new Error("An @Arena role sync is already running.");
+
+  arenaRoleSyncRunning = true;
+  try {
+    const rows = await db
+      .select({ discordId: users.discordId })
+      .from(users)
+      .where(and(isNotNull(users.discordId), eq(users.banned, false), isNull(users.testExpiresAt)));
+
+    const ids = [...new Set(rows.map((r) => r.discordId).filter((id): id is string => Boolean(id && SNOWFLAKE.test(id))))];
+    let granted = 0;
+    let notInServer = 0;
+    let failed = 0;
+    let processed = 0;
+    const deadline = Date.now() + ARENA_ROLE_SYNC_BUDGET_MS;
+
+    for (const discordId of ids) {
+      if (Date.now() >= deadline) break;
+      const path = `/guilds/${config.guildId}/members/${discordId}/roles/${config.arenaRoleId}`;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          await api(path, { method: "PUT" });
+          granted++;
+          processed++;
+          break;
+        } catch (e) {
+          if (isFatalRoleSyncError(e)) throw e;
+          if (e instanceof DiscordError && e.status === 429 && attempt < 2) {
+            const retrySec = typeof e.retryAfter === "number" && Number.isFinite(e.retryAfter) && e.retryAfter > 0 ? e.retryAfter : 1;
+            const waitMs = Math.min(Math.max(Math.ceil(retrySec * 1000) + 100, 200), 30_000);
+            if (Date.now() + waitMs >= deadline) break;
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
+          if (isUnknownMember(e)) {
+            notInServer++;
+          } else {
+            failed++;
+            console.error("[discord] sync @Arena role failed", discordId, (e as Error).message);
+          }
+          processed++;
+          break;
+        }
+      }
+    }
+
+    return { total: ids.length, granted, notInServer, failed, remaining: ids.length - processed };
+  } finally {
+    arenaRoleSyncRunning = false;
+  }
 }
 
 const NAME_TTL_MS = 86400_000;

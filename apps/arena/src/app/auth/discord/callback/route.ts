@@ -4,6 +4,7 @@ import { db, users } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { bustTag } from "@/lib/cache";
+import { grantArenaRole } from "@/lib/discord";
 import { finishDiscordConnect } from "@/lib/discord-oauth";
 import { setKv } from "@/lib/kv";
 import { recordNotificationEvent } from "@/lib/notify";
@@ -45,6 +46,7 @@ export async function GET(request: Request) {
   trackServer(user.id, "discord_linked", { source: result.src || "oauth" }, { $set: { has_discord: true } });
   bustTag("analytics");
   after(async () => {
+    await grantArenaRole(result.discordId);
     try {
       await onMemberWrappedProfileChanged(user.id);
     } catch (e) {

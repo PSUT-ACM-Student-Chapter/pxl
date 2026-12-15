@@ -6,6 +6,7 @@ import { after } from "next/server";
 import { db, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
+import { grantArenaRole } from "@/lib/discord";
 import { readLinkToken } from "@/lib/discord-bot";
 import { recordNotificationEvent } from "@/lib/notify";
 import { trackServer } from "@/lib/posthog-server";
@@ -29,6 +30,7 @@ export async function linkDiscord(form: FormData) {
   trackServer(me.id, "discord_linked", { source: "bot" }, { $set: { has_discord: true } });
   bustTag("analytics");
   after(async () => {
+    await grantArenaRole(link.discordId);
     try {
       await onMemberWrappedProfileChanged(me.id);
     } catch (e) {
