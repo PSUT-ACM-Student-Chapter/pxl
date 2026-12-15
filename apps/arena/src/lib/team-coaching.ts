@@ -19,6 +19,7 @@ import {
   users,
 } from "@/db";
 import type { User } from "./auth";
+import { getCoachCapacityConfig } from "./coaching";
 import { notifyUser } from "./notify";
 import { getPolicySnapshot, hasCapabilityByUserId } from "./policy";
 import {
@@ -616,13 +617,14 @@ async function ensureApprovedCoachRow(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   coachId: string,
   approvedById: string | null,
+  defaultCapacity: number,
 ) {
   const now = new Date();
   await tx
     .insert(coaches)
     .values({
       userId: coachId,
-      capacity: 5,
+      capacity: defaultCapacity,
       approvedAt: now,
       approvedBy: approvedById,
     })
@@ -650,9 +652,12 @@ async function linkStudentsToTeamCoach(
   const candidateIds = memberUserIds.filter((id) => id !== coachId);
   if (candidateIds.length === 0) return { linked: 0, skippedExistingCoach: 0 };
 
+  // Read config before opening the transaction so we never query `db` while `tx` holds the pool/lock.
+  const { defaultCapacity } = await getCoachCapacityConfig();
+
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('coaching'))`);
-    await ensureApprovedCoachRow(tx, coachId, approvedById);
+    await ensureApprovedCoachRow(tx, coachId, approvedById, defaultCapacity);
 
     // Only enroll members eligible for solo coaching (verified CF handle, not hidden, not banned).
     const eligibleRows = await tx

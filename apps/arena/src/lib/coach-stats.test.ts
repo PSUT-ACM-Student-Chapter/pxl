@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref, classifyContestType, matchesLetterTarget, ruleConformance, conformanceByDivision, upsolveByLetter, type EvaluatedRuleContest, isLink, parseAssignment } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, computeCoachLoads, DEFAULT_COACH_CAPACITY_CONFIG, formatLoadBreakdown, goalProgress, HARD_MAX_CAPACITY, normalizeCoachCapacityConfig, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref, classifyContestType, matchesLetterTarget, ruleConformance, conformanceByDivision, upsolveByLetter, type EvaluatedRuleContest, isLink, parseAssignment } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -786,3 +786,83 @@ test("traineeHref: encodes handles and preserves query string", () => {
   assert.equal(traineeHref("alice", ""), "/coach/alice");
 });
 
+test("normalizeCoachCapacityConfig: falls back to defaults and enforces ordering & bounds", () => {
+  assert.deepEqual(normalizeCoachCapacityConfig(null), DEFAULT_COACH_CAPACITY_CONFIG);
+  assert.deepEqual(normalizeCoachCapacityConfig({}), DEFAULT_COACH_CAPACITY_CONFIG);
+  assert.deepEqual(
+    normalizeCoachCapacityConfig({ defaultCapacity: 3, maxSelfCapacity: 8, maxManagerCapacity: 15 }),
+    { defaultCapacity: 3, maxSelfCapacity: 8, maxManagerCapacity: 15 },
+  );
+  // Clamps out-of-range and preserves default <= selfMax <= managerMax
+  assert.deepEqual(
+    normalizeCoachCapacityConfig({ defaultCapacity: 12, maxSelfCapacity: 9, maxManagerCapacity: 6 }),
+    { defaultCapacity: 6, maxSelfCapacity: 6, maxManagerCapacity: 6 },
+  );
+  assert.deepEqual(
+    normalizeCoachCapacityConfig({ defaultCapacity: 0, maxSelfCapacity: -5, maxManagerCapacity: 999 }),
+    { defaultCapacity: 1, maxSelfCapacity: 1, maxManagerCapacity: HARD_MAX_CAPACITY },
+  );
+  // Partial / blank fields still preserve default <= selfMax <= managerMax
+  assert.deepEqual(
+    normalizeCoachCapacityConfig({ maxManagerCapacity: 3 }),
+    { defaultCapacity: 2, maxSelfCapacity: 3, maxManagerCapacity: 3 },
+  );
+  assert.deepEqual(
+    normalizeCoachCapacityConfig({ maxManagerCapacity: 1, maxSelfCapacity: 1 }),
+    { defaultCapacity: 1, maxSelfCapacity: 1, maxManagerCapacity: 1 },
+  );
+  assert.deepEqual(
+    normalizeCoachCapacityConfig({ defaultCapacity: "", maxSelfCapacity: "   ", maxManagerCapacity: 8 }),
+    { defaultCapacity: 2, maxSelfCapacity: 5, maxManagerCapacity: 8 },
+  );
+});
+
+test("computeCoachLoads: each active coached team counts as 1 slot alongside solo trainees", () => {
+  const loads = computeCoachLoads(
+    [
+      // Coach A: 1 team of 3 (all linked) + 2 solo trainees => 1 team + 2 solo = 3 slots (5 trainees)
+      { coachId: "a", traineeId: "t1" },
+      { coachId: "a", traineeId: "t2" },
+      { coachId: "a", traineeId: "t3" },
+      { coachId: "a", traineeId: "s1" },
+      { coachId: "a", traineeId: "s2" },
+      // Coach B: pure solo (2 trainees, including 1 deleted user null) => 2 slots
+      { coachId: "b", traineeId: "s3" },
+      { coachId: "b", traineeId: null },
+      // Coach C: 2 teams sharing member m1 (m1, m2, m3 linked) => 2 team slots, 0 solo
+      { coachId: "c", traineeId: "m1" },
+      { coachId: "c", traineeId: "m2" },
+      { coachId: "c", traineeId: "m3" },
+      // Coach D: 1 team of 3 where only 2 are linked (3rd has another 1:1 coach) => 1 team slot
+      { coachId: "d", traineeId: "d1" },
+      { coachId: "d", traineeId: "d2" },
+    ],
+    [
+      { coachId: "a", teamId: "team-a", memberUserId: "t1" },
+      { coachId: "a", teamId: "team-a", memberUserId: "t2" },
+      { coachId: "a", teamId: "team-a", memberUserId: "t3" },
+      { coachId: "c", teamId: "team-c1", memberUserId: "m1" },
+      { coachId: "c", teamId: "team-c1", memberUserId: "m2" },
+      { coachId: "c", teamId: "team-c2", memberUserId: "m1" },
+      { coachId: "c", teamId: "team-c2", memberUserId: "m3" },
+      { coachId: "d", teamId: "team-d", memberUserId: "d1" },
+      { coachId: "d", teamId: "team-d", memberUserId: "d2" },
+      { coachId: "d", teamId: "team-d", memberUserId: "d3" },
+      // Coach E: active team with 0 linked solo trainees (e.g. members have no CF handle) => still 1 slot
+      { coachId: "e", teamId: "team-e", memberUserId: null },
+    ],
+  );
+
+  assert.deepEqual(loads.get("a"), { total: 3, solos: 2, teams: 1, trainees: 5 });
+  assert.deepEqual(loads.get("b"), { total: 2, solos: 2, teams: 0, trainees: 2 });
+  assert.deepEqual(loads.get("c"), { total: 2, solos: 0, teams: 2, trainees: 3 });
+  assert.deepEqual(loads.get("d"), { total: 1, solos: 0, teams: 1, trainees: 2 });
+  assert.deepEqual(loads.get("e"), { total: 1, solos: 0, teams: 1, trainees: 0 });
+});
+
+test("formatLoadBreakdown: summarizes team + solo slots only when coaching teams", () => {
+  assert.equal(formatLoadBreakdown({ total: 2, solos: 2, teams: 0, trainees: 2 }), null);
+  assert.equal(formatLoadBreakdown({ total: 1, solos: 0, teams: 1, trainees: 3 }), "1 team (3 trainees)");
+  assert.equal(formatLoadBreakdown({ total: 3, solos: 2, teams: 1, trainees: 5 }), "1 team + 2 solo (5 trainees)");
+  assert.equal(formatLoadBreakdown({ total: 1, solos: 0, teams: 1, trainees: 0 }), "1 team");
+});

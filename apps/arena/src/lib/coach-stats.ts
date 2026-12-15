@@ -1021,3 +1021,129 @@ export function traineeHref(handle: string, query: string) {
   return `/coach/${encodeURIComponent(handle)}${query ? `?${query}` : ""}`;
 }
 
+// ---------------------------------------------------------------------------
+// Capacity config & team-aware load calculation
+// ---------------------------------------------------------------------------
+
+export const HARD_MIN_CAPACITY = 1;
+export const HARD_MAX_CAPACITY = 50;
+
+export type CoachCapacityConfig = {
+  /** Default slot cap pre-selected for new volunteer coaches and auto-created team coaches. */
+  defaultCapacity: number;
+  /** Highest slot cap a coach can pick for themselves. */
+  maxSelfCapacity: number;
+  /** Highest slot cap a manager/admin can assign to a coach. */
+  maxManagerCapacity: number;
+};
+
+export const DEFAULT_COACH_CAPACITY_CONFIG: CoachCapacityConfig = {
+  defaultCapacity: 2,
+  maxSelfCapacity: 5,
+  maxManagerCapacity: 10,
+};
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  const base = Number.isFinite(n) ? Math.trunc(n) : fallback;
+  return Math.min(max, Math.max(min, base));
+}
+
+/** Normalize raw persisted capacity config, preserving `1 <= default <= selfMax <= managerMax <= HARD_MAX_CAPACITY`. */
+export function normalizeCoachCapacityConfig(raw: unknown): CoachCapacityConfig {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const maxManagerCapacity = clampInt(
+    obj.maxManagerCapacity,
+    DEFAULT_COACH_CAPACITY_CONFIG.maxManagerCapacity,
+    HARD_MIN_CAPACITY,
+    HARD_MAX_CAPACITY,
+  );
+  const maxSelfCapacity = clampInt(
+    obj.maxSelfCapacity,
+    DEFAULT_COACH_CAPACITY_CONFIG.maxSelfCapacity,
+    HARD_MIN_CAPACITY,
+    maxManagerCapacity,
+  );
+  const defaultCapacity = clampInt(
+    obj.defaultCapacity,
+    DEFAULT_COACH_CAPACITY_CONFIG.defaultCapacity,
+    HARD_MIN_CAPACITY,
+    maxSelfCapacity,
+  );
+  return { defaultCapacity, maxSelfCapacity, maxManagerCapacity };
+}
+
+export type CoachLoad = {
+  /** Total capacity slots used (`solos + teams`). */
+  total: number;
+  /** Active 1:1 trainees not belonging to any active team coached by this coach. */
+  solos: number;
+  /** Distinct active (non-archived) teams coached by this coach (1 slot each). */
+  teams: number;
+  /** Total active 1:1 trainee rows (including team members). */
+  trainees: number;
+};
+
+export const EMPTY_COACH_LOAD: CoachLoad = { total: 0, solos: 0, teams: 0, trainees: 0 };
+
+/**
+ * Compute each coach's capacity load where each active coached team counts as 1 slot
+ * (regardless of team size) and each solo trainee not in one of that coach's active teams
+ * counts as 1 slot.
+ */
+export function computeCoachLoads(
+  activePairs: readonly { coachId: string | null; traineeId: string | null }[],
+  activeTeamLinks: readonly { coachId: string; teamId: string; memberUserId: string | null }[],
+): Map<string, CoachLoad> {
+  const teamsByCoach = new Map<string, Set<string>>();
+  const coveredByCoach = new Map<string, Set<string>>();
+
+  for (const link of activeTeamLinks) {
+    let tSet = teamsByCoach.get(link.coachId);
+    if (!tSet) {
+      tSet = new Set();
+      teamsByCoach.set(link.coachId, tSet);
+    }
+    tSet.add(link.teamId);
+
+    if (link.memberUserId) {
+      let mSet = coveredByCoach.get(link.coachId);
+      if (!mSet) {
+        mSet = new Set();
+        coveredByCoach.set(link.coachId, mSet);
+      }
+      mSet.add(link.memberUserId);
+    }
+  }
+
+  const soloCount = new Map<string, number>();
+  const traineeCount = new Map<string, number>();
+
+  for (const p of activePairs) {
+    if (!p.coachId) continue;
+    traineeCount.set(p.coachId, (traineeCount.get(p.coachId) ?? 0) + 1);
+    const covered = coveredByCoach.get(p.coachId);
+    if (!p.traineeId || !covered?.has(p.traineeId)) {
+      soloCount.set(p.coachId, (soloCount.get(p.coachId) ?? 0) + 1);
+    }
+  }
+
+  const coachIds = new Set<string>([...teamsByCoach.keys(), ...traineeCount.keys()]);
+  const out = new Map<string, CoachLoad>();
+  for (const coachId of coachIds) {
+    const teams = teamsByCoach.get(coachId)?.size ?? 0;
+    const solos = soloCount.get(coachId) ?? 0;
+    const trainees = traineeCount.get(coachId) ?? 0;
+    out.set(coachId, { total: solos + teams, solos, teams, trainees });
+  }
+  return out;
+}
+
+/** Short breakdown when a coach has at least one team, e.g. `"1 team + 2 solo (5 trainees)"`. Null for solo-only coaches. */
+export function formatLoadBreakdown(load: CoachLoad): string | null {
+  if (load.teams === 0) return null;
+  const parts: string[] = [`${load.teams} team${load.teams === 1 ? "" : "s"}`];
+  if (load.solos > 0) parts.push(`${load.solos} solo`);
+  const summary = parts.join(" + ");
+  return load.trainees > 0 ? `${summary} (${load.trainees} trainee${load.trainees === 1 ? "" : "s"})` : summary;
+}

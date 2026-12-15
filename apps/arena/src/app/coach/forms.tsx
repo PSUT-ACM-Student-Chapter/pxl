@@ -7,11 +7,11 @@ import { NotificationComposerPreview } from "@/components/NotificationComposerPr
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { ToggleCard } from "@/components/ToggleCard";
-import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, COUNT_LABELS, FRAME_LABELS, type GoalKind, type LetterTargets, letterTargetsEqual, MAX_HINTS, MAX_PROBLEM_LIST, RULE_LETTERS, type RuleName } from "@/lib/coach-stats";
+import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, type CoachCapacityConfig, CONTEST_TYPES, COUNT_LABELS, FRAME_LABELS, type GoalKind, HARD_MAX_CAPACITY, HARD_MIN_CAPACITY, type LetterTargets, letterTargetsEqual, MAX_HINTS, MAX_PROBLEM_LIST, RULE_LETTERS, type RuleName } from "@/lib/coach-stats";
 import type { AudienceReach } from "@/lib/notify-rules";
 import { SHEET_RATINGS, tleGoalTitle, tleRangeSummary, tleRangeTotal, type TleLevelSummary } from "@/lib/tle-sheet";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveCapacityConfigAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -22,12 +22,13 @@ export function VolunteerForm({ capacity, bio, max, saved }: { capacity: number;
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <label className="block">
-        <span className="label">How many trainees at once</span>
+        <span className="label">Coaching capacity (slots)</span>
         <select name="capacity" defaultValue={capacity} className="field mt-1 w-auto">
           {Array.from({ length: max }, (_, i) => i + 1).map((n) => (
             <option key={n} value={n}>{n}</option>
           ))}
         </select>
+        <span className="mt-1 block text-xs text-ink/65">Each solo trainee or coached team counts as 1 slot.</span>
       </label>
       <label className="block">
         <span className="label">About you as a coach (optional)</span>
@@ -35,6 +36,61 @@ export function VolunteerForm({ capacity, bio, max, saved }: { capacity: number;
       </label>
       <SubmitButton pending={pending}>{saved ? "SAVE" : "VOLUNTEER TO COACH"}</SubmitButton>
       <FormResult state={state} />
+    </form>
+  );
+}
+
+/** Admin/manager form to configure global default & max coach slot capacities. */
+export function CapacityConfigForm({ config }: { config: CoachCapacityConfig }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(saveCapacityConfigAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state, true);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-3">
+        <label className="block">
+          <span className="label">Default capacity</span>
+          <input
+            type="number"
+            name="defaultCapacity"
+            min={HARD_MIN_CAPACITY}
+            max={HARD_MAX_CAPACITY}
+            defaultValue={config.defaultCapacity}
+            required
+            className="field mt-1"
+          />
+          <span className="mt-1 block text-xs text-ink/65">Pre-selected for new coaches.</span>
+        </label>
+        <label className="block">
+          <span className="label">Coach self-serve max</span>
+          <input
+            type="number"
+            name="maxSelfCapacity"
+            min={HARD_MIN_CAPACITY}
+            max={HARD_MAX_CAPACITY}
+            defaultValue={config.maxSelfCapacity}
+            required
+            className="field mt-1"
+          />
+          <span className="mt-1 block text-xs text-ink/65">Max a coach can pick on their own.</span>
+        </label>
+        <label className="block">
+          <span className="label">Manager max</span>
+          <input
+            type="number"
+            name="maxManagerCapacity"
+            min={HARD_MIN_CAPACITY}
+            max={HARD_MAX_CAPACITY}
+            defaultValue={config.maxManagerCapacity}
+            required
+            className="field mt-1"
+          />
+          <span className="mt-1 block text-xs text-ink/65">Max a manager can assign (up to {HARD_MAX_CAPACITY}).</span>
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <SubmitButton pending={pending}>SAVE LIMITS</SubmitButton>
+        <FormResult state={state} />
+      </div>
     </form>
   );
 }

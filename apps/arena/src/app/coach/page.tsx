@@ -12,12 +12,14 @@ import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { type TraineePulse, traineePulses } from "@/lib/coach-pulse";
+import { DEFAULT_COACH_CAPACITY_CONFIG, EMPTY_COACH_LOAD, formatLoadBreakdown } from "@/lib/coach-stats";
 import {
   canTakePart,
+  coachLoad,
   coachRow,
+  getCoachCapacityConfig,
   isActiveCoach,
   isManager,
-  MAX_CAPACITY,
   myCoach,
   myTrainees,
   offersFor,
@@ -80,7 +82,8 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
   const asked = (await searchParams).tab;
   const tab: Tab = TABS.includes(asked as Tab) ? (asked as Tab) : activeCoach ? "coach" : "trainee";
 
-  const [coachesOpen, offers, poolSeen, poolCounts, sent, trainees, pendingApprovals, coachedTeams, myTeamsCoached] =
+  const needCapacityConfig = tab === "settings" || (tab === "coach" && !activeCoach);
+  const [coachesOpen, offers, poolSeen, poolCounts, sent, trainees, myLoad, capacityConfig, pendingApprovals, coachedTeams, myTeamsCoached] =
     await Promise.all([
       tab === "trainee" && pool && !coach ? openCoaches(me.id) : [],
       pool && !coach ? offersFor(me.id) : [],
@@ -88,6 +91,8 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
       activeCoach && tab !== "pool" ? poolCountsFor(me.id) : null,
       activeCoach && tab === "pool" ? sentOffers(me.id) : new Map<string, string>(),
       activeCoach ? myTrainees(me.id) : [],
+      activeCoach ? coachLoad(me.id) : Promise.resolve(EMPTY_COACH_LOAD),
+      needCapacityConfig ? getCoachCapacityConfig() : Promise.resolve(DEFAULT_COACH_CAPACITY_CONFIG),
       manager ? pendingCoachCount() : 0,
       tab === "teams" ? listTeamsCoachedByUser(me.id) : Promise.resolve([]),
       tab === "teams" ? listMyTeamsWithCoaching(me.id) : Promise.resolve([]),
@@ -104,7 +109,8 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
     needTraineeSummary && coach ? pairSummaries([coach.id], now) : Promise.resolve(new Map()),
   ]);
 
-  const freeSlots = row && activeCoach ? Math.max(0, row.capacity - trainees.length) : 0;
+  const freeSlots = row && activeCoach ? Math.max(0, row.capacity - myLoad.total) : 0;
+  const loadBreakdown = formatLoadBreakdown(myLoad);
   const poolTotal = poolCounts ? poolCounts.total : poolSeen.length;
   const starredMeCount = poolCounts ? poolCounts.starredMe : poolSeen.filter((m) => m.starredMe).length;
 
@@ -165,7 +171,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
       {
         id: "coach",
         label: activeCoach ? "DASHBOARD" : "BE A COACH",
-        hint: activeCoach ? `${trainees.length}/${row!.capacity} trainees` : volunteered ? "approval pending" : "volunteer to coach",
+        hint: activeCoach ? `${myLoad.total}/${row!.capacity} slots` : volunteered ? "approval pending" : "volunteer to coach",
         icon: "🧑‍🏫",
         color: "bg-acm text-white",
       },
@@ -327,13 +333,14 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                   <div className="border-2 border-line bg-panel p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
                     <div className="font-pixel text-[8px] text-ink/70">CAPACITY</div>
                     <div className="mt-1 font-term text-3xl leading-none font-bold text-title">
-                      {trainees.length} / {row!.capacity}
+                      {myLoad.total} / {row!.capacity}
                     </div>
                     <div className="mt-2">
-                      <Meter label="Slots" value={trainees.length} max={row!.capacity} color="bg-acm">
+                      <Meter label="Slots" value={myLoad.total} max={row!.capacity} color="bg-acm">
                         {freeSlots} free
                       </Meter>
                     </div>
+                    {loadBreakdown && <p className="mt-1 text-[11px] text-ink/65">{loadBreakdown}</p>}
                   </div>
 
                   <div
@@ -376,7 +383,11 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
 
                 {/* All trainees dashboard */}
                 <Window
-                  title={`YOUR_TRAINEES (${trainees.length}/${row!.capacity})`}
+                  title={
+                    loadBreakdown
+                      ? `YOUR_TRAINEES (${trainees.length}) · ${myLoad.total}/${row!.capacity} SLOTS`
+                      : `YOUR_TRAINEES (${trainees.length}/${row!.capacity})`
+                  }
                   barRight={
                     <div className="flex items-center gap-2">
                       {freeSlots > 0 && (
@@ -405,9 +416,9 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                         </p>
                       </div>
                       <VolunteerForm
-                        capacity={row?.capacity ?? 2}
+                        capacity={row?.capacity ?? capacityConfig.defaultCapacity}
                         bio={row?.bio ?? ""}
-                        max={Math.max(MAX_CAPACITY, row!.capacity)}
+                        max={Math.max(capacityConfig.maxSelfCapacity, row!.capacity)}
                         saved
                       />
                     </>
@@ -419,7 +430,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div className="border-2 border-line bg-surface p-3">
                           <div className="font-pixel text-[8px] text-acm-dark">1. VOLUNTEER</div>
-                          <p className="mt-1 text-xs text-ink/75">Pick how many trainees you can take and write a short bio.</p>
+                          <p className="mt-1 text-xs text-ink/75">Pick how many slots you can take and write a short bio.</p>
                         </div>
                         <div className="border-2 border-line bg-surface p-3">
                           <div className="font-pixel text-[8px] text-acm-dark">2. GET APPROVED</div>
@@ -430,7 +441,12 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                           <p className="mt-1 text-xs text-ink/75">Send offers to students in the pool and track everyone together.</p>
                         </div>
                       </div>
-                      <VolunteerForm capacity={2} bio="" max={MAX_CAPACITY} saved={false} />
+                      <VolunteerForm
+                        capacity={capacityConfig.defaultCapacity}
+                        bio=""
+                        max={capacityConfig.maxSelfCapacity}
+                        saved={false}
+                      />
                     </>
                   )}
                 </div>
@@ -482,7 +498,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                 <div className="flex flex-wrap items-center gap-2">
                   {activeCoach ? (
                     <span className="border-2 border-line bg-phosphor px-2 py-0.5 font-pixel text-[8px] text-console">
-                      ✓ APPROVED COACH · {trainees.length}/{row!.capacity} TRAINEES
+                      ✓ APPROVED COACH · {myLoad.total}/{row!.capacity} SLOTS{loadBreakdown ? ` (${loadBreakdown})` : ""}
                     </span>
                   ) : volunteered ? (
                     <span className="border-2 border-line bg-amber px-2 py-0.5 font-pixel text-[8px] text-console">
@@ -502,9 +518,9 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                 )}
 
                 <VolunteerForm
-                  capacity={row?.capacity ?? 2}
-                  bio={row?.bio ?? ""}
-                  max={Math.max(MAX_CAPACITY, volunteered ? row!.capacity : 0)}
+                  capacity={volunteered ? row!.capacity : capacityConfig.defaultCapacity}
+                  bio={volunteered ? (row?.bio ?? "") : ""}
+                  max={Math.max(capacityConfig.maxSelfCapacity, volunteered ? row!.capacity : 0)}
                   saved={volunteered}
                 />
               </div>
