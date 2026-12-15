@@ -492,8 +492,8 @@ export async function markAllNotificationsRead(userId: string) {
 }
 
 export type NotifyEventKind = "discord_nudge_click" | "discord_linked" | "prefs_updated";
-const VALID_SOURCES = new Set(["nudge", "bell", "inbox", "email", "me", "bot"] as const);
-export type NotifyEventSource = "nudge" | "bell" | "inbox" | "email" | "me" | "bot";
+const VALID_SOURCES = new Set(["nudge", "bell", "inbox", "email", "me", "bot", "onboarding"] as const);
+export type NotifyEventSource = "nudge" | "bell" | "inbox" | "email" | "me" | "bot" | "onboarding";
 
 export function sanitizeNotifySource(raw: string | null | undefined, fallback: NotifyEventSource = "me"): NotifyEventSource {
   const s = (raw ?? "").trim().toLowerCase();
