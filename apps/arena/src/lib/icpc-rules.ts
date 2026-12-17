@@ -25,11 +25,71 @@ export function normalizePasscodeInput(raw: string): string {
 
 /** Generate a short uppercase contest login code for /c/<shortCode> from a slug or title. */
 export function generateContestShortCode(input: string): string {
-  const base = input
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "")
-    .slice(0, 8);
-  return base.length >= 3 ? base : `ICPC${randomInt(100, 1000)}`;
+  const stripped = input.toUpperCase().replace(/[^A-Z0-9]+/g, "");
+  if (stripped.length < 3) return `ICPC${randomInt(100, 1000)}`;
+  if (stripped.length <= 8) return stripped;
+  const trailingDigits = stripped.match(/^([A-Z0-9]*[A-Z])(\d{1,4})$/);
+  if (trailingDigits && trailingDigits[1].length >= 2) {
+    const [, prefix, digits] = trailingDigits;
+    return `${prefix.slice(0, 8 - digits.length)}${digits}`;
+  }
+  return stripped.slice(0, 8);
+}
+
+/** Pick an 8-char max uppercase short code that does not collide with any code in `taken`. */
+export function resolveUniqueContestShortCode(
+  input: string,
+  taken: ReadonlySet<string>,
+  rng: (max: number) => number = (max) => randomInt(max),
+): string {
+  const takenUpper = new Set<string>();
+  for (const code of taken) takenUpper.add(code.toUpperCase());
+
+  const base = generateContestShortCode(input);
+  if (!takenUpper.has(base)) return base;
+
+  for (let n = 2; n <= 99; n++) {
+    const suffix = String(n);
+    const candidate = `${base.slice(0, Math.max(1, 8 - suffix.length))}${suffix}`;
+    if (!takenUpper.has(candidate)) return candidate;
+  }
+
+  const prefix = base.slice(0, 4);
+  for (let attempt = 0; attempt < 32; attempt++) {
+    let tail = "";
+    for (let i = 0; i < 4; i++) {
+      tail += PASSCODE_ALPHABET[rng(PASSCODE_ALPHABET.length)];
+    }
+    const candidate = `${prefix}${tail}`;
+    if (!takenUpper.has(candidate)) return candidate;
+  }
+
+  return `${prefix}${String(Date.now()).slice(-4)}`;
+}
+
+type PgLikeError = {
+  code?: string;
+  constraint?: string;
+  cause?: PgLikeError;
+};
+
+/** Translate Postgres / Drizzle errors on `icpc_contests` into safe, user-facing messages (never leaking raw SQL/params). */
+export function formatIcpcContestDbError(err: unknown, fallback: string): string {
+  const e = err as PgLikeError | null | undefined;
+  const pg = e?.cause?.code ? e.cause : e;
+  if (pg?.code === "23505") {
+    if (pg.constraint === "icpc_contests_slug_unique") {
+      return "A contest with that URL slug already exists. Choose a different title or custom slug.";
+    }
+    if (pg.constraint === "icpc_contests_short_code_unique") {
+      return "That short lab code is already used by another contest. Choose a different short code.";
+    }
+    if (pg.constraint === "icpc_contests_domjudge_contest_id_uidx") {
+      return "That DOMjudge contest ID is already linked to another Arena contest.";
+    }
+    return "A contest with that slug, short code, or DOMjudge ID already exists.";
+  }
+  return fallback;
 }
 
 /** Slugify a team name into a DOMjudge-safe username ([a-z0-9_-], max 32 chars) and deduplicate. */

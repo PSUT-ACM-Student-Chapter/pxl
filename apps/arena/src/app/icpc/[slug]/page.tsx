@@ -8,11 +8,13 @@ import {
   findOrLinkIcpcTeamForUser,
   getCurrentIcpcTeamSession,
   getIcpcContestBySlug,
+  getIcpcRolePolicy,
   hasAnyIcpcPermission,
   hasIcpcPermission,
   hasProblemStatement,
 } from "@/lib/icpc";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { vapidPublicKey } from "@/lib/web-push";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
 import { ContestHubClient } from "./ContestHubClient";
@@ -36,10 +38,11 @@ export default async function IcpcContestHubPage({
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
-  const [user, teamSession, effective] = await Promise.all([
+  const [user, teamSession, effective, rolePolicy] = await Promise.all([
     currentUser(),
     getCurrentIcpcTeamSession(),
     getEffectiveContestState(contest),
+    getIcpcRolePolicy(contest.id),
   ]);
 
   const [canManage, canJudge, canBalloons, isStaff] = await Promise.all([
@@ -240,6 +243,10 @@ export default async function IcpcContestHubPage({
             isStaff={effectiveStaff}
             canSubmit={Boolean(activeTeam)}
             blockPostAcSubmissions={contest.blockPostAcSubmissions}
+            contestantAccess={rolePolicy.contestantAccess}
+            contestantAlertsEnabled={rolePolicy.notifications.contest_announcements.includes("contestant")}
+            pushPublicKey={vapidPublicKey()}
+            isSignedInUser={Boolean(user)}
             problems={problems.map((p, idx) => ({
               id: p.id,
               letter: p.letter,

@@ -76,11 +76,13 @@ import { normalizeEmailList, type IcpcExportPolicy } from "@/lib/icpc-export-for
 import {
   assignLabSeats,
   extractTeamsFromFormResponses,
+  formatIcpcContestDbError,
   generateContestShortCode,
   generateHumanPasscode,
   generateSequentialUsername,
   parseLabCapacities,
   parseTeamsCsv,
+  resolveUniqueContestShortCode,
   slugifyTeamUsername,
   type ImportedTeamDraft,
 } from "@/lib/icpc-rules";
@@ -121,8 +123,9 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   }
 
   const title = String(formData.get("title") ?? "").trim();
-  const slug = cleanSlug(String(formData.get("slug") ?? "") || title);
-  const shortCode = generateContestShortCode(String(formData.get("shortCode") ?? "") || slug);
+  const rawSlug = String(formData.get("slug") ?? "").trim();
+  const rawShortCode = String(formData.get("shortCode") ?? "").trim();
+  const slug = cleanSlug(rawSlug || title);
   const description = String(formData.get("description") ?? "").trim() || null;
   let domjudgeContestId = String(formData.get("domjudgeContestId") ?? "").trim() || null;
   const autoCreateDomjudge = formData.get("autoCreateDomjudge") === "on";
@@ -153,6 +156,40 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     : durationHours >= 2
       ? 60
       : 0;
+
+  const [existingSlug] = await db
+    .select({ title: icpcContests.title })
+    .from(icpcContests)
+    .where(eq(icpcContests.slug, slug))
+    .limit(1);
+  if (existingSlug) {
+    return {
+      ok: false,
+      error: `A contest with URL slug "${slug}" already exists ("${existingSlug.title}"). Choose a different title or custom slug.`,
+    };
+  }
+
+  let shortCode: string;
+  if (rawShortCode) {
+    shortCode = generateContestShortCode(rawShortCode);
+    const [existingCode] = await db
+      .select({ slug: icpcContests.slug, title: icpcContests.title })
+      .from(icpcContests)
+      .where(eq(icpcContests.shortCode, shortCode))
+      .limit(1);
+    if (existingCode) {
+      return {
+        ok: false,
+        error: `Short lab code "${shortCode}" is already used by "${existingCode.title}" (${existingCode.slug}). Choose a different short code.`,
+      };
+    }
+  } else {
+    const existingCodes = await db.select({ shortCode: icpcContests.shortCode }).from(icpcContests);
+    shortCode = resolveUniqueContestShortCode(
+      slug,
+      new Set(existingCodes.map((r) => r.shortCode.toUpperCase())),
+    );
+  }
 
   if (domjudgeContestId) {
     const [existingLink] = await db
@@ -214,7 +251,11 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
       .returning({ id: icpcContests.id });
     createdId = created?.id;
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : "Could not create contest (slug or short code may already exist)." };
+    console.error("[icpc] create contest failed:", err);
+    return {
+      ok: false,
+      error: formatIcpcContestDbError(err, "Could not create contest. Please try again."),
+    };
   }
 
   let mapNote = "";
@@ -494,6 +535,20 @@ export async function updateIcpcContestSettingsAction(
     clean.domjudgeContestId !== undefined ? (clean.domjudgeContestId || null) : undefined;
   const djLinkChanged = nextDjId !== undefined && nextDjId !== contest.domjudgeContestId;
 
+  if (nextShortCode && nextShortCode !== contest.shortCode) {
+    const [existingCode] = await db
+      .select({ slug: icpcContests.slug, title: icpcContests.title })
+      .from(icpcContests)
+      .where(and(eq(icpcContests.shortCode, nextShortCode), ne(icpcContests.id, contest.id)))
+      .limit(1);
+    if (existingCode) {
+      return {
+        ok: false,
+        error: `Short lab code "${nextShortCode}" is already used by "${existingCode.title}" (${existingCode.slug}). Choose a different short code.`,
+      };
+    }
+  }
+
   if (nextDjId) {
     const [existingLink] = await db
       .select({ slug: icpcContests.slug, title: icpcContests.title })
@@ -621,9 +676,10 @@ export async function updateIcpcContestSettingsAction(
       }
     });
   } catch (err) {
+    console.error("[icpc] update contest failed:", err);
     return {
       ok: false,
-      error: err instanceof Error ? err.message : "Could not update contest settings (short code may already be taken).",
+      error: formatIcpcContestDbError(err, "Could not update contest settings."),
     };
   }
 

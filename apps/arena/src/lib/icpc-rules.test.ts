@@ -7,6 +7,8 @@ import {
   computeContestScoreboard,
   computeManualScoreboard,
   extractTeamsFromFormResponses,
+  formatIcpcContestDbError,
+  generateContestShortCode,
   generateHumanPasscode,
   generateSequentialUsername,
   normalizePasscodeInput,
@@ -15,6 +17,7 @@ import {
   parseTeamsCsv,
   resolveEffectiveVerdict,
   resolveIcpcContestStatus,
+  resolveUniqueContestShortCode,
   slugifyTeamUsername,
   suggestFormImportMapping,
   type IcpcManualVerdict,
@@ -45,6 +48,43 @@ describe("username and passcode generation", () => {
     assert.equal(normalizePasscodeInput("abcd2345"), "ABCD-2345");
     assert.equal(normalizePasscodeInput("  abcd 2345 "), "ABCD-2345");
     assert.equal(normalizePasscodeInput("custom-pass"), "CUSTOM-PASS");
+  });
+
+  it("generates short contest codes while preserving trailing numbers when truncated", () => {
+    assert.equal(generateContestShortCode("testing-round-4"), "TESTING4");
+    assert.equal(generateContestShortCode("testing-round-12"), "TESTIN12");
+    assert.equal(generateContestShortCode("psut-winter-2026"), "PSUT2026");
+    assert.equal(generateContestShortCode("psut26"), "PSUT26");
+    assert.equal(generateContestShortCode("icpc-finals"), "ICPCFINA");
+    assert.equal(generateContestShortCode("round-12345"), "ROUND123");
+    assert.match(generateContestShortCode("a"), /^ICPC\d{3}$/);
+  });
+
+  it("deduplicates auto-generated contest short codes against existing ones", () => {
+    const taken = new Set(["TESTINGR", "testing4"]);
+    assert.equal(resolveUniqueContestShortCode("testing-round-4", taken), "TESTING2");
+    assert.equal(resolveUniqueContestShortCode("testing-round-5", taken), "TESTING5");
+    const takenMany = new Set(["ICPCFINA", "ICPCFIN2", "ICPCFIN3"]);
+    assert.equal(resolveUniqueContestShortCode("icpc-finals", takenMany), "ICPCFIN4");
+  });
+
+  it("formats Drizzle/Postgres contest constraint errors without leaking raw SQL", () => {
+    const rawSqlErr = Object.assign(
+      new Error('Failed query: insert into "icpc_contests" ... params: secret-projector-key'),
+      { cause: { code: "23505", constraint: "icpc_contests_short_code_unique" } },
+    );
+    const shortCodeMsg = formatIcpcContestDbError(rawSqlErr, "fallback");
+    assert.match(shortCodeMsg, /short lab code/i);
+    assert.doesNotMatch(shortCodeMsg, /Failed query|secret-projector-key/);
+
+    const slugErr = { cause: { code: "23505", constraint: "icpc_contests_slug_unique" } };
+    assert.match(formatIcpcContestDbError(slugErr, "fallback"), /URL slug/i);
+
+    const djErr = { code: "23505", constraint: "icpc_contests_domjudge_contest_id_uidx" };
+    assert.match(formatIcpcContestDbError(djErr, "fallback"), /DOMjudge/i);
+
+    const unknownErr = new Error('Failed query: insert into "icpc_contests" ... params: secret');
+    assert.equal(formatIcpcContestDbError(unknownErr, "Could not create contest."), "Could not create contest.");
   });
 });
 

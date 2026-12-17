@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { IcpcAnnouncement } from "@/db/schema";
 import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
+import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { groupTeamClarifications } from "@/lib/icpc-clarifications";
+import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestantAccess } from "@/lib/icpc-roles";
 import {
   detectHubJudgeClarifications,
   detectHubVerdictTransitions,
@@ -174,6 +176,10 @@ export function ContestHubClient({
   isStaff = false,
   canSubmit,
   blockPostAcSubmissions: initialBlockPostAc = false,
+  contestantAccess = DEFAULT_ICPC_ROLE_POLICY.contestantAccess,
+  contestantAlertsEnabled = true,
+  pushPublicKey = null,
+  isSignedInUser = false,
   problems: initialProblems,
 }: {
   slug: string;
@@ -185,6 +191,10 @@ export function ContestHubClient({
   isStaff?: boolean;
   canSubmit: boolean;
   blockPostAcSubmissions?: boolean;
+  contestantAccess?: IcpcContestantAccess;
+  contestantAlertsEnabled?: boolean;
+  pushPublicKey?: string | null;
+  isSignedInUser?: boolean;
   problems: HubProblem[];
 }) {
   const [liveStatus, setLiveStatus] = useState(contestStatus);
@@ -302,7 +312,7 @@ export function ContestHubClient({
       titleFlashCleanupRef.current?.();
       titleFlashCleanupRef.current = flashHubDocumentTitle(formatHubAlertTabTitle(primary));
 
-      if (soundEnabledRef.current) {
+      if ((isStaff || contestantAlertsEnabled) && soundEnabledRef.current) {
         playHubChime(primary.kind, { isFirstAc: primary.isFirstAc });
       }
     }
@@ -314,7 +324,9 @@ export function ContestHubClient({
     }
 
     for (const ev of events) {
-      sendHubNotification(ev.title, ev.body, ev.id);
+      if (isStaff || contestantAlertsEnabled) {
+        sendHubNotification(ev.title, ev.body, ev.id);
+      }
       const existing = toastTimersRef.current.get(ev.id);
       if (existing !== undefined) {
         clearTimeout(existing);
@@ -329,7 +341,7 @@ export function ContestHubClient({
         toastTimersRef.current.set(ev.id, tid);
       }
     }
-  }, []);
+  }, [isStaff, contestantAlertsEnabled]);
 
   // Open-IDE quick submit state (supports file upload from offline compilers & paste)
   const [subProbId, setSubProbId] = useState(problems[0]?.id ?? "");
@@ -588,6 +600,7 @@ export function ContestHubClient({
 
   // Background poll /clarifications so teams on the Hub never miss judge broadcasts or replies
   useEffect(() => {
+    if (!isStaff && !contestantAccess.allowClarifications) return;
     seenClarIdsRef.current = null;
     let cancelled = false;
     let authStopped = false;
@@ -648,10 +661,10 @@ export function ContestHubClient({
       clearTimeout(resetUnread);
       if (timerId !== undefined) clearTimeout(timerId);
     };
-  }, [slug, pushAlertEvents]);
+  }, [slug, pushAlertEvents, isStaff, contestantAccess.allowClarifications]);
 
   useEffect(() => {
-    if (tab !== "scoreboard") return;
+    if (tab !== "scoreboard" || (!isStaff && !contestantAccess.allowScoreboard)) return;
     let cancelled = false;
     const load = () => {
       const seq = ++tabPollSeqRef.current;
@@ -678,7 +691,7 @@ export function ContestHubClient({
       clearTimeout(t);
       clearInterval(id);
     };
-  }, [tab, slug]);
+  }, [tab, slug, isStaff, contestantAccess.allowScoreboard]);
 
   async function handleAskClar() {
     if (!clarText.trim() || clarSending) return;
@@ -1054,6 +1067,17 @@ export function ContestHubClient({
         </div>
       )}
 
+      {/* Contestant Notification Prompt */}
+      {!isStaff && contestantAlertsEnabled && (
+        <IcpcNotificationPrompt
+          role="contestant"
+          contestSlug={slug}
+          pushPublicKey={pushPublicKey}
+          canSubscribePush={isSignedInUser}
+          onPermissionGranted={() => setNotifPerm("granted")}
+        />
+      )}
+
       {/* Tabs + Synced Clock & Alert Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/40 pb-2">
         <div className="flex flex-wrap gap-2">
@@ -1061,8 +1085,12 @@ export function ContestHubClient({
             [
               ["problems", `Problems (${problems.length})`],
               ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
-              ["scoreboard", liveFrozen ? "Scoreboard (Frozen)" : "Scoreboard"],
-              ["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : `Clarifications (${clarThreads.length})`],
+              ...(isStaff || contestantAccess.allowScoreboard
+                ? ([["scoreboard", liveFrozen ? "Scoreboard (Frozen)" : "Scoreboard"]] as const)
+                : []),
+              ...(isStaff || contestantAccess.allowClarifications
+                ? ([["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : `Clarifications (${clarThreads.length})`]] as const)
+                : []),
               ...(canSubmit &&
               (liveStatus === "running" || liveUpsolving.active) &&
               (idePolicy === "open_ide" || liveUpsolving.active || isStaff)
@@ -1101,51 +1129,55 @@ export function ContestHubClient({
                 setLiveStatus("ended");
                 kickStatePollRef.current?.(0);
                 if (tab === "submit" && !liveUpsolving.active) {
-                  setTab("scoreboard");
+                  setTab(isStaff || contestantAccess.allowScoreboard ? "scoreboard" : "problems");
                 }
               }}
             />
           )}
-          <button
-            type="button"
-            onClick={() => {
-              const next = !soundEnabled;
-              soundEnabledRef.current = next;
-              setSoundEnabled(next);
-              if (next) playHubChime("test");
-              try {
-                localStorage.setItem(HUB_SOUND_KEY, next ? "1" : "0");
-              } catch {
-                // ignore
-              }
-            }}
-            title={
-              soundEnabled
-                ? "Mute sound chimes (visual alerts stay on)"
-                : "Enable sound chimes (visual alerts always on)"
-            }
-            className="btn btn-ghost text-xs px-2"
-          >
-            {soundEnabled ? "🔊" : "🔇"}
-          </button>
-          {notifPerm !== "unsupported" && notifPerm !== "denied" && (
-            <button
-              type="button"
-              onClick={() => {
-                if (notifPerm === "default" && typeof Notification !== "undefined") {
+          {(isStaff || contestantAlertsEnabled) && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !soundEnabled;
+                  soundEnabledRef.current = next;
+                  setSoundEnabled(next);
+                  if (next) playHubChime("test");
                   try {
-                    void Promise.resolve(Notification.requestPermission())
-                      .then((p) => setNotifPerm(p))
-                      .catch(() => {});
+                    localStorage.setItem(HUB_SOUND_KEY, next ? "1" : "0");
                   } catch {
                     // ignore
                   }
+                }}
+                title={
+                  soundEnabled
+                    ? "Mute sound chimes (visual alerts stay on)"
+                    : "Enable sound chimes (visual alerts always on)"
                 }
-              }}
-              className={`btn text-xs ${notifPerm === "granted" ? "btn-primary" : "btn-ghost"}`}
-            >
-              {notifPerm === "granted" ? "🔔 ALERTS ON" : "🔔 ENABLE ALERTS"}
-            </button>
+                className="btn btn-ghost text-xs px-2"
+              >
+                {soundEnabled ? "🔊" : "🔇"}
+              </button>
+              {notifPerm !== "unsupported" && notifPerm !== "denied" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (notifPerm === "default" && typeof Notification !== "undefined") {
+                      try {
+                        void Promise.resolve(Notification.requestPermission())
+                          .then((p) => setNotifPerm(p))
+                          .catch(() => {});
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  }}
+                  className={`btn text-xs ${notifPerm === "granted" ? "btn-primary" : "btn-ghost"}`}
+                >
+                  {notifPerm === "granted" ? "🔔 ALERTS ON" : "🔔 ENABLE ALERTS"}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

@@ -3,9 +3,15 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { PushToggle } from "@/components/PushToggle";
+import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import type { JudgeClarThread } from "@/lib/icpc-clarifications";
 import type { IcpcAuditEntry } from "@/lib/icpc-control-plane";
 import { playHubChime } from "@/lib/icpc-hub-alerts";
+import {
+  formatSubmissionHandlersLabel,
+  type JudgeHandoffNotesMap,
+  type SubmissionHandlersMap,
+} from "@/lib/icpc-judge-presence";
 import type { JudgeDomjudgeHealth, JudgeSubRow, JudgeTeamOption } from "@/lib/icpc-judge";
 import {
   computeJudgeBacklog,
@@ -92,6 +98,8 @@ export function JudgeConsoleClient({
   teams,
   initialThreads,
   initialSubmissions,
+  initialSubmissionHandlers = {},
+  initialJudgeNotes = {},
   initialProblemHealth,
   initialDomjudgeHealth,
   initialUnclaimedBalloonsCount,
@@ -113,6 +121,8 @@ export function JudgeConsoleClient({
   teams: JudgeTeamOption[];
   initialThreads: JudgeClarThread[];
   initialSubmissions: JudgeSubRow[];
+  initialSubmissionHandlers?: SubmissionHandlersMap;
+  initialJudgeNotes?: JudgeHandoffNotesMap;
   initialProblemHealth: ProblemHealthRow[];
   initialDomjudgeHealth: JudgeDomjudgeHealth;
   initialUnclaimedBalloonsCount: number;
@@ -122,6 +132,11 @@ export function JudgeConsoleClient({
   // Live synced state
   const [threads, setThreads] = useState<JudgeClarThread[]>(initialThreads);
   const [submissions, setSubmissions] = useState<JudgeSubRow[]>(initialSubmissions);
+  const [submissionHandlers, setSubmissionHandlers] = useState<SubmissionHandlersMap>(initialSubmissionHandlers);
+  const [judgeNotes, setJudgeNotes] = useState<JudgeHandoffNotesMap>(initialJudgeNotes);
+  const [handoffDraft, setHandoffDraft] = useState("");
+  const [savingHandoffNote, setSavingHandoffNote] = useState(false);
+  const activeSubIdRef = useRef<string | null>(null);
   const [domjudgeHealth, setDomjudgeHealth] = useState<JudgeDomjudgeHealth>(initialDomjudgeHealth);
   const [domjudgeError, setDomjudgeError] = useState<string | null>(initialDomjudgeError);
   const [unclaimedBalloons, setUnclaimedBalloons] = useState(initialUnclaimedBalloonsCount);
@@ -333,13 +348,19 @@ export function JudgeConsoleClient({
   const fetchLive = useCallback(async () => {
     setSyncing(true);
     try {
-      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/judge/live`, { cache: "no-store" });
+      const activeSubParam = encodeURIComponent(activeSubIdRef.current ?? "");
+      const res = await fetch(
+        `/api/icpc/${encodeURIComponent(contest.slug)}/judge/live?activeSub=${activeSubParam}`,
+        { cache: "no-store" },
+      );
       if (!res.ok) return;
       const d = (await res.json()) as {
         ok?: boolean;
         serverNowMs?: number;
         threads?: JudgeClarThread[];
         submissions?: JudgeSubRow[];
+        submissionHandlers?: SubmissionHandlersMap;
+        judgeNotes?: JudgeHandoffNotesMap;
         problemHealth?: ProblemHealthRow[];
         domjudgeHealth?: JudgeDomjudgeHealth;
         unclaimedBalloonsCount?: number;
@@ -354,6 +375,12 @@ export function JudgeConsoleClient({
       setDomjudgeError(d.domjudgeError ?? null);
       if (d.domjudgeHealth) setDomjudgeHealth(d.domjudgeHealth);
       if (Array.isArray(d.problemHealth)) setProblemHealth(d.problemHealth);
+      if (d.submissionHandlers && typeof d.submissionHandlers === "object") {
+        setSubmissionHandlers(d.submissionHandlers);
+      }
+      if (d.judgeNotes && typeof d.judgeNotes === "object") {
+        setJudgeNotes(d.judgeNotes);
+      }
 
       const alerts: Array<{ kind: string; text: string; key?: string }> = [];
 
@@ -541,6 +568,92 @@ export function JudgeConsoleClient({
     // Intentionally keyed only on activeSubId so live polling doesn't reset judge's staged draft
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSubId]);
+
+  // Announce which submission this judge is currently handling (supports multiple concurrent judges)
+  useEffect(() => {
+    activeSubIdRef.current = activeSubId;
+    const t = setTimeout(() => {
+      setHandoffDraft(activeSubId ? (judgeNotes[activeSubId]?.text ?? "") : "");
+    }, 0);
+    let cancelled = false;
+    const url = `/api/icpc/${encodeURIComponent(contest.slug)}/judge/live`;
+    void fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ activeSub: activeSubId }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d: { ok?: boolean; submissionHandlers?: SubmissionHandlersMap } | null) => {
+        if (!cancelled && d?.ok && d.submissionHandlers) {
+          setSubmissionHandlers(d.submissionHandlers);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+    // Intentionally keyed on activeSubId so live polling doesn't overwrite a judge's unsaved handoff draft
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSubId, contest.slug]);
+
+  async function saveHandoffNote(submissionId: string, nextText: string) {
+    setSavingHandoffNote(true);
+    try {
+      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/judge/live`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          activeSub: activeSubIdRef.current,
+          handoffNote: { submissionId, text: nextText },
+        }),
+      });
+      const d = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        judgeNotes?: JudgeHandoffNotesMap;
+      } | null;
+      if (res.ok && d?.ok && d.judgeNotes) {
+        setJudgeNotes(d.judgeNotes);
+        if (activeSubIdRef.current === submissionId) {
+          setHandoffDraft(d.judgeNotes[submissionId]?.text ?? "");
+        }
+      } else {
+        setFlash({ ok: false, text: d?.error ?? "Could not save judge handoff note." });
+      }
+    } catch {
+      setFlash({ ok: false, text: "Network error while saving judge handoff note." });
+    } finally {
+      setSavingHandoffNote(false);
+    }
+  }
+
+  useEffect(() => {
+    const clearPresence = () => {
+      const url = `/api/icpc/${encodeURIComponent(contest.slug)}/judge/live`;
+      const payload = JSON.stringify({ activeSub: null });
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon(url, new Blob([payload], { type: "application/json" }));
+        } else {
+          void fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: payload,
+            keepalive: true,
+          });
+        }
+      } catch {
+        // ignore unload errors
+      }
+    };
+    window.addEventListener("pagehide", clearPresence);
+    return () => {
+      window.removeEventListener("pagehide", clearPresence);
+      clearPresence();
+    };
+  }, [contest.slug]);
 
   // Advance local clock every 5s so the sync staleness indicator updates if live polling stalls
   useEffect(() => {
@@ -986,6 +1099,14 @@ export function JudgeConsoleClient({
           </button>
         </div>
       )}
+      {!showPushPanel && (
+        <IcpcNotificationPrompt
+          role="judge"
+          contestSlug={contest.slug}
+          pushPublicKey={pushPublicKey}
+          persistent
+        />
+      )}
 
       {(domjudgeError || activeProblemAlerts.length > 0) && (
         <div className="border-2 border-signal bg-signal/10 px-3.5 py-2 font-mono text-xs text-signal flex flex-wrap items-center justify-between gap-2">
@@ -1065,6 +1186,9 @@ export function JudgeConsoleClient({
                 if (item.kind === "submission") {
                   const s = item.sub;
                   const desk = formatDesk(s.lab, s.seat);
+                  const handlers = submissionHandlers[s.id];
+                  const handlerLabel = formatSubmissionHandlersLabel(handlers, currentUserId);
+                  const hasOtherHandler = Boolean(handlers?.some((h) => h.userId !== currentUserId));
                   return (
                     <button
                       key={item.key}
@@ -1096,6 +1220,30 @@ export function JudgeConsoleClient({
                           <span>Auto: {s.autoVerdict}</span>
                         )}
                       </div>
+                      {(handlerLabel || judgeNotes[s.id]) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          {handlerLabel && (
+                            <span
+                              className={`inline-flex items-center gap-1 border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                hasOtherHandler
+                                  ? "border-sky-600/50 bg-sky-500/15 text-sky-800 dark:text-sky-200"
+                                  : "border-acm/50 bg-acm/10 text-acm"
+                              }`}
+                            >
+                              <span aria-hidden="true">👀</span>
+                              <span className="truncate">{handlerLabel}</span>
+                            </span>
+                          )}
+                          {judgeNotes[s.id] && (
+                            <span
+                              className="inline-flex items-center gap-1 border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:text-amber-300"
+                              title={`${judgeNotes[s.id].authorName}: ${judgeNotes[s.id].text}`}
+                            >
+                              📝 Note
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </button>
                   );
                 }
@@ -1170,7 +1318,7 @@ export function JudgeConsoleClient({
             <div className="flex flex-1 flex-col">
               {/* Case Header */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line/20 bg-panel/60 px-4 py-3">
-                <div className="space-y-0.5">
+                <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-mono text-sm font-bold text-title">
                       Submission #{sub.id} · Problem {sub.problemLetter}
@@ -1187,6 +1335,29 @@ export function JudgeConsoleClient({
                     {sub.teamName}
                     {subDesk ? ` (${subDesk})` : ""} · {sub.language} · {sub.contestTime}
                   </p>
+                  {(submissionHandlers[sub.id]?.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="font-mono text-[10px] font-bold uppercase text-ink/60">
+                        Handling now:
+                      </span>
+                      {submissionHandlers[sub.id].map((h) => {
+                        const isMe = h.userId === currentUserId;
+                        return (
+                          <span
+                            key={h.userId}
+                            className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                              isMe
+                                ? "border-acm/60 bg-acm/15 text-acm"
+                                : "border-sky-600/50 bg-sky-500/15 text-sky-800 dark:text-sky-200"
+                            }`}
+                          >
+                            <span aria-hidden="true">👀</span>
+                            <span>{isMe ? `${h.name} (You)` : h.name}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                     <button
                       type="button"
@@ -1196,6 +1367,56 @@ export function JudgeConsoleClient({
                     >
                       {inspectLoading ? "Loading…" : "⟳ Reload"}
                     </button>
+                  </div>
+
+                  {/* Judge-Only Internal Handoff Note Bar */}
+                  <div className="border-b border-line/20 bg-amber-500/5 px-4 py-2 space-y-1.5">
+                    {judgeNotes[sub.id] && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-ink">
+                        <span>
+                          <strong className="text-amber-800 dark:text-amber-300">
+                            📝 {judgeNotes[sub.id].authorName}:
+                          </strong>{" "}
+                          {judgeNotes[sub.id].text}
+                        </span>
+                        <span className="text-[10px] text-ink/55">
+                          {formatAgeShort(judgeNotes[sub.id].updatedAtIso, serverNowMs)} ago · judges only
+                        </span>
+                      </div>
+                    )}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void saveHandoffNote(sub.id, handoffDraft);
+                      }}
+                      className="flex flex-wrap items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={handoffDraft}
+                        onChange={(e) => setHandoffDraft(e.target.value)}
+                        maxLength={300}
+                        placeholder="Add internal judge handoff note (visible only to judges, e.g. 'checking test 14 edge case')…"
+                        className="min-w-48 flex-1 border border-line/35 bg-surface px-2.5 py-1 font-mono text-xs text-ink"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingHandoffNote || handoffDraft.trim() === (judgeNotes[sub.id]?.text ?? "")}
+                        className="btn btn-ghost text-[11px] px-2.5 py-1"
+                      >
+                        {savingHandoffNote ? "Saving…" : "Save Note"}
+                      </button>
+                      {judgeNotes[sub.id] && (
+                        <button
+                          type="button"
+                          disabled={savingHandoffNote}
+                          onClick={() => void saveHandoffNote(sub.id, "")}
+                          className="font-mono text-[11px] text-ink/60 hover:text-signal underline"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </form>
                   </div>
 
                   {/* Scrollable Inspection Body */}

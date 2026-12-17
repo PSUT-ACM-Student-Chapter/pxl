@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
+import { vapidPublicKey } from "@/lib/web-push";
 import { PrintQueueClient } from "./PrintQueueClient";
 
 export const metadata: Metadata = { title: "Code Printing Queue · PXL Arena" };
@@ -34,6 +35,7 @@ export default async function IcpcPrintQueuePage({
       currentUserId={user.id}
       canAdminStudio={canAdminStudio}
       canOverride={canOverride}
+      pushPublicKey={vapidPublicKey()}
     />
   );
 }

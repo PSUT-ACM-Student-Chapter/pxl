@@ -1,5 +1,5 @@
 import { currentUser } from "@/lib/auth";
-import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { getIcpcContestBySlug, getIcpcRolePolicy, hasIcpcPermission } from "@/lib/icpc";
 import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
@@ -49,6 +49,13 @@ export async function GET(
       const isBalloonRunner = await hasIcpcPermission(user, "icpc.balloons.run", contest.id);
       if (!isBalloonRunner) return reply({ ok: false, error: "Unauthorized." }, 401);
       isStaff = true;
+    }
+  }
+
+  if (!isStaff && providedKey === null) {
+    const rolePolicy = await getIcpcRolePolicy(contest.id);
+    if (!rolePolicy.contestantAccess.allowScoreboard) {
+      return reply({ ok: false, error: "Scoreboard is disabled for contestants in this contest." }, 403);
     }
   }
 

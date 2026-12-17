@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { count, inArray } from "drizzle-orm";
+import { db, pushSubscriptions, userRoles } from "@/db";
 import { isTestUser, requireUser } from "@/lib/auth";
-import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { getContestStudioData, getIcpcContestBySlug, getIcpcRolePolicy, hasIcpcPermission } from "@/lib/icpc";
 import { getIcpcExportPolicy } from "@/lib/icpc-export-access";
 import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { listRealJudgehosts } from "@/lib/icpc-health";
@@ -15,7 +17,7 @@ import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
 import { getContestLockdown } from "@/lib/contest-lockdown";
-import { policyForUser } from "@/lib/policy";
+import { getPolicySnapshot, policyForUser } from "@/lib/policy";
 import { vapidPublicKey } from "@/lib/web-push";
 import { suggestFormImportMapping, type FormImportFieldHint } from "@/lib/icpc-rules";
 import { AdminContestStudio } from "./AdminContestStudio";
@@ -217,6 +219,7 @@ const VALID_STUDIO_TABS = new Set<StudioTab>([
   "overview",
   "problems",
   "teams",
+  "roles",
   "ceremony",
   "settings",
 ]);
@@ -238,21 +241,56 @@ export default async function IcpcAdminStudioPage({
   if (!contest) notFound();
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
 
-  const [policy, canGlobalManage] = await Promise.all([
+  const [policy, canGlobalManage, policySnapshot] = await Promise.all([
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
+    getPolicySnapshot(),
   ]);
-  const [data, domjudge, exportPolicy, linkedContestMode, rawCeremony, auditLog, contestLockdown, effective] =
+  const icpcPolicyRoles = policySnapshot.roles.filter(
+    (r) => r.isSuper || r.capabilities.some((c) => c === "*" || c.startsWith("icpc.")),
+  );
+  const [data, domjudge, exportPolicy, rolePolicy, linkedContestMode, rawCeremony, auditLog, contestLockdown, effective, roleCountsRows] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
       loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
       getIcpcExportPolicy(contest.id),
+      getIcpcRolePolicy(contest.id),
       findSessionForTarget({ icpcContestId: contest.id }),
       getKv(ceremonyConfigKvKey(contest.id)),
       listContestAuditLog(contest.id, 50).catch(() => []),
       getContestLockdown().catch(() => false),
       getEffectiveContestState(contest),
+      icpcPolicyRoles.length > 0
+        ? db
+            .select({ roleSlug: userRoles.roleSlug, n: count() })
+            .from(userRoles)
+            .where(inArray(userRoles.roleSlug, icpcPolicyRoles.map((r) => r.slug)))
+            .groupBy(userRoles.roleSlug)
+        : Promise.resolve([]),
     ]);
+  const roleCountMap = new Map(roleCountsRows.map((r) => [r.roleSlug, Number(r.n)]));
+  const staffUserIds = Array.from(new Set(data.staff.map((s) => s.userId)));
+  const staffPushRows =
+    staffUserIds.length > 0
+      ? await db
+          .select({ userId: pushSubscriptions.userId, n: count() })
+          .from(pushSubscriptions)
+          .where(inArray(pushSubscriptions.userId, staffUserIds))
+          .groupBy(pushSubscriptions.userId)
+      : [];
+  const staffPushMap = new Map(staffPushRows.map((r) => [r.userId, Number(r.n)]));
+  const staffWithPush = data.staff.map((s) => ({
+    ...s,
+    pushDeviceCount: staffPushMap.get(s.userId) ?? 0,
+  }));
+  const globalPolicyRoles = icpcPolicyRoles.map((r) => ({
+    slug: r.slug,
+    name: r.name,
+    color: r.color,
+    isSuper: r.isSuper,
+    capabilities: r.capabilities.filter((c) => c === "*" || c.startsWith("icpc.")),
+    memberCount: roleCountMap.get(r.slug) ?? 0,
+  }));
   const upsolvingPolicy = effective.upsolvingPolicy;
   const ceremonyConfig = parseCeremonyConfig(rawCeremony);
   const serverNowMs = effective.nowMs;
@@ -361,6 +399,9 @@ export default async function IcpcAdminStudioPage({
       })}
       domjudge={domjudge}
       initialExportPolicy={exportPolicy}
+      initialStaff={staffWithPush}
+      initialRolePolicy={rolePolicy}
+      globalPolicyRoles={globalPolicyRoles}
       canGlobalManage={canGlobalManage}
       canOpenDomjudge={!isTestUser(user) && policy.can("judge.access") && Boolean(resolveDomjudgeUrl())}
       canManageJudgePolicy={policy.can("policy.manage")}

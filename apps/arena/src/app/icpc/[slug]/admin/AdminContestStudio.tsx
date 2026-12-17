@@ -46,7 +46,14 @@ import {
 import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
 import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
 import { evaluateStudioFlow, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
+import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestRolePolicy } from "@/lib/icpc-roles";
+import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { CeremonyAwardsPanel } from "./CeremonyAwardsPanel";
+import {
+  RolesAndNotificationsPanel,
+  type ContestStaffEntry,
+  type GlobalIcpcPolicyRoleSummary,
+} from "./RolesAndNotificationsPanel";
 import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
@@ -197,6 +204,9 @@ export function AdminContestStudio({
   availableForms,
   domjudge,
   initialExportPolicy = DEFAULT_ICPC_EXPORT_POLICY,
+  initialStaff = [],
+  initialRolePolicy = DEFAULT_ICPC_ROLE_POLICY,
+  globalPolicyRoles = [],
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
   auditLog = [],
   canGlobalManage,
@@ -215,6 +225,9 @@ export function AdminContestStudio({
   availableForms: FormOption[];
   domjudge: DomjudgeStatus;
   initialExportPolicy?: IcpcExportPolicy;
+  initialStaff?: ContestStaffEntry[];
+  initialRolePolicy?: IcpcContestRolePolicy;
+  globalPolicyRoles?: GlobalIcpcPolicyRoleSummary[];
   upsolvingPolicy?: IcpcUpsolvingPolicy;
   auditLog?: Array<{
     id: string;
@@ -1393,7 +1406,14 @@ export function AdminContestStudio({
         </div>
       )}
 
-      {/* 4-Stage Horizontal Pipeline Stepper + Advanced & Recovery */}
+      {/* Role-aware Admin Ops Notification Prompt */}
+      <IcpcNotificationPrompt
+        role="admin"
+        contestSlug={contest.slug}
+        pushPublicKey={pushPublicKey}
+      />
+
+      {/* 4-Stage Horizontal Pipeline Stepper + Roles & Alerts + Advanced & Recovery */}
       <nav aria-label="Contest setup pipeline" className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
@@ -1477,18 +1497,58 @@ export function AdminContestStudio({
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setTab("settings")}
-          className={`border px-3 py-2 font-mono text-xs font-bold transition-colors ${
-            tab === "settings"
-              ? "border-line bg-console text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
-              : "border-line/30 bg-surface text-ink/75 hover:border-line hover:text-ink"
-          }`}
-        >
-          ⚙ Advanced &amp; Recovery
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTab("roles")}
+            className={`inline-flex items-center gap-1.5 border-2 px-3 py-2 font-mono text-xs font-bold transition-colors ${
+              tab === "roles"
+                ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                : "border-line/30 bg-panel text-ink hover:border-line/60 hover:bg-surface"
+            }`}
+          >
+            <span>👥 Roles &amp; Alerts</span>
+            {initialStaff.length > 0 && (
+              <span
+                className={`px-1.5 py-0.5 text-[10px] ${
+                  tab === "roles" ? "bg-black/20 text-white" : "bg-surface text-ink/70"
+                }`}
+              >
+                {new Set(initialStaff.map((s) => s.userId)).size}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab("settings")}
+            className={`border px-3 py-2 font-mono text-xs font-bold transition-colors ${
+              tab === "settings"
+                ? "border-line bg-console text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+                : "border-line/30 bg-surface text-ink/75 hover:border-line hover:text-ink"
+            }`}
+          >
+            ⚙ Advanced &amp; Recovery
+          </button>
+        </div>
       </nav>
+
+      {/* TAB: ROLES, POLICY ENGINE ACCESS & NOTIFICATIONS */}
+      {tab === "roles" && (
+        <RolesAndNotificationsPanel
+          contestSlug={contest.slug}
+          contestTitle={contest.title}
+          contestShortCode={contest.shortCode}
+          teamCount={teams.length}
+          contestantMemberCount={teams.reduce((sum, t) => sum + t.members.length, 0)}
+          showSubmissionDetails={contest.showSubmissionDetails}
+          initialStaff={initialStaff}
+          initialRolePolicy={initialRolePolicy}
+          globalPolicyRoles={globalPolicyRoles}
+          canManagePolicy={canManageJudgePolicy}
+          onOpenTeamsTab={() => setTab("teams")}
+        />
+      )}
 
       {/* TAB 1: OVERVIEW & LIVE OPS */}
       {tab === "overview" && (() => {

@@ -1,10 +1,18 @@
 import "server-only";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { db, icpcStaff, users } from "@/db";
+import { db, icpcStaff, userRoles, users } from "@/db";
 import { api as discordApi, COLOR, discordConfigured, getDiscordConfig, SITE } from "./discord";
+import { getIcpcRolePolicy } from "./icpc";
 import { formatDeskLabel, type DomjudgeOpsAlert } from "./icpc-ops-alerts";
+import {
+  globalCapabilitiesForStaffRoles,
+  resolveEventStaffRoles,
+  type IcpcNotificationEvent,
+  type IcpcStaffRole,
+} from "./icpc-roles";
 import { tryLock } from "./kv";
 import { notifyMany } from "./notify";
+import { getPolicySnapshot } from "./policy";
 
 const DISCORD_SNOWFLAKE_RE = /^\d{15,22}$/;
 
@@ -53,37 +61,80 @@ async function postIcpcOpsDiscordAlert(input: {
 
 /**
  * Resolve all active Arena user IDs who should receive live staff alerts for an ICPC contest:
- * per-contest `icpc_staff` matching `roles` plus global admins (excluding banned/ephemeral test users).
+ * per-contest `icpc_staff` matching `roles`, global Policy Engine role holders matching those roles,
+ * plus global admins when `includeGlobalAdmins` is true (excluding banned/ephemeral test users).
  */
 export async function getIcpcStaffRecipientIds(
   contestId: string,
-  roles: readonly ("admin" | "judge" | "balloon_runner")[],
+  roles: readonly IcpcStaffRole[],
+  opts?: { includeGlobalAdmins?: boolean },
 ): Promise<string[]> {
-  const [staffRows, adminRows] = await Promise.all([
-    roles.length > 0
+  if (roles.length === 0) return [];
+  const includeGlobalAdmins = opts?.includeGlobalAdmins ?? true;
+  const targetCaps = new Set<string>(globalCapabilitiesForStaffRoles(roles));
+  const snapshot = await getPolicySnapshot();
+  const matchingPolicyRoleSlugs = snapshot.roles
+    .filter((r) => {
+      if (r.isSuper) return includeGlobalAdmins && roles.includes("admin");
+      return r.capabilities.some((c) => c === "*" || targetCaps.has(c));
+    })
+    .map((r) => r.slug);
+
+  const [staffRows, policyRoleRows, adminRows] = await Promise.all([
+    db
+      .select({ userId: icpcStaff.userId })
+      .from(icpcStaff)
+      .innerJoin(users, eq(icpcStaff.userId, users.id))
+      .where(
+        and(
+          eq(icpcStaff.contestId, contestId),
+          inArray(icpcStaff.role, [...roles]),
+          eq(users.banned, false),
+          isNull(users.testExpiresAt),
+        ),
+      ),
+    matchingPolicyRoleSlugs.length > 0
       ? db
-          .select({ userId: icpcStaff.userId })
-          .from(icpcStaff)
-          .innerJoin(users, eq(icpcStaff.userId, users.id))
+          .select({ userId: userRoles.userId })
+          .from(userRoles)
+          .innerJoin(users, eq(userRoles.userId, users.id))
           .where(
             and(
-              eq(icpcStaff.contestId, contestId),
-              inArray(icpcStaff.role, [...roles]),
+              inArray(userRoles.roleSlug, matchingPolicyRoleSlugs),
               eq(users.banned, false),
               isNull(users.testExpiresAt),
             ),
           )
       : Promise.resolve([]),
-    db
-      .select({ id: users.id })
-      .from(users)
-      .where(and(eq(users.isAdmin, true), eq(users.banned, false), isNull(users.testExpiresAt))),
+    includeGlobalAdmins && roles.includes("admin")
+      ? db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.isAdmin, true), eq(users.banned, false), isNull(users.testExpiresAt)))
+      : Promise.resolve([]),
   ]);
 
   const ids = new Set<string>();
   for (const r of staffRows) ids.add(r.userId);
+  for (const r of policyRoleRows) ids.add(r.userId);
   for (const a of adminRows) ids.add(a.id);
   return [...ids];
+}
+
+/**
+ * Resolve all active Arena user IDs configured by the contest's role & notification policy
+ * to receive alerts for `event`.
+ */
+export async function getIcpcEventRecipientIds(
+  contestId: string,
+  event: IcpcNotificationEvent,
+): Promise<string[]> {
+  const rolePolicy = await getIcpcRolePolicy(contestId);
+  const targetRoles = resolveEventStaffRoles(event, rolePolicy);
+  if (targetRoles.length === 0) return [];
+  return getIcpcStaffRecipientIds(contestId, targetRoles, {
+    includeGlobalAdmins: rolePolicy.includeGlobalAdminsInNotifications,
+  });
 }
 
 /**
@@ -102,7 +153,7 @@ export async function notifyIcpcJudgesNewClarification(input: {
   text: string;
 }): Promise<void> {
   try {
-    const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge"]);
+    const recipientIds = await getIcpcEventRecipientIds(input.contestId, "clarifications");
     if (recipientIds.length === 0) return;
 
     const topic = input.problemLetter ? `Problem ${input.problemLetter}` : "General";
@@ -173,7 +224,7 @@ export async function notifyIcpcStaffDomjudgeAlert(input: {
   });
 
   try {
-    const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge"]);
+    const recipientIds = await getIcpcEventRecipientIds(input.contestId, "domjudge_alerts");
     if (recipientIds.length === 0) return;
 
     const primary = freshCritical[0];
@@ -197,7 +248,7 @@ export async function notifyIcpcStaffDomjudgeAlert(input: {
 }
 
 /**
- * Push + in-app notification to balloon runners, judges & admins when new unclaimed balloons enter the queue.
+ * Push + in-app notification to configured roles when new unclaimed balloons enter the queue.
  */
 export async function notifyIcpcRunnersNewBalloons(input: {
   contestId: string;
@@ -208,7 +259,7 @@ export async function notifyIcpcRunnersNewBalloons(input: {
 }): Promise<void> {
   if (input.addedCount <= 0) return;
   try {
-    const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge", "balloon_runner"]);
+    const recipientIds = await getIcpcEventRecipientIds(input.contestId, "balloons");
     if (recipientIds.length === 0) return;
 
     const title =
@@ -236,7 +287,7 @@ export async function notifyIcpcRunnersNewBalloons(input: {
 }
 
 /**
- * Push + in-app notification to contest judges & admins when a submission needs manual review
+ * Push + in-app notification to configured roles when a submission needs manual review
  * (hybrid `auto_manual` judging mode).
  */
 export async function notifyIcpcJudgesNewSubmissionReview(input: {
@@ -251,7 +302,7 @@ export async function notifyIcpcJudgesNewSubmissionReview(input: {
   language: string;
 }): Promise<void> {
   try {
-    const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge"]);
+    const recipientIds = await getIcpcEventRecipientIds(input.contestId, "submission_reviews");
     if (recipientIds.length === 0) return;
 
     const desk = formatDeskLabel(input.lab, input.seat);
@@ -275,7 +326,7 @@ export async function notifyIcpcJudgesNewSubmissionReview(input: {
 }
 
 /**
- * Push + in-app notification to contest judges, admins & runners when a team queues a new print job.
+ * Push + in-app notification to configured roles when a team queues a new print job.
  */
 export async function notifyIcpcStaffNewPrintJob(input: {
   contestId: string;
@@ -289,7 +340,7 @@ export async function notifyIcpcStaffNewPrintJob(input: {
   pages: number;
 }): Promise<void> {
   try {
-    const recipientIds = await getIcpcStaffRecipientIds(input.contestId, ["admin", "judge", "balloon_runner"]);
+    const recipientIds = await getIcpcEventRecipientIds(input.contestId, "print_jobs");
     if (recipientIds.length === 0) return;
 
     const desk = formatDeskLabel(input.lab, input.seat);

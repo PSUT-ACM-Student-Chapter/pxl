@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import {
   cancelPrintJobAction,
   claimPrintJobAction,
@@ -46,11 +47,13 @@ export function PrintQueueClient({
   currentUserId,
   canAdminStudio,
   canOverride,
+  pushPublicKey = null,
 }: {
   contest: { slug: string; title: string };
   currentUserId: string;
   canAdminStudio: boolean;
   canOverride: boolean;
+  pushPublicKey?: string | null;
 }) {
   const [jobs, setJobs] = useState<PrintJobItem[]>([]);
   const [labs, setLabs] = useState<string[]>([]);
@@ -262,6 +265,12 @@ export function PrintQueueClient({
             )}
           </nav>
         </header>
+
+        <IcpcNotificationPrompt
+          role="print_queue"
+          contestSlug={contest.slug}
+          pushPublicKey={pushPublicKey}
+        />
 
         {/* Summary KPI Strip */}
         <div className="grid grid-cols-3 gap-3 font-mono text-xs">

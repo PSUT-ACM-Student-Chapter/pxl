@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -26,6 +27,13 @@ import { extractStudentIdFromEmail } from "./form-schema";
 import { policyForUser } from "./policy";
 import type { ArenaCapability } from "./policy-catalog";
 import { normalizePasscodeInput, resolveIcpcContestStatus } from "./icpc-rules";
+import {
+  icpcRolePolicyKvKey,
+  parseIcpcRolePolicy,
+  resolveStaffCapabilities,
+  type IcpcContestRolePolicy,
+  type IcpcPolicyCapability,
+} from "./icpc-roles";
 import { extractStatementFromZip } from "./icpc-package";
 import { sanitizeIcpcProblemStatement, type IcpcProblemStatement } from "./icpc-statement";
 import {
@@ -34,6 +42,7 @@ import {
   ensureIcpcContestModeSession,
 } from "./ide-contest";
 import { normalizeIdeRestrictions } from "./ide-contest-rules";
+import { getKv, setKv } from "./kv";
 
 const scryptAsync = promisify(scryptCb);
 
@@ -139,6 +148,28 @@ export async function clearIcpcTeamSessionCookie(): Promise<void> {
 // Permissions (Policy Engine + Per-Contest Volunteer Staff)
 // ---------------------------------------------------------------------------
 
+export const getIcpcRolePolicy = cache(async (contestId: string): Promise<IcpcContestRolePolicy> => {
+  const raw = await getKv(icpcRolePolicyKvKey(contestId));
+  return parseIcpcRolePolicy(raw);
+});
+
+const getUserContestStaffRoles = cache(async (contestId: string, userId: string) => {
+  const rows = await db
+    .select({ role: icpcStaff.role })
+    .from(icpcStaff)
+    .where(and(eq(icpcStaff.contestId, contestId), eq(icpcStaff.userId, userId)));
+  return rows.map((r) => r.role);
+});
+
+export async function saveIcpcRolePolicy(
+  contestId: string,
+  policy: IcpcContestRolePolicy,
+): Promise<IcpcContestRolePolicy> {
+  const clean = parseIcpcRolePolicy(JSON.stringify(policy));
+  await setKv(icpcRolePolicyKvKey(contestId), JSON.stringify(clean));
+  return clean;
+}
+
 export async function hasAnyIcpcPermission(
   user: User | null | undefined,
   capabilities: readonly ArenaCapability[],
@@ -149,18 +180,12 @@ export async function hasAnyIcpcPermission(
   if (capabilities.some((cap) => policy.can(cap))) return true;
   if (!contestId) return false;
 
-  const staffRows = await db
-    .select({ role: icpcStaff.role })
-    .from(icpcStaff)
-    .where(and(eq(icpcStaff.contestId, contestId), eq(icpcStaff.userId, user.id)));
+  const staffRoles = await getUserContestStaffRoles(contestId, user.id);
+  if (staffRoles.length === 0) return false;
 
-  const roles = new Set(staffRows.map((r) => r.role));
-  if (roles.has("admin")) return true;
-  for (const cap of capabilities) {
-    if ((cap === "icpc.judge" || cap === "icpc.problems.edit") && roles.has("judge")) return true;
-    if (cap === "icpc.balloons.run" && (roles.has("balloon_runner") || roles.has("judge"))) return true;
-  }
-  return false;
+  const rolePolicy = await getIcpcRolePolicy(contestId);
+  const granted = resolveStaffCapabilities(staffRoles, rolePolicy);
+  return capabilities.some((cap) => granted.has(cap as IcpcPolicyCapability));
 }
 
 export async function hasIcpcPermission(

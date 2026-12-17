@@ -601,6 +601,7 @@ export function ResolverClient({
   const switchIncludeUnofficial = useCallback(
     (nextInc: boolean) => {
       setAutoPlay(false);
+      setDemoMode(false);
       setSlideOverlay(null);
       setIncludeUnofficial(nextInc);
       const { frozenRows } = buildStartRows(rawFrozenRows, rawFinalRows, {

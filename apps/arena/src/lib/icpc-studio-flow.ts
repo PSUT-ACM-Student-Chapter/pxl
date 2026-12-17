@@ -1,4 +1,4 @@
-export type StudioTab = "overview" | "problems" | "teams" | "ceremony" | "settings";
+export type StudioTab = "overview" | "problems" | "teams" | "roles" | "ceremony" | "settings";
 
 export type FlowPhaseId = "setup" | "problems" | "teams" | "live";
 
