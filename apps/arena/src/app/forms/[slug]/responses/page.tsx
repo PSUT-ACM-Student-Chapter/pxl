@@ -2,7 +2,16 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { dateTimeFmt } from "@/components/format";
 import { serverNow } from "@/lib/clock";
+import { emailConfigured } from "@/lib/email";
 import { computeFormAnalytics } from "@/lib/form-analytics";
+import {
+  buildAttendanceUserMaps,
+  buildCanonicalAttendanceEntries,
+  collectAttendanceLookupKeys,
+  precomputeAttendanceSchema,
+  resolveResponseAttendanceTargets,
+  type AttendanceStatus,
+} from "@/lib/form-attendance";
 import {
   mergeFormedTeamsIntoResponses,
   type LockedTeamBadgeMeta,
@@ -27,6 +36,7 @@ import {
   listFormTeams,
   listTeamSeekers,
   requireFormManager,
+  resolveUsersForFormAttendance,
 } from "@/lib/forms";
 import { getNotifyConfig } from "@/lib/notify";
 import { checkFeature } from "@/lib/policy";
@@ -34,6 +44,7 @@ import { isTeamStructuredForm } from "@/lib/form-auto-teams";
 import { countSyncedArenaTeamsForForm } from "@/lib/form-auto-teams-server";
 import { dayKey } from "@/lib/scoring";
 import { setFormStatusAction } from "../../actions";
+import type { AttendanceWorkspaceData, SerializedAttendanceRow } from "../../_components/AttendancePanel";
 import { ConfirmActionButton, CopyShareButton } from "../../_components/CopyShareButton";
 import { ResponsesView } from "../../_components/ResponsesView";
 import { SyncArenaTeamsBar } from "../../_components/SyncArenaTeamsBar";
@@ -73,7 +84,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
         ? listFormNudgeContext(form.id)
         : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),
       listFormTeams(form.id),
-      nudgesVisible ? getNotifyConfig() : Promise.resolve({ discordInviteUrl: null }),
+      getNotifyConfig(),
       teamsPolicy.visible ? countSyncedArenaTeamsForForm(form.id) : Promise.resolve(0),
       serverNow(),
     ]);
@@ -118,6 +129,9 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     userDiscordLinked: boolean;
     userKind: string | null;
     answers: typeof responses[number]["answers"];
+    attendanceStatus: AttendanceStatus | null;
+    attendanceDeclineScope: "team" | "member" | null;
+    attendanceNote: string | null;
     lockedTeam?: LockedTeamBadgeMeta;
   }> = responses.map((r) => ({
     id: r.id,
@@ -135,6 +149,9 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     userDiscordLinked: Boolean(r.userDiscordLinked),
     userKind: r.userKind,
     answers: r.answers,
+    attendanceStatus: r.attendanceStatus,
+    attendanceDeclineScope: r.attendanceDeclineScope ?? null,
+    attendanceNote: r.attendanceNote,
   }));
 
   // Reflect committee-formed & locked teams as canonical team rows in Summary, Table, and Individual views
@@ -158,6 +175,9 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       userDiscordLinked: lead?.userDiscordLinked ?? Boolean(team.membersSnapshot[0]?.discordId),
       userKind: lead?.userKind ?? null,
       answers,
+      attendanceStatus: lead?.attendanceStatus ?? null,
+      attendanceDeclineScope: lead?.attendanceDeclineScope ?? null,
+      attendanceNote: lead?.attendanceNote ?? null,
       lockedTeam: meta,
     }),
   );
@@ -315,6 +335,70 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       userEmail: e.userEmail,
     }));
 
+  // Resolve attendance confirmation recipients (form emails + Student ID lookups) in one indexed batched query
+  const precomputedAttSchema = precomputeAttendanceSchema(form.schema);
+  const { entries: canonicalAttendanceEntries, untrackedLockedTeamsCount } = buildCanonicalAttendanceEntries(
+    form.schema,
+    responses,
+    formedTeams,
+  );
+
+  const attendanceInputs = canonicalAttendanceEntries.map((e) => {
+    const enrich = analytics.byResponseId[e.leadRow.id];
+    return {
+      ...e,
+      input: {
+        ...e.input,
+        partySize: e.lockedTeamName ? e.input.partySize : (enrich?.partySize ?? e.input.partySize),
+        teamName: e.input.teamName ?? enrich?.teamName ?? null,
+      },
+    };
+  });
+
+  const attendanceLookupKeys = collectAttendanceLookupKeys(
+    form.schema,
+    attendanceInputs.map((a) => a.input),
+    precomputedAttSchema,
+  );
+  const attendanceMatchedUsers =
+    attendanceInputs.length > 0 ? await resolveUsersForFormAttendance(attendanceLookupKeys) : [];
+  const attendanceUserMaps = buildAttendanceUserMaps(attendanceMatchedUsers);
+
+  const attendanceRows: SerializedAttendanceRow[] = attendanceInputs.map(({ leadRow, lockedTeamName, input }) => {
+    const resolved = resolveResponseAttendanceTargets(form.schema, input, attendanceUserMaps, precomputedAttSchema);
+    return {
+      responseId: resolved.responseId,
+      displayLabel: resolved.displayLabel,
+      teamName: resolved.teamName,
+      partySize: resolved.partySize,
+      isTeam: resolved.isTeam,
+      lockedTeamName,
+      recipients: resolved.recipients,
+      unresolvedStudentIds: resolved.unresolvedStudentIds,
+      attendanceStatus: leadRow.attendanceStatus,
+      attendanceDeclineScope: leadRow.attendanceDeclineScope ?? null,
+      attendanceSentLabel: leadRow.attendanceSentAt ? dateTimeFmt.format(leadRow.attendanceSentAt) : null,
+      attendanceSentCount: leadRow.attendanceSentCount,
+      attendanceUpdatedLabel: leadRow.attendanceUpdatedAt ? dateTimeFmt.format(leadRow.attendanceUpdatedAt) : null,
+      attendanceActorEmail: leadRow.attendanceActorEmail,
+      attendanceActorName: leadRow.attendanceActorName,
+      attendanceNote: leadRow.attendanceNote,
+    };
+  });
+
+  const attendanceData: AttendanceWorkspaceData = {
+    rows: attendanceRows,
+    untrackedLockedTeamsCount,
+    replyToEmail: notifyCfg.replyToEmail ?? null,
+    emailConfigured: emailConfigured(),
+    emailChannelEnabled: notifyCfg.channels.email,
+    canConfigureSettings: actor.isAdmin || actor.isDeveloper,
+    readOnly: !formsPolicy.writable,
+    readOnlyMessage: !formsPolicy.writable
+      ? (formsPolicy.message || "Forms are currently in read-only mode by policy.")
+      : null,
+  };
+
   return (
     <div className="space-y-5">
       {/* Header Bar */}
@@ -387,6 +471,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
         analytics={analytics}
         engagements={serializedEngagements}
         teamSeekers={teamSeekers}
+        attendanceData={attendanceData}
         stats={{
           statusLabel: statusMeta.label,
           statusTone: statusMeta.tone,

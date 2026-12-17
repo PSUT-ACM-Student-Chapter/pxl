@@ -362,7 +362,16 @@ export async function listFormResponses(formId: string) {
       respondentName: formResponses.respondentName,
       respondentEmail: formResponses.respondentEmail,
       answers: formResponses.answers,
+      partySize: formResponses.partySize,
       submittedAt: formResponses.submittedAt,
+      attendanceStatus: formResponses.attendanceStatus,
+      attendanceDeclineScope: formResponses.attendanceDeclineScope,
+      attendanceSentAt: formResponses.attendanceSentAt,
+      attendanceSentCount: formResponses.attendanceSentCount,
+      attendanceUpdatedAt: formResponses.attendanceUpdatedAt,
+      attendanceActorEmail: formResponses.attendanceActorEmail,
+      attendanceActorName: formResponses.attendanceActorName,
+      attendanceNote: formResponses.attendanceNote,
       userHandle: users.cfHandle,
       userName: users.name,
       userEmail: users.email,
@@ -375,6 +384,7 @@ export async function listFormResponses(formId: string) {
       userLastSolvedAt: users.lastSolvedAt,
       userDiscordLinked: sql<boolean>`${users.discordId} is not null`,
       userKind: users.kind,
+      userTestExpiresAt: users.testExpiresAt,
     })
     .from(formResponses)
     .leftJoin(users, eq(users.id, formResponses.userId))
@@ -1091,4 +1101,169 @@ export async function activeFormBanner(
     blurb,
   };
 }
+
+/**
+ * Resolve Arena users in a single indexed batched query for attendance email lookup,
+ * matching by `users.id`, `users.email`, and `users.studentId` (using B-tree indexes).
+ * Only if some student IDs remain unmatched does it check legacy accounts with `student_id IS NULL`.
+ */
+export async function resolveUsersForFormAttendance(keys: {
+  emails: string[];
+  studentIds: string[];
+  userIds: string[];
+}) {
+  const preds = [];
+  if (keys.userIds.length > 0) preds.push(inArray(users.id, keys.userIds));
+  if (keys.emails.length > 0) preds.push(inArray(users.email, keys.emails));
+  if (keys.studentIds.length > 0) preds.push(inArray(users.studentId, keys.studentIds));
+  if (preds.length === 0) return [];
+
+  const matched = await db
+    .select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      studentId: users.studentId,
+      banned: users.banned,
+    })
+    .from(users)
+    .where(and(isNull(users.testExpiresAt), or(...preds)));
+
+  if (keys.studentIds.length > 0) {
+    const foundSids = new Set<string>();
+    for (const u of matched) {
+      if (u.studentId) foundSids.add(u.studentId);
+      const fromEmail = extractStudentIdFromEmail(u.email);
+      if (fromEmail) foundSids.add(fromEmail);
+    }
+    const missingSids = keys.studentIds.filter((s) => !foundSids.has(s));
+    if (missingSids.length > 0) {
+      const missingSet = new Set(missingSids);
+      const legacyCandidates = await db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          studentId: users.studentId,
+          banned: users.banned,
+        })
+        .from(users)
+        .where(and(isNull(users.testExpiresAt), isNull(users.studentId), sql`${users.email} like '%@std.psut.edu.jo'`));
+
+      const seenIds = new Set(matched.map((u) => u.id));
+      for (const u of legacyCandidates) {
+        if (seenIds.has(u.id)) continue;
+        const sid = extractStudentIdFromEmail(u.email);
+        if (sid && missingSet.has(sid)) {
+          matched.push(u);
+          seenIds.add(u.id);
+        }
+      }
+    }
+  }
+
+  return matched;
+}
+
+/**
+ * Find the official committee-formed locked team for a response (matching by `userId`,
+ * or falling back to `respondentEmail` / embedded student ID for guest responses).
+ */
+export async function findLockedTeamForResponse(
+  formId: string,
+  userId: string | null,
+  respondentEmail: string | null,
+) {
+  if (userId) {
+    const assigned = await getUserAssignedFormTeam(formId, userId);
+    if (assigned) return assigned;
+  }
+  const cleanEmail = respondentEmail?.trim().toLowerCase() || null;
+  const sid = cleanEmail ? extractStudentIdFromEmail(cleanEmail) : null;
+  if (!cleanEmail && !sid) return null;
+
+  const teamsList = await listFormTeams(formId);
+  return (
+    teamsList.find((t) =>
+      t.membersSnapshot.some(
+        (m) =>
+          (cleanEmail && m.email?.trim().toLowerCase() === cleanEmail) ||
+          (sid && m.studentId?.trim() === sid),
+      ),
+    ) ?? null
+  );
+}
+
+/**
+ * Return all `form_responses.id` values that should be updated together when attendance
+ * changes for `responseId` (always includes `responseId`, plus any sibling responses
+ * belonging to members of the same committee-formed locked team).
+ */
+export async function resolveLockedTeamSiblingResponseIds(
+  formId: string,
+  responseId: string,
+  userId: string | null,
+  respondentEmail?: string | null,
+): Promise<string[]> {
+  const targetIds = new Set<string>([responseId]);
+
+  let teamId: string | null = null;
+  if (userId) {
+    const [membership] = await db
+      .select({ teamId: formTeamMembers.teamId })
+      .from(formTeamMembers)
+      .where(and(eq(formTeamMembers.formId, formId), eq(formTeamMembers.userId, userId)))
+      .limit(1);
+    teamId = membership?.teamId ?? null;
+  }
+
+  if (!teamId && respondentEmail) {
+    const locked = await findLockedTeamForResponse(formId, null, respondentEmail);
+    teamId = locked?.id ?? null;
+  }
+
+  if (teamId) {
+    const siblingResponses = await db
+      .select({ id: formResponses.id })
+      .from(formTeamMembers)
+      .innerJoin(
+        formResponses,
+        and(eq(formResponses.formId, formId), eq(formResponses.userId, formTeamMembers.userId)),
+      )
+      .where(eq(formTeamMembers.teamId, teamId));
+    for (const s of siblingResponses) targetIds.add(s.id);
+  }
+
+  return [...targetIds];
+}
+
+/** Fetch a single form response (with basic user info) for the public attendance confirmation page. */
+export async function getFormResponseForAttendance(formId: string, responseId: string) {
+  const [row] = await db
+    .select({
+      id: formResponses.id,
+      formId: formResponses.formId,
+      userId: formResponses.userId,
+      respondentName: formResponses.respondentName,
+      respondentEmail: formResponses.respondentEmail,
+      answers: formResponses.answers,
+      partySize: formResponses.partySize,
+      submittedAt: formResponses.submittedAt,
+      attendanceStatus: formResponses.attendanceStatus,
+      attendanceDeclineScope: formResponses.attendanceDeclineScope,
+      attendanceSentAt: formResponses.attendanceSentAt,
+      attendanceUpdatedAt: formResponses.attendanceUpdatedAt,
+      attendanceActorEmail: formResponses.attendanceActorEmail,
+      attendanceActorName: formResponses.attendanceActorName,
+      attendanceNote: formResponses.attendanceNote,
+      userName: users.name,
+      userEmail: users.email,
+    })
+    .from(formResponses)
+    .leftJoin(users, eq(users.id, formResponses.userId))
+    .where(and(eq(formResponses.formId, formId), eq(formResponses.id, responseId)))
+    .limit(1);
+  return row ?? null;
+}
+
 

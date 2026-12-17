@@ -21,8 +21,10 @@ import {
   type FormSchema,
   type TeamSeeker,
 } from "@/lib/form-schema";
+import { attendanceStatusBadge, type AttendanceStatus } from "@/lib/form-attendance";
 import { adminBulkDeleteResponsesAction, deleteResponseAction } from "../actions";
 import { AddResponsesModal } from "./AddResponsesModal";
+import { AttendancePanel, type AttendanceWorkspaceData } from "./AttendancePanel";
 import { BulkEditModal } from "./BulkEditModal";
 import { ConnectNudgePanel, type SerializedFormNudge, type SerializedFormTeam } from "./ConnectNudgePanel";
 import { ConfirmActionButton } from "./CopyShareButton";
@@ -46,6 +48,9 @@ export type SerializedResponse = {
   userDiscordLinked?: boolean | null;
   userKind?: string | null;
   answers: FormAnswers;
+  attendanceStatus?: AttendanceStatus | null;
+  attendanceDeclineScope?: "team" | "member" | null;
+  attendanceNote?: string | null;
   lockedTeam?: LockedTeamBadgeMeta;
 };
 
@@ -126,6 +131,7 @@ export function ResponsesView({
   analytics,
   engagements = [],
   teamSeekers = [],
+  attendanceData,
   stats,
   nudgeData,
 }: {
@@ -139,10 +145,12 @@ export function ResponsesView({
   analytics: FormRegistrationAnalytics;
   engagements?: SerializedEngagement[];
   teamSeekers?: TeamSeeker[];
+  attendanceData?: AttendanceWorkspaceData;
   stats: ResponseDashboardStats;
   nudgeData: NudgeWorkspaceData;
 }) {
-  const [tab, setTab] = useState<"summary" | "table" | "individual" | "activity" | "nudge">("summary");
+  const [tab, setTab] = useState<"summary" | "table" | "individual" | "attendance" | "activity" | "nudge">("summary");
+  const [attendanceInitScope, setAttendanceInitScope] = useState<"not_sent" | "pending" | "all" | "selected" | undefined>(undefined);
   const [nudgeFocusUserId, setNudgeFocusUserId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [partyFilter, setPartyFilter] = useState<PartyFilter>("all");
@@ -197,6 +205,17 @@ export function ResponsesView({
     () => new Set(analytics.conflictResponseIds),
     [analytics.conflictResponseIds],
   );
+
+  const attendanceTabLabel = useMemo(() => {
+    if (!attendanceData) return "✓ ATTENDANCE";
+    let confirmed = 0;
+    let tracked = false;
+    for (const r of attendanceData.rows) {
+      if (r.attendanceStatus === "confirmed") confirmed++;
+      if (r.attendanceStatus !== null) tracked = true;
+    }
+    return tracked ? `✓ ATTENDANCE (${confirmed}/${attendanceData.rows.length})` : "✓ ATTENDANCE";
+  }, [attendanceData]);
 
   const eligibleNudgeUserIds = useMemo(() => {
     const hasTeamForm = formHasTeamStructure(schema) || analytics.hasTeamStructure;
@@ -320,6 +339,9 @@ export function ResponsesView({
           accountName: r.accountName,
           accountEmail: r.accountEmail,
           answers: r.answers,
+          attendanceStatus: r.attendanceStatus ?? null,
+          attendanceDeclineScope: r.attendanceDeclineScope ?? null,
+          attendanceNote: r.attendanceNote ?? null,
         })),
         ",",
       );
@@ -1002,6 +1024,9 @@ export function ResponsesView({
                     ["summary", "▤ SUMMARY"],
                     ["table", `⊞ TABLE (${filtered.length})`],
                     ["individual", `≡ INDIVIDUAL (${filtered.length})`],
+                    ...(attendanceData
+                      ? ([["attendance", attendanceTabLabel]] as const)
+                      : []),
                     ...(nudgeData.visible
                       ? ([
                           [
@@ -1020,7 +1045,10 @@ export function ResponsesView({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setTab(id)}
+                    onClick={() => {
+                      if (id !== "attendance") setAttendanceInitScope(undefined);
+                      setTab(id);
+                    }}
                     aria-pressed={tab === id}
                     className={`cursor-pointer border-2 border-line px-3.5 py-2 font-pixel text-[9px] transition-all ${
                       tab === id
@@ -1295,6 +1323,7 @@ export function ResponsesView({
               });
             }
 
+            const showAttendanceCol = responses.some((row) => row.attendanceStatus != null);
             return (
               <div className="space-y-2.5">
                 {activeSelectedIds.length > 0 && (
@@ -1321,6 +1350,19 @@ export function ResponsesView({
                             className="chip !min-h-7 text-xs"
                           >
                             ✎ BULK EDIT
+                          </button>
+                        )}
+                        {attendanceData && (
+                          <button
+                            type="button"
+                            disabled={bulkPending}
+                            onClick={() => {
+                              setAttendanceInitScope("selected");
+                              setTab("attendance");
+                            }}
+                            className="chip !min-h-7 text-xs"
+                          >
+                            ✉ SEND ATTENDANCE
                           </button>
                         )}
                         <button
@@ -1386,6 +1428,9 @@ export function ResponsesView({
                           <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">ACCOUNT</th>
                           {analytics.hasTeamStructure && (
                             <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">SIZE</th>
+                          )}
+                          {showAttendanceCol && (
+                            <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">ATTENDANCE</th>
                           )}
                           {questions.map((q) => (
                             <th key={q.id} className="min-w-36 px-3 py-2.5 font-pixel text-[8px]">
@@ -1483,6 +1528,25 @@ export function ResponsesView({
                                   >
                                     {size === 1 ? "SOLO" : `TEAM ×${size}`}
                                   </span>
+                                </td>
+                              )}
+                              {showAttendanceCol && (
+                                <td className="whitespace-nowrap px-3 py-2">
+                                  {(() => {
+                                    const badge = attendanceStatusBadge(r.attendanceStatus);
+                                    return (
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        <span className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${badge.cls}`}>
+                                          {r.attendanceStatus ? badge.label : "—"}
+                                        </span>
+                                        {r.attendanceDeclineScope === "member" && (
+                                          <span className="inline-block bg-amber px-1.5 py-0.5 font-pixel text-[7px] uppercase text-console">
+                                            ⚠ 1 MEMBER OUT
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                               )}
                               {questions.map((q) => (
@@ -1697,6 +1761,17 @@ export function ResponsesView({
                 })()
               )}
             </div>
+          )}
+
+          {/* ATTENDANCE CONFIRMATION VIEW */}
+          {attendanceData && tab === "attendance" && (
+            <AttendancePanel
+              formId={formId}
+              hasTeamStructure={analytics.hasTeamStructure}
+              data={attendanceData}
+              selectedResponseIds={activeSelectedIds}
+              initialScope={attendanceInitScope}
+            />
           )}
 
           {/* CONNECT & TEAMS / NUDGE VIEW */}
