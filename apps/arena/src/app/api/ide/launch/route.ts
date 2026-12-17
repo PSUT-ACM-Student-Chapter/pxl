@@ -54,6 +54,8 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const code = url.searchParams.get("code")?.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) ?? "";
   const icpcSlug = url.searchParams.get("icpc")?.trim().toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 64) ?? "";
+  const icpcProblem =
+    url.searchParams.get("problem")?.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) ?? "";
   const room = normalizeIdeRoomId(url.searchParams.get("room"));
   const returnOrigin = resolveIdeOrigin(url.searchParams.get("return_to"));
   const targetOrigin = returnOrigin ?? IDE_URL;
@@ -99,6 +101,7 @@ export async function GET(request: Request) {
           `icpc-token=${encodeURIComponent(icpcToken)}`,
           arenaFlag,
         ];
+        if (icpcProblem) hashParts.push(`icpc-problem=${encodeURIComponent(icpcProblem)}`);
         if (contestModeCode) hashParts.push(`contest=${encodeURIComponent(contestModeCode)}`);
         return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
       }
@@ -137,6 +140,7 @@ export async function GET(request: Request) {
           `arena-auth=${encodeURIComponent(mintIdeToken(user))}`,
           arenaFlag,
         ];
+        if (icpcProblem) hashParts.push(`icpc-problem=${encodeURIComponent(icpcProblem)}`);
         if (contestModeCode && !isStaff) hashParts.push(`contest=${encodeURIComponent(contestModeCode)}`);
         return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
       }

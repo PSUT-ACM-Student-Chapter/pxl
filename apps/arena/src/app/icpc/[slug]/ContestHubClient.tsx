@@ -250,7 +250,7 @@ function ProblemActionButtons({
           </button>
         ) : (
           <a
-            href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}`}
+            href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}&problem=${encodeURIComponent(problem.letter)}`}
             target="_blank"
             rel="noreferrer"
             onClick={(e) => e.stopPropagation()}
@@ -396,7 +396,6 @@ export function ContestHubClient({
   const [toasts, setToasts] = useState<HubToastEvent[]>([]);
   const [unreadClars, setUnreadClars] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">("unsupported");
   const soundEnabledRef = useRef(true);
   const knownVerdictsRef = useRef<Map<string, string> | null>(null);
   const knownSolvedRef = useRef<Set<string>>(new Set());
@@ -438,9 +437,6 @@ export function ContestHubClient({
         setProbSort(parseProblemSort(localStorage.getItem(HUB_PROB_SORT_KEY)));
       } catch {
         // ignore storage errors
-      }
-      if (typeof Notification !== "undefined") {
-        setNotifPerm(Notification.permission);
       }
     }, 0);
     return () => {
@@ -603,6 +599,11 @@ export function ContestHubClient({
   const effectiveSubProbId = subProbId || problems[0]?.id || "";
   const [subLang, setSubLang] = useState<"cpp" | "java" | "python">("cpp");
   const [subMode, setSubMode] = useState<"upload" | "paste">("upload");
+  const [sampleCopyState, setSampleCopyState] = useState<{ key: string; ok: boolean } | null>(null);
+  const sampleCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (sampleCopyTimerRef.current !== null) clearTimeout(sampleCopyTimerRef.current);
+  }, []);
   const [subCode, setSubCode] = useState("");
   const [subFileName, setSubFileName] = useState<string | null>(null);
   const [subFileSize, setSubFileSize] = useState<number | null>(null);
@@ -1335,7 +1336,7 @@ export function ContestHubClient({
               </button>
             ) : (
               <a
-                href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}`}
+                href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}&problem=${encodeURIComponent(activeReaderProb.letter)}`}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110"
@@ -1494,48 +1495,73 @@ export function ContestHubClient({
             Sample Testcases ({activeReaderProb.samples.length})
           </h4>
           <div className="space-y-3">
-            {activeReaderProb.samples.map((sample, idx) => (
-              <div key={sample.name || idx} className="grid gap-3 md:grid-cols-2">
-                <div className="border-2 border-line/40 bg-surface">
-                  <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
-                    <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
-                      Sample Input {idx + 1}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(sample.input);
-                      }}
-                      className="font-mono text-[10px] font-bold text-acm-dark hover:underline"
-                    >
-                      COPY
-                    </button>
+            {(() => {
+              const copySample = (key: string, text: string) => {
+                if (sampleCopyTimerRef.current !== null) clearTimeout(sampleCopyTimerRef.current);
+                const finish = (ok: boolean) => {
+                  setSampleCopyState({ key, ok });
+                  sampleCopyTimerRef.current = setTimeout(() => {
+                    sampleCopyTimerRef.current = null;
+                    setSampleCopyState((cur) => (cur?.key === key ? null : cur));
+                  }, ok ? 1500 : 2000);
+                };
+                if (!navigator.clipboard?.writeText) {
+                  finish(false);
+                  return;
+                }
+                void navigator.clipboard.writeText(text).then(() => finish(true), () => finish(false));
+              };
+              return activeReaderProb.samples.map((sample, idx) => {
+                const inKey = `${activeReaderProb.id}:in:${idx}`;
+                const outKey = `${activeReaderProb.id}:out:${idx}`;
+                const inStatus = sampleCopyState?.key === inKey ? sampleCopyState : null;
+                const outStatus = sampleCopyState?.key === outKey ? sampleCopyState : null;
+                return (
+                  <div key={sample.name || idx} className="grid gap-3 md:grid-cols-2">
+                    <div className="border-2 border-line/40 bg-surface">
+                      <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
+                        <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
+                          Sample Input {idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Copy Sample Input ${idx + 1}`}
+                          onClick={() => copySample(inKey, sample.input)}
+                          className={`font-mono text-[10px] font-bold hover:underline ${
+                            inStatus && !inStatus.ok ? "text-rose-800 dark:text-rose-200" : "text-acm-dark"
+                          }`}
+                        >
+                          {inStatus ? (inStatus.ok ? "✓ COPIED" : "✕ FAILED") : "COPY"}
+                        </button>
+                      </div>
+                      <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
+                        {sample.input || "(empty)"}
+                      </pre>
+                    </div>
+                    <div className="border-2 border-line/40 bg-surface">
+                      <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
+                        <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
+                          Sample Output {idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Copy Sample Output ${idx + 1}`}
+                          onClick={() => copySample(outKey, sample.output)}
+                          className={`font-mono text-[10px] font-bold hover:underline ${
+                            outStatus && !outStatus.ok ? "text-rose-800 dark:text-rose-200" : "text-acm-dark"
+                          }`}
+                        >
+                          {outStatus ? (outStatus.ok ? "✓ COPIED" : "✕ FAILED") : "COPY"}
+                        </button>
+                      </div>
+                      <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
+                        {sample.output || "(empty)"}
+                      </pre>
+                    </div>
                   </div>
-                  <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
-                    {sample.input || "(empty)"}
-                  </pre>
-                </div>
-                <div className="border-2 border-line/40 bg-surface">
-                  <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
-                    <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
-                      Sample Output {idx + 1}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(sample.output);
-                      }}
-                      className="font-mono text-[10px] font-bold text-acm-dark hover:underline"
-                    >
-                      COPY
-                    </button>
-                  </div>
-                  <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
-                    {sample.output || "(empty)"}
-                  </pre>
-                </div>
-              </div>
-            ))}
+                );
+              });
+            })()}
           </div>
         </div>
       )}
@@ -1648,7 +1674,7 @@ export function ContestHubClient({
                 </div>
                 <p className="mt-1.5 font-mono text-xs text-paper/90 leading-snug">{t.body}</p>
                 {canOpenClarToast && (
-                  <p className="mt-1.5 font-mono text-[10px] font-semibold text-amber">
+                  <p className="mt-1.5 font-mono text-[10px] font-semibold text-amber-300">
                     {effectiveTab === "clarifications"
                       ? "Stays until dismissed"
                       : "Click to open clarifications · stays until dismissed"}
@@ -1723,7 +1749,6 @@ export function ContestHubClient({
           contestSlug={slug}
           pushPublicKey={pushPublicKey}
           canSubscribePush={isSignedInUser}
-          onPermissionGranted={() => setNotifPerm("granted")}
         />
       )}
 
@@ -1782,49 +1807,30 @@ export function ContestHubClient({
             />
           )}
           {(isStaff || contestantAlertsEnabled) && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !soundEnabled;
-                  soundEnabledRef.current = next;
-                  setSoundEnabled(next);
-                  if (next) playHubChime("test");
-                  try {
-                    localStorage.setItem(HUB_SOUND_KEY, next ? "1" : "0");
-                  } catch {
-                    // ignore
-                  }
-                }}
-                title={
-                  soundEnabled
-                    ? "Mute sound chimes (visual alerts stay on)"
-                    : "Enable sound chimes (visual alerts always on)"
+            <button
+              type="button"
+              onClick={() => {
+                const next = !soundEnabled;
+                soundEnabledRef.current = next;
+                setSoundEnabled(next);
+                if (next) playHubChime("test");
+                try {
+                  localStorage.setItem(HUB_SOUND_KEY, next ? "1" : "0");
+                } catch {
+                  // ignore
                 }
-                className="btn btn-ghost text-xs px-2"
-              >
-                {soundEnabled ? "🔊" : "🔇"}
-              </button>
-              {notifPerm !== "unsupported" && notifPerm !== "denied" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (notifPerm === "default" && typeof Notification !== "undefined") {
-                      try {
-                        void Promise.resolve(Notification.requestPermission())
-                          .then((p) => setNotifPerm(p))
-                          .catch(() => {});
-                      } catch {
-                        // ignore
-                      }
-                    }
-                  }}
-                  className={`btn text-xs ${notifPerm === "granted" ? "btn-primary" : "btn-ghost"}`}
-                >
-                  {notifPerm === "granted" ? "🔔 ALERTS ON" : "🔔 ENABLE ALERTS"}
-                </button>
-              )}
-            </>
+              }}
+              aria-label={soundEnabled ? "Mute sound chimes" : "Enable sound chimes"}
+              aria-pressed={soundEnabled}
+              title={
+                soundEnabled
+                  ? "Mute sound chimes (visual alerts stay on)"
+                  : "Enable sound chimes (visual alerts always on)"
+              }
+              className="btn btn-ghost text-xs px-2"
+            >
+              {soundEnabled ? "🔊" : "🔇"}
+            </button>
           )}
         </div>
       </div>
@@ -2898,7 +2904,7 @@ export function ContestHubClient({
                 </button>
               ) : confirmResubmit && activeProb && problemVerdicts[activeProb.id] === "AC" ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs font-bold text-amber">
+                  <span className="font-mono text-xs font-bold text-amber-900 dark:text-amber-200">
                     Submit to already-solved Problem {activeProb.letter}?
                   </span>
                   <button
@@ -2910,7 +2916,12 @@ export function ContestHubClient({
                   </button>
                   <button
                     type="button"
-                    disabled={submitting || !effectiveSubProbId || !subCode.trim()}
+                    disabled={
+                      submitting ||
+                      !effectiveSubProbId ||
+                      !subCode.trim() ||
+                      (subMode === "upload" && !subFileName)
+                    }
                     onClick={() => {
                       setConfirmResubmit(false);
                       void handleOpenIdeSubmit();
@@ -2923,7 +2934,12 @@ export function ContestHubClient({
               ) : (
                 <button
                   type="button"
-                  disabled={submitting || !effectiveSubProbId || !subCode.trim()}
+                  disabled={
+                    submitting ||
+                    !effectiveSubProbId ||
+                    !subCode.trim() ||
+                    (subMode === "upload" && !subFileName)
+                  }
                   onClick={() => {
                     if (activeProb && problemVerdicts[activeProb.id] === "AC") {
                       setConfirmResubmit(true);

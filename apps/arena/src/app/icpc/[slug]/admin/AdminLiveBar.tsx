@@ -91,7 +91,17 @@ export function AdminLiveBar({
   }, [live]);
   const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
   const [lockdownSaving, setLockdownSaving] = useState(false);
+  const [confirmLockdown, setConfirmLockdown] = useState(false);
   const [lockdownError, setLockdownError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirmLockdown) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !lockdownSaving) setConfirmLockdown(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmLockdown, lockdownSaving]);
   const [showPush, setShowPush] = useState(false);
   const [showHealth, setShowHealth] = useState(false);
   const [healthReport, setHealthReport] = useState<IcpcHealthReport | null>(null);
@@ -331,7 +341,7 @@ export function AdminLiveBar({
           <span
             className={`border px-1.5 py-0.5 text-[10px] font-bold ${
               domjudgeDown || pressure === "critical"
-                ? "border-signal bg-signal/15 text-signal animate-pulse"
+                ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200 animate-pulse motion-reduce:animate-none"
                 : pressure === "tight"
                   ? "border-amber bg-amber/20 text-ink"
                   : "border-acm/60 bg-acm/10 text-acm-dark"
@@ -349,7 +359,7 @@ export function AdminLiveBar({
             <button
               type="button"
               onClick={() => setShowJudgeRequests((v) => !v)}
-              className="border-2 border-amber-500 bg-amber-500/20 px-2 py-0.5 font-bold text-amber-950 dark:text-amber-200 animate-pulse hover:bg-amber-500/30"
+              className="border-2 border-amber-500 bg-amber-500/20 px-2 py-0.5 font-bold text-amber-950 dark:text-amber-200 animate-pulse motion-reduce:animate-none hover:bg-amber-500/30"
             >
               ⚖️ JUDGES: {pendingJudgeReqs.length} waiting
             </button>
@@ -358,7 +368,7 @@ export function AdminLiveBar({
             href={`/icpc/${slug}/judge`}
             className={`border px-2 py-0.5 font-bold ${
               unclaimedClars > 0
-                ? "border-amber bg-amber/20 text-ink animate-pulse"
+                ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
                 : "border-line/30 bg-surface text-ink/80 hover:border-line"
             }`}
           >
@@ -368,7 +378,7 @@ export function AdminLiveBar({
             href={`/icpc/${slug}/balloons`}
             className={`border px-2 py-0.5 font-bold ${
               unclaimedBalloons > 0
-                ? "border-amber bg-amber/20 text-ink animate-pulse"
+                ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
                 : "border-line/30 bg-surface text-ink/80 hover:border-line"
             }`}
           >
@@ -377,7 +387,7 @@ export function AdminLiveBar({
           <span
             className={`border px-2 py-0.5 ${
               live !== null && activeHosts === 0
-                ? "border-signal bg-signal/15 text-signal font-bold"
+                ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200 font-bold"
                 : totalHosts > 1 && activeHosts < totalHosts
                   ? "border-amber bg-amber/15 text-ink font-bold"
                   : "border-line/30 bg-surface text-ink/80"
@@ -388,7 +398,7 @@ export function AdminLiveBar({
           <span
             className={`border px-2 py-0.5 ${
               pendingSubs >= 20 || oldestPendingSec >= 60
-                ? "border-signal bg-signal/15 text-signal font-bold animate-pulse"
+                ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200 font-bold animate-pulse motion-reduce:animate-none"
                 : pendingSubs >= 8 || oldestPendingSec >= 20
                   ? "border-amber bg-amber/15 text-ink font-bold"
                   : "border-line/30 bg-surface text-ink/80"
@@ -404,38 +414,62 @@ export function AdminLiveBar({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {canGlobalManage && (
-            <button
-              type="button"
-              disabled={lockdownSaving}
-              onClick={async () => {
-                setLockdownSaving(true);
-                setLockdownError(null);
-                try {
-                  const res = await toggleContestLockdownAction(slug, !lockdownOn);
-                  if (res.ok && res.data) {
-                    setLockdownOn(res.data.enabled);
-                  } else if (!res.ok) {
-                    setLockdownError(res.error);
-                  }
-                } catch {
-                  setLockdownError("Network error updating Contest Lockdown.");
-                } finally {
-                  setLockdownSaving(false);
-                }
-              }}
-              title="Disable all non-contest website features (including cats, holiday effects, tours, and extra nav) across Arena & IDE during contests"
-              className={`border px-2.5 py-0.5 font-bold transition-colors disabled:opacity-50 ${
-                lockdownOn
-                  ? "border-amber bg-amber text-console"
-                  : "border-line/40 bg-surface text-ink/80 hover:border-line"
-              }`}
-            >
-              {lockdownSaving ? "SAVING…" : lockdownOn ? "🔒 LOCKDOWN: ON" : "🔓 LOCKDOWN: OFF"}
-            </button>
-          )}
+          {canGlobalManage &&
+            (confirmLockdown ? (
+              <div className="inline-flex flex-wrap items-center gap-1 border-2 border-amber-600 bg-amber-500/20 px-2 py-0.5">
+                <span className="text-[11px] font-bold text-amber-950 dark:text-amber-200">
+                  {lockdownOn ? "Disable site-wide lockdown?" : "Enable site-wide lockdown?"}
+                </span>
+                <button
+                  type="button"
+                  disabled={lockdownSaving}
+                  onClick={async () => {
+                    setLockdownSaving(true);
+                    setLockdownError(null);
+                    try {
+                      const res = await toggleContestLockdownAction(slug, !lockdownOn);
+                      if (res.ok && res.data) {
+                        setLockdownOn(res.data.enabled);
+                        setConfirmLockdown(false);
+                      } else if (!res.ok) {
+                        setLockdownError(res.error);
+                      }
+                    } catch {
+                      setLockdownError("Network error updating Contest Lockdown.");
+                    } finally {
+                      setLockdownSaving(false);
+                    }
+                  }}
+                  className="border border-line bg-signal px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {lockdownSaving ? "SAVING…" : "CONFIRM"}
+                </button>
+                <button
+                  type="button"
+                  disabled={lockdownSaving}
+                  onClick={() => setConfirmLockdown(false)}
+                  className="border border-line/40 bg-surface px-1.5 py-0.5 text-ink/80 hover:border-line"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={lockdownSaving}
+                onClick={() => setConfirmLockdown(true)}
+                title="Disable all non-contest website features (including cats, holiday effects, tours, and extra nav) across Arena & IDE during contests"
+                className={`border px-2.5 py-0.5 font-bold transition-colors disabled:opacity-50 ${
+                  lockdownOn
+                    ? "border-amber-600 bg-amber-500 text-slate-950"
+                    : "border-line/40 bg-surface text-ink/80 hover:border-line"
+                }`}
+              >
+                {lockdownOn ? "🔒 LOCKDOWN: ON" : "🔓 LOCKDOWN: OFF"}
+              </button>
+            ))}
           {lockdownError && (
-            <span className="border border-signal bg-signal/15 px-2 py-0.5 text-[11px] font-bold text-signal">
+            <span className="border border-signal bg-signal/15 px-2 py-0.5 text-[11px] font-bold text-rose-800 dark:text-rose-200">
               {lockdownError}
             </span>
           )}

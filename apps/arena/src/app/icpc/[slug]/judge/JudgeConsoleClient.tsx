@@ -1510,7 +1510,7 @@ export function JudgeConsoleClient({
                   >
                     <span>Balloons</span>
                     {unclaimedBalloons > 0 && (
-                      <span className="font-bold text-amber">{unclaimedBalloons}</span>
+                      <span className="font-bold text-amber-900 dark:text-amber-200">{unclaimedBalloons}</span>
                     )}
                   </Link>
                 )}
@@ -2572,7 +2572,7 @@ export function JudgeConsoleClient({
       {pendingBroadcastConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
           <div className="w-full max-w-md border-2 border-amber bg-surface p-5 shadow-pixel space-y-3">
-            <p className="font-mono text-xs font-bold uppercase text-amber">
+            <p className="font-mono text-xs font-bold uppercase text-amber-900 dark:text-amber-200">
               {pendingBroadcastConfirm.mode === "promote"
                 ? "Confirm Pinned Announcement + Broadcast"
                 : `Confirm Broadcast to All ${teams.length} Teams`}

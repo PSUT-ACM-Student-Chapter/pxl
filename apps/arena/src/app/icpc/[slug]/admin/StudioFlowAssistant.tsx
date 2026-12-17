@@ -241,7 +241,7 @@ export function StudioFlowAssistant({
   return (
     <section
       aria-label="Contest Flow Assistant"
-      className="border-2 border-line bg-panel shadow-hard"
+      className="border-2 border-line bg-panel shadow-pixel"
     >
       {/* Top Always-Visible Summary & Mode Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/30 bg-surface px-4 py-3">
@@ -261,8 +261,8 @@ export function StudioFlowAssistant({
                 report.launchBlockers.length > 0
                   ? "border-signal bg-signal text-white"
                   : report.launchWarnings.length > 0
-                    ? "border-amber bg-amber/20 text-ink"
-                    : "border-acm/60 bg-phosphor text-ink"
+                    ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
+                    : "border-emerald-800 bg-emerald-700 text-white"
               }`}
             >
               {report.launchBlockers.length > 0

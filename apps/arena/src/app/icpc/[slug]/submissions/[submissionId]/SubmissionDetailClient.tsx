@@ -34,10 +34,18 @@ function formatMemory(kb: number | null): string {
   return `${kb} KB`;
 }
 
+const PENDING_VERDICTS = new Set(["PENDING", "JUDGING", "AWAITING_REVIEW"]);
+
+function subTokenStorageKey(slug: string): string {
+  return `pxl-icpc-sub-token:${slug.toLowerCase()}`;
+}
+
 export function SubmissionDetailClient({
   initialData,
+  authToken,
 }: {
   initialData: SubmissionDetailPayload;
+  authToken?: string | null;
 }) {
   const [data, setData] = useState<SubmissionDetailPayload>(initialData);
   const [selectedOrdinal, setSelectedOrdinal] = useState<number | null>(
@@ -46,8 +54,100 @@ export function SubmissionDetailClient({
       initialData.testcases[0]?.ordinal ??
       null,
   );
+  const [failedOnly, setFailedOnly] = useState(false);
+  const [pollExpired, setPollExpired] = useState(false);
   const [activeFileIdx, setActiveFileIdx] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  // Auto-poll while verdict is still pending / judging / awaiting review (bounded, visibility-aware, stops on 401/403/404)
+  useEffect(() => {
+    const upperVerdict = data.verdict.toUpperCase();
+    if (!PENDING_VERDICTS.has(upperVerdict)) return;
+    let cancelled = false;
+    let authStopped = false;
+    let inFlight = false;
+    let attempts = 0;
+    const isManualWait = upperVerdict === "AWAITING_REVIEW";
+    const maxAttempts = isManualWait ? 30 : 45;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled || authStopped || attempts >= maxAttempts) return;
+      if (timerId !== undefined) clearTimeout(timerId);
+      timerId = setTimeout(poll, delayMs);
+    };
+
+    const poll = async () => {
+      if (cancelled || authStopped || inFlight || attempts >= maxAttempts) return;
+      if (document.hidden) return;
+      inFlight = true;
+      attempts += 1;
+      try {
+        const res = await fetch(
+          `/api/icpc/${encodeURIComponent(data.contestSlug)}/submissions/${encodeURIComponent(data.submissionId)}`,
+          {
+            cache: "no-store",
+            ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+          },
+        );
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          authStopped = true;
+          if (res.status === 401) {
+            setPollExpired(true);
+            try {
+              sessionStorage.removeItem(subTokenStorageKey(data.contestSlug));
+            } catch {
+              // ignore storage errors
+            }
+          }
+          return;
+        }
+        if (res.ok) {
+          const json = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            data?: SubmissionDetailPayload;
+          };
+          if (!cancelled && json.ok && json.data) {
+            const next = json.data;
+            setData(next);
+            setSelectedOrdinal((prev) =>
+              prev ?? next.firstFailingOrdinal ?? next.runs[0]?.ordinal ?? next.testcases[0]?.ordinal ?? null,
+            );
+            if (!PENDING_VERDICTS.has(next.verdict.toUpperCase())) return;
+          }
+        }
+      } catch {
+        // transient network error; retry on next tick
+      } finally {
+        inFlight = false;
+      }
+      const baseMs = isManualWait ? 12_000 : attempts > 15 ? 8_000 : 3_500;
+      scheduleNext(baseMs + Math.round(Math.random() * 1_500));
+    };
+
+    const onVisChange = () => {
+      if (!document.hidden && !cancelled && !authStopped && !inFlight && attempts < maxAttempts) {
+        scheduleNext(400);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+    scheduleNext(isManualWait ? 8_000 : 3_500);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisChange);
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
+  }, [data.verdict, data.contestSlug, data.submissionId, authToken]);
 
   // Staff-only sandbox run & manual review state
   const [runOutputsByOrdinal, setRunOutputsByOrdinal] = useState<Record<number, TestcaseRunOutput>>({});
@@ -83,9 +183,20 @@ export function SubmissionDetailClient({
     }));
   }, [isUnreviewedHybrid, data.runs, data.testcases, data.verdict]);
 
-  const selectedRun = runItems.find((r) => r.ordinal === selectedOrdinal) ?? null;
-  const selectedTc = selectedOrdinal != null ? (tcByOrdinal.get(selectedOrdinal) ?? null) : null;
-  const activeRunOut = selectedOrdinal != null ? (runOutputsByOrdinal[selectedOrdinal] ?? null) : null;
+  const failedRunCount = useMemo(
+    () => runItems.filter((r) => r.verdict !== "AC" && r.verdict !== "PENDING").length,
+    [runItems],
+  );
+  const visibleRunItems = useMemo(
+    () => (failedOnly && failedRunCount > 0 ? runItems.filter((r) => r.verdict !== "AC" && r.verdict !== "PENDING") : runItems),
+    [runItems, failedOnly, failedRunCount],
+  );
+
+  const selectedRun =
+    visibleRunItems.find((r) => r.ordinal === selectedOrdinal) ?? visibleRunItems[0] ?? null;
+  const effectiveSelectedOrdinal = selectedRun?.ordinal ?? selectedOrdinal;
+  const selectedTc = effectiveSelectedOrdinal != null ? (tcByOrdinal.get(effectiveSelectedOrdinal) ?? null) : null;
+  const activeRunOut = effectiveSelectedOrdinal != null ? (runOutputsByOrdinal[effectiveSelectedOrdinal] ?? null) : null;
   const activeFile = data.files[activeFileIdx] ?? data.files[0] ?? null;
 
   const autoConfirmable =
@@ -152,12 +263,22 @@ export function SubmissionDetailClient({
 
   async function handleCopyCode() {
     if (!activeFile) return;
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    setCopyError(false);
     try {
       await navigator.clipboard.writeText(activeFile.source);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
-      // ignore clipboard errors
+      setCopied(false);
+      setCopyError(true);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyError(false);
+      }, 2500);
     }
   }
 
@@ -210,10 +331,19 @@ export function SubmissionDetailClient({
       {flash && (
         <div
           className={`border-2 px-4 py-2.5 font-mono text-xs font-bold ${
-            flash.ok ? "border-emerald-600 bg-emerald-500/15 text-ink" : "border-signal bg-signal/15 text-signal"
+            flash.ok ? "border-emerald-600 bg-emerald-500/15 text-ink" : "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
           }`}
         >
           {flash.text}
+        </div>
+      )}
+
+      {pollExpired && (
+        <div
+          role="alert"
+          className="border-2 border-amber-500 bg-amber-500/15 px-4 py-2.5 font-mono text-xs font-bold text-amber-950 dark:text-amber-200"
+        >
+          Live verdict updates paused because your session expired. Reopen this submission from the IDE or Contest Hub to refresh.
         </div>
       )}
 
@@ -410,9 +540,28 @@ export function SubmissionDetailClient({
             <p className="font-term text-sm text-ink/70">No per-testcase run data recorded yet.</p>
           ) : (
             <>
+              {failedRunCount > 0 && failedRunCount < runItems.length && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] text-ink/70">
+                    Showing {visibleRunItems.length} of {runItems.length} testcases ({failedRunCount} failed)
+                  </span>
+                  <button
+                    type="button"
+                    aria-pressed={failedOnly}
+                    onClick={() => setFailedOnly((v) => !v)}
+                    className={`border px-2 py-0.5 font-mono text-[11px] font-bold transition-colors ${
+                      failedOnly
+                        ? "border-signal bg-signal text-white"
+                        : "border-line/40 bg-surface text-ink/80 hover:border-line"
+                    }`}
+                  >
+                    {failedOnly ? "SHOWING FAILED ONLY" : `FAILED ONLY (${failedRunCount})`}
+                  </button>
+                </div>
+              )}
               <div className="flex flex-wrap gap-1.5">
-                {runItems.map((item) => {
-                  const isSel = selectedOrdinal === item.ordinal;
+                {visibleRunItems.map((item) => {
+                  const isSel = effectiveSelectedOrdinal === item.ordinal;
                   return (
                     <button
                       key={item.id}
@@ -548,7 +697,7 @@ export function SubmissionDetailClient({
             </div>
             {activeFile && (
               <button type="button" onClick={() => void handleCopyCode()} className="btn btn-ghost text-xs py-1">
-                {copied ? "✓ COPIED" : "📋 COPY CODE"}
+                {copied ? "✓ COPIED" : copyError ? "✕ COPY FAILED" : "📋 COPY CODE"}
               </button>
             )}
           </div>
@@ -580,7 +729,8 @@ export function SubmissionDetailClient({
 /**
  * Fallback loader when a standalone PXL IDE team opens a submission detail tab
  * without an Arena cookie. Reads `#icpc-token=...` from the URL hash (never sent to
- * servers/referrers), scrubs the hash immediately, and fetches the submission via Bearer auth.
+ * servers/referrers), caches it in tab-scoped `sessionStorage` so reloads work,
+ * scrubs the hash immediately, and fetches the submission via Bearer auth.
  */
 export function SubmissionTokenLoader({
   slug,
@@ -593,16 +743,38 @@ export function SubmissionTokenLoader({
 }) {
   const [state, setState] = useState<
     | { status: "checking" }
-    | { status: "loaded"; data: SubmissionDetailPayload }
+    | { status: "loaded"; data: SubmissionDetailPayload; token: string }
     | { status: "unauth" }
     | { status: "error"; message: string }
   >({ status: "checking" });
 
   useEffect(() => {
     let cancelled = false;
+    const storageKey = subTokenStorageKey(slug);
     const rawHash = window.location.hash.replace(/^#/, "");
     const params = new URLSearchParams(rawHash);
-    const token = params.get("icpc-token")?.trim() || null;
+    const hashToken = params.get("icpc-token")?.trim() || null;
+
+    let token = hashToken;
+    if (hashToken) {
+      try {
+        sessionStorage.setItem(storageKey, hashToken);
+      } catch {
+        // ignore storage restrictions
+      }
+      // Scrub the token from the address bar & browser history immediately.
+      try {
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+      } catch {
+        // ignore history errors
+      }
+    } else {
+      try {
+        token = sessionStorage.getItem(storageKey)?.trim() || null;
+      } catch {
+        token = null;
+      }
+    }
 
     if (!token) {
       const t = setTimeout(() => {
@@ -612,13 +784,6 @@ export function SubmissionTokenLoader({
         cancelled = true;
         clearTimeout(t);
       };
-    }
-
-    // Scrub the token from the address bar & browser history immediately.
-    try {
-      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-    } catch {
-      // ignore history errors
     }
 
     fetch(`/api/icpc/${encodeURIComponent(slug)}/submissions/${encodeURIComponent(submissionId)}`, {
@@ -633,8 +798,13 @@ export function SubmissionTokenLoader({
         };
         if (cancelled) return;
         if (res.ok && json.ok && json.data) {
-          setState({ status: "loaded", data: json.data });
+          setState({ status: "loaded", data: json.data, token });
         } else if (res.status === 401) {
+          try {
+            sessionStorage.removeItem(storageKey);
+          } catch {
+            // ignore
+          }
           setState({ status: "unauth" });
         } else {
           setState({ status: "error", message: json.error || "Could not load submission details." });
@@ -652,7 +822,7 @@ export function SubmissionTokenLoader({
   }, [slug, submissionId]);
 
   if (state.status === "loaded") {
-    return <SubmissionDetailClient initialData={state.data} />;
+    return <SubmissionDetailClient initialData={state.data} authToken={state.token} />;
   }
 
   if (state.status === "checking") {

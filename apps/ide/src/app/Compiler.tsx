@@ -2516,7 +2516,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   });
                 }}
               />
-              {file && (
+              {file && !icpcSession && (
                 <IdeTimer
                   fileId={file.id}
                   value={file.timer}
@@ -2576,6 +2576,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           currentCode={file?.code ?? null}
           currentLanguage={file?.language ?? null}
           currentFileName={file?.name ?? null}
+          currentFileFolder={file?.folder ?? null}
           onRestrictionsChange={setIcpcRestrictions}
           onLockdownChange={setIcpcLockdown}
           onRestoreCode={(restoredCode) => {
@@ -2620,7 +2621,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               );
               return;
             }
-            if (files.length >= MAX_FILES) return;
+            if (files.length >= MAX_FILES) {
+              setNote({
+                text: `Workspace has ${MAX_FILES} files (limit reached) — delete an old file to auto-create Problem ${letter}.`,
+              });
+              return;
+            }
             const lang: Language = file?.language ?? "cpp";
             const created = blank(
               lang,
@@ -2654,7 +2660,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         />
       )}
 
-      {timerPrompt && (
+      {timerPrompt && !icpcSession && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b-2 border-line bg-phosphor/40 px-3 py-1.5 text-sm text-ink">
           <span>
             Started <strong className="font-mono">&ldquo;{timerPrompt}&rdquo;</strong> from your starter template — start the timer?

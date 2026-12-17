@@ -546,6 +546,15 @@ export function AdminContestStudio({
     target: StudioContest["status"];
     clickedAtMs: number;
   } | null>(null);
+  const [confirmDangerAction, setConfirmDangerAction] = useState<string | null>(null);
+  useEffect(() => {
+    if (!confirmDangerAction) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmDangerAction(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmDangerAction]);
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
   const [confirmCreateDj, setConfirmCreateDj] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -577,19 +586,21 @@ export function AdminContestStudio({
   const [editDescription, setEditDescription] = useState(contest.description);
   const [editShortCode, setEditShortCode] = useState(contest.shortCode);
   const [editStartsAtLocal, setEditStartsAtLocal] = useState(currentStartsAtLocal);
-  const [editDurationMin, setEditDurationMin] = useState(currentDurationMin);
-  const [editFreezeMin, setEditFreezeMin] = useState(contest.freezeMinutesBeforeEnd);
+  const [editDurationInput, setEditDurationInput] = useState(String(currentDurationMin));
+  const [editFreezeInput, setEditFreezeInput] = useState(String(contest.freezeMinutesBeforeEnd));
 
   useEffect(() => {
     const t = setTimeout(() => {
+      const nextDuration = Math.max(
+        15,
+        Math.round((Date.parse(contest.endsAtIso) - Date.parse(contest.startsAtIso)) / 60_000) || 300,
+      );
       setEditTitle(contest.title);
       setEditDescription(contest.description);
       setEditShortCode(contest.shortCode);
       setEditStartsAtLocal(formatLocalDatetime(contest.startsAtIso));
-      setEditDurationMin(
-        Math.max(15, Math.round((Date.parse(contest.endsAtIso) - Date.parse(contest.startsAtIso)) / 60_000) || 300),
-      );
-      setEditFreezeMin(contest.freezeMinutesBeforeEnd);
+      setEditDurationInput(String(nextDuration));
+      setEditFreezeInput(String(contest.freezeMinutesBeforeEnd));
       setDjContestId(contest.domjudgeContestId ?? "");
       setCooldownSec(contest.submissionCooldownSec);
       setRules(contest.balloonRules);
@@ -610,7 +621,7 @@ export function AdminContestStudio({
   // Team penalty / disqualification adjustments state
   const [adjTeamId, setAdjTeamId] = useState(teams[0]?.id ?? "");
   const selectedAdjTeam = teams.find((t) => t.id === adjTeamId) ?? teams[0] ?? null;
-  const [adjPenaltyMin, setAdjPenaltyMin] = useState<number>(selectedAdjTeam?.penaltyAdjustmentMin ?? 0);
+  const [adjPenaltyInput, setAdjPenaltyInput] = useState<string>(String(selectedAdjTeam?.penaltyAdjustmentMin ?? 0));
   const [adjCategory, setAdjCategory] = useState<"official" | "unofficial" | "guest">(
     (selectedAdjTeam?.category as "official" | "unofficial" | "guest") ?? "official",
   );
@@ -1249,6 +1260,11 @@ export function AdminContestStudio({
   const teamsStageReady = teams.length > 0 && syncedTeamsCount === teams.length;
   const effectiveFrozen = Boolean(contest.isEffectivelyFrozen ?? contest.isFrozen);
 
+  useEffect(() => {
+    const t = setTimeout(() => setConfirmDangerAction(null), 0);
+    return () => clearTimeout(t);
+  }, [tab, settingsView, contest.status, effectiveFrozen]);
+
   function triggerPrimaryLifecycleCta() {
     const nowMs = Date.now() + clockOffsetRef.current;
     if (contest.status === "draft" || contest.status === "scheduled") {
@@ -1263,7 +1279,7 @@ export function AdminContestStudio({
       return;
     }
     if (contest.status === "running" && !effectiveFrozen) {
-      runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: true }));
+      setConfirmDangerAction("header_freeze");
       return;
     }
     if (contest.status === "running" && effectiveFrozen) {
@@ -1274,23 +1290,29 @@ export function AdminContestStudio({
     }
     const resolverHref = `/icpc/${encodeURIComponent(contest.slug)}/resolver`;
     if (contest.status === "ended" && effectiveFrozen) {
-      start(async () => {
-        try {
-          const res = await updateIcpcContestSettingsAction(contest.slug, { isFrozen: false });
-          notify(res, res.ok ? { href: resolverHref, hrefLabel: "OPEN RESOLVER ↗" } : undefined);
-          if (res.ok) {
-            router.refresh();
-            window.open(resolverHref, "_blank", "noopener,noreferrer");
-          }
-        } catch (err) {
-          notify({ ok: false, error: err instanceof Error ? err.message : "Could not unfreeze scoreboard." });
-        }
-      });
+      setConfirmDangerAction("header_unfreeze_resolver");
       return;
     }
     if (contest.status === "ended") {
       window.open(resolverHref, "_blank", "noopener,noreferrer");
     }
+  }
+
+  function executeHeaderUnfreezeResolver() {
+    setConfirmDangerAction(null);
+    const resolverHref = `/icpc/${encodeURIComponent(contest.slug)}/resolver`;
+    start(async () => {
+      try {
+        const res = await updateIcpcContestSettingsAction(contest.slug, { isFrozen: false });
+        notify(res, res.ok ? { href: resolverHref, hrefLabel: "OPEN RESOLVER ↗" } : undefined);
+        if (res.ok) {
+          router.refresh();
+          window.open(resolverHref, "_blank", "noopener,noreferrer");
+        }
+      } catch (err) {
+        notify({ ok: false, error: err instanceof Error ? err.message : "Could not unfreeze scoreboard." });
+      }
+    });
   }
 
   return (
@@ -1312,7 +1334,7 @@ export function AdminContestStudio({
               {contest.status}
             </span>
             {effectiveFrozen && (
-              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-[11px] font-bold text-console">
+              <span className="border border-sky-500 bg-sky-500/20 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-950 dark:text-sky-100">
                 ❄ FROZEN
               </span>
             )}
@@ -1350,32 +1372,76 @@ export function AdminContestStudio({
               Jury UI ↗
             </a>
           )}
-          {contest.status !== "archived" && (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={triggerPrimaryLifecycleCta}
-              className={`border-2 px-3.5 py-1.5 font-mono text-xs font-bold uppercase shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50 ${
-                contest.status === "running" && effectiveFrozen
-                  ? "border-line bg-signal text-white hover:brightness-110"
-                  : contest.status === "running"
-                    ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100 hover:bg-sky-500/30"
-                    : "border-line bg-acm text-white hover:brightness-110"
-              }`}
-            >
-              {pending
-                ? "WORKING…"
-                : contest.status === "draft" || contest.status === "scheduled"
-                  ? "PRE-FLIGHT & GO LIVE ▶"
-                  : contest.status === "running" && !effectiveFrozen
-                    ? "❄ FREEZE BOARD"
+          {contest.status !== "archived" &&
+            (confirmDangerAction === "header_freeze" && contest.status === "running" && !effectiveFrozen ? (
+              <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-sky-500 bg-sky-500/20 px-2.5 py-1 font-mono text-xs">
+                <span className="font-bold text-sky-950 dark:text-sky-100">Freeze public scoreboard now?</span>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    setConfirmDangerAction(null);
+                    runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: true }));
+                  }}
+                  className="border border-line bg-acm px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  CONFIRM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDangerAction(null)}
+                  className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : confirmDangerAction === "header_unfreeze_resolver" && contest.status === "ended" && effectiveFrozen ? (
+              <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-amber-500 bg-amber-500/20 px-2.5 py-1 font-mono text-xs">
+                <span className="font-bold text-amber-950 dark:text-amber-100">
+                  Unfreeze final standings publicly &amp; open Resolver?
+                </span>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={executeHeaderUnfreezeResolver}
+                  className="border border-line bg-signal px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  UNFREEZE
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDangerAction(null)}
+                  className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={triggerPrimaryLifecycleCta}
+                className={`border-2 px-3.5 py-1.5 font-mono text-xs font-bold uppercase shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50 ${
+                  contest.status === "running" && effectiveFrozen
+                    ? "border-line bg-signal text-white hover:brightness-110"
                     : contest.status === "running"
-                      ? "END CONTEST"
-                      : effectiveFrozen
-                        ? "UNFREEZE & RESOLVER ▶"
-                        : "OPEN RESOLVER ▶"}
-            </button>
-          )}
+                      ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100 hover:bg-sky-500/30"
+                      : "border-line bg-acm text-white hover:brightness-110"
+                }`}
+              >
+                {pending
+                  ? "WORKING…"
+                  : contest.status === "draft" || contest.status === "scheduled"
+                    ? "PRE-FLIGHT & GO LIVE ▶"
+                    : contest.status === "running" && !effectiveFrozen
+                      ? "❄ FREEZE BOARD"
+                      : contest.status === "running"
+                        ? "END CONTEST"
+                        : effectiveFrozen
+                          ? "UNFREEZE & RESOLVER ▶"
+                          : "OPEN RESOLVER ▶"}
+              </button>
+            ))}
         </div>
       </header>
 
@@ -1459,22 +1525,16 @@ export function AdminContestStudio({
         <div
           role={flash.kind === "err" ? "alert" : "status"}
           aria-live={flash.kind === "err" ? "assertive" : "polite"}
-          className={`fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-4 z-50 border-[3px] border-line px-4 py-3.5 shadow-hard sm:left-auto sm:max-w-xl md:bottom-4 ${
+          className={`fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-4 z-50 border-[3px] border-line px-4 py-3.5 shadow-pixel sm:left-auto sm:max-w-xl md:bottom-4 ${
             flash.kind === "ok"
-              ? "bg-phosphor text-ink"
+              ? "bg-emerald-700 text-white"
               : "bg-signal text-white"
           }`}
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`px-1.5 py-0.5 font-pixel text-[9px] uppercase ${
-                    flash.kind === "ok"
-                      ? "bg-black/15 text-ink"
-                      : "bg-black/25 text-white"
-                  }`}
-                >
+                <span className="px-1.5 py-0.5 font-pixel text-[9px] uppercase bg-black/25 text-white">
                   {flash.kind === "ok" ? "DONE" : "ERROR"}
                 </span>
                 <p className="font-term text-lg leading-snug font-semibold break-words">
@@ -1909,20 +1969,46 @@ export function AdminContestStudio({
 
                   {/* Quick Live Controls: Scoreboard Freeze + Quick Extend */}
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={pending}
-                      onClick={() =>
-                        runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: !contest.isFrozen }))
-                      }
-                      className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
-                        contest.isFrozen
-                          ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100"
-                          : "border-line/50 bg-surface text-ink hover:border-line"
-                      }`}
-                    >
-                      {contest.isFrozen ? "❄ UNFREEZE BOARD" : "❄ FREEZE BOARD"}
-                    </button>
+                    {confirmDangerAction === "overview_freeze_toggle" ? (
+                      <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-sky-500 bg-sky-500/20 px-2.5 py-1 font-mono text-xs">
+                        <span className="font-bold text-sky-950 dark:text-sky-100">
+                          {effectiveFrozen ? "Unfreeze public scoreboard?" : "Freeze public scoreboard?"}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => {
+                            setConfirmDangerAction(null);
+                            runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: !effectiveFrozen }));
+                          }}
+                          className={`border border-line px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50 ${
+                            effectiveFrozen ? "bg-signal" : "bg-acm"
+                          }`}
+                        >
+                          CONFIRM
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDangerAction(null)}
+                          className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() => setConfirmDangerAction("overview_freeze_toggle")}
+                        className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
+                          effectiveFrozen
+                            ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100"
+                            : "border-line/50 bg-surface text-ink hover:border-line"
+                        }`}
+                      >
+                        {effectiveFrozen ? "❄ UNFREEZE BOARD" : "❄ FREEZE BOARD"}
+                      </button>
+                    )}
                     {(contest.status === "draft" || contest.status === "scheduled") && (
                       <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
                         <span className="font-mono text-[10px] uppercase text-ink/60 pr-1">Delay Start:</span>
@@ -2368,24 +2454,48 @@ export function AdminContestStudio({
                                     {ageSec != null ? `polled ${ageSec}s ago` : "never polled"}
                                   </span>
                                 </div>
-                                {canGlobalManage && (
-                                  <button
-                                    type="button"
-                                    disabled={pending}
-                                    onClick={() =>
-                                      runAction(() =>
-                                        setJudgehostEnabledAction(contest.slug, h.hostname, !h.enabled),
-                                      )
-                                    }
-                                    className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
-                                      h.enabled
-                                        ? "border-signal/50 bg-signal/10 text-signal hover:bg-signal hover:text-white"
-                                        : "border-acm bg-acm/10 text-acm-dark hover:bg-acm hover:text-white"
-                                    }`}
-                                  >
-                                    {h.enabled ? "DISABLE" : "ENABLE"}
-                                  </button>
-                                )}
+                                {canGlobalManage &&
+                                  (h.enabled && confirmDangerAction === `dj_disable:${h.hostname}` ? (
+                                    <div className="inline-flex items-center gap-1 font-mono text-[11px]">
+                                      <button
+                                        type="button"
+                                        disabled={pending}
+                                        onClick={() => {
+                                          setConfirmDangerAction(null);
+                                          runAction(() => setJudgehostEnabledAction(contest.slug, h.hostname, false));
+                                        }}
+                                        className="border border-line bg-signal px-2 py-1 font-bold text-white hover:brightness-110"
+                                      >
+                                        CONFIRM DISABLE
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDangerAction(null)}
+                                        className="border border-line/40 bg-surface px-2 py-1 text-ink"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={pending}
+                                      onClick={() => {
+                                        if (h.enabled) {
+                                          setConfirmDangerAction(`dj_disable:${h.hostname}`);
+                                        } else {
+                                          runAction(() => setJudgehostEnabledAction(contest.slug, h.hostname, true));
+                                        }
+                                      }}
+                                      className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
+                                        h.enabled
+                                          ? "border-signal/50 bg-signal/10 text-rose-800 dark:text-rose-200 hover:bg-signal hover:text-white"
+                                          : "border-acm bg-acm/10 text-acm-dark hover:bg-acm hover:text-white"
+                                      }`}
+                                    >
+                                      {h.enabled ? "DISABLE" : "ENABLE"}
+                                    </button>
+                                  ))}
                               </div>
                             );
                           })}
@@ -2417,20 +2527,41 @@ export function AdminContestStudio({
                                 Ended: {domjudge.state.ended ? "YES" : "NO"}
                               </span>
                             </div>
-                            {domjudge.state.frozen && !domjudge.state.thawed && (
-                              <button
-                                type="button"
-                                disabled={pending}
-                                onClick={() =>
-                                  runAction(() =>
-                                    updateIcpcContestSettingsAction(contest.slug, { isFrozen: false }),
-                                  )
-                                }
-                                className="btn btn-primary text-xs"
-                              >
-                                UNFREEZE IN DOMJUDGE
-                              </button>
-                            )}
+                            {domjudge.state.frozen && !domjudge.state.thawed &&
+                              (confirmDangerAction === "dj_unfreeze" ? (
+                                <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-amber-500 bg-amber-500/20 px-2.5 py-1 font-mono text-xs">
+                                  <span className="font-bold text-amber-950 dark:text-amber-100">
+                                    Unfreeze in DOMjudge &amp; Arena?
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={pending}
+                                    onClick={() => {
+                                      setConfirmDangerAction(null);
+                                      runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: false }));
+                                    }}
+                                    className="border border-line bg-signal px-2 py-0.5 font-bold text-white hover:brightness-110"
+                                  >
+                                    CONFIRM UNFREEZE
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDangerAction(null)}
+                                    className="border border-line/40 bg-surface px-2 py-0.5 text-ink"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={pending}
+                                  onClick={() => setConfirmDangerAction("dj_unfreeze")}
+                                  className="btn btn-primary text-xs"
+                                >
+                                  UNFREEZE IN DOMJUDGE
+                                </button>
+                              ))}
                           </div>
                         )}
                       </div>
@@ -4009,7 +4140,7 @@ export function AdminContestStudio({
                                       if (selectedAdjTeam?.id === t.id) {
                                         const next = teams.find((x) => x.id !== t.id) ?? null;
                                         setAdjTeamId(next?.id ?? "");
-                                        setAdjPenaltyMin(next?.penaltyAdjustmentMin ?? 0);
+                                        setAdjPenaltyInput(String(next?.penaltyAdjustmentMin ?? 0));
                                         setAdjCategory(
                                           next?.category === "unofficial" || next?.category === "guest"
                                             ? next.category
@@ -4142,8 +4273,15 @@ export function AdminContestStudio({
                   type="number"
                   min={1}
                   max={10}
-                  value={rules.regularCount}
-                  onChange={(e) => setRules({ ...rules, regularCount: Math.max(1, Number(e.target.value) || 1) })}
+                  value={rules.regularCount || ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setRules({
+                      ...rules,
+                      regularCount: raw === "" ? 0 : Math.min(10, Math.max(0, Math.trunc(Number(raw) || 0))),
+                    });
+                  }}
+                  onBlur={() => setRules((r) => ({ ...r, regularCount: Math.max(1, Math.min(10, r.regularCount || 1)) }))}
                   className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                 />
               </label>
@@ -4154,9 +4292,19 @@ export function AdminContestStudio({
                   type="number"
                   min={1}
                   max={10}
-                  value={rules.firstProblemSolveCount}
-                  onChange={(e) =>
-                    setRules({ ...rules, firstProblemSolveCount: Math.max(1, Number(e.target.value) || 2) })
+                  value={rules.firstProblemSolveCount || ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setRules({
+                      ...rules,
+                      firstProblemSolveCount: raw === "" ? 0 : Math.min(10, Math.max(0, Math.trunc(Number(raw) || 0))),
+                    });
+                  }}
+                  onBlur={() =>
+                    setRules((r) => ({
+                      ...r,
+                      firstProblemSolveCount: Math.max(1, Math.min(10, r.firstProblemSolveCount || 2)),
+                    }))
                   }
                   className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                 />
@@ -4168,9 +4316,19 @@ export function AdminContestStudio({
                   type="number"
                   min={1}
                   max={10}
-                  value={rules.firstEverSolveCount}
-                  onChange={(e) =>
-                    setRules({ ...rules, firstEverSolveCount: Math.max(1, Number(e.target.value) || 3) })
+                  value={rules.firstEverSolveCount || ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setRules({
+                      ...rules,
+                      firstEverSolveCount: raw === "" ? 0 : Math.min(10, Math.max(0, Math.trunc(Number(raw) || 0))),
+                    });
+                  }}
+                  onBlur={() =>
+                    setRules((r) => ({
+                      ...r,
+                      firstEverSolveCount: Math.max(1, Math.min(10, r.firstEverSolveCount || 3)),
+                    }))
                   }
                   className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                 />
@@ -4200,7 +4358,16 @@ export function AdminContestStudio({
             <button
               type="button"
               disabled={pending}
-              onClick={() => runAction(() => updateIcpcContestSettingsAction(contest.slug, { balloonRules: rules }))}
+              onClick={() => {
+                const normalizedRules: IcpcBalloonRules = {
+                  ...rules,
+                  regularCount: Math.max(1, Math.min(10, rules.regularCount || 1)),
+                  firstProblemSolveCount: Math.max(1, Math.min(10, rules.firstProblemSolveCount || 2)),
+                  firstEverSolveCount: Math.max(1, Math.min(10, rules.firstEverSolveCount || 3)),
+                };
+                setRules(normalizedRules);
+                runAction(() => updateIcpcContestSettingsAction(contest.slug, { balloonRules: normalizedRules }));
+              }}
               className="btn btn-primary text-xs"
             >
               SAVE BALLOON RULES
@@ -4586,8 +4753,21 @@ export function AdminContestStudio({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const parsedDur = Number(editDurationInput);
+                const resolvedDurationMin =
+                  editDurationInput.trim() !== "" && Number.isFinite(parsedDur)
+                    ? Math.max(15, Math.min(1440, Math.round(parsedDur)))
+                    : currentDurationMin;
+                const parsedFreeze = Number(editFreezeInput);
+                const resolvedFreezeMin =
+                  editFreezeInput.trim() !== "" && Number.isFinite(parsedFreeze)
+                    ? Math.max(0, Math.min(300, Math.round(parsedFreeze)))
+                    : contest.freezeMinutesBeforeEnd;
+                setEditDurationInput(String(resolvedDurationMin));
+                setEditFreezeInput(String(resolvedFreezeMin));
+
                 const startChanged = editStartsAtLocal !== currentStartsAtLocal;
-                const durationChanged = editDurationMin !== currentDurationMin;
+                const durationChanged = resolvedDurationMin !== currentDurationMin;
                 const parsedStart = startChanged && editStartsAtLocal ? new Date(editStartsAtLocal) : null;
                 runAction(() =>
                   updateIcpcContestSettingsAction(contest.slug, {
@@ -4597,8 +4777,8 @@ export function AdminContestStudio({
                     ...(parsedStart && !Number.isNaN(parsedStart.getTime())
                       ? { startsAtIso: parsedStart.toISOString() }
                       : {}),
-                    ...(durationChanged ? { durationMinutes: editDurationMin } : {}),
-                    freezeMinutesBeforeEnd: editFreezeMin,
+                    ...(durationChanged ? { durationMinutes: resolvedDurationMin } : {}),
+                    freezeMinutesBeforeEnd: resolvedFreezeMin,
                   }),
                 );
               }}
@@ -4656,8 +4836,15 @@ export function AdminContestStudio({
                     min={15}
                     max={1440}
                     step={5}
-                    value={editDurationMin}
-                    onChange={(e) => setEditDurationMin(Math.max(15, Math.min(1440, Number(e.target.value) || 300)))}
+                    value={editDurationInput}
+                    onChange={(e) => setEditDurationInput(e.target.value)}
+                    onBlur={() => {
+                      const parsed = Number(editDurationInput);
+                      const clamped = Number.isFinite(parsed) && editDurationInput.trim() !== ""
+                        ? Math.max(15, Math.min(1440, Math.round(parsed)))
+                        : currentDurationMin;
+                      setEditDurationInput(String(clamped));
+                    }}
                     className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                   />
                 </div>
@@ -4669,8 +4856,15 @@ export function AdminContestStudio({
                     min={0}
                     max={300}
                     step={5}
-                    value={editFreezeMin}
-                    onChange={(e) => setEditFreezeMin(Math.max(0, Math.min(300, Number(e.target.value) || 0)))}
+                    value={editFreezeInput}
+                    onChange={(e) => setEditFreezeInput(e.target.value)}
+                    onBlur={() => {
+                      const parsed = Number(editFreezeInput);
+                      const clamped = Number.isFinite(parsed) && editFreezeInput.trim() !== ""
+                        ? Math.max(0, Math.min(300, Math.round(parsed)))
+                        : contest.freezeMinutesBeforeEnd;
+                      setEditFreezeInput(String(clamped));
+                    }}
                     className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                   />
                 </div>
@@ -4687,20 +4881,51 @@ export function AdminContestStudio({
               <p className="font-mono text-xs text-ink/70">
                 Current window: {contest.startsAtLabel} → {contest.endsAtLabel}
               </p>
-              <div className="flex flex-wrap gap-2">
-                {([-15, 15, 30, 60] as const).map((delta) => (
-                  <button
-                    key={delta}
-                    type="button"
-                    disabled={pending}
-                    onClick={() =>
-                      runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }))
-                    }
-                    className="btn btn-ghost text-xs font-mono"
-                  >
-                    {delta > 0 ? `+${delta} MIN` : `${delta} MIN`}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                {([-15, 15, 30, 60] as const).map((delta) =>
+                  delta < 0 && confirmDangerAction === "clock_shorten_15" ? (
+                    <div
+                      key={delta}
+                      className="inline-flex flex-wrap items-center gap-1.5 border-2 border-signal bg-signal/15 px-2 py-1 font-mono text-xs"
+                    >
+                      <span className="font-bold text-rose-800 dark:text-rose-200">Shorten contest by 15 min?</span>
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() => {
+                          setConfirmDangerAction(null);
+                          runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }));
+                        }}
+                        className="border border-line bg-signal px-2 py-0.5 font-bold text-white hover:brightness-110"
+                      >
+                        CONFIRM −15m
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDangerAction(null)}
+                        className="border border-line/40 bg-surface px-2 py-0.5 text-ink"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      key={delta}
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        if (delta < 0) {
+                          setConfirmDangerAction("clock_shorten_15");
+                        } else {
+                          runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }));
+                        }
+                      }}
+                      className="btn btn-ghost text-xs font-mono"
+                    >
+                      {delta > 0 ? `+${delta} MIN` : `${delta} MIN`}
+                    </button>
+                  ),
+                )}
               </div>
             </div>
           </section>
@@ -4719,7 +4944,25 @@ export function AdminContestStudio({
 
             {teams.length === 0 ? (
               <p className="font-term text-base text-ink/60">No teams registered yet. Add teams in Tab 3 first.</p>
-            ) : (
+            ) : (() => {
+              const parsedAdjPen = Number(adjPenaltyInput);
+              const resolvedAdjPenaltyMin =
+                adjPenaltyInput.trim() !== "" && adjPenaltyInput.trim() !== "-" && Number.isFinite(parsedAdjPen)
+                  ? Math.max(-600, Math.min(600, Math.round(parsedAdjPen)))
+                  : 0;
+              const submitTeamAdjustment = () => {
+                if (!selectedAdjTeam) return;
+                setAdjPenaltyInput(String(resolvedAdjPenaltyMin));
+                setConfirmDangerAction(null);
+                runAction(() =>
+                  updateTeamAdjustmentAction(contest.slug, selectedAdjTeam.id, {
+                    penaltyAdjustmentMin: resolvedAdjPenaltyMin,
+                    category: adjCategory,
+                    isDisqualified: adjDisqualified,
+                  }),
+                );
+              };
+              return (
               <div className="space-y-4">
                 <div className="space-y-1">
                   <label className="block font-term text-sm uppercase text-ink/75">Select Team</label>
@@ -4728,9 +4971,10 @@ export function AdminContestStudio({
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setAdjTeamId(nextId);
+                      setConfirmDangerAction(null);
                       const found = teams.find((t) => t.id === nextId);
                       if (found) {
-                        setAdjPenaltyMin(found.penaltyAdjustmentMin);
+                        setAdjPenaltyInput(String(found.penaltyAdjustmentMin));
                         setAdjCategory(
                           found.category === "unofficial" || found.category === "guest" ? found.category : "official",
                         );
@@ -4760,19 +5004,20 @@ export function AdminContestStudio({
                       type="number"
                       min={-600}
                       max={600}
-                      value={adjPenaltyMin}
-                      onChange={(e) =>
-                        setAdjPenaltyMin(Math.max(-600, Math.min(600, Math.round(Number(e.target.value) || 0))))
-                      }
+                      value={adjPenaltyInput}
+                      onChange={(e) => setAdjPenaltyInput(e.target.value)}
+                      onBlur={() => setAdjPenaltyInput(String(resolvedAdjPenaltyMin))}
                       className="w-28 border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
                     />
                     {([-20, -10, 0, 10, 20, 40] as const).map((preset) => (
                       <button
                         key={preset}
                         type="button"
-                        onClick={() => setAdjPenaltyMin(preset)}
+                        onClick={() => setAdjPenaltyInput(String(preset))}
                         className={`border px-2 py-1 font-mono text-xs ${
-                          adjPenaltyMin === preset ? "border-line bg-acm text-white" : "border-line/40 bg-surface"
+                          resolvedAdjPenaltyMin === preset && adjPenaltyInput.trim() !== ""
+                            ? "border-line bg-acm text-white"
+                            : "border-line/40 bg-surface"
                         }`}
                       >
                         {preset > 0 ? `+${preset}m` : `${preset}m`}
@@ -4800,7 +5045,10 @@ export function AdminContestStudio({
                       <input
                         type="checkbox"
                         checked={adjDisqualified}
-                        onChange={(e) => setAdjDisqualified(e.target.checked)}
+                        onChange={(e) => {
+                          setAdjDisqualified(e.target.checked);
+                          if (!e.target.checked) setConfirmDangerAction(null);
+                        }}
                         className="h-4 w-4 accent-signal"
                       />
                       <span>Disqualify team (blocks submits &amp; hides from public board)</span>
@@ -4808,25 +5056,49 @@ export function AdminContestStudio({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={pending || !selectedAdjTeam}
-                  onClick={() => {
-                    if (!selectedAdjTeam) return;
-                    runAction(() =>
-                      updateTeamAdjustmentAction(contest.slug, selectedAdjTeam.id, {
-                        penaltyAdjustmentMin: adjPenaltyMin,
-                        category: adjCategory,
-                        isDisqualified: adjDisqualified,
-                      }),
-                    );
-                  }}
-                  className="btn btn-primary text-xs"
-                >
-                  {pending ? "SAVING..." : "SAVE TEAM ADJUSTMENT"}
-                </button>
+                {confirmDangerAction === `team_dq:${selectedAdjTeam?.id}` &&
+                selectedAdjTeam &&
+                !selectedAdjTeam.isDisqualified ? (
+                  <div className="flex flex-wrap items-center gap-2 border-2 border-signal bg-signal/15 px-3 py-2 font-mono text-xs">
+                    <span className="font-bold text-rose-800 dark:text-rose-200">
+                      Confirm disqualifying &ldquo;{selectedAdjTeam.name}&rdquo;? They will be blocked from submitting immediately.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={submitTeamAdjustment}
+                      className="border border-line bg-signal px-2.5 py-1 font-bold text-white hover:brightness-110"
+                    >
+                      CONFIRM DISQUALIFY
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDangerAction(null)}
+                      className="border border-line/40 bg-surface px-2.5 py-1 text-ink"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={pending || !selectedAdjTeam}
+                    onClick={() => {
+                      if (!selectedAdjTeam) return;
+                      if (adjDisqualified && !selectedAdjTeam.isDisqualified) {
+                        setConfirmDangerAction(`team_dq:${selectedAdjTeam.id}`);
+                        return;
+                      }
+                      submitTeamAdjustment();
+                    }}
+                    className="btn btn-primary text-xs"
+                  >
+                    {pending ? "SAVING..." : "SAVE TEAM ADJUSTMENT"}
+                  </button>
+                )}
               </div>
-            )}
+              );
+            })()}
 
             {/* Active Adjustments Summary */}
             {teams.some((t) => t.penaltyAdjustmentMin !== 0 || t.isDisqualified) && (

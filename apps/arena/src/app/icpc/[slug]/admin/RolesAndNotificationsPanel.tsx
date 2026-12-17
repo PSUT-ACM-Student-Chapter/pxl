@@ -187,7 +187,17 @@ export function RolesAndNotificationsPanel({
 
   // Feedback & transitions
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+
+  useEffect(() => {
+    if (!confirmRemoveKey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmRemoveKey(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmRemoveKey]);
   const [testingEvent, setTestingEvent] = useState<IcpcNotificationEvent | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -438,17 +448,18 @@ export function RolesAndNotificationsPanel({
 
   return (
     <div className="space-y-6">
-      {/* Feedback banner */}
+      {/* Feedback banner (sticky so saves at the bottom of the panel remain immediately visible) */}
       {flash && (
         <div
           role={flash.ok ? "status" : "alert"}
-          className={`flex flex-wrap items-center justify-between gap-2 border-2 px-4 py-2.5 font-mono text-xs ${
+          aria-live={flash.ok ? "polite" : "assertive"}
+          className={`sticky top-3 z-30 flex flex-wrap items-center justify-between gap-2 border-2 px-4 py-2.5 font-mono text-xs shadow-pixel ${
             flash.ok
-              ? "border-emerald-600/70 bg-emerald-500/10 text-ink"
-              : "border-signal bg-signal/10 text-signal"
+              ? "border-emerald-800 bg-emerald-700 text-white"
+              : "border-signal bg-signal text-white"
           }`}
         >
-          <span>{flash.text}</span>
+          <span className="font-bold">{flash.text}</span>
           <button type="button" onClick={() => setFlash(null)} className="underline">
             Dismiss
           </button>
@@ -822,6 +833,8 @@ export function RolesAndNotificationsPanel({
                   <div className="flex flex-wrap items-center gap-2">
                     {person.roles.map((r) => {
                       const meta = ICPC_ROLE_META[r];
+                      const removeKey = `${person.userId}:${r}`;
+                      const confirming = confirmRemoveKey === removeKey;
                       return (
                         <span
                           key={r}
@@ -830,16 +843,41 @@ export function RolesAndNotificationsPanel({
                           <span>
                             {meta.icon} {meta.shortLabel}
                           </span>
-                          <button
-                            type="button"
-                            disabled={pending}
-                            onClick={() => handleRemoveRole(person.userId, r)}
-                            className="ml-0.5 opacity-70 hover:opacity-100"
-                            title={`Remove ${meta.label} role`}
-                            aria-label={`Remove ${meta.label} role from ${person.name}`}
-                          >
-                            ✕
-                          </button>
+                          {confirming ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={pending}
+                                aria-label={`Confirm revoking ${meta.label} role from ${person.name}`}
+                                onClick={() => {
+                                  setConfirmRemoveKey(null);
+                                  handleRemoveRole(person.userId, r);
+                                }}
+                                className="ml-1 border border-line bg-signal px-1.5 py-0.5 text-[10px] font-bold text-white hover:brightness-110"
+                              >
+                                Revoke?
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pending}
+                                onClick={() => setConfirmRemoveKey(null)}
+                                className="px-1.5 py-0.5 text-[10px] underline opacity-80 hover:opacity-100"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() => setConfirmRemoveKey(removeKey)}
+                              className="ml-0.5 opacity-70 hover:opacity-100"
+                              title={`Remove ${meta.label} role`}
+                              aria-label={`Remove ${meta.label} role from ${person.name}`}
+                            >
+                              ✕
+                            </button>
+                          )}
                         </span>
                       );
                     })}

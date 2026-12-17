@@ -230,7 +230,7 @@ export default async function IcpcContestHubPage({
 
       {effectiveStaff && !contestStarted && (
         <div className="border-2 border-amber bg-amber/15 px-4 py-2 font-term text-sm text-ink">
-          <span className="mr-2 font-mono text-xs font-bold uppercase text-amber">STAFF PREVIEW</span>
+          <span className="mr-2 font-mono text-xs font-bold uppercase text-amber-900 dark:text-amber-200">STAFF PREVIEW</span>
           Contest status is <strong className="uppercase">{effective.status}</strong> — problem statements and samples are hidden from teams until the contest is running.
         </div>
       )}
