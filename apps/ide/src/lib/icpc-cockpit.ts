@@ -452,5 +452,3 @@ export function sortIdeProblems<T extends { letter: string; solvedCount?: number
     return diff !== 0 ? diff : byLetter(a, b);
   });
 }
-
-

@@ -135,7 +135,7 @@ export default async function IcpcContestHubPage({
               {effective.status}
             </span>
             {effective.isEffectivelyFrozen && (
-              <span className="border border-line bg-sky px-1.5 py-0.5 font-mono text-[11px] font-bold text-console">
+              <span className="border border-sky-500/70 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:text-sky-200">
                 ❄ FROZEN
               </span>
             )}

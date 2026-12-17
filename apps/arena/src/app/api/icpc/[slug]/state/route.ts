@@ -142,6 +142,7 @@ export async function GET(
   };
   let submissions: TeamSubView[] = [];
   const problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
+  let djVerdictsLoaded = false;
 
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
@@ -150,6 +151,7 @@ export async function GET(
         dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
         dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
       ]);
+      djVerdictsLoaded = true;
       const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
       const teamSubs = allSubs
         .filter((s) => s.team_id === actor.domjudgeTeamId)
@@ -217,6 +219,13 @@ export async function GET(
     }
   }
 
+  const visibleBalloonStatuses: Record<string, ProblemBalloonStatus> = {};
+  for (const [pid, st] of Object.entries(balloonStatuses)) {
+    if (!djVerdictsLoaded || problemVerdicts[pid] === "AC") {
+      visibleBalloonStatuses[pid] = st;
+    }
+  }
+
   const canViewSubmissionDetails = await canActorViewSubmissionDetails(contest, actor);
 
   return reply({
@@ -279,7 +288,7 @@ export async function GET(
       };
     }),
     problemVerdicts,
-    balloonStatuses,
+    balloonStatuses: visibleBalloonStatuses,
     submissions,
   });
 }
