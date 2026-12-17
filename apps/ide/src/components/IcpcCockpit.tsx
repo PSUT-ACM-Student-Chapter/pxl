@@ -14,6 +14,7 @@ import {
   problemVerdictMap,
   requestIcpcCodePrint,
   saveIcpcSession,
+  sortIdeProblems,
   submitIcpcSolution,
   type IcpcClarificationItem,
   type IcpcContestState,
@@ -138,6 +139,7 @@ export function IcpcCockpit({
   const [state, setState] = useState<IcpcContestState | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [selectedProblemId, setSelectedProblemId] = useState<string | null>(null);
+  const [probSort, setProbSort] = useState<"letter" | "solves_desc">("letter");
   const [drawer, setDrawer] = useState<DrawerTab | null>(null);
   const [problemPaneOpen, setProblemPaneOpen] = useState(false);
   const [problemPaneTab, setProblemPaneTab] = useState<ProblemPaneTab>("statement");
@@ -1393,54 +1395,99 @@ export function IcpcCockpit({
       </div>
 
       {/* Row 2: Problem Selector Pills + Active Problem Summary + Prominent Submit CTA */}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line/40 bg-panel px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          {state.problems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Contest problems">
-              {state.problems.map((p) => {
-                const v = verdicts.get(p.id);
-                const isActive = activeProblem?.id === p.id;
-                const statusRing =
-                  v === "AC"
-                    ? "border-emerald-500/80 bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
-                    : v === "PENDING"
-                      ? "border-violet-500/80 bg-violet-500/20 text-violet-800 dark:text-violet-200"
-                      : v === "ATTEMPTED"
-                        ? "border-rose-500/80 bg-rose-500/20 text-rose-700 dark:text-rose-200"
-                        : "border-line/40 bg-surface text-ink";
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    aria-pressed={isActive}
-                    onClick={() => selectProblem(p)}
-                    title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}`}
-                    className={`inline-flex h-8 items-center gap-1.5 border-2 px-2.5 font-mono text-xs font-bold transition-colors ${statusRing} ${
-                      isActive ? "ring-2 ring-acm ring-offset-1 ring-offset-panel" : "opacity-90 hover:opacity-100"
-                    }`}
-                  >
-                    <span
-                      className="inline-block h-2.5 w-2.5 rounded-full border border-black/40"
-                      style={{ backgroundColor: p.balloonColor }}
-                    />
-                    <span>{p.letter}</span>
-                    {v === "AC" && <span aria-label="Accepted">✓</span>}
-                    {v === "PENDING" && <span aria-label="Pending">{state.contest.isFrozen ? "?" : "…"}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+      {(() => {
+        const canShowSolveCounts =
+          (state.actor.isStaff || state.contest.allowScoreboard !== false) &&
+          state.problems.some((p) => typeof p.solvedCount === "number");
+        const orderedProblems = sortIdeProblems(state.problems, probSort, canShowSolveCounts);
+        const isFrozenCounts = Boolean(state.contest.isFrozen && canShowSolveCounts);
 
-          {activeProblem && (
-            <span className="hidden truncate font-mono text-xs text-ink/75 lg:inline">
-              <strong className="text-ink">
-                {activeProblem.letter}. {activeProblem.title}
-              </strong>{" "}
-              · {(activeProblem.timeLimitMs / 1000).toFixed(1)}s · {activeProblem.memoryLimitMb} MB
-            </span>
-          )}
-        </div>
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line/40 bg-panel px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {orderedProblems.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Contest problems">
+                  {canShowSolveCounts && (
+                    <button
+                      type="button"
+                      onClick={() => setProbSort((s) => (s === "letter" ? "solves_desc" : "letter"))}
+                      title={
+                        probSort === "solves_desc"
+                          ? isFrozenCounts
+                            ? "Sorted by pre-freeze solves (descending) — click to sort A–Z"
+                            : "Sorted by most solved — click to sort A–Z"
+                          : isFrozenCounts
+                            ? "Sort problems by pre-freeze solves (descending)"
+                            : "Sort problems by most solved"
+                      }
+                      aria-pressed={probSort === "solves_desc"}
+                      className={`inline-flex h-8 items-center gap-1 border px-2 font-mono text-[11px] font-bold transition-colors ${
+                        probSort === "solves_desc"
+                          ? "border-acm bg-acm/15 text-acm-dark"
+                          : "border-line/40 bg-surface text-ink/70 hover:border-line"
+                      }`}
+                    >
+                      <span>{probSort === "solves_desc" ? "↓ Solves" : "A–Z"}</span>
+                      {isFrozenCounts && <span aria-label="Frozen">❄</span>}
+                    </button>
+                  )}
+                  {orderedProblems.map((p) => {
+                    const v = verdicts.get(p.id);
+                    const isActive = activeProblem?.id === p.id;
+                    const statusRing =
+                      v === "AC"
+                        ? "border-emerald-500/80 bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
+                        : v === "PENDING"
+                          ? "border-violet-500/80 bg-violet-500/20 text-violet-800 dark:text-violet-200"
+                          : v === "ATTEMPTED"
+                            ? "border-rose-500/80 bg-rose-500/20 text-rose-700 dark:text-rose-200"
+                            : "border-line/40 bg-surface text-ink";
+                    const solveSuffix =
+                      canShowSolveCounts && typeof p.solvedCount === "number"
+                        ? ` · ${p.solvedCount} solved${state.contest.isFrozen ? " (frozen)" : ""}`
+                        : "";
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => selectProblem(p)}
+                        title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}${solveSuffix}`}
+                        className={`inline-flex h-8 items-center gap-1.5 border-2 px-2.5 font-mono text-xs font-bold transition-colors ${statusRing} ${
+                          isActive ? "ring-2 ring-acm ring-offset-1 ring-offset-panel" : "opacity-90 hover:opacity-100"
+                        }`}
+                      >
+                        <span
+                          className="inline-block h-2.5 w-2.5 rounded-full border border-black/40"
+                          style={{ backgroundColor: p.balloonColor }}
+                        />
+                        <span>{p.letter}</span>
+                        {canShowSolveCounts && typeof p.solvedCount === "number" && (
+                          <span className="text-[10px] font-semibold opacity-75 tabular-nums">
+                            {p.solvedCount}
+                            {state.contest.isFrozen ? "❄" : ""}
+                          </span>
+                        )}
+                        {v === "AC" && <span aria-label="Accepted">✓</span>}
+                        {v === "PENDING" && <span aria-label="Pending">{state.contest.isFrozen ? "?" : "…"}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {activeProblem && (
+                <span className="hidden truncate font-mono text-xs text-ink/75 lg:inline">
+                  <strong className="text-ink">
+                    {activeProblem.letter}. {activeProblem.title}
+                  </strong>{" "}
+                  · {(activeProblem.timeLimitMs / 1000).toFixed(1)}s · {activeProblem.memoryLimitMb} MB
+                  {canShowSolveCounts && typeof activeProblem.solvedCount === "number"
+                    ? ` · 👤 ×${activeProblem.solvedCount}${state.contest.isFrozen ? "❄" : ""}`
+                    : ""}
+                </span>
+              )}
+            </div>
 
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Contest submission actions">
           {hasRestorableDraft && activeProblem && (
@@ -1509,7 +1556,9 @@ export function IcpcCockpit({
                     : `▶ Submit Problem ${activeProblem?.letter ?? ""}${activeIsAc ? " ✓" : ""}`}
           </button>
         </div>
-      </div>
+          </div>
+        );
+      })()}
 
       {/* Prominent Auto-Triggered Contest Ended Banner */}
       {isContestEnded && (

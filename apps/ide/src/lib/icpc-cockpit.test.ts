@@ -5,6 +5,7 @@ import {
   groupIcpcClarifications,
   parseIcpcHash,
   problemVerdictMap,
+  sortIdeProblems,
 } from "./icpc-cockpit";
 
 describe("parseIcpcHash", () => {
@@ -77,5 +78,24 @@ describe("groupIcpcClarifications", () => {
     assert.equal(threads[1].kind, "question");
     assert.equal(threads[1].replies.length, 1);
     assert.equal(threads[1].replies[0].text, "No, N >= 1.");
+  });
+});
+
+describe("sortIdeProblems", () => {
+  it("sorts by solvedCount descending with letter tie-breaker and respects allowSolveCounts", () => {
+    const list = [
+      { id: "1", letter: "A", solvedCount: 4 },
+      { id: "2", letter: "B", solvedCount: 15 },
+      { id: "3", letter: "C", solvedCount: 15 },
+      { id: "4", letter: "D", solvedCount: 0 },
+    ];
+    assert.deepEqual(
+      sortIdeProblems(list, "solves_desc", true).map((p) => p.letter),
+      ["B", "C", "A", "D"],
+    );
+    assert.deepEqual(
+      sortIdeProblems(list, "solves_desc", false).map((p) => p.letter),
+      ["A", "B", "C", "D"],
+    );
   });
 });

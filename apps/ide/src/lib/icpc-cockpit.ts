@@ -30,6 +30,8 @@ export type IcpcProblemInfo = {
   hasStatementPdf: boolean;
   hasStatementText?: boolean;
   samples: IcpcSample[];
+  solvedCount?: number | null;
+  attemptedCount?: number | null;
 };
 
 export type IcpcSubmissionInfo = {
@@ -64,6 +66,8 @@ export type IcpcContestState = {
     idePolicy: "strict_ide" | "open_ide";
     ideRestrictions?: Partial<IdeContestRestrictions>;
     judgingMode?: "auto" | "auto_manual";
+    allowScoreboard?: boolean;
+    allowClarifications?: boolean;
     upsolving?: {
       active: boolean;
       enabled: boolean;
@@ -430,6 +434,23 @@ export async function requestIcpcCodePrint(
   } catch {
     return { ok: false, error: "Network error sending print request." };
   }
+}
+
+export function sortIdeProblems<T extends { letter: string; solvedCount?: number | null }>(
+  problems: ReadonlyArray<T>,
+  sort: "letter" | "solves_desc",
+  allowSolveCounts: boolean,
+): T[] {
+  const copy = [...problems];
+  const byLetter = (a: T, b: T) =>
+    a.letter.localeCompare(b.letter, undefined, { numeric: true, sensitivity: "base" });
+  if (!allowSolveCounts || sort === "letter") {
+    return copy.sort(byLetter);
+  }
+  return copy.sort((a, b) => {
+    const diff = (b.solvedCount ?? 0) - (a.solvedCount ?? 0);
+    return diff !== 0 ? diff : byLetter(a, b);
+  });
 }
 
 
