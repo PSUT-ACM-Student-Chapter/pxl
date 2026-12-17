@@ -47,6 +47,7 @@ import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-u
 import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
 import { evaluateStudioFlow, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestRolePolicy } from "@/lib/icpc-roles";
+import type { IcpcRunnerInviteConfig } from "@/lib/icpc-runner-utils";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { CeremonyAwardsPanel } from "./CeremonyAwardsPanel";
 import {
@@ -206,6 +207,8 @@ export function AdminContestStudio({
   initialExportPolicy = DEFAULT_ICPC_EXPORT_POLICY,
   initialStaff = [],
   initialRolePolicy = DEFAULT_ICPC_ROLE_POLICY,
+  initialRunnerInvite = null,
+  baseUrl = "https://arena.psutacm.com",
   globalPolicyRoles = [],
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
   auditLog = [],
@@ -227,6 +230,8 @@ export function AdminContestStudio({
   initialExportPolicy?: IcpcExportPolicy;
   initialStaff?: ContestStaffEntry[];
   initialRolePolicy?: IcpcContestRolePolicy;
+  initialRunnerInvite?: IcpcRunnerInviteConfig | null;
+  baseUrl?: string;
   globalPolicyRoles?: GlobalIcpcPolicyRoleSummary[];
   upsolvingPolicy?: IcpcUpsolvingPolicy;
   auditLog?: Array<{
@@ -245,6 +250,7 @@ export function AdminContestStudio({
   initialContestLockdown?: boolean;
 }) {
   const [tab, setTab] = useState<StudioTab>(initialTab);
+  const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
   const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
     problems.length === 0 ? "polygon" : "none",
   );
@@ -1539,6 +1545,12 @@ export function AdminContestStudio({
           contestSlug={contest.slug}
           contestTitle={contest.title}
           contestShortCode={contest.shortCode}
+          baseUrl={baseUrl}
+          labs={Array.from(
+            new Set(teams.map((t) => t.lab?.trim()).filter((x): x is string => Boolean(x))),
+          ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))}
+          initialRunnerInvite={runnerInvite}
+          onRunnerInviteChange={setRunnerInvite}
           teamCount={teams.length}
           contestantMemberCount={teams.reduce((sum, t) => sum + t.members.length, 0)}
           showSubmissionDetails={contest.showSubmissionDetails}

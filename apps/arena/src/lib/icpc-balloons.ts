@@ -1,6 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
-import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
+import { db, icpcBalloons, icpcContests, icpcPrintJobs, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { getEffectiveContestState } from "./icpc-control-plane";
 import { computeBalloonAward } from "./icpc-rules";
@@ -336,11 +336,81 @@ export async function deliverBalloon(
 }
 
 /**
+ * Atomic batch claim: claims all still-unclaimed balloons in `balloonIds` (capped at 10)
+ * in a single UPDATE statement so concurrent runners never double-claim the same balloon.
+ */
+export async function claimBalloonsBatchAtomic(
+  contestId: string,
+  balloonIds: readonly string[],
+  userId: string,
+): Promise<{ ok: true; claimedCount: number } | { ok: false; error: string }> {
+  const uniqueIds = Array.from(new Set(balloonIds)).slice(0, 10);
+  if (uniqueIds.length === 0) {
+    return { ok: false, error: "Select at least one unclaimed balloon." };
+  }
+
+  const updated = await db
+    .update(icpcBalloons)
+    .set({
+      status: "claimed",
+      claimedBy: userId,
+      claimedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(icpcBalloons.contestId, contestId),
+        eq(icpcBalloons.status, "unclaimed"),
+        inArray(icpcBalloons.id, uniqueIds),
+      ),
+    )
+    .returning({ id: icpcBalloons.id });
+
+  if (updated.length === 0) {
+    return { ok: false, error: "All selected balloons were already taken by other runners." };
+  }
+  return { ok: true, claimedCount: updated.length };
+}
+
+/**
+ * Single-statement atomic claim + deliver for Desk QR confirmation so a balloon
+ * can never be left half-claimed if another runner or error intervenes.
+ */
+export async function claimAndDeliverBalloonAtomic(
+  contestId: string,
+  balloonId: string,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const now = new Date();
+  const updated = await db
+    .update(icpcBalloons)
+    .set({
+      status: "delivered",
+      claimedBy: userId,
+      claimedAt: now,
+      deliveredBy: userId,
+      deliveredAt: now,
+    })
+    .where(
+      and(
+        eq(icpcBalloons.id, balloonId),
+        eq(icpcBalloons.contestId, contestId),
+        eq(icpcBalloons.status, "unclaimed"),
+      ),
+    )
+    .returning({ id: icpcBalloons.id });
+
+  if (updated.length === 0) {
+    return { ok: false, error: "Already taken or delivered by another runner." };
+  }
+  return { ok: true };
+}
+
+/**
  * Single-pass loader for `/icpc/[slug]/balloons`: fetches balloons, teams, problems,
- * and ONLY the distinct runner user IDs referenced by claimed/delivered rows.
+ * pending print queue counts, and ONLY the distinct runner user IDs referenced by claimed/delivered rows.
  */
 export async function getBalloonQueuePageData(contestId: string) {
-  const [rows, teams, problems] = await Promise.all([
+  const [rows, teams, problems, activePrintRows] = await Promise.all([
     db
       .select()
       .from(icpcBalloons)
@@ -362,6 +432,15 @@ export async function getBalloonQueuePageData(contestId: string) {
       .from(icpcProblems)
       .where(eq(icpcProblems.contestId, contestId))
       .orderBy(asc(icpcProblems.letter)),
+    db
+      .select({ teamId: icpcPrintJobs.teamId })
+      .from(icpcPrintJobs)
+      .where(
+        and(
+          eq(icpcPrintJobs.contestId, contestId),
+          inArray(icpcPrintJobs.status, ["queued", "printing"]),
+        ),
+      ),
   ]);
 
   const runnerIds = Array.from(
@@ -380,6 +459,14 @@ export async function getBalloonQueuePageData(contestId: string) {
   const probMap = new Map(problems.map((p) => [p.id, p]));
   const userMap = new Map(runnerRows.map((u) => [u.id, u.name]));
 
+  const pendingPrintsByLab: Record<string, number> = {};
+  for (const job of activePrintRows) {
+    const lab = teamMap.get(job.teamId)?.lab?.trim();
+    if (lab) {
+      pendingPrintsByLab[lab] = (pendingPrintsByLab[lab] ?? 0) + 1;
+    }
+  }
+
   const balloons: EnrichedBalloon[] = rows.map((b) => {
     const team = teamMap.get(b.teamId);
     const prob = b.problemId ? probMap.get(b.problemId) : null;
@@ -388,8 +475,8 @@ export async function getBalloonQueuePageData(contestId: string) {
       contestId: b.contestId,
       teamId: b.teamId,
       teamName: team?.name ?? "Unknown Team",
-      lab: team?.lab ?? null,
-      seat: team?.seat ?? null,
+      lab: team?.lab?.trim() || null,
+      seat: team?.seat?.trim() || null,
       problemId: b.problemId,
       problemLetter: prob?.letter ?? null,
       problemTitle: prob?.title ?? null,
@@ -413,5 +500,11 @@ export async function getBalloonQueuePageData(contestId: string) {
     };
   });
 
-  return { balloons, teams, problems };
+  return {
+    balloons,
+    teams,
+    problems,
+    pendingPrintCount: activePrintRows.length,
+    pendingPrintsByLab,
+  };
 }

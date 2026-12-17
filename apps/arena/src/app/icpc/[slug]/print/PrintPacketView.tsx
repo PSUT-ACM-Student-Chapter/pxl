@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { QrCode } from "@/components/QrCode";
+import { buildDeskQrUrl } from "@/lib/icpc-runner-utils";
 import { renderStatementLatexToHtml, type IcpcProblemStatement } from "@/lib/icpc-statement";
 
 export type PrintableTeam = {
@@ -208,6 +210,7 @@ export function PrintPacketView({
   contest,
   teams,
   problems,
+  baseUrl,
   loginUrl,
   autoPrint,
   labs,
@@ -218,6 +221,7 @@ export function PrintPacketView({
   contest: { slug: string; title: string; shortCode: string; startsAtLabel: string; idePolicy: string };
   teams: PrintableTeam[];
   problems: PrintableProblem[];
+  baseUrl: string;
   loginUrl: string;
   autoPrint: boolean;
   labs: string[];
@@ -473,14 +477,30 @@ export function PrintPacketView({
                   </div>
                 </div>
 
-                <div className="space-y-3 border-t-2 border-black pt-4 text-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold">Contest Login URL:</span>
-                    <span className="font-mono text-base font-bold">{loginUrl}</span>
+                <div className="flex flex-wrap items-end justify-between gap-4 border-t-2 border-black pt-4 text-sm">
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="space-y-0.5">
+                      <span className="block font-mono text-xs font-semibold uppercase text-neutral-600">
+                        Contest Login URL
+                      </span>
+                      <span className="font-mono text-base font-bold">{loginUrl}</span>
+                    </div>
+                    <p className="text-xs text-neutral-600">
+                      DO NOT TURN THIS PAGE UNTIL THE CONTEST STARTS. Your login credentials and problem statements are printed inside.
+                    </p>
                   </div>
-                  <p className="text-xs text-neutral-600">
-                    DO NOT TURN THIS PAGE UNTIL THE CONTEST STARTS. Your login credentials and problem statements are printed inside.
-                  </p>
+                  <div className="flex shrink-0 items-center gap-2.5 border border-black p-2">
+                    <QrCode
+                      value={buildDeskQrUrl(baseUrl, contest.slug, team.id, team.lab)}
+                      size={104}
+                      ecc="M"
+                      label={`Runner Desk QR for ${team.name}`}
+                    />
+                    <div className="max-w-[115px] space-y-0.5 font-mono text-[10px] leading-tight">
+                      <p className="font-bold uppercase">RUNNER DESK QR</p>
+                      <p className="text-neutral-600">Staff scan to confirm balloon delivery</p>
+                    </div>
+                  </div>
                 </div>
               </section>
 
@@ -528,10 +548,21 @@ export function PrintPacketView({
                     </div>
                   </div>
 
-                  <div className="border border-neutral-400 bg-neutral-50 p-3 text-sm">
-                    <p>
-                      <strong>How to sign in:</strong> Open <span className="font-mono font-semibold">{loginUrl}</span> on your lab PC and enter your Username &amp; Passcode above (or sign in with any teammate&apos;s Arena account).
+                  <div className="flex flex-wrap items-center justify-between gap-4 border border-neutral-400 bg-neutral-50 p-3 text-sm">
+                    <p className="min-w-0 flex-1">
+                      <strong>How to sign in:</strong> Open <span className="font-mono font-semibold">{loginUrl}</span> on your lab PC (or scan the QR) and enter your Username &amp; Passcode above — or sign in with any teammate&apos;s Arena account.
                     </p>
+                    <div className="flex shrink-0 items-center gap-2 border border-black bg-white p-1.5">
+                      <QrCode
+                        value={loginUrl}
+                        size={88}
+                        ecc="M"
+                        label={`Contest Lab Login QR: ${loginUrl}`}
+                      />
+                      <span className="max-w-[78px] font-mono text-[10px] font-bold uppercase leading-tight">
+                        SCAN FOR LAB LOGIN
+                      </span>
+                    </div>
                   </div>
 
                   {includeProblemPages && problems.length > 0 && (
