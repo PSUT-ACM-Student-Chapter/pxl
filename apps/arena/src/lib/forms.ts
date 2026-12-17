@@ -362,7 +362,15 @@ export async function listFormResponses(formId: string) {
       respondentName: formResponses.respondentName,
       respondentEmail: formResponses.respondentEmail,
       answers: formResponses.answers,
+      partySize: formResponses.partySize,
       submittedAt: formResponses.submittedAt,
+      attendanceStatus: formResponses.attendanceStatus,
+      attendanceSentAt: formResponses.attendanceSentAt,
+      attendanceSentCount: formResponses.attendanceSentCount,
+      attendanceUpdatedAt: formResponses.attendanceUpdatedAt,
+      attendanceActorEmail: formResponses.attendanceActorEmail,
+      attendanceActorName: formResponses.attendanceActorName,
+      attendanceNote: formResponses.attendanceNote,
       userHandle: users.cfHandle,
       userName: users.name,
       userEmail: users.email,
@@ -1091,4 +1099,68 @@ export async function activeFormBanner(
     blurb,
   };
 }
+
+/**
+ * Resolve Arena users in a single batched query for attendance email lookup,
+ * matching by user ID, email, `users.studentId`, OR student ID embedded in `@std.psut.edu.jo` emails.
+ */
+export async function resolveUsersForFormAttendance(keys: {
+  emails: string[];
+  studentIds: string[];
+  userIds: string[];
+}) {
+  const preds = [];
+  if (keys.userIds.length > 0) preds.push(inArray(users.id, keys.userIds));
+  if (keys.emails.length > 0) preds.push(inArray(sql`lower(${users.email})`, keys.emails));
+  if (keys.studentIds.length > 0) {
+    preds.push(inArray(users.studentId, keys.studentIds));
+    preds.push(
+      inArray(
+        sql`substring(lower(${users.email}) from '(?:^|[^0-9])(20[0-9]{6})@std\\.psut\\.edu\\.jo$')`,
+        keys.studentIds,
+      ),
+    );
+  }
+  if (preds.length === 0) return [];
+
+  return db
+    .select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      studentId: users.studentId,
+      banned: users.banned,
+    })
+    .from(users)
+    .where(and(isNull(users.testExpiresAt), or(...preds)));
+}
+
+/** Fetch a single form response (with basic user info) for the public attendance confirmation page. */
+export async function getFormResponseForAttendance(formId: string, responseId: string) {
+  const [row] = await db
+    .select({
+      id: formResponses.id,
+      formId: formResponses.formId,
+      userId: formResponses.userId,
+      respondentName: formResponses.respondentName,
+      respondentEmail: formResponses.respondentEmail,
+      answers: formResponses.answers,
+      partySize: formResponses.partySize,
+      submittedAt: formResponses.submittedAt,
+      attendanceStatus: formResponses.attendanceStatus,
+      attendanceSentAt: formResponses.attendanceSentAt,
+      attendanceUpdatedAt: formResponses.attendanceUpdatedAt,
+      attendanceActorEmail: formResponses.attendanceActorEmail,
+      attendanceActorName: formResponses.attendanceActorName,
+      attendanceNote: formResponses.attendanceNote,
+      userName: users.name,
+      userEmail: users.email,
+    })
+    .from(formResponses)
+    .leftJoin(users, eq(users.id, formResponses.userId))
+    .where(and(eq(formResponses.formId, formId), eq(formResponses.id, responseId)))
+    .limit(1);
+  return row ?? null;
+}
+
 

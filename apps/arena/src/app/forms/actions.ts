@@ -83,8 +83,22 @@ import {
   type FormSchema,
   type FormStatus,
 } from "@/lib/form-schema";
-import { emailConfigured, sendEmail, sendEmailBatch } from "@/lib/email";
+import { dateTimeFmt } from "@/components/format";
+import { emailConfigured, sendAttendanceEmailBatch, sendEmail, sendEmailBatch, type AttendanceEmailInput } from "@/lib/email";
 import { computeResponsePartySize } from "@/lib/form-analytics";
+import {
+  attendanceActionUrl,
+  buildAttendanceUserMaps,
+  collectAttendanceLookupKeys,
+  isAttendanceDecision,
+  makeAttendanceToken,
+  precomputeAttendanceSchema,
+  resolveResponseAttendanceTargets,
+  verifyAttendanceToken,
+  type AttendanceDecision,
+  type AttendanceResponseInput,
+  type AttendanceStatus,
+} from "@/lib/form-attendance";
 import {
   checkSubmissionCapacity,
   detectCapacityTransition,
@@ -93,8 +107,11 @@ import {
 import { detectFormTeamFieldMap } from "@/lib/form-teams-projection";
 import {
   getCurrentSemesterTracksByUser,
+  listFormResponses,
+  listFormTeams,
   notifyFormCapacityTransition,
   requireFormManager,
+  resolveUsersForFormAttendance,
   syncFormResponsePartySizes,
   uniqueFormSlug,
 } from "@/lib/forms";
@@ -853,6 +870,7 @@ async function notifyAddedFormEntryRecipients(params: {
           url,
           discordInviteUrl: notifyCfg?.discordInviteUrl ?? null,
           socialLinks: notifyCfg?.socialLinks ?? null,
+          replyTo: notifyCfg?.replyToEmail ?? null,
           forced: true,
         }));
 
@@ -3195,6 +3213,7 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
         url: `/forms/${form.slug}`,
         discordInviteUrl: notifyCfg?.discordInviteUrl ?? null,
         socialLinks: notifyCfg?.socialLinks ?? null,
+        replyTo: notifyCfg?.replyToEmail ?? null,
         forced: true,
       });
     }
@@ -3470,3 +3489,449 @@ export async function nudgeUnfinishedFormUsersAction(input: {
   );
   return { ok: true, reached: res.reached, targeted: targetIds.length };
 }
+
+// ---------------------------------------------------------------------------
+// Form Attendance Confirmation (email invites, public token confirm/decline, admin overrides)
+// ---------------------------------------------------------------------------
+
+export type SendFormAttendanceEmailsInput = {
+  formId: string;
+  scope: "not_sent" | "pending" | "all" | "selected";
+  responseIds?: string[];
+  customMessage?: string | null;
+};
+
+export type SendFormAttendanceEmailsResult =
+  | {
+      ok: true;
+      emailsSent: number;
+      emailsFailed: number;
+      responsesReached: number;
+      skippedNoEmail: number;
+      replyToUsed: string | null;
+      warning?: string;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Send attendance confirmation emails for a form.
+ * Resolves all emails in each response AND figures out emails from Student IDs via a single batched users query.
+ * Every teammate receives a personalized signed link; any one teammate confirming updates the whole team's response.
+ */
+export async function sendFormAttendanceEmailsAction(
+  input: SendFormAttendanceEmailsInput,
+): Promise<SendFormAttendanceEmailsResult> {
+  const actor = await requireFormManager();
+  const idParsed = uuid.safeParse(input?.formId);
+  if (!idParsed.success) return { ok: false, error: "Invalid form ID." };
+
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
+  const scope = input.scope;
+  if (scope !== "not_sent" && scope !== "pending" && scope !== "all" && scope !== "selected") {
+    return { ok: false, error: "Invalid recipient scope." };
+  }
+
+  const [formRow] = await db
+    .select({
+      id: forms.id,
+      slug: forms.slug,
+      title: forms.title,
+      schema: forms.schema,
+    })
+    .from(forms)
+    .where(and(eq(forms.id, idParsed.data), isNull(forms.deletedAt)))
+    .limit(1);
+  if (!formRow) return { ok: false, error: "Form not found or is in Trash." };
+
+  const [responses, formedTeams, notifyCfg] = await Promise.all([
+    listFormResponses(formRow.id),
+    listFormTeams(formRow.id),
+    getNotifyConfig(),
+  ]);
+
+  if (!emailConfigured()) {
+    return { ok: false, error: "Email delivery is not configured (RESEND_API_KEY is missing)." };
+  }
+  if (!notifyCfg.channels.email) {
+    return { ok: false, error: "Email delivery is currently disabled in Admin → Notifications settings." };
+  }
+
+  // Group committee-formed locked teams onto a canonical lead response so teammates aren't emailed twice.
+  const teamByUserId = new Map<string, (typeof formedTeams)[number]>();
+  for (const t of formedTeams) {
+    for (const m of t.membersSnapshot) {
+      if (m.userId) teamByUserId.set(m.userId, t);
+    }
+  }
+
+  const selectedSet =
+    scope === "selected"
+      ? new Set((input.responseIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0))
+      : null;
+
+  const teamFieldMap = detectFormTeamFieldMap(formRow.schema);
+  const teamNameQId = teamFieldMap.teamNameFieldId;
+
+  const seenTeamIds = new Set<string>();
+  const canonicalRows: Array<{
+    row: (typeof responses)[number];
+    siblingIds: string[];
+    teamName: string | null;
+    lockedTeamMembers?: (typeof formedTeams)[number]["membersSnapshot"];
+  }> = [];
+
+  // Map locked team id -> all response ids belonging to its members (for synced updates)
+  const responseIdsByTeamId = new Map<string, string[]>();
+  for (const r of responses) {
+    const lt = r.userId ? teamByUserId.get(r.userId) : undefined;
+    if (lt) {
+      const list = responseIdsByTeamId.get(lt.id);
+      if (list) list.push(r.id);
+      else responseIdsByTeamId.set(lt.id, [r.id]);
+    }
+  }
+
+  for (const r of responses) {
+    const lt = r.userId ? teamByUserId.get(r.userId) : undefined;
+    if (lt) {
+      if (seenTeamIds.has(lt.id)) continue;
+      seenTeamIds.add(lt.id);
+      canonicalRows.push({
+        row: r,
+        siblingIds: responseIdsByTeamId.get(lt.id) ?? [r.id],
+        teamName: lt.name,
+        lockedTeamMembers: lt.membersSnapshot,
+      });
+    } else {
+      const rawTname = teamNameQId ? r.answers[teamNameQId] : undefined;
+      const tname = typeof rawTname === "string" && rawTname.trim() ? rawTname.trim() : null;
+      canonicalRows.push({
+        row: r,
+        siblingIds: [r.id],
+        teamName: tname,
+      });
+    }
+  }
+
+  const targeted = canonicalRows.filter(({ row, siblingIds }) => {
+    if (scope === "selected") {
+      return selectedSet ? siblingIds.some((id) => selectedSet.has(id)) : false;
+    }
+    if (scope === "not_sent") return row.attendanceStatus === null;
+    if (scope === "pending") return row.attendanceStatus === null || row.attendanceStatus === "pending";
+    return true;
+  });
+
+  if (targeted.length === 0) {
+    return { ok: false, error: "No responses match the selected target group." };
+  }
+
+  const precomputed = precomputeAttendanceSchema(formRow.schema);
+  const targetInputs: AttendanceResponseInput[] = targeted.map(({ row, teamName, lockedTeamMembers }) => ({
+    id: row.id,
+    userId: row.userId,
+    respondentName: row.respondentName,
+    respondentEmail: row.respondentEmail,
+    userName: row.userName,
+    userEmail: row.userEmail,
+    answers: row.answers,
+    partySize: lockedTeamMembers ? Math.max(row.partySize, lockedTeamMembers.length) : row.partySize,
+    teamName,
+    lockedTeamMembers,
+  }));
+
+  const lookupKeys = collectAttendanceLookupKeys(formRow.schema, targetInputs, precomputed);
+  const matchedUsers = await resolveUsersForFormAttendance(lookupKeys);
+  const userMaps = buildAttendanceUserMaps(matchedUsers);
+
+  const schedule = formatEventSchedule(formRow.schema.eventDetails);
+  const customMessage = typeof input.customMessage === "string" ? input.customMessage.trim().slice(0, 1000) || null : null;
+  const nowMs = Date.now();
+  const siblingIdsByLeadId = new Map<string, string[]>();
+
+  const emailItems: Array<AttendanceEmailInput & { responseId: string }> = [];
+  let skippedNoEmail = 0;
+
+  for (let i = 0; i < targeted.length; i++) {
+    const entry = targeted[i];
+    const resolved = resolveResponseAttendanceTargets(formRow.schema, targetInputs[i], userMaps, precomputed);
+    if (resolved.recipients.length === 0) {
+      skippedNoEmail++;
+      continue;
+    }
+    siblingIdsByLeadId.set(entry.row.id, entry.siblingIds);
+
+    for (const recipient of resolved.recipients) {
+      const token = makeAttendanceToken(
+        {
+          formId: formRow.id,
+          responseId: entry.row.id,
+          email: recipient.email,
+          name: recipient.name,
+        },
+        nowMs,
+      );
+      emailItems.push({
+        responseId: entry.row.id,
+        to: recipient.email,
+        recipientName: recipient.name,
+        formTitle: formRow.title,
+        teamLabel: resolved.isTeam ? resolved.teamName ?? resolved.displayLabel : resolved.displayLabel,
+        isTeam: resolved.isTeam,
+        eventWhen: schedule?.when ?? null,
+        eventLocation: schedule?.location ?? schedule?.modeLabel ?? null,
+        customMessage,
+        confirmUrl: attendanceActionUrl(formRow.slug, token, "confirmed"),
+        declineUrl: attendanceActionUrl(formRow.slug, token, "declined"),
+        replyTo: notifyCfg.replyToEmail ?? null,
+        discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
+        socialLinks: notifyCfg.socialLinks ?? null,
+      });
+    }
+  }
+
+  if (emailItems.length === 0) {
+    return {
+      ok: false,
+      error: "None of the targeted responses have a valid email address or resolvable Student ID.",
+    };
+  }
+
+  const batch = await sendAttendanceEmailBatch(emailItems);
+  await recordEmailStatus(batch.failed > 0 ? (batch.error ?? "Attendance email delivery had failures.") : null);
+
+  const idsToMarkSent = new Set<string>();
+  for (const leadId of batch.deliveredResponseIds) {
+    const siblings = siblingIdsByLeadId.get(leadId) ?? [leadId];
+    for (const sid of siblings) idsToMarkSent.add(sid);
+  }
+
+  if (idsToMarkSent.size > 0) {
+    const now = new Date();
+    await db
+      .update(formResponses)
+      .set({
+        attendanceStatus: sql`coalesce(${formResponses.attendanceStatus}, 'pending')`,
+        attendanceSentAt: now,
+        attendanceSentCount: sql`${formResponses.attendanceSentCount} + 1`,
+      })
+      .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, [...idsToMarkSent])));
+  }
+
+  await logAdmin(
+    actor,
+    "form.attendance.send",
+    formRow.slug,
+    `scope=${scope} responses=${batch.deliveredResponseIds.size} emails=${batch.sent} failed=${batch.failed} skipped=${skippedNoEmail} replyTo=${notifyCfg.replyToEmail ?? "none"}`,
+  );
+  revalidatePath(`/forms/${formRow.slug}/responses`);
+
+  if (batch.sent === 0) {
+    return { ok: false, error: batch.error ?? "Failed to send attendance confirmation emails." };
+  }
+
+  return {
+    ok: true,
+    emailsSent: batch.sent,
+    emailsFailed: batch.failed,
+    responsesReached: batch.deliveredResponseIds.size,
+    skippedNoEmail,
+    replyToUsed: notifyCfg.replyToEmail ?? null,
+    ...(batch.failed > 0 ? { warning: batch.error ?? `${batch.failed} email(s) failed to deliver.` } : {}),
+  };
+}
+
+export type SubmitAttendanceResult =
+  | {
+      ok: true;
+      status: AttendanceDecision;
+      updatedLabel: string;
+      actorEmail: string;
+      actorName: string | null;
+      note: string | null;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Public token-authenticated action invoked from `/forms/[slug]/attendance`.
+ * Never mutates on GET (safe against email link scanners); allows confirming, declining, or changing anytime.
+ */
+export async function submitAttendanceConfirmationAction(input: {
+  token: string;
+  decision: AttendanceDecision;
+  note?: string | null;
+}): Promise<SubmitAttendanceResult> {
+  if (!isAttendanceDecision(input?.decision)) {
+    return { ok: false, error: "Invalid attendance choice." };
+  }
+  const verified = verifyAttendanceToken(input.token);
+  if (!verified) {
+    return { ok: false, error: "This attendance link is invalid or has expired." };
+  }
+
+  const [formRow] = await db
+    .select({ id: forms.id, slug: forms.slug })
+    .from(forms)
+    .where(and(eq(forms.id, verified.formId), isNull(forms.deletedAt)))
+    .limit(1);
+  if (!formRow) {
+    return { ok: false, error: "This form is no longer available." };
+  }
+
+  const [existing] = await db
+    .select({
+      id: formResponses.id,
+      userId: formResponses.userId,
+    })
+    .from(formResponses)
+    .where(and(eq(formResponses.id, verified.responseId), eq(formResponses.formId, formRow.id)))
+    .limit(1);
+  if (!existing) {
+    return { ok: false, error: "We couldn't find this registration. It may have been removed." };
+  }
+
+  const cleanNote = typeof input.note === "string" ? input.note.trim().slice(0, 300) || null : null;
+  const now = new Date();
+
+  // If this response belongs to a committee-formed locked team, update sibling member responses together.
+  const targetIds = new Set<string>([existing.id]);
+  if (existing.userId) {
+    const [membership] = await db
+      .select({ teamId: formTeamMembers.teamId })
+      .from(formTeamMembers)
+      .where(and(eq(formTeamMembers.formId, formRow.id), eq(formTeamMembers.userId, existing.userId)))
+      .limit(1);
+    if (membership) {
+      const teamMembers = await db
+        .select({ userId: formTeamMembers.userId })
+        .from(formTeamMembers)
+        .where(eq(formTeamMembers.teamId, membership.teamId));
+      const memberUserIds = teamMembers.map((m) => m.userId);
+      if (memberUserIds.length > 0) {
+        const siblingResponses = await db
+          .select({ id: formResponses.id })
+          .from(formResponses)
+          .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.userId, memberUserIds)));
+        for (const s of siblingResponses) targetIds.add(s.id);
+      }
+    }
+  }
+
+  await db
+    .update(formResponses)
+    .set({
+      attendanceStatus: input.decision,
+      attendanceUpdatedAt: now,
+      attendanceActorEmail: verified.email,
+      attendanceActorName: verified.name,
+      attendanceNote: cleanNote,
+    })
+    .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, [...targetIds])));
+
+  revalidatePath(`/forms/${formRow.slug}/responses`);
+  revalidatePath(`/forms/${formRow.slug}/attendance`);
+
+  return {
+    ok: true,
+    status: input.decision,
+    updatedLabel: dateTimeFmt.format(now),
+    actorEmail: verified.email,
+    actorName: verified.name,
+    note: cleanNote,
+  };
+}
+
+/** Allow form managers to manually set or reset a response's attendance status (e.g. walk-in or verbal confirmation). */
+export async function adminSetResponseAttendanceAction(input: {
+  formId: string;
+  responseId: string;
+  status: AttendanceStatus | null;
+  note?: string | null;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const actor = await requireFormManager();
+  const formParsed = uuid.safeParse(input?.formId);
+  const respParsed = uuid.safeParse(input?.responseId);
+  if (!formParsed.success || !respParsed.success) {
+    return { ok: false, error: "Invalid form or response ID." };
+  }
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
+  const status = input.status;
+  if (status !== null && status !== "pending" && status !== "confirmed" && status !== "declined") {
+    return { ok: false, error: "Invalid attendance status." };
+  }
+
+  const [formRow] = await db
+    .select({ id: forms.id, slug: forms.slug })
+    .from(forms)
+    .where(and(eq(forms.id, formParsed.data), isNull(forms.deletedAt)))
+    .limit(1);
+  if (!formRow) return { ok: false, error: "Form not found." };
+
+  const [existing] = await db
+    .select({ id: formResponses.id, userId: formResponses.userId })
+    .from(formResponses)
+    .where(and(eq(formResponses.id, respParsed.data), eq(formResponses.formId, formRow.id)))
+    .limit(1);
+  if (!existing) return { ok: false, error: "Response not found." };
+
+  const targetIds = new Set<string>([existing.id]);
+  if (existing.userId) {
+    const [membership] = await db
+      .select({ teamId: formTeamMembers.teamId })
+      .from(formTeamMembers)
+      .where(and(eq(formTeamMembers.formId, formRow.id), eq(formTeamMembers.userId, existing.userId)))
+      .limit(1);
+    if (membership) {
+      const teamMembers = await db
+        .select({ userId: formTeamMembers.userId })
+        .from(formTeamMembers)
+        .where(eq(formTeamMembers.teamId, membership.teamId));
+      const memberUserIds = teamMembers.map((m) => m.userId);
+      if (memberUserIds.length > 0) {
+        const siblingResponses = await db
+          .select({ id: formResponses.id })
+          .from(formResponses)
+          .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.userId, memberUserIds)));
+        for (const s of siblingResponses) targetIds.add(s.id);
+      }
+    }
+  }
+
+  const now = new Date();
+  const cleanNote = typeof input.note === "string" ? input.note.trim().slice(0, 300) || null : undefined;
+
+  await db
+    .update(formResponses)
+    .set(
+      status === null
+        ? {
+            attendanceStatus: null,
+            attendanceUpdatedAt: null,
+            attendanceActorEmail: null,
+            attendanceActorName: null,
+            attendanceNote: null,
+          }
+        : {
+            attendanceStatus: status,
+            attendanceUpdatedAt: now,
+            attendanceActorEmail: actor.email,
+            attendanceActorName: `${actor.name} (Organizer)`,
+            ...(cleanNote !== undefined ? { attendanceNote: cleanNote } : {}),
+          },
+    )
+    .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, [...targetIds])));
+
+  await logAdmin(
+    actor,
+    "form.attendance.set",
+    formRow.slug,
+    `response=${respParsed.data} status=${status ?? "reset"}`,
+  );
+  revalidatePath(`/forms/${formRow.slug}/responses`);
+  return { ok: true };
+}
+

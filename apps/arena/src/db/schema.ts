@@ -1845,10 +1845,19 @@ export const formResponses = pgTable(
     // Cached participant headcount for this submission (1 for solo/individual, 2+ for teams).
     partySize: integer("party_size").notNull().default(1),
     submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+    // Attendance confirmation workflow (null = not requested yet; one teammate's reply covers the whole response).
+    attendanceStatus: text("attendance_status", { enum: ["pending", "confirmed", "declined"] }),
+    attendanceSentAt: timestamp("attendance_sent_at", { withTimezone: true }),
+    attendanceSentCount: integer("attendance_sent_count").notNull().default(0),
+    attendanceUpdatedAt: timestamp("attendance_updated_at", { withTimezone: true }),
+    attendanceActorEmail: text("attendance_actor_email"),
+    attendanceActorName: text("attendance_actor_name"),
+    attendanceNote: text("attendance_note"),
   },
   (t) => [
     index("form_responses_form_idx").on(t.formId, t.submittedAt),
     index("form_responses_user_idx").on(t.formId, t.userId),
+    index("form_responses_attendance_idx").on(t.formId, t.attendanceStatus),
   ],
 );
 

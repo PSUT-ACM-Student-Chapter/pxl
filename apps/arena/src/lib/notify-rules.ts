@@ -147,6 +147,8 @@ export type NotifyGlobalConfig = {
   discordInviteUrl?: string | null;
   /** Optional club social links (Instagram, LinkedIn, Website) shown in emails & community prompts. */
   socialLinks?: ClubSocialLinks;
+  /** Optional Reply-To email address configured in admin settings for outbound emails. */
+  replyToEmail?: string | null;
 };
 
 export function defaultGlobalConfig(): NotifyGlobalConfig {
@@ -157,6 +159,7 @@ export function defaultGlobalConfig(): NotifyGlobalConfig {
     categories,
     discordInviteUrl: null,
     socialLinks: { instagram: null, linkedin: null, website: null },
+    replyToEmail: null,
   };
 }
 
@@ -316,6 +319,24 @@ export function sanitizeSocialLinks(raw: ClubSocialLinks | null | undefined): Cl
     linkedin: sanitizeSocialUrl(raw?.linkedin),
     website: sanitizeSocialUrl(raw?.website),
   };
+}
+
+const UNSAFE_REPLY_TO_CHARS = /[\s,;"<>\\\r\n]/;
+
+/** Validate and normalize a Reply-To email address (lowercase, header-injection safe). */
+export function sanitizeReplyToEmail(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim().toLowerCase();
+  if (!s || s.length > 160 || UNSAFE_REPLY_TO_CHARS.test(s)) return null;
+  const at = s.indexOf("@");
+  if (at <= 0 || s.indexOf("@", at + 1) !== -1) return null;
+  const local = s.slice(0, at);
+  const domain = s.slice(at + 1);
+  if (!domain.includes(".")) return null;
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return null;
+  if (domain.startsWith(".") || domain.endsWith(".") || domain.includes("..")) return null;
+  const tld = domain.slice(domain.lastIndexOf(".") + 1);
+  if (tld.length < 2) return null;
+  return s;
 }
 
 /** Categories that currently have active triggers wired up. */
