@@ -9,12 +9,15 @@ import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/
 import type { IcpcHealthReport } from "@/lib/icpc-health";
 import type { DomjudgeOpsAlert, DomjudgePressure } from "@/lib/icpc-ops-alerts";
 
-type AdminLiveTelemetry = {
+export type AdminLiveTelemetry = {
   contest: { status: string; isFrozen: boolean };
   unansweredClars: number;
   unclaimedClars: number;
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
   teamsOnlineCount: number;
+  pendingPrintJobs: number;
+  lockoutAttemptsRecent: number;
+  seenTeamIds: string[];
   domjudge: {
     ok: boolean;
     activeJudgehosts: number;
@@ -49,6 +52,7 @@ export function AdminLiveBar({
   pushPublicKey,
   initialContestLockdown = false,
   canGlobalManage = false,
+  onTelemetry,
 }: {
   slug: string;
   initialBalloonUnclaimed: number;
@@ -58,8 +62,16 @@ export function AdminLiveBar({
   pushPublicKey: string | null;
   initialContestLockdown?: boolean;
   canGlobalManage?: boolean;
+  onTelemetry?: (next: AdminLiveTelemetry) => void;
 }) {
   const [live, setLive] = useState<AdminLiveTelemetry | null>(null);
+  const onTelemetryRef = useRef(onTelemetry);
+  useEffect(() => {
+    onTelemetryRef.current = onTelemetry;
+  }, [onTelemetry]);
+  useEffect(() => {
+    if (live) onTelemetryRef.current?.(live);
+  }, [live]);
   const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
   const [lockdownSaving, setLockdownSaving] = useState(false);
   const [lockdownError, setLockdownError] = useState<string | null>(null);
@@ -184,6 +196,12 @@ export function AdminLiveBar({
             unclaimedClars: d.clarsOk ? (d.unclaimedClars ?? 0) : (prev?.unclaimedClars ?? 0),
             balloonSummary: balloons,
             teamsOnlineCount: d.teamsOnlineCount ?? prev?.teamsOnlineCount ?? 0,
+            pendingPrintJobs: typeof d.pendingPrintJobs === "number" ? d.pendingPrintJobs : (prev?.pendingPrintJobs ?? 0),
+            lockoutAttemptsRecent:
+              typeof d.lockoutAttemptsRecent === "number"
+                ? d.lockoutAttemptsRecent
+                : (prev?.lockoutAttemptsRecent ?? 0),
+            seenTeamIds: Array.isArray(d.seenTeamIds) ? d.seenTeamIds : (prev?.seenTeamIds ?? []),
             domjudge: {
               ok: dj.ok,
               activeJudgehosts: dj.hostsOk ? dj.activeJudgehosts : (prev?.domjudge.activeJudgehosts ?? initialActiveJudgehosts),

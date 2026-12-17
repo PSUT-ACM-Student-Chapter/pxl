@@ -8,6 +8,13 @@ import type { JudgeClarThread } from "@/lib/icpc-clarifications";
 import type { IcpcAuditEntry } from "@/lib/icpc-control-plane";
 import { playHubChime } from "@/lib/icpc-hub-alerts";
 import {
+  collectPreviousAnswersForProblem,
+  compactDiffLines,
+  computeLineDiff,
+  computeProblemQueueCounts,
+  findPreviousTeamSubmission,
+} from "@/lib/icpc-judge-diff";
+import {
   formatSubmissionHandlersLabel,
   type JudgeHandoffNotesMap,
   type SubmissionHandlersMap,
@@ -23,6 +30,7 @@ import { MANUAL_VERDICTS, type IcpcJudgingMode, type IcpcManualVerdict } from "@
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import {
   claimClarificationAction,
+  fetchSubmissionSourceForDiffAction,
   inspectSubmissionAction,
   promoteClarificationToAnnouncementAction,
   releaseClarificationAction,
@@ -36,6 +44,7 @@ import {
 
 const LIVE_POLL_MS = 5_000;
 const JUDGE_SOUND_KEY = "pxl:icpc:judge-sound";
+const MAX_CUSTOM_TEMPLATES = 12;
 
 const QUICK_REPLIES = [
   "Read the problem statement carefully.",
@@ -44,6 +53,229 @@ const QUICK_REPLIES = [
   "No.",
   "Check the constraints and sample I/O.",
 ] as const;
+
+type CachedSourceFiles = Array<{ id: string; filename: string; source: string }>;
+
+function SubmissionDiffPanel({
+  contestSlug,
+  prevSub,
+  currentFiles,
+  sourceCache,
+  onCacheFiles,
+}: {
+  contestSlug: string;
+  prevSub: JudgeSubRow;
+  currentFiles: CachedSourceFiles;
+  sourceCache: Record<string, CachedSourceFiles>;
+  onCacheFiles: (submissionId: string, files: CachedSourceFiles) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [showFull, setShowFull] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+
+  const prevFiles = sourceCache[prevSub.id] ?? null;
+
+  async function handleToggle() {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    setOpen(true);
+    if (prevFiles || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchSubmissionSourceForDiffAction(contestSlug, prevSub.id);
+      if (!res.ok) {
+        setError(res.error);
+      } else {
+        onCacheFiles(prevSub.id, res.files);
+      }
+    } catch {
+      setError("Network error loading previous submission.");
+    } finally {
+      inFlightRef.current = false;
+      setLoading(false);
+    }
+  }
+
+  const fileDiffs = useMemo(() => {
+    if (!open || !prevFiles) return null;
+    if (currentFiles.length === 0 || prevFiles.length === 0) return [];
+
+    // Pair every current file against its matching filename (or index fallback for single-file rename),
+    // plus any removed files that only existed in the previous attempt.
+    const matchedPrevIds = new Set<string>();
+    const pairs: Array<{
+      key: string;
+      prevFilename: string | null;
+      currFilename: string | null;
+      prevSource: string;
+      currSource: string;
+    }> = [];
+
+    for (let i = 0; i < currentFiles.length; i++) {
+      const curr = currentFiles[i];
+      const byName = prevFiles.find((f) => f.filename === curr.filename && !matchedPrevIds.has(f.id));
+      const fallback =
+        !byName && currentFiles.length === 1 && prevFiles.length === 1 ? prevFiles[0] : null;
+      const match = byName ?? fallback;
+      if (match) matchedPrevIds.add(match.id);
+      pairs.push({
+        key: `${match?.id ?? "new"}:${curr.id}`,
+        prevFilename: match?.filename ?? null,
+        currFilename: curr.filename,
+        prevSource: match?.source ?? "",
+        currSource: curr.source,
+      });
+    }
+
+    for (const prev of prevFiles) {
+      if (matchedPrevIds.has(prev.id)) continue;
+      pairs.push({
+        key: `${prev.id}:removed`,
+        prevFilename: prev.filename,
+        currFilename: null,
+        prevSource: prev.source,
+        currSource: "",
+      });
+    }
+
+    return pairs.map((pair) => {
+      const result = computeLineDiff(pair.prevSource, pair.currSource);
+      return {
+        ...pair,
+        result,
+        entries: showFull
+          ? result.lines.map((line) => ({ kind: "line" as const, line }))
+          : compactDiffLines(result.lines, 3),
+      };
+    });
+  }, [open, prevFiles, currentFiles, showFull]);
+
+  const totalAdded = fileDiffs ? fileDiffs.reduce((sum, f) => sum + f.result.addedCount, 0) : 0;
+  const totalRemoved = fileDiffs ? fileDiffs.reduce((sum, f) => sum + f.result.removedCount, 0) : 0;
+  const allIdentical = Boolean(fileDiffs && fileDiffs.length > 0 && fileDiffs.every((f) => f.result.identical));
+
+  return (
+    <section className="border border-line/25 bg-panel/30 p-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+          <span className="font-bold text-title">
+            🔀 Compare vs previous attempt (#{prevSub.id})
+          </span>
+          <span className={`border px-1.5 py-0.5 text-[10px] font-bold ${judgeVerdictBadgeClass(prevSub.verdict)}`}>
+            {prevSub.verdict === "AWAITING_REVIEW" ? "AWAITING" : prevSub.verdict}
+          </span>
+          <span className="text-[11px] text-ink/65">{prevSub.contestTime}</span>
+          {fileDiffs && fileDiffs.length > 0 && !allIdentical && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold">
+              <span className="text-emerald-700 dark:text-emerald-300">+{totalAdded}</span>
+              <span className="text-rose-700 dark:text-rose-300">-{totalRemoved}</span>
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {open && fileDiffs && fileDiffs.length > 0 && !allIdentical && (
+            <button
+              type="button"
+              onClick={() => setShowFull((v) => !v)}
+              className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-[11px] font-semibold text-ink hover:border-acm"
+            >
+              {showFull ? "Context Only" : "Full Diff"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleToggle()}
+            className="border border-line/40 bg-surface px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink hover:border-acm"
+          >
+            {open ? "Hide Diff ▲" : "Show Diff ▼"}
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className="border-t border-line/15 pt-2">
+          {loading && <p className="font-mono text-xs text-ink/65">Loading previous submission #{prevSub.id}…</p>}
+          {error && <p className="font-mono text-xs text-signal">{error}</p>}
+          {!loading && !error && fileDiffs && fileDiffs.length === 0 && (
+            <p className="font-mono text-xs text-ink/75">
+              Previous submission #{prevSub.id} has no source files available to compare.
+            </p>
+          )}
+          {!loading && !error && fileDiffs && fileDiffs.length > 0 && (
+            allIdentical ? (
+              <p className="font-mono text-xs text-ink/75">
+                Identical source code to previous submission #{prevSub.id}.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {fileDiffs.map((fileDiff) => {
+                  if (fileDiff.result.identical && fileDiffs.length > 1) return null;
+                  const headerLabel =
+                    fileDiff.prevFilename && fileDiff.currFilename && fileDiff.prevFilename !== fileDiff.currFilename
+                      ? `${fileDiff.prevFilename} → ${fileDiff.currFilename}`
+                      : fileDiff.currFilename ?? `${fileDiff.prevFilename} (removed)`;
+                  return (
+                    <div key={fileDiff.key} className="space-y-1">
+                      {(fileDiffs.length > 1 ||
+                        (fileDiff.prevFilename && fileDiff.prevFilename !== fileDiff.currFilename)) && (
+                        <p className="font-mono text-[11px] font-semibold text-ink/75">{headerLabel}</p>
+                      )}
+                      {fileDiff.result.truncated && (
+                        <p className="font-mono text-[11px] text-amber-800 dark:text-amber-300">
+                          Large change block — showing bounded diff preview.
+                        </p>
+                      )}
+                      <div className="max-h-80 overflow-auto border border-line/20 bg-surface font-mono text-[11px] leading-relaxed">
+                        {fileDiff.entries.map((entry, idx) => {
+                          if (entry.kind === "collapsed") {
+                            return (
+                              <div
+                                key={`c-${idx}`}
+                                className="border-y border-line/10 bg-panel/60 px-3 py-0.5 text-center text-[10px] text-ink/55"
+                              >
+                                ··· {entry.hiddenCount} unchanged line{entry.hiddenCount === 1 ? "" : "s"} ···
+                              </div>
+                            );
+                          }
+                          const { line } = entry;
+                          const rowClass =
+                            line.kind === "add"
+                              ? "bg-emerald-500/15 text-emerald-950 dark:text-emerald-200"
+                              : line.kind === "del"
+                                ? "bg-rose-500/15 text-rose-950 dark:text-rose-200"
+                                : "text-ink/80";
+                          const marker = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+                          return (
+                            <div key={`l-${idx}`} className={`flex whitespace-pre ${rowClass}`}>
+                              <span className="w-9 shrink-0 select-none border-r border-line/10 px-1.5 text-right text-[10px] opacity-55">
+                                {line.oldLine ?? ""}
+                              </span>
+                              <span className="w-9 shrink-0 select-none border-r border-line/10 px-1.5 text-right text-[10px] opacity-55">
+                                {line.newLine ?? ""}
+                              </span>
+                              <span className="w-5 shrink-0 select-none text-center font-bold">{marker}</span>
+                              <span className="flex-1 pr-3">{line.text}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 type QueueFilter = "action" | "submissions" | "clarifications" | "all";
 
@@ -147,7 +379,10 @@ export function JudgeConsoleClient({
 
   // Queue & selection state
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("action");
+  const [problemFilter, setProblemFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [customTemplates, setCustomTemplates] = useState<string[]>([]);
+  const [sourceCache, setSourceCache] = useState<Record<string, CachedSourceFiles>>({});
   const [selectedKey, setSelectedKey] = useState<string | null>(() => {
     const firstAwaiting = isHybrid ? initialSubmissions.find((s) => s.verdict === "AWAITING_REVIEW") : null;
     if (firstAwaiting) return `sub:${firstAwaiting.id}`;
@@ -218,7 +453,9 @@ export function JudgeConsoleClient({
   const autoClaimedRef = useRef<Set<string>>(new Set());
   const baseTitleRef = useRef<string>("");
 
-  // Load sound preference once
+  const templatesStorageKey = `pxl:icpc:judge-templates:${contest.slug}`;
+
+  // Load sound preference and saved custom quick-reply templates once per contest
   useEffect(() => {
     const t = setTimeout(() => {
       try {
@@ -227,12 +464,69 @@ export function JudgeConsoleClient({
           soundEnabledRef.current = false;
           setSoundEnabled(false);
         }
+        const rawTpls = localStorage.getItem(templatesStorageKey);
+        if (rawTpls) {
+          const parsed = JSON.parse(rawTpls) as unknown;
+          if (Array.isArray(parsed)) {
+            setCustomTemplates(
+              parsed
+                .filter((x): x is string => typeof x === "string" && x.trim().length >= 2)
+                .map((x) => x.trim().slice(0, 300))
+                .slice(0, MAX_CUSTOM_TEMPLATES),
+            );
+          } else {
+            setCustomTemplates([]);
+          }
+        } else {
+          setCustomTemplates([]);
+        }
       } catch {
-        // ignore
+        setCustomTemplates([]);
       }
       baseTitleRef.current = document.title;
     }, 0);
     return () => clearTimeout(t);
+  }, [templatesStorageKey]);
+
+  const handleSaveCustomTemplate = useCallback(
+    (rawText: string) => {
+      const clean = rawText.trim().slice(0, 300);
+      if (clean.length < 3) return;
+      if (QUICK_REPLIES.some((q) => q.toLowerCase() === clean.toLowerCase())) return;
+      if (customTemplates.some((t) => t.toLowerCase() === clean.toLowerCase())) return;
+      const next = [clean, ...customTemplates].slice(0, MAX_CUSTOM_TEMPLATES);
+      setCustomTemplates(next);
+      try {
+        localStorage.setItem(templatesStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    },
+    [customTemplates, templatesStorageKey],
+  );
+
+  const handleRemoveCustomTemplate = useCallback(
+    (tpl: string) => {
+      const next = customTemplates.filter((item) => item !== tpl);
+      setCustomTemplates(next);
+      try {
+        localStorage.setItem(templatesStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    },
+    [customTemplates, templatesStorageKey],
+  );
+
+  const handleCacheSourceFiles = useCallback((submissionId: string, files: CachedSourceFiles) => {
+    setSourceCache((prev) => {
+      const next = { ...prev, [submissionId]: files };
+      const keys = Object.keys(next);
+      if (keys.length > 50) {
+        delete next[keys[0]];
+      }
+      return next;
+    });
   }, []);
 
   const notify = useCallback((res: { ok: boolean; message?: string; error?: string }) => {
@@ -286,12 +580,43 @@ export function JudgeConsoleClient({
     };
   }, [submissions, threads, isHybrid, currentUserId]);
 
+  const problemQueueCounts = useMemo(() => {
+    const tabItems = allQueueItems
+      .filter((item) => {
+        if (queueFilter === "action" && !item.needsAction) return false;
+        if (queueFilter === "submissions" && item.kind !== "submission") return false;
+        if (queueFilter === "clarifications" && item.kind !== "clarification") return false;
+        return true;
+      })
+      .map((item) => ({
+        problemLetter: item.kind === "submission" ? item.sub.problemLetter : item.thread.problemLetter,
+        needsAction: item.needsAction,
+      }));
+    return computeProblemQueueCounts(
+      tabItems,
+      problems.map((p) => p.letter),
+    );
+  }, [allQueueItems, queueFilter, problems]);
+
+  const effectiveProblemFilter =
+    problemFilter === "ALL" || problemQueueCounts.some((pc) => pc.key === problemFilter)
+      ? problemFilter
+      : "ALL";
+
   const filteredQueue = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allQueueItems.filter((item) => {
       if (queueFilter === "action" && !item.needsAction) return false;
       if (queueFilter === "submissions" && item.kind !== "submission") return false;
       if (queueFilter === "clarifications" && item.kind !== "clarification") return false;
+      if (effectiveProblemFilter !== "ALL") {
+        const letter = item.kind === "submission" ? item.sub.problemLetter : item.thread.problemLetter;
+        if (effectiveProblemFilter === "GENERAL") {
+          if (letter !== null) return false;
+        } else if (letter !== effectiveProblemFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
       if (item.kind === "submission") {
         const s = item.sub;
@@ -311,7 +636,7 @@ export function JudgeConsoleClient({
         t.text.toLowerCase().includes(q)
       );
     });
-  }, [allQueueItems, queueFilter, searchQuery]);
+  }, [allQueueItems, queueFilter, effectiveProblemFilter, searchQuery]);
 
   const activeItem = useMemo(
     () => allQueueItems.find((i) => i.key === selectedKey) ?? filteredQueue[0] ?? null,
@@ -536,6 +861,7 @@ export function JudgeConsoleClient({
           return;
         }
         setInspection(res.data);
+        handleCacheSourceFiles(res.data.submissionId, res.data.files);
         setStagedVerdict(res.data.manualReview?.verdict ?? null);
         setVerdictNote(res.data.manualReview?.note ?? "");
         const firstOrd = res.data.firstFailingOrdinal ?? res.data.packageTestcases[0]?.ordinal ?? null;
@@ -551,7 +877,7 @@ export function JudgeConsoleClient({
         if (seq === inspectSeqRef.current) setInspectLoading(false);
       }
     },
-    [contest.slug, runOnTestcase],
+    [contest.slug, handleCacheSourceFiles, runOnTestcase],
   );
 
   const activeSubId = activeItem?.kind === "submission" ? activeItem.sub.id : null;
@@ -872,6 +1198,10 @@ export function JudgeConsoleClient({
 
   // Hoisted derived values for the active right-pane item (avoids IIFEs in JSX)
   const sub = activeItem?.kind === "submission" ? activeItem.sub : null;
+  const prevAttempt = useMemo(
+    () => (sub ? findPreviousTeamSubmission(submissions, sub) : null),
+    [submissions, sub],
+  );
   const subDesk = sub ? formatDesk(sub.lab, sub.seat) : null;
   const autoVerdict = sub ? (inspection?.judgement?.verdict ?? sub.autoVerdict).toUpperCase() : "";
   const publishedVerdict = sub ? (inspection?.manualReview?.verdict ?? sub.manualVerdict ?? null) : null;
@@ -890,6 +1220,15 @@ export function JudgeConsoleClient({
   const alreadyPublishedSame = Boolean(publishedVerdict && stagedVerdict === publishedVerdict && noteUnchanged);
 
   const thread = activeItem?.kind === "clarification" ? activeItem.thread : null;
+  const previousAnswers = useMemo(
+    () =>
+      thread
+        ? collectPreviousAnswersForProblem(threads, thread.problemLetter, thread.id, {
+            excludeTexts: QUICK_REPLIES,
+          })
+        : [],
+    [threads, thread],
+  );
   const teamName = thread ? clarTeamLabel(thread) : "";
   const clarDesk = thread
     ? formatDesk(thread.fromTeamLab ?? thread.toTeamLab, thread.fromTeamSeat ?? thread.toTeamSeat)
@@ -900,10 +1239,19 @@ export function JudgeConsoleClient({
   const matchedProblem = thread ? problems.find((p) => p.letter === thread.problemLetter) : undefined;
   const targetTeamDjId = thread ? (thread.fromTeamDjId ?? thread.toTeamDjId) : null;
 
+  useEffect(() => {
+    if (!showToolsMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowToolsMenu(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showToolsMenu]);
+
   return (
     <div className="space-y-3">
       {/* Slim, Role-Isolated Judge Command Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5 shadow-hard">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5 shadow-pixel">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <h1 className="font-pixel text-xs sm:text-sm text-title truncate">{contest.title}</h1>
           <span className="border border-line/30 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-ink/80">
@@ -929,9 +1277,9 @@ export function JudgeConsoleClient({
           <button
             type="button"
             onClick={() => setShowComposeModal(true)}
-            className="btn btn-primary text-xs"
+            className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
           >
-            + Message / Broadcast
+            + Broadcast
           </button>
           <button
             type="button"
@@ -946,8 +1294,10 @@ export function JudgeConsoleClient({
                 // ignore
               }
             }}
+            aria-label={soundEnabled ? "Mute new-item chime" : "Enable new-item chime"}
+            aria-pressed={soundEnabled}
             title={soundEnabled ? "Mute new-item chime" : "Enable new-item chime"}
-            className="btn btn-ghost text-xs px-2.5"
+            className="inline-flex items-center border-2 border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
           >
             {soundEnabled ? "🔊" : "🔇"}
           </button>
@@ -955,7 +1305,7 @@ export function JudgeConsoleClient({
             type="button"
             onClick={() => void fetchLive()}
             disabled={syncing}
-            className="btn btn-ghost text-xs"
+            className="inline-flex items-center border-2 border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
           >
             {syncing ? "Syncing…" : "⟳ Sync"}
           </button>
@@ -963,13 +1313,17 @@ export function JudgeConsoleClient({
           <div className="relative">
             <button
               type="button"
+              aria-expanded={showToolsMenu}
               onClick={() => setShowToolsMenu((v) => !v)}
-              className="btn btn-ghost text-xs"
+              className="inline-flex items-center gap-1.5 border-2 border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
             >
-              Tools ▾
+              <span>Tools ▾</span>
+              {(unclaimedBalloons > 0 || activeProblemAlerts.length > 0) && (
+                <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" />
+              )}
             </button>
             {showToolsMenu && (
-              <div className="absolute right-0 z-30 mt-1.5 w-52 border-2 border-line bg-surface p-1.5 shadow-hard space-y-0.5 font-mono text-xs">
+              <div className="absolute right-0 z-30 mt-1.5 w-52 border-2 border-line bg-surface p-1.5 shadow-pixel space-y-0.5 font-mono text-xs">
                 <button
                   type="button"
                   onClick={() => {
@@ -1045,6 +1399,8 @@ export function JudgeConsoleClient({
                 type="button"
                 onClick={() => {
                   setQueueFilter("action");
+                  setProblemFilter("ALL");
+                  setSearchQuery("");
                   setSelectedKey(liveAlert.key!);
                   setLiveAlert(null);
                 }}
@@ -1159,6 +1515,58 @@ export function JudgeConsoleClient({
                 </button>
               ))}
             </div>
+
+            {/* Per-Problem Filter Pills (great when judges divide problems A-C, D-F, ...) */}
+            {problemQueueCounts.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 font-mono text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setProblemFilter("ALL")}
+                  className={`border px-2 py-0.5 font-bold transition-colors ${
+                    effectiveProblemFilter === "ALL"
+                      ? "border-line bg-acm text-white"
+                      : "border-line/25 bg-surface text-ink/80 hover:border-line/60"
+                  }`}
+                >
+                  All
+                </button>
+                {problemQueueCounts.map((pc) => {
+                  const active = effectiveProblemFilter === pc.key;
+                  const label = pc.key === "GENERAL" ? "Gen" : pc.key;
+                  return (
+                    <button
+                      key={pc.key}
+                      type="button"
+                      onClick={() => setProblemFilter(active ? "ALL" : pc.key)}
+                      title={
+                        pc.key === "GENERAL"
+                          ? `General clarifications (${pc.needsAction} needing action)`
+                          : `Problem ${pc.key} (${pc.needsAction} needing action, ${pc.total} total)`
+                      }
+                      className={`inline-flex items-center gap-1 border px-2 py-0.5 font-bold transition-colors ${
+                        active
+                          ? "border-line bg-acm text-white"
+                          : pc.needsAction > 0
+                            ? "border-amber-500/80 bg-amber-500/15 text-title hover:border-line"
+                            : "border-line/25 bg-surface text-ink/75 hover:border-line/60"
+                      }`}
+                    >
+                      <span>{label}</span>
+                      {pc.needsAction > 0 && (
+                        <span
+                          className={`rounded-sm px-1 text-[9px] font-black leading-tight ${
+                            active ? "bg-white/25 text-white" : "bg-amber-400 text-slate-950"
+                          }`}
+                        >
+                          {pc.needsAction}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <input
               type="search"
               value={searchQuery}
@@ -1172,10 +1580,10 @@ export function JudgeConsoleClient({
             {filteredQueue.length === 0 ? (
               <div className="p-6 text-center space-y-1.5">
                 <p className="font-mono text-xs font-bold text-title">
-                  {queueFilter === "action" ? "Queue clear ✓" : "No matching items"}
+                  {queueFilter === "action" && effectiveProblemFilter === "ALL" ? "Queue clear ✓" : "No matching items"}
                 </p>
                 <p className="text-xs text-ink/65">
-                  {queueFilter === "action"
+                  {queueFilter === "action" && effectiveProblemFilter === "ALL"
                     ? "No submissions awaiting review or open clarifications right now."
                     : "Try clearing the search or switching filters."}
                 </p>
@@ -1275,7 +1683,7 @@ export function JudgeConsoleClient({
                               ? "border-acm bg-acm/15 text-acm-dark"
                               : t.claimedByUserId
                                 ? "border-line/40 bg-surface text-ink/75"
-                                : "border-amber bg-amber text-console"
+                                : "border-amber-600 bg-amber-400 text-slate-950"
                         }`}
                       >
                         {!needsReply
@@ -1532,6 +1940,18 @@ export function JudgeConsoleClient({
                           </section>
                         )}
 
+                        {/* Collapsible Diff vs Previous Submission by Same Team on Same Problem */}
+                        {prevAttempt && inspection.files.length > 0 && (
+                          <SubmissionDiffPanel
+                            key={`${sub.id}:${prevAttempt.id}`}
+                            contestSlug={contest.slug}
+                            prevSub={prevAttempt}
+                            currentFiles={inspection.files}
+                            sourceCache={sourceCache}
+                            onCacheFiles={handleCacheSourceFiles}
+                          />
+                        )}
+
                         {/* Source Code */}
                         <section className="space-y-2">
                           <span className="font-mono text-xs font-bold uppercase text-title">
@@ -1744,8 +2164,33 @@ export function JudgeConsoleClient({
                       </p>
                     )}
 
-                    {/* 1-Click ICPC Quick-Reply Presets */}
-                    <div className="flex flex-wrap gap-1.5">
+                    {/* Reuse Previous Judge Answers on the Same Problem */}
+                    {previousAnswers.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
+                          ♻ Reuse previous answer ({thread.problemLetter ? `Problem ${thread.problemLetter}` : "General"})
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {previousAnswers.map((ans) => (
+                            <button
+                              key={ans.text}
+                              type="button"
+                              onClick={() => setReplyText(ans.text)}
+                              title={ans.text}
+                              className="inline-flex max-w-full items-center gap-1.5 border border-acm/50 bg-acm/10 px-2 py-0.5 font-mono text-[11px] text-title hover:border-acm"
+                            >
+                              <span className="truncate max-w-[260px]">{ans.text}</span>
+                              {ans.sourceCount > 1 && (
+                                <span className="shrink-0 text-[10px] font-bold text-acm-dark">×{ans.sourceCount}</span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 1-Click ICPC Quick-Reply Presets + Judge Custom Templates */}
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {QUICK_REPLIES.map((preset) => (
                         <button
                           key={preset}
@@ -1756,6 +2201,44 @@ export function JudgeConsoleClient({
                           {preset}
                         </button>
                       ))}
+                      {customTemplates.map((tpl) => (
+                        <span
+                          key={tpl}
+                          className="inline-flex max-w-[240px] items-center border border-emerald-600/50 bg-emerald-500/10 font-mono text-[11px] text-emerald-950 dark:text-emerald-200"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setReplyText(tpl)}
+                            title={tpl}
+                            className="truncate px-2 py-0.5 hover:underline"
+                          >
+                            {tpl}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCustomTemplate(tpl)}
+                            aria-label={`Remove saved template: ${tpl}`}
+                            className="border-l border-emerald-600/30 px-1.5 py-0.5 text-[10px] opacity-70 hover:opacity-100"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {replyText.trim().length >= 3 &&
+                        !QUICK_REPLIES.some(
+                          (q) => q.toLowerCase() === replyText.trim().slice(0, 300).toLowerCase(),
+                        ) &&
+                        !customTemplates.some(
+                          (t) => t.toLowerCase() === replyText.trim().slice(0, 300).toLowerCase(),
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={() => handleSaveCustomTemplate(replyText)}
+                            className="border border-dashed border-acm/70 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold text-acm-dark hover:border-acm"
+                          >
+                            + Save as template
+                          </button>
+                        )}
                     </div>
 
                     <textarea
@@ -1842,7 +2325,7 @@ export function JudgeConsoleClient({
       {/* Override / Re-Verdict Impact Confirmation Modal */}
       {showOverrideModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-md border-2 border-signal bg-surface p-5 shadow-hard space-y-3">
+          <div className="w-full max-w-md border-2 border-signal bg-surface p-5 shadow-pixel space-y-3">
             <p className="font-mono text-xs font-bold uppercase text-signal">Confirm Critical Verdict Action</p>
             <h3 className="font-mono text-sm font-bold text-title">{showOverrideModal.reason}</h3>
             <p className="text-sm text-ink/85">{showOverrideModal.impact}</p>
@@ -1871,7 +2354,7 @@ export function JudgeConsoleClient({
       {/* Broadcast / Promote Announcement Confirmation Modal */}
       {pendingBroadcastConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-md border-2 border-amber bg-surface p-5 shadow-hard space-y-3">
+          <div className="w-full max-w-md border-2 border-amber bg-surface p-5 shadow-pixel space-y-3">
             <p className="font-mono text-xs font-bold uppercase text-amber">
               {pendingBroadcastConfirm.mode === "promote"
                 ? "Confirm Pinned Announcement + Broadcast"
@@ -1930,7 +2413,7 @@ export function JudgeConsoleClient({
       {/* Proactive Compose Modal (New Broadcast or Direct Team Message) */}
       {showComposeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-lg border-2 border-line bg-surface p-5 shadow-hard space-y-3">
+          <div className="w-full max-w-lg border-2 border-line bg-surface p-5 shadow-pixel space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="font-mono text-sm font-bold text-title">New Judge Message</h3>
               <button

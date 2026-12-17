@@ -412,6 +412,52 @@ export async function inspectSubmissionAction(
   }
 }
 
+export async function fetchSubmissionSourceForDiffAction(
+  slug: string,
+  submissionId: string,
+): Promise<
+  | { ok: true; submissionId: string; files: Array<{ id: string; filename: string; source: string }> }
+  | { ok: false; error: string }
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+
+  const cleanSubId = typeof submissionId === "string" ? submissionId.trim() : "";
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(cleanSubId)) {
+    return { ok: false, error: "Invalid submission ID." };
+  }
+
+  const dj = getDomjudgeClient();
+  const djContestId = contest.domjudgeContestId?.trim() || null;
+  if (!dj || !djContestId) {
+    return { ok: false, error: "DOMjudge is not connected." };
+  }
+
+  try {
+    const rawFiles = await dj.getSubmissionSourceCode(djContestId, cleanSubId);
+    const MAX_DIFF_CHARS = 128 * 1024;
+    return {
+      ok: true,
+      submissionId: cleanSubId,
+      files: rawFiles.map((f) => ({
+        id: f.id,
+        filename: f.filename,
+        source:
+          f.source.length > MAX_DIFF_CHARS
+            ? `${f.source.slice(0, MAX_DIFF_CHARS)}\n/* ... truncated (exceeds 128 KB display limit) ... */`
+            : f.source,
+      })),
+    };
+  } catch (err) {
+    console.error("[icpc] fetchSubmissionSourceForDiffAction failed:", err);
+    return { ok: false, error: "Could not load previous submission source from DOMjudge." };
+  }
+}
+
 export async function runSubmissionOnTestcaseAction(
   slug: string,
   submissionId: string,
