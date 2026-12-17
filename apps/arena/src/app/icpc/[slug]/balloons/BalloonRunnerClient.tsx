@@ -84,7 +84,7 @@ function MiniLabLocationPreview({
               }}
               className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border font-mono text-[9px] font-bold ${
                 isTarget
-                  ? "z-10 border-line px-1.5 py-0.5 text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] shadow ring-2 ring-line animate-pulse"
+                  ? "z-10 border-line px-1.5 py-0.5 text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] shadow ring-2 ring-line animate-pulse motion-reduce:animate-none"
                   : "h-2.5 w-2.5 border-line/40 bg-panel/80"
               }`}
             >
@@ -149,7 +149,7 @@ function MiniLabLocationPreview({
               style={isTarget ? { backgroundColor: balloonColor } : undefined}
               className={`flex h-6 items-center justify-center truncate border px-0.5 font-mono text-[8px] font-bold ${
                 isTarget
-                  ? "border-line text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] ring-2 ring-line animate-pulse"
+                  ? "border-line text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] ring-2 ring-line animate-pulse motion-reduce:animate-none"
                   : item.blocked
                     ? "border-dashed border-line/30 bg-ink/5 text-ink/30"
                     : "border-line/35 bg-panel text-ink/60"
@@ -219,10 +219,12 @@ export function BalloonRunnerClient({
   );
   const [liveStatus, setLiveStatus] = useState<"live" | "syncing" | "error">("live");
   const [tab, setTab] = useState<"queue" | "mine" | "done">("queue");
+  const [claimedMineOnly, setClaimedMineOnly] = useState(false);
   const [selectedLab, setSelectedLab] = useState<string>(initialLab || "ALL");
   const [activeDeskTeam, setActiveDeskTeam] = useState(initialDeskTeam);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmReplaceId, setConfirmReplaceId] = useState<string | null>(null);
+  const [confirmDeliverId, setConfirmDeliverId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [expandedMapId, setExpandedMapId] = useState<string | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
@@ -492,7 +494,7 @@ export function BalloonRunnerClient({
 
   const grabSummary = useMemo(() => {
     const mine = claimedItems.filter((b) => b.claimedBy === currentUserId);
-    const source = mine.length > 0 ? mine : claimedItems;
+    const source = claimedMineOnly ? mine : mine.length > 0 ? mine : claimedItems;
     const byKey = new Map<string, { label: string; letter: string | null; color: string; count: number }>();
     for (const b of source) {
       const key = `${b.problemLetter ?? "★"}:${b.balloonColor}:${b.balloonLabel}`;
@@ -509,10 +511,10 @@ export function BalloonRunnerClient({
       }
     }
     return {
-      isMineOnly: mine.length > 0,
+      isMineOnly: claimedMineOnly || mine.length > 0,
       items: Array.from(byKey.values()),
     };
-  }, [claimedItems, currentUserId]);
+  }, [claimedItems, currentUserId, claimedMineOnly]);
 
   // Persistent tab title alert while unclaimed balloons exist
   useEffect(() => {
@@ -536,7 +538,28 @@ export function BalloonRunnerClient({
     };
   }, [queueItems.length]);
 
-  const visible = tab === "queue" ? queueItems : tab === "mine" ? claimedItems : doneItems;
+  const myClaimedCount = useMemo(
+    () => claimedItems.filter((b) => b.claimedBy === currentUserId).length,
+    [claimedItems, currentUserId],
+  );
+  const visibleClaimedItems = useMemo(
+    () => (claimedMineOnly ? claimedItems.filter((b) => b.claimedBy === currentUserId) : claimedItems),
+    [claimedItems, claimedMineOnly, currentUserId],
+  );
+
+  useEffect(() => {
+    if (!confirmDeliverId && !confirmReplaceId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setConfirmDeliverId(null);
+        setConfirmReplaceId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmDeliverId, confirmReplaceId]);
+
+  const visible = tab === "queue" ? queueItems : tab === "mine" ? visibleClaimedItems : doneItems;
 
   function notify(res: { ok: boolean; message?: string; error?: string }) {
     setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Done.") : (res.error ?? "Failed.") });
@@ -584,7 +607,7 @@ export function BalloonRunnerClient({
               <span
                 className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
                   liveStatus === "error"
-                    ? "border-signal bg-signal/15 text-signal"
+                    ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
                     : "border-emerald-600/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
                 }`}
               >
@@ -611,7 +634,7 @@ export function BalloonRunnerClient({
               aria-label={soundEnabled ? "Mute chime" : "Enable chime"}
               aria-pressed={soundEnabled}
               title={soundEnabled ? "Mute chime" : "Enable chime"}
-              className="inline-flex items-center justify-center border-2 border-line/50 bg-panel px-2 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center border-2 border-line/50 bg-panel px-2.5 py-2 font-mono text-xs font-bold text-ink hover:border-line"
             >
               {soundEnabled ? "🔊" : "🔇"}
             </button>
@@ -621,7 +644,7 @@ export function BalloonRunnerClient({
                 onClick={() => setWakeLockEnabled((v) => !v)}
                 aria-pressed={wakeLockEnabled}
                 title={wakeLockEnabled ? "Screen Wake Lock ON — phone stays awake" : "Keep screen awake while running balloons"}
-                className={`inline-flex items-center justify-center border-2 px-2 py-1.5 font-mono text-xs font-bold ${
+                className={`inline-flex min-h-11 items-center justify-center border-2 px-2.5 py-2 font-mono text-xs font-bold ${
                   wakeLockEnabled
                     ? "border-line bg-acm text-white"
                     : "border-line/50 bg-panel text-ink hover:border-line"
@@ -634,7 +657,7 @@ export function BalloonRunnerClient({
               <button
                 type="button"
                 onClick={() => setShowPushSettings((v) => !v)}
-                className={`inline-flex items-center justify-center border-2 px-2 py-1.5 font-mono text-xs font-bold ${
+                className={`inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-2.5 py-2 font-mono text-xs font-bold ${
                   showPushSettings
                     ? "border-line bg-acm text-white"
                     : "border-line/50 bg-panel text-ink hover:border-line"
@@ -650,7 +673,7 @@ export function BalloonRunnerClient({
               type="button"
               disabled={pending}
               onClick={() => runBalloonAction(() => syncBalloonsAction(contest.slug))}
-              className="inline-flex items-center justify-center border-2 border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
+              className="inline-flex min-h-11 items-center justify-center border-2 border-line/50 bg-panel px-3 py-2 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
             >
               ⟳ Sync
             </button>
@@ -659,7 +682,7 @@ export function BalloonRunnerClient({
                 type="button"
                 onClick={() => setShowRunnerQr((v) => !v)}
                 aria-expanded={showRunnerQr}
-                className={`inline-flex items-center justify-center border-2 px-2.5 py-1.5 font-mono text-xs font-bold [@media(pointer:coarse)]:min-h-11 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                className={`inline-flex min-h-11 items-center justify-center border-2 px-3 py-2 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
                   showRunnerQr
                     ? "border-control bg-acm text-white"
                     : "border-control/70 bg-panel text-ink hover:border-control"
@@ -672,7 +695,7 @@ export function BalloonRunnerClient({
               <button
                 type="button"
                 onClick={() => setShowManualForm((v) => !v)}
-                className="inline-flex items-center justify-center border-2 border-line bg-acm px-2.5 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
+                className="inline-flex min-h-11 items-center justify-center border-2 border-line bg-acm px-3 py-2 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
               >
                 + Manual
               </button>
@@ -692,7 +715,7 @@ export function BalloonRunnerClient({
           >
             <span>Print Queue</span>
             {visiblePrintBadgeCount > 0 && (
-              <span className="border border-amber-500/80 bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none text-slate-950 animate-pulse">
+              <span className="border border-amber-500/80 bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none text-slate-950 animate-pulse motion-reduce:animate-none">
                 {visiblePrintBadgeCount}
               </span>
             )}
@@ -763,7 +786,7 @@ export function BalloonRunnerClient({
             <button
               type="button"
               onClick={dismissDeskBanner}
-              className="border border-line/50 bg-surface px-2.5 py-1 font-mono text-xs font-bold text-ink hover:border-line"
+              className="min-h-11 border border-line/50 bg-surface px-3 py-2 font-mono text-xs font-bold text-ink hover:border-line"
             >
               DISMISS ✕
             </button>
@@ -806,7 +829,7 @@ export function BalloonRunnerClient({
                     type="button"
                     disabled={pending}
                     onClick={() => runBalloonAction(() => deliverBalloonAction(contest.slug, b.id))}
-                    className="inline-flex items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
+                    className="inline-flex min-h-11 items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
                   >
                     ✓ CONFIRM DELIVERY
                   </button>
@@ -836,7 +859,7 @@ export function BalloonRunnerClient({
                     type="button"
                     disabled={pending}
                     onClick={() => runBalloonAction(() => claimAndDeliverBalloonAction(contest.slug, b.id))}
-                    className="inline-flex items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
+                    className="inline-flex min-h-11 items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
                   >
                     ✓ TAKE &amp; DELIVER
                   </button>
@@ -872,7 +895,7 @@ export function BalloonRunnerClient({
           <button
             type="button"
             onClick={() => setTab("queue")}
-            className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white"
+            className="inline-flex min-h-11 items-center border-2 border-line bg-acm px-3 py-2 font-mono text-xs font-bold uppercase text-white"
           >
             OPEN QUEUE
           </button>
@@ -886,11 +909,11 @@ export function BalloonRunnerClient({
           className={`flex items-center justify-between border-2 px-3 py-2 font-term text-base ${
             flash.ok
               ? "border-emerald-600/70 bg-emerald-500/10 text-ink"
-              : "border-signal bg-signal/10 text-signal"
+              : "border-signal bg-signal/10 text-rose-800 dark:text-rose-200"
           }`}
         >
           <span>{flash.text}</span>
-          <button type="button" onClick={() => setFlash(null)} className="font-mono text-xs font-bold underline">
+          <button type="button" onClick={() => setFlash(null)} className="min-h-11 px-3 font-mono text-xs font-bold underline">
             OK
           </button>
         </div>
@@ -972,8 +995,11 @@ export function BalloonRunnerClient({
         <div className="flex flex-wrap items-center gap-1.5 font-term text-sm">
           <button
             type="button"
-            onClick={() => setSelectedLab("ALL")}
-            className={`border-2 px-3 py-1 font-semibold ${
+            onClick={() => {
+              setSelectedLab("ALL");
+              setConfirmDeliverId(null);
+            }}
+            className={`min-h-11 border-2 px-3 py-2 font-semibold ${
               effectiveLab === "ALL" ? "border-line bg-acm text-white" : "border-line/40 bg-panel text-ink"
             }`}
           >
@@ -985,8 +1011,11 @@ export function BalloonRunnerClient({
               <button
                 key={lab}
                 type="button"
-                onClick={() => setSelectedLab(lab)}
-                className={`inline-flex items-center gap-1.5 border-2 px-3 py-1 font-semibold ${
+                onClick={() => {
+                  setSelectedLab(lab);
+                  setConfirmDeliverId(null);
+                }}
+                className={`inline-flex min-h-11 items-center gap-1.5 border-2 px-3 py-2 font-semibold ${
                   effectiveLab === lab ? "border-line bg-acm text-white" : "border-line/40 bg-panel text-ink"
                 }`}
               >
@@ -1018,12 +1047,15 @@ export function BalloonRunnerClient({
           <button
             key={id}
             type="button"
-            onClick={() => setTab(id)}
-            className={`border-2 py-3 font-mono text-xs font-bold sm:text-sm ${
+            onClick={() => {
+              setTab(id);
+              setConfirmDeliverId(null);
+            }}
+            className={`min-h-12 border-2 py-3 font-mono text-xs font-bold sm:text-sm ${
               tab === id
                 ? "border-line bg-acm text-white shadow-pixel"
                 : id === "queue" && queueItems.length > 0
-                  ? "border-amber-500 bg-amber-500/20 text-title animate-pulse"
+                  ? "border-amber-500 bg-amber-500/20 text-title animate-pulse motion-reduce:animate-none"
                   : "border-line/40 bg-panel text-ink hover:bg-surface"
             }`}
           >
@@ -1048,7 +1080,7 @@ export function BalloonRunnerClient({
                 <button
                   type="button"
                   onClick={() => setSelectedIds(new Set())}
-                  className="border border-line/50 bg-panel px-2.5 py-1 font-mono text-xs font-bold text-ink hover:border-line"
+                  className="min-h-11 border border-line/50 bg-panel px-3 py-2 font-mono text-xs font-bold text-ink hover:border-line"
                 >
                   CLEAR
                 </button>
@@ -1064,7 +1096,7 @@ export function BalloonRunnerClient({
                       },
                     )
                   }
-                  className="border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50"
+                  className="min-h-11 border-2 border-line bg-acm px-3 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50"
                 >
                   TAKE SELECTED ({validSelectedIds.length})
                 </button>
@@ -1080,7 +1112,7 @@ export function BalloonRunnerClient({
                     () => setTab("mine"),
                   );
                 }}
-                className="border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
+                className="min-h-11 border-2 border-line bg-acm px-3 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
               >
                 TAKE NEXT {Math.min(3, queueItems.length)} {effectiveLab === "ALL" ? "" : `IN ${effectiveLab}`}
               </button>
@@ -1089,27 +1121,58 @@ export function BalloonRunnerClient({
         </div>
       )}
 
-      {/* Runner Grab Summary on Claimed Tab */}
-      {tab === "mine" && grabSummary.items.length > 0 && (
-        <div className="border-2 border-acm/70 bg-acm/10 p-3 space-y-2">
-          <p className="font-mono text-[11px] font-bold uppercase text-title">
-            🎈 {grabSummary.isMineOnly ? "YOUR GRAB LIST (SORTED BY SEAT)" : "CLAIMED GRAB SUMMARY"}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {grabSummary.items.map((item) => (
-              <span
-                key={`${item.letter ?? "star"}-${item.color}-${item.label}`}
-                className="inline-flex items-center gap-1.5 border border-line/50 bg-surface px-2.5 py-1 font-mono text-xs font-bold text-ink"
+      {/* Mine-Only Filter + Runner Grab Summary on Claimed Tab */}
+      {tab === "mine" && claimedItems.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line/40 bg-panel px-3 py-2 font-mono text-xs">
+            <span className="text-ink/75">
+              Showing <strong>{visibleClaimedItems.length}</strong> of {claimedItems.length} claimed
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={!claimedMineOnly}
+                onClick={() => setClaimedMineOnly(false)}
+                className={`min-h-11 border px-3 py-1.5 font-bold ${
+                  !claimedMineOnly ? "border-line bg-acm text-white" : "border-line/40 bg-surface text-ink"
+                }`}
               >
-                <span
-                  className="inline-block h-3 w-3 rounded-full border border-line/60"
-                  style={{ backgroundColor: item.color }}
-                />
-                ×{item.count} {item.label}
-                {item.letter ? ` (${item.letter})` : ""}
-              </span>
-            ))}
+                All Runners ({claimedItems.length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={claimedMineOnly}
+                onClick={() => setClaimedMineOnly(true)}
+                className={`min-h-11 border px-3 py-1.5 font-bold ${
+                  claimedMineOnly ? "border-line bg-acm text-white" : "border-line/40 bg-surface text-ink"
+                }`}
+              >
+                Mine Only ({myClaimedCount})
+              </button>
+            </div>
           </div>
+          {grabSummary.items.length > 0 && (
+            <div className="border-2 border-acm/70 bg-acm/10 p-3 space-y-2">
+              <p className="font-mono text-[11px] font-bold uppercase text-title">
+                🎈 {grabSummary.isMineOnly ? "YOUR GRAB LIST (SORTED BY SEAT)" : "CLAIMED GRAB SUMMARY"}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {grabSummary.items.map((item) => (
+                  <span
+                    key={`${item.letter ?? "star"}-${item.color}-${item.label}`}
+                    className="inline-flex items-center gap-1.5 border border-line/50 bg-surface px-2.5 py-1 font-mono text-xs font-bold text-ink"
+                  >
+                    <span
+                      className="inline-block h-3 w-3 rounded-full border border-line/60"
+                      style={{ backgroundColor: item.color }}
+                    />
+                    ×{item.count} {item.label}
+                    {item.letter ? ` (${item.letter})` : ""}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1119,7 +1182,9 @@ export function BalloonRunnerClient({
           {tab === "queue"
             ? "No unclaimed balloons waiting right now."
             : tab === "mine"
-              ? "No balloons are currently claimed by any runner."
+              ? claimedMineOnly
+                ? "You have not claimed any balloons yet. Switch to All Runners or Queue."
+                : "No balloons are currently claimed by any runner."
               : "No delivered balloons yet."}
         </div>
       ) : (
@@ -1156,13 +1221,15 @@ export function BalloonRunnerClient({
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
                     {b.status === "unclaimed" && queueItems.length > 1 && (
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => toggleSelect(b.id)}
-                        aria-label={`Select balloon for ${b.teamName}`}
-                        className="h-5 w-5 shrink-0 cursor-pointer accent-[var(--color-acm)]"
-                      />
+                      <label className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelect(b.id)}
+                          aria-label={`Select balloon for ${b.teamName}`}
+                          className="h-6 w-6 cursor-pointer accent-[var(--color-acm)]"
+                        />
+                      </label>
                     )}
                     <div
                       className="flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-full border-2 border-line text-white shadow [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]"
@@ -1222,7 +1289,7 @@ export function BalloonRunnerClient({
                         <button
                           type="button"
                           onClick={() => setExpandedMapId(isMapOpen ? null : b.id)}
-                          className="border border-line/50 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold text-ink hover:border-acm"
+                          className="min-h-11 border border-line/50 bg-surface px-2.5 py-1 font-mono text-[11px] font-bold text-ink hover:border-acm"
                         >
                           {isMapOpen ? "Hide Map" : "📍 Map"}
                         </button>
@@ -1231,7 +1298,7 @@ export function BalloonRunnerClient({
                         <button
                           type="button"
                           onClick={() => setEditingId(editingId === b.id ? null : b.id)}
-                          className="font-mono text-xs underline text-ink/65 hover:text-ink"
+                          className="min-h-11 px-2 font-mono text-xs underline text-ink/65 hover:text-ink"
                         >
                           {editingId === b.id ? "Close Edit" : "Edit"}
                         </button>
@@ -1281,8 +1348,13 @@ export function BalloonRunnerClient({
                   <button
                     type="button"
                     disabled={pending}
-                    onClick={() => runBalloonAction(() => claimBalloonAction(contest.slug, b.id))}
-                    className="btn btn-primary w-full py-3 text-base"
+                    onClick={() =>
+                      runBalloonAction(
+                        () => claimBalloonAction(contest.slug, b.id),
+                        () => setTab("mine"),
+                      )
+                    }
+                    className="btn btn-primary min-h-12 w-full py-3 text-base"
                   >
                     TAKE BALLOON (×{b.balloonCount} {b.balloonLabel.toUpperCase()})
                   </button>
@@ -1296,7 +1368,7 @@ export function BalloonRunnerClient({
                         <strong>{isMine ? "You" : (b.claimedByName ?? "Another runner")}</strong>
                       </p>
                       {confirmReplaceId === b.id ? (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             disabled={pending}
@@ -1306,14 +1378,14 @@ export function BalloonRunnerClient({
                                 () => setConfirmReplaceId(null),
                               )
                             }
-                            className="border border-amber-600 bg-amber-400 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-950 disabled:opacity-50"
+                            className="min-h-11 border border-amber-600 bg-amber-400 px-3 py-1 font-mono text-[11px] font-bold text-slate-950 disabled:opacity-50"
                           >
                             Confirm Replacement
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmReplaceId(null)}
-                            className="font-mono text-[11px] underline text-ink/70"
+                            className="min-h-11 px-2.5 font-mono text-[11px] underline text-ink/70"
                           >
                             Cancel
                           </button>
@@ -1322,32 +1394,61 @@ export function BalloonRunnerClient({
                         <button
                           type="button"
                           onClick={() => setConfirmReplaceId(b.id)}
-                          className="font-mono text-[11px] font-semibold text-ink/70 underline hover:text-ink"
+                          className="min-h-11 px-2 font-mono text-[11px] font-semibold text-ink/70 underline hover:text-ink"
                         >
                           💥 Popped / Replace
                         </button>
                       )}
                     </div>
-                    {(isMine || canManage) && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          disabled={pending}
-                          onClick={() => runBalloonAction(() => deliverBalloonAction(contest.slug, b.id))}
-                          className="btn btn-primary py-2.5 text-sm"
-                        >
-                          ✓ DELIVERED
-                        </button>
-                        <button
-                          type="button"
-                          disabled={pending}
-                          onClick={() => runBalloonAction(() => releaseBalloonAction(contest.slug, b.id))}
-                          className="btn btn-ghost py-2.5 text-sm"
-                        >
-                          ↩ RELEASE
-                        </button>
-                      </div>
-                    )}
+                    {(isMine || canManage) &&
+                      (confirmDeliverId === b.id ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-emerald-600 bg-emerald-500/15 px-3 py-2 font-mono text-xs">
+                          <span className="font-bold text-emerald-950 dark:text-emerald-100">
+                            Delivered to {deskHeader}?
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() =>
+                                runBalloonAction(
+                                  () => deliverBalloonAction(contest.slug, b.id),
+                                  () => setConfirmDeliverId(null),
+                                )
+                              }
+                              className="min-h-11 border-2 border-line bg-emerald-700 px-3 py-2 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                            >
+                              ✓ CONFIRM DELIVERED
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeliverId(null)}
+                              className="min-h-11 border border-line/50 bg-surface px-3 py-2 text-ink hover:border-line"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => setConfirmDeliverId(b.id)}
+                            className="btn btn-primary min-h-12 py-2.5 text-sm"
+                          >
+                            ✓ DELIVERED
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => runBalloonAction(() => releaseBalloonAction(contest.slug, b.id))}
+                            className="btn btn-ghost min-h-12 py-2.5 text-sm"
+                          >
+                            ↩ RELEASE
+                          </button>
+                        </div>
+                      ))}
                   </div>
                 )}
 

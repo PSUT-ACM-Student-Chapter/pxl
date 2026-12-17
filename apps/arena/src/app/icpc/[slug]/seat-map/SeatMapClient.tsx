@@ -41,6 +41,7 @@ import {
   type SeatNumberingScheme,
   type SeatRotation,
 } from "@/lib/icpc-seat-map";
+import { createBlueprintHistoryState, historyReducer } from "@/lib/seat-map-history";
 import { saveSeatMapTemplateAction } from "../../seat-maps/actions";
 import { claimBalloonAction, deliverBalloonAction } from "../balloons/actions";
 import {
@@ -61,76 +62,6 @@ type SeatMapLiveResponse = {
   balloons?: CanvasLiveBalloon[];
   printCountsByTeam?: Record<string, number>;
 };
-
-const MAX_UNDO_HISTORY = 40;
-
-type BlueprintHistoryState = {
-  blueprints: LabBlueprint[];
-  undoStack: LabBlueprint[][];
-  redoStack: LabBlueprint[][];
-  dirty: boolean;
-};
-
-type BlueprintHistoryAction =
-  | { type: "COMMIT"; updater: (prev: LabBlueprint[]) => LabBlueprint[] }
-  | { type: "UNDO" }
-  | { type: "REDO" }
-  | { type: "REVERT"; saved: LabBlueprint[] }
-  | { type: "MARK_SAVED" }
-  | { type: "MARK_DIRTY" }
-  | { type: "REPLACE_SAVED"; next: LabBlueprint[] };
-
-function historyReducer(
-  state: BlueprintHistoryState,
-  action: BlueprintHistoryAction,
-): BlueprintHistoryState {
-  switch (action.type) {
-    case "COMMIT": {
-      const next = action.updater(state.blueprints);
-      if (next === state.blueprints) return state;
-      return {
-        blueprints: next,
-        undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), state.blueprints],
-        redoStack: [],
-        dirty: true,
-      };
-    }
-    case "UNDO": {
-      if (state.undoStack.length === 0) return state;
-      const last = state.undoStack[state.undoStack.length - 1];
-      return {
-        blueprints: last,
-        undoStack: state.undoStack.slice(0, -1),
-        redoStack: [...state.redoStack.slice(-(MAX_UNDO_HISTORY - 1)), state.blueprints],
-        dirty: true,
-      };
-    }
-    case "REDO": {
-      if (state.redoStack.length === 0) return state;
-      const next = state.redoStack[state.redoStack.length - 1];
-      return {
-        blueprints: next,
-        undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), state.blueprints],
-        redoStack: state.redoStack.slice(0, -1),
-        dirty: true,
-      };
-    }
-    case "REVERT": {
-      return {
-        blueprints: action.saved,
-        undoStack: [...state.undoStack.slice(-(MAX_UNDO_HISTORY - 1)), state.blueprints],
-        redoStack: [],
-        dirty: false,
-      };
-    }
-    case "MARK_SAVED":
-      return { ...state, dirty: false };
-    case "MARK_DIRTY":
-      return { ...state, dirty: true };
-    case "REPLACE_SAVED":
-      return { blueprints: action.next, undoStack: [], redoStack: [], dirty: false };
-  }
-}
 
 const TOOL_BUTTONS: Array<{ id: CanvasTool; label: string; key: string; hint: string }> = [
   { id: "select", label: "Select", key: "V", hint: "Select, box-select, resize & rotate (V)" },
@@ -228,14 +159,10 @@ export function SeatMapClient({
   const [history, dispatchHistory] = useReducer(
     historyReducer,
     initialBlueprints,
-    (init): BlueprintHistoryState => ({
-      blueprints: init.map((b) => ensureCanvasLab(b)),
-      undoStack: [],
-      redoStack: [],
-      dirty: false,
-    }),
+    (init) => createBlueprintHistoryState(init.map((b) => ensureCanvasLab(b))),
   );
   const { blueprints, undoStack, redoStack, dirty } = history;
+  const [confirmDeleteLabId, setConfirmDeleteLabId] = useState<string | null>(null);
   const [activeLabId, setActiveLabId] = useState<string>(() => {
     if (participantTeam?.lab) {
       const match = initialBlueprints.find(
@@ -245,6 +172,17 @@ export function SeatMapClient({
     }
     return initialBlueprints[0]?.id ?? "";
   });
+
+  // Warn before closing/reloading browser tab with unsaved layout changes
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty]);
   const [mode, setMode] = useState<"live" | "edit">(
     isTemplateMode ? "edit" : "live",
   );
@@ -384,20 +322,23 @@ export function SeatMapClient({
     };
   }, [fetchLive, isTemplateMode, isParticipantView]);
 
-  // Mutate blueprints with pure reducer Undo history
+  // Mutate blueprints with pure reducer Undo history (optional coalesceKey prevents typing/slider edits from flooding the undo stack)
   const commitBlueprints = useCallback(
-    (updater: (prev: LabBlueprint[]) => LabBlueprint[]) => {
+    (updater: (prev: LabBlueprint[]) => LabBlueprint[], coalesceKey?: string) => {
       editVersionRef.current += 1;
-      dispatchHistory({ type: "COMMIT", updater });
+      dispatchHistory({ type: "COMMIT", updater, coalesceKey, nowMs: Date.now() });
     },
     [],
   );
 
   const updateActiveLab = useCallback(
-    (updater: (lab: LabBlueprint) => LabBlueprint) => {
+    (updater: (lab: LabBlueprint) => LabBlueprint, coalesceKey?: string) => {
       if (!activeLab) return;
       const targetId = activeLab.id;
-      commitBlueprints((prev) => prev.map((l) => (l.id === targetId ? updater(l) : l)));
+      commitBlueprints(
+        (prev) => prev.map((l) => (l.id === targetId ? updater(l) : l)),
+        coalesceKey ? `${targetId}:${coalesceKey}` : undefined,
+      );
     },
     [activeLab, commitBlueprints],
   );
@@ -417,10 +358,16 @@ export function SeatMapClient({
   const isEditingLayout = mode === "edit" && canManage && editSubMode === "layout";
   const isAssigningTeams = !isTemplateMode && mode === "edit" && canManage && editSubMode === "assign";
 
-  // Keyboard shortcuts while editing layout
+  // Keyboard shortcuts while editing layout (and Escape dismissal for lab-delete confirm in any edit submode)
   useEffect(() => {
-    if (!isEditingLayout || !activeLab) return;
+    if ((!isEditingLayout || !activeLab) && !confirmDeleteLabId) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && confirmDeleteLabId) {
+        e.preventDefault();
+        setConfirmDeleteLabId(null);
+        return;
+      }
+      if (!isEditingLayout || !activeLab) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -577,7 +524,7 @@ export function SeatMapClient({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isEditingLayout, activeLab, selectedIds, handleUndo, handleRedo, updateActiveLab]);
+  }, [isEditingLayout, activeLab, selectedIds, confirmDeleteLabId, handleUndo, handleRedo, updateActiveLab]);
 
   // Place item(s) on canvas click or click-drag box
   const handlePlaceAt = useCallback(
@@ -1162,7 +1109,7 @@ export function SeatMapClient({
           className={`flex items-center justify-between gap-2 border-2 px-3 py-2 font-mono text-xs print:hidden ${
             flash.kind === "ok"
               ? "border-emerald-600 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
-              : "border-signal bg-signal/15 text-signal"
+              : "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
           }`}
         >
           <span>{flash.text}</span>
@@ -1345,7 +1292,7 @@ export function SeatMapClient({
                         setSelectedIds(new Set());
                         setFlash({ kind: "ok", text: "Reverted to last saved layout (Ctrl+Z to undo revert)." });
                       }}
-                      className="border border-signal/50 bg-surface px-2 py-1 font-bold text-signal hover:bg-signal/10"
+                      className="border border-signal/50 bg-surface px-2 py-1 font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/10"
                       title="Discard all unsaved edits and revert to last saved state"
                     >
                       ↩ REVERT
@@ -1439,16 +1386,38 @@ export function SeatMapClient({
                   </button>
                 </>
               )}
-              {blueprints.length > 1 && (
-                <button
-                  type="button"
-                  onClick={handleDeleteActiveLab}
-                  className="border border-signal/50 bg-surface px-2 py-1 text-signal hover:bg-signal/10"
-                  title="Remove this lab"
-                >
-                  ✕ LAB
-                </button>
-              )}
+              {blueprints.length > 1 &&
+                (confirmDeleteLabId === activeLab.id ? (
+                  <div className="inline-flex flex-wrap items-center gap-2 border-2 border-signal bg-signal/15 px-2.5 py-1 font-mono text-[11px]">
+                    <span className="font-bold text-rose-800 dark:text-rose-200">Delete &ldquo;{activeLab.name}&rdquo;?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteLabId(null);
+                        handleDeleteActiveLab();
+                      }}
+                      className="min-h-9 [@media(pointer:coarse)]:min-h-11 border border-line bg-signal px-2.5 py-1 font-bold text-white hover:brightness-110"
+                    >
+                      CONFIRM
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteLabId(null)}
+                      className="min-h-9 [@media(pointer:coarse)]:min-h-11 border border-line/40 bg-surface px-2.5 py-1 text-ink hover:border-line"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteLabId(activeLab.id)}
+                    className="min-h-9 [@media(pointer:coarse)]:min-h-11 border border-signal/50 bg-surface px-2.5 py-1 font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/10"
+                    title="Remove this lab"
+                  >
+                    ✕ LAB
+                  </button>
+                ))}
             </div>
           </div>
 
@@ -1459,9 +1428,9 @@ export function SeatMapClient({
                 const active = tool === t.id;
                 const iconTone =
                   !active && t.id === "blocked"
-                    ? "text-signal"
+                    ? "text-rose-800 dark:text-rose-200"
                     : !active && t.id === "erase"
-                      ? "text-rose-500 dark:text-rose-400"
+                      ? "text-rose-700 dark:text-rose-300"
                       : "";
                 return (
                   <button
@@ -1619,7 +1588,7 @@ export function SeatMapClient({
                 </button>
               ) : (
                 <div className="flex flex-wrap items-center gap-2 border-2 border-signal bg-signal/10 px-2.5 py-1">
-                  <span className="font-bold text-signal">
+                  <span className="font-bold text-rose-800 dark:text-rose-200">
                     Replace {activeLab.seats.length} existing item{activeLab.seats.length === 1 ? "" : "s"}?
                   </span>
                   <button
@@ -1722,11 +1691,13 @@ export function SeatMapClient({
                   max={3600}
                   value={activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH}
                   onChange={(e) =>
-                    updateActiveLab((lab) =>
-                      ensureCanvasLab({
-                        ...lab,
-                        canvasWidth: Math.max(400, Math.min(3600, Number(e.target.value) || DEFAULT_CANVAS_WIDTH)),
-                      }),
+                    updateActiveLab(
+                      (lab) =>
+                        ensureCanvasLab({
+                          ...lab,
+                          canvasWidth: Math.max(400, Math.min(3600, Number(e.target.value) || DEFAULT_CANVAS_WIDTH)),
+                        }),
+                      "room:width",
                     )
                   }
                   className="w-24 border-2 border-line/50 bg-surface px-2 py-1"
@@ -1741,11 +1712,13 @@ export function SeatMapClient({
                   max={2400}
                   value={activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT}
                   onChange={(e) =>
-                    updateActiveLab((lab) =>
-                      ensureCanvasLab({
-                        ...lab,
-                        canvasHeight: Math.max(300, Math.min(2400, Number(e.target.value) || DEFAULT_CANVAS_HEIGHT)),
-                      }),
+                    updateActiveLab(
+                      (lab) =>
+                        ensureCanvasLab({
+                          ...lab,
+                          canvasHeight: Math.max(300, Math.min(2400, Number(e.target.value) || DEFAULT_CANVAS_HEIGHT)),
+                        }),
+                      "room:height",
                     )
                   }
                   className="w-24 border-2 border-line/50 bg-surface px-2 py-1"
@@ -1758,7 +1731,10 @@ export function SeatMapClient({
                   maxLength={16}
                   value={activeLab.seatPrefix ?? ""}
                   onChange={(e) =>
-                    updateActiveLab((lab) => ({ ...lab, seatPrefix: e.target.value.slice(0, 16) || undefined }))
+                    updateActiveLab(
+                      (lab) => ({ ...lab, seatPrefix: e.target.value.slice(0, 16) || undefined }),
+                      "room:prefix",
+                    )
                   }
                   placeholder="e.g. 301-"
                   className="w-24 border-2 border-line/50 bg-surface px-2 py-1"
@@ -1786,7 +1762,7 @@ export function SeatMapClient({
                     <button
                       type="button"
                       onClick={() => updateActiveLab((lab) => ({ ...lab, floorPlanDataUrl: null }))}
-                      className="text-signal underline"
+                      className="text-rose-800 dark:text-rose-200 underline"
                     >
                       Remove
                     </button>
@@ -2123,7 +2099,7 @@ export function SeatMapClient({
                     }));
                     setSelectedIds(new Set());
                   }}
-                  className="btn col-span-2 border-signal bg-signal/15 py-1 text-xs font-bold text-signal hover:bg-signal/25"
+                  className="btn col-span-2 border-signal bg-signal/15 py-1 text-xs font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/25"
                 >
                   🗑 DELETE SELECTED ({selectedItems.length})
                 </button>
@@ -2159,10 +2135,13 @@ export function SeatMapClient({
                   value={singleSelected.label}
                   onChange={(e) => {
                     const label = e.target.value.slice(0, 32);
-                    updateActiveLab((lab) => ({
-                      ...lab,
-                      seats: lab.seats.map((s) => (s.id === singleSelected.id ? { ...s, label } : s)),
-                    }));
+                    updateActiveLab(
+                      (lab) => ({
+                        ...lab,
+                        seats: lab.seats.map((s) => (s.id === singleSelected.id ? { ...s, label } : s)),
+                      }),
+                      `item:${singleSelected.id}:label`,
+                    );
                   }}
                   className="w-full border-2 border-line/50 bg-panel px-2 py-1 font-bold text-title"
                 />
@@ -2183,12 +2162,15 @@ export function SeatMapClient({
                             1,
                             Math.min(MAX_SEAT_CHAIRS, Number(e.target.value) || 1),
                           );
-                          updateActiveLab((lab) => ({
-                            ...lab,
-                            seats: lab.seats.map((s) =>
-                              s.id === singleSelected.id ? { ...s, seatCount } : s,
-                            ),
-                          }));
+                          updateActiveLab(
+                            (lab) => ({
+                              ...lab,
+                              seats: lab.seats.map((s) =>
+                                s.id === singleSelected.id ? { ...s, seatCount } : s,
+                              ),
+                            }),
+                            `item:${singleSelected.id}:chairs`,
+                          );
                         }}
                         className="w-16 border-2 border-line/50 bg-panel px-2 py-1 text-center"
                       />
@@ -2273,19 +2255,22 @@ export function SeatMapClient({
                             singleSelected.orientation,
                             singleSelected.landmarkType,
                           ).h;
-                        updateActiveLab((lab) => ({
-                          ...lab,
-                          seats: resizeCanvasItem(
-                            lab.seats,
-                            singleSelected.id,
-                            nextW,
-                            curH,
-                            {
-                              width: lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
-                              height: lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
-                            },
-                          ),
-                        }));
+                        updateActiveLab(
+                          (lab) => ({
+                            ...lab,
+                            seats: resizeCanvasItem(
+                              lab.seats,
+                              singleSelected.id,
+                              nextW,
+                              curH,
+                              {
+                                width: lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
+                                height: lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
+                              },
+                            ),
+                          }),
+                          `item:${singleSelected.id}:w`,
+                        );
                       }}
                       className="w-16 bg-transparent text-right font-bold text-title outline-none"
                     />
@@ -2315,19 +2300,22 @@ export function SeatMapClient({
                             singleSelected.orientation,
                             singleSelected.landmarkType,
                           ).w;
-                        updateActiveLab((lab) => ({
-                          ...lab,
-                          seats: resizeCanvasItem(
-                            lab.seats,
-                            singleSelected.id,
-                            curW,
-                            nextH,
-                            {
-                              width: lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
-                              height: lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
-                            },
-                          ),
-                        }));
+                        updateActiveLab(
+                          (lab) => ({
+                            ...lab,
+                            seats: resizeCanvasItem(
+                              lab.seats,
+                              singleSelected.id,
+                              curW,
+                              nextH,
+                              {
+                                width: lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
+                                height: lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
+                              },
+                            ),
+                          }),
+                          `item:${singleSelected.id}:h`,
+                        );
                       }}
                       className="w-16 bg-transparent text-right font-bold text-title outline-none"
                     />
@@ -2495,7 +2483,7 @@ export function SeatMapClient({
                     }));
                     setSelectedIds(new Set());
                   }}
-                  className="btn col-span-2 border-signal bg-signal/15 py-1 text-xs font-bold text-signal hover:bg-signal/25"
+                  className="btn col-span-2 border-signal bg-signal/15 py-1 text-xs font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/25"
                 >
                   🗑 DELETE ITEM
                 </button>
@@ -2712,7 +2700,7 @@ export function SeatMapClient({
                       type="button"
                       disabled={pending}
                       onClick={() => assignTeamToSeat(singleSelectedTeam.id, null, null)}
-                      className="btn w-full border-signal bg-signal/10 py-1 text-xs font-bold text-signal hover:bg-signal/20"
+                      className="btn w-full border-signal bg-signal/10 py-1 text-xs font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/20"
                     >
                       UNSEAT {occupantNoun.toUpperCase()}
                     </button>

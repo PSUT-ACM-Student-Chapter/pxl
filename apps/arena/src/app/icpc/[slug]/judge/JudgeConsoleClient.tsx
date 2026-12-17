@@ -205,7 +205,7 @@ function SubmissionDiffPanel({
       {open && (
         <div className="border-t border-line/15 pt-2">
           {loading && <p className="font-mono text-xs text-ink/65">Loading previous submission #{prevSub.id}…</p>}
-          {error && <p className="font-mono text-xs text-signal">{error}</p>}
+          {error && <p className="font-mono text-xs text-rose-800 dark:text-rose-200">{error}</p>}
           {!loading && !error && fileDiffs && fileDiffs.length === 0 && (
             <p className="font-mono text-xs text-ink/75">
               Previous submission #{prevSub.id} has no source files available to compare.
@@ -671,7 +671,7 @@ export function JudgeConsoleClient({
   );
 
   const [liveAlert, setLiveAlert] = useState<{ kind: string; text: string; key?: string } | null>(null);
-  const prevUnclaimedBalloonsRef = useRef(initialUnclaimedBalloonsCount);
+  const [pollError, setPollError] = useState(false);
 
   // Backlog badge in browser tab title
   const backlog = useMemo(
@@ -707,9 +707,13 @@ export function JudgeConsoleClient({
       );
       if (res.status === 401 && isLabJudgePass) {
         setLabSessionRevoked(true);
+        setPollError(true);
         return;
       }
-      if (!res.ok) return;
+      if (!res.ok) {
+        setPollError(true);
+        return;
+      }
       const d = (await res.json()) as {
         ok?: boolean;
         serverNowMs?: number;
@@ -726,7 +730,11 @@ export function JudgeConsoleClient({
         canApproveJudges?: boolean;
         pendingJudgeRequests?: JudgeRequestItem[];
       };
-      if (!d.ok) return;
+      if (!d.ok) {
+        setPollError(true);
+        return;
+      }
+      setPollError(false);
       const now = d.serverNowMs ?? Date.now();
       setServerNowMs(now);
       setLastSyncedAtMs(now);
@@ -798,15 +806,8 @@ export function JudgeConsoleClient({
         setSubmissions(d.submissions);
       }
 
+      // Keep Tools balloon counter updated silently (balloon runners handle their own /balloons alerts)
       if (typeof d.unclaimedBalloonsCount === "number") {
-        if (d.unclaimedBalloonsCount > prevUnclaimedBalloonsRef.current) {
-          const delta = d.unclaimedBalloonsCount - prevUnclaimedBalloonsRef.current;
-          alerts.push({
-            kind: "balloon",
-            text: `🎈 ${delta} new balloon${delta === 1 ? "" : "s"} ready in queue`,
-          });
-        }
-        prevUnclaimedBalloonsRef.current = d.unclaimedBalloonsCount;
         setUnclaimedBalloons(d.unclaimedBalloonsCount);
       }
 
@@ -826,7 +827,6 @@ export function JudgeConsoleClient({
             new Notification(`Judge Action Needed · ${contest.title}`, {
               body: primary.text,
               tag: `judge-action-${contest.slug}`,
-              requireInteraction: true,
             });
           } catch {
             // ignore OS notification errors
@@ -834,7 +834,7 @@ export function JudgeConsoleClient({
         }
       }
     } catch {
-      // Transient network error — retry on next tick
+      setPollError(true);
     } finally {
       setSyncing(false);
     }
@@ -1064,13 +1064,55 @@ export function JudgeConsoleClient({
     return () => clearTimeout(t);
   }, [activeClarId]);
 
-  // Keyboard navigation: J / K to move down/up the queue
+  const workspaceRef = useRef<HTMLElement | null>(null);
+  const filteredQueueRef = useRef(filteredQueue);
+  const queueFilterRef = useRef(queueFilter);
+  useEffect(() => {
+    filteredQueueRef.current = filteredQueue;
+    queueFilterRef.current = queueFilter;
+  }, [filteredQueue, queueFilter]);
+
+  const selectQueueItem = useCallback((key: string) => {
+    setSelectedKey(key);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      requestAnimationFrame(() => {
+        workspaceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+  }, []);
+
+  // Keyboard navigation: Escape closes modals/confirms; J/K or Alt+ArrowUp/Down move through the queue (plain arrows stay free to scroll code/diffs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (pendingBroadcastConfirm && !pending) {
+          e.preventDefault();
+          setPendingBroadcastConfirm(null);
+          return;
+        }
+        if (showOverrideModal && !savingVerdict) {
+          e.preventDefault();
+          setShowOverrideModal(null);
+          return;
+        }
+        if (showComposeModal && !pending) {
+          e.preventDefault();
+          setShowComposeModal(false);
+          return;
+        }
+        if (confirmEndLab && !endingLabSession) {
+          e.preventDefault();
+          setConfirmEndLab(false);
+          return;
+        }
+        return;
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (showOverrideModal || pendingBroadcastConfirm || showComposeModal) return;
-      if (e.key !== "j" && e.key !== "k" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const isPlainJK = !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "j" || e.key === "k");
+      const isAltArrow = e.altKey && !e.metaKey && !e.ctrlKey && (e.key === "ArrowDown" || e.key === "ArrowUp");
+      if (!isPlainJK && !isAltArrow) return;
       if (filteredQueue.length === 0) return;
       e.preventDefault();
       const idx = filteredQueue.findIndex((i) => i.key === activeItem?.key);
@@ -1080,7 +1122,7 @@ export function JudgeConsoleClient({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filteredQueue, activeItem, showOverrideModal, pendingBroadcastConfirm, showComposeModal]);
+  }, [filteredQueue, activeItem, showOverrideModal, pendingBroadcastConfirm, showComposeModal, pending, savingVerdict, confirmEndLab, endingLabSession]);
 
   // Execute manual verdict publish (with optimistic concurrency check)
   async function commitManualVerdict(sub: JudgeSubRow, verdict: IcpcManualVerdict) {
@@ -1208,6 +1250,14 @@ export function JudgeConsoleClient({
         setComposeText("");
         setShowComposeModal(false);
         setPendingBroadcastConfirm(null);
+        // Auto-advance to the next needing-action item only if the judge is still viewing the replied thread
+        if (payload.replyToId && queueFilterRef.current === "action") {
+          const repliedKey = `clar:${payload.replyToId}`;
+          const nextItem = filteredQueueRef.current.find((i) => i.key !== repliedKey && i.needsAction);
+          if (nextItem) {
+            setSelectedKey((cur) => (cur === repliedKey ? nextItem.key : cur));
+          }
+        }
         void fetchLive();
       }
     });
@@ -1363,16 +1413,18 @@ export function JudgeConsoleClient({
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink/70">
             <span
               className={`h-2 w-2 rounded-full ${
-                domjudgeError || !domjudgeHealth.ok
+                pollError || domjudgeError || !domjudgeHealth.ok
                   ? "bg-signal"
                   : syncing
-                    ? "bg-amber animate-pulse"
+                    ? "bg-amber animate-pulse motion-reduce:animate-none"
                     : "bg-emerald-500"
               }`}
             />
-            {domjudgeError
-              ? "DOMjudge offline"
-              : `${domjudgeHealth.activeJudgehosts}/${domjudgeHealth.totalJudgehosts} hosts · ${syncedAgoSec < 2 ? "live" : `${syncedAgoSec}s ago`}`}
+            {pollError
+              ? "Sync error — retrying"
+              : domjudgeError
+                ? "DOMjudge offline"
+                : `${domjudgeHealth.activeJudgehosts}/${domjudgeHealth.totalJudgehosts} hosts · ${syncedAgoSec < 2 ? "live" : `${syncedAgoSec}s ago`}`}
           </span>
         </div>
 
@@ -1419,7 +1471,7 @@ export function JudgeConsoleClient({
                 type="button"
                 disabled={endingLabSession}
                 onClick={() => setConfirmEndLab(true)}
-                className="inline-flex min-h-9 items-center border-2 border-signal/70 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-signal hover:bg-signal/10 disabled:opacity-50"
+                className="inline-flex min-h-9 items-center border-2 border-signal/70 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-rose-800 dark:text-rose-200 hover:bg-signal/10 disabled:opacity-50"
               >
                 End Lab Session
               </button>
@@ -1529,10 +1581,37 @@ export function JudgeConsoleClient({
         </div>
       </header>
 
+      {(backlog.isBulkAlert || backlog.isStaleAlert) && (
+        <div
+          role="alert"
+          className={`flex flex-wrap items-center justify-between gap-2 border-2 px-4 py-2 font-mono text-xs font-bold ${
+            backlog.isStaleAlert
+              ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
+              : "border-amber-600 bg-amber-500/15 text-amber-950 dark:text-amber-200"
+          }`}
+        >
+          <span>
+            ⚠ JUDGE BACKLOG: {backlog.totalCount} item{backlog.totalCount === 1 ? "" : "s"} waiting
+            {backlog.oldestWaitMs >= 60_000
+              ? ` (oldest ${Math.floor(backlog.oldestWaitMs / 60_000)}m)`
+              : ""}
+          </span>
+          {queueFilter !== "action" && (
+            <button
+              type="button"
+              onClick={() => setQueueFilter("action")}
+              className="border border-line bg-surface px-2.5 py-0.5 text-ink hover:border-acm"
+            >
+              Show Action Queue →
+            </button>
+          )}
+        </div>
+      )}
+
       {labLogoutError && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/15 px-4 py-2.5 font-mono text-xs text-signal"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/15 px-4 py-2.5 font-mono text-xs text-rose-800 dark:text-rose-200"
         >
           <span>{labLogoutError}</span>
           <button type="button" onClick={() => setLabLogoutError(null)} className="underline">
@@ -1544,14 +1623,14 @@ export function JudgeConsoleClient({
       {labSessionRevoked && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/15 px-4 py-3 font-mono text-xs text-signal"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/15 px-4 py-3 font-mono text-xs text-rose-800 dark:text-rose-200"
         >
           <span>Your temporary Lab PC Judge Pass has been revoked or expired.</span>
           <button
             type="button"
             disabled={endingLabSession}
             onClick={() => void handleEndLabSession()}
-            className="min-h-9 border border-signal bg-panel px-2.5 py-1 font-bold uppercase text-signal disabled:opacity-50"
+            className="min-h-9 border border-signal bg-panel px-2.5 py-1 font-bold uppercase text-rose-800 dark:text-rose-200 disabled:opacity-50"
           >
             {endingLabSession ? "Signing out…" : "Return to Judge Entry →"}
           </button>
@@ -1574,7 +1653,7 @@ export function JudgeConsoleClient({
               className={`flex items-center justify-between gap-2 border px-2.5 py-1 font-mono text-xs ${
                 judgeReqFlash.ok
                   ? "border-emerald-600/60 bg-emerald-500/10 text-ink"
-                  : "border-signal bg-signal/10 text-signal"
+                  : "border-signal bg-signal/10 text-rose-800 dark:text-rose-200"
               }`}
             >
               <span>{judgeReqFlash.text}</span>
@@ -1607,7 +1686,7 @@ export function JudgeConsoleClient({
           className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-500 bg-amber-500/15 px-3.5 py-2 font-mono text-xs font-bold text-ink"
         >
           <span className="flex items-center gap-2">
-            <span className="inline-block h-2 w-2 rounded-full bg-amber-500 animate-ping" />
+            <span className="inline-block h-2 w-2 rounded-full bg-amber-500 animate-ping motion-reduce:animate-none" />
             <span>{liveAlert.text}</span>
           </span>
           <div className="flex items-center gap-2">
@@ -1682,7 +1761,7 @@ export function JudgeConsoleClient({
       )}
 
       {(domjudgeError || activeProblemAlerts.length > 0) && (
-        <div className="border-2 border-signal bg-signal/10 px-3.5 py-2 font-mono text-xs text-signal flex flex-wrap items-center justify-between gap-2">
+        <div className="border-2 border-signal bg-signal/10 px-3.5 py-2 font-mono text-xs text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2">
           <span>
             {domjudgeError
               ? `DOMjudge warning: ${domjudgeError}`
@@ -1694,7 +1773,7 @@ export function JudgeConsoleClient({
       {flash && (
         <div
           className={`flex items-center justify-between gap-2 border px-3.5 py-2 font-mono text-xs ${
-            flash.ok ? "border-emerald-600/50 bg-emerald-500/10 text-ink" : "border-signal bg-signal/10 text-signal"
+            flash.ok ? "border-emerald-600/50 bg-emerald-500/10 text-ink" : "border-signal bg-signal/10 text-rose-800 dark:text-rose-200"
           }`}
         >
           <span>{flash.text}</span>
@@ -1707,7 +1786,7 @@ export function JudgeConsoleClient({
       {/* Main Master-Detail Split Pane */}
       <div className="grid gap-4 lg:grid-cols-[340px_1fr] lg:items-start">
         {/* LEFT RAIL: Unified Action Queue */}
-        <aside className="flex flex-col border-2 border-line bg-panel lg:h-[calc(100vh-170px)] lg:sticky lg:top-4">
+        <aside className="flex max-h-[42vh] flex-col border-2 border-line bg-panel lg:max-h-none lg:h-[calc(100vh-170px)] lg:sticky lg:top-4">
           <div className="border-b border-line/20 p-2.5 space-y-2">
             <div className="grid grid-cols-2 gap-1 font-mono text-[11px]">
               {(
@@ -1788,7 +1867,7 @@ export function JudgeConsoleClient({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter team, problem, #id… (J/K)"
+              placeholder="Filter team, problem, #id… (J/K or Alt+↑/↓)"
               className="w-full border border-line/30 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
             />
           </div>
@@ -1818,7 +1897,7 @@ export function JudgeConsoleClient({
                     <button
                       key={item.key}
                       type="button"
-                      onClick={() => setSelectedKey(item.key)}
+                      onClick={() => selectQueueItem(item.key)}
                       className={`w-full px-3 py-2.5 text-left transition-colors ${
                         isSelected
                           ? "bg-acm/12 border-l-4 border-l-acm"
@@ -1881,7 +1960,7 @@ export function JudgeConsoleClient({
                   <button
                     key={item.key}
                     type="button"
-                    onClick={() => setSelectedKey(item.key)}
+                    onClick={() => selectQueueItem(item.key)}
                     className={`w-full px-3 py-2.5 text-left transition-colors ${
                       isSelected
                         ? "bg-acm/12 border-l-4 border-l-acm"
@@ -1930,13 +2009,15 @@ export function JudgeConsoleClient({
         </aside>
 
         {/* RIGHT WORKSPACE: Active Submission or Clarification */}
-        <main className="flex flex-col border-2 border-line bg-surface lg:min-h-[calc(100vh-170px)]">
+        <main ref={workspaceRef} className="flex flex-col border-2 border-line bg-surface lg:min-h-[calc(100vh-170px)]">
           {!activeItem ? (
             <div className="flex flex-1 flex-col items-center justify-center p-10 text-center space-y-2">
               <p className="font-mono text-sm font-bold text-title">Select an item from the queue</p>
               <p className="text-xs text-ink/65">
                 Use <kbd className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono">J</kbd> /{" "}
-                <kbd className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono">K</kbd> to step through items.
+                <kbd className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono">K</kbd> or{" "}
+                <kbd className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono">Alt+↑</kbd> /{" "}
+                <kbd className="border border-line/40 bg-panel px-1.5 py-0.5 font-mono">Alt+↓</kbd> to step through items.
               </p>
             </div>
           ) : sub ? (
@@ -2047,7 +2128,7 @@ export function JudgeConsoleClient({
                   {/* Scrollable Inspection Body */}
                   <div className="flex-1 space-y-4 overflow-y-auto p-4">
                     {verdictConflict && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 p-3 font-mono text-xs text-signal">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 p-3 font-mono text-xs text-rose-800 dark:text-rose-200">
                         <span>⚠ Conflict: {verdictConflict}</span>
                         <button
                           type="button"
@@ -2060,7 +2141,7 @@ export function JudgeConsoleClient({
                     )}
 
                     {inspectError && (
-                      <div className="border border-signal bg-signal/10 p-3 font-mono text-xs text-signal">
+                      <div className="border border-signal bg-signal/10 p-3 font-mono text-xs text-rose-800 dark:text-rose-200">
                         {inspectError}
                       </div>
                     )}
@@ -2120,7 +2201,7 @@ export function JudgeConsoleClient({
                                 </p>
                                 {activeOut?.compileOutput && (
                                   <div>
-                                    <p className="font-mono text-[11px] font-bold text-signal">Compiler Output</p>
+                                    <p className="font-mono text-[11px] font-bold text-rose-800 dark:text-rose-200">Compiler Output</p>
                                     <pre className="mt-1 max-h-40 overflow-auto border border-line/20 bg-surface p-2 font-mono text-[11px] whitespace-pre-wrap">
                                       {activeOut.compileOutput}
                                     </pre>
@@ -2258,7 +2339,21 @@ export function JudgeConsoleClient({
                         <input
                           value={verdictNote}
                           onChange={(e) => setVerdictNote(e.target.value)}
-                          placeholder="Optional internal judge note…"
+                          onKeyDown={(e) => {
+                            if (
+                              (e.metaKey || e.ctrlKey) &&
+                              e.key === "Enter" &&
+                              !savingVerdict &&
+                              !inspectLoading &&
+                              inspection &&
+                              stagedVerdict &&
+                              !alreadyPublishedSame
+                            ) {
+                              e.preventDefault();
+                              requestPublishVerdict(sub);
+                            }
+                          }}
+                          placeholder="Optional internal judge note… (Ctrl/⌘+Enter to publish)"
                           maxLength={500}
                           className="min-w-48 flex-1 border border-line/40 bg-surface px-2.5 py-1.5 font-mono text-xs"
                         />
@@ -2462,7 +2557,29 @@ export function JudgeConsoleClient({
                       rows={3}
                       value={replyText}
                       onChange={(e) => setReplyText(e.target.value)}
-                      placeholder={`Write reply to ${teamName}…`}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !pending && replyText.trim().length >= 2) {
+                          e.preventDefault();
+                          const text = replyText.trim();
+                          if (replyBroadcast || !targetTeamDjId) {
+                            setPendingBroadcastConfirm({
+                              mode: "reply",
+                              text,
+                              replyToId: thread.id,
+                              problemId: matchedProblem?.id ?? null,
+                            });
+                          } else {
+                            void executeSendClarification({
+                              text,
+                              broadcast: false,
+                              replyToId: thread.id,
+                              toTeamDjId: targetTeamDjId,
+                              problemId: matchedProblem?.id ?? null,
+                            });
+                          }
+                        }
+                      }}
+                      placeholder={`Write reply to ${teamName}… (Ctrl/⌘+Enter to send)`}
                       maxLength={2000}
                       className="w-full border border-line/40 bg-surface p-2.5 font-mono text-xs text-ink"
                     />
@@ -2476,7 +2593,7 @@ export function JudgeConsoleClient({
                           onChange={(e) => setReplyBroadcast(e.target.checked)}
                           className="h-3.5 w-3.5 accent-signal"
                         />
-                        <span className={replyBroadcast || !targetTeamDjId ? "font-bold text-signal" : ""}>
+                        <span className={replyBroadcast || !targetTeamDjId ? "font-bold text-rose-800 dark:text-rose-200" : ""}>
                           Broadcast reply to ALL {teams.length} teams
                         </span>
                       </label>
@@ -2541,10 +2658,15 @@ export function JudgeConsoleClient({
 
       {/* Override / Re-Verdict Impact Confirmation Modal */}
       {showOverrideModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="judge-override-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
           <div className="w-full max-w-md border-2 border-signal bg-surface p-5 shadow-pixel space-y-3">
-            <p className="font-mono text-xs font-bold uppercase text-signal">Confirm Critical Verdict Action</p>
-            <h3 className="font-mono text-sm font-bold text-title">{showOverrideModal.reason}</h3>
+            <p className="font-mono text-xs font-bold uppercase text-rose-800 dark:text-rose-200">Confirm Critical Verdict Action</p>
+            <h3 id="judge-override-modal-title" className="font-mono text-sm font-bold text-title">{showOverrideModal.reason}</h3>
             <p className="text-sm text-ink/85">{showOverrideModal.impact}</p>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
@@ -2570,13 +2692,18 @@ export function JudgeConsoleClient({
 
       {/* Broadcast / Promote Announcement Confirmation Modal */}
       {pendingBroadcastConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="judge-broadcast-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
           <div className="w-full max-w-md border-2 border-amber bg-surface p-5 shadow-pixel space-y-3">
-            <p className="font-mono text-xs font-bold uppercase text-amber-900 dark:text-amber-200">
+            <h3 id="judge-broadcast-modal-title" className="font-mono text-xs font-bold uppercase text-amber-900 dark:text-amber-200">
               {pendingBroadcastConfirm.mode === "promote"
                 ? "Confirm Pinned Announcement + Broadcast"
                 : `Confirm Broadcast to All ${teams.length} Teams`}
-            </p>
+            </h3>
             <p className="text-xs text-ink/75">
               {pendingBroadcastConfirm.mode === "promote"
                 ? `This will pin a live banner on every team's hub & IDE AND broadcast it to all ${teams.length} teams.`
@@ -2629,10 +2756,15 @@ export function JudgeConsoleClient({
 
       {/* Proactive Compose Modal (New Broadcast or Direct Team Message) */}
       {showComposeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="judge-compose-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
           <div className="w-full max-w-lg border-2 border-line bg-surface p-5 shadow-pixel space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="font-mono text-sm font-bold text-title">New Judge Message</h3>
+              <h3 id="judge-compose-modal-title" className="font-mono text-sm font-bold text-title">New Judge Message</h3>
               <button
                 type="button"
                 onClick={() => setShowComposeModal(false)}
@@ -2704,10 +2836,36 @@ export function JudgeConsoleClient({
               rows={4}
               value={composeText}
               onChange={(e) => setComposeText(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  (e.metaKey || e.ctrlKey) &&
+                  e.key === "Enter" &&
+                  !pending &&
+                  composeText.trim().length >= 2 &&
+                  (composeMode !== "direct" || Boolean(composeTeamDjId))
+                ) {
+                  e.preventDefault();
+                  const text = composeText.trim();
+                  if (composeMode === "broadcast") {
+                    setPendingBroadcastConfirm({
+                      mode: "compose",
+                      text,
+                      problemId: composeProblemId || null,
+                    });
+                  } else {
+                    void executeSendClarification({
+                      text,
+                      broadcast: false,
+                      toTeamDjId: composeTeamDjId,
+                      problemId: composeProblemId || null,
+                    });
+                  }
+                }
+              }}
               placeholder={
                 composeMode === "broadcast"
-                  ? "Write clarification broadcast to all teams…"
-                  : "Write private message to selected team…"
+                  ? "Write clarification broadcast to all teams… (Ctrl/⌘+Enter to review)"
+                  : "Write private message to selected team… (Ctrl/⌘+Enter to send)"
               }
               maxLength={2000}
               className="w-full border border-line/40 bg-panel p-2.5 font-mono text-xs"

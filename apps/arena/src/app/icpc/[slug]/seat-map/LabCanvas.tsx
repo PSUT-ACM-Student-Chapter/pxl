@@ -222,6 +222,15 @@ export function LabCanvas({
   const [hoverWorld, setHoverWorld] = useState<{ x: number; y: number } | null>(null);
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [inlineEditValue, setInlineEditValue] = useState("");
+  const activeTouchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+    startZoom: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
 
   const clientToWorld = useCallback(
     (clientX: number, clientY: number) => {
@@ -294,13 +303,57 @@ export function LabCanvas({
   }, []);
 
   const zoomRef = useRef(zoom);
+  const panRef = useRef(pan);
   const labSeatsRef = useRef(lab.seats);
   useEffect(() => {
     zoomRef.current = zoom;
   }, [zoom]);
   useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
+  useEffect(() => {
     labSeatsRef.current = lab.seats;
   }, [lab.seats]);
+
+  const seedPinchFromActiveTouches = useCallback(() => {
+    if (activeTouchPointersRef.current.size !== 2) {
+      pinchStartRef.current = null;
+      return;
+    }
+    const pts = Array.from(activeTouchPointersRef.current.values());
+    const rect = viewportRef.current?.getBoundingClientRect();
+    const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+    const midX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
+    const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
+    pinchStartRef.current = {
+      dist,
+      midX,
+      midY,
+      startZoom: zoomRef.current,
+      startPanX: panRef.current.x,
+      startPanY: panRef.current.y,
+    };
+  }, []);
+
+  // Global touch-pointer cleanup so pointers lifted outside viewport or on non-capturing tools never leak
+  useEffect(() => {
+    const onGlobalTouchEnd = (e: PointerEvent) => {
+      if (e.pointerType !== "touch") return;
+      if (!activeTouchPointersRef.current.has(e.pointerId)) return;
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (activeTouchPointersRef.current.size === 2) {
+        seedPinchFromActiveTouches();
+      } else {
+        pinchStartRef.current = null;
+      }
+    };
+    window.addEventListener("pointerup", onGlobalTouchEnd);
+    window.addEventListener("pointercancel", onGlobalTouchEnd);
+    return () => {
+      window.removeEventListener("pointerup", onGlobalTouchEnd);
+      window.removeEventListener("pointercancel", onGlobalTouchEnd);
+    };
+  }, [seedPinchFromActiveTouches]);
 
   // Fit whenever switching labs
   const lastFittedLabIdRef = useRef<string | null>(null);
@@ -410,8 +463,34 @@ export function LabCanvas({
       tool === "door" ||
       tool === "proctor");
 
+  const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== "touch") return;
+    activeTouchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activeTouchPointersRef.current.size === 2) {
+      seedPinchFromActiveTouches();
+      setPanState(null);
+      setDragMove(null);
+      setMarquee(null);
+      setDrawBox(null);
+      setRotateState(null);
+      setResizeState(null);
+      for (const pid of activeTouchPointersRef.current.keys()) {
+        try {
+          e.currentTarget.setPointerCapture(pid);
+        } catch {
+          // ignore
+        }
+      }
+      e.stopPropagation();
+    } else if (activeTouchPointersRef.current.size > 2) {
+      pinchStartRef.current = null;
+      e.stopPropagation();
+    }
+  };
+
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (inlineEditId) setInlineEditId(null);
+    if (e.pointerType === "touch" && activeTouchPointersRef.current.size >= 2) return;
 
     if (e.button === 1 || isPanTool) {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -458,6 +537,31 @@ export function LabCanvas({
   };
 
   const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch" && activeTouchPointersRef.current.has(e.pointerId)) {
+      activeTouchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouchPointersRef.current.size >= 2) {
+        if (activeTouchPointersRef.current.size === 2 && pinchStartRef.current) {
+          const pts = Array.from(activeTouchPointersRef.current.values());
+          const rect = viewportRef.current?.getBoundingClientRect();
+          const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+          const midX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
+          const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
+          const p0 = pinchStartRef.current;
+          const nextZoom = Math.max(
+            0.25,
+            Math.min(2.2, Math.round(p0.startZoom * (dist / p0.dist) * 100) / 100),
+          );
+          const ratio = nextZoom / p0.startZoom;
+          setZoom(nextZoom);
+          setPan({
+            x: Math.round(midX - (p0.midX - p0.startPanX) * ratio),
+            y: Math.round(midY - (p0.midY - p0.startPanY) * ratio),
+          });
+        }
+        return;
+      }
+    }
+
     if (panState && panState.pointerId === e.pointerId) {
       setPan({
         x: panState.startPanX + (e.clientX - panState.startClientX),
@@ -559,7 +663,15 @@ export function LabCanvas({
     }
   };
 
-  const handleViewportPointerCancel = () => {
+  const handleViewportPointerCancel = (e?: React.PointerEvent<HTMLDivElement>) => {
+    if (e && e.pointerType === "touch") {
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (activeTouchPointersRef.current.size === 2) seedPinchFromActiveTouches();
+      else pinchStartRef.current = null;
+    } else {
+      activeTouchPointersRef.current.clear();
+      pinchStartRef.current = null;
+    }
     setPanState(null);
     setRotateState(null);
     setDrawBox(null);
@@ -569,6 +681,18 @@ export function LabCanvas({
   };
 
   const handleViewportPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch") {
+      const wasPinching = Boolean(pinchStartRef.current);
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (activeTouchPointersRef.current.size === 2) {
+        seedPinchFromActiveTouches();
+        return;
+      }
+      if (wasPinching && activeTouchPointersRef.current.size < 2) {
+        pinchStartRef.current = null;
+        return;
+      }
+    }
     if (panState && panState.pointerId === e.pointerId) {
       setPanState(null);
       return;
@@ -738,6 +862,8 @@ export function LabCanvas({
     setInlineEditId(null);
   };
 
+  const handleScale = Math.min(2.2, Math.max(1, Math.round((1 / zoom) * 100) / 100));
+  const cornerHandleStyle = { transform: `scale(${handleScale})` };
   const drawBoxW = drawBox ? Math.max(20, Math.abs(drawBox.currentX - drawBox.startX)) : 0;
   const drawBoxH = drawBox ? Math.max(20, Math.abs(drawBox.currentY - drawBox.startY)) : 0;
 
@@ -805,10 +931,17 @@ export function LabCanvas({
       {/* Interactive Stage */}
       <div
         ref={viewportRef}
+        onPointerDownCapture={handleViewportPointerDownCapture}
         onPointerDown={handleViewportPointerDown}
         onPointerMove={handleViewportPointerMove}
         onPointerUp={handleViewportPointerUp}
         onPointerCancel={handleViewportPointerCancel}
+        onLostPointerCapture={(e) => {
+          if (e.pointerType !== "touch") return;
+          activeTouchPointersRef.current.delete(e.pointerId);
+          if (activeTouchPointersRef.current.size === 2) seedPinchFromActiveTouches();
+          else pinchStartRef.current = null;
+        }}
         onPointerLeave={() => {
           if (hoverWorld) setHoverWorld(null);
         }}
@@ -1259,7 +1392,10 @@ export function LabCanvas({
                 {showTransformHandles && (
                   <>
                     {/* Top-center Rotate stem + circular handle (cleared above seat label) */}
-                    <div className="pointer-events-none absolute -top-11 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center">
+                    <div
+                      style={{ transform: `translateX(-50%) scale(${handleScale})`, transformOrigin: "bottom center" }}
+                      className="pointer-events-none absolute -top-11 left-1/2 z-30 flex flex-col items-center"
+                    >
                       <div
                         onPointerDown={startRotate}
                         title="Drag to rotate freely (15° snap · hold Shift for 1°)"
@@ -1273,24 +1409,28 @@ export function LabCanvas({
                     {/* NW Corner */}
                     <div
                       onPointerDown={(e) => startCornerResize(e, "nw")}
+                      style={cornerHandleStyle}
                       title="Drag to resize (top-left)"
                       className="absolute -left-2 -top-2 z-30 h-3.5 w-3.5 cursor-nwse-resize rounded-xs border-2 border-white bg-acm shadow-sm"
                     />
                     {/* NE Corner */}
                     <div
                       onPointerDown={(e) => startCornerResize(e, "ne")}
+                      style={cornerHandleStyle}
                       title="Drag to resize (top-right)"
                       className="absolute -right-2 -top-2 z-30 h-3.5 w-3.5 cursor-nesw-resize rounded-xs border-2 border-white bg-acm shadow-sm"
                     />
                     {/* SW Corner */}
                     <div
                       onPointerDown={(e) => startCornerResize(e, "sw")}
+                      style={cornerHandleStyle}
                       title="Drag to resize (bottom-left)"
                       className="absolute -bottom-2 -left-2 z-30 h-3.5 w-3.5 cursor-nesw-resize rounded-xs border-2 border-white bg-acm shadow-sm"
                     />
                     {/* SE Corner */}
                     <div
                       onPointerDown={(e) => startCornerResize(e, "se")}
+                      style={cornerHandleStyle}
                       title="Drag to resize (bottom-right)"
                       className="absolute -bottom-2 -right-2 z-30 h-3.5 w-3.5 cursor-nwse-resize rounded-xs border-2 border-white bg-acm shadow-sm"
                     />

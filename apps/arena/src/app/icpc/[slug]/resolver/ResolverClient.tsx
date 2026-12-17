@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pxl } from "@/components/Pxl";
 import { ScoreboardColorLegend } from "@/components/IcpcScoreboardTable";
 import { launchHubConfetti } from "@/lib/icpc-hub-alerts";
+import { useFullscreen } from "@/lib/use-fullscreen";
 import {
   DEFAULT_CEREMONY_CONFIG,
   type IcpcCeremonyConfig,
@@ -710,10 +711,8 @@ export function ResolverClient({
   const nextButtonLabel =
     state.phase === "done" && ceremonySlides.length > 0 ? "AWARDS SLIDES ▸" : "NEXT STEP ▸";
 
-  function toggleFullscreen() {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void document.documentElement.requestFullscreen().catch(() => {});
-  }
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
+  const compact = activeDataset.problems.length >= 10;
 
   return (
     <div className="min-h-screen bg-[#0b1020] text-slate-100 px-4 py-5 md:px-8">
@@ -877,6 +876,7 @@ export function ResolverClient({
             <button
               type="button"
               onClick={toggleFullscreen}
+              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
               className="rounded border border-slate-600 bg-slate-800/80 px-2.5 py-2 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700"
               title="Fullscreen (F)"
             >
@@ -885,7 +885,8 @@ export function ResolverClient({
           </div>
         </div>
 
-        {/* Secondary Toolbar: Navigation & Data Modes */}
+        {/* Secondary Toolbar: Navigation & Data Modes (hidden in fullscreen so stage projectors stay clean) */}
+        {!isFullscreen && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
           <div className="flex flex-wrap items-center gap-2">
             <Link
@@ -947,6 +948,7 @@ export function ResolverClient({
             </button>
           </div>
         </div>
+        )}
 
         {/* Live Stage Event Callout */}
         {banner && (
@@ -1016,22 +1018,33 @@ export function ResolverClient({
       )}
 
       {/* Main Resolver Scoreboard Table */}
-      <div className="overflow-x-auto rounded border border-slate-700/80 bg-slate-900/60">
+      <div className="max-xl:overflow-x-auto xl:overflow-x-clip rounded border border-slate-700/80 bg-slate-900/60">
         <table className="w-full border-collapse text-left">
-          <thead>
-            <tr className="border-b border-slate-700 bg-slate-900/95 font-mono text-xs uppercase text-slate-300">
-              <th className="w-24 px-3 py-3 text-center">#</th>
-              <th className="min-w-[240px] px-3 py-3">Team</th>
-              <th className="w-20 px-3 py-3 text-center">Solved</th>
-              <th className="w-24 px-3 py-3 text-center">Penalty</th>
+          <thead className="sticky top-0 z-10 bg-slate-900 shadow-sm">
+            <tr className="border-b border-slate-700 bg-slate-900 font-mono text-xs uppercase text-slate-300">
+              <th className={`${compact ? "w-14 px-1.5 py-2.5" : "w-24 px-3 py-3"} text-center`}>#</th>
+              <th className={compact ? "min-w-[155px] max-w-[205px] px-2 py-2.5" : "min-w-[240px] px-3 py-3"}>Team</th>
+              <th className={`${compact ? "w-12 px-1 py-2.5" : "w-20 px-3 py-3"} text-center`}>
+                {compact ? "=" : "Solved"}
+              </th>
+              <th className={`${compact ? "w-14 px-1 py-2.5" : "w-24 px-3 py-3"} text-center`}>
+                {compact ? "Pen" : "Penalty"}
+              </th>
               {activeDataset.problems.map((p) => (
-                <th key={p.id} className="min-w-[70px] px-2 py-3 text-center">
-                  <div className="inline-flex items-center gap-1.5">
+                <th
+                  key={p.id}
+                  className={`${compact ? "min-w-[48px] px-1 py-2.5" : "min-w-[70px] px-2 py-3"} text-center`}
+                >
+                  <div className="inline-flex items-center gap-1">
                     <span
-                      className="inline-block h-3 w-3 rounded-full border border-white/40"
+                      className={`inline-block shrink-0 rounded-full border border-white/40 ${
+                        compact ? "h-2.5 w-2.5" : "h-3 w-3"
+                      }`}
                       style={{ backgroundColor: p.balloonColor }}
                     />
-                    <span className="text-sm font-bold text-white">{p.letter}</span>
+                    <span className={`${compact ? "text-xs" : "text-sm"} font-bold text-white`}>
+                      {p.letter}
+                    </span>
                   </div>
                 </th>
               ))}
@@ -1068,62 +1081,62 @@ export function ResolverClient({
                   }}
                   className={rowCls}
                 >
-                  <td className="px-3 py-3 text-center">
-                    <div className="flex items-center justify-center gap-1.5">
+                  <td className={`${compact ? "px-1.5 py-2" : "px-3 py-3"} text-center`}>
+                    <div className="flex items-center justify-center gap-1">
                       {medal === "gold" && <span title="Gold Medal">🥇</span>}
                       {medal === "silver" && <span title="Silver Medal">🥈</span>}
                       {medal === "bronze" && <span title="Bronze Medal">🥉</span>}
-                      <span className="text-base font-bold text-slate-200">{row.rank}</span>
+                      <span className={`${compact ? "text-sm" : "text-base"} font-bold text-slate-200`}>{row.rank}</span>
                       {justClimbed && (
-                        <span className="rounded bg-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
+                        <span className="rounded bg-emerald-500/30 px-1 py-0.5 text-[10px] font-bold text-emerald-200">
                           ▲+{lastReveal.rankDelta}
                         </span>
                       )}
                     </div>
                   </td>
-                  <td className="px-3 py-3">
-                    <div className="flex items-center gap-2">
+                  <td className={compact ? "max-w-[205px] px-2 py-2" : "px-3 py-3"}>
+                    <div className="flex min-w-0 items-center gap-1.5">
                       {isFocused && (
-                        <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-amber-400 animate-ping" />
+                        <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-amber-400 animate-ping motion-reduce:animate-none" />
                       )}
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="font-sans text-base font-semibold text-white">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className={`truncate font-sans ${compact ? "text-sm" : "text-base"} font-semibold text-white`} title={row.teamName}>
                             {row.teamName}
                           </p>
                           {row.category && row.category !== "official" && (
-                            <span className="rounded border border-cyan-400/50 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-200">
+                            <span className="shrink-0 rounded border border-cyan-400/50 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-200">
                               {row.category}
                             </span>
                           )}
                         </div>
                         {row.affiliation && (
-                          <p className="font-sans text-xs text-slate-400">{row.affiliation}</p>
+                          <p className="truncate font-sans text-xs text-slate-400" title={row.affiliation}>{row.affiliation}</p>
                         )}
                       </div>
                     </div>
                   </td>
-                  <td className="px-3 py-3 text-center text-lg font-bold text-emerald-300">
+                  <td className={`${compact ? "px-1 py-2 text-base" : "px-3 py-3 text-lg"} text-center font-bold text-emerald-300`}>
                     {row.solved}
                   </td>
-                  <td className="px-3 py-3 text-center text-sm text-slate-300">{row.penalty}</td>
+                  <td className={`${compact ? "px-1 py-2 text-xs" : "px-3 py-3 text-sm"} text-center text-slate-300`}>{row.penalty}</td>
                   {row.problems.map((cell) => {
                     let cls = "text-slate-600";
                     let top = "·";
                     let sub = "";
                     if (cell.revealState === "highlighting") {
                       cls =
-                        "bg-amber-400/35 text-amber-100 border-2 border-amber-300 ring-2 ring-amber-300/60 animate-pulse";
+                        "bg-amber-400/35 text-amber-100 border-2 border-amber-300 ring-2 ring-amber-300/60 animate-pulse motion-reduce:animate-none";
                       top = `?${cell.pending}`;
-                      sub = "JUDGING";
+                      sub = compact ? "…" : "JUDGING";
                     } else if (cell.solved) {
                       const flashRing =
                         cell.revealState === "revealed_ac" ? " ring-2 ring-emerald-300/70" : "";
                       cls = cell.firstToSolve
-                        ? `border border-emerald-500 bg-emerald-600 text-white shadow-sm${flashRing}`
+                        ? `border border-emerald-500 bg-emerald-700 text-white shadow-sm${flashRing}`
                         : `border border-emerald-400/50 bg-emerald-500/25 text-emerald-100${flashRing}`;
                       top = cell.firstToSolve
-                        ? `★ +${cell.attempts > 1 ? cell.attempts - 1 : ""}`
+                        ? `${compact ? "★+" : "★ +"}${cell.attempts > 1 ? cell.attempts - 1 : ""}`
                         : `+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
                       sub = cell.time !== null ? `${cell.time}m` : "";
                     } else if (cell.pending > 0) {
@@ -1137,10 +1150,10 @@ export function ResolverClient({
                       top = `-${cell.attempts}`;
                     }
                     return (
-                      <td key={cell.letter} className="px-1.5 py-2 text-center">
-                        <div className={`rounded px-1.5 py-1.5 transition-all ${cls}`}>
-                          <div className="text-sm font-bold leading-tight">{top}</div>
-                          {sub && <div className="text-[11px] opacity-85 leading-tight">{sub}</div>}
+                      <td key={cell.letter} className={`${compact ? "px-0.5 py-1.5" : "px-1.5 py-2"} text-center`}>
+                        <div className={`rounded ${compact ? "px-1 py-1" : "px-1.5 py-1.5"} transition-all ${cls}`}>
+                          <div className={`${compact ? "text-xs" : "text-sm"} font-bold leading-tight`}>{top}</div>
+                          {sub && <div className={`${compact ? "text-[10px]" : "text-[11px]"} opacity-85 leading-tight`}>{sub}</div>}
                         </div>
                       </td>
                     );
@@ -1193,7 +1206,7 @@ export function ResolverClient({
           role="dialog"
           aria-modal="true"
           aria-label="Closing ceremony award slide"
-          className="fixed inset-0 z-50 flex flex-col justify-between bg-[#070b17]/96 px-6 py-8 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex flex-col justify-between gap-3 overflow-y-auto bg-[#070b17]/96 px-6 py-4 backdrop-blur-md"
         >
           {/* Top Slide Header with PXL Branding */}
           <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 font-mono text-xs text-slate-400">
@@ -1227,10 +1240,10 @@ export function ResolverClient({
                 return (
                   <div
                     key={activeSlide.id}
-                    className={`relative w-full rounded-2xl border-2 px-8 py-12 md:px-14 md:py-14 ${style.border} ${style.glow}`}
+                    className={`relative w-full rounded-2xl border-2 px-6 py-6 md:px-12 md:py-8 ${style.border} ${style.glow}`}
                   >
                     <div
-                      className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 font-mono text-xs font-bold uppercase tracking-widest ${style.badge}`}
+                      className={`inline-flex items-center gap-2 rounded-full border px-4 py-1 font-mono text-xs font-bold uppercase tracking-widest ${style.badge}`}
                     >
                       {activeSlide.balloonColor && (
                         <span
@@ -1241,46 +1254,46 @@ export function ResolverClient({
                       <span>⚡ SPECIAL PRIZE</span>
                     </div>
 
-                    <h2 className="mt-6 font-pixel text-xl md:text-3xl tracking-wide text-white">
+                    <h2 className="mt-4 font-pixel text-lg md:text-2xl tracking-wide text-white">
                       {activeSlide.title}
                     </h2>
                     {activeSlide.subtitle && (
-                      <p className="mt-2 font-sans text-base md:text-lg text-slate-300">
+                      <p className="mt-1.5 font-sans text-sm md:text-base text-slate-300">
                         {activeSlide.subtitle}
                       </p>
                     )}
 
-                    <div className="my-7 h-px w-32 mx-auto bg-white/20" />
+                    <div className="my-4 h-px w-28 mx-auto bg-white/20" />
 
-                    <p className="font-sans text-4xl md:text-6xl font-extrabold tracking-tight text-white">
+                    <p className="font-sans text-3xl md:text-5xl font-extrabold tracking-tight text-white">
                       {activeSlide.winnerName}
                     </p>
                     {activeSlide.affiliation && (
-                      <p className="mt-2 font-sans text-lg md:text-xl text-slate-300">
+                      <p className="mt-1.5 font-sans text-base md:text-lg text-slate-300">
                         {activeSlide.affiliation}
                       </p>
                     )}
                     {activeSlide.members.length > 0 && (
-                      <p className="mt-4 font-mono text-sm md:text-base text-slate-200">
+                      <p className="mt-3 font-mono text-xs md:text-sm text-slate-200">
                         {activeSlide.members.join(" · ")}
                       </p>
                     )}
                     {activeSlide.detail && (
-                      <p className="mt-6 inline-block rounded border border-white/15 bg-black/30 px-4 py-1.5 font-mono text-sm text-emerald-300">
+                      <p className="mt-4 inline-block rounded border border-white/15 bg-black/30 px-4 py-1 font-mono text-xs md:text-sm text-emerald-300">
                         {activeSlide.detail}
                       </p>
                     )}
 
                     {/* Cheering PXL & Cats Crew */}
                     <div
-                      className="mt-8 flex items-end justify-center gap-4 md:gap-6 select-none"
+                      className="mt-5 flex items-end justify-center gap-4 md:gap-5 select-none"
                       aria-hidden="true"
                     >
-                      <img src="/pets/dark/cat_luna_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
-                      <img src="/pets/dark/cat_mocha_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
-                      <Pxl mood="wow" size={60} className="shrink-0" />
-                      <img src="/pets/dark/cat_whiskers_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
-                      <img src="/pets/dark/cat_socks_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_luna_happy.png" alt="" className="h-10 w-10 md:h-12 md:w-12 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_mocha_happy.png" alt="" className="h-10 w-10 md:h-12 md:w-12 object-contain [image-rendering:pixelated]" />
+                      <Pxl mood="wow" size={52} className="shrink-0" />
+                      <img src="/pets/dark/cat_whiskers_happy.png" alt="" className="h-10 w-10 md:h-12 md:w-12 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_socks_happy.png" alt="" className="h-10 w-10 md:h-12 md:w-12 object-contain [image-rendering:pixelated]" />
                     </div>
                   </div>
                 );
@@ -1291,53 +1304,53 @@ export function ResolverClient({
                 return (
                   <div
                     key={activeSlide.id}
-                    className={`relative w-full rounded-2xl border-2 px-8 py-12 md:px-14 md:py-14 ${style.border} ${style.glow}`}
+                    className={`relative w-full rounded-2xl border-2 px-6 py-6 md:px-12 md:py-8 ${style.border} ${style.glow}`}
                   >
                     <div className="flex items-center justify-center gap-4" aria-hidden="true">
-                      <span className="text-6xl md:text-7xl">{style.icon}</span>
+                      <span className="text-5xl md:text-6xl">{style.icon}</span>
                     </div>
                     <div
-                      className={`mt-5 inline-flex items-center gap-2 rounded-full border px-4 py-1.5 font-mono text-xs md:text-sm font-bold uppercase tracking-widest ${style.badge}`}
+                      className={`mt-3 inline-flex items-center gap-2 rounded-full border px-4 py-1 font-mono text-xs md:text-sm font-bold uppercase tracking-widest ${style.badge}`}
                     >
                       {activeSlide.isChampion
                         ? `${style.label} · CONTEST CHAMPION`
                         : `${style.label} · RANK #${activeSlide.rank}`}
                     </div>
 
-                    <p className="mt-7 font-sans text-4xl md:text-6xl font-extrabold tracking-tight text-white">
+                    <p className="mt-4 font-sans text-3xl md:text-5xl font-extrabold tracking-tight text-white">
                       {activeSlide.teamName}
                     </p>
                     {activeSlide.affiliation && (
-                      <p className="mt-2 font-sans text-lg md:text-xl text-slate-300">
+                      <p className="mt-1.5 font-sans text-base md:text-lg text-slate-300">
                         {activeSlide.affiliation}
                       </p>
                     )}
                     {activeSlide.members.length > 0 && (
-                      <p className="mt-4 font-mono text-sm md:text-base text-slate-200">
+                      <p className="mt-3 font-mono text-xs md:text-sm text-slate-200">
                         {activeSlide.members.join(" · ")}
                       </p>
                     )}
-                    <p className="mt-6 inline-block rounded border border-white/15 bg-black/30 px-5 py-2 font-mono text-base font-bold text-emerald-300">
+                    <p className="mt-4 inline-block rounded border border-white/15 bg-black/30 px-4 py-1.5 font-mono text-sm md:text-base font-bold text-emerald-300">
                       {activeSlide.solved} solved · {activeSlide.penalty} penalty
                     </p>
 
                     {/* Cheering PXL & Cats Crew (Bo joins on Champion / Gold slides!) */}
                     <div
-                      className="mt-8 flex items-end justify-center gap-4 md:gap-6 select-none"
+                      className="mt-5 flex items-end justify-center gap-4 md:gap-5 select-none"
                       aria-hidden="true"
                     >
-                      <img src="/pets/dark/cat_luna_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
-                      <img src="/pets/dark/cat_mocha_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
-                      <Pxl mood={activeSlide.isChampion ? "wow" : "happy"} size={64} className="shrink-0" />
+                      <img src="/pets/dark/cat_luna_happy.png" alt="" className="h-10 w-10 md:h-12 md:w-12 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_mocha_happy.png" alt="" className="h-10 w-10 md:h-12 md:w-12 object-contain [image-rendering:pixelated]" />
+                      <Pxl mood={activeSlide.isChampion ? "wow" : "happy"} size={54} className="shrink-0" />
                       {activeSlide.tier === "gold" && (
                         <img
                           src={activeSlide.isChampion ? "/pets/dark/bo_gold_medal.png" : "/pets/dark/bo_celebrate.png"}
                           alt=""
-                          className="h-12 w-12 md:h-16 md:w-16 object-contain [image-rendering:pixelated]"
+                          className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]"
                         />
                       )}
-                      <img src="/pets/dark/cat_whiskers_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
-                      <img src="/pets/dark/cat_socks_happy.png" alt="" className="h-11 w-11 md:h-14 md:w-14 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_whiskers_happy.png" alt="" className="h-10 w-10 md:h-12 md:w-12 object-contain [image-rendering:pixelated]" />
+                      <img src="/pets/dark/cat_socks_happy.png" alt="" className="h-10 w-10 md:h-12 md:w-12 object-contain [image-rendering:pixelated]" />
                     </div>
                   </div>
                 );
