@@ -150,3 +150,22 @@ export function formatSampleVerdictLabel(verdict: Verdict | "error"): string {
       return "ERR";
   }
 }
+
+/**
+ * True when the code compiled and ran cleanly on every sample, and the only reason
+ * the sample gate paused is that stdout differed from the sample's expected output
+ * (common for problems with multiple valid answers / custom checkers).
+ */
+export function isOutputMismatchOnly(summary: SampleCheckSummary): boolean {
+  if (summary.status !== "failed" || summary.compileError || summary.cases.length === 0) {
+    return false;
+  }
+  const failing = summary.cases.filter((c) => !c.passed);
+  return failing.length > 0 && failing.every((c) => c.verdict === "wrong-answer");
+}
+
+/** True when at least one sample failed with a stdout mismatch (WA). */
+export function hasOutputMismatch(summary: SampleCheckSummary): boolean {
+  if (summary.status !== "failed" || summary.compileError) return false;
+  return summary.cases.some((c) => !c.passed && c.verdict === "wrong-answer");
+}

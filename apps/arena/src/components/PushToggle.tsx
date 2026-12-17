@@ -23,14 +23,20 @@ export function PushToggle({
   publicKey,
   variant = "card",
   onEnabled,
+  bannerTitle,
+  bannerDescription,
 }: {
   publicKey: string | null;
-  variant?: "card" | "compact";
+  variant?: "card" | "compact" | "banner";
   onEnabled?: () => void;
+  bannerTitle?: string;
+  bannerDescription?: string;
 }) {
   const [state, setState] = useState<State>(publicKey ? "loading" : "unconfigured");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [wasAlreadyOn, setWasAlreadyOn] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
     if (!publicKey) return;
@@ -58,7 +64,14 @@ export function PushToggle({
       try {
         const reg = await navigator.serviceWorker.getRegistration("/");
         const sub = reg ? await reg.pushManager.getSubscription() : null;
-        if (!cancelled) setState(sub ? "on" : "off");
+        if (!cancelled) {
+          if (sub) {
+            setWasAlreadyOn(true);
+            setState("on");
+          } else {
+            setState("off");
+          }
+        }
       } catch {
         if (!cancelled) setState("off");
       }
@@ -66,7 +79,13 @@ export function PushToggle({
 
     const onSync = (e: Event) => {
       const next = (e as CustomEvent<State>).detail;
-      if (next) setState(next);
+      if (next) {
+        setState(next);
+        if (next === "off") {
+          setWasAlreadyOn(false);
+          setDismissed(false);
+        }
+      }
     };
     document.addEventListener("pxl:push", onSync);
 
@@ -114,6 +133,7 @@ export function PushToggle({
       }
       captureArenaEvent("web_push_prompt_result", { result: "granted", $set: { has_web_push: true } });
       onEnabled?.();
+      setWasAlreadyOn(false);
       broadcastState("on");
       setMsg("Enabled on this device. You'll receive alerts even when the browser is closed.");
       return true;
@@ -141,6 +161,8 @@ export function PushToggle({
         await sub.unsubscribe();
       }
       captureArenaEvent("web_push_disabled", { $set: { has_web_push: false } });
+      setWasAlreadyOn(false);
+      setDismissed(false);
       broadcastState("off");
       setMsg("Disabled on this device.");
       showUndoToast({
@@ -163,13 +185,118 @@ export function PushToggle({
     setMsg(null);
     try {
       const res = await fetch("/api/push", { method: "PUT" });
-      const data = (await res.json()) as { ok?: boolean };
-      setMsg(data.ok ? "Test notification sent!" : "No active subscription found — try disabling and re-enabling.");
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      setMsg(
+        data.ok
+          ? "Test notification sent!"
+          : data.error || "No active subscription found — try disabling and re-enabling.",
+      );
     } catch {
       setMsg("Couldn't send test notification.");
     } finally {
       setBusy(false);
     }
+  }
+
+  if (variant === "banner") {
+    if (dismissed || state === "unsupported") return null;
+    if (state === "on" && wasAlreadyOn) return null;
+
+    const isOn = state === "on";
+    const isDenied = state === "denied";
+    return (
+      <div
+        role="region"
+        aria-label="Push notifications setup"
+        className={`border-2 px-4 py-3 text-sm shadow-pixel ${
+          isOn
+            ? "border-emerald-600/80 bg-emerald-500/10"
+            : isDenied
+              ? "border-signal/80 bg-signal/10"
+              : "border-acm bg-acm/10"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="font-semibold text-title">
+              {isOn
+                ? "✓ Push notifications enabled on this device"
+                : bannerTitle || "📱 Enable mobile & browser push notifications"}
+            </p>
+            {state === "ios-install" && (
+              <p className="text-xs text-ink/80">
+                On iPhone/iPad: tap <strong>Share → Add to Home Screen</strong>, then open PXL Arena from your Home Screen to enable push alerts.
+              </p>
+            )}
+            {state === "denied" && (
+              <p className="text-xs text-ink/80">
+                Notifications are blocked for this site in your browser settings. Re-allow them there to enable push alerts.
+              </p>
+            )}
+            {state === "off" && (
+              <p className="text-xs text-ink/80">
+                {bannerDescription ||
+                  "Get Arena alerts on your phone even when your screen is locked or the browser is closed."}
+              </p>
+            )}
+            {isOn && (
+              <p className="text-xs text-ink/80">
+                Active on this device. Send a quick test alert or dismiss this banner.
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {state === "off" && (
+              <button
+                type="button"
+                onClick={enable}
+                disabled={busy}
+                className="inline-flex items-center justify-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {busy ? "ENABLING…" : "ENABLE PUSH"}
+              </button>
+            )}
+            {(state === "ios-install" || state === "denied") && (
+              <button
+                type="button"
+                onClick={() => setDismissed(true)}
+                className="inline-flex items-center justify-center border-2 border-line/60 bg-panel px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line"
+              >
+                DISMISS ✕
+              </button>
+            )}
+            {isOn && (
+              <>
+                <button
+                  type="button"
+                  onClick={sendTest}
+                  disabled={busy}
+                  className="inline-flex items-center justify-center border-2 border-line/60 bg-panel px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line disabled:opacity-50"
+                >
+                  SEND TEST
+                </button>
+                <button
+                  type="button"
+                  onClick={disable}
+                  disabled={busy}
+                  className="inline-flex items-center justify-center border-2 border-signal/70 bg-panel px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-signal hover:bg-signal/10 disabled:opacity-50"
+                >
+                  DISABLE
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissed(true)}
+                  className="inline-flex items-center justify-center border-2 border-line bg-panel px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-title hover:bg-surface"
+                >
+                  DISMISS ✕
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        {msg && <p className="mt-2 text-xs font-medium text-acm-dark">{msg}</p>}
+      </div>
+    );
   }
 
   if (variant === "compact") {

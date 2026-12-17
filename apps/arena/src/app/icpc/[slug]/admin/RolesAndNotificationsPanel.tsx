@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
+import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
 import {
   DEFAULT_ICPC_ROLE_POLICY,
   ICPC_NOTIFICATION_EVENTS,
@@ -13,6 +14,7 @@ import {
   type IcpcRoleId,
   type IcpcStaffRole,
 } from "@/lib/icpc-roles";
+import type { IcpcRunnerInviteConfig } from "@/lib/icpc-runner-utils";
 import {
   assignIcpcStaffRoleAction,
   removeIcpcStaffRoleAction,
@@ -82,6 +84,10 @@ export function RolesAndNotificationsPanel({
   contestSlug,
   contestTitle,
   contestShortCode,
+  baseUrl,
+  labs = [],
+  initialRunnerInvite = null,
+  onRunnerInviteChange,
   teamCount,
   contestantMemberCount,
   showSubmissionDetails,
@@ -94,6 +100,10 @@ export function RolesAndNotificationsPanel({
   contestSlug: string;
   contestTitle: string;
   contestShortCode: string;
+  baseUrl: string;
+  labs?: string[];
+  initialRunnerInvite?: IcpcRunnerInviteConfig | null;
+  onRunnerInviteChange?: (next: IcpcRunnerInviteConfig) => void;
   teamCount: number;
   contestantMemberCount: number;
   showSubmissionDetails: boolean;
@@ -433,6 +443,16 @@ export function RolesAndNotificationsPanel({
           </div>
         </div>
       </section>
+
+      {/* 1b. Volunteer Runner QR Onboarding */}
+      <RunnerInviteQrCard
+        contestSlug={contestSlug}
+        contestTitle={contestTitle}
+        baseUrl={baseUrl}
+        labs={labs}
+        initialInvite={initialRunnerInvite}
+        onInviteChange={onRunnerInviteChange}
+      />
 
       {/* 2. Assign Staff & Roster */}
       <section className="border-2 border-line bg-panel p-5 space-y-5 shadow-[3px_3px_0_0_var(--color-shadow)]">

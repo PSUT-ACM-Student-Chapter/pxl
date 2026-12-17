@@ -4,6 +4,8 @@ import {
   computeSampleCheckKey,
   evaluateSampleRunResult,
   formatSampleVerdictLabel,
+  hasOutputMismatch,
+  isOutputMismatchOnly,
   type SampleCaseInput,
 } from "./icpc-sample-gate";
 
@@ -100,5 +102,79 @@ describe("formatSampleVerdictLabel", () => {
     assert.equal(formatSampleVerdictLabel("runtime-error"), "RE");
     assert.equal(formatSampleVerdictLabel("compile-error"), "CE");
     assert.equal(formatSampleVerdictLabel("error"), "ERR");
+  });
+});
+
+describe("isOutputMismatchOnly & hasOutputMismatch", () => {
+  it("returns true when all failing cases are wrong-answer (output mismatch)", () => {
+    const partialWa = evaluateSampleRunResult(SAMPLES, {
+      ok: true,
+      compile: "",
+      runs: [
+        { stdout: "5\n", stderr: "", exitCode: 0, ms: 8, verdict: "accepted", truncated: false },
+        { stdout: "99\n", stderr: "", exitCode: 0, ms: 9, verdict: "wrong-answer", truncated: false },
+      ],
+    });
+    assert.equal(isOutputMismatchOnly(partialWa), true);
+    assert.equal(hasOutputMismatch(partialWa), true);
+
+    const allWa = evaluateSampleRunResult(SAMPLES, {
+      ok: true,
+      compile: "",
+      runs: [
+        { stdout: "99\n", stderr: "", exitCode: 0, ms: 8, verdict: "wrong-answer", truncated: false },
+        { stdout: "0\n", stderr: "", exitCode: 0, ms: 9, verdict: "wrong-answer", truncated: false },
+      ],
+    });
+    assert.equal(isOutputMismatchOnly(allWa), true);
+    assert.equal(hasOutputMismatch(allWa), true);
+  });
+
+  it("returns false for isOutputMismatchOnly when a sample has RE, TLE, or runner error alongside WA", () => {
+    const mixed = evaluateSampleRunResult(SAMPLES, {
+      ok: true,
+      compile: "",
+      runs: [
+        { stdout: "99\n", stderr: "", exitCode: 0, ms: 8, verdict: "wrong-answer", truncated: false },
+        { stdout: "", stderr: "segfault", exitCode: 139, ms: 4, verdict: "runtime-error", truncated: false },
+      ],
+    });
+    assert.equal(isOutputMismatchOnly(mixed), false);
+    assert.equal(hasOutputMismatch(mixed), true);
+
+    const missingSecondRun = evaluateSampleRunResult(SAMPLES, {
+      ok: true,
+      compile: "",
+      runs: [
+        { stdout: "99\n", stderr: "", exitCode: 0, ms: 8, verdict: "wrong-answer", truncated: false },
+      ],
+    });
+    assert.equal(isOutputMismatchOnly(missingSecondRun), false);
+    assert.equal(hasOutputMismatch(missingSecondRun), true);
+  });
+
+  it("returns false for compile errors, runner errors, passed runs, and empty samples", () => {
+    const ce = evaluateSampleRunResult(SAMPLES, { ok: false, error: "CE", compile: "error: bad syntax" });
+    assert.equal(isOutputMismatchOnly(ce), false);
+    assert.equal(hasOutputMismatch(ce), false);
+
+    const err = evaluateSampleRunResult(SAMPLES, { ok: false, error: "Runner offline" });
+    assert.equal(isOutputMismatchOnly(err), false);
+    assert.equal(hasOutputMismatch(err), false);
+
+    const pass = evaluateSampleRunResult(SAMPLES, {
+      ok: true,
+      compile: "",
+      runs: [
+        { stdout: "5\n", stderr: "", exitCode: 0, ms: 5, verdict: "accepted", truncated: false },
+        { stdout: "30\n", stderr: "", exitCode: 0, ms: 5, verdict: "accepted", truncated: false },
+      ],
+    });
+    assert.equal(isOutputMismatchOnly(pass), false);
+    assert.equal(hasOutputMismatch(pass), false);
+
+    const empty = evaluateSampleRunResult([], { ok: true, compile: "", runs: [] });
+    assert.equal(isOutputMismatchOnly(empty), false);
+    assert.equal(hasOutputMismatch(empty), false);
   });
 });

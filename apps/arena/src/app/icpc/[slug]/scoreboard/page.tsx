@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { currentUser } from "@/lib/auth";
+import { baseUrl } from "@/lib/base-url";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
 import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
@@ -38,7 +39,11 @@ export default async function IcpcProjectorScoreboardPage({
     canManageFreeze = await hasAnyIcpcPermission(user, ["icpc.manage"], contest.id);
   }
 
-  const blindHourPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
+  const [rawBlindHour, origin] = await Promise.all([getKv(blindHourKvKey(contest.id)), baseUrl()]);
+  const blindHourPolicy = parseBlindHourPolicy(rawBlindHour);
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const seatMapUrl = `${cleanOrigin}/icpc/${encodeURIComponent(contest.slug)}/seat-map`;
+  const contestHubUrl = `${cleanOrigin}/c/${encodeURIComponent(contest.shortCode)}`;
 
   return (
     <ProjectorScoreboardClient
@@ -54,6 +59,8 @@ export default async function IcpcProjectorScoreboardPage({
       freezeMinutesBeforeEnd={contest.freezeMinutesBeforeEnd}
       startsAt={contest.startsAt.toISOString()}
       endsAt={contest.endsAt.toISOString()}
+      seatMapUrl={seatMapUrl}
+      contestHubUrl={contestHubUrl}
     />
   );
 }

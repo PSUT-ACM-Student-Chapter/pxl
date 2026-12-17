@@ -7,12 +7,20 @@ import { db, icpcStaff, pushSubscriptions, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import {
   getIcpcContestBySlug,
+  hasAnyIcpcPermission,
   hasIcpcPermission,
   invalidateIcpcCache,
   saveIcpcRolePolicy,
   UUID_RE,
 } from "@/lib/icpc";
 import { logIcpcAudit } from "@/lib/icpc-control-plane";
+import {
+  generateRunnerInviteCode,
+  parseRunnerInviteConfig,
+  runnerInviteKvKey,
+  type IcpcRunnerInviteConfig,
+} from "@/lib/icpc-runner-invite";
+import { getKv, setKv } from "@/lib/kv";
 import {
   ICPC_NOTIFICATION_EVENTS,
   ICPC_ROLE_META,
@@ -309,3 +317,80 @@ export async function sendIcpcTestNotificationAction(
     data: { recipientCount: recipientIds.length },
   };
 }
+
+const runnerInviteActionSchema = z.enum(["enable", "rotate", "disable"]);
+
+export async function upsertRunnerInviteAction(
+  slug: string,
+  action: "enable" | "rotate" | "disable",
+): Promise<ActionResult<IcpcRunnerInviteConfig>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const allowed = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.balloons.manage"], contest.id);
+  if (!allowed) return { ok: false, error: "Permission denied." };
+
+  const parsedAction = runnerInviteActionSchema.safeParse(action);
+  if (!parsedAction.success) return { ok: false, error: "Invalid runner invite action." };
+  const safeAction = parsedAction.data;
+
+  if (contest.status === "archived" && safeAction !== "disable") {
+    return { ok: false, error: "Cannot enable runner QR invites on an archived contest." };
+  }
+
+  const key = runnerInviteKvKey(contest.id);
+  const existing = parseRunnerInviteConfig(await getKv(key));
+
+  const next: IcpcRunnerInviteConfig =
+    safeAction === "disable"
+      ? {
+          code: existing?.code ?? generateRunnerInviteCode(),
+          enabled: false,
+          createdAt: existing?.createdAt ?? new Date().toISOString(),
+          createdBy: existing?.createdBy ?? user.id,
+        }
+      : safeAction === "rotate"
+        ? {
+            code: generateRunnerInviteCode(),
+            enabled: true,
+            createdAt: new Date().toISOString(),
+            createdBy: user.id,
+          }
+        : {
+            code: existing?.code ?? generateRunnerInviteCode(),
+            enabled: true,
+            createdAt: existing?.createdAt ?? new Date().toISOString(),
+            createdBy: existing?.createdBy ?? user.id,
+          };
+
+  await setKv(key, JSON.stringify(next));
+
+  await logIcpcAudit(db, {
+    contestId: contest.id,
+    actorUserId: user.id,
+    actorName: user.name || user.email,
+    action: "role_policy_update",
+    targetType: "contest",
+    targetId: contest.id,
+    summary:
+      safeAction === "disable"
+        ? "Disabled volunteer Balloon Runner QR invite link."
+        : safeAction === "rotate"
+          ? "Rotated volunteer Balloon Runner QR invite link."
+          : "Enabled volunteer Balloon Runner QR invite link.",
+    details: { runnerInviteAction: safeAction, enabled: next.enabled },
+  });
+
+  revalidateContestRolePaths(contest.slug);
+  return {
+    ok: true,
+    message:
+      safeAction === "disable"
+        ? "Volunteer runner QR disabled."
+        : safeAction === "rotate"
+          ? "Generated a fresh QR code — previous QR links are now invalid."
+          : "Volunteer runner QR is now active.",
+    data: next,
+  };
+}
+

@@ -3,10 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { PushToggle } from "@/components/PushToggle";
-import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
+import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
 import type { EnrichedBalloon } from "@/lib/icpc-balloons";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import { formatDeskLabel } from "@/lib/icpc-ops-alerts";
+import {
+  computeWaitUrgency,
+  partitionDeskBalloons,
+  selectBatchClaimIds,
+  type IcpcRunnerInviteConfig,
+} from "@/lib/icpc-runner-utils";
 import {
   getActiveBlueprintSeats,
   normalizeSeatKey,
@@ -15,9 +21,12 @@ import {
 import {
   adminCreateManualBalloonAction,
   adminUpdateBalloonAction,
+  claimAndDeliverBalloonAction,
   claimBalloonAction,
+  claimBalloonsBatchAction,
   deliverBalloonAction,
   releaseBalloonAction,
+  requestReplacementBalloonAction,
   syncBalloonsAction,
 } from "./actions";
 
@@ -74,7 +83,7 @@ function MiniLabLocationPreview({
               }}
               className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border font-mono text-[9px] font-bold ${
                 isTarget
-                  ? "z-10 border-line px-1.5 py-0.5 text-white shadow ring-2 ring-line animate-pulse"
+                  ? "z-10 border-line px-1.5 py-0.5 text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] shadow ring-2 ring-line animate-pulse"
                   : "h-2.5 w-2.5 border-line/40 bg-panel/80"
               }`}
             >
@@ -139,7 +148,7 @@ function MiniLabLocationPreview({
               style={isTarget ? { backgroundColor: balloonColor } : undefined}
               className={`flex h-6 items-center justify-center truncate border px-0.5 font-mono text-[8px] font-bold ${
                 isTarget
-                  ? "border-line text-white ring-2 ring-line animate-pulse"
+                  ? "border-line text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] ring-2 ring-line animate-pulse"
                   : item.blocked
                     ? "border-dashed border-line/30 bg-ink/5 text-ink/30"
                     : "border-line/35 bg-panel text-ink/60"
@@ -156,24 +165,38 @@ function MiniLabLocationPreview({
 
 export function BalloonRunnerClient({
   contest,
+  baseUrl,
   currentUserId,
   canManage,
   canAdminStudio,
   pushPublicKey,
   initialBalloons,
   initialHeldForFreeze = false,
+  initialServerNowMs,
+  initialPendingPrintCount = 0,
+  initialPendingPrintsByLab = {},
+  initialLab = null,
+  initialDeskTeam = null,
+  initialRunnerInvite = null,
   teams,
   problems,
   labBlueprints = [],
   allLabs = [],
 }: {
   contest: { slug: string; title: string };
+  baseUrl: string;
   currentUserId: string;
   canManage: boolean;
   canAdminStudio: boolean;
   pushPublicKey: string | null;
   initialBalloons: EnrichedBalloon[];
   initialHeldForFreeze?: boolean;
+  initialServerNowMs: number;
+  initialPendingPrintCount?: number;
+  initialPendingPrintsByLab?: Record<string, number>;
+  initialLab?: string | null;
+  initialDeskTeam?: { id: string; name: string; lab: string | null; seat: string | null } | null;
+  initialRunnerInvite?: IcpcRunnerInviteConfig | null;
   teams: Array<{ id: string; name: string; lab: string | null; seat: string | null }>;
   problems: Array<{ id: string; letter: string; title: string; balloonLabel: string }>;
   labBlueprints?: LabBlueprint[];
@@ -181,12 +204,22 @@ export function BalloonRunnerClient({
 }) {
   const [balloons, setBalloons] = useState<EnrichedBalloon[]>(initialBalloons);
   const [heldForFreeze, setHeldForFreeze] = useState(initialHeldForFreeze);
+  const [serverNowMs, setServerNowMs] = useState<number>(initialServerNowMs);
+  const [pendingPrintCount, setPendingPrintCount] = useState<number>(initialPendingPrintCount);
+  const [pendingPrintsByLab, setPendingPrintsByLab] = useState<Record<string, number>>(
+    initialPendingPrintsByLab,
+  );
   const [liveStatus, setLiveStatus] = useState<"live" | "syncing" | "error">("live");
   const [tab, setTab] = useState<"queue" | "mine" | "done">("queue");
-  const [selectedLab, setSelectedLab] = useState<string>("ALL");
+  const [selectedLab, setSelectedLab] = useState<string>(initialLab || "ALL");
+  const [activeDeskTeam, setActiveDeskTeam] = useState(initialDeskTeam);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [confirmReplaceId, setConfirmReplaceId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [expandedMapId, setExpandedMapId] = useState<string | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
+  const [showRunnerQr, setShowRunnerQr] = useState(false);
+  const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
   const [showPushSettings, setShowPushSettings] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [wakeLockSupported, setWakeLockSupported] = useState(false);
@@ -274,10 +307,22 @@ export function BalloonRunnerClient({
         setLiveStatus("error");
         return;
       }
-      const d = (await res.json()) as { ok?: boolean; balloons?: EnrichedBalloon[]; heldForFreeze?: boolean };
+      const d = (await res.json()) as {
+        ok?: boolean;
+        serverNowMs?: number;
+        balloons?: EnrichedBalloon[];
+        heldForFreeze?: boolean;
+        pendingPrintCount?: number;
+        pendingPrintsByLab?: Record<string, number>;
+      };
       if (seq !== pollSeqRef.current || !d?.ok) return;
 
       const next = Array.isArray(d.balloons) ? d.balloons : [];
+      if (typeof d.serverNowMs === "number") setServerNowMs(d.serverNowMs);
+      if (typeof d.pendingPrintCount === "number") setPendingPrintCount(d.pendingPrintCount);
+      if (d.pendingPrintsByLab && typeof d.pendingPrintsByLab === "object") {
+        setPendingPrintsByLab(d.pendingPrintsByLab);
+      }
       setHeldForFreeze(Boolean(d.heldForFreeze));
       const nextUnclaimed = next.filter((b) => b.status === "unclaimed");
 
@@ -385,6 +430,21 @@ export function BalloonRunnerClient({
   );
   const doneItems = useMemo(() => labFiltered.filter((b) => b.status === "delivered"), [labFiltered]);
 
+  const visiblePrintBadgeCount =
+    effectiveLab === "ALL" ? pendingPrintCount : (pendingPrintsByLab[effectiveLab] ?? 0);
+
+  // Selected IDs pruned to currently visible unclaimed items
+  const validSelectedIds = useMemo(() => {
+    if (selectedIds.size === 0) return [] as string[];
+    const unclaimedSet = new Set(queueItems.map((b) => b.id));
+    return Array.from(selectedIds).filter((id) => unclaimedSet.has(id));
+  }, [selectedIds, queueItems]);
+
+  const deskPartition = useMemo(() => {
+    if (!activeDeskTeam) return null;
+    return partitionDeskBalloons(balloons, activeDeskTeam.id, currentUserId, canManage);
+  }, [activeDeskTeam, balloons, currentUserId, canManage]);
+
   const grabSummary = useMemo(() => {
     const mine = claimedItems.filter((b) => b.claimedBy === currentUserId);
     const source = mine.length > 0 ? mine : claimedItems;
@@ -450,10 +510,28 @@ export function BalloonRunnerClient({
     });
   }
 
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else if (next.size < 10) next.add(id);
+      return next;
+    });
+  }
+
+  function dismissDeskBanner() {
+    setActiveDeskTeam(null);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("desk");
+      window.history.replaceState({}, "", url.toString());
+    }
+  }
+
   return (
     <div className="mx-auto max-w-2xl space-y-4 pb-10">
       {/* Calm, Mobile-First Runner Header */}
-      <header className="space-y-2 border-b-2 border-line/30 pb-3">
+      <header className="space-y-2.5 border-b-2 border-line/30 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -462,7 +540,7 @@ export function BalloonRunnerClient({
                 className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
                   liveStatus === "error"
                     ? "border-signal bg-signal/15 text-signal"
-                    : "border-acm/60 bg-acm/10 text-acm-dark"
+                    : "border-emerald-600/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
                 }`}
               >
                 {liveStatus === "error" ? "● RETRYING" : "● LIVE"}
@@ -488,7 +566,7 @@ export function BalloonRunnerClient({
               aria-label={soundEnabled ? "Mute chime" : "Enable chime"}
               aria-pressed={soundEnabled}
               title={soundEnabled ? "Mute chime" : "Enable chime"}
-              className="btn btn-ghost text-xs px-2"
+              className="inline-flex items-center justify-center border-2 border-line/50 bg-panel px-2 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
             >
               {soundEnabled ? "🔊" : "🔇"}
             </button>
@@ -498,7 +576,11 @@ export function BalloonRunnerClient({
                 onClick={() => setWakeLockEnabled((v) => !v)}
                 aria-pressed={wakeLockEnabled}
                 title={wakeLockEnabled ? "Screen Wake Lock ON — phone stays awake" : "Keep screen awake while running balloons"}
-                className={`btn text-xs px-2 ${wakeLockEnabled ? "btn-primary" : "btn-ghost"}`}
+                className={`inline-flex items-center justify-center border-2 px-2 py-1.5 font-mono text-xs font-bold ${
+                  wakeLockEnabled
+                    ? "border-line bg-acm text-white"
+                    : "border-line/50 bg-panel text-ink hover:border-line"
+                }`}
               >
                 {wakeLockEnabled ? "☀️ Awake" : "🌙 Awake"}
               </button>
@@ -507,7 +589,11 @@ export function BalloonRunnerClient({
               <button
                 type="button"
                 onClick={() => setShowPushSettings((v) => !v)}
-                className="btn btn-ghost text-xs px-2"
+                className={`inline-flex items-center justify-center border-2 px-2 py-1.5 font-mono text-xs font-bold ${
+                  showPushSettings
+                    ? "border-line bg-acm text-white"
+                    : "border-line/50 bg-panel text-ink hover:border-line"
+                }`}
                 aria-label="Push notifications"
                 aria-expanded={showPushSettings}
                 title="Push notifications"
@@ -519,30 +605,52 @@ export function BalloonRunnerClient({
               type="button"
               disabled={pending}
               onClick={() => runBalloonAction(() => syncBalloonsAction(contest.slug))}
-              className="btn btn-ghost text-xs"
+              className="inline-flex items-center justify-center border-2 border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
             >
               ⟳ Sync
             </button>
             {canManage && (
-              <button
-                type="button"
-                onClick={() => setShowManualForm((v) => !v)}
-                className="btn btn-primary text-xs"
-              >
-                + Manual
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowRunnerQr((v) => !v)}
+                  aria-expanded={showRunnerQr}
+                  className={`inline-flex items-center justify-center border-2 px-2.5 py-1.5 font-mono text-xs font-bold ${
+                    showRunnerQr
+                      ? "border-line bg-acm text-white"
+                      : "border-line/50 bg-panel text-ink hover:border-line"
+                  }`}
+                >
+                  📱 Runner QR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowManualForm((v) => !v)}
+                  className="inline-flex items-center justify-center border-2 border-line bg-acm px-2.5 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
+                >
+                  + Manual
+                </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* Subtle Ops Cross-Nav Strip */}
-        <nav aria-label="Contest operations" className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink/65">
+        {/* Subtle Ops Cross-Nav Strip with live Print Queue badge */}
+        <nav aria-label="Contest operations" className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink/70">
           <Link href={`/icpc/${encodeURIComponent(contest.slug)}/seat-map`} className="hover:text-ink hover:underline">
             Seat Map
           </Link>
           <span aria-hidden="true">·</span>
-          <Link href={`/icpc/${encodeURIComponent(contest.slug)}/print-queue`} className="hover:text-ink hover:underline">
-            Print Queue
+          <Link
+            href={`/icpc/${encodeURIComponent(contest.slug)}/print-queue`}
+            className="inline-flex items-center gap-1.5 hover:text-ink hover:underline"
+          >
+            <span>Print Queue</span>
+            {visiblePrintBadgeCount > 0 && (
+              <span className="border border-amber-500/80 bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none text-slate-950 animate-pulse">
+                {visiblePrintBadgeCount}
+              </span>
+            )}
           </Link>
           {canAdminStudio && (
             <>
@@ -555,24 +663,140 @@ export function BalloonRunnerClient({
         </nav>
       </header>
 
+      {/* Push Notifications Banner (uses exact PushToggle from Notification Settings: hidden if already ON, dismissible after turning ON) */}
       {showPushSettings && pushPublicKey && <PushToggle publicKey={pushPublicKey} />}
-      {!showPushSettings && (
-        <IcpcNotificationPrompt
-          role="balloon_runner"
-          contestSlug={contest.slug}
-          pushPublicKey={pushPublicKey}
-          persistent
+      {!showPushSettings && pushPublicKey && (
+        <PushToggle
+          publicKey={pushPublicKey}
+          variant="banner"
+          bannerTitle="📱 Enable Balloon & Print Push Notifications"
+          bannerDescription="Get instant phone alerts when a team solves a problem or sends a print job — even with your screen locked."
         />
+      )}
+
+      {/* Manager Volunteer Runner QR Drawer */}
+      {canManage && showRunnerQr && (
+        <RunnerInviteQrCard
+          contestSlug={contest.slug}
+          contestTitle={contest.title}
+          baseUrl={baseUrl}
+          labs={labs}
+          initialInvite={runnerInvite}
+          onInviteChange={setRunnerInvite}
+          compact
+        />
+      )}
+
+      {/* Scanned Desk Sheet QR Banner (?desk=<teamId>) */}
+      {activeDeskTeam && deskPartition && (
+        <section
+          aria-label="Scanned desk delivery confirmation"
+          className="border-2 border-acm bg-panel p-4 shadow-pixel space-y-3"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line/25 pb-2.5">
+            <div>
+              <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-acm-dark">
+                📷 DESK QR SCANNED
+              </p>
+              <h2 className="font-mono text-lg font-black text-title">
+                {formatDeskLabel(activeDeskTeam.lab, activeDeskTeam.seat) ?? "Unassigned Desk"} · {activeDeskTeam.name}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={dismissDeskBanner}
+              className="border border-line/50 bg-surface px-2.5 py-1 font-mono text-xs font-bold text-ink hover:border-line"
+            >
+              DISMISS ✕
+            </button>
+          </div>
+
+          {deskPartition.readyToDeliver.length === 0 && deskPartition.unclaimed.length === 0 ? (
+            <div className="space-y-1 font-term text-base text-ink/85">
+              {deskPartition.claimedByOther.length > 0 ? (
+                <p>
+                  {deskPartition.claimedByOther.length} balloon(s) for this desk are currently claimed by another runner.
+                </p>
+              ) : (
+                <p className="font-semibold text-emerald-700 dark:text-emerald-300">
+                  ✓ No pending balloons for this desk ({deskPartition.deliveredCount} delivered).
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {deskPartition.readyToDeliver.map((b) => (
+                <div
+                  key={b.id}
+                  className="flex flex-wrap items-center justify-between gap-2 border-2 border-emerald-600/60 bg-emerald-500/10 px-3 py-2.5"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-line font-pixel text-xs text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]"
+                      style={{ backgroundColor: b.balloonColor }}
+                    >
+                      {b.problemLetter ?? "★"}
+                    </span>
+                    <div>
+                      <p className="font-mono text-xs font-bold text-title">
+                        ×{b.balloonCount} {b.balloonLabel} {b.problemLetter ? `(Problem ${b.problemLetter})` : ""}
+                      </p>
+                      <p className="font-mono text-[11px] text-ink/70">Claimed — ready to hand to team</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => runBalloonAction(() => deliverBalloonAction(contest.slug, b.id))}
+                    className="inline-flex items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
+                  >
+                    ✓ CONFIRM DELIVERY
+                  </button>
+                </div>
+              ))}
+
+              {deskPartition.unclaimed.map((b) => (
+                <div
+                  key={b.id}
+                  className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-500/70 bg-amber-500/10 px-3 py-2.5"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-line font-pixel text-xs text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]"
+                      style={{ backgroundColor: b.balloonColor }}
+                    >
+                      {b.problemLetter ?? "★"}
+                    </span>
+                    <div>
+                      <p className="font-mono text-xs font-bold text-title">
+                        ×{b.balloonCount} {b.balloonLabel} {b.problemLetter ? `(Problem ${b.problemLetter})` : ""}
+                      </p>
+                      <p className="font-mono text-[11px] text-ink/70">Unclaimed in queue</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => runBalloonAction(() => claimAndDeliverBalloonAction(contest.slug, b.id))}
+                    className="inline-flex items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
+                  >
+                    ✓ TAKE &amp; DELIVER
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Blind Hour Hold Banner */}
       {heldForFreeze && (
         <div
           role="status"
-          className="border-2 border-sky bg-sky/15 px-4 py-2.5 font-mono text-xs text-ink"
+          className="border-2 border-sky-500/70 bg-sky-500/15 px-4 py-2.5 font-mono text-xs text-sky-950 dark:text-sky-100"
         >
           <p className="font-bold uppercase">❄ BLIND HOUR ACTIVE — NEW BALLOONS HELD</p>
-          <p className="mt-0.5 text-ink/80">
+          <p className="mt-0.5 opacity-90">
             New solves are paused until the scoreboard unfreezes so runners don&apos;t spoil final standings. Deliver any previously queued balloons only.
           </p>
         </div>
@@ -582,12 +806,16 @@ export function BalloonRunnerClient({
       {queueItems.length > 0 && tab !== "queue" && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-4 py-2.5 shadow-hard"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-500/80 bg-amber-500/15 px-4 py-2.5 shadow-pixel"
         >
           <span className="font-mono text-xs font-black text-title">
             🎈 {queueItems.length} UNCLAIMED BALLOON{queueItems.length === 1 ? "" : "S"} WAITING IN QUEUE
           </span>
-          <button type="button" onClick={() => setTab("queue")} className="btn btn-primary text-xs">
+          <button
+            type="button"
+            onClick={() => setTab("queue")}
+            className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white"
+          >
             OPEN QUEUE
           </button>
         </div>
@@ -596,12 +824,15 @@ export function BalloonRunnerClient({
       {/* Flash toast */}
       {flash && (
         <div
+          role={flash.ok ? "status" : "alert"}
           className={`flex items-center justify-between border-2 px-3 py-2 font-term text-base ${
-            flash.ok ? "border-acm bg-acm/10 text-acm-dark" : "border-signal bg-signal/10 text-signal"
+            flash.ok
+              ? "border-emerald-600/70 bg-emerald-500/10 text-ink"
+              : "border-signal bg-signal/10 text-signal"
           }`}
         >
           <span>{flash.text}</span>
-          <button type="button" onClick={() => setFlash(null)} className="font-mono text-xs underline">
+          <button type="button" onClick={() => setFlash(null)} className="font-mono text-xs font-bold underline">
             OK
           </button>
         </div>
@@ -622,7 +853,7 @@ export function BalloonRunnerClient({
               },
             );
           }}
-          className="border-2 border-amber bg-amber/10 p-4 space-y-3"
+          className="border-2 border-amber-500/80 bg-amber-500/10 p-4 space-y-3"
         >
           <h2 className="font-pixel text-xs text-title">ISSUE MANUAL BALLOON / SPECIAL PRIZE</h2>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -685,23 +916,35 @@ export function BalloonRunnerClient({
             type="button"
             onClick={() => setSelectedLab("ALL")}
             className={`border-2 px-3 py-1 font-semibold ${
-              effectiveLab === "ALL" ? "border-line bg-acm text-white" : "border-line/40 bg-panel"
+              effectiveLab === "ALL" ? "border-line bg-acm text-white" : "border-line/40 bg-panel text-ink"
             }`}
           >
             All Labs
           </button>
-          {labs.map((lab) => (
-            <button
-              key={lab}
-              type="button"
-              onClick={() => setSelectedLab(lab)}
-              className={`border-2 px-3 py-1 font-semibold ${
-                effectiveLab === lab ? "border-line bg-acm text-white" : "border-line/40 bg-panel"
-              }`}
-            >
-              {lab}
-            </button>
-          ))}
+          {labs.map((lab) => {
+            const labWaiting = balloons.filter((b) => b.status === "unclaimed" && b.lab === lab).length;
+            return (
+              <button
+                key={lab}
+                type="button"
+                onClick={() => setSelectedLab(lab)}
+                className={`inline-flex items-center gap-1.5 border-2 px-3 py-1 font-semibold ${
+                  effectiveLab === lab ? "border-line bg-acm text-white" : "border-line/40 bg-panel text-ink"
+                }`}
+              >
+                <span>{lab}</span>
+                {labWaiting > 0 && (
+                  <span
+                    className={`rounded-sm px-1 font-mono text-[10px] font-bold ${
+                      effectiveLab === lab ? "bg-white/25 text-white" : "bg-amber-400 text-slate-950"
+                    }`}
+                  >
+                    {labWaiting}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -720,9 +963,9 @@ export function BalloonRunnerClient({
             onClick={() => setTab(id)}
             className={`border-2 py-3 font-mono text-xs font-bold sm:text-sm ${
               tab === id
-                ? "border-line bg-acm text-white shadow-hard"
+                ? "border-line bg-acm text-white shadow-pixel"
                 : id === "queue" && queueItems.length > 0
-                  ? "border-amber bg-amber/20 text-ink animate-pulse"
+                  ? "border-amber-500 bg-amber-500/20 text-title animate-pulse"
                   : "border-line/40 bg-panel text-ink hover:bg-surface"
             }`}
           >
@@ -730,6 +973,63 @@ export function BalloonRunnerClient({
           </button>
         ))}
       </div>
+
+      {/* Batch Claim Bar on Queue Tab */}
+      {tab === "queue" && queueItems.length > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line/50 bg-surface px-3 py-2">
+          <div className="font-mono text-xs text-ink/80">
+            {validSelectedIds.length > 0 ? (
+              <strong>{validSelectedIds.length} selected</strong>
+            ) : (
+              <span>Grab multiple balloons in one trip</span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {validSelectedIds.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="border border-line/50 bg-panel px-2.5 py-1 font-mono text-xs font-bold text-ink hover:border-line"
+                >
+                  CLEAR
+                </button>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    runBalloonAction(
+                      () => claimBalloonsBatchAction(contest.slug, validSelectedIds),
+                      () => {
+                        setSelectedIds(new Set());
+                        setTab("mine");
+                      },
+                    )
+                  }
+                  className="border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50"
+                >
+                  TAKE SELECTED ({validSelectedIds.length})
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  const batchIds = selectBatchClaimIds(queueItems, Math.min(3, queueItems.length));
+                  runBalloonAction(
+                    () => claimBalloonsBatchAction(contest.slug, batchIds),
+                    () => setTab("mine"),
+                  );
+                }}
+                className="border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
+              >
+                TAKE NEXT {Math.min(3, queueItems.length)} {effectiveLab === "ALL" ? "" : `IN ${effectiveLab}`}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Runner Grab Summary on Claimed Tab */}
       {tab === "mine" && grabSummary.items.length > 0 && (
@@ -741,10 +1041,10 @@ export function BalloonRunnerClient({
             {grabSummary.items.map((item) => (
               <span
                 key={`${item.letter ?? "star"}-${item.color}-${item.label}`}
-                className="inline-flex items-center gap-1.5 border border-line/50 bg-surface px-2.5 py-1 font-mono text-xs font-bold"
+                className="inline-flex items-center gap-1.5 border border-line/50 bg-surface px-2.5 py-1 font-mono text-xs font-bold text-ink"
               >
                 <span
-                  className="inline-block h-3 w-3 rounded-full border border-black/30"
+                  className="inline-block h-3 w-3 rounded-full border border-line/60"
                   style={{ backgroundColor: item.color }}
                 />
                 ×{item.count} {item.label}
@@ -768,6 +1068,8 @@ export function BalloonRunnerClient({
         <div className="space-y-4">
           {visible.map((b) => {
             const isMine = b.claimedBy === currentUserId;
+            const isSelected = selectedIds.has(b.id);
+            const wait = computeWaitUrgency(b.solvedAt, serverNowMs);
             const labBp = b.lab ? blueprintByNormName.get(normalizeSeatKey(b.lab)) ?? null : null;
             const canShowMiniMap = Boolean(
               labBp &&
@@ -778,16 +1080,34 @@ export function BalloonRunnerClient({
             );
             const isMapOpen = expandedMapId === b.id;
             const deskHeader = formatDeskLabel(b.lab, b.seat) ?? "Unassigned · No Seat";
+            const waitBadgeClass =
+              wait.level === "urgent"
+                ? "border-rose-600/80 bg-rose-500/15 text-rose-900 dark:text-rose-200"
+                : wait.level === "warn"
+                  ? "border-amber-600/80 bg-amber-500/15 text-amber-950 dark:text-amber-200"
+                  : "border-line/40 bg-surface text-ink/75";
+
             return (
               <div
                 key={b.id}
-                className="border-2 border-line bg-panel p-4 shadow-hard space-y-3"
+                className={`border-2 bg-panel p-4 shadow-pixel space-y-3 ${
+                  isSelected ? "border-acm ring-2 ring-acm/40" : "border-line"
+                }`}
               >
-                {/* Top row: Color swatch + Giant Lab/Seat + Quantity/Prize Badge */}
+                {/* Top row: Optional batch checkbox + Color swatch + Giant Lab/Seat + Urgency & Prize Badges */}
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
+                    {b.status === "unclaimed" && queueItems.length > 1 && (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelect(b.id)}
+                        aria-label={`Select balloon for ${b.teamName}`}
+                        className="h-5 w-5 shrink-0 cursor-pointer accent-[var(--color-acm)]"
+                      />
+                    )}
                     <div
-                      className="flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-full border-2 border-line text-white shadow"
+                      className="flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-full border-2 border-line text-white shadow [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]"
                       style={{ backgroundColor: b.balloonColor }}
                     >
                       <span className="font-pixel text-sm leading-none">{b.problemLetter ?? "★"}</span>
@@ -812,7 +1132,7 @@ export function BalloonRunnerClient({
                           {deskHeader}
                         </Link>
                       )}
-                      <p className="font-term text-lg font-semibold leading-snug">{b.teamName}</p>
+                      <p className="font-term text-lg font-semibold leading-snug text-ink">{b.teamName}</p>
                       <p className="font-term text-sm text-ink/70">
                         {b.balloonLabel}
                         {b.problemLetter ? ` · Problem ${b.problemLetter}` : ""}
@@ -821,13 +1141,21 @@ export function BalloonRunnerClient({
                   </div>
 
                   <div className="flex flex-col items-end gap-1">
+                    {b.status !== "delivered" && (
+                      <span
+                        title={`Waiting ${wait.label} since AC`}
+                        className={`border px-1.5 py-0.5 font-mono text-[11px] font-bold ${waitBadgeClass}`}
+                      >
+                        ⏱ {wait.label}
+                      </span>
+                    )}
                     {b.isFirstEverSolve && (
-                      <span className="border-2 border-line bg-amber px-2 py-0.5 font-mono text-xs font-black text-console">
+                      <span className="border-2 border-line bg-amber-400 px-2 py-0.5 font-mono text-xs font-black text-slate-950">
                         👑 {b.prizeLabel || "FIRST BLOOD"} (×{b.balloonCount})
                       </span>
                     )}
                     {!b.isFirstEverSolve && (b.isFirstSolve || b.prizeLabel) && (
-                      <span className="border border-line bg-phosphor px-2 py-0.5 font-mono text-xs font-bold text-console">
+                      <span className="border border-line bg-emerald-400 px-2 py-0.5 font-mono text-xs font-bold text-slate-950">
                         ★ {b.prizeLabel || "FIRST TO SOLVE"} (×{b.balloonCount})
                       </span>
                     )}
@@ -836,7 +1164,7 @@ export function BalloonRunnerClient({
                         <button
                           type="button"
                           onClick={() => setExpandedMapId(isMapOpen ? null : b.id)}
-                          className="border border-line/50 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold hover:border-acm"
+                          className="border border-line/50 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold text-ink hover:border-acm"
                         >
                           {isMapOpen ? "Hide Map" : "📍 Map"}
                         </button>
@@ -876,7 +1204,7 @@ export function BalloonRunnerClient({
                 )}
 
                 {(b.extraItems || b.runnerNote) && (
-                  <div className="border border-line/40 bg-surface px-3 py-2 font-term text-sm space-y-0.5">
+                  <div className="border border-line/40 bg-surface px-3 py-2 font-term text-sm text-ink space-y-0.5">
                     {b.extraItems && (
                       <p>
                         <strong>Extra Items:</strong> {b.extraItems}
@@ -904,10 +1232,44 @@ export function BalloonRunnerClient({
 
                 {b.status === "claimed" && (
                   <div className="space-y-2">
-                    <p className="font-mono text-xs text-ink/75">
-                      👤 Handling:{" "}
-                      <strong>{isMine ? "You" : (b.claimedByName ?? "Another runner")}</strong>
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-mono text-xs text-ink/75">
+                        👤 Handling:{" "}
+                        <strong>{isMine ? "You" : (b.claimedByName ?? "Another runner")}</strong>
+                      </p>
+                      {confirmReplaceId === b.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() =>
+                              runBalloonAction(
+                                () => requestReplacementBalloonAction(contest.slug, b.id),
+                                () => setConfirmReplaceId(null),
+                              )
+                            }
+                            className="border border-amber-600 bg-amber-400 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-950 disabled:opacity-50"
+                          >
+                            Confirm Replacement
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReplaceId(null)}
+                            className="font-mono text-[11px] underline text-ink/70"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmReplaceId(b.id)}
+                          className="font-mono text-[11px] font-semibold text-ink/70 underline hover:text-ink"
+                        >
+                          💥 Popped / Replace
+                        </button>
+                      )}
+                    </div>
                     {(isMine || canManage) && (
                       <div className="grid grid-cols-2 gap-2">
                         <button
@@ -932,9 +1294,43 @@ export function BalloonRunnerClient({
                 )}
 
                 {b.status === "delivered" && (
-                  <p className="font-mono text-xs text-ink/65">
-                    ✓ Delivered by <strong>{b.deliveredByName ?? "Runner"}</strong>
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-mono text-xs text-ink/65">
+                      ✓ Delivered by <strong>{b.deliveredByName ?? "Runner"}</strong>
+                    </p>
+                    {confirmReplaceId === b.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() =>
+                            runBalloonAction(
+                              () => requestReplacementBalloonAction(contest.slug, b.id),
+                              () => setConfirmReplaceId(null),
+                            )
+                          }
+                          className="border border-amber-600 bg-amber-400 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-950 disabled:opacity-50"
+                        >
+                          Confirm Replacement
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmReplaceId(null)}
+                          className="font-mono text-[11px] underline text-ink/70"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReplaceId(b.id)}
+                        className="font-mono text-[11px] font-semibold text-ink/70 underline hover:text-ink"
+                      >
+                        💥 Popped / Replace
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 {/* Admin inline override editor */}

@@ -31,6 +31,8 @@ export async function GET(
       serverNowMs: Date.now(),
       heldForFreeze: Boolean(syncRes.heldForFreeze),
       balloons: data.balloons,
+      pendingPrintCount: data.pendingPrintCount,
+      pendingPrintsByLab: data.pendingPrintsByLab,
     },
     { headers: { "Cache-Control": "no-store" } },
   );
