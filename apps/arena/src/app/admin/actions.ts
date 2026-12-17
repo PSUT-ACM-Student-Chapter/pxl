@@ -48,7 +48,7 @@ import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/tes
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
-import { sendEmail } from "@/lib/email";
+import { emailReplyTo, sendEmail } from "@/lib/email";
 import { getNotifyConfig, notifyUser, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
 import { requireCapability } from "@/lib/policy";
 import {
@@ -1120,9 +1120,9 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
   if (rawWebsite && !website) return { error: "Website / Linktree link must be a valid https:// URL." };
 
   const rawReplyTo = String(form.get("replyToEmail") ?? "").trim();
-  const replyToEmail = rawReplyTo ? sanitizeReplyToEmail(rawReplyTo) : null;
+  const replyToEmail = rawReplyTo ? sanitizeReplyToEmail(rawReplyTo) : emailReplyTo();
   if (rawReplyTo && !replyToEmail) {
-    return { error: "Reply-To email must be a valid email address (e.g. acm@psut.edu.jo)." };
+    return { error: "Reply-To email must be a valid email address (e.g. acm-club@std.psut.edu.jo)." };
   }
 
   await saveNotifyConfig({
@@ -1136,7 +1136,7 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
     admin,
     "notifications.config",
     null,
-    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"} replyTo=${replyToEmail ?? "none"} socials=${[instagram && "ig", linkedin && "li", website && "web"].filter(Boolean).join(",") || "none"}`,
+    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"} replyTo=${replyToEmail ?? emailReplyTo()} socials=${[instagram && "ig", linkedin && "li", website && "web"].filter(Boolean).join(",") || "none"}`,
   );
   done();
   return { ok: "Notification & social links saved." };

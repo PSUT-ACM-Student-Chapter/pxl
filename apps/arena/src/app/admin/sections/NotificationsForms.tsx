@@ -103,12 +103,12 @@ export function NotifyConfigForm({ config }: { config: NotifyGlobalConfig }) {
           type="email"
           name="replyToEmail"
           defaultValue={config.replyToEmail ?? ""}
-          placeholder="acm@psut.edu.jo"
+          placeholder="acm-club@std.psut.edu.jo"
           maxLength={160}
           className="field"
         />
         <p className="text-xs text-ink/70">
-          When students reply to form attendance confirmations or Arena notification emails, their replies will be routed to this address.
+          When students reply to form attendance confirmations or Arena notification emails, their replies will be routed to this address. Leave blank to use the default (acm-club@std.psut.edu.jo).
         </p>
       </fieldset>
 

@@ -250,3 +250,57 @@ test("renderAttendanceEmail renders Confirm/Decline buttons, team notice, and re
     else process.env.RESEND_API_KEY = prevKey;
   }
 });
+
+test("outbound emails default reply_to to acm-club@std.psut.edu.jo and honor EMAIL_REPLY_TO override", async () => {
+  const { defaultGlobalConfig, DEFAULT_REPLY_TO_EMAIL } = await import("./notify-rules");
+  const { emailReplyTo, renderAttendanceEmail, sendEmail } = await import("./email");
+
+  assert.equal(DEFAULT_REPLY_TO_EMAIL, "acm-club@std.psut.edu.jo");
+  assert.equal(defaultGlobalConfig().replyToEmail, "acm-club@std.psut.edu.jo");
+
+  const prevKey = process.env.RESEND_API_KEY;
+  const prevReply = process.env.EMAIL_REPLY_TO;
+  const origFetch = globalThis.fetch;
+  try {
+    delete process.env.EMAIL_REPLY_TO;
+    assert.equal(emailReplyTo(), "acm-club@std.psut.edu.jo");
+
+    const rendered = renderAttendanceEmail({
+      to: "stu20240001@std.psut.edu.jo",
+      formTitle: "PSUT ACM Workshop",
+      isTeam: false,
+      confirmUrl: "/forms/ws/attendance?token=t1&choice=confirmed",
+      declineUrl: "/forms/ws/attendance?token=t1&choice=declined",
+    });
+    assert.ok(rendered.html.includes("acm-club@std.psut.edu.jo"));
+    assert.ok(rendered.text.includes("acm-club@std.psut.edu.jo"));
+
+    process.env.RESEND_API_KEY = "re_test_key";
+    let capturedBody: unknown = null;
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ id: "em_2" }), { status: 200 });
+    }) as typeof fetch;
+
+    const sent = await sendEmail({
+      to: "stu20240001@std.psut.edu.jo",
+      category: "events",
+      title: "Hello",
+      body: "Body",
+    });
+    assert.equal(sent.ok, true);
+    assert.equal((capturedBody as { reply_to?: string }).reply_to, "acm-club@std.psut.edu.jo");
+
+    process.env.EMAIL_REPLY_TO = "custom@psutacm.com";
+    assert.equal(emailReplyTo(), "custom@psutacm.com");
+
+    process.env.EMAIL_REPLY_TO = "not-an-email";
+    assert.equal(emailReplyTo(), "acm-club@std.psut.edu.jo");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevKey;
+    if (prevReply === undefined) delete process.env.EMAIL_REPLY_TO;
+    else process.env.EMAIL_REPLY_TO = prevReply;
+  }
+});
