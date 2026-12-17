@@ -304,3 +304,83 @@ test("outbound emails default reply_to to acm-club@std.psut.edu.jo and honor EMA
     else process.env.EMAIL_REPLY_TO = prevReply;
   }
 });
+
+test("renderAttendanceEmailTemplate matches renderAttendanceEmail and renders sanitized socials footer", async () => {
+  const { renderAttendanceEmailTemplate } = await import("./email-templates");
+  const { renderAttendanceEmail } = await import("./email");
+
+  const input = {
+    to: "student@std.psut.edu.jo",
+    recipientName: "Lina",
+    formTitle: "Spring CPC <2026>",
+    teamLabel: "Bitwise Ninjas",
+    isTeam: true,
+    eventWhen: "Sat, 20 Dec, 10:00 – 15:00 (Amman)",
+    eventLocation: "Auditorium A",
+    customMessage: "Doors open at 9:30 AM.\n<script>alert(1)</script>",
+    confirmUrl: "/forms/spring-cpc/attendance?preview=confirm",
+    declineUrl: "/forms/spring-cpc/attendance?preview=decline",
+    replyTo: "events@psutacm.com",
+    discordInviteUrl: "https://discord.gg/psut-acm",
+    socialLinks: {
+      instagram: "https://instagram.com/psutacm",
+      linkedin: "https://linkedin.com/company/psut-acm",
+      website: "https://psutacm.com",
+    },
+  };
+
+  const fromTemplate = renderAttendanceEmailTemplate(input);
+  const fromServer = renderAttendanceEmail(input);
+
+  assert.deepEqual(fromTemplate, fromServer);
+  assert.ok(fromTemplate.html.includes("Follow PSUT ACM:"));
+  assert.ok(fromTemplate.html.includes("https://instagram.com/psutacm"));
+  assert.ok(fromTemplate.html.includes("https://linkedin.com/company/psut-acm"));
+  assert.ok(fromTemplate.html.includes("https://psutacm.com"));
+  assert.ok(fromTemplate.html.includes("https://discord.gg/psut-acm"));
+  assert.ok(!fromTemplate.html.includes("<script>"));
+  assert.ok(fromTemplate.html.includes("&lt;script&gt;"));
+  assert.ok(fromTemplate.html.includes("Doors open at 9:30 AM.<br />"));
+
+  // Preview mode strips all hrefs so clicking buttons/links cannot navigate the iframe
+  const preview = renderAttendanceEmailTemplate(input, { preview: true });
+  assert.ok(!preview.html.includes("href="));
+  assert.ok(preview.html.includes('aria-disabled="true"'));
+  assert.ok(preview.html.includes("pointer-events:none"));
+  assert.ok(preview.html.includes("Follow PSUT ACM:"));
+  assert.ok(preview.html.includes("Instagram"));
+  assert.ok(preview.html.includes("LinkedIn"));
+  assert.ok(preview.html.includes("Website"));
+
+  // Individual template + malformed fallbackReplyTo falls back safely to DEFAULT_REPLY_TO_EMAIL
+  const solo = renderAttendanceEmailTemplate(
+    {
+      to: "solo@std.psut.edu.jo",
+      recipientName: null,
+      formTitle: "Solo Workshop",
+      teamLabel: "Omar",
+      isTeam: false,
+      confirmUrl: "/forms/solo/attendance?preview=confirm",
+      declineUrl: "/forms/solo/attendance?preview=decline",
+      replyTo: null,
+    },
+    { fallbackReplyTo: "not-a-valid-email" },
+  );
+  assert.ok(solo.html.includes("Hi there,"));
+  assert.ok(solo.html.includes("I'M ATTENDING"));
+  assert.ok(solo.html.includes("acm-club@std.psut.edu.jo"));
+
+  const withFallback = renderAttendanceEmailTemplate(
+    {
+      to: "solo@std.psut.edu.jo",
+      recipientName: null,
+      formTitle: "Solo Workshop",
+      isTeam: false,
+      confirmUrl: "/forms/solo/attendance?preview=confirm",
+      declineUrl: "/forms/solo/attendance?preview=decline",
+      replyTo: null,
+    },
+    { fallbackReplyTo: "custom@psutacm.com" },
+  );
+  assert.ok(withFallback.html.includes("custom@psutacm.com"));
+});
