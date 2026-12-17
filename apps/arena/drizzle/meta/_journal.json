@@ -617,6 +617,13 @@
       "when": 1798742400000,
       "tag": "0087_form_auto_teams_and_external_members",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798828800000,
+      "tag": "0088_form_attendance_confirmation",
+      "breakpoints": true
     }
   ]
 }

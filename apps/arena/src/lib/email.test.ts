@@ -192,3 +192,61 @@ test("sendEmail and sendEmailBatch surface Resend error messages and handle blan
     else process.env.EMAIL_API_BASE = prevBase;
   }
 });
+
+test("renderAttendanceEmail renders Confirm/Decline buttons, team notice, and reply-to hint", async () => {
+  const { renderAttendanceEmail, sendAttendanceEmailBatch } = await import("./email");
+  const rendered = renderAttendanceEmail({
+    to: "lin20241002@std.psut.edu.jo",
+    recipientName: "Lina",
+    formTitle: "Cook the Code <2026>",
+    teamLabel: "ByteMe",
+    isTeam: true,
+    eventWhen: "Sat, 20 Dec, 10:00 – 15:00 (Amman)",
+    eventLocation: "Auditorium A",
+    customMessage: "Bring your laptop!\nCheck-in at 09:30.",
+    confirmUrl: "/forms/cook-the-code/attendance?token=abc&choice=confirmed",
+    declineUrl: "/forms/cook-the-code/attendance?token=abc&choice=declined",
+    replyTo: "ACM@PSUT.EDU.JO",
+  });
+
+  assert.ok(rendered.subject.includes("Confirm Attendance: Cook the Code <2026>"));
+  assert.ok(rendered.html.includes("YES, WE'RE ATTENDING"));
+  assert.ok(rendered.html.includes("CAN'T ATTEND"));
+  assert.ok(rendered.html.includes("Only one person from your team needs to confirm attendance."));
+  assert.ok(rendered.html.includes("acm@psut.edu.jo"));
+  assert.ok(rendered.html.includes("&lt;2026&gt;"));
+  assert.ok(rendered.text.includes("choice=confirmed"));
+  assert.ok(rendered.text.includes("choice=declined"));
+  assert.ok(rendered.text.includes("without cancelling your teammates"));
+
+  const prevKey = process.env.RESEND_API_KEY;
+  const origFetch = globalThis.fetch;
+  try {
+    process.env.RESEND_API_KEY = "re_test_key";
+    let capturedBody: unknown = null;
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ id: "em_1" }), { status: 200 });
+    }) as typeof fetch;
+
+    const res = await sendAttendanceEmailBatch([
+      {
+        responseId: "resp-1",
+        to: "lin20241002@std.psut.edu.jo",
+        formTitle: "Cook the Code",
+        isTeam: true,
+        confirmUrl: "/forms/cook-the-code/attendance?token=abc&choice=confirmed",
+        declineUrl: "/forms/cook-the-code/attendance?token=abc&choice=declined",
+        replyTo: "acm@psut.edu.jo",
+      },
+    ]);
+    assert.equal(res.sent, 1);
+    assert.equal(res.failed, 0);
+    assert.equal(res.deliveredResponseIds.has("resp-1"), true);
+    assert.equal((capturedBody as { reply_to?: string }).reply_to, "acm@psut.edu.jo");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevKey;
+  }
+});

@@ -1,0 +1,768 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useMemo, useState, useTransition } from "react";
+import { ConfirmModal } from "@/components/ConfirmButton";
+import { Pagination } from "@/components/Pagination";
+import {
+  attendanceStatusBadge,
+  computeAttendanceStats,
+  type AttendanceDeclineScope,
+  type AttendanceStatus,
+  type ResolvedAttendanceRecipient,
+} from "@/lib/form-attendance";
+import { paginate } from "@/lib/pagination";
+import { adminSetResponseAttendanceAction, sendFormAttendanceEmailsAction } from "../actions";
+
+export type SerializedAttendanceRow = {
+  responseId: string;
+  displayLabel: string;
+  teamName: string | null;
+  partySize: number;
+  isTeam: boolean;
+  lockedTeamName: string | null;
+  recipients: ResolvedAttendanceRecipient[];
+  unresolvedStudentIds: string[];
+  attendanceStatus: AttendanceStatus | null;
+  attendanceDeclineScope?: AttendanceDeclineScope | null;
+  attendanceSentLabel: string | null;
+  attendanceSentCount: number;
+  attendanceUpdatedLabel: string | null;
+  attendanceActorEmail: string | null;
+  attendanceActorName: string | null;
+  attendanceNote: string | null;
+};
+
+export type AttendanceWorkspaceData = {
+  rows: SerializedAttendanceRow[];
+  untrackedLockedTeamsCount?: number;
+  replyToEmail: string | null;
+  emailConfigured: boolean;
+  emailChannelEnabled: boolean;
+  canConfigureSettings: boolean;
+  readOnly: boolean;
+  readOnlyMessage: string | null;
+};
+
+type ScopeOption = "not_sent" | "pending" | "all" | "selected";
+type StatusFilter = "all" | "confirmed" | "pending" | "declined" | "member_out" | "not_sent" | "no_email";
+
+export function AttendancePanel({
+  formId,
+  hasTeamStructure,
+  data,
+  selectedResponseIds = [],
+  initialScope,
+}: {
+  formId: string;
+  hasTeamStructure: boolean;
+  data: AttendanceWorkspaceData;
+  selectedResponseIds?: string[];
+  initialScope?: ScopeOption;
+}) {
+  const router = useRouter();
+  const selectedSet = useMemo(() => new Set(selectedResponseIds), [selectedResponseIds]);
+  const [scope, setScope] = useState<ScopeOption>(() => {
+    if (initialScope === "selected" && selectedResponseIds.length > 0) return "selected";
+    const hasUnsent = data.rows.some((r) => r.attendanceStatus === null);
+    return hasUnsent ? "not_sent" : "pending";
+  });
+  const [customMessage, setCustomMessage] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [sendFeedback, setSendFeedback] = useState<{ kind: "ok" | "warn" | "error"; text: string } | null>(null);
+  const [rowFeedback, setRowFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [filter, setFilter] = useState<StatusFilter>("all");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [sendPending, startSendTransition] = useTransition();
+  const [busyRowId, setBusyRowId] = useState<string | null>(null);
+
+  const effectiveScope: ScopeOption = scope === "selected" && selectedResponseIds.length === 0 ? "not_sent" : scope;
+
+  const stats = useMemo(() => computeAttendanceStats(data.rows), [data.rows]);
+  const noEmailCount = useMemo(() => data.rows.filter((r) => r.recipients.length === 0).length, [data.rows]);
+  const memberOutCount = useMemo(
+    () => data.rows.filter((r) => r.attendanceDeclineScope === "member").length,
+    [data.rows],
+  );
+
+  // Compute live preview of the currently selected send scope (fast O(N) pass)
+  const scopePreview = useMemo(() => {
+    const targeted = data.rows.filter((r) => {
+      if (effectiveScope === "selected") return selectedSet.has(r.responseId);
+      if (effectiveScope === "not_sent") return r.attendanceStatus === null;
+      if (effectiveScope === "pending") return r.attendanceStatus === null || r.attendanceStatus === "pending";
+      return true;
+    });
+    let totalEmails = 0;
+    let fromStudentId = 0;
+    let skippedNoEmail = 0;
+    let unresolvedSidCount = 0;
+    for (const r of targeted) {
+      if (r.recipients.length === 0) {
+        skippedNoEmail++;
+      } else {
+        totalEmails += r.recipients.length;
+        for (const rec of r.recipients) {
+          if (rec.source === "student_id") fromStudentId++;
+        }
+      }
+      unresolvedSidCount += r.unresolvedStudentIds.length;
+    }
+    return {
+      targetedCount: targeted.length,
+      reachableResponses: targeted.length - skippedNoEmail,
+      totalEmails,
+      fromStudentId,
+      skippedNoEmail,
+      unresolvedSidCount,
+    };
+  }, [data.rows, effectiveScope, selectedSet]);
+
+  // Pre-index search text once per row so keystrokes stay instant
+  const searchIndex = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of data.rows) {
+      const hay = [
+        r.displayLabel,
+        r.teamName,
+        r.lockedTeamName,
+        r.attendanceActorName,
+        r.attendanceActorEmail,
+        r.attendanceNote,
+        r.attendanceDeclineScope === "member" ? "1 member out" : null,
+        ...r.recipients.flatMap((rec) => [rec.email, rec.name, rec.studentId]),
+        ...r.unresolvedStudentIds,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      map.set(r.responseId, hay);
+    }
+    return map;
+  }, [data.rows]);
+
+  const qLower = search.trim().toLowerCase();
+  const filteredRows = useMemo(() => {
+    return data.rows.filter((r) => {
+      if (filter === "confirmed" && r.attendanceStatus !== "confirmed") return false;
+      if (filter === "declined" && r.attendanceStatus !== "declined") return false;
+      if (filter === "pending" && r.attendanceStatus !== "pending") return false;
+      if (filter === "member_out" && r.attendanceDeclineScope !== "member") return false;
+      if (filter === "not_sent" && r.attendanceStatus !== null) return false;
+      if (filter === "no_email" && r.recipients.length > 0) return false;
+      if (qLower) {
+        const hay = searchIndex.get(r.responseId) ?? "";
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    });
+  }, [data.rows, filter, qLower, searchIndex]);
+
+  const paged = paginate(filteredRows, page, pageSize);
+  const canSend =
+    !data.readOnly &&
+    data.emailConfigured &&
+    data.emailChannelEnabled &&
+    scopePreview.totalEmails > 0 &&
+    !sendPending;
+
+  function executeSend() {
+    setConfirmOpen(false);
+    setSendFeedback(null);
+    startSendTransition(async () => {
+      try {
+        const res = await sendFormAttendanceEmailsAction({
+          formId,
+          scope: effectiveScope,
+          responseIds: effectiveScope === "selected" ? selectedResponseIds : undefined,
+          customMessage: customMessage.trim() || null,
+        });
+        if (!res.ok) {
+          setSendFeedback({ kind: "error", text: res.error });
+          return;
+        }
+        const parts = [
+          `Sent ${res.emailsSent} email${res.emailsSent === 1 ? "" : "s"} covering ${res.responsesReached} registration${res.responsesReached === 1 ? "" : "s"}.`,
+        ];
+        if (res.skippedNoEmail > 0) {
+          parts.push(`Skipped ${res.skippedNoEmail} without a resolvable email.`);
+        }
+        if (res.replyToUsed) {
+          parts.push(`Replies route to ${res.replyToUsed}.`);
+        }
+        if (res.warning) {
+          parts.push(`Warning: ${res.warning}`);
+        }
+        setSendFeedback({ kind: res.emailsFailed > 0 ? "warn" : "ok", text: parts.join(" ") });
+        router.refresh();
+      } catch {
+        setSendFeedback({ kind: "error", text: "Failed to send emails. Please try again." });
+      }
+    });
+  }
+
+  function handleResendSingle(row: SerializedAttendanceRow) {
+    if (data.readOnly || busyRowId) return;
+    setBusyRowId(row.responseId);
+    setRowFeedback(null);
+    sendFormAttendanceEmailsAction({
+      formId,
+      scope: "selected",
+      responseIds: [row.responseId],
+      customMessage: customMessage.trim() || null,
+    })
+      .then((res) => {
+        if (!res.ok) {
+          setRowFeedback({ kind: "error", text: res.error });
+        } else {
+          setRowFeedback({
+            kind: "ok",
+            text: `Sent ${res.emailsSent} attendance email${res.emailsSent === 1 ? "" : "s"} to ${row.displayLabel}.`,
+          });
+          router.refresh();
+        }
+      })
+      .catch(() => {
+        setRowFeedback({ kind: "error", text: "Network error while sending attendance email." });
+      })
+      .finally(() => setBusyRowId(null));
+  }
+
+  function handleSetStatus(row: SerializedAttendanceRow, status: AttendanceStatus | null) {
+    if (data.readOnly || busyRowId) return;
+    setBusyRowId(row.responseId);
+    setRowFeedback(null);
+    adminSetResponseAttendanceAction({
+      formId,
+      responseId: row.responseId,
+      status,
+    })
+      .then((res) => {
+        if (!res.ok) {
+          setRowFeedback({ kind: "error", text: res.error });
+        } else {
+          router.refresh();
+        }
+      })
+      .catch(() => {
+        setRowFeedback({ kind: "error", text: "Network error while updating attendance status." });
+      })
+      .finally(() => setBusyRowId(null));
+  }
+
+  const confirmedPct = stats.total > 0 ? Math.round((stats.confirmed / stats.total) * 100) : 0;
+
+  return (
+    <div className="space-y-4">
+      {data.readOnly && data.readOnlyMessage && (
+        <div className="border-2 border-amber bg-amber/15 px-4 py-2.5 text-xs text-ink">
+          {data.readOnlyMessage}
+        </div>
+      )}
+
+      {(data.untrackedLockedTeamsCount ?? 0) > 0 && (
+        <div className="border-2 border-line/35 bg-panel px-4 py-2.5 text-xs text-ink/85">
+          Note: {data.untrackedLockedTeamsCount} committee-formed locked team
+          {data.untrackedLockedTeamsCount === 1 ? "" : "s"} without an underlying form response{" "}
+          {data.untrackedLockedTeamsCount === 1 ? "is" : "are"} not listed here.
+        </div>
+      )}
+
+      {/* KPI Summary Strip (clickable filters) */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {(
+          [
+            {
+              key: "confirmed" as const,
+              label: "CONFIRMED",
+              count: stats.confirmed,
+              users: stats.confirmedUsers,
+              sub: `${confirmedPct}% of ${stats.total}`,
+              bg: "bg-phosphor/20 border-phosphor",
+              activeBg: "ring-2 ring-acm",
+            },
+            {
+              key: "pending" as const,
+              label: "PENDING",
+              count: stats.pending,
+              users: stats.pendingUsers,
+              sub: "Awaiting reply",
+              bg: "bg-amber/20 border-amber",
+              activeBg: "ring-2 ring-acm",
+            },
+            {
+              key: "declined" as const,
+              label: "DECLINED",
+              count: stats.declined,
+              users: stats.declinedUsers,
+              sub: "Can't attend",
+              bg: "bg-signal/10 border-signal",
+              activeBg: "ring-2 ring-acm",
+            },
+            {
+              key: "not_sent" as const,
+              label: "NOT SENT",
+              count: stats.notSent,
+              users: stats.notSentUsers,
+              sub: "No email sent yet",
+              bg: "bg-panel border-line/40",
+              activeBg: "ring-2 ring-acm",
+            },
+          ] as const
+        ).map((card) => (
+          <button
+            key={card.key}
+            type="button"
+            aria-pressed={filter === card.key}
+            onClick={() => {
+              setFilter((prev) => (prev === card.key ? "all" : card.key));
+              setPage(1);
+            }}
+            className={`cursor-pointer border-2 p-3 text-left shadow-[2px_2px_0_0_var(--color-shadow)] transition-all hover:brightness-98 ${card.bg} ${
+              filter === card.key ? card.activeBg : ""
+            }`}
+          >
+            <p className="font-pixel text-[8px] uppercase text-ink/75">{card.label}</p>
+            <p className="mt-1 font-display text-2xl font-bold text-title">{card.count}</p>
+            <p className="text-[11px] text-ink/75">
+              {hasTeamStructure ? `${card.users} participant${card.users === 1 ? "" : "s"} · ` : ""}
+              {card.sub}
+            </p>
+          </button>
+        ))}
+      </div>
+
+      {/* Send Confirmation Emails Panel */}
+      <div className="space-y-3.5 border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="font-pixel text-[9px] uppercase text-title">✉ SEND ATTENDANCE CONFIRMATION EMAILS</h2>
+            <p className="mt-1 text-xs text-ink/75">
+              Emails every address in each response plus emails resolved from Student IDs.
+              {hasTeamStructure && " For teams, any one teammate confirming updates the whole team."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {data.replyToEmail ? (
+              <span className="border-2 border-line/30 bg-panel px-2.5 py-1 text-xs text-ink">
+                Reply-To: <strong className="font-mono text-title">{data.replyToEmail}</strong>
+                {data.canConfigureSettings && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <Link href="/admin?section=notifications" className="font-semibold text-acm-dark underline">
+                      Change
+                    </Link>
+                  </>
+                )}
+              </span>
+            ) : (
+              <span className="border-2 border-amber bg-amber/20 px-2.5 py-1 text-xs text-ink">
+                No Reply-To email set
+                {data.canConfigureSettings && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <Link href="/admin?section=notifications" className="font-semibold text-acm-dark underline">
+                      Configure in Settings →
+                    </Link>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {(!data.emailConfigured || !data.emailChannelEnabled) && (
+          <div className="border-2 border-signal bg-signal/10 px-3.5 py-2.5 text-xs text-signal">
+            {!data.emailConfigured
+              ? "Outbound email is not configured (RESEND_API_KEY is missing)."
+              : "Email delivery is currently turned off in Admin → Notifications settings."}
+          </div>
+        )}
+
+        {/* Scope Selector Pills */}
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["not_sent", `Not sent yet (${stats.notSent})`],
+              ["pending", `Unconfirmed / Pending (${stats.notSent + stats.pending})`],
+              ["all", `All responses (${stats.total})`],
+              ...(selectedResponseIds.length > 0
+                ? ([["selected", `Selected in Table (${selectedResponseIds.length})`]] as const)
+                : []),
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setScope(id)}
+              aria-pressed={effectiveScope === id}
+              className={`cursor-pointer border-2 px-3 py-1.5 text-xs font-semibold transition-all ${
+                effectiveScope === id
+                  ? "border-line bg-navy text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+                  : "border-line/35 bg-panel text-ink hover:border-line"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Optional Organizer Note */}
+        <label className="block space-y-1">
+          <span className="text-xs font-semibold text-title">Optional note in email (check-in time, room, instructions)</span>
+          <textarea
+            rows={2}
+            maxLength={1000}
+            value={customMessage}
+            onChange={(e) => setCustomMessage(e.target.value)}
+            disabled={sendPending || data.readOnly}
+            placeholder="e.g. Doors open at 9:30 AM in Auditorium A. Please bring your student ID and a charged laptop."
+            className="field text-xs"
+          />
+        </label>
+
+        {/* Live Recipient Resolution Summary + Send Button */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/15 pt-3">
+          <div className="space-y-0.5 text-xs text-ink/80">
+            <p>
+              Will send <strong>{scopePreview.totalEmails}</strong> email
+              {scopePreview.totalEmails === 1 ? "" : "s"} for{" "}
+              <strong>{scopePreview.reachableResponses}</strong> registration
+              {scopePreview.reachableResponses === 1 ? "" : "s"}
+              {scopePreview.fromStudentId > 0 && (
+                <span className="ml-1.5 bg-acm/15 px-1.5 py-0.5 font-semibold text-title">
+                  {scopePreview.fromStudentId} resolved via Student ID
+                </span>
+              )}
+            </p>
+            {(scopePreview.skippedNoEmail > 0 || scopePreview.unresolvedSidCount > 0) && (
+              <p className="text-[11px] text-amber-900 dark:text-amber">
+                {scopePreview.skippedNoEmail > 0 &&
+                  `${scopePreview.skippedNoEmail} registration${scopePreview.skippedNoEmail === 1 ? "" : "s"} have no resolvable email and will be skipped. `}
+                {scopePreview.unresolvedSidCount > 0 &&
+                  `${scopePreview.unresolvedSidCount} Student ID${scopePreview.unresolvedSidCount === 1 ? "" : "s"} didn't match an Arena account.`}
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={!canSend}
+            onClick={() => setConfirmOpen(true)}
+            className="btn !px-4 !py-2 !text-[9px] disabled:opacity-50"
+          >
+            {sendPending
+              ? "SENDING EMAILS…"
+              : `✉ SEND CONFIRMATION EMAILS (${scopePreview.totalEmails})`}
+          </button>
+        </div>
+
+        {sendFeedback && (
+          <div
+            role={sendFeedback.kind === "error" ? "alert" : "status"}
+            className={`border-2 px-3.5 py-2.5 text-xs font-medium ${
+              sendFeedback.kind === "ok"
+                ? "border-phosphor bg-phosphor/15 text-ink"
+                : sendFeedback.kind === "warn"
+                  ? "border-amber bg-amber/20 text-ink"
+                  : "border-signal bg-signal/10 text-signal"
+            }`}
+          >
+            {sendFeedback.text}
+          </div>
+        )}
+      </div>
+
+      {/* Attendance Roster Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {(
+            [
+              ["all", `All (${stats.total})`],
+              ["confirmed", `✓ Confirmed (${stats.confirmed})`],
+              ["pending", `⏳ Pending (${stats.pending})`],
+              ["declined", `✕ Declined (${stats.declined})`],
+              ...(memberOutCount > 0 ? ([["member_out", `⚠ 1 member out (${memberOutCount})`]] as const) : []),
+              ["not_sent", `Not sent (${stats.notSent})`],
+              ...(noEmailCount > 0 ? ([["no_email", `⚠ No email (${noEmailCount})`]] as const) : []),
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setFilter(id);
+                setPage(1);
+              }}
+              aria-pressed={filter === id}
+              className={`cursor-pointer border-2 px-2.5 py-1 text-xs font-medium ${
+                filter === id
+                  ? "border-line bg-navy text-paper"
+                  : "border-line/30 bg-surface text-ink hover:border-line"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
+          placeholder="Search team, email, student ID, or note..."
+          className="field min-w-48 flex-1 sm:max-w-xs !py-1.5 text-xs"
+        />
+      </div>
+
+      {rowFeedback && (
+        <div
+          role={rowFeedback.kind === "error" ? "alert" : "status"}
+          className={`flex items-center justify-between gap-2 border-2 px-3.5 py-2 text-xs font-medium ${
+            rowFeedback.kind === "ok"
+              ? "border-phosphor bg-phosphor/15 text-ink"
+              : "border-signal bg-signal/10 text-signal"
+          }`}
+        >
+          <span>{rowFeedback.text}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={() => setRowFeedback(null)}
+            className="font-bold hover:opacity-70"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Attendance Roster Table */}
+      <div className="overflow-x-auto border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
+        {filteredRows.length === 0 ? (
+          <p className="p-6 text-center text-sm text-ink/70">
+            No registrations match the current attendance filter{search ? ` ("${search}")` : ""}.
+          </p>
+        ) : (
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b-2 border-line bg-navy text-paper">
+                <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">REGISTRATION</th>
+                <th className="min-w-52 px-3 py-2.5 font-pixel text-[8px]">RESOLVED EMAILS</th>
+                <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">STATUS</th>
+                <th className="min-w-44 px-3 py-2.5 font-pixel text-[8px]">CONFIRMED BY / NOTE</th>
+                <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px] text-right">ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line/15">
+              {paged.items.map((row) => {
+                const badge = attendanceStatusBadge(row.attendanceStatus, row.attendanceSentCount);
+                const isBusy = busyRowId === row.responseId;
+                return (
+                  <tr key={row.responseId} className="align-top hover:bg-panel/60">
+                    <td className="px-3 py-2.5">
+                      <div className="font-semibold text-title">{row.displayLabel}</div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {row.isTeam && (
+                          <span className="bg-acm/15 px-1.5 py-0.5 font-pixel text-[7px] text-title">
+                            TEAM OF {row.partySize}
+                          </span>
+                        )}
+                        {row.lockedTeamName && (
+                          <span className="bg-grape/20 px-1.5 py-0.5 font-pixel text-[7px] text-title">
+                            LOCKED TEAM
+                          </span>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="px-3 py-2.5">
+                      {row.recipients.length === 0 ? (
+                        <span className="font-medium text-signal">No resolvable email</span>
+                      ) : (
+                        <ul className="space-y-1">
+                          {row.recipients.map((rec) => (
+                            <li key={rec.email} className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[11px] text-ink">{rec.email}</span>
+                              {rec.source === "student_id" && (
+                                <span
+                                  className="bg-acm/15 px-1 py-0.2 text-[10px] font-semibold text-acm-dark"
+                                  title={`Resolved from Student ID ${rec.studentId ?? ""}`}
+                                >
+                                  via ID
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {row.unresolvedStudentIds.length > 0 && (
+                        <p className="mt-1 text-[11px] text-amber-900 dark:text-amber">
+                          Unresolved ID{row.unresolvedStudentIds.length === 1 ? "" : "s"}:{" "}
+                          <span className="font-mono">{row.unresolvedStudentIds.join(", ")}</span>
+                        </p>
+                      )}
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-2.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={`inline-block px-2 py-0.5 font-pixel text-[7px] ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        {row.attendanceDeclineScope === "member" && (
+                          <span
+                            className="inline-block bg-amber px-1.5 py-0.5 font-pixel text-[7px] text-console"
+                            title="One team member indicated they personally cannot attend; rest of team may still attend"
+                          >
+                            ⚠ 1 MEMBER OUT
+                          </span>
+                        )}
+                      </div>
+                      {row.attendanceSentCount > 0 && (
+                        <div className="mt-1 text-[11px] text-ink/65">
+                          Sent {row.attendanceSentCount}×{row.attendanceSentLabel ? ` · ${row.attendanceSentLabel}` : ""}
+                        </div>
+                      )}
+                    </td>
+
+                    <td className="px-3 py-2.5">
+                      {row.attendanceActorName || row.attendanceActorEmail ? (
+                        <div className="space-y-0.5">
+                          <div className="font-medium text-ink">
+                            {row.attendanceDeclineScope === "member"
+                              ? `Only ${row.attendanceActorName ?? row.attendanceActorEmail} can't attend`
+                              : (row.attendanceActorName ?? row.attendanceActorEmail)}
+                          </div>
+                          {row.attendanceActorName &&
+                            row.attendanceActorEmail &&
+                            !row.attendanceActorName.includes(row.attendanceActorEmail) && (
+                              <div className="font-mono text-[11px] text-ink/65">{row.attendanceActorEmail}</div>
+                            )}
+                          {row.attendanceUpdatedLabel && (
+                            <div className="text-[11px] text-ink/65">{row.attendanceUpdatedLabel}</div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-ink/50">—</span>
+                      )}
+                      {row.attendanceNote && (
+                        <p className="mt-1 border-l-2 border-line/30 pl-2 text-[11px] text-ink/80">
+                          {row.attendanceNote}
+                        </p>
+                      )}
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                      <div className="inline-flex flex-wrap justify-end gap-1">
+                        <button
+                          type="button"
+                          disabled={
+                            data.readOnly ||
+                            isBusy ||
+                            (row.attendanceStatus === "confirmed" && row.attendanceDeclineScope !== "member")
+                          }
+                          onClick={() => handleSetStatus(row, "confirmed")}
+                          title={
+                            row.attendanceStatus === "confirmed" && row.attendanceDeclineScope === "member"
+                              ? "Mark whole team confirmed (clears 1 member out flag)"
+                              : "Mark as Confirmed"
+                          }
+                          aria-label={`Mark ${row.displayLabel} as confirmed`}
+                          className="cursor-pointer border border-line/40 bg-phosphor/20 px-1.5 py-1 text-[11px] font-bold text-ink hover:bg-phosphor hover:text-console disabled:opacity-40"
+                        >
+                          ✓
+                        </button>
+                        <button
+                          type="button"
+                          disabled={data.readOnly || isBusy || row.attendanceStatus === "declined"}
+                          onClick={() => handleSetStatus(row, "declined")}
+                          title="Mark as Declined"
+                          aria-label={`Mark ${row.displayLabel} as declined`}
+                          className="cursor-pointer border border-signal/50 bg-signal/10 px-1.5 py-1 text-[11px] font-bold text-signal hover:bg-signal hover:text-white disabled:opacity-40"
+                        >
+                          ✕
+                        </button>
+                        {row.attendanceStatus !== null && (
+                          <button
+                            type="button"
+                            disabled={data.readOnly || isBusy}
+                            onClick={() => handleSetStatus(row, null)}
+                            title="Reset attendance status"
+                            aria-label={`Reset attendance status for ${row.displayLabel}`}
+                            className="cursor-pointer border border-line/35 bg-panel px-1.5 py-1 text-[11px] text-ink/75 hover:bg-beige hover:text-console disabled:opacity-40"
+                          >
+                            ↺
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={
+                            data.readOnly ||
+                            isBusy ||
+                            !data.emailConfigured ||
+                            !data.emailChannelEnabled ||
+                            row.recipients.length === 0
+                          }
+                          onClick={() => handleResendSingle(row)}
+                          title={
+                            row.recipients.length === 0
+                              ? "No resolvable email"
+                              : `Send attendance email to ${row.recipients.length} recipient(s)`
+                          }
+                          className="cursor-pointer border border-line/40 bg-surface px-2 py-1 font-pixel text-[7px] text-title hover:bg-sky/35 disabled:opacity-40"
+                        >
+                          {isBusy ? "…" : row.attendanceSentCount > 0 ? "✉ RESEND" : "✉ SEND"}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {filteredRows.length > pageSize && (
+        <Pagination
+          page={paged.page}
+          total={paged.total}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(s) => {
+            setPageSize(s);
+            setPage(1);
+          }}
+        />
+      )}
+
+      <ConfirmModal
+        open={confirmOpen}
+        danger={false}
+        title="SEND ATTENDANCE CONFIRMATION"
+        confirmLabel={`SEND ${scopePreview.totalEmails} EMAIL${scopePreview.totalEmails === 1 ? "" : "S"}`}
+        message={
+          `Send ${scopePreview.totalEmails} attendance confirmation email${scopePreview.totalEmails === 1 ? "" : "s"} covering ${scopePreview.reachableResponses} registration${scopePreview.reachableResponses === 1 ? "" : "s"}?` +
+          (scopePreview.fromStudentId > 0
+            ? `\n\n• ${scopePreview.fromStudentId} email${scopePreview.fromStudentId === 1 ? "" : "s"} resolved automatically via Student ID.`
+            : "") +
+          (scopePreview.skippedNoEmail > 0
+            ? `\n• ${scopePreview.skippedNoEmail} registration${scopePreview.skippedNoEmail === 1 ? "" : "s"} have no email and will be skipped.`
+            : "") +
+          (data.replyToEmail
+            ? `\n• Student replies will go to: ${data.replyToEmail}`
+            : "\n• No global Reply-To email is configured yet (you can set one in Admin → Notifications).")
+        }
+        onConfirm={executeSend}
+        onCancel={() => setConfirmOpen(false)}
+      />
+    </div>
+  );
+}

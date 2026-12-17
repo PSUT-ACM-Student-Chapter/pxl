@@ -34,6 +34,7 @@ import {
   resolveChannels,
   sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
+  sanitizeReplyToEmail,
   sanitizeSocialLinks,
 } from "./notify-rules";
 import { SENDER_RATE_LIMIT } from "./reminder-messages";
@@ -64,6 +65,7 @@ export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
       categories: { ...base.categories, ...parsed.categories },
       discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
       socialLinks: sanitizeSocialLinks(parsed.socialLinks),
+      replyToEmail: sanitizeReplyToEmail(parsed.replyToEmail),
     };
   } catch {
     return base;
@@ -84,6 +86,7 @@ export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Prom
           categories: { ...base.categories, ...parsed.categories },
           discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
           socialLinks: sanitizeSocialLinks(parsed.socialLinks),
+          replyToEmail: sanitizeReplyToEmail(parsed.replyToEmail),
         };
       } catch {
         current = base;
@@ -100,6 +103,10 @@ export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Prom
         patch.socialLinks !== undefined
           ? sanitizeSocialLinks({ ...current.socialLinks, ...patch.socialLinks })
           : sanitizeSocialLinks(current.socialLinks),
+      replyToEmail:
+        patch.replyToEmail !== undefined
+          ? sanitizeReplyToEmail(patch.replyToEmail)
+          : (current.replyToEmail ?? null),
     };
     const serialized = JSON.stringify(next);
     await tx
@@ -347,6 +354,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       url: safeUrl,
       discordInviteUrl: global.discordInviteUrl ?? null,
       socialLinks: global.socialLinks,
+      replyTo: global.replyToEmail ?? null,
       forced: Boolean(input.forceEmail),
     }));
 

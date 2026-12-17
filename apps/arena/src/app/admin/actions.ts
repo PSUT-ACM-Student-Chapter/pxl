@@ -58,6 +58,7 @@ import {
   readNotifyOverrides,
   sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
+  sanitizeReplyToEmail,
   sanitizeSocialUrl,
 } from "@/lib/notify-rules";
 
@@ -1118,17 +1119,24 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
   if (rawLinkedin && !linkedin) return { error: "LinkedIn link must be a valid https:// URL." };
   if (rawWebsite && !website) return { error: "Website / Linktree link must be a valid https:// URL." };
 
+  const rawReplyTo = String(form.get("replyToEmail") ?? "").trim();
+  const replyToEmail = rawReplyTo ? sanitizeReplyToEmail(rawReplyTo) : null;
+  if (rawReplyTo && !replyToEmail) {
+    return { error: "Reply-To email must be a valid email address (e.g. acm@psut.edu.jo)." };
+  }
+
   await saveNotifyConfig({
     channels,
     categories,
     discordInviteUrl,
     socialLinks: { instagram, linkedin, website },
+    replyToEmail,
   });
   await logAdmin(
     admin,
     "notifications.config",
     null,
-    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"} socials=${[instagram && "ig", linkedin && "li", website && "web"].filter(Boolean).join(",") || "none"}`,
+    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"} replyTo=${replyToEmail ?? "none"} socials=${[instagram && "ig", linkedin && "li", website && "web"].filter(Boolean).join(",") || "none"}`,
   );
   done();
   return { ok: "Notification & social links saved." };
@@ -1244,6 +1252,7 @@ export async function sendTestEmailAction(): Promise<AdminState> {
     url: "/admin?section=notifications",
     discordInviteUrl: config.discordInviteUrl ?? null,
     socialLinks: config.socialLinks,
+    replyTo: config.replyToEmail ?? null,
   });
   await recordEmailStatus(res.ok ? null : res.error ?? "Email delivery failed.");
   done();

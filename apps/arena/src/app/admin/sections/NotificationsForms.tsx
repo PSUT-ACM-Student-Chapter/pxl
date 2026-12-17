@@ -96,6 +96,22 @@ export function NotifyConfigForm({ config }: { config: NotifyGlobalConfig }) {
         </p>
       </fieldset>
 
+      <fieldset className="space-y-2 border-2 border-ink/15 bg-surface p-3">
+        <legend className="px-1 font-pixel text-[8px] uppercase text-ink/75">EMAIL REPLY-TO ADDRESS (GLOBAL)</legend>
+        <input
+          key={config.replyToEmail ?? ""}
+          type="email"
+          name="replyToEmail"
+          defaultValue={config.replyToEmail ?? ""}
+          placeholder="acm@psut.edu.jo"
+          maxLength={160}
+          className="field"
+        />
+        <p className="text-xs text-ink/70">
+          When students reply to form attendance confirmations or Arena notification emails, their replies will be routed to this address.
+        </p>
+      </fieldset>
+
       <fieldset className="space-y-2.5 border-2 border-ink/15 bg-surface p-3">
         <legend className="px-1 font-pixel text-[8px] uppercase text-ink/75">CLUB SOCIAL MEDIA LINKS</legend>
         <div className="grid gap-2.5 sm:grid-cols-3">

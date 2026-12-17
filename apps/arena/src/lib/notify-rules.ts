@@ -147,6 +147,8 @@ export type NotifyGlobalConfig = {
   discordInviteUrl?: string | null;
   /** Optional club social links (Instagram, LinkedIn, Website) shown in emails & community prompts. */
   socialLinks?: ClubSocialLinks;
+  /** Optional Reply-To email address configured in admin settings for outbound emails. */
+  replyToEmail?: string | null;
 };
 
 export function defaultGlobalConfig(): NotifyGlobalConfig {
@@ -157,6 +159,7 @@ export function defaultGlobalConfig(): NotifyGlobalConfig {
     categories,
     discordInviteUrl: null,
     socialLinks: { instagram: null, linkedin: null, website: null },
+    replyToEmail: null,
   };
 }
 
@@ -316,6 +319,30 @@ export function sanitizeSocialLinks(raw: ClubSocialLinks | null | undefined): Cl
     linkedin: sanitizeSocialUrl(raw?.linkedin),
     website: sanitizeSocialUrl(raw?.website),
   };
+}
+
+const PRINTABLE_ASCII_RE = /^[\x21-\x7e]+$/;
+const UNSAFE_REPLY_TO_CHARS = /[\x00-\x1f\x7f\s,;"<>\\]/;
+const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const ALPHA_TLD_RE = /^[a-z]{2,}$/;
+
+/** Validate and normalize a Reply-To / outbound email address (ASCII-only, header-injection safe, non-.local). */
+export function sanitizeReplyToEmail(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim().toLowerCase();
+  if (!s || s.length > 160 || !PRINTABLE_ASCII_RE.test(s) || UNSAFE_REPLY_TO_CHARS.test(s)) return null;
+  const at = s.indexOf("@");
+  if (at <= 0 || s.indexOf("@", at + 1) !== -1) return null;
+  const local = s.slice(0, at);
+  const domain = s.slice(at + 1);
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return null;
+  const labels = domain.split(".");
+  if (labels.length < 2) return null;
+  for (const label of labels) {
+    if (!DOMAIN_LABEL_RE.test(label)) return null;
+  }
+  const tld = labels[labels.length - 1];
+  if (!ALPHA_TLD_RE.test(tld) || tld === "local") return null;
+  return s;
 }
 
 /** Categories that currently have active triggers wired up. */
