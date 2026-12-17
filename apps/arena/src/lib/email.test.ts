@@ -217,6 +217,7 @@ test("renderAttendanceEmail renders Confirm/Decline buttons, team notice, and re
   assert.ok(rendered.html.includes("&lt;2026&gt;"));
   assert.ok(rendered.text.includes("choice=confirmed"));
   assert.ok(rendered.text.includes("choice=declined"));
+  assert.ok(rendered.text.includes("without cancelling your teammates"));
 
   const prevKey = process.env.RESEND_API_KEY;
   const origFetch = globalThis.fetch;

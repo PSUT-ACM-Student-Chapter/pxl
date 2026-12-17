@@ -3740,7 +3740,7 @@ export async function submitAttendanceConfirmationAction(input: {
   }
 
   const [formRow] = await db
-    .select({ id: forms.id, slug: forms.slug })
+    .select({ id: forms.id, slug: forms.slug, schema: forms.schema })
     .from(forms)
     .where(and(eq(forms.id, verified.formId), isNull(forms.deletedAt)))
     .limit(1);
@@ -3753,7 +3753,11 @@ export async function submitAttendanceConfirmationAction(input: {
       id: formResponses.id,
       userId: formResponses.userId,
       respondentEmail: formResponses.respondentEmail,
+      partySize: formResponses.partySize,
+      answers: formResponses.answers,
       attendanceStatus: formResponses.attendanceStatus,
+      attendanceDeclineScope: formResponses.attendanceDeclineScope,
+      attendanceActorEmail: formResponses.attendanceActorEmail,
     })
     .from(formResponses)
     .where(and(eq(formResponses.id, verified.responseId), eq(formResponses.formId, formRow.id)))
@@ -3771,20 +3775,31 @@ export async function submitAttendanceConfirmationAction(input: {
     existing.respondentEmail ?? verified.email,
   );
 
-  const requestedScope = isAttendanceDeclineScope(input.declineScope) ? input.declineScope : null;
+  const teamFieldMap = detectFormTeamFieldMap(formRow.schema);
+  const rawTeamName = teamFieldMap.teamNameFieldId ? existing.answers[teamFieldMap.teamNameFieldId] : undefined;
+  const hasTeamName = typeof rawTeamName === "string" && rawTeamName.trim().length > 0;
+  const isTeam = existing.partySize > 1 || targetIds.length > 1 || hasTeamName;
+
+  const requestedScope = isTeam && isAttendanceDeclineScope(input.declineScope) ? input.declineScope : null;
   let nextStatus: AttendanceStatus;
   let nextDeclineScope: AttendanceDeclineScope | null;
 
   if (input.decision === "confirmed") {
     nextStatus = "confirmed";
-    nextDeclineScope = null;
+    // Preserve an existing individual member's absence when a *different* teammate confirms the team.
+    const anotherTeammateMarkedOut =
+      isTeam &&
+      existing.attendanceDeclineScope === "member" &&
+      Boolean(existing.attendanceActorEmail) &&
+      existing.attendanceActorEmail?.toLowerCase() !== verified.email.toLowerCase();
+    nextDeclineScope = anotherTeammateMarkedOut ? "member" : null;
   } else if (requestedScope === "member") {
     // Only this student can't attend — keep the team confirmed (if already confirmed) or pending so teammates can still attend.
     nextStatus = existing.attendanceStatus === "confirmed" ? "confirmed" : "pending";
     nextDeclineScope = "member";
   } else {
     nextStatus = "declined";
-    nextDeclineScope = requestedScope;
+    nextDeclineScope = isTeam ? (requestedScope ?? "team") : null;
   }
 
   await db

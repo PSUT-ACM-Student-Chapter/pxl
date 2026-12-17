@@ -1283,6 +1283,7 @@ export type ExportableResponseRow = {
   assignedTeam?: string | null;
   assignedTeammates?: string | null;
   attendanceStatus?: string | null;
+  attendanceDeclineScope?: string | null;
   attendanceNote?: string | null;
 };
 
@@ -1293,7 +1294,7 @@ export function buildResponsesExport(
   delimiter: "," | "\t" = ",",
 ): string {
   const hasAssignedTeams = rows.some((r) => Boolean(r.assignedTeam));
-  const hasAttendance = rows.some((r) => Boolean(r.attendanceStatus));
+  const hasAttendance = rows.some((r) => Boolean(r.attendanceStatus || r.attendanceDeclineScope));
   const header = [
     "Submitted At",
     "Handle",
@@ -1305,13 +1306,16 @@ export function buildResponsesExport(
   ];
   const lines = [header.map((h) => escapeSpreadsheetCell(h, delimiter)).join(delimiter)];
   for (const r of rows) {
+    const baseStatus = r.attendanceStatus ?? "not_sent";
+    const formattedStatus =
+      r.attendanceDeclineScope === "member" ? `${baseStatus} (1 member out)` : baseStatus;
     const cells = [
       r.submittedAt,
       r.accountHandle ?? "",
       r.accountName ?? "",
       r.accountEmail ?? "",
       ...(hasAssignedTeams ? [r.assignedTeam ?? "", r.assignedTeammates ?? ""] : []),
-      ...(hasAttendance ? [r.attendanceStatus ?? "not_sent", r.attendanceNote ?? ""] : []),
+      ...(hasAttendance ? [formattedStatus, r.attendanceNote ?? ""] : []),
       ...questions.map((q) => formatAnswerValue(r.answers[q.id])),
     ];
     lines.push(cells.map((c) => escapeSpreadsheetCell(c, delimiter)).join(delimiter));

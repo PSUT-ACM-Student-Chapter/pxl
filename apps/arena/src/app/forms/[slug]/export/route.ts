@@ -42,6 +42,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
       assignedTeam: null as string | null,
       assignedTeammates: null as string | null,
       attendanceStatus: r.attendanceStatus,
+      attendanceDeclineScope: r.attendanceDeclineScope,
       attendanceNote: r.attendanceNote,
     })),
     formedTeams,
@@ -58,6 +59,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
         .map((m) => `${m.name}${m.studentId ? ` (${m.studentId})` : ""}`)
         .join(", "),
       attendanceStatus: lead?.attendanceStatus ?? null,
+      attendanceDeclineScope: lead?.attendanceDeclineScope ?? null,
       attendanceNote: lead?.attendanceNote ?? null,
     }),
   );

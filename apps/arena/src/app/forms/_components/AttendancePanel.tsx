@@ -46,7 +46,7 @@ export type AttendanceWorkspaceData = {
 };
 
 type ScopeOption = "not_sent" | "pending" | "all" | "selected";
-type StatusFilter = "all" | "confirmed" | "pending" | "declined" | "not_sent" | "no_email";
+type StatusFilter = "all" | "confirmed" | "pending" | "declined" | "member_out" | "not_sent" | "no_email";
 
 export function AttendancePanel({
   formId,
@@ -83,6 +83,10 @@ export function AttendancePanel({
 
   const stats = useMemo(() => computeAttendanceStats(data.rows), [data.rows]);
   const noEmailCount = useMemo(() => data.rows.filter((r) => r.recipients.length === 0).length, [data.rows]);
+  const memberOutCount = useMemo(
+    () => data.rows.filter((r) => r.attendanceDeclineScope === "member").length,
+    [data.rows],
+  );
 
   // Compute live preview of the currently selected send scope (fast O(N) pass)
   const scopePreview = useMemo(() => {
@@ -128,6 +132,7 @@ export function AttendancePanel({
         r.attendanceActorName,
         r.attendanceActorEmail,
         r.attendanceNote,
+        r.attendanceDeclineScope === "member" ? "1 member out" : null,
         ...r.recipients.flatMap((rec) => [rec.email, rec.name, rec.studentId]),
         ...r.unresolvedStudentIds,
       ]
@@ -145,6 +150,7 @@ export function AttendancePanel({
       if (filter === "confirmed" && r.attendanceStatus !== "confirmed") return false;
       if (filter === "declined" && r.attendanceStatus !== "declined") return false;
       if (filter === "pending" && r.attendanceStatus !== "pending") return false;
+      if (filter === "member_out" && r.attendanceDeclineScope !== "member") return false;
       if (filter === "not_sent" && r.attendanceStatus !== null) return false;
       if (filter === "no_email" && r.recipients.length > 0) return false;
       if (qLower) {
@@ -481,6 +487,7 @@ export function AttendancePanel({
               ["confirmed", `✓ Confirmed (${stats.confirmed})`],
               ["pending", `⏳ Pending (${stats.pending})`],
               ["declined", `✕ Declined (${stats.declined})`],
+              ...(memberOutCount > 0 ? ([["member_out", `⚠ 1 member out (${memberOutCount})`]] as const) : []),
               ["not_sent", `Not sent (${stats.notSent})`],
               ...(noEmailCount > 0 ? ([["no_email", `⚠ No email (${noEmailCount})`]] as const) : []),
             ] as const
@@ -656,9 +663,17 @@ export function AttendancePanel({
                       <div className="inline-flex flex-wrap justify-end gap-1">
                         <button
                           type="button"
-                          disabled={data.readOnly || isBusy || row.attendanceStatus === "confirmed"}
+                          disabled={
+                            data.readOnly ||
+                            isBusy ||
+                            (row.attendanceStatus === "confirmed" && row.attendanceDeclineScope !== "member")
+                          }
                           onClick={() => handleSetStatus(row, "confirmed")}
-                          title="Mark as Confirmed"
+                          title={
+                            row.attendanceStatus === "confirmed" && row.attendanceDeclineScope === "member"
+                              ? "Mark whole team confirmed (clears 1 member out flag)"
+                              : "Mark as Confirmed"
+                          }
                           aria-label={`Mark ${row.displayLabel} as confirmed`}
                           className="cursor-pointer border border-line/40 bg-phosphor/20 px-1.5 py-1 text-[11px] font-bold text-ink hover:bg-phosphor hover:text-console disabled:opacity-40"
                         >

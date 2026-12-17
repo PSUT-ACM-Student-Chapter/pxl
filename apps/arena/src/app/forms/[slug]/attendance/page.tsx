@@ -133,12 +133,14 @@ export default async function FormAttendancePage({
               </div>
               <div className="text-xs text-ink/75 sm:text-right">
                 <p>Responding as</p>
-                <p className="font-mono font-medium text-ink">{verified.name ? `${verified.name} (${verified.email})` : verified.email}</p>
+                <p className="break-all font-mono font-medium text-ink">
+                  {verified.name ? `${verified.name} (${verified.email})` : verified.email}
+                </p>
               </div>
             </div>
             {isTeam && (
               <p className="mt-2.5 border-t border-line/20 pt-2 text-xs text-ink/80">
-                <strong>One person is enough:</strong> confirming or declining here updates attendance for your whole team. Any teammate can revisit their email link anytime if plans change.
+                <strong>One person is enough:</strong> confirming here confirms attendance for your whole team. If only you can&apos;t make it, you can let organizers know without cancelling your teammates — and anyone on the team can revisit their link anytime.
               </p>
             )}
           </div>
@@ -146,6 +148,7 @@ export default async function FormAttendancePage({
           {/* Interactive Confirm / Decline / Change Flow */}
           <AttendanceConfirmClient
             token={token!}
+            viewerEmail={verified.email}
             formSlug={form.slug}
             formTitle={form.title}
             teamName={teamName}

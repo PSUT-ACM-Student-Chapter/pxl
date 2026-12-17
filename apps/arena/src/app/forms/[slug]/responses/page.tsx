@@ -130,6 +130,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     userKind: string | null;
     answers: typeof responses[number]["answers"];
     attendanceStatus: AttendanceStatus | null;
+    attendanceDeclineScope: "team" | "member" | null;
     attendanceNote: string | null;
     lockedTeam?: LockedTeamBadgeMeta;
   }> = responses.map((r) => ({
@@ -149,6 +150,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     userKind: r.userKind,
     answers: r.answers,
     attendanceStatus: r.attendanceStatus,
+    attendanceDeclineScope: r.attendanceDeclineScope ?? null,
     attendanceNote: r.attendanceNote,
   }));
 
@@ -174,6 +176,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       userKind: lead?.userKind ?? null,
       answers,
       attendanceStatus: lead?.attendanceStatus ?? null,
+      attendanceDeclineScope: lead?.attendanceDeclineScope ?? null,
       attendanceNote: lead?.attendanceNote ?? null,
       lockedTeam: meta,
     }),

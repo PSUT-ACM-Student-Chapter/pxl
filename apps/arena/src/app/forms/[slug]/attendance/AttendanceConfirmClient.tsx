@@ -7,6 +7,7 @@ import { submitAttendanceConfirmationAction } from "../../actions";
 
 type Props = {
   token: string;
+  viewerEmail: string;
   formSlug: string;
   formTitle: string;
   teamName: string | null;
@@ -23,6 +24,7 @@ type Props = {
 
 export function AttendanceConfirmClient({
   token,
+  viewerEmail,
   formSlug,
   formTitle,
   teamName,
@@ -46,10 +48,8 @@ export function AttendanceConfirmClient({
   const [selectedChoice, setSelectedChoice] = useState<AttendanceDecision>(
     initialChoice ?? (initialStatus === "declined" ? "declined" : "confirmed"),
   );
-  // On team registrations, require an explicit choice between "Only I can't attend" vs "Whole team won't attend"
-  const [selectedDeclineScope, setSelectedDeclineScope] = useState<AttendanceDeclineScope | null>(
-    () => (initialChoice === "declined" ? null : initialDeclineScope),
-  );
+  // On team registrations, always require an explicit tap on "Only I can't attend" vs "Whole team won't attend"
+  const [selectedDeclineScope, setSelectedDeclineScope] = useState<AttendanceDeclineScope | null>(null);
   const [editing, setEditing] = useState<boolean>(
     () =>
       initialStatus === null ||
@@ -60,6 +60,7 @@ export function AttendanceConfirmClient({
   const [pending, startTransition] = useTransition();
 
   const hasSavedState = status === "confirmed" || status === "declined" || declineScope === "member";
+  const isViewerActor = Boolean(actorEmail && actorEmail.toLowerCase() === viewerEmail.toLowerCase());
   const whoLabel = actorName
     ? actorEmail && !actorName.includes(actorEmail)
       ? `${actorName} (${actorEmail})`
@@ -72,7 +73,7 @@ export function AttendanceConfirmClient({
     if (needsDeclineScope) return;
     setFeedback(null);
     const scopeToSend: AttendanceDeclineScope | null =
-      selectedChoice === "declined" ? (isTeam ? selectedDeclineScope : "team") : null;
+      selectedChoice === "declined" && isTeam ? selectedDeclineScope : null;
 
     startTransition(async () => {
       try {
@@ -95,7 +96,7 @@ export function AttendanceConfirmClient({
         setNote(res.note ?? "");
         setEditing(false);
 
-        if (res.declineScope === "member") {
+        if (res.declineScope === "member" && selectedChoice === "declined") {
           setFeedback({
             kind: "ok",
             text: "Got it — organizers have been notified that you personally can't attend, while your teammates can still attend or confirm.",
@@ -143,8 +144,10 @@ export function AttendanceConfirmClient({
                   </span>
                   <span className="text-sm font-semibold text-title">
                     {status === "confirmed"
-                      ? "Your team is still confirmed, with 1 member unable to attend"
-                      : "You marked that only you can't attend — teammates can still confirm"}
+                      ? "Your team is confirmed, with 1 member unable to attend"
+                      : isViewerActor
+                        ? "You marked that only you can't attend — teammates can still confirm"
+                        : "1 team member marked that they can't attend — teammates can still confirm"}
                   </span>
                 </>
               ) : (

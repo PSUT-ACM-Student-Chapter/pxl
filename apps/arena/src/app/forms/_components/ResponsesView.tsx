@@ -49,6 +49,7 @@ export type SerializedResponse = {
   userKind?: string | null;
   answers: FormAnswers;
   attendanceStatus?: AttendanceStatus | null;
+  attendanceDeclineScope?: "team" | "member" | null;
   attendanceNote?: string | null;
   lockedTeam?: LockedTeamBadgeMeta;
 };
@@ -339,6 +340,7 @@ export function ResponsesView({
           accountEmail: r.accountEmail,
           answers: r.answers,
           attendanceStatus: r.attendanceStatus ?? null,
+          attendanceDeclineScope: r.attendanceDeclineScope ?? null,
           attendanceNote: r.attendanceNote ?? null,
         })),
         ",",
@@ -1533,9 +1535,16 @@ export function ResponsesView({
                                   {(() => {
                                     const badge = attendanceStatusBadge(r.attendanceStatus);
                                     return (
-                                      <span className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${badge.cls}`}>
-                                        {r.attendanceStatus ? badge.label : "—"}
-                                      </span>
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        <span className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${badge.cls}`}>
+                                          {r.attendanceStatus ? badge.label : "—"}
+                                        </span>
+                                        {r.attendanceDeclineScope === "member" && (
+                                          <span className="inline-block bg-amber px-1.5 py-0.5 font-pixel text-[7px] uppercase text-console">
+                                            ⚠ 1 MEMBER OUT
+                                          </span>
+                                        )}
+                                      </div>
                                     );
                                   })()}
                                 </td>

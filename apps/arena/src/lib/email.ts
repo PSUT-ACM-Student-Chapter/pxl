@@ -367,7 +367,9 @@ export function renderAttendanceEmail(input: AttendanceEmailInput): {
     `YES, ${input.isTeam ? "WE'RE ATTENDING" : "I'M ATTENDING"}: ${confirmHref}`,
     `CAN'T ATTEND: ${declineHref}`,
     "",
-    "Clicking a link opens PXL Arena to confirm your choice, and you can reopen it anytime if your plans change.",
+    input.isTeam
+      ? "Clicking a link opens PXL Arena to confirm. If only you can't make it, you can let us know there without cancelling your teammates — and you can change your answer anytime."
+      : "Clicking a link opens PXL Arena to confirm your choice, and you can reopen it anytime if your plans change.",
     ...(replyTo ? [`Questions? Reply to this email (${replyTo}).`] : []),
     "",
     discordCalloutText,
