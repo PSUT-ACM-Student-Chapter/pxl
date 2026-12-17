@@ -43,13 +43,27 @@ import {
   ensureIcpcContestModeSession,
 } from "./ide-contest";
 import { normalizeIdeRestrictions } from "./ide-contest-rules";
+import {
+  parseRunnerInviteConfig,
+  runnerInviteKvKey,
+  type IcpcRunnerInviteConfig,
+} from "./icpc-runner-invite";
+import { UUID_RE } from "./icpc-runner-utils";
 import { getKv, setKv } from "./kv";
 
 const scryptAsync = promisify(scryptCb);
 
 export const ICPC_TAG = "icpc";
 export const ICPC_TEAM_COOKIE = "pxl_icpc_team";
-export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export { UUID_RE };
+
+/** Cached runner invite config (invalidated immediately by invalidateIcpcCache()). */
+export const getCachedRunnerInviteConfig = cached(
+  async (contestId: string): Promise<IcpcRunnerInviteConfig | null> =>
+    parseRunnerInviteConfig(await getKv(runnerInviteKvKey(contestId))),
+  ["icpc-runner-invite"],
+  { revalidate: 30, tags: [ICPC_TAG] },
+);
 
 const TEAM_COOKIE_TTL_SEC = 12 * 3600;
 // Grace window after endsAt so forgetting to click "Ended" never permanently stalls crons or locks students out.
@@ -172,7 +186,10 @@ export async function saveIcpcRolePolicy(
 }
 
 export async function hasAnyIcpcPermission(
-  user: User | null | undefined,
+  user:
+    | Pick<User, "id" | "email" | "cfHandle" | "kind" | "batch" | "isAdmin" | "isDeveloper" | "isCommittee">
+    | null
+    | undefined,
   capabilities: readonly ArenaCapability[],
   contestId?: string,
 ): Promise<boolean> {
@@ -195,6 +212,46 @@ export async function hasIcpcPermission(
   contestId?: string,
 ): Promise<boolean> {
   return hasAnyIcpcPermission(user, [capability], contestId);
+}
+
+/**
+ * Single-pass balloon & QR permission resolver (avoids redundant policyForUser /
+ * icpcStaff / rolePolicy DB queries on high-frequency polling routes).
+ */
+export async function getIcpcBalloonPermissions(
+  user: User | null | undefined,
+  contestId: string,
+): Promise<{
+  canRun: boolean;
+  canManageBalloons: boolean;
+  canManageContest: boolean;
+  canManageQr: boolean;
+}> {
+  if (!user) {
+    return { canRun: false, canManageBalloons: false, canManageContest: false, canManageQr: false };
+  }
+  const policy = await policyForUser(user);
+  let canRun = policy.can("icpc.balloons.run");
+  let canManageBalloons = policy.can("icpc.balloons.manage");
+  let canManageContest = policy.can("icpc.manage");
+
+  if (!canRun || !canManageBalloons || !canManageContest) {
+    const staffRoles = await getUserContestStaffRoles(contestId, user.id);
+    if (staffRoles.length > 0) {
+      const rolePolicy = await getIcpcRolePolicy(contestId);
+      const granted = resolveStaffCapabilities(staffRoles, rolePolicy);
+      canRun = canRun || granted.has("icpc.balloons.run");
+      canManageBalloons = canManageBalloons || granted.has("icpc.balloons.manage");
+      canManageContest = canManageContest || granted.has("icpc.manage");
+    }
+  }
+
+  return {
+    canRun,
+    canManageBalloons,
+    canManageContest,
+    canManageQr: canManageBalloons || canManageContest,
+  };
 }
 
 // ---------------------------------------------------------------------------

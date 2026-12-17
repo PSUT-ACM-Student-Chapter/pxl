@@ -21,7 +21,11 @@ import {
   parseJudgeInviteConfig,
   toJudgeInviteAdminView,
 } from "@/lib/icpc-judge-invite";
-import { parseRunnerInviteConfig, runnerInviteKvKey } from "@/lib/icpc-runner-invite";
+import {
+  parseRunnerInviteConfig,
+  prepareRunnerInviteForViewer,
+  runnerInviteKvKey,
+} from "@/lib/icpc-runner-invite";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
 import { getContestLockdown } from "@/lib/contest-lockdown";
@@ -366,6 +370,14 @@ export default async function IcpcAdminStudioPage({
 
   const origin = (await baseUrl()).replace(/\/+$/, "");
   const canGrantDomjudge = !isTestUser(user) && (policy.can("judge.access") || policy.can("policy.manage"));
+  const { runnerInvite: initialRunnerInvite, runnerShareRef: initialRunnerShareRef } =
+    prepareRunnerInviteForViewer(
+      contest.id,
+      parseRunnerInviteConfig(rawRunnerInvite),
+      user.id,
+      { canManage: true, canRun: false },
+      serverNowMs,
+    );
 
   return (
     <AdminContestStudio
@@ -460,7 +472,8 @@ export default async function IcpcAdminStudioPage({
       initialExportPolicy={exportPolicy}
       initialStaff={staffWithPush}
       initialRolePolicy={rolePolicy}
-      initialRunnerInvite={parseRunnerInviteConfig(rawRunnerInvite)}
+      initialRunnerInvite={initialRunnerInvite}
+      initialRunnerShareRef={initialRunnerShareRef}
       initialJudgeInvite={toJudgeInviteAdminView(parseJudgeInviteConfig(rawJudgeInvite))}
       initialJudgeRequests={judgeRequests}
       pastJudgeContests={pastJudgeContestRows.map((c) => ({

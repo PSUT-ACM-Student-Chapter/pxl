@@ -12,23 +12,27 @@ import {
 } from "@/lib/icpc";
 import { logIcpcAudit } from "@/lib/icpc-control-plane";
 import {
+  buildRunnerJoinPath,
+  isPlausibleRunnerShareRef,
   parseRunnerInviteConfig,
   runnerInviteKvKey,
   verifyRunnerInviteCode,
 } from "@/lib/icpc-runner-invite";
 import { getKv } from "@/lib/kv";
+import { resolveVerifiedRunnerSharer } from "./sharer";
 
 export async function acceptRunnerInviteAction(formData: FormData): Promise<void> {
   const slug = String(formData.get("slug") ?? "").trim();
   const code = String(formData.get("code") ?? "").trim();
   const lab = String(formData.get("lab") ?? "").trim().slice(0, 64);
+  const rawRef = String(formData.get("ref") ?? "").trim();
+  const ref = isPlausibleRunnerShareRef(rawRef) ? rawRef : "";
 
   const user = await currentUser();
   if (!user) {
-    const params = new URLSearchParams();
-    if (code) params.set("code", code);
-    if (lab) params.set("lab", lab);
-    const nextPath = `/icpc/${encodeURIComponent(slug)}/join-runner${params.toString() ? `?${params.toString()}` : ""}`;
+    const nextPath = code
+      ? buildRunnerJoinPath(slug, code, lab || null, ref || null)
+      : `/icpc/${encodeURIComponent(slug)}/join-runner`;
     redirect(`/login?next=${encodeURIComponent(nextPath)}`);
   }
 
@@ -60,6 +64,10 @@ export async function acceptRunnerInviteAction(formData: FormData): Promise<void
     }
   }
 
+  const verifiedSharer = ref
+    ? await resolveVerifiedRunnerSharer(contest.id, ref, user.id, config)
+    : null;
+
   // Insert balloon_runner without touching or downgrading any existing admin/judge roles.
   const inserted = await db
     .insert(icpcStaff)
@@ -67,7 +75,7 @@ export async function acceptRunnerInviteAction(formData: FormData): Promise<void
       contestId: contest.id,
       userId: user.id,
       role: "balloon_runner",
-      assignedBy: config?.createdBy ?? null,
+      assignedBy: verifiedSharer?.id ?? config?.createdBy ?? null,
     })
     .onConflictDoNothing()
     .returning({ userId: icpcStaff.userId });
@@ -80,13 +88,17 @@ export async function acceptRunnerInviteAction(formData: FormData): Promise<void
       action: "staff_assign",
       targetType: "staff",
       targetId: user.id,
-      summary: `${user.name || user.email} joined as Balloon Runner via volunteer QR invite.`,
+      summary: verifiedSharer
+        ? `${user.name || user.email} joined as Balloon Runner via QR shared by ${verifiedSharer.auditName}.`
+        : `${user.name || user.email} joined as Balloon Runner via volunteer QR invite.`,
       details: {
         userId: user.id,
         email: user.email,
         role: "balloon_runner",
         via: "runner_qr_invite",
         lab: lab || null,
+        sharedByUserId: verifiedSharer?.id ?? null,
+        sharedByName: verifiedSharer?.auditName ?? null,
       },
     });
   }

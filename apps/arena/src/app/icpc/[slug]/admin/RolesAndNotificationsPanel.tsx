@@ -97,7 +97,9 @@ export function RolesAndNotificationsPanel({
   serverNowMs,
   labs = [],
   initialRunnerInvite = null,
+  runnerShareRef = null,
   onRunnerInviteChange,
+  isFrozen = false,
   initialJudgeInvite = null,
   onJudgeInviteChange,
   initialJudgeRequests = { pending: [], activeLabPasses: [], activeDomjudgeGrants: [] },
@@ -125,7 +127,13 @@ export function RolesAndNotificationsPanel({
   serverNowMs: number;
   labs?: string[];
   initialRunnerInvite?: IcpcRunnerInviteConfig | null;
-  onRunnerInviteChange?: (next: IcpcRunnerInviteConfig) => void;
+  runnerShareRef?: string | null;
+  onRunnerInviteChange?: (
+    next: IcpcRunnerInviteConfig | null,
+    nextServerNowMs?: number,
+    nextShareRefToken?: string | null,
+  ) => void;
+  isFrozen?: boolean;
   initialJudgeInvite?: IcpcJudgeInviteAdminView | null;
   onJudgeInviteChange?: (next: IcpcJudgeInviteAdminView) => void;
   initialJudgeRequests?: {
@@ -569,8 +577,12 @@ export function RolesAndNotificationsPanel({
         contestTitle={contestTitle}
         baseUrl={baseUrl}
         labs={labs}
-        initialInvite={initialRunnerInvite}
+        invite={initialRunnerInvite}
+        shareRefToken={runnerShareRef}
         onInviteChange={onRunnerInviteChange}
+        canManage={true}
+        serverNowMs={serverNowMs}
+        isFrozen={isFrozen}
       />
 
       {/* 2. Assign Staff & Roster */}
