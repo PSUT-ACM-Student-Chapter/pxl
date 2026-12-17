@@ -7,6 +7,7 @@ import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, invalidateIcpcCache } from "@/lib/icpc";
 import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { getDomjudgeClient } from "@/lib/icpc-client";
+import { invalidateContestScoreboardCache } from "@/lib/icpc-control-plane";
 import { getKv, setKv } from "@/lib/kv";
 
 export async function toggleScoreboardFreezeAction(
@@ -23,14 +24,16 @@ export async function toggleScoreboardFreezeAction(
     return { ok: false, error: "Permission denied." };
   }
 
+  const now = new Date();
+  const nowIso = now.toISOString();
   const currentPolicy = parseBlindHourPolicy(await getKv(blindHourKvKey(contest.id)));
-  const approvedAt = freeze ? null : new Date().toISOString();
+  const approvedAt = freeze ? null : nowIso;
   const approvedBy = freeze ? null : user.name || user.email;
 
   await Promise.all([
     db
       .update(icpcContests)
-      .set({ isFrozen: freeze, updatedAt: new Date() })
+      .set({ isFrozen: freeze, updatedAt: now })
       .where(eq(icpcContests.id, contest.id)),
     setKv(
       blindHourKvKey(contest.id),
@@ -38,6 +41,7 @@ export async function toggleScoreboardFreezeAction(
         ...currentPolicy,
         unfreezeApprovedAt: approvedAt,
         unfreezeApprovedBy: approvedBy,
+        manualFrozenAt: freeze ? (currentPolicy.manualFrozenAt ?? nowIso) : null,
       }),
     ),
   ]);
@@ -55,6 +59,7 @@ export async function toggleScoreboardFreezeAction(
   }
 
   invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
   revalidatePath(`/icpc/${slug}/scoreboard`);
   revalidatePath(`/icpc/${slug}/admin`);
   revalidatePath(`/icpc/${slug}`);
@@ -91,6 +96,8 @@ export async function setBlindHourApprovalSettingAction(
     }),
   );
 
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
   revalidatePath(`/icpc/${slug}/scoreboard`);
   revalidatePath(`/icpc/${slug}/admin`);
   return {

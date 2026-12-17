@@ -2,12 +2,8 @@ import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
-import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
-import {
-  getEffectiveContestState,
-  invalidateContestDomjudgeCaches,
-  invalidateContestScoreboardCache,
-} from "@/lib/icpc-control-plane";
+import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { resolveEffectiveVerdict } from "@/lib/icpc-rules";
@@ -15,7 +11,10 @@ import { notifyIcpcJudgesNewSubmissionReview } from "@/lib/icpc-staff-notify";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
-const lastSubmitByTeam = new Map<string, number>();
+const globalForSubmitCooldown = globalThis as typeof globalThis & {
+  __pxlIcpcLastSubmitByTeam?: Map<string, number>;
+};
+const lastSubmitByTeam = (globalForSubmitCooldown.__pxlIcpcLastSubmitByTeam ??= new Map<string, number>());
 
 const LANG_MAP: Record<string, { domjudgeLang: string; ext: string }> = {
   cpp: { domjudgeLang: "cpp", ext: "cpp" },
@@ -157,8 +156,9 @@ export async function POST(
   if (contest.blockPostAcSubmissions && !actor.isStaff && !upsolvingActive) {
     try {
       const allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
-      const teamProbSubIds = allSubs
-        .filter((s) => s.team_id === actor.domjudgeTeamId && s.problem_id === problem.domjudgeProblemId)
+      const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId) ?? [];
+      const teamProbSubIds = teamSubs
+        .filter((s) => s.problem_id === problem.domjudgeProblemId)
         .map((s) => s.id);
       let alreadyAc = false;
       if (teamProbSubIds.length > 0) {
@@ -210,8 +210,8 @@ export async function POST(
       teamId: actor.domjudgeTeamId,
     });
 
-    invalidateContestDomjudgeCaches(contest.domjudgeContestId);
-    invalidateContestScoreboardCache(contest.id);
+    // `dj.submitSolution` already soft-expires only `submissions` without breaking singleflight
+    // coalescing or nuking judgements/clarifications/scoreboard caches under burst load.
 
     if (contest.judgingMode === "auto_manual") {
       void notifyIcpcJudgesNewSubmissionReview({

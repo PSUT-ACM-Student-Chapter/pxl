@@ -1,26 +1,96 @@
 import { randomInt } from "node:crypto";
-import { count, eq, gte, lt, sql } from "drizzle-orm";
+import { and, count, eq, gt, gte, lt, lte, or, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { db, publicRuns } from "@/db";
+import { db, icpcContests, icpcTeamMembers, icpcTeams, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
+import { isIcpcContestPriorityActive, verifyTeamSessionToken } from "@/lib/icpc";
+import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
 import { LIMITS } from "@/lib/ide";
+import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
 import { runBody, timedRun } from "@/lib/ide-runner";
-import { isIcpcContestPriorityActive } from "@/lib/icpc";
 import { dayKey } from "@/lib/scoring";
 
 // POST /api/ide/public-run — the public online IDE (ide.psutacm.com, its own
 // repo pxl-ide) runs code here, on the Arena's runner, without a login:
 // { language, code, inputs: [{ input, expected? }] }. Only allowed origins can
 // call it (CORS), but scripts can fake an Origin, so each network also gets
-// LIMITS.publicRunsPerHour runs an hour (plus a global hourly cap). Each run is
-// recorded anonymously (a daily hash of the network address, never the address)
-// so admins can watch the usage in /admin → IDE.
+// LIMITS.publicRunsPerHour runs an hour (plus a global hourly cap).
+// During a live ICPC contest, authenticated contestants (team Bearer token or
+// Arena IDE token verified as active in a running contest) are rate-limited per
+// team/user rather than by shared campus NAT IP so 150+ lab PCs never starve each other.
 
 export const maxDuration = 60;
-const GLOBAL_PUBLIC_RUNS_PER_HOUR = 1200;
+const GLOBAL_PUBLIC_RUNS_PER_HOUR = Math.max(
+  100,
+  Number(process.env.IDE_PUBLIC_RUN_GLOBAL_CAP) || 1200,
+);
 const CONTEST_PRIORITY_GLOBAL_CAP = 480;
 const CONTEST_PRIORITY_NETWORK_CAP = 100;
+const CONTEST_TEAM_RUNS_PER_HOUR = Math.max(
+  20,
+  Number(process.env.IDE_CONTEST_TEAM_RUNS_PER_HOUR) || 90,
+);
+const CONTEST_GLOBAL_RUNS_PER_HOUR = Math.max(
+  500,
+  Number(process.env.IDE_CONTEST_GLOBAL_RUNS_PER_HOUR) || 3600,
+);
+
+const ACTIVE_CONTESTANT_TTL_MS = 5_000;
+const CONTEST_WARMUP_GRACE_MS = 15 * 60_000;
+const activeContestantCache = getGlobalTtlCache<boolean>("icpc:public-run-contestant", 2_000);
+
+async function isActiveRunningTeam(contestId: string, teamId: string): Promise<boolean> {
+  const key = `team:${contestId}:${teamId}:g${getIcpcCacheGen()}`;
+  return activeContestantCache.getOrLoad(key, ACTIVE_CONTESTANT_TTL_MS, async () => {
+    const now = new Date();
+    const warmupCutoff = new Date(now.getTime() + CONTEST_WARMUP_GRACE_MS);
+    const [row] = await db
+      .select({ id: icpcTeams.id })
+      .from(icpcTeams)
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(
+        and(
+          eq(icpcTeams.id, teamId),
+          eq(icpcTeams.contestId, contestId),
+          eq(icpcTeams.isDisqualified, false),
+          or(
+            eq(icpcContests.status, "running"),
+            and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, warmupCutoff)),
+          ),
+          gt(icpcContests.endsAt, now),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
+  });
+}
+
+async function isActiveRunningUser(userId: string): Promise<boolean> {
+  const key = `user:${userId}:g${getIcpcCacheGen()}`;
+  return activeContestantCache.getOrLoad(key, ACTIVE_CONTESTANT_TTL_MS, async () => {
+    const now = new Date();
+    const warmupCutoff = new Date(now.getTime() + CONTEST_WARMUP_GRACE_MS);
+    const [row] = await db
+      .select({ id: icpcTeams.id })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(
+        and(
+          eq(icpcTeamMembers.userId, userId),
+          eq(icpcTeams.isDisqualified, false),
+          or(
+            eq(icpcContests.status, "running"),
+            and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, warmupCutoff)),
+          ),
+          gt(icpcContests.endsAt, now),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
+  });
+}
 
 const body = runBody(LIMITS.tests);
 
@@ -46,7 +116,24 @@ export async function POST(request: Request) {
     "unknown"
   ).trim();
   const today = dayKey(new Date());
-  const visitor = hmac(`public-ide:${today}:${ip}`);
+
+  const bearer = extractBearerToken(request);
+  const teamSession = bearer ? verifyTeamSessionToken(bearer) : null;
+  let visitor = hmac(`public-ide:${today}:${ip}`);
+  let authenticatedContestant = false;
+
+  if (teamSession) {
+    if (await isActiveRunningTeam(teamSession.contestId, teamSession.teamId).catch(() => false)) {
+      visitor = hmac(`icpc-team-run:${today}:${teamSession.contestId}:${teamSession.teamId}`);
+      authenticatedContestant = true;
+    }
+  } else if (bearer) {
+    const ideUser = await verifyIdeToken(bearer).catch(() => null);
+    if (ideUser?.id && (await isActiveRunningUser(ideUser.id).catch(() => false))) {
+      visitor = hmac(`icpc-user-run:${today}:${ideUser.id}`);
+      authenticatedContestant = true;
+    }
+  }
 
   const [priorityActive, [{ mine, total }]] = await Promise.all([
     isIcpcContestPriorityActive().catch(() => false),
@@ -59,15 +146,25 @@ export async function POST(request: Request) {
       .where(gte(publicRuns.at, new Date(Date.now() - 3600_000))),
   ]);
 
-  const netCap = priorityActive ? CONTEST_PRIORITY_NETWORK_CAP : LIMITS.publicRunsPerHour;
-  const globalCap = priorityActive ? CONTEST_PRIORITY_GLOBAL_CAP : GLOBAL_PUBLIC_RUNS_PER_HOUR;
+  const netCap = authenticatedContestant
+    ? CONTEST_TEAM_RUNS_PER_HOUR
+    : priorityActive
+      ? CONTEST_PRIORITY_NETWORK_CAP
+      : LIMITS.publicRunsPerHour;
+  const globalCap = authenticatedContestant
+    ? CONTEST_GLOBAL_RUNS_PER_HOUR
+    : priorityActive
+      ? CONTEST_PRIORITY_GLOBAL_CAP
+      : GLOBAL_PUBLIC_RUNS_PER_HOUR;
   if (mine >= netCap) {
     return reply(
       {
         ok: false,
-        error: priorityActive
-          ? "An ICPC contest is live right now — public runner capacity is temporarily reduced. Try again in a bit."
-          : "Too many runs from this network in the last hour. Try again in a bit.",
+        error: authenticatedContestant
+          ? "Your team hit the hourly IDE run limit — wait a moment before running again."
+          : priorityActive
+            ? "An ICPC contest is live right now — public runner capacity is temporarily reduced. Try again in a bit."
+            : "Too many runs from this network in the last hour. Try again in a bit.",
       },
       429,
     );

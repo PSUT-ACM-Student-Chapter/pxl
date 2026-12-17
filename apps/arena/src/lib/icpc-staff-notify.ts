@@ -179,7 +179,10 @@ export async function notifyIcpcJudgesNewClarification(input: {
 }
 
 const DJ_ALERT_COOLDOWN_MS = 5 * 60_000;
-const lastDjAlertByKey = new Map<string, number>();
+const globalForDjAlert = globalThis as typeof globalThis & {
+  __pxlIcpcDjAlertByKey?: Map<string, number>;
+};
+const lastDjAlertByKey = (globalForDjAlert.__pxlIcpcDjAlertByKey ??= new Map<string, number>());
 
 /**
  * Push + in-app + throttled Discord ops alert to contest admins & judges when DOMjudge enters a critical state

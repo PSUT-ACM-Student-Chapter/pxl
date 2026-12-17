@@ -631,6 +631,13 @@
       "when": 1798915200000,
       "tag": "0089_icpc_judge_onboarding",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1799001600000,
+      "tag": "0090_icpc_hot_path_indexes",
+      "breakpoints": true
     }
   ]
 }

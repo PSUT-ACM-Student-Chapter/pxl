@@ -1,9 +1,10 @@
 import "server-only";
 import { and, eq } from "drizzle-orm";
-import { db, icpcTeamMembers, icpcTeams, users } from "@/db";
-import { currentUser } from "./auth";
+import { db, icpcTeamMembers, icpcTeams } from "@/db";
+import { currentUser, type User } from "./auth";
 import { getCurrentIcpcTeamSession, hasAnyIcpcPermission, verifyTeamSessionToken } from "./icpc";
 import { getActiveIcpcJudgeSeat } from "./icpc-judge-invite";
+import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { extractBearerToken, verifyIdeToken } from "./ide-contest";
 
 export type IcpcApiActor = {
@@ -18,22 +19,52 @@ export type IcpcApiActor = {
   authSource?: "bearer" | "cookie";
 };
 
+type CachedTeamRow = {
+  id: string;
+  name: string;
+  domjudgeTeamId: string | null;
+  lab: string | null;
+  seat: string | null;
+};
+
+type CachedUserContext = {
+  isStaff: boolean;
+  teamId: string | null;
+  teamName: string | null;
+  domjudgeTeamId: string | null;
+  lab: string | null;
+  seat: string | null;
+};
+
+const ACTOR_CACHE_TTL_MS = 3_000;
+const teamActorCache = getGlobalTtlCache<CachedTeamRow | null>("icpc:actor-team", 2_000);
+const userActorCache = getGlobalTtlCache<CachedUserContext | null>("icpc:actor-user", 2_000);
+
+type PolicyUserSlice = Pick<
+  User,
+  "id" | "email" | "cfHandle" | "kind" | "batch" | "isAdmin" | "isDeveloper" | "isCommittee"
+>;
+
 async function loadTeamActor(
   contestId: string,
   teamId: string,
   authSource: "bearer" | "cookie",
 ): Promise<IcpcApiActor | null> {
-  const [team] = await db
-    .select({
-      id: icpcTeams.id,
-      name: icpcTeams.name,
-      domjudgeTeamId: icpcTeams.domjudgeTeamId,
-      lab: icpcTeams.lab,
-      seat: icpcTeams.seat,
-    })
-    .from(icpcTeams)
-    .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contestId)))
-    .limit(1);
+  const key = `${contestId}:${teamId}:g${getIcpcCacheGen()}`;
+  const team = await teamActorCache.getOrLoad(key, ACTOR_CACHE_TTL_MS, async () => {
+    const [row] = await db
+      .select({
+        id: icpcTeams.id,
+        name: icpcTeams.name,
+        domjudgeTeamId: icpcTeams.domjudgeTeamId,
+        lab: icpcTeams.lab,
+        seat: icpcTeams.seat,
+      })
+      .from(icpcTeams)
+      .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contestId)))
+      .limit(1);
+    return row ?? null;
+  });
   if (!team) return null;
   return {
     teamId: team.id,
@@ -48,39 +79,44 @@ async function loadTeamActor(
 }
 
 async function resolveUserActor(
-  userId: string,
+  user: PolicyUserSlice,
   contestId: string,
   authSource: "bearer" | "cookie",
 ): Promise<IcpcApiActor | null> {
-  const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-  if (!user) return null;
+  const key = `${contestId}:${user.id}:g${getIcpcCacheGen()}`;
+  const resolved = await userActorCache.getOrLoad(key, ACTOR_CACHE_TTL_MS, async () => {
+    const [isStaff, memberships] = await Promise.all([
+      hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contestId),
+      db
+        .select({
+          teamId: icpcTeams.id,
+          teamName: icpcTeams.name,
+          domjudgeTeamId: icpcTeams.domjudgeTeamId,
+          lab: icpcTeams.lab,
+          seat: icpcTeams.seat,
+        })
+        .from(icpcTeamMembers)
+        .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+        .where(and(eq(icpcTeams.contestId, contestId), eq(icpcTeamMembers.userId, user.id)))
+        .limit(1),
+    ]);
 
-  const [isStaff, memberships] = await Promise.all([
-    hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contestId),
-    db
-      .select({
-        teamId: icpcTeams.id,
-        teamName: icpcTeams.name,
-        domjudgeTeamId: icpcTeams.domjudgeTeamId,
-        lab: icpcTeams.lab,
-        seat: icpcTeams.seat,
-      })
-      .from(icpcTeamMembers)
-      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-      .where(and(eq(icpcTeams.contestId, contestId), eq(icpcTeamMembers.userId, user.id)))
-      .limit(1),
-  ]);
+    const m = memberships[0];
+    if (!isStaff && !m) return null;
 
-  const m = memberships[0];
-  if (!isStaff && !m) return null;
+    return {
+      isStaff,
+      teamId: m?.teamId ?? null,
+      teamName: m?.teamName ?? null,
+      domjudgeTeamId: m?.domjudgeTeamId ?? null,
+      lab: m?.lab ?? null,
+      seat: m?.seat ?? null,
+    };
+  });
 
+  if (!resolved) return null;
   return {
-    teamId: m?.teamId ?? null,
-    teamName: m?.teamName ?? null,
-    domjudgeTeamId: m?.domjudgeTeamId ?? null,
-    lab: m?.lab ?? null,
-    seat: m?.seat ?? null,
-    isStaff,
+    ...resolved,
     userId: user.id,
     authSource,
   };
@@ -101,7 +137,7 @@ export async function resolveIcpcApiActor(request: Request, contestId: string): 
     }
     const ideUser = await verifyIdeToken(bearer);
     if (ideUser?.id) {
-      return resolveUserActor(ideUser.id, contestId, "bearer");
+      return resolveUserActor(ideUser, contestId, "bearer");
     }
     return null;
   }
@@ -113,7 +149,7 @@ export async function resolveIcpcApiActor(request: Request, contestId: string): 
   }
 
   const user = await currentUser();
-  const resolved = user ? await resolveUserActor(user.id, contestId, "cookie") : null;
+  const resolved = user ? await resolveUserActor(user, contestId, "cookie") : null;
   if (resolved?.isStaff) return resolved;
 
   const labJudgeSeat = await getActiveIcpcJudgeSeat(contestId);

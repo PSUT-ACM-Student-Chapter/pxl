@@ -1,11 +1,15 @@
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
-import { db, icpcBalloons, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
-import { getIcpcContestBySlug, getIcpcRolePolicy, hasProblemStatement } from "@/lib/icpc";
-import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { db, icpcBalloons, icpcSubmissionReviews, icpcTeams } from "@/db";
+import {
+  getIcpcContestBySlug,
+  getIcpcContestProblemsCached,
+  getIcpcRolePolicy,
+  hasProblemStatement,
+} from "@/lib/icpc";
+import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { getContestLockdown } from "@/lib/contest-lockdown";
 import {
-  computeProblemSolveStats,
   type ProblemBalloonStatus,
   type ProblemSolveStats,
 } from "@/lib/icpc-hub-problems";
@@ -15,9 +19,12 @@ import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
-// In-memory throttle: update icpc_teams.last_seen_at at most once per 60s per team.
+// In-memory throttle (anchored on globalThis): update icpc_teams.last_seen_at at most once per 60s per team.
 const LAST_SEEN_TOUCH_MS = 60_000;
-const lastSeenTouchByTeam = new Map<string, number>();
+const globalForLastSeen = globalThis as typeof globalThis & {
+  __pxlIcpcLastSeenTouchByTeam?: Map<string, number>;
+};
+const lastSeenTouchByTeam = (globalForLastSeen.__pxlIcpcLastSeenTouchByTeam ??= new Map<string, number>());
 
 function touchTeamLastSeen(teamId: string, nowMs: number) {
   const prev = lastSeenTouchByTeam.get(teamId) ?? 0;
@@ -74,14 +81,9 @@ export async function GET(
   const contestStarted = effective.statementsOpen;
   const canSeeSolveCounts = actor.isStaff || rolePolicy.contestantAccess.allowScoreboard;
   const problems =
-    actor.isStaff || contestStarted
-      ? await db
-          .select()
-          .from(icpcProblems)
-          .where(eq(icpcProblems.contestId, contest.id))
-          .orderBy(asc(icpcProblems.letter))
-      : [];
+    actor.isStaff || contestStarted ? await getIcpcContestProblemsCached(contest.id) : [];
 
+  let solveStatsDegraded = false;
   const [statementAvail, solveStatsByProblemId, balloonRows] = await Promise.all([
     problems.length > 0
       ? Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
@@ -89,12 +91,15 @@ export async function GET(
     contestStarted && canSeeSolveCounts && contest.domjudgeContestId && problems.length > 0
       ? computeCachedContestScoreboard(contest, effective, {
           publicOnly: !actor.isStaff,
-          actorTeamId: actor.teamId,
+          actorTeamId: null,
         })
           .then((board): Record<string, ProblemSolveStats> | null =>
-            board.domjudgeConnected ? computeProblemSolveStats(board.rows, problems) : null,
+            board.domjudgeConnected ? board.solveStatsByProblemId : null,
           )
-          .catch(() => null)
+          .catch(() => {
+            solveStatsDegraded = true;
+            return null;
+          })
       : Promise.resolve(null as Record<string, ProblemSolveStats> | null),
     contestStarted && actor.teamId
       ? db
@@ -143,6 +148,7 @@ export async function GET(
   let submissions: TeamSubView[] = [];
   const problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
   let djVerdictsLoaded = false;
+  let degraded = false;
 
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
@@ -153,9 +159,7 @@ export async function GET(
       ]);
       djVerdictsLoaded = true;
       const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
-      const teamSubs = allSubs
-        .filter((s) => s.team_id === actor.domjudgeTeamId)
-        .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+      const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId) ?? [];
 
       const teamSubIds = teamSubs.map((s) => s.id);
       const manualRows =
@@ -215,7 +219,9 @@ export async function GET(
           };
         });
     } catch {
-      // Keep cockpit responsive even if DOMjudge is momentarily unreachable
+      // Keep cockpit responsive even if DOMjudge is momentarily unreachable, but signal `degraded: true`
+      // so clients preserve previous verdicts/submissions instead of wiping history.
+      degraded = true;
     }
   }
 
@@ -230,6 +236,8 @@ export async function GET(
 
   return reply({
     ok: true,
+    degraded,
+    solveStatsDegraded,
     serverNowMs: effective.nowMs,
     contest: {
       id: contest.id,

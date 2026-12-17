@@ -209,22 +209,30 @@ function indexZipEntries(bytes: Uint8Array): Map<string, IndexedZipEntry> {
   return map;
 }
 
-function inflateIndexedEntry(entry: IndexedZipEntry, budget: InflateBudget): Uint8Array {
+function inflateIndexedEntry(
+  entry: IndexedZipEntry,
+  budget: InflateBudget,
+  maxEntryBytes?: number,
+): Uint8Array {
   const maxMb = Math.round(MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
-  if (budget.remainingBytes <= 0) {
+  const limit =
+    maxEntryBytes !== undefined
+      ? Math.min(budget.remainingBytes, Math.max(0, maxEntryBytes))
+      : budget.remainingBytes;
+  if (limit <= 0) {
     throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
   }
   let data: Uint8Array;
   if (entry.method === 0) {
-    if (entry.compData.byteLength > budget.remainingBytes) {
-      throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
+    if (entry.compData.byteLength > limit) {
+      throw new Error(`ZIP entry ${entry.path} exceeds maximum uncompressed size limit`);
     }
     data = entry.compData;
   } else {
     try {
-      data = inflateRawSync(entry.compData, { maxOutputLength: budget.remainingBytes });
+      data = inflateRawSync(entry.compData, { maxOutputLength: limit });
     } catch {
-      throw new Error(`Failed to inflate ${entry.path} (corrupted or exceeds ${maxMb}MB limit)`);
+      throw new Error(`Failed to inflate ${entry.path} (corrupted or exceeds size limit)`);
     }
   }
   budget.remainingBytes -= data.byteLength;
@@ -541,7 +549,15 @@ function extractStatementImages(
             : null;
     if (!ext) continue;
     if (entry.uncompSize > MAX_IMAGE_BYTES || totalBytes + entry.uncompSize > MAX_TOTAL_IMAGE_BYTES) continue;
-    const bytes = inflateIndexedEntry(entry, budget);
+    const remainingImageBudget = Math.min(MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES - totalBytes);
+    if (remainingImageBudget <= 0) break;
+    let bytes: Uint8Array;
+    try {
+      bytes = inflateIndexedEntry(entry, budget, remainingImageBudget);
+    } catch {
+      continue;
+    }
+    if (bytes.byteLength > remainingImageBudget) continue;
     totalBytes += bytes.byteLength;
     const base = path.split("/").pop()?.toLowerCase();
     if (base && !images[base]) {
@@ -1348,10 +1364,15 @@ export function extractTestcaseByOrdinal(
     throw new Error(`Testcase #${ordinal} input is too large to run in sandbox (${Math.round(pair.inEntry.uncompSize / 1024)} KB).`);
   }
   const budget = createInflateBudget();
-  const inText = textOf(inflateIndexedEntry(pair.inEntry, budget));
-  const ansText = pair.ansEntry && pair.ansEntry.uncompSize <= maxBytes
-    ? textOf(inflateIndexedEntry(pair.ansEntry, budget))
-    : null;
+  const inText = textOf(inflateIndexedEntry(pair.inEntry, budget, maxBytes));
+  let ansText: string | null = null;
+  if (pair.ansEntry && pair.ansEntry.uncompSize <= maxBytes) {
+    try {
+      ansText = textOf(inflateIndexedEntry(pair.ansEntry, budget, maxBytes));
+    } catch {
+      ansText = null;
+    }
+  }
   return {
     ordinal: pair.ordinal,
     group: pair.group,

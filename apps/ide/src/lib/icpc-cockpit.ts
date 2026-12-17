@@ -54,6 +54,8 @@ export type IcpcAnnouncementItem = {
 
 export type IcpcContestState = {
   ok: true;
+  degraded?: boolean;
+  solveStatsDegraded?: boolean;
   serverNowMs: number;
   contest: {
     id: string;
@@ -112,6 +114,7 @@ export type IcpcClarificationItem = {
 
 export type IcpcScoreboardData = {
   ok: true;
+  degraded?: boolean;
   isFrozen: boolean;
   contestTime?: string;
   problems: Array<{ id: string; letter: string; balloonColor: string }>;
@@ -281,14 +284,20 @@ export async function submitIcpcSolution(
 export async function fetchIcpcClarifications(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
-): Promise<{ ok: true; data: IcpcClarificationItem[] } | { ok: false }> {
+): Promise<{ ok: true; data: IcpcClarificationItem[]; degraded?: boolean } | { ok: false }> {
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/clarifications`, {
       headers: authHeaders(creds.token),
     });
     if (!res.ok) return { ok: false };
-    const data = (await res.json()) as { ok: boolean; clarifications?: IcpcClarificationItem[] };
-    return data.ok ? { ok: true, data: data.clarifications ?? [] } : { ok: false };
+    const data = (await res.json()) as {
+      ok: boolean;
+      degraded?: boolean;
+      clarifications?: IcpcClarificationItem[];
+    };
+    return data.ok
+      ? { ok: true, data: data.clarifications ?? [], degraded: Boolean(data.degraded) }
+      : { ok: false };
   } catch {
     return { ok: false };
   }

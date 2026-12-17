@@ -221,13 +221,23 @@ export function isCurrentJudgement(j: { valid?: boolean; current?: boolean }): b
   return j.valid !== false && j.current !== false;
 }
 
+const latestJudgementsCache = new WeakMap<
+  readonly ClicsJudgement[],
+  Map<string, { verdict: string; maxRunTimeMs: number | null; startMs: number }>
+>();
+
 /**
  * Reduce CLICS judgements to the latest active judgement per submission_id
  * by chronological `start_time` (ignoring superseded `valid: false` or `current: false` rows).
+ * Memoized by array reference via WeakMap so N concurrent `/state` polls sharing one cached
+ * DOMjudge snapshot avoid re-parsing ISO timestamps on every request.
  */
 export function latestJudgementsBySubmission(
   judgements: readonly ClicsJudgement[],
 ): Map<string, { verdict: string; maxRunTimeMs: number | null; startMs: number }> {
+  const cached = latestJudgementsCache.get(judgements);
+  if (cached) return cached;
+
   const map = new Map<string, { verdict: string; maxRunTimeMs: number | null; startMs: number }>();
   for (const j of judgements) {
     if (!isCurrentJudgement(j)) continue;
@@ -240,7 +250,43 @@ export function latestJudgementsBySubmission(
       startMs,
     });
   }
+  latestJudgementsCache.set(judgements, map);
   return map;
+}
+
+const submissionsByTeamCache = new WeakMap<
+  readonly ClicsSubmission[],
+  Map<string, readonly ClicsSubmission[]>
+>();
+
+/**
+ * Group CLICS submissions by `team_id` sorted chronologically by `time`.
+ * Memoized by array reference via WeakMap so hot `/state` and `/submit` routes
+ * do O(1) per-team lookups instead of scanning the entire contest's submission list.
+ */
+export function groupSubmissionsByTeam(
+  submissions: readonly ClicsSubmission[],
+): ReadonlyMap<string, readonly ClicsSubmission[]> {
+  const cached = submissionsByTeamCache.get(submissions);
+  if (cached) return cached;
+
+  const grouped = new Map<string, Array<{ sub: ClicsSubmission; ms: number }>>();
+  for (const s of submissions) {
+    let list = grouped.get(s.team_id);
+    if (!list) {
+      list = [];
+      grouped.set(s.team_id, list);
+    }
+    list.push({ sub: s, ms: Date.parse(s.time) || 0 });
+  }
+
+  const out = new Map<string, readonly ClicsSubmission[]>();
+  for (const [teamId, list] of grouped) {
+    list.sort((a, b) => a.ms - b.ms);
+    out.set(teamId, list.map((x) => x.sub));
+  }
+  submissionsByTeamCache.set(submissions, out);
+  return out;
 }
 
 /**
@@ -364,7 +410,10 @@ export function evaluateModelSolutions(
  */
 export class IcpcFanoutCache {
   private readonly entries = new Map<string, { value: unknown; expiresAt: number }>();
-  private readonly inflight = new Map<string, { promise: Promise<unknown>; invalidated: boolean }>();
+  private readonly inflight = new Map<
+    string,
+    { promise: Promise<unknown>; invalidated: boolean; cappedTtlMs: number | null }
+  >();
   private readonly now: () => number;
   private readonly maxEntries: number;
 
@@ -399,13 +448,20 @@ export class IcpcFanoutCache {
       return existing.promise as Promise<T>;
     }
 
-    const token = { promise: null as unknown as Promise<T>, invalidated: false };
+    const token = {
+      promise: null as unknown as Promise<T>,
+      invalidated: false,
+      cappedTtlMs: null as number | null,
+    };
     const promise = loader()
       .then((value) => {
         if (!token.invalidated) {
-          const nowMs = this.now();
-          this.evictIfNeeded(nowMs);
-          this.entries.set(key, { value, expiresAt: nowMs + ttlMs });
+          const effectiveTtl = token.cappedTtlMs !== null ? Math.min(ttlMs, token.cappedTtlMs) : ttlMs;
+          if (effectiveTtl > 0) {
+            const nowMs = this.now();
+            this.evictIfNeeded(nowMs);
+            this.entries.set(key, { value, expiresAt: nowMs + effectiveTtl });
+          }
         }
         return value;
       })
@@ -428,6 +484,24 @@ export class IcpcFanoutCache {
       if (key.startsWith(prefix)) {
         token.invalidated = true;
         this.inflight.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Soft-expire cached entries on high-frequency contestant writes (e.g. submit, clarification)
+   * WITHOUT breaking in-flight singleflight coalescing. Any already-running upstream fetch stays
+   * coalesced for concurrent callers and gets a short capped TTL (default 500ms) so burst writes
+   * never trigger overlapping parallel DOMjudge scans.
+   */
+  softExpirePrefix(prefix: string, inflightCapTtlMs = 500): void {
+    for (const key of this.entries.keys()) {
+      if (key.startsWith(prefix)) this.entries.delete(key);
+    }
+    for (const [key, token] of this.inflight) {
+      if (key.startsWith(prefix)) {
+        token.cappedTtlMs =
+          token.cappedTtlMs === null ? inflightCapTtlMs : Math.min(token.cappedTtlMs, inflightCapTtlMs);
       }
     }
   }
@@ -471,6 +545,8 @@ export function getDomjudgeConfig(): DomjudgeConfig | null {
 
 type FetchFn = typeof fetch;
 
+const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504]);
+
 /**
  * Typed CLICS v4 / DOMjudge 8.3 REST client with built-in singleflight fanout cache.
  * Callers must treat cached array/object returns as immutable.
@@ -480,57 +556,93 @@ export class DomjudgeClient {
   private readonly authHeader: string;
   private readonly timeoutMs: number;
   private readonly fetchFn: FetchFn;
+  private readonly getRetries: number;
+  private readonly retryBaseDelayMs: number;
   readonly cache: IcpcFanoutCache;
 
   constructor(
     config: DomjudgeConfig,
-    opts?: { fetchFn?: FetchFn; cache?: IcpcFanoutCache },
+    opts?: {
+      fetchFn?: FetchFn;
+      cache?: IcpcFanoutCache;
+      getRetries?: number;
+      retryBaseDelayMs?: number;
+    },
   ) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
     this.authHeader = `Basic ${Buffer.from(`${config.username}:${config.password}`).toString("base64")}`;
     this.timeoutMs = config.timeoutMs ?? 15_000;
     this.fetchFn = opts?.fetchFn ?? fetch;
     this.cache = opts?.cache ?? new IcpcFanoutCache();
+    this.getRetries = Math.max(0, Math.min(3, opts?.getRetries ?? 1));
+    this.retryBaseDelayMs = Math.max(0, opts?.retryBaseDelayMs ?? 150);
   }
 
   private async request<T>(
     path: string,
     init?: RequestInit & { responseType?: "json" | "text" | "bytes"; timeoutMs?: number },
   ): Promise<T> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? this.timeoutMs);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const timeoutMs = init?.timeoutMs ?? this.timeoutMs;
+    const maxAttempts = method === "GET" && timeoutMs > 3_000 ? 1 + this.getRetries : 1;
 
-    try {
-      const headers = new Headers(init?.headers);
-      headers.set("Authorization", this.authHeader);
-      if (!headers.has("Accept") && init?.responseType !== "bytes") {
-        headers.set("Accept", "application/json");
-      }
-
-      const res = await this.fetchFn(`${this.baseUrl}${path}`, {
-        ...init,
-        headers,
-        signal: controller.signal,
-      });
-
-      if (!res.ok) {
-        const body = await res.text().catch(() => "");
-        throw new DomjudgeApiError(res.status, path, body);
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0 && this.retryBaseDelayMs > 0) {
+        const jitter = Math.round(Math.random() * 80);
+        await new Promise((r) => setTimeout(r, this.retryBaseDelayMs * attempt + jitter));
       }
 
-      if (init?.responseType === "bytes") {
-        return new Uint8Array(await res.arrayBuffer()) as unknown as T;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        const headers = new Headers(init?.headers);
+        headers.set("Authorization", this.authHeader);
+        if (!headers.has("Accept") && init?.responseType !== "bytes") {
+          headers.set("Accept", "application/json");
+        }
+
+        const res = await this.fetchFn(`${this.baseUrl}${path}`, {
+          ...init,
+          headers,
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          const body = await res.text().catch(() => "");
+          const err = new DomjudgeApiError(res.status, path, body);
+          if (attempt + 1 < maxAttempts && RETRYABLE_HTTP_STATUS.has(res.status)) {
+            lastErr = err;
+            continue;
+          }
+          throw err;
+        }
+
+        if (init?.responseType === "bytes") {
+          return new Uint8Array(await res.arrayBuffer()) as unknown as T;
+        }
+        if (init?.responseType === "text") {
+          return (await res.text()) as unknown as T;
+        }
+        if (res.status === 204) {
+          return undefined as unknown as T;
+        }
+        return (await res.json()) as T;
+      } catch (err) {
+        if (controller.signal.aborted) {
+          throw err;
+        }
+        if (err instanceof DomjudgeApiError && !RETRYABLE_HTTP_STATUS.has(err.status)) {
+          throw err;
+        }
+        lastErr = err;
+        if (attempt + 1 >= maxAttempts) throw err;
+      } finally {
+        clearTimeout(timer);
       }
-      if (init?.responseType === "text") {
-        return (await res.text()) as unknown as T;
-      }
-      if (res.status === 204) {
-        return undefined as unknown as T;
-      }
-      return (await res.json()) as T;
-    } finally {
-      clearTimeout(timer);
     }
+    throw lastErr;
   }
 
   // --- Health & Judgehosts ---
@@ -773,7 +885,7 @@ export class DomjudgeClient {
       `/contests/${encodeSegment(contestId)}/submissions`,
       { method: "POST", body: form },
     );
-    this.cache.invalidatePrefix(`c:${contestId}:submissions`);
+    this.cache.softExpirePrefix(`c:${contestId}:submissions`);
     return res;
   }
 
@@ -851,7 +963,7 @@ export class DomjudgeClient {
         body: JSON.stringify(payload),
       },
     );
-    this.cache.invalidatePrefix(`c:${contestId}:clarifications`);
+    this.cache.softExpirePrefix(`c:${contestId}:clarifications`);
     return res;
   }
 
@@ -967,18 +1079,22 @@ export function buildContestYaml(params: {
   return `${lines.join("\n")}\n`;
 }
 
-let sharedClient: { sig: string; client: DomjudgeClient } | null = null;
+const globalForDomjudge = globalThis as typeof globalThis & {
+  __pxlDomjudgeClient?: { sig: string; client: DomjudgeClient } | null;
+};
 
-/** Singleton DOMjudge client for Arena server routes (refreshes automatically if env changes). */
+/** Singleton DOMjudge client for Arena server routes (shared across Next.js standalone chunks via globalThis). */
 export function getDomjudgeClient(): DomjudgeClient | null {
   const cfg = getDomjudgeConfig();
   if (!cfg) {
-    sharedClient = null;
+    globalForDomjudge.__pxlDomjudgeClient = null;
     return null;
   }
   const sig = `${cfg.baseUrl}|${cfg.username}|${cfg.password}`;
-  if (!sharedClient || sharedClient.sig !== sig) {
-    sharedClient = { sig, client: new DomjudgeClient(cfg) };
+  let current = globalForDomjudge.__pxlDomjudgeClient;
+  if (!current || current.sig !== sig) {
+    current = { sig, client: new DomjudgeClient(cfg) };
+    globalForDomjudge.__pxlDomjudgeClient = current;
   }
-  return sharedClient.client;
+  return current.client;
 }

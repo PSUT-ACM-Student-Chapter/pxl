@@ -11,6 +11,7 @@ import {
   formatDomjudgeTeamLocation,
   formatDurationHms,
   getMissingDomjudgeEnvVars,
+  groupSubmissionsByTeam,
   IcpcFanoutCache,
   latestJudgementsBySubmission,
 } from "./icpc-client";
@@ -499,3 +500,143 @@ describe("DOMjudge config diagnostics", () => {
   });
 });
 
+describe("high-concurrency fanout cache, WeakMap indexing, and GET retries", () => {
+  it("softExpirePrefix keeps in-flight singleflight coalescing intact while capping writeback TTL", async () => {
+    let clock = 1_000;
+    const cache = new IcpcFanoutCache({ now: () => clock });
+    let upstreamCalls = 0;
+    let resolveFirst!: (v: string) => void;
+
+    const p1 = cache.getOrLoad("c:1:submissions", 3_000, () => {
+      upstreamCalls++;
+      return new Promise<string>((r) => {
+        resolveFirst = r;
+      });
+    });
+
+    // High-frequency contestant write soft-expires submissions while p1 is still in flight
+    cache.softExpirePrefix("c:1:submissions", 500);
+
+    // A concurrent poll MUST coalesce onto p1 instead of firing a parallel overlapping DOMjudge fetch
+    const p2 = cache.getOrLoad("c:1:submissions", 3_000, async () => {
+      upstreamCalls++;
+      return "overlapping-bad";
+    });
+    assert.equal(upstreamCalls, 1);
+
+    resolveFirst("snap-1");
+    assert.deepEqual(await Promise.all([p1, p2]), ["snap-1", "snap-1"]);
+
+    // Within 500ms cap it serves cached; past 500ms it refreshes (even though base TTL was 3000ms)
+    clock += 300;
+    assert.equal(
+      await cache.getOrLoad("c:1:submissions", 3_000, async () => {
+        upstreamCalls++;
+        return "snap-2";
+      }),
+      "snap-1",
+    );
+    assert.equal(upstreamCalls, 1);
+
+    clock += 300;
+    assert.equal(
+      await cache.getOrLoad("c:1:submissions", 3_000, async () => {
+        upstreamCalls++;
+        return "snap-2";
+      }),
+      "snap-2",
+    );
+    assert.equal(upstreamCalls, 2);
+  });
+
+  it("groupSubmissionsByTeam groups chronologically and memoizes by array reference", () => {
+    const subs = [
+      { id: "s2", team_id: "t1", problem_id: "p1", language_id: "cpp", time: "2026-12-17T10:05:00Z", contest_time: "0:05:00" },
+      { id: "s1", team_id: "t1", problem_id: "p1", language_id: "cpp", time: "2026-12-17T10:01:00Z", contest_time: "0:01:00" },
+      { id: "s3", team_id: "t2", problem_id: "p2", language_id: "py", time: "2026-12-17T10:02:00Z", contest_time: "0:02:00" },
+    ];
+    const g1 = groupSubmissionsByTeam(subs);
+    const g2 = groupSubmissionsByTeam(subs);
+    assert.equal(g1, g2);
+    assert.deepEqual(
+      g1.get("t1")?.map((s) => s.id),
+      ["s1", "s2"],
+    );
+    assert.deepEqual(
+      g1.get("t2")?.map((s) => s.id),
+      ["s3"],
+    );
+  });
+
+  it("DomjudgeClient retries idempotent GET once on transient 503 but never retries POST or 404", async () => {
+    let getCalls = 0;
+    let postCalls = 0;
+    let notFoundCalls = 0;
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/contests/c1/submissions") && method === "GET") {
+        getCalls++;
+        if (getCalls === 1) return new Response("overload", { status: 503 });
+        return new Response(JSON.stringify([{ id: "s1" }]), { status: 200 });
+      }
+      if (url.endsWith("/contests/c1/submissions") && method === "POST") {
+        postCalls++;
+        return new Response("overload", { status: 503 });
+      }
+      if (url.endsWith("/contests/missing/submissions")) {
+        notFoundCalls++;
+        return new Response("not found", { status: 404 });
+      }
+      return new Response("[]", { status: 200 });
+    };
+
+    const client = new DomjudgeClient(
+      { baseUrl: "http://dj.local/api/v4", username: "u", password: "p" },
+      { fetchFn: fakeFetch, getRetries: 1, retryBaseDelayMs: 0 },
+    );
+
+    const subs = await client.listSubmissions("c1");
+    assert.equal(subs.length, 1);
+    assert.equal(getCalls, 2);
+
+    await assert.rejects(
+      () =>
+        client.submitSolution("c1", {
+          problemId: "p1",
+          languageId: "cpp",
+          code: "int main(){}",
+          filename: "main.cpp",
+        }),
+      (err: unknown) => err instanceof DomjudgeApiError && err.status === 503,
+    );
+    assert.equal(postCalls, 1);
+
+    await assert.rejects(
+      () => client.listSubmissions("missing"),
+      (err: unknown) => err instanceof DomjudgeApiError && err.status === 404,
+    );
+    assert.equal(notFoundCalls, 1);
+  });
+
+  it("DomjudgeClient does not retry aborted GET timeouts", async () => {
+    let timeoutCalls = 0;
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      timeoutCalls++;
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        });
+      });
+    };
+
+    const client = new DomjudgeClient(
+      { baseUrl: "http://dj.local/api/v4", username: "u", password: "p", timeoutMs: 20 },
+      { fetchFn: fakeFetch, getRetries: 1, retryBaseDelayMs: 0 },
+    );
+
+    await assert.rejects(() => client.listSubmissions("c1"));
+    assert.equal(timeoutCalls, 1);
+  });
+});

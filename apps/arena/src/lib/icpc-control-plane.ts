@@ -24,6 +24,8 @@ import {
   type IcpcContestStatus,
   type IcpcJudgingMode,
 } from "./icpc-rules";
+import { computeProblemSolveStats, type ProblemSolveStats } from "./icpc-hub-problems";
+import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey, type IcpcUpsolvingPolicy } from "./icpc-upsolving";
 import { getKv } from "./kv";
 
@@ -64,6 +66,14 @@ export type EffectiveContestState = {
   upsolvingActive: boolean;
 };
 
+type CachedContestPolicies = {
+  blindHourPolicy: IcpcBlindHourPolicy;
+  upsolvingPolicy: IcpcUpsolvingPolicy;
+};
+
+const CONTEST_POLICIES_TTL_MS = 3_000;
+const contestPoliciesCache = getGlobalTtlCache<CachedContestPolicies>("icpc:contest-policies", 200);
+
 /**
  * Single source of truth for a contest's effective runtime state across
  * `/state`, `/scoreboard`, `/resolver`, `/submit`, `/clarifications`,
@@ -76,10 +86,21 @@ export async function getEffectiveContestState(
   >,
   nowMs: number = Date.now(),
 ): Promise<EffectiveContestState> {
-  const [rawBlindHour, rawUpsolving] = await Promise.all([
-    getKv(blindHourKvKey(contest.id)),
-    getKv(upsolvingPolicyKvKey(contest.id)),
-  ]);
+  const policiesKey = `${contest.id}:g${getIcpcCacheGen()}`;
+  const { blindHourPolicy, upsolvingPolicy } = await contestPoliciesCache.getOrLoad(
+    policiesKey,
+    CONTEST_POLICIES_TTL_MS,
+    async () => {
+      const [rawBlindHour, rawUpsolving] = await Promise.all([
+        getKv(blindHourKvKey(contest.id)),
+        getKv(upsolvingPolicyKvKey(contest.id)),
+      ]);
+      return {
+        blindHourPolicy: parseBlindHourPolicy(rawBlindHour),
+        upsolvingPolicy: parseUpsolvingPolicy(rawUpsolving),
+      };
+    },
+  );
 
   const startsAtMs = contest.startsAt.getTime();
   const endsAtMs = contest.endsAt.getTime();
@@ -88,7 +109,6 @@ export async function getEffectiveContestState(
   const statementsOpen = areIcpcStatementsOpen(status, startsAtMs, endsAtMs, nowMs);
   const isRunningWindow = status === "running" && statementsOpen;
 
-  const blindHourPolicy = parseBlindHourPolicy(rawBlindHour);
   const blindHour = evaluateBlindHourState({
     contestStatus: status,
     isFrozenFlag: contest.isFrozen,
@@ -98,7 +118,6 @@ export async function getEffectiveContestState(
     nowMs,
   });
 
-  const upsolvingPolicy = parseUpsolvingPolicy(rawUpsolving);
   const upsolvingActive =
     !isRunningWindow &&
     (status === "ended" || status === "archived") &&
@@ -128,25 +147,17 @@ export async function getEffectiveContestState(
 type CachedScoreboardPayload = {
   problems: Array<{ id: string; letter: string; title: string; balloonColor: string; domjudgeProblemId: string | null }>;
   rows: ComputedScoreboardRow[];
+  solveStatsByProblemId: Record<string, ProblemSolveStats> | null;
   domjudgeConnected: boolean;
-  expiresAt: number;
 };
 
 const SCOREBOARD_CACHE_TTL_MS = 2_500;
-const scoreboardCache = new Map<string, CachedScoreboardPayload>();
-const scoreboardInflight = new Map<string, { promise: Promise<Omit<CachedScoreboardPayload, "expiresAt">>; invalidated: boolean }>();
+const scoreboardCache = getGlobalTtlCache<CachedScoreboardPayload>("icpc:scoreboard", 100);
 
 export function invalidateContestScoreboardCache(contestId: string): void {
   const prefix = `${contestId}:`;
-  for (const key of scoreboardCache.keys()) {
-    if (key.startsWith(prefix)) scoreboardCache.delete(key);
-  }
-  for (const [key, token] of scoreboardInflight) {
-    if (key.startsWith(prefix)) {
-      token.invalidated = true;
-      scoreboardInflight.delete(key);
-    }
-  }
+  scoreboardCache.deletePrefix(prefix);
+  contestPoliciesCache.deletePrefix(prefix);
 }
 
 export function invalidateContestDomjudgeCaches(domjudgeContestId: string | null | undefined): void {
@@ -252,64 +263,36 @@ export async function computeCachedContestScoreboard(
 ): Promise<{
   problems: Array<{ id: string; letter: string; title: string; balloonColor: string }>;
   rows: ComputedScoreboardRow[];
+  solveStatsByProblemId: Record<string, ProblemSolveStats> | null;
   domjudgeConnected: boolean;
 }> {
   const freezeCutoffMs = effective.isEffectivelyFrozen ? effective.effectiveFreezeCutoffMs : null;
-  const cacheKey = `${contest.id}:${opts.publicOnly ? "pub" : "staff"}:${freezeCutoffMs ?? "none"}:${effective.endsAtMs}`;
-  const now = Date.now();
-  const cached = scoreboardCache.get(cacheKey);
-  let base: Omit<CachedScoreboardPayload, "expiresAt">;
-
-  if (cached && cached.expiresAt > now) {
-    base = cached;
-  } else {
-    const existing = scoreboardInflight.get(cacheKey);
-    if (existing) {
-      base = await existing.promise;
-    } else {
-      const token = {
-        promise: null as unknown as Promise<Omit<CachedScoreboardPayload, "expiresAt">>,
-        invalidated: false,
-      };
-      const promise = loadRawScoreboardInputs(contest)
-        .then((inputs) => {
-          const rows = inputs.domjudgeConnected
-            ? computeContestScoreboard({
-                submissions: inputs.submissions,
-                verdicts: inputs.verdicts,
-                problems: inputs.problems,
-                teams: inputs.teams,
-                contestStartsAtMs: effective.startsAtMs,
-                contestEndsAtMs: effective.endsAtMs,
-                freezeCutoffMs,
-                publicOnly: opts.publicOnly,
-                actorTeamId: null,
-              })
-            : [];
-          const result: Omit<CachedScoreboardPayload, "expiresAt"> = {
-            problems: inputs.problems,
-            rows,
-            domjudgeConnected: inputs.domjudgeConnected,
-          };
-          if (!token.invalidated) {
-            if (scoreboardCache.size > 100) {
-              const oldest = scoreboardCache.keys().next().value;
-              if (oldest !== undefined) scoreboardCache.delete(oldest);
-            }
-            scoreboardCache.set(cacheKey, { ...result, expiresAt: Date.now() + SCOREBOARD_CACHE_TTL_MS });
-          }
-          return result;
+  const cacheKey = `${contest.id}:g${getIcpcCacheGen()}:${opts.publicOnly ? "pub" : "staff"}:${freezeCutoffMs ?? "none"}:${effective.endsAtMs}`;
+  const base = await scoreboardCache.getOrLoad(cacheKey, SCOREBOARD_CACHE_TTL_MS, async () => {
+    const inputs = await loadRawScoreboardInputs(contest);
+    const rows = inputs.domjudgeConnected
+      ? computeContestScoreboard({
+          submissions: inputs.submissions,
+          verdicts: inputs.verdicts,
+          problems: inputs.problems,
+          teams: inputs.teams,
+          contestStartsAtMs: effective.startsAtMs,
+          contestEndsAtMs: effective.endsAtMs,
+          freezeCutoffMs,
+          publicOnly: opts.publicOnly,
+          actorTeamId: null,
         })
-        .finally(() => {
-          if (scoreboardInflight.get(cacheKey) === token) {
-            scoreboardInflight.delete(cacheKey);
-          }
-        });
-      token.promise = promise;
-      scoreboardInflight.set(cacheKey, token);
-      base = await promise;
-    }
-  }
+      : [];
+    const solveStatsByProblemId = inputs.domjudgeConnected
+      ? computeProblemSolveStats(rows, inputs.problems)
+      : null;
+    return {
+      problems: inputs.problems,
+      rows,
+      solveStatsByProblemId,
+      domjudgeConnected: inputs.domjudgeConnected,
+    };
+  });
 
   return {
     problems: base.problems.map((p) => ({
@@ -321,6 +304,7 @@ export async function computeCachedContestScoreboard(
     rows: opts.actorTeamId
       ? base.rows.map((r) => (r.teamId === opts.actorTeamId ? { ...r, isMe: true } : r))
       : base.rows,
+    solveStatsByProblemId: base.solveStatsByProblemId,
     domjudgeConnected: base.domjudgeConnected,
   };
 }

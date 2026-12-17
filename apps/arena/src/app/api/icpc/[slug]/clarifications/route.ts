@@ -1,9 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcProblems, icpcTeams } from "@/db";
-import { getIcpcContestBySlug, getIcpcRolePolicy, UUID_RE } from "@/lib/icpc";
+import { getIcpcContestBySlug, getIcpcContestProblemsCached, getIcpcRolePolicy, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
-import { getEffectiveContestState, invalidateContestDomjudgeCaches } from "@/lib/icpc-control-plane";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
@@ -12,7 +12,10 @@ import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 const CLAR_COOLDOWN_MS = 15_000;
-const lastClarByTeam = new Map<string, number>();
+const globalForClarCooldown = globalThis as typeof globalThis & {
+  __pxlIcpcLastClarByTeam?: Map<string, number>;
+};
+const lastClarByTeam = (globalForClarCooldown.__pxlIcpcLastClarByTeam ??= new Map<string, number>());
 
 const ClarSchema = z.object({
   text: z.string().trim().min(2).max(2000),
@@ -57,7 +60,7 @@ export async function GET(
   try {
     const [allClars, problems] = await Promise.all([
       dj.listClarificationsCached(contest.domjudgeContestId, 4_000),
-      db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)),
+      getIcpcContestProblemsCached(contest.id),
     ]);
     const letterByDjProb = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p.letter]));
 
@@ -71,6 +74,7 @@ export async function GET(
 
     return reply({
       ok: true,
+      degraded: false,
       clarifications: visible.map((c) => ({
         id: c.id,
         fromJudge: c.from_team_id === null,
@@ -83,7 +87,7 @@ export async function GET(
       })),
     });
   } catch {
-    return reply({ ok: true, clarifications: [] });
+    return reply({ ok: true, degraded: true, clarifications: [] });
   }
 }
 
@@ -155,9 +159,16 @@ export async function POST(
     }
   }
 
+  const rollbackCooldown = () => {
+    if (!actor.isStaff && lastClarByTeam.get(cooldownKey) === now) {
+      if (prev > 0) lastClarByTeam.set(cooldownKey, prev);
+      else lastClarByTeam.delete(cooldownKey);
+    }
+  };
+
   const dj = getDomjudgeClient();
   if (!dj || !contest.domjudgeContestId) {
-    lastClarByTeam.delete(cooldownKey);
+    rollbackCooldown();
     return reply({ ok: false, error: "Judge backend is not connected." }, 503);
   }
 
@@ -183,7 +194,7 @@ export async function POST(
       problem_id: djProbId,
       from_team_id: actor.isStaff ? null : actor.domjudgeTeamId,
     });
-    invalidateContestDomjudgeCaches(contest.domjudgeContestId);
+    // `dj.createClarification` already soft-expires `clarifications` without wiping submissions/scoreboard caches.
     if (!actor.isStaff) {
       void notifyIcpcJudgesNewClarification({
         contestId: contest.id,
@@ -199,7 +210,7 @@ export async function POST(
     }
     return reply({ ok: true, id: created.id });
   } catch (err) {
-    lastClarByTeam.delete(cooldownKey);
+    rollbackCooldown();
     console.error("[icpc] createClarification failed:", err);
     return reply({ ok: false, error: "Could not send clarification. Please try again." }, 502);
   }

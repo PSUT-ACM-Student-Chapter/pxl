@@ -10,6 +10,7 @@ import {
   claimBalloonAtomic,
   claimBalloonsBatchAtomic,
   deliverBalloon,
+  invalidateBalloonQueueCache,
   releaseBalloon,
   syncBalloonsFromDomjudge,
 } from "@/lib/icpc-balloons";
@@ -205,6 +206,7 @@ export async function requestReplacementBalloonAction(
     return { ok: false, error: "A replacement balloon for this desk/problem is already waiting in the queue." };
   }
 
+  invalidateBalloonQueueCache(contest.id);
   void notifyIcpcRunnersNewBalloons({
     contestId: contest.id,
     slug: contest.slug,
@@ -264,6 +266,7 @@ export async function adminCreateManualBalloonAction(slug: string, formData: For
     status: "unclaimed",
   });
 
+  invalidateBalloonQueueCache(contest.id);
   void notifyIcpcRunnersNewBalloons({
     contestId: contest.id,
     slug: contest.slug,
@@ -331,6 +334,7 @@ export async function adminUpdateBalloonAction(slug: string, formData: FormData)
     })
     .where(and(eq(icpcBalloons.id, existing.id), eq(icpcBalloons.contestId, contest.id)));
 
+  invalidateBalloonQueueCache(contest.id);
   revalidatePath(`/icpc/${slug}/balloons`);
   return { ok: true, message: "Balloon delivery updated." };
 }

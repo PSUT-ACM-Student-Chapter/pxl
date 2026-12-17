@@ -1,9 +1,11 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, icpcBalloons, icpcContests, icpcPrintJobs, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { getEffectiveContestState } from "./icpc-control-plane";
 import { computeBalloonAward } from "./icpc-rules";
+import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { notifyIcpcRunnersNewBalloons } from "./icpc-staff-notify";
 
 export type EnrichedBalloon = {
@@ -35,11 +37,40 @@ export type EnrichedBalloon = {
   deliveredAt: string | null;
 };
 
-// In-memory singleflight + 4s cooldown so N runners refreshing every 6s trigger at most 1 sync.
-const syncInflight = new Map<string, Promise<{ added: number; heldForFreeze?: boolean }>>();
-const lastSyncAt = new Map<string, number>();
-const lastHeldForFreeze = new Map<string, boolean>();
+type BalloonQueuePageData = {
+  balloons: EnrichedBalloon[];
+  teams: Array<{ id: string; name: string; lab: string | null; seat: string | null }>;
+  problems: Array<{ id: string; letter: string; title: string; balloonColor: string; balloonLabel: string }>;
+  pendingPrintCount: number;
+  pendingPrintsByLab: Record<string, number>;
+};
+
+// Process-wide singleflight + 4s cooldown anchored on globalThis so N runners refreshing every 4s
+// trigger at most 1 sync across Next.js standalone route bundles.
+const globalForBalloons = globalThis as typeof globalThis & {
+  __pxlIcpcBalloonSyncInflight?: Map<string, Promise<{ added: number; heldForFreeze?: boolean }>>;
+  __pxlIcpcBalloonLastSyncAt?: Map<string, number>;
+  __pxlIcpcBalloonLastHeldForFreeze?: Map<string, boolean>;
+  __pxlIcpcBalloonLastAcFp?: Map<string, string>;
+};
+const syncInflight = (globalForBalloons.__pxlIcpcBalloonSyncInflight ??= new Map());
+const lastSyncAt = (globalForBalloons.__pxlIcpcBalloonLastSyncAt ??= new Map());
+const lastHeldForFreeze = (globalForBalloons.__pxlIcpcBalloonLastHeldForFreeze ??= new Map());
+const lastAcSyncFingerprint = (globalForBalloons.__pxlIcpcBalloonLastAcFp ??= new Map());
 const SYNC_COOLDOWN_MS = 4_000;
+
+const BALLOON_QUEUE_TTL_MS = 2_000;
+const balloonQueueCache = getGlobalTtlCache<BalloonQueuePageData>("icpc:balloon-queue", 64);
+
+export function invalidateBalloonQueueCache(
+  contestId: string,
+  opts?: { resetSyncFingerprint?: boolean },
+): void {
+  balloonQueueCache.deletePrefix(`${contestId}:`);
+  if (opts?.resetSyncFingerprint) {
+    lastAcSyncFingerprint.delete(contestId);
+  }
+}
 
 /**
  * Sync newly accepted DOMjudge submissions into `icpc_balloons`.
@@ -55,23 +86,33 @@ export async function syncBalloonsFromDomjudge(
     return { added: 0, heldForFreeze: lastHeldForFreeze.get(contestId) ?? false };
   }
   const existing = syncInflight.get(contestId);
-  if (existing) return existing;
+  if (existing) {
+    if (!opts?.force) return existing;
+    await existing.catch(() => undefined);
+    const afterExisting = syncInflight.get(contestId);
+    if (afterExisting) return afterExisting;
+  }
 
-  const task = runBalloonSync(contestId)
+  const task = runBalloonSync(contestId, Boolean(opts?.force))
     .then((res) => {
       lastSyncAt.set(contestId, Date.now());
       lastHeldForFreeze.set(contestId, Boolean(res.heldForFreeze));
       return res;
     })
     .finally(() => {
-      syncInflight.delete(contestId);
+      if (syncInflight.get(contestId) === task) {
+        syncInflight.delete(contestId);
+      }
     });
 
   syncInflight.set(contestId, task);
   return task;
 }
 
-async function runBalloonSync(contestId: string): Promise<{ added: number; heldForFreeze?: boolean }> {
+async function runBalloonSync(
+  contestId: string,
+  force = false,
+): Promise<{ added: number; heldForFreeze?: boolean }> {
   const [contest] = await db
     .select({
       id: icpcContests.id,
@@ -146,6 +187,16 @@ async function runBalloonSync(contestId: string): Promise<{ added: number; heldF
   }
 
   if (acSubs.length === 0) return { added: 0 };
+
+  // Fast-path: if the exact ordered AC submission ID set and global ICPC cache generation haven't
+  // changed since our last successful sync, skip opening an advisory-locked Postgres transaction every 4s.
+  const acDigest = createHash("sha256")
+    .update(acSubs.map((s) => s.id).join(","))
+    .digest("hex");
+  const acFingerprint = `${getIcpcCacheGen()}:${contest.judgingMode}:${acSubs.length}:${acDigest}`;
+  if (!force && lastAcSyncFingerprint.get(contestId) === acFingerprint) {
+    return { added: 0 };
+  }
 
   // Serialize balloon creation per contest inside Postgres with a transaction-scoped advisory lock.
   const added = await db.transaction(async (tx) => {
@@ -234,7 +285,14 @@ async function runBalloonSync(contestId: string): Promise<{ added: number; heldF
     return inserted.length;
   });
 
+  lastAcSyncFingerprint.set(contestId, acFingerprint);
+  if (lastAcSyncFingerprint.size > 200) {
+    const oldest = lastAcSyncFingerprint.keys().next().value;
+    if (oldest !== undefined) lastAcSyncFingerprint.delete(oldest);
+  }
+
   if (added > 0) {
+    invalidateBalloonQueueCache(contestId);
     void notifyIcpcRunnersNewBalloons({
       contestId: contest.id,
       slug: contest.slug,
@@ -274,6 +332,7 @@ export async function claimBalloonAtomic(
   if (updated.length === 0) {
     return { ok: false, error: "Already taken by another runner." };
   }
+  invalidateBalloonQueueCache(contestId);
   return { ok: true };
 }
 
@@ -301,6 +360,7 @@ export async function releaseBalloon(
   if (updated.length === 0) {
     return { ok: false, error: "Cannot release this balloon (not claimed by you)." };
   }
+  invalidateBalloonQueueCache(contestId);
   return { ok: true };
 }
 
@@ -332,6 +392,7 @@ export async function deliverBalloon(
   if (updated.length === 0) {
     return { ok: false, error: isManager ? "Already delivered." : "Claim this balloon first before marking it delivered." };
   }
+  invalidateBalloonQueueCache(contestId);
   return { ok: true };
 }
 
@@ -368,6 +429,7 @@ export async function claimBalloonsBatchAtomic(
   if (updated.length === 0) {
     return { ok: false, error: "All selected balloons were already taken by other runners." };
   }
+  invalidateBalloonQueueCache(contestId);
   return { ok: true, claimedCount: updated.length };
 }
 
@@ -402,109 +464,113 @@ export async function claimAndDeliverBalloonAtomic(
   if (updated.length === 0) {
     return { ok: false, error: "Already taken or delivered by another runner." };
   }
+  invalidateBalloonQueueCache(contestId);
   return { ok: true };
 }
 
 /**
- * Single-pass loader for `/icpc/[slug]/balloons`: fetches balloons, teams, problems,
- * pending print queue counts, and ONLY the distinct runner user IDs referenced by claimed/delivered rows.
+ * Single-pass loader for `/icpc/[slug]/balloons` (singleflight-cached for 2s so N runners
+ * polling every 4s share one Postgres read; busted immediately on any claim/deliver/sync write).
  */
-export async function getBalloonQueuePageData(contestId: string) {
-  const [rows, teams, problems, activePrintRows] = await Promise.all([
-    db
-      .select()
-      .from(icpcBalloons)
-      .where(eq(icpcBalloons.contestId, contestId))
-      .orderBy(asc(icpcBalloons.solvedAt), desc(icpcBalloons.isFirstEverSolve)),
-    db
-      .select({ id: icpcTeams.id, name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
-      .from(icpcTeams)
-      .where(eq(icpcTeams.contestId, contestId))
-      .orderBy(asc(icpcTeams.name)),
-    db
-      .select({
-        id: icpcProblems.id,
-        letter: icpcProblems.letter,
-        title: icpcProblems.title,
-        balloonColor: icpcProblems.balloonColor,
-        balloonLabel: icpcProblems.balloonLabel,
-      })
-      .from(icpcProblems)
-      .where(eq(icpcProblems.contestId, contestId))
-      .orderBy(asc(icpcProblems.letter)),
-    db
-      .select({ teamId: icpcPrintJobs.teamId })
-      .from(icpcPrintJobs)
-      .where(
-        and(
-          eq(icpcPrintJobs.contestId, contestId),
-          inArray(icpcPrintJobs.status, ["queued", "printing"]),
+export async function getBalloonQueuePageData(contestId: string): Promise<BalloonQueuePageData> {
+  const cacheKey = `${contestId}:g${getIcpcCacheGen()}`;
+  return balloonQueueCache.getOrLoad(cacheKey, BALLOON_QUEUE_TTL_MS, async () => {
+    const [rows, teams, problems, activePrintRows] = await Promise.all([
+      db
+        .select()
+        .from(icpcBalloons)
+        .where(eq(icpcBalloons.contestId, contestId))
+        .orderBy(asc(icpcBalloons.solvedAt), desc(icpcBalloons.isFirstEverSolve)),
+      db
+        .select({ id: icpcTeams.id, name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
+        .from(icpcTeams)
+        .where(eq(icpcTeams.contestId, contestId))
+        .orderBy(asc(icpcTeams.name)),
+      db
+        .select({
+          id: icpcProblems.id,
+          letter: icpcProblems.letter,
+          title: icpcProblems.title,
+          balloonColor: icpcProblems.balloonColor,
+          balloonLabel: icpcProblems.balloonLabel,
+        })
+        .from(icpcProblems)
+        .where(eq(icpcProblems.contestId, contestId))
+        .orderBy(asc(icpcProblems.letter)),
+      db
+        .select({ teamId: icpcPrintJobs.teamId })
+        .from(icpcPrintJobs)
+        .where(
+          and(
+            eq(icpcPrintJobs.contestId, contestId),
+            inArray(icpcPrintJobs.status, ["queued", "printing"]),
+          ),
         ),
+    ]);
+
+    const runnerIds = Array.from(
+      new Set(
+        rows
+          .flatMap((b) => [b.claimedBy, b.deliveredBy])
+          .filter((id): id is string => Boolean(id)),
       ),
-  ]);
+    );
+    const runnerRows =
+      runnerIds.length > 0
+        ? await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, runnerIds))
+        : [];
 
-  const runnerIds = Array.from(
-    new Set(
-      rows
-        .flatMap((b) => [b.claimedBy, b.deliveredBy])
-        .filter((id): id is string => Boolean(id)),
-    ),
-  );
-  const runnerRows =
-    runnerIds.length > 0
-      ? await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, runnerIds))
-      : [];
+    const teamMap = new Map(teams.map((t) => [t.id, t]));
+    const probMap = new Map(problems.map((p) => [p.id, p]));
+    const userMap = new Map(runnerRows.map((u) => [u.id, u.name]));
 
-  const teamMap = new Map(teams.map((t) => [t.id, t]));
-  const probMap = new Map(problems.map((p) => [p.id, p]));
-  const userMap = new Map(runnerRows.map((u) => [u.id, u.name]));
-
-  const pendingPrintsByLab: Record<string, number> = {};
-  for (const job of activePrintRows) {
-    const lab = teamMap.get(job.teamId)?.lab?.trim();
-    if (lab) {
-      pendingPrintsByLab[lab] = (pendingPrintsByLab[lab] ?? 0) + 1;
+    const pendingPrintsByLab: Record<string, number> = {};
+    for (const job of activePrintRows) {
+      const lab = teamMap.get(job.teamId)?.lab?.trim();
+      if (lab) {
+        pendingPrintsByLab[lab] = (pendingPrintsByLab[lab] ?? 0) + 1;
+      }
     }
-  }
 
-  const balloons: EnrichedBalloon[] = rows.map((b) => {
-    const team = teamMap.get(b.teamId);
-    const prob = b.problemId ? probMap.get(b.problemId) : null;
+    const balloons: EnrichedBalloon[] = rows.map((b) => {
+      const team = teamMap.get(b.teamId);
+      const prob = b.problemId ? probMap.get(b.problemId) : null;
+      return {
+        id: b.id,
+        contestId: b.contestId,
+        teamId: b.teamId,
+        teamName: team?.name ?? "Unknown Team",
+        lab: team?.lab?.trim() || null,
+        seat: team?.seat?.trim() || null,
+        problemId: b.problemId,
+        problemLetter: prob?.letter ?? null,
+        problemTitle: prob?.title ?? null,
+        balloonColor: prob?.balloonColor ?? "#F59E0B",
+        balloonLabel: prob?.balloonLabel ?? "Special Prize",
+        solvedAt: b.solvedAt.toISOString(),
+        isFirstSolve: b.isFirstSolve,
+        isFirstEverSolve: b.isFirstEverSolve,
+        balloonCount: b.balloonCount,
+        prizeLabel: b.prizeLabel,
+        extraItems: b.extraItems,
+        runnerNote: b.runnerNote,
+        isManual: b.isManual,
+        status: b.status,
+        claimedBy: b.claimedBy,
+        claimedByName: b.claimedBy ? (userMap.get(b.claimedBy) ?? "Runner") : null,
+        claimedAt: b.claimedAt?.toISOString() ?? null,
+        deliveredBy: b.deliveredBy,
+        deliveredByName: b.deliveredBy ? (userMap.get(b.deliveredBy) ?? "Runner") : null,
+        deliveredAt: b.deliveredAt?.toISOString() ?? null,
+      };
+    });
+
     return {
-      id: b.id,
-      contestId: b.contestId,
-      teamId: b.teamId,
-      teamName: team?.name ?? "Unknown Team",
-      lab: team?.lab?.trim() || null,
-      seat: team?.seat?.trim() || null,
-      problemId: b.problemId,
-      problemLetter: prob?.letter ?? null,
-      problemTitle: prob?.title ?? null,
-      balloonColor: prob?.balloonColor ?? "#F59E0B",
-      balloonLabel: prob?.balloonLabel ?? "Special Prize",
-      solvedAt: b.solvedAt.toISOString(),
-      isFirstSolve: b.isFirstSolve,
-      isFirstEverSolve: b.isFirstEverSolve,
-      balloonCount: b.balloonCount,
-      prizeLabel: b.prizeLabel,
-      extraItems: b.extraItems,
-      runnerNote: b.runnerNote,
-      isManual: b.isManual,
-      status: b.status,
-      claimedBy: b.claimedBy,
-      claimedByName: b.claimedBy ? (userMap.get(b.claimedBy) ?? "Runner") : null,
-      claimedAt: b.claimedAt?.toISOString() ?? null,
-      deliveredBy: b.deliveredBy,
-      deliveredByName: b.deliveredBy ? (userMap.get(b.deliveredBy) ?? "Runner") : null,
-      deliveredAt: b.deliveredAt?.toISOString() ?? null,
+      balloons,
+      teams,
+      problems,
+      pendingPrintCount: activePrintRows.length,
+      pendingPrintsByLab,
     };
   });
-
-  return {
-    balloons,
-    teams,
-    problems,
-    pendingPrintCount: activePrintRows.length,
-    pendingPrintsByLab,
-  };
 }
