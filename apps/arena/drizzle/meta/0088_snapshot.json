@@ -4159,6 +4159,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "attendance_decline_scope": {
+          "name": "attendance_decline_scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "attendance_sent_at": {
           "name": "attendance_sent_at",
           "type": "timestamp with time zone",

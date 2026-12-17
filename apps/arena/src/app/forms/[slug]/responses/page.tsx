@@ -373,6 +373,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       recipients: resolved.recipients,
       unresolvedStudentIds: resolved.unresolvedStudentIds,
       attendanceStatus: leadRow.attendanceStatus,
+      attendanceDeclineScope: leadRow.attendanceDeclineScope ?? null,
       attendanceSentLabel: leadRow.attendanceSentAt ? dateTimeFmt.format(leadRow.attendanceSentAt) : null,
       attendanceSentCount: leadRow.attendanceSentCount,
       attendanceUpdatedLabel: leadRow.attendanceUpdatedAt ? dateTimeFmt.format(leadRow.attendanceUpdatedAt) : null,

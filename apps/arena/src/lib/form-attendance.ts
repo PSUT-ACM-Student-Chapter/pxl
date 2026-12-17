@@ -23,6 +23,7 @@ import { sanitizeReplyToEmail } from "./notify-rules";
 
 export type AttendanceStatus = "pending" | "confirmed" | "declined";
 export type AttendanceDecision = "confirmed" | "declined";
+export type AttendanceDeclineScope = "team" | "member";
 
 export function isAttendanceDecision(v: unknown): v is AttendanceDecision {
   return v === "confirmed" || v === "declined";
@@ -30,6 +31,10 @@ export function isAttendanceDecision(v: unknown): v is AttendanceDecision {
 
 export function isAttendanceStatus(v: unknown): v is AttendanceStatus {
   return v === "pending" || v === "confirmed" || v === "declined";
+}
+
+export function isAttendanceDeclineScope(v: unknown): v is AttendanceDeclineScope {
+  return v === "team" || v === "member";
 }
 
 /** Shared status badge label & Tailwind classes for AttendancePanel and ResponsesView Table. */
@@ -382,6 +387,7 @@ export type RawAttendanceResponseRow = {
   answers: FormAnswers;
   partySize: number;
   attendanceStatus: AttendanceStatus | null;
+  attendanceDeclineScope?: AttendanceDeclineScope | null;
   attendanceSentAt: Date | null;
   attendanceSentCount: number;
   attendanceUpdatedAt: Date | null;

@@ -1847,6 +1847,8 @@ export const formResponses = pgTable(
     submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
     // Attendance confirmation workflow (null = not requested yet; one teammate's reply covers the whole response).
     attendanceStatus: text("attendance_status", { enum: ["pending", "confirmed", "declined"] }),
+    // When declining on a team registration: "team" = whole team won't attend, "member" = only this student can't attend.
+    attendanceDeclineScope: text("attendance_decline_scope", { enum: ["team", "member"] }),
     attendanceSentAt: timestamp("attendance_sent_at", { withTimezone: true }),
     attendanceSentCount: integer("attendance_sent_count").notNull().default(0),
     attendanceUpdatedAt: timestamp("attendance_updated_at", { withTimezone: true }),

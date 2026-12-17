@@ -147,9 +147,12 @@ export default async function FormAttendancePage({
           <AttendanceConfirmClient
             token={token!}
             formSlug={form.slug}
+            formTitle={form.title}
+            teamName={teamName}
             isTeam={isTeam}
             initialChoice={initialChoice}
             initialStatus={response.attendanceStatus}
+            initialDeclineScope={response.attendanceDeclineScope ?? null}
             initialUpdatedLabel={response.attendanceUpdatedAt ? dateTimeFmt.format(response.attendanceUpdatedAt) : null}
             initialActorEmail={response.attendanceActorEmail}
             initialActorName={response.attendanceActorName}

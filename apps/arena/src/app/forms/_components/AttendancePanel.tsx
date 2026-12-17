@@ -8,6 +8,7 @@ import { Pagination } from "@/components/Pagination";
 import {
   attendanceStatusBadge,
   computeAttendanceStats,
+  type AttendanceDeclineScope,
   type AttendanceStatus,
   type ResolvedAttendanceRecipient,
 } from "@/lib/form-attendance";
@@ -24,6 +25,7 @@ export type SerializedAttendanceRow = {
   recipients: ResolvedAttendanceRecipient[];
   unresolvedStudentIds: string[];
   attendanceStatus: AttendanceStatus | null;
+  attendanceDeclineScope?: AttendanceDeclineScope | null;
   attendanceSentLabel: string | null;
   attendanceSentCount: number;
   attendanceUpdatedLabel: string | null;
@@ -603,9 +605,19 @@ export function AttendancePanel({
                     </td>
 
                     <td className="whitespace-nowrap px-3 py-2.5">
-                      <span className={`inline-block px-2 py-0.5 font-pixel text-[7px] ${badge.cls}`}>
-                        {badge.label}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={`inline-block px-2 py-0.5 font-pixel text-[7px] ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        {row.attendanceDeclineScope === "member" && (
+                          <span
+                            className="inline-block bg-amber px-1.5 py-0.5 font-pixel text-[7px] text-console"
+                            title="One team member indicated they personally cannot attend; rest of team may still attend"
+                          >
+                            ⚠ 1 MEMBER OUT
+                          </span>
+                        )}
+                      </div>
                       {row.attendanceSentCount > 0 && (
                         <div className="mt-1 text-[11px] text-ink/65">
                           Sent {row.attendanceSentCount}×{row.attendanceSentLabel ? ` · ${row.attendanceSentLabel}` : ""}
@@ -617,7 +629,9 @@ export function AttendancePanel({
                       {row.attendanceActorName || row.attendanceActorEmail ? (
                         <div className="space-y-0.5">
                           <div className="font-medium text-ink">
-                            {row.attendanceActorName ?? row.attendanceActorEmail}
+                            {row.attendanceDeclineScope === "member"
+                              ? `Only ${row.attendanceActorName ?? row.attendanceActorEmail} can't attend`
+                              : (row.attendanceActorName ?? row.attendanceActorEmail)}
                           </div>
                           {row.attendanceActorName &&
                             row.attendanceActorEmail &&

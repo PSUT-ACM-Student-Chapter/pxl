@@ -92,11 +92,13 @@ import {
   buildCanonicalAttendanceEntries,
   collectAttendanceLookupKeys,
   isAttendanceDecision,
+  isAttendanceDeclineScope,
   makeAttendanceToken,
   precomputeAttendanceSchema,
   resolveResponseAttendanceTargets,
   verifyAttendanceToken,
   type AttendanceDecision,
+  type AttendanceDeclineScope,
   type AttendanceStatus,
 } from "@/lib/form-attendance";
 import {
@@ -3706,7 +3708,8 @@ export async function sendFormAttendanceEmailsAction(
 export type SubmitAttendanceResult =
   | {
       ok: true;
-      status: AttendanceDecision;
+      status: AttendanceStatus;
+      declineScope: AttendanceDeclineScope | null;
       updatedLabel: string;
       actorEmail: string;
       actorName: string | null;
@@ -3716,11 +3719,13 @@ export type SubmitAttendanceResult =
 
 /**
  * Public token-authenticated action invoked from `/forms/[slug]/attendance`.
- * Never mutates on GET (safe against email link scanners); allows confirming, declining, or changing anytime.
+ * Never mutates on GET (safe against email link scanners); allows confirming, declining
+ * (either individual member or whole team), or changing anytime.
  */
 export async function submitAttendanceConfirmationAction(input: {
   token: string;
   decision: AttendanceDecision;
+  declineScope?: AttendanceDeclineScope | null;
   note?: string | null;
 }): Promise<SubmitAttendanceResult> {
   const gate = await guardFeatureWrite("forms");
@@ -3748,6 +3753,7 @@ export async function submitAttendanceConfirmationAction(input: {
       id: formResponses.id,
       userId: formResponses.userId,
       respondentEmail: formResponses.respondentEmail,
+      attendanceStatus: formResponses.attendanceStatus,
     })
     .from(formResponses)
     .where(and(eq(formResponses.id, verified.responseId), eq(formResponses.formId, formRow.id)))
@@ -3765,10 +3771,27 @@ export async function submitAttendanceConfirmationAction(input: {
     existing.respondentEmail ?? verified.email,
   );
 
+  const requestedScope = isAttendanceDeclineScope(input.declineScope) ? input.declineScope : null;
+  let nextStatus: AttendanceStatus;
+  let nextDeclineScope: AttendanceDeclineScope | null;
+
+  if (input.decision === "confirmed") {
+    nextStatus = "confirmed";
+    nextDeclineScope = null;
+  } else if (requestedScope === "member") {
+    // Only this student can't attend — keep the team confirmed (if already confirmed) or pending so teammates can still attend.
+    nextStatus = existing.attendanceStatus === "confirmed" ? "confirmed" : "pending";
+    nextDeclineScope = "member";
+  } else {
+    nextStatus = "declined";
+    nextDeclineScope = requestedScope;
+  }
+
   await db
     .update(formResponses)
     .set({
-      attendanceStatus: input.decision,
+      attendanceStatus: nextStatus,
+      attendanceDeclineScope: nextDeclineScope,
       attendanceUpdatedAt: now,
       attendanceActorEmail: verified.email,
       attendanceActorName: verified.name,
@@ -3781,7 +3804,8 @@ export async function submitAttendanceConfirmationAction(input: {
 
   return {
     ok: true,
-    status: input.decision,
+    status: nextStatus,
+    declineScope: nextDeclineScope,
     updatedLabel: dateTimeFmt.format(now),
     actorEmail: verified.email,
     actorName: verified.name,
@@ -3857,6 +3881,7 @@ export async function adminSetResponseAttendanceAction(input: {
       status === null
         ? {
             attendanceStatus: null,
+            attendanceDeclineScope: null,
             attendanceUpdatedAt: null,
             attendanceActorEmail: null,
             attendanceActorName: null,
@@ -3864,6 +3889,7 @@ export async function adminSetResponseAttendanceAction(input: {
           }
         : {
             attendanceStatus: status,
+            attendanceDeclineScope: null,
             attendanceUpdatedAt: now,
             attendanceActorEmail: actor.email,
             attendanceActorName: `${actor.name} (Organizer)`,

@@ -284,45 +284,61 @@ export function renderAttendanceEmail(input: AttendanceEmailInput): {
   );
 
   const greeting = input.recipientName?.trim() ? `Hi ${input.recipientName.trim()},` : "Hi there,";
+  const teamLabelClean = input.teamLabel?.trim() || null;
   const teamNoteText = input.isTeam
-    ? input.teamLabel?.trim()
-      ? `Registration: ${input.teamLabel.trim()} — Only one person from your team needs to confirm attendance.`
+    ? teamLabelClean
+      ? `Team: ${teamLabelClean} — Only one person from your team needs to confirm attendance.`
       : "Only one person from your team needs to confirm attendance."
-    : input.teamLabel?.trim()
-      ? `Registration: ${input.teamLabel.trim()}`
+    : teamLabelClean
+      ? `Registration: ${teamLabelClean}`
       : null;
 
-  const scheduleRowsHtml: string[] = [];
+  // Single clean, scannable summary card matching Arena's EventMetaStrip + retro pixel theme
+  const summaryRowsHtml: string[] = [];
   if (input.eventWhen) {
-    scheduleRowsHtml.push(`<div><strong>When:</strong> ${escapeHtml(input.eventWhen)}</div>`);
+    summaryRowsHtml.push(
+      `<div style="margin-bottom:4px;"><strong>📅 When:</strong> ${escapeHtml(input.eventWhen)}</div>`,
+    );
   }
   if (input.eventLocation) {
-    scheduleRowsHtml.push(`<div><strong>Where:</strong> ${escapeHtml(input.eventLocation)}</div>`);
+    summaryRowsHtml.push(
+      `<div style="margin-bottom:4px;"><strong>📍 Where:</strong> ${escapeHtml(input.eventLocation)}</div>`,
+    );
   }
-  const eventBoxHtml =
-    scheduleRowsHtml.length > 0
-      ? `<div style="margin:0 0 16px;padding:12px 14px;background:#f4efe6;border:2px solid #1b1b26;font-size:13px;line-height:1.6;color:#1b1b26;">${scheduleRowsHtml.join("")}</div>`
-      : "";
+  if (input.isTeam) {
+    summaryRowsHtml.push(
+      `<div style="${summaryRowsHtml.length > 0 ? "margin-top:6px;padding-top:6px;border-top:1px solid #d9d0c1;" : ""}"><strong>👥 ${teamLabelClean ? `Team: ${escapeHtml(teamLabelClean)}` : "Team Registration"}</strong><br /><span style="color:#4b4b5c;font-size:12px;">Only one person from your team needs to confirm attendance.</span></div>`,
+    );
+  } else if (teamLabelClean) {
+    summaryRowsHtml.push(
+      `<div style="${summaryRowsHtml.length > 0 ? "margin-top:6px;padding-top:6px;border-top:1px solid #d9d0c1;" : ""}"><strong>Registration:</strong> ${escapeHtml(teamLabelClean)}</div>`,
+    );
+  }
 
-  const teamCalloutHtml = teamNoteText
-    ? `<div style="margin:0 0 16px;padding:10px 14px;background:#fef9c3;border:2px solid #1b1b26;font-size:13px;line-height:1.5;color:#1b1b26;"><strong>${input.isTeam ? "Team Notice: " : ""}</strong>${escapeHtml(teamNoteText)}</div>`
-    : "";
+  const summaryBoxHtml =
+    summaryRowsHtml.length > 0
+      ? `<div style="margin:0 0 18px;padding:12px 14px;background:#f4efe6;border:2px solid #1b1b26;font-size:13px;line-height:1.55;color:#1b1b26;">${summaryRowsHtml.join("")}</div>`
+      : "";
 
   const customMsg = input.customMessage?.trim() || "";
   const customMsgHtml = customMsg
-    ? `<p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#2b2b38;">${escapeHtml(customMsg).replaceAll("\n", "<br />")}</p>`
+    ? `<div style="margin:0 0 18px;padding:10px 14px;border-left:3px solid #1b2447;background:#f9f6f0;font-size:13px;line-height:1.6;color:#2b2b38;">${escapeHtml(customMsg).replaceAll("\n", "<br />")}</div>`
     : "";
 
   const replyHintHtml = replyTo
     ? `<br />Have a question? Reply directly to this email (<a href="mailto:${escapeHtml(replyTo)}" style="color:#1b2447;font-weight:700;">${escapeHtml(replyTo)}</a>).`
     : "";
 
+  const helperLine = input.isTeam
+    ? "Clicking a button opens PXL Arena to confirm. If only you can't make it, you can let us know there without cancelling your teammates — and you can change your answer anytime."
+    : "Clicking a button opens PXL Arena to confirm your choice, and you can reopen either link anytime if your plans change.";
+
   const html = renderEmailShell({
     badge: "ATTENDANCE",
     bodyInnerHtml: `<h1 style="margin:0 0 10px;font-size:18px;line-height:1.35;color:#1b2447;">Confirm your attendance: ${escapeHtml(cleanFormTitle)}</h1>
-        <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#2b2b38;">${escapeHtml(greeting)} please let us know if you${input.isTeam ? " and your team" : ""} will be attending <strong>${escapeHtml(cleanFormTitle)}</strong>.</p>
-        ${eventBoxHtml}${teamCalloutHtml}${customMsgHtml}
-        <div style="margin:4px 0 16px;">
+        <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#2b2b38;">${escapeHtml(greeting)} please let us know if you${input.isTeam ? " and your team" : ""} will be attending <strong>${escapeHtml(cleanFormTitle)}</strong>.</p>
+        ${summaryBoxHtml}${customMsgHtml}
+        <div style="margin:4px 0 14px;">
           <a href="${escapeHtml(confirmHref)}" style="display:inline-block;background:#16a34a;color:#ffffff;text-decoration:none;padding:11px 18px;border:2px solid #1b1b26;font-weight:700;font-size:13px;margin:0 10px 8px 0;">
             ✓ YES, ${input.isTeam ? "WE'RE ATTENDING" : "I'M ATTENDING"}
           </a>
@@ -331,7 +347,7 @@ export function renderAttendanceEmail(input: AttendanceEmailInput): {
           </a>
         </div>
         <p style="margin:0;font-size:12px;line-height:1.55;color:#5b5b6b;">
-          Clicking a button opens PXL Arena so you can confirm your choice. Changed your plans later? Reopen either link anytime to update your response.
+          ${escapeHtml(helperLine)}
         </p>`,
     footerInnerHtml: `You received this attendance request because you are registered for <strong>${escapeHtml(cleanFormTitle)}</strong>.${replyHintHtml}${socialFooterHtml}`,
     discordCalloutHtml,
