@@ -13,6 +13,7 @@ import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { listRealJudgehosts } from "@/lib/icpc-health";
 import { countPendingSubmissions, evaluateDomjudgeOpsAlerts } from "@/lib/icpc-ops-alerts";
+import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
 import { notifyIcpcStaffDomjudgeAlert } from "@/lib/icpc-staff-notify";
 
 export async function GET(
@@ -42,7 +43,7 @@ export async function GET(
   const onlineCutoffMs = nowMs - 3 * 60_000;
   const lockoutCutoff = new Date(nowMs - 30 * 60_000);
 
-  const [balloonGroups, claimsRows, seenTeamRows, printRows, lockoutRows] = await Promise.all([
+  const [balloonGroups, claimsRows, seenTeamRows, printRows, lockoutRows, pendingJudgeRequests] = await Promise.all([
     db
       .select({ status: icpcBalloons.status, n: count() })
       .from(icpcBalloons)
@@ -75,6 +76,7 @@ export async function GET(
           gt(icpcJudgeAuditLog.createdAt, lockoutCutoff),
         ),
       ),
+    listPendingJudgeRequests(contest.id),
   ]);
 
   const countByStatus = new Map(balloonGroups.map((g) => [g.status, Number(g.n)]));
@@ -185,6 +187,7 @@ export async function GET(
       pendingPrintJobs,
       lockoutAttemptsRecent,
       seenTeamIds,
+      pendingJudgeRequests,
       domjudge: {
         configured: Boolean(dj),
         ok: domjudgeOk,

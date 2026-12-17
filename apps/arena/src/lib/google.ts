@@ -35,7 +35,7 @@ export function isMobileRequest(headers: Pick<Headers, "get">) {
 export async function startGoogleLogin(
   base: string,
   nextPath?: string | null,
-  opts?: { mobile?: boolean; inviteCode?: string | null },
+  opts?: { mobile?: boolean; inviteCode?: string | null; omitHd?: boolean },
 ) {
   const state = randomBytes(16).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
@@ -67,9 +67,8 @@ export async function startGoogleLogin(
     prompt: "select_account",
   };
   // Pre-select the university account on non-mobile browsers, unless signing in
-  // via an allowlist invite link (meant for non-PSUT accounts). Omit `hd` on
-  // mobile too so other signed-in accounts aren't hidden.
-  if (!opts?.mobile && !inviteCode) {
+  // via an allowlist invite or judge onboarding link (meant for non-PSUT accounts too).
+  if (!opts?.mobile && !inviteCode && !opts?.omitHd) {
     params.hd = STUDENT_DOMAIN;
   }
 

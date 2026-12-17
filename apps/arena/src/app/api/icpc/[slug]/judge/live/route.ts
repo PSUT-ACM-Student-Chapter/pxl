@@ -1,8 +1,9 @@
 import { eq, sql } from "drizzle-orm";
 import { db, kv } from "@/db";
-import { currentUser } from "@/lib/auth";
-import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { getIcpcContestBySlug } from "@/lib/icpc";
 import { loadJudgeConsoleData } from "@/lib/icpc-judge";
+import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
+import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
 import {
   getContestSubmissionHandlers,
   judgeNotesKvKey,
@@ -17,22 +18,14 @@ export async function GET(
   context: { params: Promise<{ slug: string }> },
 ) {
   const { slug } = await context.params;
-  const user = await currentUser();
-  if (!user) {
-    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-  }
-
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) {
     return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
-  const [canJudge, canManage] = await Promise.all([
-    hasIcpcPermission(user, "icpc.judge", contest.id),
-    hasIcpcPermission(user, "icpc.manage", contest.id),
-  ]);
-  if (!canJudge) {
-    return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  const actor = await resolveIcpcJudgeActor(contest.id, { mode: "live" });
+  if (!actor) {
+    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 
   const url = new URL(request.url);
@@ -40,14 +33,15 @@ export async function GET(
     const activeSub = url.searchParams.get("activeSub")?.trim() || null;
     updateJudgeSubmissionPresence(
       contest.id,
-      { id: user.id, name: user.name || user.email },
+      { id: actor.actorId, name: actor.displayName },
       activeSub,
     );
   }
 
-  const [data, rawNotes] = await Promise.all([
-    loadJudgeConsoleData(contest, { canManage, notifyCritical: true }),
+  const [data, rawNotes, pendingJudgeRequests] = await Promise.all([
+    loadJudgeConsoleData(contest, { canManage: actor.canManage, notifyCritical: true }),
     getKv(judgeNotesKvKey(contest.id)),
+    actor.canApproveJudges ? listPendingJudgeRequests(contest.id) : Promise.resolve([]),
   ]);
   return Response.json(
     {
@@ -69,6 +63,8 @@ export async function GET(
       domjudgeError: data.domjudgeError,
       clarificationsOk: data.clarificationsOk,
       submissionsOk: data.submissionsOk,
+      canApproveJudges: actor.canApproveJudges,
+      pendingJudgeRequests,
     },
     { headers: { "Cache-Control": "no-store" } },
   );
@@ -84,18 +80,14 @@ export async function POST(
   }
 
   const { slug } = await context.params;
-  const user = await currentUser();
-  if (!user) {
-    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-  }
-
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) {
     return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) {
+    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 
   const body = (await request.json().catch(() => ({}))) as {
@@ -107,7 +99,7 @@ export async function POST(
     const activeSub = typeof body.activeSub === "string" && body.activeSub.trim() ? body.activeSub.trim() : null;
     updateJudgeSubmissionPresence(
       contest.id,
-      { id: user.id, name: user.name || user.email },
+      { id: actor.actorId, name: actor.displayName },
       activeSub,
     );
   }
@@ -126,8 +118,8 @@ export async function POST(
       } else {
         current[subId] = {
           text,
-          authorName: (user.name || user.email).trim().slice(0, 80),
-          authorUserId: user.id,
+          authorName: actor.displayName.trim().slice(0, 80),
+          authorUserId: actor.actorId,
           updatedAtIso: new Date().toISOString(),
         };
       }

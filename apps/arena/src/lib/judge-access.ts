@@ -1,6 +1,6 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull, or, type SQL } from "drizzle-orm";
-import { db, userRoles, users } from "@/db";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, or, type SQL } from "drizzle-orm";
+import { db, icpcContests, icpcJudgeRequests, userRoles, users } from "@/db";
 import {
   buildCloudflareAccessGroupPayload,
   type CloudflareAccessGroupShape,
@@ -53,6 +53,63 @@ function cloudflareConfig(): { accountId: string; targetId: string; kind: "polic
 /** True when Cloudflare Access sync env vars are configured. */
 export function isCloudflareAccessConfigured(): boolean {
   return Boolean(cloudflareConfig());
+}
+
+/**
+ * True when `userId` holds an active, non-expired, non-archived contest DOMjudge grant
+ * AND is not currently locked as a competing contestant in any live running ICPC contest.
+ */
+export async function hasActiveContestDomjudgeGrant(userId: string, email?: string | null): Promise<boolean> {
+  const now = new Date();
+  const [row] = await db
+    .select({ id: icpcJudgeRequests.id })
+    .from(icpcJudgeRequests)
+    .innerJoin(icpcContests, eq(icpcJudgeRequests.contestId, icpcContests.id))
+    .where(
+      and(
+        eq(icpcJudgeRequests.userId, userId),
+        eq(icpcJudgeRequests.mode, "google"),
+        eq(icpcJudgeRequests.status, "approved"),
+        eq(icpcJudgeRequests.grantDomjudge, true),
+        gt(icpcJudgeRequests.expiresAt, now),
+        ne(icpcContests.status, "archived"),
+      ),
+    )
+    .limit(1);
+  if (!row) return false;
+
+  // Prevent a student who judged Contest A earlier in the week from using a contest DOMjudge
+  // grant while actively competing in a running Contest B.
+  const { findRunningIcpcParticipantForEmail } = await import("./icpc");
+  const resolvedEmail =
+    email ??
+    (await db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1))[0]?.email ??
+    null;
+  if (resolvedEmail) {
+    const competingInLiveContest = await findRunningIcpcParticipantForEmail(null, resolvedEmail);
+    if (competingInLiveContest) return false;
+  }
+  return true;
+}
+
+/** Return distinct user IDs currently holding active contest-scoped DOMjudge grants. */
+async function listContestDomjudgeGrantUserIds(): Promise<string[]> {
+  const now = new Date();
+  const rows = await db
+    .select({ userId: icpcJudgeRequests.userId })
+    .from(icpcJudgeRequests)
+    .innerJoin(icpcContests, eq(icpcJudgeRequests.contestId, icpcContests.id))
+    .where(
+      and(
+        isNotNull(icpcJudgeRequests.userId),
+        eq(icpcJudgeRequests.mode, "google"),
+        eq(icpcJudgeRequests.status, "approved"),
+        eq(icpcJudgeRequests.grantDomjudge, true),
+        gt(icpcJudgeRequests.expiresAt, now),
+        ne(icpcContests.status, "archived"),
+      ),
+    );
+  return [...new Set(rows.map((r) => r.userId).filter((id): id is string => Boolean(id)))];
 }
 
 // ---------------------------------------------------------------------------
@@ -115,6 +172,10 @@ export async function verifyAuthorizedJudgeUser(
       );
     }
 
+    if (!allowed) {
+      allowed = await hasActiveContestDomjudgeGrant(user.id, email);
+    }
+
     if (allowed) {
       identity = { id: user.id, email, cfHandle: user.cfHandle };
     }
@@ -134,7 +195,8 @@ export async function verifyAuthorizedJudgeUser(
 
 /**
  * List every non-banned, non-test member whose resolved policy grants `judge.access`
- * (via any role with `judge.access`, any super-admin role, or `ADMIN_EMAILS`).
+ * (via any role with `judge.access`, any super-admin role, `ADMIN_EMAILS`, or an
+ * active time-boxed contest DOMjudge grant).
  * Banned or test accounts listed in `ADMIN_EMAILS` are explicitly excluded.
  */
 export async function listAuthorizedJudgeUsers(): Promise<{
@@ -150,7 +212,7 @@ export async function listAuthorizedJudgeUsers(): Promise<{
   const bootstrap = bootstrapAdminEmails().filter((e) => STRICT_EMAIL_RE.test(e));
   const bootstrapSet = new Set(bootstrap);
 
-  const [roleMatches, bootstrapRows] = await Promise.all([
+  const [roleMatches, bootstrapRows, contestGrantUserIds] = await Promise.all([
     qualifyingSlugs.length
       ? db.select({ userId: userRoles.userId }).from(userRoles).where(inArray(userRoles.roleSlug, qualifyingSlugs))
       : Promise.resolve([]),
@@ -160,8 +222,10 @@ export async function listAuthorizedJudgeUsers(): Promise<{
           .from(users)
           .where(inArray(users.email, bootstrap))
       : Promise.resolve([]),
+    listContestDomjudgeGrantUserIds(),
   ]);
-  const matchedUserIds = [...new Set(roleMatches.map((r) => r.userId))];
+  const contestGrantSet = new Set(contestGrantUserIds);
+  const matchedUserIds = [...new Set([...roleMatches.map((r) => r.userId), ...contestGrantUserIds])];
 
   // Exclude any bootstrap email whose existing Arena account is banned or an ephemeral test account.
   const blockedBootstrap = new Set(
@@ -200,6 +264,7 @@ export async function listAuthorizedJudgeUsers(): Promise<{
     if (u.isAdmin) slugs.add("admin");
     if (u.isDeveloper) slugs.add("developer");
     if (u.isCommittee) slugs.add("committee");
+    if (contestGrantSet.has(u.id)) slugs.add("contest-judge");
     const email = u.email.trim().toLowerCase();
     return {
       id: u.id,

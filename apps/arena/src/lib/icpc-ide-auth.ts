@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { db, icpcTeamMembers, icpcTeams, users } from "@/db";
 import { currentUser } from "./auth";
 import { getCurrentIcpcTeamSession, hasAnyIcpcPermission, verifyTeamSessionToken } from "./icpc";
+import { getActiveIcpcJudgeSeat } from "./icpc-judge-invite";
 import { extractBearerToken, verifyIdeToken } from "./ide-contest";
 
 export type IcpcApiActor = {
@@ -13,6 +14,7 @@ export type IcpcApiActor = {
   seat: string | null;
   isStaff: boolean;
   userId: string | null;
+  isLabJudgeSeat?: boolean;
   authSource?: "bearer" | "cookie";
 };
 
@@ -111,6 +113,23 @@ export async function resolveIcpcApiActor(request: Request, contestId: string): 
   }
 
   const user = await currentUser();
-  if (!user) return null;
-  return resolveUserActor(user.id, contestId, "cookie");
+  const resolved = user ? await resolveUserActor(user.id, contestId, "cookie") : null;
+  if (resolved?.isStaff) return resolved;
+
+  const labJudgeSeat = await getActiveIcpcJudgeSeat(contestId);
+  if (labJudgeSeat) {
+    return {
+      teamId: null,
+      teamName: null,
+      domjudgeTeamId: null,
+      lab: null,
+      seat: null,
+      isStaff: true,
+      userId: null,
+      isLabJudgeSeat: true,
+      authSource: "cookie",
+    };
+  }
+
+  return resolved;
 }

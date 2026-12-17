@@ -2,8 +2,12 @@
 
 import { randomBytes, randomInt } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
+import { clearJudgeSeatCache, judgeInviteKvKey } from "@/lib/icpc-judge-invite";
+import { runnerInviteKvKey } from "@/lib/icpc-runner-invite";
+import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import {
   db,
   forms,
@@ -347,7 +351,15 @@ export async function deleteIcpcContestAction(
   }
 
   await db.delete(icpcContests).where(eq(icpcContests.id, contest.id));
+  await db
+    .delete(kv)
+    .where(inArray(kv.key, [judgeInviteKvKey(contest.id), runnerInviteKvKey(contest.id)]))
+    .catch((err) => console.error("[icpc] failed to delete invite KV keys on contest delete:", err));
   await deleteContestStorageDir(contest.id);
+
+  clearJudgeSeatCache();
+  clearJudgeAuthCache();
+  after(() => syncJudgeAccessBestEffort());
 
   invalidateIcpcCache();
   revalidatePath("/icpc");
@@ -716,6 +728,11 @@ export async function updateIcpcContestSettingsAction(
     }
   } catch (err) {
     console.error("[icpc] IDE Contest Mode sync failed:", err);
+  }
+  if (effectiveStatus === "archived") {
+    clearJudgeSeatCache();
+    clearJudgeAuthCache();
+    after(() => syncJudgeAccessBestEffort());
   }
   const djSyncErrors: string[] = [];
   const effectiveDjId = nextDjId !== undefined ? nextDjId : contest.domjudgeContestId;

@@ -17,6 +17,7 @@ import { processDueTournamentSlots } from "@/lib/tournaments";
 import { archiveExpiredContestSessions } from "@/lib/ide-contest";
 import { autoSyncActiveWrapped } from "@/lib/wrapped";
 import { isIcpcContestPriorityActive } from "@/lib/icpc";
+import { syncJudgeAccessBestEffort } from "@/lib/judge-access";
 
 export const maxDuration = 120;
 
@@ -38,6 +39,7 @@ export async function GET(request: Request) {
   await archiveExpiredContestSessions().catch((e) => console.error("[cron] ide contest archival failed", e));
   await purgeExpiredTrashedForms().catch((e) => console.error("[cron] form trash cleanup failed", e));
   await purgeExpiredArenaTrash().catch((e) => console.error("[cron] arena trash cleanup failed", e));
+  await syncJudgeAccessBestEffort().catch((e) => console.error("[cron] judge access sync failed", e));
   const report = await syncAll({ daily, budgetMs: 40_000 });
   // Independent sync follow-ups run concurrently (CF calls still serialize through the shared 2 s queue).
   await Promise.allSettled([

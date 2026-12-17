@@ -4,6 +4,7 @@ import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
 import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
+import { getActiveIcpcJudgeSeat } from "@/lib/icpc-judge-invite";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
 import { getKv } from "@/lib/kv";
 import { ProjectorScoreboardClient } from "./ProjectorScoreboardClient";
@@ -27,16 +28,19 @@ export default async function IcpcProjectorScoreboardPage({
   let canManageFreeze = false;
   let isStaffViewer = false;
   if (!keyValid) {
-    const user = await currentUser();
-    const isStaff = await hasAnyIcpcPermission(
+    const [user, labJudgeSeat] = await Promise.all([
+      currentUser(),
+      getActiveIcpcJudgeSeat(contest.id),
+    ]);
+    const userIsStaff = await hasAnyIcpcPermission(
       user,
       ["icpc.manage", "icpc.judge", "icpc.balloons.run"],
       contest.id,
     );
-    if (!isStaff) notFound();
+    if (!userIsStaff && !labJudgeSeat) notFound();
     isStaffViewer = true;
-    canOpenResolver = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.judge"], contest.id);
-    canManageFreeze = await hasAnyIcpcPermission(user, ["icpc.manage"], contest.id);
+    canOpenResolver = userIsStaff && (await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.judge"], contest.id));
+    canManageFreeze = userIsStaff && (await hasAnyIcpcPermission(user, ["icpc.manage"], contest.id));
   }
 
   const [rawBlindHour, origin] = await Promise.all([getKv(blindHourKvKey(contest.id)), baseUrl()]);

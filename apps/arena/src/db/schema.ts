@@ -2695,6 +2695,42 @@ export const icpcStaff = pgTable(
   ],
 );
 
+/**
+ * Approval-gated ICPC judge onboarding requests, active Lab PC temporary passes,
+ * and time-boxed per-contest DOMjudge (`judge.psutacm.com`) access grants.
+ */
+export const icpcJudgeRequests = pgTable(
+  "icpc_judge_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    mode: text("mode", { enum: ["google", "lab_pass"] }).notNull(),
+    status: text("status", { enum: ["pending", "approved", "denied", "revoked"] })
+      .notNull()
+      .default("pending"),
+    displayName: text("display_name").notNull(),
+    email: text("email"),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    isExternalGuest: boolean("is_external_guest").notNull().default(false),
+    grantDomjudge: boolean("grant_domjudge").notNull().default(false),
+    pairingCode: text("pairing_code").notNull(),
+    clientTokenHash: text("client_token_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decidedBy: uuid("decided_by").references(() => users.id, { onDelete: "set null" }),
+    decidedByName: text("decided_by_name"),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("icpc_judge_requests_contest_status_idx").on(t.contestId, t.status, t.createdAt),
+    index("icpc_judge_requests_user_idx").on(t.userId),
+    index("icpc_judge_requests_domjudge_idx").on(t.grantDomjudge, t.status, t.expiresAt),
+  ],
+);
+
 /** Manual judge verdicts for ICPC contests running in hybrid `auto_manual` judging mode. */
 export const icpcSubmissionReviews = pgTable(
   "icpc_submission_reviews",
@@ -2707,6 +2743,7 @@ export const icpcSubmissionReviews = pgTable(
     verdict: text("verdict", { enum: ["AC", "WA", "TLE", "MLE", "RTE", "CE"] }).notNull(),
     note: text("note"),
     reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedByName: text("reviewed_by_name"),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2724,9 +2761,9 @@ export const icpcClarificationClaims = pgTable(
       .notNull()
       .references(() => icpcContests.id, { onDelete: "cascade" }),
     clarificationId: text("clarification_id").notNull(),
-    claimedBy: uuid("claimed_by")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+    claimedBy: uuid("claimed_by").references(() => users.id, { onDelete: "cascade" }),
+    claimedBySeatId: uuid("claimed_by_seat_id").references(() => icpcJudgeRequests.id, { onDelete: "cascade" }),
+    claimedByName: text("claimed_by_name"),
     claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2790,6 +2827,9 @@ export const icpcJudgeAuditLog = pgTable(
         "staff_remove",
         "role_policy_update",
         "contest_lockout_attempt",
+        "judge_request_approve",
+        "judge_request_deny",
+        "judge_pass_revoke",
       ],
     }).notNull(),
     targetType: text("target_type", { enum: ["submission", "clarification", "contest", "team", "staff"] }).notNull(),

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
+import { JudgeInviteCard } from "@/components/JudgeInviteCard";
 import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
 import {
   DEFAULT_ICPC_ROLE_POLICY,
@@ -14,9 +15,11 @@ import {
   type IcpcRoleId,
   type IcpcStaffRole,
 } from "@/lib/icpc-roles";
+import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { IcpcRunnerInviteConfig } from "@/lib/icpc-runner-utils";
 import {
   assignIcpcStaffRoleAction,
+  copyJudgesFromContestAction,
   removeIcpcStaffRoleAction,
   saveIcpcRolePolicyAction,
   searchUsersForIcpcStaffAction,
@@ -39,6 +42,12 @@ export type GlobalIcpcPolicyRoleSummary = {
   isSuper: boolean;
   capabilities: string[];
   memberCount: number;
+};
+
+export type PastJudgeContestOption = {
+  id: string;
+  title: string;
+  judgeCount: number;
 };
 
 const STAFF_ROLES: readonly IcpcStaffRole[] = ["admin", "judge", "balloon_runner"];
@@ -85,16 +94,27 @@ export function RolesAndNotificationsPanel({
   contestTitle,
   contestShortCode,
   baseUrl,
+  serverNowMs,
   labs = [],
   initialRunnerInvite = null,
   runnerShareRef = null,
   onRunnerInviteChange,
-  serverNowMs,
   isFrozen = false,
+  initialJudgeInvite = null,
+  onJudgeInviteChange,
+  initialJudgeRequests = { pending: [], activeLabPasses: [], activeDomjudgeGrants: [] },
+  livePendingJudgeRequests,
+  onJudgeRequestDecided,
+  onJudgePassRevoked,
+  onAllLabPassesRevoked,
+  onJudgeStaffRemoved,
+  pastJudgeContests = [],
+  canGrantDomjudge = false,
   teamCount,
   contestantMemberCount,
   showSubmissionDetails,
   initialStaff,
+  onStaffChange,
   initialRolePolicy,
   globalPolicyRoles,
   canManagePolicy,
@@ -104,6 +124,7 @@ export function RolesAndNotificationsPanel({
   contestTitle: string;
   contestShortCode: string;
   baseUrl: string;
+  serverNowMs: number;
   labs?: string[];
   initialRunnerInvite?: IcpcRunnerInviteConfig | null;
   runnerShareRef?: string | null;
@@ -112,12 +133,26 @@ export function RolesAndNotificationsPanel({
     nextServerNowMs?: number,
     nextShareRefToken?: string | null,
   ) => void;
-  serverNowMs: number;
   isFrozen?: boolean;
+  initialJudgeInvite?: IcpcJudgeInviteAdminView | null;
+  onJudgeInviteChange?: (next: IcpcJudgeInviteAdminView) => void;
+  initialJudgeRequests?: {
+    pending: JudgeRequestItem[];
+    activeLabPasses: JudgeRequestItem[];
+    activeDomjudgeGrants: JudgeRequestItem[];
+  };
+  livePendingJudgeRequests?: JudgeRequestItem[];
+  onJudgeRequestDecided?: (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => void;
+  onJudgePassRevoked?: (requestId: string) => void;
+  onAllLabPassesRevoked?: () => void;
+  onJudgeStaffRemoved?: (userId: string) => void;
+  pastJudgeContests?: PastJudgeContestOption[];
+  canGrantDomjudge?: boolean;
   teamCount: number;
   contestantMemberCount: number;
   showSubmissionDetails: boolean;
   initialStaff: ContestStaffEntry[];
+  onStaffChange?: (updater: (prev: ContestStaffEntry[]) => ContestStaffEntry[]) => void;
   initialRolePolicy: IcpcContestRolePolicy;
   globalPolicyRoles: GlobalIcpcPolicyRoleSummary[];
   canManagePolicy: boolean;
@@ -127,6 +162,21 @@ export function RolesAndNotificationsPanel({
   const [policy, setPolicy] = useState<IcpcContestRolePolicy>(initialRolePolicy);
   const [savedSnapshot, setSavedSnapshot] = useState(() => JSON.stringify(initialRolePolicy));
   const [roleFilter, setRoleFilter] = useState<"all" | IcpcStaffRole>("all");
+  const [copySourceId, setCopySourceId] = useState<string>(pastJudgeContests[0]?.id ?? "");
+  const [copyingJudges, setCopyingJudges] = useState(false);
+
+  // Sync staff when parent updates it (e.g. judge approved in AdminLiveBar while Roles tab is open).
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setStaff(initialStaff);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [initialStaff]);
+
+  function updateStaff(updater: (prev: ContestStaffEntry[]) => ContestStaffEntry[]) {
+    setStaff(updater);
+    onStaffChange?.(updater);
+  }
 
   // Member search + assignment state
   const [searchQuery, setSearchQuery] = useState("");
@@ -250,7 +300,7 @@ export function RolesAndNotificationsPanel({
       }
       if (res.data) {
         const added = res.data;
-        setStaff((prev) =>
+        updateStaff((prev) =>
           prev.some((s) => s.userId === added.userId && s.role === added.role)
             ? prev
             : [...prev, added],
@@ -271,7 +321,8 @@ export function RolesAndNotificationsPanel({
         setFlash({ ok: false, text: res.error });
         return;
       }
-      setStaff((prev) => prev.filter((s) => !(s.userId === userId && s.role === role)));
+      updateStaff((prev) => prev.filter((s) => !(s.userId === userId && s.role === role)));
+      if (role === "judge") onJudgeStaffRemoved?.(userId);
       setFlash({ ok: true, text: res.message ?? "Staff role removed." });
     });
   }
@@ -354,6 +405,37 @@ export function RolesAndNotificationsPanel({
     }
   }
 
+  async function handleCopyJudges() {
+    if (!copySourceId || copyingJudges) return;
+    setCopyingJudges(true);
+    setFlash(null);
+    try {
+      const res = await copyJudgesFromContestAction(contestSlug, copySourceId);
+      if (!res.ok) {
+        setFlash({ ok: false, text: res.error });
+        return;
+      }
+      const added = res.data?.added ?? [];
+      if (added.length > 0) {
+        updateStaff((prev) => {
+          const existing = new Set(prev.map((s) => `${s.userId}:${s.role}`));
+          const next = [...prev];
+          for (const item of added) {
+            if (!existing.has(`${item.userId}:${item.role}`)) {
+              next.push(item);
+            }
+          }
+          return next;
+        });
+      }
+      setFlash({ ok: true, text: res.message ?? "Copied judges." });
+    } catch {
+      setFlash({ ok: false, text: "Network error — could not copy judges." });
+    } finally {
+      setCopyingJudges(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Feedback banner */}
@@ -391,14 +473,14 @@ export function RolesAndNotificationsPanel({
         <div className="border-2 border-line bg-panel p-4 space-y-2 shadow-[2px_2px_0_0_var(--color-shadow)]">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-xs font-bold uppercase text-ink/70">⚖️ Judges</span>
-            <span className="border border-acm bg-acm/15 px-2 py-0.5 font-mono text-xs font-bold text-acm">
+            <span className="border border-acm bg-acm/15 px-2 py-0.5 font-mono text-xs font-bold text-acm-dark">
               {roleCounts.judge}
             </span>
           </div>
           <p className="font-term text-sm text-ink/75">{ICPC_ROLE_META.judge.description}</p>
           <Link
             href={`/icpc/${encodeURIComponent(contestSlug)}/judge`}
-            className="inline-block font-mono text-[11px] font-bold text-acm hover:underline"
+            className="inline-block font-mono text-[11px] font-bold text-acm-dark hover:underline"
           >
             Open Judge Console →
           </Link>
@@ -415,7 +497,7 @@ export function RolesAndNotificationsPanel({
           <div className="flex flex-wrap gap-3 font-mono text-[11px] font-bold">
             <Link
               href={`/icpc/${encodeURIComponent(contestSlug)}/balloons`}
-              className="text-acm hover:underline"
+              className="text-acm-dark hover:underline"
             >
               Balloon Queue →
             </Link>
@@ -441,7 +523,7 @@ export function RolesAndNotificationsPanel({
               : ICPC_ROLE_META.contestant.description}
           </p>
           <div className="flex flex-wrap gap-3 font-mono text-[11px] font-bold">
-            <button type="button" onClick={onOpenTeamsTab} className="text-acm hover:underline">
+            <button type="button" onClick={onOpenTeamsTab} className="text-acm-dark hover:underline">
               Manage Teams →
             </button>
             <Link
@@ -453,6 +535,41 @@ export function RolesAndNotificationsPanel({
           </div>
         </div>
       </section>
+
+      {/* 1a. Judge Onboarding & Approval Gate */}
+      <JudgeInviteCard
+        contestSlug={contestSlug}
+        contestTitle={contestTitle}
+        contestShortCode={contestShortCode}
+        baseUrl={baseUrl}
+        serverNowMs={serverNowMs}
+        canGrantDomjudge={canGrantDomjudge}
+        initialInvite={initialJudgeInvite}
+        initialPendingRequests={initialJudgeRequests.pending}
+        initialActiveLabPasses={initialJudgeRequests.activeLabPasses}
+        initialActiveDomjudgeGrants={initialJudgeRequests.activeDomjudgeGrants}
+        livePendingRequests={livePendingJudgeRequests}
+        onInviteChange={onJudgeInviteChange}
+        onJudgeDecided={(req, decision, approved) => {
+          onJudgeRequestDecided?.(req, decision, approved);
+          if (decision === "approve" && approved?.mode === "google" && approved.userId && approved.email && !onJudgeRequestDecided) {
+            const added: ContestStaffEntry = {
+              userId: approved.userId,
+              role: "judge",
+              name: approved.displayName,
+              email: approved.email,
+              pushDeviceCount: 0,
+            };
+            updateStaff((prev) =>
+              prev.some((s) => s.userId === added.userId && s.role === "judge")
+                ? prev
+                : [...prev, added],
+            );
+          }
+        }}
+        onJudgePassRevoked={onJudgePassRevoked}
+        onAllLabPassesRevoked={onAllLabPassesRevoked}
+      />
 
       {/* 1b. Volunteer Runner QR Onboarding */}
       <RunnerInviteQrCard
@@ -488,6 +605,37 @@ export function RolesAndNotificationsPanel({
             </div>
           )}
         </div>
+
+        {/* 1-Click Copy Judges from Past Contest */}
+        {pastJudgeContests.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border border-line/35 bg-surface/60 px-3.5 py-2.5">
+            <span className="font-mono text-[11px] font-bold uppercase text-ink/80">
+              ♻️ Copy Judges from Past Contest
+            </span>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <select
+                aria-label="Choose a past contest to copy judges from"
+                value={copySourceId}
+                onChange={(e) => setCopySourceId(e.target.value)}
+                className="min-w-0 max-w-full border-2 border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink focus:border-acm focus:outline-none"
+              >
+                {pastJudgeContests.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title} ({c.judgeCount} {c.judgeCount === 1 ? "judge" : "judges"})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={copyingJudges || !copySourceId}
+                onClick={() => void handleCopyJudges()}
+                className="min-h-9 shrink-0 border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {copyingJudges ? "COPYING…" : "COPY JUDGES"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Assignment Form */}
         <form onSubmit={handleAssignStaff} className="space-y-4 bg-surface/70 border border-line/30 p-4">
@@ -527,7 +675,7 @@ export function RolesAndNotificationsPanel({
                 <p className="font-mono text-[11px] text-ink/60">Searching members…</p>
               )}
               {!selectedCandidate && searchResults.length > 0 && (
-                <ul className="max-h-52 overflow-y-auto border-2 border-line bg-panel divide-y divide-line/20 shadow-hard">
+                <ul className="max-h-52 overflow-y-auto border-2 border-line bg-panel divide-y divide-line/20 shadow-pixel">
                   {searchResults.map((cand) => (
                     <li key={cand.id}>
                       <button
