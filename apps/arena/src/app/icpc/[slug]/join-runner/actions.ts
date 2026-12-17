@@ -6,6 +6,8 @@ import { db, icpcStaff } from "@/db";
 import { currentUser, isTestUser } from "@/lib/auth";
 import {
   findOrLinkIcpcTeamForUser,
+  findRunningIcpcParticipantForEmail,
+  getCurrentIcpcTeamSession,
   getIcpcContestBySlug,
   hasAnyIcpcPermission,
   invalidateIcpcCache,
@@ -50,16 +52,24 @@ export async function acceptRunnerInviteAction(formData: FormData): Promise<void
     redirect(`/icpc/${encodeURIComponent(contest.slug)}/join-runner?error=invalid`);
   }
 
-  // Prevent competing contestants in this contest from self-granting staff access
-  // (which opens the Print Queue and unfrozen scoreboard) unless already staff.
+  // Prevent competing contestants in this contest (via Arena link, lab team-passcode cookie,
+  // or live-contest participation) from self-granting staff access unless already staff.
   const alreadyStaff = await hasAnyIcpcPermission(
     user,
     ["icpc.manage", "icpc.judge", "icpc.balloons.run", "icpc.balloons.manage"],
     contest.id,
   );
   if (!alreadyStaff) {
-    const contestantTeam = await findOrLinkIcpcTeamForUser(contest.id, user);
-    if (contestantTeam) {
+    const [contestantTeam, teamSession, liveLockout] = await Promise.all([
+      findOrLinkIcpcTeamForUser(contest.id, user),
+      getCurrentIcpcTeamSession(),
+      findRunningIcpcParticipantForEmail(user, user.email),
+    ]);
+    if (
+      contestantTeam ||
+      teamSession?.contestId === contest.id ||
+      liveLockout?.contestId === contest.id
+    ) {
       redirect(`/icpc/${encodeURIComponent(contest.slug)}/join-runner?error=contestant`);
     }
   }

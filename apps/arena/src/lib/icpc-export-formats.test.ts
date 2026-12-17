@@ -99,6 +99,45 @@ describe("icpc-export-formats", () => {
       false,
     );
 
+    // Balloon runner STILL blocked during Blind Hour / running even when allowBalloonRunners is enabled
+    const runnerPolicy = { ...policy, allowBalloonRunners: true };
+    assert.equal(
+      canAccessIcpcExport(runnerPolicy, {
+        isAdmin: false,
+        isJudge: false,
+        isBalloonRunner: true,
+        isParticipant: false,
+        userEmail: "runner@psut.edu.jo",
+        contestStatus: "running",
+        isFrozen: true,
+      }),
+      false,
+    );
+    assert.equal(
+      canAccessIcpcExport(runnerPolicy, {
+        isAdmin: false,
+        isJudge: false,
+        isBalloonRunner: true,
+        isParticipant: false,
+        userEmail: "runner@psut.edu.jo",
+        contestStatus: "ended",
+        isFrozen: true,
+      }),
+      false,
+    );
+    assert.equal(
+      canAccessIcpcExport(runnerPolicy, {
+        isAdmin: false,
+        isJudge: false,
+        isBalloonRunner: true,
+        isParticipant: false,
+        userEmail: "runner@psut.edu.jo",
+        contestStatus: "ended",
+        isFrozen: false,
+      }),
+      true,
+    );
+
     // Participant blocked while frozen even if contest ended
     assert.equal(
       canAccessIcpcExport(policy, {

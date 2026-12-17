@@ -1,8 +1,9 @@
 import { currentUser } from "@/lib/auth";
-import { getIcpcContestBySlug, getIcpcRolePolicy, hasIcpcPermission } from "@/lib/icpc";
+import { getIcpcContestBySlug, getIcpcRolePolicy, hasAnyIcpcPermission } from "@/lib/icpc";
 import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
+import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 export function OPTIONS(request: Request) {
@@ -32,6 +33,7 @@ export async function GET(
     request.headers.get("x-projector-key") ?? new URL(request.url).searchParams.get("key");
 
   let isStaff = false;
+  let isVolunteerRunner = false;
   let actorTeamId: string | null = null;
 
   if (providedKey !== null) {
@@ -44,15 +46,22 @@ export async function GET(
     if (actor) {
       isStaff = actor.isStaff;
       actorTeamId = actor.teamId;
-    } else {
+    } else if (!extractBearerToken(request)) {
       const user = await currentUser();
-      const isBalloonRunner = await hasIcpcPermission(user, "icpc.balloons.run", contest.id);
-      if (!isBalloonRunner) return reply({ ok: false, error: "Unauthorized." }, 401);
-      isStaff = true;
+      const isBalloonStaff = await hasAnyIcpcPermission(
+        user,
+        ["icpc.balloons.run", "icpc.balloons.manage"],
+        contest.id,
+      );
+      if (!isBalloonStaff) return reply({ ok: false, error: "Unauthorized." }, 401);
+      // Balloon staff may view the scoreboard, but stay in public/frozen mode during Blind Hour.
+      isVolunteerRunner = true;
+    } else {
+      return reply({ ok: false, error: "Unauthorized." }, 401);
     }
   }
 
-  if (!isStaff && providedKey === null) {
+  if (!isStaff && !isVolunteerRunner && providedKey === null) {
     const rolePolicy = await getIcpcRolePolicy(contest.id);
     if (!rolePolicy.contestantAccess.allowScoreboard) {
       return reply({ ok: false, error: "Scoreboard is disabled for contestants in this contest." }, 403);

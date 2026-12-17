@@ -51,6 +51,7 @@ import {
   type TimeLimitImpactReport,
 } from "@/lib/icpc-client";
 import {
+  computeDomjudgeFreezeBeforeEndMs,
   DOMJUDGE_DURATION_HEADROOM_MS,
   invalidateContestDomjudgeCaches,
   invalidateContestScoreboardCache,
@@ -214,7 +215,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     const dj = getDomjudgeClient();
     if (dj) {
       try {
-        const freezeBeforeEndMs = freezeMinutesBeforeEnd * 60_000;
+        const freezeBeforeEndMs = computeDomjudgeFreezeBeforeEndMs(startsAt, endsAt, freezeMinutesBeforeEnd);
         domjudgeContestId = await dj.createContest({
           id: slug,
           name: title,
@@ -301,7 +302,11 @@ export async function createDomjudgeContestAction(
   }
 
   try {
-    const freezeBeforeEndMs = Math.max(0, contest.freezeMinutesBeforeEnd) * 60_000;
+    const freezeBeforeEndMs = computeDomjudgeFreezeBeforeEndMs(
+      contest.startsAt,
+      contest.endsAt,
+      contest.freezeMinutesBeforeEnd,
+    );
     const createdId = await dj.createContest({
       id: contest.slug,
       name: contest.title,
@@ -731,6 +736,9 @@ export async function updateIcpcContestSettingsAction(
   }
   if (effectiveStatus === "archived") {
     clearJudgeSeatCache();
+    clearJudgeAuthCache();
+    after(() => syncJudgeAccessBestEffort());
+  } else if (effectiveStatus === "running" || effectiveStatus === "ended") {
     clearJudgeAuthCache();
     after(() => syncJudgeAccessBestEffort());
   }

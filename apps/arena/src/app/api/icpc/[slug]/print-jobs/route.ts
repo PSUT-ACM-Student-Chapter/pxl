@@ -106,11 +106,18 @@ export async function GET(
     const url = new URL(request.url);
     const singleJobId = url.searchParams.get("jobId")?.trim() || null;
 
-    // On-demand single-job source fetch for printing/re-printing
+    // On-demand single-job source fetch for printing/re-printing.
+    // Volunteer runners can only read source code for active `printing` jobs they claimed;
+    // managers, judges, and balloon managers can re-print any job in the contest.
     if (singleJobId) {
       if (!UUID_RE.test(singleJobId)) {
         return reply({ ok: false, error: "Invalid job ID." }, 400);
       }
+      const canOverride = await hasAnyIcpcPermission(
+        user,
+        ["icpc.manage", "icpc.judge", "icpc.balloons.manage"],
+        contest.id,
+      );
       const [job] = await db
         .select({
           id: icpcPrintJobs.id,
@@ -118,12 +125,29 @@ export async function GET(
           filename: icpcPrintJobs.filename,
           language: icpcPrintJobs.language,
           lineCount: icpcPrintJobs.lineCount,
+          status: icpcPrintJobs.status,
+          claimedBy: icpcPrintJobs.claimedBy,
         })
         .from(icpcPrintJobs)
         .where(and(eq(icpcPrintJobs.id, singleJobId), eq(icpcPrintJobs.contestId, contest.id)))
         .limit(1);
       if (!job) return reply({ ok: false, error: "Print job not found." }, 404);
-      return reply({ ok: true, job });
+      if (!canOverride && (job.status !== "printing" || job.claimedBy !== user?.id)) {
+        return reply(
+          { ok: false, error: "Claim this print job first, or ask a coordinator to re-print it." },
+          403,
+        );
+      }
+      return reply({
+        ok: true,
+        job: {
+          id: job.id,
+          code: job.code,
+          filename: job.filename,
+          language: job.language,
+          lineCount: job.lineCount,
+        },
+      });
     }
 
     const labFilter = url.searchParams.get("lab")?.trim() || null;

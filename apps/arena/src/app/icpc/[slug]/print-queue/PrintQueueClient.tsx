@@ -428,14 +428,16 @@ export function PrintQueueClient({
                     )}
                     {job.status === "printing" && (
                       <>
-                        <button
-                          type="button"
-                          disabled={loadingCodeId === job.id}
-                          onClick={() => void handleReprint(job)}
-                          className="btn btn-ghost text-xs"
-                        >
-                          {loadingCodeId === job.id ? "LOADING…" : "🖨 RE-PRINT"}
-                        </button>
+                        {(isMine || canOverride) && (
+                          <button
+                            type="button"
+                            disabled={loadingCodeId === job.id}
+                            onClick={() => void handleReprint(job)}
+                            className="btn btn-ghost text-xs"
+                          >
+                            {loadingCodeId === job.id ? "LOADING…" : "🖨 RE-PRINT"}
+                          </button>
+                        )}
                         {(isMine || canOverride) && (
                           <button
                             type="button"
@@ -462,7 +464,7 @@ export function PrintQueueClient({
                         )}
                       </>
                     )}
-                    {job.status === "delivered" && (
+                    {job.status === "delivered" && canOverride && (
                       <button
                         type="button"
                         disabled={loadingCodeId === job.id}
@@ -472,7 +474,8 @@ export function PrintQueueClient({
                         {loadingCodeId === job.id ? "LOADING…" : "🖨 RE-PRINT"}
                       </button>
                     )}
-                    {(job.status === "queued" || (job.status === "printing" && (isMine || canOverride))) && (
+                    {((job.status === "queued" && canOverride) ||
+                      (job.status === "printing" && (isMine || canOverride))) && (
                       <button
                         type="button"
                         disabled={pending}

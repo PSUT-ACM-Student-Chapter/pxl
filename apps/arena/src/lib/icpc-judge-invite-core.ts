@@ -179,7 +179,7 @@ export async function verifyJudgeInvitePasscode(
  * Extract the trusted client IP behind Cloudflare + Traefik (which append to the right of XFF).
  * Never trusts the attacker-controlled leftmost X-Forwarded-For value.
  */
-export function getJudgeJoinClientIp(headers: Headers): string {
+export function getTrustedClientIp(headers: Headers): string {
   const cfIp = headers.get("cf-connecting-ip")?.trim();
   if (cfIp) return cfIp;
   const realIp = headers.get("x-real-ip")?.trim();
@@ -195,6 +195,8 @@ export function getJudgeJoinClientIp(headers: Headers): string {
   }
   return "unknown";
 }
+
+export const getJudgeJoinClientIp = getTrustedClientIp;
 
 export type JudgeRequestProjectedStatus = "pending" | "approved" | "denied" | "revoked" | "expired";
 
