@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  extractIcpcProblemLetterFromFolder,
   formatCountdownMs,
   groupIcpcClarifications,
   parseIcpcHash,
@@ -9,11 +10,27 @@ import {
 } from "./icpc-cockpit";
 
 describe("parseIcpcHash", () => {
-  it("extracts icpc slug and token from combined Arena hash", () => {
+  it("extracts icpc slug, token, and sanitized optional icpc-problem from combined Arena hash", () => {
     const parsed = parseIcpcHash("#icpc=psut-2026&icpc-token=abc.def&arena-auth=xyz");
     assert.deepEqual(parsed, { slug: "psut-2026", token: "abc.def" });
+    const withProb = parseIcpcHash("#icpc=psut-2026&icpc-token=abc.def&icpc-problem=c");
+    assert.deepEqual(withProb, { slug: "psut-2026", token: "abc.def", initialProblemLetter: "C" });
+    const sanitized = parseIcpcHash("#icpc=psut-2026&icpc-token=abc.def&icpc-problem=../ab123456789!");
+    assert.deepEqual(sanitized, { slug: "psut-2026", token: "abc.def", initialProblemLetter: "AB123456" });
+    const emptyProb = parseIcpcHash("#icpc=psut-2026&icpc-token=abc.def&icpc-problem=!!!");
+    assert.deepEqual(emptyProb, { slug: "psut-2026", token: "abc.def" });
     assert.equal(parseIcpcHash("#arena-auth=xyz"), null);
     assert.equal(parseIcpcHash("#share=something"), null);
+  });
+});
+
+describe("extractIcpcProblemLetterFromFolder", () => {
+  it("extracts problem letter from icpc/<slug>/<letter> virtual folders", () => {
+    assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "icpc/psut-2026/B"), "B");
+    assert.equal(extractIcpcProblemLetterFromFolder("PSUT-2026", "/ICPC/PSUT-2026/a/helpers/"), "A");
+    assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "icpc/other-contest/B"), null);
+    assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "icpc/psut-2026/"), null);
+    assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", null), null);
   });
 });
 

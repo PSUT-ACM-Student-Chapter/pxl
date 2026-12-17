@@ -535,9 +535,12 @@ export function ResolverClient({
     });
   }, [slideOverlay]);
 
+  const [confirmAction, setConfirmAction] = useState<"reset" | "reveal_all" | null>(null);
+
   const handleReset = useCallback(() => {
     setAutoPlay(false);
     setSlideOverlay(null);
+    setConfirmAction(null);
     const initial = createResolverState(activeDataset.frozenRows);
     stateRef.current = initial;
     setTimeline({ state: initial, history: [], effectSeq: 0 });
@@ -546,6 +549,7 @@ export function ResolverClient({
   const handleRevealAll = useCallback(() => {
     setAutoPlay(false);
     setSlideOverlay(null);
+    setConfirmAction(null);
     suppressDoneEffectRef.current = false;
     const revealed = revealAllResolver(activeDataset.finalRows);
     const current = stateRef.current;
@@ -643,8 +647,11 @@ export function ResolverClient({
   }, [focusedTeamId, state.stepCount, slideOverlay]);
 
   // Stage keyboard shortcuts for presentation clickers & MCs
+  const effectiveConfirm = confirmAction === "reveal_all" && state.phase === "done" ? null : confirmAction;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -652,19 +659,30 @@ export function ResolverClient({
       ) {
         return;
       }
-      if (e.key === "Escape" && slideOverlay !== null) {
-        e.preventDefault();
-        setSlideOverlay(null);
-      } else if (
+      if (e.key === "Escape") {
+        if (effectiveConfirm !== null) {
+          e.preventDefault();
+          setConfirmAction(null);
+        } else if (slideOverlay !== null) {
+          e.preventDefault();
+          setSlideOverlay(null);
+        }
+        return;
+      }
+      if (effectiveConfirm !== null) return;
+      const isInteractiveFocus = Boolean(target?.closest("button, a, [role='button']"));
+      if (
         e.code === "Space" ||
         e.key === "Enter" ||
         e.key === "ArrowRight" ||
-        e.key === "ArrowDown"
+        e.key === "ArrowDown" ||
+        e.key === "PageDown"
       ) {
+        if ((e.code === "Space" || e.key === "Enter") && isInteractiveFocus) return;
         e.preventDefault();
         setAutoPlay(false);
         handleNext();
-      } else if (e.key === "Backspace" || e.key === "ArrowLeft") {
+      } else if (e.key === "Backspace" || e.key === "ArrowLeft" || e.key === "PageUp") {
         e.preventDefault();
         handleUndo();
       } else if (e.key === "p" || e.key === "P") {
@@ -683,7 +701,7 @@ export function ResolverClient({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleNext, handleUndo, slideOverlay]);
+  }, [handleNext, handleUndo, slideOverlay, effectiveConfirm]);
 
   const finalizedCount = state.rows.filter((r) => r.finalized).length;
   const banner = eventBannerText(state.lastEvent);
@@ -794,22 +812,68 @@ export function ResolverClient({
                 🏆 SLIDES ({ceremonySlides.length})
               </button>
             )}
-            <button
-              type="button"
-              disabled={state.rows.length === 0 || state.phase === "done"}
-              onClick={handleRevealAll}
-              className="rounded border border-slate-600 bg-slate-800/80 px-2.5 py-2 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-            >
-              REVEAL ALL
-            </button>
-            <button
-              type="button"
-              disabled={state.rows.length === 0}
-              onClick={handleReset}
-              className="rounded border border-slate-600 bg-slate-800/80 px-2.5 py-2 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-            >
-              RESET
-            </button>
+            {effectiveConfirm === "reveal_all" ? (
+              <div className="inline-flex items-center gap-1.5 rounded border border-amber-400 bg-amber-500/20 px-2 py-1">
+                <span className="font-mono text-[11px] font-bold text-amber-100">Skip to final?</span>
+                <button
+                  type="button"
+                  onClick={handleRevealAll}
+                  className="rounded bg-amber-400 px-2 py-1 font-mono text-[11px] font-black text-slate-950 hover:bg-amber-300"
+                >
+                  YES
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="rounded border border-slate-500 px-2 py-1 font-mono text-[11px] text-slate-200 hover:bg-slate-700"
+                >
+                  NO
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={state.rows.length === 0 || state.phase === "done"}
+                onClick={() => {
+                  setAutoPlay(false);
+                  setConfirmAction("reveal_all");
+                }}
+                className="rounded border border-slate-600 bg-slate-800/80 px-2.5 py-2 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              >
+                REVEAL ALL
+              </button>
+            )}
+            {effectiveConfirm === "reset" ? (
+              <div className="inline-flex items-center gap-1.5 rounded border border-rose-400 bg-rose-500/20 px-2 py-1">
+                <span className="font-mono text-[11px] font-bold text-rose-100">Reset reveal?</span>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="rounded bg-rose-500 px-2 py-1 font-mono text-[11px] font-black text-white hover:bg-rose-400"
+                >
+                  YES
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="rounded border border-slate-500 px-2 py-1 font-mono text-[11px] text-slate-200 hover:bg-slate-700"
+                >
+                  NO
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={state.rows.length === 0}
+                onClick={() => {
+                  setAutoPlay(false);
+                  setConfirmAction("reset");
+                }}
+                className="rounded border border-slate-600 bg-slate-800/80 px-2.5 py-2 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              >
+                RESET
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleFullscreen}

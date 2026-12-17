@@ -303,7 +303,7 @@ export function PrintQueueClient({
               onClick={() => setSelectedLab("all")}
               className={`border px-2.5 py-1 ${
                 selectedLab === "all"
-                  ? "border-line bg-ink text-paper font-bold"
+                  ? "border-line bg-acm text-white font-bold"
                   : "border-line/40 bg-surface text-ink/80"
               }`}
             >
@@ -316,7 +316,7 @@ export function PrintQueueClient({
                 onClick={() => setSelectedLab(lab)}
                 className={`border px-2.5 py-1 ${
                   selectedLab === lab
-                    ? "border-line bg-ink text-paper font-bold"
+                    ? "border-line bg-acm text-white font-bold"
                     : "border-line/40 bg-surface text-ink/80"
                 }`}
               >
@@ -328,7 +328,7 @@ export function PrintQueueClient({
               onClick={() => setSelectedLab("__unassigned__")}
               className={`border px-2.5 py-1 ${
                 selectedLab === "__unassigned__"
-                  ? "border-line bg-ink text-paper font-bold"
+                  ? "border-line bg-acm text-white font-bold"
                   : "border-line/40 bg-surface text-ink/80"
               }`}
             >

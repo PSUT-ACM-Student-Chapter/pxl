@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  extractIcpcProblemLetterFromFolder,
   fetchIcpcClarifications,
   fetchIcpcScoreboard,
   fetchIcpcState,
@@ -113,6 +114,7 @@ export function IcpcCockpit({
   currentCode,
   currentLanguage,
   currentFileName,
+  currentFileFolder,
   onLoadSample,
   onRunSamples,
   problemPaneHost,
@@ -128,6 +130,7 @@ export function IcpcCockpit({
   currentCode: string | null;
   currentLanguage: Language | null;
   currentFileName: string | null;
+  currentFileFolder?: string | null;
   onLoadSample: (input: string, expected: string, runNow?: boolean) => void;
   onRunSamples?: (samples: { input: string; expected: string }[]) => Promise<RunResult>;
   problemPaneHost?: HTMLElement | null;
@@ -141,6 +144,8 @@ export function IcpcCockpit({
   const [state, setState] = useState<IcpcContestState | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [selectedProblemId, setSelectedProblemId] = useState<string | null>(null);
+  const [confirmCockpitAction, setConfirmCockpitAction] = useState<"print" | "disconnect" | null>(null);
+  const appliedInitialProblemRef = useRef<string | null>(null);
   const [probSort, setProbSort] = useState<"letter" | "solves_desc">("letter");
   const [drawer, setDrawer] = useState<DrawerTab | null>(null);
   const [problemPaneOpen, setProblemPaneOpen] = useState(false);
@@ -291,14 +296,53 @@ export function IcpcCockpit({
     };
   }, []);
 
+  const canEscapePrintConfirm = Boolean(
+    state &&
+      currentLanguage &&
+      currentCode !== null &&
+      state.actor.teamId &&
+      (state.actor.isStaff ||
+        (state.contest.status === "running" &&
+          !(nowMs > 0 && Number.isFinite(Date.parse(state.contest.endsAt)) && nowMs >= Date.parse(state.contest.endsAt)))),
+  );
+  const canEscapeDisconnectConfirm = Boolean(
+    state &&
+      !(
+        state.contest.idePolicy === "strict_ide" &&
+        state.contest.status === "running" &&
+        !(nowMs > 0 && Number.isFinite(Date.parse(state.contest.endsAt)) && nowMs >= Date.parse(state.contest.endsAt)) &&
+        !state.actor.isStaff
+      ),
+  );
+  const hasVisibleConfirm =
+    (confirmCockpitAction === "print" && canEscapePrintConfirm) ||
+    (confirmCockpitAction === "disconnect" && canEscapeDisconnectConfirm);
+  const hasVisibleDrawer = Boolean(
+    drawer &&
+      !(drawer === "scoreboard" && state && !state.actor.isStaff && state.contest.allowScoreboard === false) &&
+      !(drawer === "clarifications" && state && !state.actor.isStaff && state.contest.allowClarifications === false),
+  );
+
   useEffect(() => {
-    if (!problemPaneOpen || (stmtDock === "side" && Boolean(problemPaneHost))) return;
+    const hasModalPane = problemPaneOpen && !(stmtDock === "side" && Boolean(problemPaneHost));
+    if (!hasModalPane && !hasVisibleDrawer && !hasVisibleConfirm) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setProblemPaneOpen(false);
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (hasVisibleConfirm) {
+        setConfirmCockpitAction(null);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".monaco-editor")) return;
+      if (hasModalPane) {
+        setProblemPaneOpen(false);
+      } else if (hasVisibleDrawer) {
+        setDrawer(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [problemPaneOpen, stmtDock, problemPaneHost]);
+  }, [problemPaneOpen, stmtDock, problemPaneHost, hasVisibleDrawer, hasVisibleConfirm]);
 
   const startProblemResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -375,11 +419,24 @@ export function IcpcCockpit({
   // Clarifications & Scoreboard drawer data
   const [clarifications, setClarifications] = useState<IcpcClarificationItem[]>([]);
   const [clarText, setClarText] = useState("");
-  const [clarGeneral, setClarGeneral] = useState(false);
+  const [clarTopicChoice, setClarTopicChoice] = useState<string>("__active__");
   const [clarSending, setClarSending] = useState(false);
   const [clarError, setClarError] = useState<string | null>(null);
   const [scoreboard, setScoreboard] = useState<IcpcScoreboardData | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
+
+  const openProblemFolderRef = useRef(onOpenProblemFolder);
+  useEffect(() => {
+    openProblemFolderRef.current = onOpenProblemFolder;
+  }, [onOpenProblemFolder]);
+
+  const currentFileFolderRef = useRef(currentFileFolder ?? null);
+  useEffect(() => {
+    currentFileFolderRef.current = currentFileFolder ?? null;
+  }, [currentFileFolder]);
+
+  // Keep selectedProblemId in sync when contestant switches editor tabs inside `icpc/<slug>/<letter>/`.
+  const prevSyncedFolderRef = useRef<string | null>(null);
 
   const pollState = useCallback(async () => {
     const seq = ++pollSeqRef.current;
@@ -505,11 +562,40 @@ export function IcpcCockpit({
     const localNow = Date.now();
     clockOffsetRef.current = next.serverNowMs - localNow;
     setNowMs(next.serverNowMs);
-    setSelectedProblemId((prev) => {
-      if (prev && next.problems.some((p) => p.id === prev)) return prev;
-      return next.problems[0]?.id ?? null;
-    });
+    const wantedLetter = creds.initialProblemLetter;
+    const initKey = wantedLetter ? `${creds.slug}:${wantedLetter}` : null;
+    const initialMatch =
+      initKey && appliedInitialProblemRef.current !== initKey
+        ? next.problems.find((p) => p.letter.toUpperCase() === wantedLetter)
+        : null;
+    if (initialMatch && initKey) {
+      appliedInitialProblemRef.current = initKey;
+      prevSyncedFolderRef.current = currentFileFolderRef.current;
+      setSelectedProblemId(initialMatch.id);
+      openProblemFolderRef.current?.(next.contest.slug, initialMatch.letter);
+    } else {
+      setSelectedProblemId((prev) => {
+        if (prev && next.problems.some((p) => p.id === prev)) return prev;
+        return next.problems[0]?.id ?? null;
+      });
+    }
   }, [arenaOrigin, creds, pushEvents, onRestrictionsChange, onLockdownChange]);
+
+  useEffect(() => {
+    const problems = state?.problems;
+    if (!problems || problems.length === 0) return;
+    const normalizedFolder = currentFileFolder ?? null;
+    if (normalizedFolder === prevSyncedFolderRef.current) return;
+    prevSyncedFolderRef.current = normalizedFolder;
+    const letter = extractIcpcProblemLetterFromFolder(creds.slug, normalizedFolder);
+    if (!letter) return;
+    const match = problems.find((p) => p.letter.toUpperCase() === letter);
+    if (!match) return;
+    const t = setTimeout(() => {
+      setSelectedProblemId((prev) => (prev === match.id ? prev : match.id));
+    }, 0);
+    return () => clearTimeout(t);
+  }, [creds.slug, currentFileFolder, state?.problems]);
 
   useEffect(() => () => onLockdownChange?.(false), [onLockdownChange]);
 
@@ -1185,14 +1271,22 @@ export function IcpcCockpit({
     }
   }
 
+  const resolvedClarProblem =
+    clarTopicChoice === "general"
+      ? null
+      : clarTopicChoice === "__active__"
+        ? activeProblem
+        : (state.problems.find((p) => p.id === clarTopicChoice) ?? activeProblem);
+
   async function handleSendClarification() {
     if (!clarText.trim() || clarSending) return;
     setClarSending(true);
     setClarError(null);
+    const resolvedProblemId = resolvedClarProblem?.id ?? null;
     try {
       const res = await postIcpcClarification(arenaOrigin, creds, {
         text: clarText.trim(),
-        problemId: clarGeneral ? null : (activeProblem?.id ?? null),
+        problemId: resolvedProblemId,
       });
       if (res.ok) {
         setClarText("");
@@ -1351,27 +1445,51 @@ export function IcpcCockpit({
               <span>Scoreboard</span>
             </button>
           )}
-          <button
-            type="button"
-            disabled={!canPrintNow || printing || printCooldownRemSec > 0}
-            onClick={() => void handlePrintCode()}
-            aria-label="Print code"
-            title={
-              !canPrintNow
-                ? "Code printing is only available while the contest is running"
-                : "Send current editor code to the lab runner print queue"
-            }
-            className="inline-flex h-8 items-center gap-1.5 border border-paper/35 bg-paper/10 px-2.5 font-mono text-xs font-bold text-paper hover:border-paper hover:bg-paper/20 disabled:opacity-40"
-          >
-            <span aria-hidden="true">🖨</span>
-            <span>
-              {printing
-                ? "Printing…"
-                : printCooldownRemSec > 0
-                  ? `Print (${printCooldownRemSec}s)`
-                  : "Print Code"}
-            </span>
-          </button>
+          {confirmCockpitAction === "print" && canPrintNow ? (
+            <div className="inline-flex min-h-8 flex-wrap items-center gap-1 border border-amber-300 bg-amber-500/25 px-2 py-0.5 font-mono text-[11px]">
+              <span className="font-bold text-amber-100">Queue print?</span>
+              <button
+                type="button"
+                disabled={printing || printCooldownRemSec > 0}
+                onClick={() => {
+                  setConfirmCockpitAction(null);
+                  void handlePrintCode();
+                }}
+                className="border border-paper/40 bg-paper px-1.5 py-0.5 font-bold text-console hover:brightness-105 disabled:opacity-40"
+              >
+                PRINT
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmCockpitAction(null)}
+                className="px-1.5 py-0.5 text-paper/80 underline hover:text-paper"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={!canPrintNow || printing || printCooldownRemSec > 0}
+              onClick={() => setConfirmCockpitAction("print")}
+              aria-label="Print code"
+              title={
+                !canPrintNow
+                  ? "Code printing is only available while the contest is running"
+                  : "Send current editor code to the lab runner print queue"
+              }
+              className="inline-flex h-8 items-center gap-1.5 border border-paper/35 bg-paper/10 px-2.5 font-mono text-xs font-bold text-paper hover:border-paper hover:bg-paper/20 disabled:opacity-40"
+            >
+              <span aria-hidden="true">🖨</span>
+              <span>
+                {printing
+                  ? "Printing…"
+                  : printCooldownRemSec > 0
+                    ? `Print (${printCooldownRemSec}s)`
+                    : "Print Code"}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1432,17 +1550,39 @@ export function IcpcCockpit({
             </button>
           )}
 
-          {!strictLocked && (
-            <button
-              type="button"
-              onClick={onDisconnect}
-              aria-label="Disconnect ICPC contest cockpit"
-              title="Disconnect ICPC contest cockpit"
-              className="inline-flex h-8 items-center border border-paper/35 bg-paper/10 px-2 font-mono text-xs text-paper/80 hover:border-paper hover:text-paper"
-            >
-              ✕
-            </button>
-          )}
+          {!strictLocked &&
+            (confirmCockpitAction === "disconnect" ? (
+              <div className="inline-flex min-h-8 flex-wrap items-center gap-1 border border-rose-400 bg-rose-500/25 px-2 py-0.5 font-mono text-[11px]">
+                <span className="font-bold text-rose-100">Leave ICPC?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmCockpitAction(null);
+                    onDisconnect();
+                  }}
+                  className="bg-rose-500 px-1.5 py-0.5 font-bold text-white hover:bg-rose-400"
+                >
+                  EXIT
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmCockpitAction(null)}
+                  className="px-1.5 py-0.5 text-paper/80 underline hover:text-paper"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmCockpitAction("disconnect")}
+                aria-label="Disconnect ICPC contest cockpit"
+                title="Disconnect ICPC contest cockpit"
+                className="inline-flex h-8 items-center border border-paper/35 bg-paper/10 px-2 font-mono text-xs text-paper/80 hover:border-paper hover:text-paper"
+              >
+                ✕
+              </button>
+            ))}
         </div>
       </div>
 
@@ -1933,7 +2073,7 @@ export function IcpcCockpit({
                 {activeProblem && (
                   <>
                     <span
-                      className="flex h-6 w-6 shrink-0 items-center justify-center border border-paper/40 font-mono text-xs font-bold text-white"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center border border-paper/40 font-mono text-xs font-bold text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]"
                       style={{ backgroundColor: activeProblem.balloonColor }}
                     >
                       {activeProblem.letter}
@@ -2396,11 +2536,28 @@ export function IcpcCockpit({
 
       {/* Collapsible Contest Utility Drawer (submissions, clarifications, scoreboard — sits cleanly below the persistent toolbar) */}
       {effectiveDrawer && (
-        <div className="max-h-[46vh] overflow-y-auto border-t-2 border-line bg-panel p-3 text-sm">
+        <div className="flex max-h-[46vh] flex-col border-t-2 border-line bg-panel text-sm">
+          <div className="flex shrink-0 items-center justify-between border-b border-line/25 px-3 py-2 font-mono text-[11px]">
+            <span className="font-bold uppercase tracking-wider text-ink/70">
+              {effectiveDrawer === "submissions"
+                ? `Team Submissions (${state.submissions.length})`
+                : effectiveDrawer === "clarifications"
+                  ? "Clarifications & Broadcasts"
+                  : "Live Scoreboard"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDrawer(null)}
+              aria-label="Close drawer"
+              className="border border-line/40 bg-surface px-2 py-0.5 font-bold text-ink/80 hover:border-line hover:text-ink"
+            >
+              ✕ Close (Esc)
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
           {/* SUBMISSIONS HISTORY */}
           {effectiveDrawer === "submissions" && (
             <div className="space-y-2">
-              <p className="font-mono text-xs font-bold">Recent Team Submissions ({state.submissions.length})</p>
               {state.submissions.length === 0 ? (
                 <p className="font-mono text-xs text-ink/70">No submissions yet.</p>
               ) : (
@@ -2507,17 +2664,21 @@ export function IcpcCockpit({
                 >
                   <select
                     aria-label="Clarification topic"
-                    value={clarGeneral || !activeProblem ? "general" : "problem"}
-                    onChange={(e) => setClarGeneral(e.target.value === "general")}
-                    className="border-2 border-line bg-surface px-2 py-1.5 font-mono text-xs"
+                    value={resolvedClarProblem?.id ?? "general"}
+                    onChange={(e) => setClarTopicChoice(e.target.value)}
+                    className="max-w-full sm:max-w-xs border-2 border-line bg-surface px-2 py-1.5 font-mono text-xs"
                   >
-                    {activeProblem && <option value="problem">Problem {activeProblem.letter}</option>}
                     <option value="general">General</option>
+                    {state.problems.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        Problem {p.letter} — {p.title}
+                      </option>
+                    ))}
                   </select>
                   <input
                     value={clarText}
                     onChange={(e) => setClarText(e.target.value)}
-                    placeholder={`Ask judges about ${clarGeneral || !activeProblem ? "General Contest" : `Problem ${activeProblem.letter}`}…`}
+                    placeholder={`Ask judges about ${resolvedClarProblem ? `Problem ${resolvedClarProblem.letter}` : "General Contest"}…`}
                     className="min-w-48 flex-1 border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
                   />
                   <button
@@ -2725,6 +2886,7 @@ export function IcpcCockpit({
               </div>
             );
           })()}
+          </div>
         </div>
       )}
     </div>

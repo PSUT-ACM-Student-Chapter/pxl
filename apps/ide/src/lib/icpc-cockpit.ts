@@ -10,6 +10,7 @@ export const ICPC_SESSION_KEY = "pxl-ide:icpc-session";
 export type IcpcSessionCreds = {
   slug: string;
   token: string;
+  initialProblemLetter?: string;
 };
 
 export type IcpcSample = {
@@ -137,15 +138,31 @@ export type IcpcScoreboardData = {
   }>;
 };
 
-/** Parse `#icpc=<slug>&icpc-token=<token>` from location.hash if present. */
+/** Parse `#icpc=<slug>&icpc-token=<token>[&icpc-problem=<letter>]` from location.hash if present. */
 export function parseIcpcHash(hash: string): IcpcSessionCreds | null {
   const clean = hash.replace(/^#/, "");
   if (!clean.includes("icpc=") || !clean.includes("icpc-token=")) return null;
   const params = new URLSearchParams(clean);
   const slug = params.get("icpc")?.trim().toLowerCase();
   const token = params.get("icpc-token")?.trim();
+  const initialProblemLetter = params
+    .get("icpc-problem")
+    ?.trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 8);
   if (!slug || !token) return null;
-  return { slug, token };
+  return initialProblemLetter ? { slug, token, initialProblemLetter } : { slug, token };
+}
+
+/** Extract the problem letter from an IDE virtual folder path like `icpc/<slug>/<letter>`. */
+export function extractIcpcProblemLetterFromFolder(slug: string, folder: string | null | undefined): string | null {
+  if (!folder) return null;
+  const prefix = `icpc/${slug.trim().toLowerCase()}/`;
+  const normalized = folder.replace(/^\/+|\/+$/g, "");
+  if (!normalized.toLowerCase().startsWith(prefix)) return null;
+  const rest = normalized.slice(prefix.length).split("/")[0]?.trim();
+  return rest ? rest.toUpperCase() : null;
 }
 
 export function loadSavedIcpcSession(): IcpcSessionCreds | null {
@@ -163,7 +180,7 @@ export function loadSavedIcpcSession(): IcpcSessionCreds | null {
 export function saveIcpcSession(creds: IcpcSessionCreds | null): void {
   try {
     if (!creds) localStorage.removeItem(ICPC_SESSION_KEY);
-    else localStorage.setItem(ICPC_SESSION_KEY, JSON.stringify(creds));
+    else localStorage.setItem(ICPC_SESSION_KEY, JSON.stringify({ slug: creds.slug, token: creds.token }));
   } catch {}
 }
 
