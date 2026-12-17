@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
-import { getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
+import { getIcpcContestBySlug } from "@/lib/icpc";
 import { loadJudgeConsoleData } from "@/lib/icpc-judge";
+import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
+import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
 import {
   getContestSubmissionHandlers,
   judgeNotesKvKey,
@@ -22,20 +23,17 @@ export default async function IcpcJudgePage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) notFound();
 
-  const [canManage, canBalloons] = await Promise.all([
-    hasIcpcPermission(user, "icpc.manage", contest.id),
-    hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id),
-  ]);
+  const actor = await resolveIcpcJudgeActor(contest.id, { mode: "full" });
+  if (!actor) notFound();
 
-  const [data, serverNowMs, rawJudgeNotes] = await Promise.all([
-    loadJudgeConsoleData(contest, { canManage }),
+  const [data, serverNowMs, rawJudgeNotes, pendingJudgeRequests] = await Promise.all([
+    loadJudgeConsoleData(contest, { canManage: actor.canManage }),
     serverNow(),
     getKv(judgeNotesKvKey(contest.id)),
+    actor.canApproveJudges ? listPendingJudgeRequests(contest.id) : Promise.resolve([]),
   ]);
 
   return (
@@ -47,10 +45,16 @@ export default async function IcpcJudgePage({
         judgingMode: contest.judgingMode,
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
       }}
-      currentUserId={user.id}
-      canManage={canManage}
-      canBalloons={canBalloons}
-      pushPublicKey={vapidPublicKey()}
+      currentUserId={actor.actorId}
+      canManage={actor.canManage}
+      canBalloons={actor.canBalloons}
+      canApproveJudges={actor.canApproveJudges}
+      canGrantDomjudge={actor.canGrantDomjudge}
+      canOpenDomjudge={actor.canOpenDomjudge}
+      isLabJudgePass={actor.kind === "seat"}
+      judgeDisplayName={actor.displayName}
+      initialPendingJudgeRequests={pendingJudgeRequests}
+      pushPublicKey={actor.kind === "user" ? vapidPublicKey() : null}
       initialServerNowMs={serverNowMs}
       initialDomjudgeError={data.domjudgeError}
       problems={data.problems}

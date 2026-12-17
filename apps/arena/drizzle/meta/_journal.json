@@ -624,6 +624,13 @@
       "when": 1798828800000,
       "tag": "0088_form_attendance_confirmation",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1798915200000,
+      "tag": "0089_icpc_judge_onboarding",
+      "breakpoints": true
     }
   ]
 }

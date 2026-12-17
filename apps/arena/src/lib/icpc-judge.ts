@@ -111,11 +111,13 @@ export async function loadJudgeConsoleData(
       .select({
         clarificationId: icpcClarificationClaims.clarificationId,
         claimedByUserId: icpcClarificationClaims.claimedBy,
+        claimedBySeatId: icpcClarificationClaims.claimedBySeatId,
+        claimedByStoredName: icpcClarificationClaims.claimedByName,
         claimedAt: icpcClarificationClaims.claimedAt,
-        claimedByName: users.name,
+        userName: users.name,
       })
       .from(icpcClarificationClaims)
-      .innerJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
+      .leftJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
       .where(eq(icpcClarificationClaims.contestId, contest.id)),
     db
       .select({ n: count() })
@@ -127,6 +129,7 @@ export async function loadJudgeConsoleData(
         verdict: icpcSubmissionReviews.verdict,
         note: icpcSubmissionReviews.note,
         reviewerName: users.name,
+        reviewedByStoredName: icpcSubmissionReviews.reviewedByName,
       })
       .from(icpcSubmissionReviews)
       .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
@@ -139,18 +142,20 @@ export async function loadJudgeConsoleData(
   const reviewBySubId = new Map(
     manualReviewRows.map((r) => [
       r.domjudgeSubmissionId,
-      { verdict: r.verdict, note: r.note ?? null, reviewerName: r.reviewerName ?? null },
+      { verdict: r.verdict, note: r.note ?? null, reviewerName: r.reviewerName ?? r.reviewedByStoredName ?? null },
     ]),
   );
   const claimsByClarId = new Map<string, ClarificationClaimInfo>(
-    claims.map((c) => [
-      c.clarificationId,
-      {
-        claimedByUserId: c.claimedByUserId,
-        claimedByName: c.claimedByName,
-        claimedAt: c.claimedAt.toISOString(),
-      },
-    ]),
+    claims
+      .filter((c) => Boolean(c.claimedByUserId || c.claimedBySeatId))
+      .map((c) => [
+        c.clarificationId,
+        {
+          claimedByUserId: c.claimedByUserId ?? `seat:${c.claimedBySeatId}`,
+          claimedByName: c.userName ?? c.claimedByStoredName ?? "Judge",
+          claimedAt: c.claimedAt.toISOString(),
+        },
+      ]),
   );
 
   let threads: JudgeClarThread[] = [];
@@ -387,18 +392,30 @@ export async function loadJudgeConsoleData(
   };
 }
 
+export type ClarificationJudgeActor = {
+  userId: string | null;
+  seatId: string | null;
+  displayName: string;
+};
+
 /**
- * Atomically claim a clarification for a judge so other judges immediately see who is handling it
- * and stop receiving unhandled alerts for this item.
+ * Atomically claim a clarification for a judge (Arena user or Lab PC temporary pass)
+ * so other judges immediately see who is handling it and stop receiving unhandled alerts.
  */
 export async function claimClarificationAtomic(
   contestId: string,
   clarificationId: string,
-  userId: string,
+  actor: ClarificationJudgeActor,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const inserted = await db
     .insert(icpcClarificationClaims)
-    .values({ contestId, clarificationId, claimedBy: userId })
+    .values({
+      contestId,
+      clarificationId,
+      claimedBy: actor.userId,
+      claimedBySeatId: actor.seatId,
+      claimedByName: actor.displayName.slice(0, 80),
+    })
     .onConflictDoNothing()
     .returning({ id: icpcClarificationClaims.id });
 
@@ -407,10 +424,12 @@ export async function claimClarificationAtomic(
   const [existing] = await db
     .select({
       claimedBy: icpcClarificationClaims.claimedBy,
-      name: users.name,
+      claimedBySeatId: icpcClarificationClaims.claimedBySeatId,
+      claimedByName: icpcClarificationClaims.claimedByName,
+      userName: users.name,
     })
     .from(icpcClarificationClaims)
-    .innerJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
+    .leftJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
     .where(
       and(
         eq(icpcClarificationClaims.contestId, contestId),
@@ -419,10 +438,16 @@ export async function claimClarificationAtomic(
     )
     .limit(1);
 
-  if (existing?.claimedBy === userId) return { ok: true };
+  if (
+    (actor.userId && existing?.claimedBy === actor.userId) ||
+    (actor.seatId && existing?.claimedBySeatId === actor.seatId)
+  ) {
+    return { ok: true };
+  }
+  const holderName = existing?.userName ?? existing?.claimedByName;
   return {
     ok: false,
-    error: existing ? `Already being handled by ${existing.name}.` : "Already taken by another judge.",
+    error: holderName ? `Already being handled by ${holderName}.` : "Already taken by another judge.",
   };
 }
 
@@ -430,23 +455,45 @@ export async function claimClarificationAtomic(
 export async function recordClarificationHandler(
   contestId: string,
   clarificationId: string,
-  userId: string,
+  actor: ClarificationJudgeActor,
 ): Promise<void> {
+  const now = new Date();
   await db
     .insert(icpcClarificationClaims)
-    .values({ contestId, clarificationId, claimedBy: userId })
+    .values({
+      contestId,
+      clarificationId,
+      claimedBy: actor.userId,
+      claimedBySeatId: actor.seatId,
+      claimedByName: actor.displayName.slice(0, 80),
+    })
     .onConflictDoUpdate({
       target: [icpcClarificationClaims.contestId, icpcClarificationClaims.clarificationId],
-      set: { claimedBy: userId, claimedAt: new Date() },
+      set: {
+        claimedBy: actor.userId,
+        claimedBySeatId: actor.seatId,
+        claimedByName: actor.displayName.slice(0, 80),
+        claimedAt: now,
+      },
     });
 }
 
 export async function releaseClarificationClaim(
   contestId: string,
   clarificationId: string,
-  userId: string,
+  actor: ClarificationJudgeActor,
   isManager: boolean,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  const ownerClause = actor.userId
+    ? eq(icpcClarificationClaims.claimedBy, actor.userId)
+    : actor.seatId
+      ? eq(icpcClarificationClaims.claimedBySeatId, actor.seatId)
+      : null;
+
+  if (!isManager && !ownerClause) {
+    return { ok: false, error: "Claim not found or held by another judge." };
+  }
+
   const whereClause = isManager
     ? and(
         eq(icpcClarificationClaims.contestId, contestId),
@@ -455,7 +502,7 @@ export async function releaseClarificationClaim(
     : and(
         eq(icpcClarificationClaims.contestId, contestId),
         eq(icpcClarificationClaims.clarificationId, clarificationId),
-        eq(icpcClarificationClaims.claimedBy, userId),
+        ownerClause!,
       );
 
   const deleted = await db

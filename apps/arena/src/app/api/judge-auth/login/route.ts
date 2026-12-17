@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
 import { currentUser, isTestUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
+import { hasActiveContestDomjudgeGrant } from "@/lib/judge-access";
 import { JUDGE_CALLBACK_PATH, mintJudgeHandoffToken, resolveDomjudgeUrl, sanitizeJudgeNext } from "@/lib/judge-auth";
 import { currentPolicy } from "@/lib/policy";
 
 // GET /api/judge-auth/login?next=/jury
 // Runs on arena.psutacm.com. Checks the caller's Arena session and `judge.access`
-// policy capability, then mints a 60-second single-use signed handoff token to
-// set the host-only `judge_session` cookie on judge.psutacm.com via Traefik ForwardAuth.
+// policy capability (or active contest DOMjudge grant), then mints a 60-second
+// single-use signed handoff token to set the host-only `judge_session` cookie on
+// judge.psutacm.com via Traefik ForwardAuth.
 
 const REDIRECT_HEADERS = {
   "Cache-Control": "no-store",
@@ -42,7 +44,8 @@ export async function GET(request: Request) {
   }
 
   const policy = await currentPolicy();
-  if (!policy.can("judge.access")) {
+  const allowed = policy.can("judge.access") || (await hasActiveContestDomjudgeGrant(user.id, user.email));
+  if (!allowed) {
     return NextResponse.redirect(new URL("/", arenaBase), { headers: REDIRECT_HEADERS });
   }
 

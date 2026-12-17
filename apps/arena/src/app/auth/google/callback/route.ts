@@ -1,7 +1,23 @@
-import { admit, endSession, startSession } from "@/lib/auth";
+import { eq } from "drizzle-orm";
+import { db, users } from "@/db";
+import { admit, endSession, isTestUser, startSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { finishGoogleLogin } from "@/lib/google";
-import { findRunningIcpcLockoutForLogin, logIcpcLockoutAttempt } from "@/lib/icpc";
+import {
+  findRunningIcpcLockoutForLogin,
+  getIcpcContestBySlug,
+  hasIcpcPermission,
+  logIcpcLockoutAttempt,
+} from "@/lib/icpc";
+import {
+  consumeJudgeOAuthCookie,
+  createPendingJudgeRequest,
+  getContestJudgeInviteConfig,
+  isCompetingContestantInContest,
+  resolveGoogleJudgeAdmissibility,
+  setJudgeRequestCookie,
+  verifyJudgeInviteLinkCode,
+} from "@/lib/icpc-judge-invite";
 import { attachRedemptionUser, redeemInviteForEmail } from "@/lib/invites";
 import { postLoginDestination } from "@/lib/onboarding-rules";
 import { trackServer } from "@/lib/posthog-server";
@@ -12,7 +28,16 @@ export async function GET(request: Request) {
   const fail = (e: string, next?: string | null) => Response.redirect(new URL(loginHref(next, e), base), 303);
 
   const identity = await finishGoogleLogin(base, new URL(request.url).searchParams);
-  if (!identity.ok) return fail("google", identity.next);
+  const judgeIntent = await consumeJudgeOAuthCookie();
+  if (!identity.ok) {
+    if (judgeIntent) {
+      return Response.redirect(
+        new URL(`/icpc/${encodeURIComponent(judgeIntent.slug)}/join-judge?error=google`, base),
+        303,
+      );
+    }
+    return fail("google", identity.next);
+  }
 
   // Block Arena login BEFORE redeeming invites or creating/mutating user rows.
   const preLockout = await findRunningIcpcLockoutForLogin(identity.email);
@@ -32,6 +57,81 @@ export async function GET(request: Request) {
     lockedUrl.searchParams.set("contest", preLockout.match.slug);
     lockedUrl.searchParams.set("code", preLockout.match.shortCode);
     return Response.redirect(lockedUrl, 303);
+  }
+
+  // Approval-gated ICPC Judge Onboarding: verify Google identity and queue a
+  // pending judge request WITHOUT creating an Arena account or allowlist row
+  // for external guests until an organizer explicitly approves them.
+  if (judgeIntent) {
+    const contest = await getIcpcContestBySlug(judgeIntent.slug);
+    const joinBase = `/icpc/${encodeURIComponent(judgeIntent.slug)}/join-judge`;
+    if (!contest || contest.id !== judgeIntent.contestId || contest.status === "archived") {
+      return Response.redirect(new URL(`${joinBase}?error=closed`, base), 303);
+    }
+
+    const inviteCfg = await getContestJudgeInviteConfig(contest.id);
+    if (!verifyJudgeInviteLinkCode(inviteCfg, judgeIntent.code)) {
+      return Response.redirect(new URL(`${joinBase}?error=invalid`, base), 303);
+    }
+
+    const email = identity.email.trim().toLowerCase();
+    const [existingUser] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    if (existingUser && (existingUser.banned || isTestUser(existingUser))) {
+      return Response.redirect(new URL(`${joinBase}?error=account`, base), 303);
+    }
+
+    // If this person already has Judge access for this contest, sign them in and jump straight in.
+    if (existingUser && (await hasIcpcPermission(existingUser, "icpc.judge", contest.id))) {
+      const admitted = await admit(email, identity.name);
+      if (admitted.ok) {
+        await startSession(admitted.user);
+        return Response.redirect(new URL(`/icpc/${encodeURIComponent(contest.slug)}/judge`, base), 303);
+      }
+    }
+
+    // Block competing contestants in this contest from requesting judge access.
+    const competing = await isCompetingContestantInContest(contest.id, {
+      email,
+      userId: existingUser?.id ?? null,
+      studentId: existingUser?.studentId ?? null,
+    });
+    if (competing) {
+      return Response.redirect(new URL(`${joinBase}?error=contestant`, base), 303);
+    }
+
+    const admissibility = await resolveGoogleJudgeAdmissibility({
+      email,
+      isAdminUser: Boolean(existingUser?.isAdmin),
+      allowExternalGuests: Boolean(inviteCfg!.allowExternalGuests),
+    });
+
+    if (!admissibility.allowed) {
+      return Response.redirect(new URL(`${joinBase}?error=domain`, base), 303);
+    }
+
+    const { request: judgeReq, clientToken } = await createPendingJudgeRequest({
+      contest: { id: contest.id, slug: contest.slug, title: contest.title, endsAt: contest.endsAt },
+      mode: "google",
+      displayName: existingUser?.name || identity.name || email,
+      email,
+      userId: existingUser?.id ?? null,
+      isExternalGuest: admissibility.isExternalGuest,
+      grantDomjudge: Boolean(inviteCfg!.grantDomjudge),
+      allowJudgeApprovals: Boolean(inviteCfg!.allowJudgeApprovals),
+    });
+
+    await setJudgeRequestCookie({
+      contestId: contest.id,
+      requestId: judgeReq.id,
+      token: clientToken,
+    });
+
+    // Only keep/start an Arena session before approval if the user is ALREADY admissible right now.
+    if (existingUser && admissibility.isCurrentlyAdmissible) {
+      await startSession(existingUser);
+    }
+
+    return Response.redirect(new URL(`${joinBase}?waiting=1`, base), 303);
   }
 
   let redeemedInviteId: string | null = null;

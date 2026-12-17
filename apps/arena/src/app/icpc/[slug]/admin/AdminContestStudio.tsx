@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
@@ -48,6 +48,7 @@ import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-u
 import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
 import { evaluateStudioFlow, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestRolePolicy } from "@/lib/icpc-roles";
+import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { IcpcRunnerInviteConfig } from "@/lib/icpc-runner-utils";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { CeremonyAwardsPanel } from "./CeremonyAwardsPanel";
@@ -55,6 +56,7 @@ import {
   RolesAndNotificationsPanel,
   type ContestStaffEntry,
   type GlobalIcpcPolicyRoleSummary,
+  type PastJudgeContestOption,
 } from "./RolesAndNotificationsPanel";
 import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
@@ -210,6 +212,10 @@ export function AdminContestStudio({
   initialStaff = [],
   initialRolePolicy = DEFAULT_ICPC_ROLE_POLICY,
   initialRunnerInvite = null,
+  initialJudgeInvite = null,
+  initialJudgeRequests = { pending: [], activeLabPasses: [], activeDomjudgeGrants: [] },
+  pastJudgeContests = [],
+  canGrantDomjudge = false,
   baseUrl = "https://arena.psutacm.com",
   globalPolicyRoles = [],
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
@@ -234,6 +240,14 @@ export function AdminContestStudio({
   initialStaff?: ContestStaffEntry[];
   initialRolePolicy?: IcpcContestRolePolicy;
   initialRunnerInvite?: IcpcRunnerInviteConfig | null;
+  initialJudgeInvite?: IcpcJudgeInviteAdminView | null;
+  initialJudgeRequests?: {
+    pending: JudgeRequestItem[];
+    activeLabPasses: JudgeRequestItem[];
+    activeDomjudgeGrants: JudgeRequestItem[];
+  };
+  pastJudgeContests?: PastJudgeContestOption[];
+  canGrantDomjudge?: boolean;
   baseUrl?: string;
   globalPolicyRoles?: GlobalIcpcPolicyRoleSummary[];
   upsolvingPolicy?: IcpcUpsolvingPolicy;
@@ -258,6 +272,67 @@ export function AdminContestStudio({
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
+  const [judgeInvite, setJudgeInvite] = useState<IcpcJudgeInviteAdminView | null>(initialJudgeInvite);
+  const [decidedJudgeReqIds, setDecidedJudgeReqIds] = useState<string[]>([]);
+  const [activeLabPasses, setActiveLabPasses] = useState<JudgeRequestItem[]>(initialJudgeRequests.activeLabPasses);
+  const [activeDomjudgeGrants, setActiveDomjudgeGrants] = useState<JudgeRequestItem[]>(
+    initialJudgeRequests.activeDomjudgeGrants,
+  );
+  const [studioStaff, setStudioStaff] = useState<ContestStaffEntry[]>(initialStaff);
+
+  const handleJudgeRequestDecided = useCallback(
+    (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => {
+      setDecidedJudgeReqIds((prev) => (prev.includes(req.id) ? prev : [...prev, req.id]));
+      setLiveTelemetry((prev) =>
+        prev
+          ? { ...prev, pendingJudgeRequests: prev.pendingJudgeRequests.filter((r) => r.id !== req.id) }
+          : prev,
+      );
+      if (decision === "approve") {
+        const approved = updated ?? req;
+        if (approved.mode === "lab_pass") {
+          setActiveLabPasses((prev) => [approved, ...prev.filter((p) => p.id !== approved.id)]);
+        } else {
+          if (approved.grantDomjudge) {
+            setActiveDomjudgeGrants((prev) => [approved, ...prev.filter((g) => g.id !== approved.id)]);
+          }
+          if (approved.userId && approved.email) {
+            const added: ContestStaffEntry = {
+              userId: approved.userId,
+              role: "judge",
+              name: approved.displayName,
+              email: approved.email,
+              pushDeviceCount: 0,
+            };
+            setStudioStaff((prev) =>
+              prev.some((s) => s.userId === added.userId && s.role === "judge") ? prev : [...prev, added],
+            );
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  const handleJudgePassRevoked = useCallback((requestId: string) => {
+    setActiveLabPasses((prev) => prev.filter((p) => p.id !== requestId));
+    setActiveDomjudgeGrants((prev) => prev.filter((g) => g.id !== requestId));
+  }, []);
+
+  const handleAllLabPassesRevoked = useCallback(() => {
+    setActiveLabPasses([]);
+  }, []);
+
+  const handleJudgeStaffRemoved = useCallback((userId: string) => {
+    setActiveDomjudgeGrants((prev) => prev.filter((g) => g.userId !== userId));
+  }, []);
+
+  const syncedPendingJudgeRequests = useMemo(() => {
+    const source = liveTelemetry ? liveTelemetry.pendingJudgeRequests : initialJudgeRequests.pending;
+    if (decidedJudgeReqIds.length === 0) return source;
+    const decidedSet = new Set(decidedJudgeReqIds);
+    return source.filter((r) => !decidedSet.has(r.id));
+  }, [liveTelemetry, initialJudgeRequests.pending, decidedJudgeReqIds]);
   const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
     problems.length === 0 ? "polygon" : "none",
   );
@@ -304,14 +379,15 @@ export function AdminContestStudio({
     elapsedMs: 0,
   });
 
+  const hasExpiringJudgeInvite = Boolean(judgeInvite?.enabled && judgeInvite.expiresAt);
   useEffect(() => {
-    if (contest.status !== "running" && contest.status !== "scheduled") return;
+    if (contest.status !== "running" && contest.status !== "scheduled" && !hasExpiringJudgeInvite) return;
     const startedAt = Date.now();
     const id = setInterval(() => {
       setClockTick({ baseMs: serverNowMs, elapsedMs: Date.now() - startedAt });
     }, 30_000);
     return () => clearInterval(id);
-  }, [contest.status, serverNowMs]);
+  }, [contest.status, serverNowMs, hasExpiringJudgeInvite]);
 
   const effectiveNowMs =
     clockTick.baseMs === serverNowMs ? serverNowMs + clockTick.elapsedMs : serverNowMs;
@@ -1286,10 +1362,14 @@ export function AdminContestStudio({
         initialActiveJudgehosts={domjudge.activeJudgehosts}
         initialTotalJudgehosts={domjudge.totalJudgehosts}
         initialPendingSubmissions={domjudge.pendingSubmissions}
+        initialPendingJudgeRequests={initialJudgeRequests.pending}
+        decidedJudgeRequestIds={decidedJudgeReqIds}
+        canGrantDomjudge={canGrantDomjudge}
         pushPublicKey={pushPublicKey}
         initialContestLockdown={initialContestLockdown}
         canGlobalManage={canGlobalManage}
         onTelemetry={setLiveTelemetry}
+        onJudgeRequestDecided={handleJudgeRequestDecided}
       />
 
       {/* Resource & Judgehost Pressure Alert Banner */}
@@ -1634,15 +1714,31 @@ export function AdminContestStudio({
           contestTitle={contest.title}
           contestShortCode={contest.shortCode}
           baseUrl={baseUrl}
+          serverNowMs={effectiveNowMs}
           labs={Array.from(
             new Set(teams.map((t) => t.lab?.trim()).filter((x): x is string => Boolean(x))),
           ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))}
           initialRunnerInvite={runnerInvite}
           onRunnerInviteChange={setRunnerInvite}
+          initialJudgeInvite={judgeInvite}
+          onJudgeInviteChange={setJudgeInvite}
+          initialJudgeRequests={{
+            pending: syncedPendingJudgeRequests,
+            activeLabPasses,
+            activeDomjudgeGrants,
+          }}
+          livePendingJudgeRequests={syncedPendingJudgeRequests}
+          onJudgeRequestDecided={handleJudgeRequestDecided}
+          onJudgePassRevoked={handleJudgePassRevoked}
+          onAllLabPassesRevoked={handleAllLabPassesRevoked}
+          onJudgeStaffRemoved={handleJudgeStaffRemoved}
+          pastJudgeContests={pastJudgeContests}
+          canGrantDomjudge={canGrantDomjudge}
           teamCount={teams.length}
           contestantMemberCount={teams.reduce((sum, t) => sum + t.members.length, 0)}
           showSubmissionDetails={contest.showSubmissionDetails}
-          initialStaff={initialStaff}
+          initialStaff={studioStaff}
+          onStaffChange={setStudioStaff}
           initialRolePolicy={initialRolePolicy}
           globalPolicyRoles={globalPolicyRoles}
           canManagePolicy={canManageJudgePolicy}

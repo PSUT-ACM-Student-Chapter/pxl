@@ -12,6 +12,7 @@ import {
   hasIcpcPermission,
 } from "@/lib/icpc";
 import type { IcpcApiActor } from "@/lib/icpc-ide-auth";
+import { getActiveIcpcJudgeSeat } from "@/lib/icpc-judge-invite";
 import { loadIcpcSubmissionDetail } from "@/lib/icpc-submissions";
 import { SubmissionDetailClient, SubmissionTokenLoader } from "./SubmissionDetailClient";
 
@@ -33,13 +34,20 @@ export default async function IcpcSubmissionDetailPage({
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
-  const [user, teamSession] = await Promise.all([currentUser(), getCurrentIcpcTeamSession()]);
-  const [isStaff, canJudge] = user
+  const [user, teamSession, labJudgeSeat] = await Promise.all([
+    currentUser(),
+    getCurrentIcpcTeamSession(),
+    getActiveIcpcJudgeSeat(contest.id),
+  ]);
+  const [userIsStaff, userCanJudge] = user
     ? await Promise.all([
         hasAnyIcpcPermission(user, ["icpc.judge", "icpc.manage", "icpc.problems.edit"], contest.id),
         hasIcpcPermission(user, "icpc.judge", contest.id),
       ])
     : [false, false];
+
+  const isStaff = userIsStaff || Boolean(labJudgeSeat);
+  const canJudge = userCanJudge || Boolean(labJudgeSeat);
 
   let actor: IcpcApiActor | null = null;
 
@@ -68,7 +76,7 @@ export default async function IcpcSubmissionDetailPage({
         userId: user?.id ?? null,
       };
     }
-  } else if (isStaff && user) {
+  } else if (isStaff && (user || labJudgeSeat)) {
     actor = {
       teamId: null,
       teamName: null,
@@ -76,7 +84,8 @@ export default async function IcpcSubmissionDetailPage({
       lab: null,
       seat: null,
       isStaff: true,
-      userId: user.id,
+      userId: user?.id ?? null,
+      isLabJudgeSeat: !userIsStaff && Boolean(labJudgeSeat),
     };
   } else if (user) {
     const linked = await findOrLinkIcpcTeamForUser(contest.id, user);

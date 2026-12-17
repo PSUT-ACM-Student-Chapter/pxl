@@ -212,6 +212,7 @@ export async function loadIcpcSubmissionDetail(
           note: icpcSubmissionReviews.note,
           reviewedAt: icpcSubmissionReviews.reviewedAt,
           reviewerName: users.name,
+          reviewedByStoredName: icpcSubmissionReviews.reviewedByName,
         })
         .from(icpcSubmissionReviews)
         .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
@@ -230,9 +231,11 @@ export async function loadIcpcSubmissionDetail(
         ? false
         : opts?.canJudge !== undefined
           ? opts.canJudge
-          : staffUser
-            ? await hasIcpcPermission(staffUser, "icpc.judge", contest.id)
-            : false;
+          : actor.isLabJudgeSeat
+            ? true
+            : staffUser
+              ? await hasIcpcPermission(staffUser, "icpc.judge", contest.id)
+              : false;
 
     const files = rawFiles.map((f) => ({
       id: f.id,
@@ -343,7 +346,7 @@ export async function loadIcpcSubmissionDetail(
           ? {
               verdict: rev.verdict,
               note: rev.note,
-              reviewedByName: rev.reviewerName ?? null,
+              reviewedByName: rev.reviewerName ?? rev.reviewedByStoredName ?? null,
               reviewedAt: rev.reviewedAt.toISOString(),
             }
           : null,

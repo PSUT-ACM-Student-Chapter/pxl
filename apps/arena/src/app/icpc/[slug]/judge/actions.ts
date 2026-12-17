@@ -5,8 +5,7 @@ import { revalidatePath } from "next/cache";
 import { and, eq, ne } from "drizzle-orm";
 import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import type { IcpcAnnouncement } from "@/db/schema";
-import { requireUser } from "@/lib/auth";
-import { getIcpcContestBySlug, hasIcpcPermission, invalidateIcpcCache, readProblemZip, UUID_RE } from "@/lib/icpc";
+import { getIcpcContestBySlug, invalidateIcpcCache, readProblemZip, UUID_RE } from "@/lib/icpc";
 import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
 import { describeDomjudgeConfigError, DomjudgeApiError, getDomjudgeClient, isCurrentJudgement } from "@/lib/icpc-client";
 import {
@@ -17,6 +16,8 @@ import {
   type IcpcAuditEntry,
 } from "@/lib/icpc-control-plane";
 import { claimClarificationAtomic, recordClarificationHandler, releaseClarificationClaim } from "@/lib/icpc-judge";
+import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
+import { approveJudgeRequest, denyJudgeRequest } from "@/lib/icpc-judge-invite";
 import {
   extractAllTestcasesFromCdpZip,
   extractTestcaseByOrdinal,
@@ -34,16 +35,18 @@ export async function claimClarificationAction(
   slug: string,
   clarificationId: string,
 ): Promise<JudgeActionResult> {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return { ok: false, error: "You need icpc.judge permission." };
-  }
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
   const cleanId = clarificationId.trim();
   if (!cleanId || cleanId.length > 64) return { ok: false, error: "Invalid clarification ID." };
 
-  const res = await claimClarificationAtomic(contest.id, cleanId, user.id);
+  const res = await claimClarificationAtomic(contest.id, cleanId, {
+    userId: actor.userId,
+    seatId: actor.seatId,
+    displayName: actor.displayName,
+  });
   revalidatePath(`/icpc/${slug}/judge`);
   return res.ok ? { ok: true, message: "Taken — other judges now see you are handling this." } : res;
 }
@@ -52,29 +55,28 @@ export async function releaseClarificationAction(
   slug: string,
   clarificationId: string,
 ): Promise<JudgeActionResult> {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  const [canJudge, canManage] = await Promise.all([
-    hasIcpcPermission(user, "icpc.judge", contest.id),
-    hasIcpcPermission(user, "icpc.manage", contest.id),
-  ]);
-  if (!canJudge) return { ok: false, error: "You need icpc.judge permission." };
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
   const cleanId = clarificationId.trim();
   if (!cleanId || cleanId.length > 64) return { ok: false, error: "Invalid clarification ID." };
 
-  const res = await releaseClarificationClaim(contest.id, cleanId, user.id, canManage);
+  const res = await releaseClarificationClaim(
+    contest.id,
+    cleanId,
+    { userId: actor.userId, seatId: actor.seatId, displayName: actor.displayName },
+    actor.canManage,
+  );
   revalidatePath(`/icpc/${slug}/judge`);
   return res.ok ? { ok: true, message: "Released back to unclaimed queue." } : res;
 }
 
 export async function sendJudgeClarificationAction(slug: string, formData: FormData): Promise<JudgeActionResult> {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return { ok: false, error: "You need icpc.judge permission." };
-  }
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
 
   const text = String(formData.get("text") ?? "").trim();
   const replyToId = String(formData.get("replyToId") ?? "").trim() || null;
@@ -139,18 +141,22 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
     });
     invalidateContestDomjudgeCaches(djContestId);
     if (replyToId) {
-      await recordClarificationHandler(contest.id, replyToId, user.id).catch(() => {});
+      await recordClarificationHandler(contest.id, replyToId, {
+        userId: actor.userId,
+        seatId: actor.seatId,
+        displayName: actor.displayName,
+      }).catch(() => {});
     }
     if (broadcast) {
       await logIcpcAudit(db, {
         contestId: contest.id,
-        actorUserId: user.id,
-        actorName: user.name || user.email,
+        actorUserId: actor.userId,
+        actorName: actor.displayName,
         action: "clarification_broadcast",
         targetType: "clarification",
         targetId: created.id,
         summary: `Broadcast clarification to ALL teams: "${text.slice(0, 140)}${text.length > 140 ? "…" : ""}"`,
-        details: { replyToId, problemId: problemIdRaw },
+        details: { replyToId, problemId: problemIdRaw, seatId: actor.seatId },
       }).catch(() => {});
     }
     revalidatePath(`/icpc/${slug}/judge`);
@@ -270,12 +276,10 @@ export async function inspectSubmissionAction(
   slug: string,
   submissionId: string,
 ): Promise<{ ok: true; data: SubmissionInspection } | { ok: false; error: string }> {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return { ok: false, error: "You need icpc.judge permission." };
-  }
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
 
   const cleanSubId = submissionId.trim();
   if (!cleanSubId || cleanSubId.length > 64) {
@@ -419,12 +423,10 @@ export async function fetchSubmissionSourceForDiffAction(
   | { ok: true; submissionId: string; files: Array<{ id: string; filename: string; source: string }> }
   | { ok: false; error: string }
 > {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return { ok: false, error: "You need icpc.judge permission." };
-  }
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
 
   const cleanSubId = typeof submissionId === "string" ? submissionId.trim() : "";
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(cleanSubId)) {
@@ -463,12 +465,10 @@ export async function runSubmissionOnTestcaseAction(
   submissionId: string,
   ordinal: number,
 ): Promise<{ ok: true; data: TestcaseRunOutput } | { ok: false; error: string }> {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return { ok: false, error: "You need icpc.judge permission." };
-  }
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
 
   const cleanSubId = submissionId.trim();
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(cleanSubId) || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 10_000) {
@@ -540,12 +540,10 @@ export async function submitManualVerdictAction(
     }
   | { ok: false; error: string; conflict?: boolean }
 > {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return { ok: false, error: "You need icpc.judge permission." };
-  }
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
   if (contest.judgingMode !== "auto_manual") {
     return {
       ok: false,
@@ -581,7 +579,7 @@ export async function submitManualVerdictAction(
 
   const note = payload.note?.trim().slice(0, 500) || null;
   const now = new Date();
-  const actorName = user.name || user.email;
+  const actorName = actor.displayName;
   const autoUpper = payload.autoVerdict?.trim().toUpperCase() || null;
 
   try {
@@ -591,6 +589,7 @@ export async function submitManualVerdictAction(
           verdict: icpcSubmissionReviews.verdict,
           reviewedAt: icpcSubmissionReviews.reviewedAt,
           reviewerName: users.name,
+          reviewedByStoredName: icpcSubmissionReviews.reviewedByName,
         })
         .from(icpcSubmissionReviews)
         .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
@@ -611,7 +610,8 @@ export async function submitManualVerdictAction(
             domjudgeSubmissionId: cleanSubId,
             verdict: upper,
             note,
-            reviewedBy: user.id,
+            reviewedBy: actor.userId,
+            reviewedByName: actorName,
             reviewedAt: now,
           })
           .onConflictDoNothing()
@@ -620,7 +620,7 @@ export async function submitManualVerdictAction(
           return {
             conflict: true as const,
             error: existing
-              ? `Already reviewed as ${existing.verdict} by ${existing.reviewerName ?? "another judge"} — reload to inspect before overriding.`
+              ? `Already reviewed as ${existing.verdict} by ${existing.reviewerName ?? existing.reviewedByStoredName ?? "another judge"} — reload to inspect before overriding.`
               : "Another judge just published a verdict for this submission — reload to inspect before overriding.",
           };
         }
@@ -637,7 +637,8 @@ export async function submitManualVerdictAction(
           .set({
             verdict: upper,
             note,
-            reviewedBy: user.id,
+            reviewedBy: actor.userId,
+            reviewedByName: actorName,
             reviewedAt: now,
           })
           .where(
@@ -652,7 +653,7 @@ export async function submitManualVerdictAction(
           return {
             conflict: true as const,
             error: existing
-              ? `Already reviewed as ${existing.verdict} by ${existing.reviewerName ?? "another judge"} — reload to inspect before overriding.`
+              ? `Already reviewed as ${existing.verdict} by ${existing.reviewerName ?? existing.reviewedByStoredName ?? "another judge"} — reload to inspect before overriding.`
               : "Review state changed concurrently — reload and try again.",
           };
         }
@@ -664,7 +665,8 @@ export async function submitManualVerdictAction(
             domjudgeSubmissionId: cleanSubId,
             verdict: upper,
             note,
-            reviewedBy: user.id,
+            reviewedBy: actor.userId,
+            reviewedByName: actorName,
             reviewedAt: now,
           })
           .onConflictDoUpdate({
@@ -672,7 +674,8 @@ export async function submitManualVerdictAction(
             set: {
               verdict: upper,
               note,
-              reviewedBy: user.id,
+              reviewedBy: actor.userId,
+              reviewedByName: actorName,
               reviewedAt: now,
             },
           });
@@ -690,7 +693,7 @@ export async function submitManualVerdictAction(
 
       await logIcpcAudit(tx, {
         contestId: contest.id,
-        actorUserId: user.id,
+        actorUserId: actor.userId,
         actorName,
         action: isOverride ? "verdict_override" : "verdict_publish",
         targetType: "submission",
@@ -701,6 +704,7 @@ export async function submitManualVerdictAction(
           autoVerdict: autoUpper,
           verdict: upper,
           note,
+          seatId: actor.seatId,
         },
       });
 
@@ -768,12 +772,10 @@ export async function promoteClarificationToAnnouncementAction(
   slug: string,
   payload: { text: string; severity?: "info" | "warning" | "urgent"; clarificationId?: string | null; problemId?: string | null },
 ): Promise<JudgeActionResult> {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return { ok: false, error: "You need icpc.judge permission." };
-  }
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
 
   const text = payload.text.trim();
   if (text.length < 3 || text.length > 500) {
@@ -783,7 +785,7 @@ export async function promoteClarificationToAnnouncementAction(
     payload.severity === "urgent" || payload.severity === "warning" ? payload.severity : "info";
 
   const now = new Date();
-  const actorName = user.name || user.email;
+  const actorName = actor.displayName;
   const newItem: IcpcAnnouncement = {
     id: randomUUID(),
     text,
@@ -805,13 +807,13 @@ export async function promoteClarificationToAnnouncementAction(
         .where(eq(icpcContests.id, contest.id));
       await logIcpcAudit(tx, {
         contestId: contest.id,
-        actorUserId: user.id,
+        actorUserId: actor.userId,
         actorName,
         action: "clarification_promote",
         targetType: "clarification",
         targetId: payload.clarificationId || newItem.id,
         summary: `Promoted clarification to pinned ${severity.toUpperCase()} announcement: "${text.slice(0, 120)}${text.length > 120 ? "…" : ""}"`,
-        details: { severity, announcementId: newItem.id, problemId: payload.problemId ?? null },
+        details: { severity, announcementId: newItem.id, problemId: payload.problemId ?? null, seatId: actor.seatId },
       });
     });
 
@@ -839,7 +841,11 @@ export async function promoteClarificationToAnnouncementAction(
       invalidateContestDomjudgeCaches(contest.domjudgeContestId);
     }
     if (payload.clarificationId) {
-      await recordClarificationHandler(contest.id, payload.clarificationId, user.id).catch(() => {});
+      await recordClarificationHandler(contest.id, payload.clarificationId, {
+        userId: actor.userId,
+        seatId: actor.seatId,
+        displayName: actor.displayName,
+      }).catch(() => {});
     }
 
     invalidateIcpcCache();
@@ -857,12 +863,10 @@ export async function updateJudgeIdeRestrictionsAction(
   slug: string,
   restrictions: Partial<IdeContestRestrictions>,
 ): Promise<{ ok: true; message: string; restrictions: IdeContestRestrictions } | { ok: false; error: string }> {
-  const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
-    return { ok: false, error: "You need icpc.judge permission." };
-  }
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
 
   const clean = normalizeIdeRestrictions(restrictions);
   try {
@@ -883,4 +887,57 @@ export async function updateJudgeIdeRestrictionsAction(
     console.error("[icpc] updateJudgeIdeRestrictionsAction failed:", err);
     return { ok: false, error: "Could not update IDE restrictions." };
   }
+}
+
+/**
+ * Approve or deny a pending judge onboarding request directly from the Judge Console
+ * (allowed for Contest Admins, and for Google-authenticated Judges when `allowJudgeApprovals` is enabled).
+ * Lab PC temporary passes can NEVER approve other judges.
+ */
+export async function decideJudgeRequestFromConsoleAction(
+  slug: string,
+  input: { requestId: string; decision: "approve" | "deny"; grantDomjudge?: boolean },
+): Promise<JudgeActionResult> {
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const actor = await resolveIcpcJudgeActor(contest.id, { mode: "full" });
+  if (!actor || actor.kind !== "user" || !actor.canApproveJudges) {
+    return { ok: false, error: "You do not have permission to approve or deny judge requests." };
+  }
+  if (!UUID_RE.test(input.requestId)) {
+    return { ok: false, error: "Invalid request ID." };
+  }
+
+  if (input.decision === "deny") {
+    const res = await denyJudgeRequest({
+      contest: { id: contest.id, slug: contest.slug },
+      requestId: input.requestId,
+      approver: { id: actor.userId, name: actor.displayName },
+    });
+    if (!res.ok) return res;
+    revalidatePath(`/icpc/${slug}/judge`);
+    revalidatePath(`/icpc/${slug}/admin`);
+    return { ok: true, message: "Judge request denied." };
+  }
+
+  const res = await approveJudgeRequest({
+    contest: { id: contest.id, slug: contest.slug, title: contest.title, endsAt: contest.endsAt },
+    requestId: input.requestId,
+    approver: {
+      id: actor.userId,
+      name: actor.displayName,
+      canGrantDomjudge: actor.canGrantDomjudge,
+    },
+    grantDomjudgeOverride: actor.canGrantDomjudge ? input.grantDomjudge : false,
+  });
+  if (!res.ok) return res;
+  revalidatePath(`/icpc/${slug}/judge`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  return {
+    ok: true,
+    message:
+      res.request.mode === "lab_pass"
+        ? `Approved Lab PC Judge Pass for ${res.request.displayName}.`
+        : `Approved ${res.request.displayName} as Judge${res.request.grantDomjudge ? " (+ DOMjudge)" : ""}.`,
+  };
 }

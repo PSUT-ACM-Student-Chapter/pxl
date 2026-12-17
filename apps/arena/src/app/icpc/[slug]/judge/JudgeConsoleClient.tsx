@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { PushToggle } from "@/components/PushToggle";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import type { JudgeClarThread } from "@/lib/icpc-clarifications";
@@ -25,11 +27,13 @@ import {
   judgeVerdictBadgeClass,
   manualVerdictButtonClass,
 } from "@/lib/icpc-judge-alerts";
+import type { JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { ProblemHealthRow } from "@/lib/icpc-ops-alerts";
 import { MANUAL_VERDICTS, type IcpcJudgingMode, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import {
   claimClarificationAction,
+  decideJudgeRequestFromConsoleAction,
   fetchSubmissionSourceForDiffAction,
   inspectSubmissionAction,
   promoteClarificationToAnnouncementAction,
@@ -323,6 +327,12 @@ export function JudgeConsoleClient({
   currentUserId,
   canManage,
   canBalloons,
+  canApproveJudges = false,
+  canGrantDomjudge = false,
+  canOpenDomjudge = false,
+  isLabJudgePass = false,
+  judgeDisplayName = "",
+  initialPendingJudgeRequests = [],
   pushPublicKey,
   initialServerNowMs,
   initialDomjudgeError,
@@ -346,6 +356,12 @@ export function JudgeConsoleClient({
   currentUserId: string;
   canManage: boolean;
   canBalloons: boolean;
+  canApproveJudges?: boolean;
+  canGrantDomjudge?: boolean;
+  canOpenDomjudge?: boolean;
+  isLabJudgePass?: boolean;
+  judgeDisplayName?: string;
+  initialPendingJudgeRequests?: JudgeRequestItem[];
   pushPublicKey: string | null;
   initialServerNowMs: number;
   initialDomjudgeError: string | null;
@@ -359,6 +375,7 @@ export function JudgeConsoleClient({
   initialDomjudgeHealth: JudgeDomjudgeHealth;
   initialUnclaimedBalloonsCount: number;
 }) {
+  const router = useRouter();
   const isHybrid = contest.judgingMode === "auto_manual";
 
   // Live synced state
@@ -373,6 +390,16 @@ export function JudgeConsoleClient({
   const [domjudgeError, setDomjudgeError] = useState<string | null>(initialDomjudgeError);
   const [unclaimedBalloons, setUnclaimedBalloons] = useState(initialUnclaimedBalloonsCount);
   const [problemHealth, setProblemHealth] = useState<ProblemHealthRow[]>(initialProblemHealth);
+  const [pendingJudgeReqs, setPendingJudgeReqs] = useState<JudgeRequestItem[]>(initialPendingJudgeRequests);
+  const [canApproveLive, setCanApproveLive] = useState<boolean>(canApproveJudges);
+  const [judgeReqDomjudgeMap, setJudgeReqDomjudgeMap] = useState<Record<string, boolean>>({});
+  const [judgeReqPending, startJudgeReqTransition] = useTransition();
+  const [judgeReqFlash, setJudgeReqFlash] = useState<{ ok: boolean; text: string } | null>(null);
+  const [endingLabSession, setEndingLabSession] = useState(false);
+  const [confirmEndLab, setConfirmEndLab] = useState(false);
+  const [labLogoutError, setLabLogoutError] = useState<string | null>(null);
+  const [labSessionRevoked, setLabSessionRevoked] = useState(false);
+  const knownJudgeReqIdsRef = useRef<Set<string>>(new Set(initialPendingJudgeRequests.map((r) => r.id)));
   const [serverNowMs, setServerNowMs] = useState(initialServerNowMs);
   const [lastSyncedAtMs, setLastSyncedAtMs] = useState(initialServerNowMs);
   const [syncing, setSyncing] = useState(false);
@@ -678,6 +705,10 @@ export function JudgeConsoleClient({
         `/api/icpc/${encodeURIComponent(contest.slug)}/judge/live?activeSub=${activeSubParam}`,
         { cache: "no-store" },
       );
+      if (res.status === 401 && isLabJudgePass) {
+        setLabSessionRevoked(true);
+        return;
+      }
       if (!res.ok) return;
       const d = (await res.json()) as {
         ok?: boolean;
@@ -692,6 +723,8 @@ export function JudgeConsoleClient({
         domjudgeError?: string | null;
         clarificationsOk?: boolean;
         submissionsOk?: boolean;
+        canApproveJudges?: boolean;
+        pendingJudgeRequests?: JudgeRequestItem[];
       };
       if (!d.ok) return;
       const now = d.serverNowMs ?? Date.now();
@@ -706,8 +739,26 @@ export function JudgeConsoleClient({
       if (d.judgeNotes && typeof d.judgeNotes === "object") {
         setJudgeNotes(d.judgeNotes);
       }
+      if (typeof d.canApproveJudges === "boolean") {
+        setCanApproveLive(d.canApproveJudges);
+      }
 
       const alerts: Array<{ kind: string; text: string; key?: string }> = [];
+
+      if (Array.isArray(d.pendingJudgeRequests)) {
+        const addedReqs = d.pendingJudgeRequests.filter((r) => !knownJudgeReqIdsRef.current.has(r.id));
+        if (addedReqs.length > 0) {
+          alerts.push({
+            kind: "judge_req",
+            text:
+              addedReqs.length === 1
+                ? `⚖️ Judge approval needed: ${addedReqs[0].displayName} (${addedReqs[0].pairingCode})`
+                : `⚖️ ${addedReqs.length} new judge approval requests`,
+          });
+        }
+        knownJudgeReqIdsRef.current = new Set(d.pendingJudgeRequests.map((r) => r.id));
+        setPendingJudgeReqs(d.pendingJudgeRequests);
+      }
 
       if (d.clarificationsOk !== false && Array.isArray(d.threads)) {
         const nextUnclaimed = d.threads.filter((t) => clarNeedsReply(t) && !t.claimedByUserId);
@@ -787,7 +838,7 @@ export function JudgeConsoleClient({
     } finally {
       setSyncing(false);
     }
-  }, [contest.slug, contest.title, isHybrid]);
+  }, [contest.slug, contest.title, isHybrid, isLabJudgePass]);
 
   useEffect(() => {
     let ticks = 0;
@@ -1248,6 +1299,53 @@ export function JudgeConsoleClient({
     return () => window.removeEventListener("keydown", onKey);
   }, [showToolsMenu]);
 
+  async function handleEndLabSession() {
+    if (endingLabSession) return;
+    setEndingLabSession(true);
+    setLabLogoutError(null);
+    try {
+      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/judge-session/logout`, {
+        method: "POST",
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        setLabLogoutError("Could not end your Lab PC session cleanly. Please retry before leaving this computer.");
+        setEndingLabSession(false);
+        return;
+      }
+      router.push("/j");
+      router.refresh();
+    } catch {
+      setLabLogoutError("Network error while signing out. Please retry before leaving this computer.");
+      setEndingLabSession(false);
+    }
+  }
+
+  function handleDecideJudgeRequest(req: JudgeRequestItem, decision: "approve" | "deny") {
+    setJudgeReqFlash(null);
+    const grantDomjudge =
+      req.mode === "google" && canGrantDomjudge
+        ? (judgeReqDomjudgeMap[req.id] ?? req.grantDomjudge)
+        : false;
+    startJudgeReqTransition(async () => {
+      try {
+        const res = await decideJudgeRequestFromConsoleAction(contest.slug, {
+          requestId: req.id,
+          decision,
+          grantDomjudge,
+        });
+        if (!res.ok) {
+          setJudgeReqFlash({ ok: false, text: res.error });
+          return;
+        }
+        setPendingJudgeReqs((prev) => prev.filter((r) => r.id !== req.id));
+        setJudgeReqFlash({ ok: true, text: res.message ?? (decision === "approve" ? "Approved." : "Denied.") });
+      } catch {
+        setJudgeReqFlash({ ok: false, text: "Network error — please try again." });
+      }
+    });
+  }
+
   return (
     <div className="space-y-3">
       {/* Slim, Role-Isolated Judge Command Bar */}
@@ -1257,6 +1355,11 @@ export function JudgeConsoleClient({
           <span className="border border-line/30 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-ink/80">
             {isHybrid ? "Hybrid Judging" : "Auto Judging"}
           </span>
+          {isLabJudgePass && (
+            <span className="border border-sky-500/70 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:text-sky-200">
+              🖥️ Lab Pass{judgeDisplayName ? `: ${judgeDisplayName}` : ""}
+            </span>
+          )}
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink/70">
             <span
               className={`h-2 w-2 rounded-full ${
@@ -1281,6 +1384,46 @@ export function JudgeConsoleClient({
           >
             + Broadcast
           </button>
+          {canOpenDomjudge && (
+            <a
+              href="/api/judge-auth/login?next=/jury"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center border-2 border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
+            >
+              🏛️ DOMjudge ↗
+            </a>
+          )}
+          {isLabJudgePass &&
+            (confirmEndLab ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={endingLabSession}
+                  onClick={() => void handleEndLabSession()}
+                  className="inline-flex min-h-9 items-center border-2 border-signal bg-signal px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {endingLabSession ? "Signing out…" : "Confirm Sign Out"}
+                </button>
+                <button
+                  type="button"
+                  disabled={endingLabSession}
+                  onClick={() => setConfirmEndLab(false)}
+                  className="inline-flex min-h-9 items-center border-2 border-line/50 bg-surface px-2 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={endingLabSession}
+                onClick={() => setConfirmEndLab(true)}
+                className="inline-flex min-h-9 items-center border-2 border-signal/70 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-signal hover:bg-signal/10 disabled:opacity-50"
+              >
+                End Lab Session
+              </button>
+            ))}
           <button
             type="button"
             onClick={() => {
@@ -1383,6 +1526,78 @@ export function JudgeConsoleClient({
           </div>
         </div>
       </header>
+
+      {labLogoutError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/15 px-4 py-2.5 font-mono text-xs text-signal"
+        >
+          <span>{labLogoutError}</span>
+          <button type="button" onClick={() => setLabLogoutError(null)} className="underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {labSessionRevoked && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/15 px-4 py-3 font-mono text-xs text-signal"
+        >
+          <span>Your temporary Lab PC Judge Pass has been revoked or expired.</span>
+          <button
+            type="button"
+            disabled={endingLabSession}
+            onClick={() => void handleEndLabSession()}
+            className="min-h-9 border border-signal bg-panel px-2.5 py-1 font-bold uppercase text-signal disabled:opacity-50"
+          >
+            {endingLabSession ? "Signing out…" : "Return to Judge Entry →"}
+          </button>
+        </div>
+      )}
+
+      {canApproveLive && (pendingJudgeReqs.length > 0 || judgeReqFlash) && (
+        <div className="border-2 border-amber-500/80 bg-amber-500/10 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-xs font-bold uppercase text-amber-950 dark:text-amber-200">
+              ⚖️ Pending Judge Approvals ({pendingJudgeReqs.length})
+            </span>
+            <span className="font-term text-xs text-ink/75">
+              Verify the 4-character pairing code before approving.
+            </span>
+          </div>
+          {judgeReqFlash && (
+            <div
+              role={judgeReqFlash.ok ? "status" : "alert"}
+              className={`flex items-center justify-between gap-2 border px-2.5 py-1 font-mono text-xs ${
+                judgeReqFlash.ok
+                  ? "border-emerald-600/60 bg-emerald-500/10 text-ink"
+                  : "border-signal bg-signal/10 text-signal"
+              }`}
+            >
+              <span>{judgeReqFlash.text}</span>
+              <button type="button" onClick={() => setJudgeReqFlash(null)} className="underline">
+                OK
+              </button>
+            </div>
+          )}
+          {pendingJudgeReqs.map((req) => (
+            <PendingJudgeRequestRow
+              key={req.id}
+              req={req}
+              compact
+              canGrantDomjudge={canGrantDomjudge}
+              includeDomjudge={judgeReqDomjudgeMap[req.id] ?? req.grantDomjudge}
+              onToggleDomjudge={(checked) =>
+                setJudgeReqDomjudgeMap((prev) => ({ ...prev, [req.id]: checked }))
+              }
+              pending={judgeReqPending}
+              onApprove={() => handleDecideJudgeRequest(req, "approve")}
+              onDeny={() => handleDecideJudgeRequest(req, "deny")}
+            />
+          ))}
+        </div>
+      )}
 
       {liveAlert && (
         <div

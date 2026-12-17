@@ -17,6 +17,7 @@ import {
   type RawJudgeClarification,
 } from "@/lib/icpc-clarifications";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { getActiveIcpcJudgeSeat } from "@/lib/icpc-judge-invite";
 
 export type TeamDetailsPayload = {
   ok: true;
@@ -96,11 +97,6 @@ export async function GET(
   context: { params: Promise<{ slug: string; teamId: string }> },
 ) {
   const { slug, teamId } = await context.params;
-  const user = await currentUser();
-  if (!user) {
-    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-  }
-
   if (!UUID_RE.test(teamId)) {
     return Response.json({ ok: false, error: "Invalid team ID." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
@@ -110,11 +106,21 @@ export async function GET(
     return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
-  const [canManage, canJudge] = await Promise.all([
-    hasIcpcPermission(user, "icpc.manage", contest.id),
-    hasIcpcPermission(user, "icpc.judge", contest.id),
+  const [user, labJudgeSeat] = await Promise.all([
+    currentUser(),
+    getActiveIcpcJudgeSeat(contest.id),
   ]);
-  if (!canManage && !canJudge) {
+  if (!user && !labJudgeSeat) {
+    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const [canManage, canJudge] = user
+    ? await Promise.all([
+        hasIcpcPermission(user, "icpc.manage", contest.id),
+        hasIcpcPermission(user, "icpc.judge", contest.id),
+      ])
+    : [false, false];
+  if (!canManage && !canJudge && !labJudgeSeat) {
     return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
@@ -173,25 +179,29 @@ export async function GET(
       .select({
         clarificationId: icpcClarificationClaims.clarificationId,
         claimedByUserId: icpcClarificationClaims.claimedBy,
+        claimedBySeatId: icpcClarificationClaims.claimedBySeatId,
+        claimedByStoredName: icpcClarificationClaims.claimedByName,
         claimedAt: icpcClarificationClaims.claimedAt,
-        claimedByName: users.name,
+        userName: users.name,
       })
       .from(icpcClarificationClaims)
-      .innerJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
+      .leftJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
       .where(eq(icpcClarificationClaims.contestId, contest.id)),
   ]);
 
   const probById = new Map(problemRows.map((p) => [p.id, p]));
   const probByDjId = new Map(problemRows.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
   const claimsByClarId = new Map<string, ClarificationClaimInfo>(
-    claimRows.map((c) => [
-      c.clarificationId,
-      {
-        claimedByUserId: c.claimedByUserId,
-        claimedByName: c.claimedByName,
-        claimedAt: c.claimedAt.toISOString(),
-      },
-    ]),
+    claimRows
+      .filter((c) => Boolean(c.claimedByUserId || c.claimedBySeatId))
+      .map((c) => [
+        c.clarificationId,
+        {
+          claimedByUserId: c.claimedByUserId ?? `seat:${c.claimedBySeatId}`,
+          claimedByName: c.userName ?? c.claimedByStoredName ?? "Judge",
+          claimedAt: c.claimedAt.toISOString(),
+        },
+      ]),
   );
 
   let submissions: TeamDetailsPayload["submissions"] = [];
@@ -298,7 +308,7 @@ export async function GET(
     ok: true,
     serverNowMs: Date.now(),
     canManage,
-    canJudge,
+    canJudge: canJudge || Boolean(labJudgeSeat),
     contest: {
       id: contest.id,
       slug: contest.slug,

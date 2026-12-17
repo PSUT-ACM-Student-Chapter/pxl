@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { DomjudgeOpsAlertsBanner } from "@/components/DomjudgeOpsAlertsBanner";
+import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { PushToggle } from "@/components/PushToggle";
 import { toggleContestLockdownAction } from "../../actions";
+import { decideJudgeRequestAction } from "./role-actions";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import type { IcpcHealthReport } from "@/lib/icpc-health";
+import type { JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { DomjudgeOpsAlert, DomjudgePressure } from "@/lib/icpc-ops-alerts";
 
 export type AdminLiveTelemetry = {
@@ -18,6 +21,7 @@ export type AdminLiveTelemetry = {
   pendingPrintJobs: number;
   lockoutAttemptsRecent: number;
   seenTeamIds: string[];
+  pendingJudgeRequests: JudgeRequestItem[];
   domjudge: {
     ok: boolean;
     activeJudgehosts: number;
@@ -49,22 +53,35 @@ export function AdminLiveBar({
   initialActiveJudgehosts,
   initialTotalJudgehosts,
   initialPendingSubmissions,
+  initialPendingJudgeRequests = [],
+  decidedJudgeRequestIds = [],
+  canGrantDomjudge = false,
   pushPublicKey,
   initialContestLockdown = false,
   canGlobalManage = false,
   onTelemetry,
+  onJudgeRequestDecided,
 }: {
   slug: string;
   initialBalloonUnclaimed: number;
   initialActiveJudgehosts: number;
   initialTotalJudgehosts: number;
   initialPendingSubmissions: number;
+  initialPendingJudgeRequests?: JudgeRequestItem[];
+  decidedJudgeRequestIds?: string[];
+  canGrantDomjudge?: boolean;
   pushPublicKey: string | null;
   initialContestLockdown?: boolean;
   canGlobalManage?: boolean;
   onTelemetry?: (next: AdminLiveTelemetry) => void;
+  onJudgeRequestDecided?: (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => void;
 }) {
   const [live, setLive] = useState<AdminLiveTelemetry | null>(null);
+  const [showJudgeRequests, setShowJudgeRequests] = useState(initialPendingJudgeRequests.length > 0);
+  const [judgeDecisionFlash, setJudgeDecisionFlash] = useState<{ ok: boolean; text: string } | null>(null);
+  const [judgeActionPending, startJudgeTransition] = useTransition();
+  const [dismissedRequestIds, setDismissedRequestIds] = useState<string[]>([]);
+  const [judgeDomjudgeMap, setJudgeDomjudgeMap] = useState<Record<string, boolean>>({});
   const onTelemetryRef = useRef(onTelemetry);
   useEffect(() => {
     onTelemetryRef.current = onTelemetry;
@@ -85,6 +102,7 @@ export function AdminLiveBar({
 
   const initializedRef = useRef(false);
   const seenCriticalRef = useRef<Set<string>>(new Set());
+  const seenJudgeReqIdsRef = useRef<Set<string>>(new Set(initialPendingJudgeRequests.map((r) => r.id)));
   const flashCleanupRef = useRef<(() => void) | null>(null);
 
   async function fetchSystemHealth() {
@@ -190,6 +208,19 @@ export function AdminLiveBar({
             );
           }
 
+          const nextPendingJudgeReqs = Array.isArray(d.pendingJudgeRequests) ? d.pendingJudgeRequests : [];
+          const newJudgeReqs = nextPendingJudgeReqs.filter((r) => !seenJudgeReqIdsRef.current.has(r.id));
+          if (newJudgeReqs.length > 0) {
+            for (const r of newJudgeReqs) seenJudgeReqIdsRef.current.add(r.id);
+            setShowJudgeRequests(true);
+            playHubChime("clar");
+            sendStaffOsNotification(
+              `⚖️ Judge Request: ${newJudgeReqs[0].displayName}`,
+              `Code ${newJudgeReqs[0].pairingCode} — approve in Admin Studio.`,
+              `icpc-judge-req-${slug}`,
+            );
+          }
+
           setLive((prev) => ({
             contest: contestState,
             unansweredClars: d.clarsOk ? (d.unansweredClars ?? 0) : (prev?.unansweredClars ?? 0),
@@ -202,6 +233,7 @@ export function AdminLiveBar({
                 ? d.lockoutAttemptsRecent
                 : (prev?.lockoutAttemptsRecent ?? 0),
             seenTeamIds: Array.isArray(d.seenTeamIds) ? d.seenTeamIds : (prev?.seenTeamIds ?? []),
+            pendingJudgeRequests: nextPendingJudgeReqs,
             domjudge: {
               ok: dj.ok,
               activeJudgehosts: dj.hostsOk ? dj.activeJudgehosts : (prev?.domjudge.activeJudgehosts ?? initialActiveJudgehosts),
@@ -257,6 +289,40 @@ export function AdminLiveBar({
   const alerts = live?.domjudge.alerts ?? [];
   const teamsOnline = live?.teamsOnlineCount ?? null;
   const domjudgeDown = live !== null && !live.domjudge.ok;
+  const pendingJudgeReqs = (live ? live.pendingJudgeRequests : initialPendingJudgeRequests).filter(
+    (r) => !dismissedRequestIds.includes(r.id) && !decidedJudgeRequestIds.includes(r.id),
+  );
+
+  function handleQuickJudgeDecision(req: JudgeRequestItem, decision: "approve" | "deny") {
+    setJudgeDecisionFlash(null);
+    const grantDomjudge =
+      decision === "approve" && canGrantDomjudge && req.mode === "google"
+        ? (judgeDomjudgeMap[req.id] ?? req.grantDomjudge)
+        : false;
+    startJudgeTransition(async () => {
+      try {
+        const res = await decideJudgeRequestAction(slug, {
+          requestId: req.id,
+          decision,
+          grantDomjudge,
+        });
+        if (!res.ok) {
+          setJudgeDecisionFlash({ ok: false, text: res.error });
+          return;
+        }
+        setDismissedRequestIds((prev) => (prev.includes(req.id) ? prev : [...prev, req.id]));
+        setLive((prev) =>
+          prev
+            ? { ...prev, pendingJudgeRequests: prev.pendingJudgeRequests.filter((r) => r.id !== req.id) }
+            : prev,
+        );
+        onJudgeRequestDecided?.(req, decision, decision === "approve" ? res.data?.request : undefined);
+        setJudgeDecisionFlash({ ok: true, text: res.message ?? (decision === "approve" ? "Approved." : "Denied.") });
+      } catch {
+        setJudgeDecisionFlash({ ok: false, text: "Network error — please try again." });
+      }
+    });
+  }
 
   return (
     <div className="space-y-2">
@@ -279,6 +345,15 @@ export function AdminLiveBar({
                   ? "● HIGH LOAD"
                   : "● LIVE OPS"}
           </span>
+          {pendingJudgeReqs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowJudgeRequests((v) => !v)}
+              className="border-2 border-amber-500 bg-amber-500/20 px-2 py-0.5 font-bold text-amber-950 dark:text-amber-200 animate-pulse hover:bg-amber-500/30"
+            >
+              ⚖️ JUDGES: {pendingJudgeReqs.length} waiting
+            </button>
+          )}
           <Link
             href={`/icpc/${slug}/judge`}
             className={`border px-2 py-0.5 font-bold ${
@@ -386,6 +461,75 @@ export function AdminLiveBar({
           )}
         </div>
       </div>
+      {judgeDecisionFlash && (!showJudgeRequests || pendingJudgeReqs.length === 0) && (
+        <div
+          role={judgeDecisionFlash.ok ? "status" : "alert"}
+          className={`flex items-center justify-between gap-2 border-2 px-3 py-1.5 font-mono text-xs ${
+            judgeDecisionFlash.ok
+              ? "border-emerald-600/60 bg-emerald-500/10 text-ink"
+              : "border-signal bg-signal/10 text-signal"
+          }`}
+        >
+          <span>{judgeDecisionFlash.text}</span>
+          <button
+            type="button"
+            onClick={() => setJudgeDecisionFlash(null)}
+            className="underline shrink-0"
+          >
+            OK
+          </button>
+        </div>
+      )}
+      {showJudgeRequests && pendingJudgeReqs.length > 0 && (
+        <div className="border-2 border-amber-500/80 bg-amber-500/10 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-xs font-bold uppercase text-amber-950 dark:text-amber-200">
+              ⚖️ Pending Judge Approvals ({pendingJudgeReqs.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowJudgeRequests(false)}
+              className="font-mono text-[11px] text-ink/70 hover:text-ink underline"
+            >
+              Hide
+            </button>
+          </div>
+          {judgeDecisionFlash && (
+            <div
+              role={judgeDecisionFlash.ok ? "status" : "alert"}
+              className={`flex items-center justify-between gap-2 border px-2.5 py-1 font-mono text-xs ${
+                judgeDecisionFlash.ok
+                  ? "border-emerald-600/60 bg-emerald-500/10 text-ink"
+                  : "border-signal bg-signal/10 text-signal"
+              }`}
+            >
+              <span>{judgeDecisionFlash.text}</span>
+              <button
+                type="button"
+                onClick={() => setJudgeDecisionFlash(null)}
+                className="underline shrink-0"
+              >
+                OK
+              </button>
+            </div>
+          )}
+          {pendingJudgeReqs.map((req) => (
+            <PendingJudgeRequestRow
+              key={req.id}
+              req={req}
+              compact
+              canGrantDomjudge={canGrantDomjudge}
+              includeDomjudge={judgeDomjudgeMap[req.id] ?? req.grantDomjudge}
+              onToggleDomjudge={(checked) =>
+                setJudgeDomjudgeMap((prev) => ({ ...prev, [req.id]: checked }))
+              }
+              pending={judgeActionPending}
+              onApprove={() => handleQuickJudgeDecision(req, "approve")}
+              onDeny={() => handleQuickJudgeDecision(req, "deny")}
+            />
+          ))}
+        </div>
+      )}
       <DomjudgeOpsAlertsBanner alerts={alerts} />
       {showHealth && (
         <div className="space-y-3 border-2 border-line/50 bg-panel p-4 font-mono text-xs">

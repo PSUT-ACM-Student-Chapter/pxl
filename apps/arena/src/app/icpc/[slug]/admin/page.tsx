@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { count, inArray } from "drizzle-orm";
-import { db, pushSubscriptions, userRoles } from "@/db";
+import { and, count, desc, eq, inArray, ne } from "drizzle-orm";
+import { db, icpcContests, icpcStaff, pushSubscriptions, userRoles } from "@/db";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { getContestStudioData, getIcpcContestBySlug, getIcpcRolePolicy, hasIcpcPermission } from "@/lib/icpc";
@@ -15,6 +15,12 @@ import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
 import { getEffectiveContestState, listContestAuditLog } from "@/lib/icpc-control-plane";
 import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
+import {
+  judgeInviteKvKey,
+  listContestJudgeRequests,
+  parseJudgeInviteConfig,
+  toJudgeInviteAdminView,
+} from "@/lib/icpc-judge-invite";
 import { parseRunnerInviteConfig, runnerInviteKvKey } from "@/lib/icpc-runner-invite";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
@@ -213,10 +219,6 @@ async function loadDomjudgeHealth(
   };
 }
 
-function currentServerMs() {
-  return Date.now();
-}
-
 const VALID_STUDIO_TABS = new Set<StudioTab>([
   "overview",
   "problems",
@@ -251,7 +253,22 @@ export default async function IcpcAdminStudioPage({
   const icpcPolicyRoles = policySnapshot.roles.filter(
     (r) => r.isSuper || r.capabilities.some((c) => c === "*" || c.startsWith("icpc.")),
   );
-  const [data, domjudge, exportPolicy, rolePolicy, linkedContestMode, rawCeremony, rawRunnerInvite, auditLog, contestLockdown, effective, roleCountsRows] =
+  const [
+    data,
+    domjudge,
+    exportPolicy,
+    rolePolicy,
+    linkedContestMode,
+    rawCeremony,
+    rawRunnerInvite,
+    rawJudgeInvite,
+    judgeRequests,
+    pastJudgeContestRows,
+    auditLog,
+    contestLockdown,
+    effective,
+    roleCountsRows,
+  ] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
       loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
@@ -260,6 +277,41 @@ export default async function IcpcAdminStudioPage({
       findSessionForTarget({ icpcContestId: contest.id }),
       getKv(ceremonyConfigKvKey(contest.id)),
       getKv(runnerInviteKvKey(contest.id)),
+      getKv(judgeInviteKvKey(contest.id)),
+      listContestJudgeRequests(contest.id),
+      canGlobalManage
+        ? db
+            .select({
+              id: icpcContests.id,
+              title: icpcContests.title,
+              judgeCount: count(),
+            })
+            .from(icpcStaff)
+            .innerJoin(icpcContests, eq(icpcStaff.contestId, icpcContests.id))
+            .where(and(eq(icpcStaff.role, "judge"), ne(icpcStaff.contestId, contest.id)))
+            .groupBy(icpcContests.id, icpcContests.title, icpcContests.startsAt)
+            .orderBy(desc(icpcContests.startsAt))
+            .limit(12)
+        : (async () => {
+            const managed = await db
+              .select({ contestId: icpcStaff.contestId })
+              .from(icpcStaff)
+              .where(and(eq(icpcStaff.userId, user.id), eq(icpcStaff.role, "admin"), ne(icpcStaff.contestId, contest.id)));
+            const managedIds = managed.map((m) => m.contestId);
+            if (managedIds.length === 0) return [];
+            return db
+              .select({
+                id: icpcContests.id,
+                title: icpcContests.title,
+                judgeCount: count(),
+              })
+              .from(icpcStaff)
+              .innerJoin(icpcContests, eq(icpcStaff.contestId, icpcContests.id))
+              .where(and(eq(icpcStaff.role, "judge"), inArray(icpcStaff.contestId, managedIds)))
+              .groupBy(icpcContests.id, icpcContests.title, icpcContests.startsAt)
+              .orderBy(desc(icpcContests.startsAt))
+              .limit(12);
+          })(),
       listContestAuditLog(contest.id, 50).catch(() => []),
       getContestLockdown().catch(() => false),
       getEffectiveContestState(contest),
@@ -313,6 +365,7 @@ export default async function IcpcAdminStudioPage({
           : "overview");
 
   const origin = (await baseUrl()).replace(/\/+$/, "");
+  const canGrantDomjudge = !isTestUser(user) && (policy.can("judge.access") || policy.can("policy.manage"));
 
   return (
     <AdminContestStudio
@@ -408,6 +461,14 @@ export default async function IcpcAdminStudioPage({
       initialStaff={staffWithPush}
       initialRolePolicy={rolePolicy}
       initialRunnerInvite={parseRunnerInviteConfig(rawRunnerInvite)}
+      initialJudgeInvite={toJudgeInviteAdminView(parseJudgeInviteConfig(rawJudgeInvite))}
+      initialJudgeRequests={judgeRequests}
+      pastJudgeContests={pastJudgeContestRows.map((c) => ({
+        id: c.id,
+        title: c.title,
+        judgeCount: Number(c.judgeCount),
+      }))}
+      canGrantDomjudge={canGrantDomjudge}
       baseUrl={origin}
       globalPolicyRoles={globalPolicyRoles}
       canGlobalManage={canGlobalManage}
