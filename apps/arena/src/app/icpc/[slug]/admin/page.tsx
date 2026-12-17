@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { count, inArray } from "drizzle-orm";
 import { db, pushSubscriptions, userRoles } from "@/db";
 import { isTestUser, requireUser } from "@/lib/auth";
+import { baseUrl } from "@/lib/base-url";
 import { getContestStudioData, getIcpcContestBySlug, getIcpcRolePolicy, hasIcpcPermission } from "@/lib/icpc";
 import { getIcpcExportPolicy } from "@/lib/icpc-export-access";
 import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
@@ -14,6 +15,7 @@ import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
 import { getEffectiveContestState, listContestAuditLog } from "@/lib/icpc-control-plane";
 import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
+import { parseRunnerInviteConfig, runnerInviteKvKey } from "@/lib/icpc-runner-invite";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
 import { getContestLockdown } from "@/lib/contest-lockdown";
@@ -249,7 +251,7 @@ export default async function IcpcAdminStudioPage({
   const icpcPolicyRoles = policySnapshot.roles.filter(
     (r) => r.isSuper || r.capabilities.some((c) => c === "*" || c.startsWith("icpc.")),
   );
-  const [data, domjudge, exportPolicy, rolePolicy, linkedContestMode, rawCeremony, auditLog, contestLockdown, effective, roleCountsRows] =
+  const [data, domjudge, exportPolicy, rolePolicy, linkedContestMode, rawCeremony, rawRunnerInvite, auditLog, contestLockdown, effective, roleCountsRows] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
       loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
@@ -257,6 +259,7 @@ export default async function IcpcAdminStudioPage({
       getIcpcRolePolicy(contest.id),
       findSessionForTarget({ icpcContestId: contest.id }),
       getKv(ceremonyConfigKvKey(contest.id)),
+      getKv(runnerInviteKvKey(contest.id)),
       listContestAuditLog(contest.id, 50).catch(() => []),
       getContestLockdown().catch(() => false),
       getEffectiveContestState(contest),
@@ -308,6 +311,8 @@ export default async function IcpcAdminStudioPage({
         : effectiveStatus === "draft" && data.teams.length === 0
           ? "teams"
           : "overview");
+
+  const origin = (await baseUrl()).replace(/\/+$/, "");
 
   return (
     <AdminContestStudio
@@ -401,6 +406,8 @@ export default async function IcpcAdminStudioPage({
       initialExportPolicy={exportPolicy}
       initialStaff={staffWithPush}
       initialRolePolicy={rolePolicy}
+      initialRunnerInvite={parseRunnerInviteConfig(rawRunnerInvite)}
+      baseUrl={origin}
       globalPolicyRoles={globalPolicyRoles}
       canGlobalManage={canGlobalManage}
       canOpenDomjudge={!isTestUser(user) && policy.can("judge.access") && Boolean(resolveDomjudgeUrl())}

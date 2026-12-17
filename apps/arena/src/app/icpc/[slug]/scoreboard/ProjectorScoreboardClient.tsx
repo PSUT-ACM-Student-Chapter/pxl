@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
+import { QrCode } from "@/components/QrCode";
 import { detectNewScoreboardSolves, extractRecentSolves } from "@/lib/icpc-ticker";
 import { setBlindHourApprovalSettingAction, toggleScoreboardFreezeAction } from "./actions";
 
@@ -67,6 +68,8 @@ export function ProjectorScoreboardClient({
   freezeMinutesBeforeEnd = 60,
   startsAt,
   endsAt,
+  seatMapUrl,
+  contestHubUrl,
 }: {
   slug: string;
   title: string;
@@ -80,6 +83,8 @@ export function ProjectorScoreboardClient({
   freezeMinutesBeforeEnd?: number;
   startsAt: string;
   endsAt: string;
+  seatMapUrl?: string;
+  contestHubUrl?: string;
 }) {
   const [problems, setProblems] = useState<ScoreboardProblem[]>([]);
   const [rows, setRows] = useState<ScoreboardRow[]>([]);
@@ -97,6 +102,7 @@ export function ProjectorScoreboardClient({
   const [blindHourLabel, setBlindHourLabel] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(false);
   const [tickerOn, setTickerOn] = useState(true);
+  const [showQr, setShowQr] = useState(initialStatus === "scheduled" || initialStatus === "draft");
   const [freshKeys, setFreshKeys] = useState<Set<string>>(() => new Set());
   const [revoked, setRevoked] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -290,7 +296,7 @@ export function ProjectorScoreboardClient({
   }
 
   return (
-    <div className="min-h-screen bg-[#0b1020] text-slate-100 px-4 py-5 md:px-8">
+    <div className={`min-h-screen bg-[#0b1020] text-slate-100 px-4 py-5 md:px-8 ${showQr && !revoked ? "pb-36" : ""}`}>
       <header className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-700/80 pb-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -432,6 +438,20 @@ export function ProjectorScoreboardClient({
           >
             {autoScroll ? "AUTO-SCROLL: ON" : "AUTO-SCROLL: OFF"}
           </button>
+          {(seatMapUrl || contestHubUrl) && (
+            <button
+              type="button"
+              onClick={() => setShowQr((v) => !v)}
+              className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
+                showQr
+                  ? "border-indigo-400 bg-indigo-500/25 text-indigo-200"
+                  : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+              }`}
+              title="Show or hide hall projector corner QR code"
+            >
+              {showQr ? "QR: ON" : "QR: OFF"}
+            </button>
+          )}
           {canOpenResolver && (
             <Link
               href={`/icpc/${encodeURIComponent(slug)}/resolver`}
@@ -522,6 +542,35 @@ export function ProjectorScoreboardClient({
         variant="projector"
         emptyText={revoked ? "Access revoked." : "Waiting for standings from DOMjudge…"}
       />
+
+      {showQr && !revoked && (() => {
+        const isPreStart = status === "scheduled" || status === "draft";
+        const qrUrl = isPreStart ? (seatMapUrl ?? contestHubUrl) : (contestHubUrl ?? seatMapUrl);
+        if (!qrUrl) return null;
+        const caption = isPreStart ? "FIND YOUR SEAT" : "CONTEST HUB";
+        const subCaption = isPreStart ? "Scan to open Lab Seat Map" : "Scan for Lab Login & Info";
+        return (
+          <aside
+            aria-label="Hall projector quick-scan QR"
+            className="fixed bottom-5 right-5 z-30 flex items-center gap-3 rounded-lg border-2 border-slate-500/80 bg-slate-950/95 p-3 shadow-2xl backdrop-blur"
+          >
+            <QrCode
+              value={qrUrl}
+              size={112}
+              ecc="M"
+              label={`${caption}: ${qrUrl}`}
+              className="rounded border border-slate-300"
+            />
+            <div className="max-w-[150px] space-y-1">
+              <p className="font-mono text-xs font-black uppercase tracking-wider text-amber-300">
+                {caption}
+              </p>
+              <p className="font-sans text-xs leading-snug text-slate-200">{subCaption}</p>
+              <p className="truncate font-mono text-[10px] text-slate-400">{qrUrl.replace(/^https?:\/\//, "")}</p>
+            </div>
+          </aside>
+        );
+      })()}
     </div>
   );
 }

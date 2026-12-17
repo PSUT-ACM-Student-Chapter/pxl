@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { asc, eq, inArray } from "drizzle-orm";
 import { db, icpcTeamMembers, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
@@ -104,7 +104,13 @@ export default async function IcpcSeatMapPage({
   // Respect contestant view when an admin signs in via lab team cookie (/c/[shortCode])
   const effectiveStaff = staffAllowed && !hasTeamCookie;
   const isParticipantView = !effectiveStaff && Boolean(activeTeam);
-  if (!effectiveStaff && !isParticipantView) notFound();
+  if (!effectiveStaff && !isParticipantView) {
+    if (contest.status === "draft") notFound();
+    if (!user && !hasTeamCookie) {
+      redirect(`/login?next=${encodeURIComponent(`/icpc/${contest.slug}/seat-map`)}`);
+    }
+    redirect(`/c/${encodeURIComponent(contest.shortCode)}`);
+  }
 
   const [{ rawBlueprints, teams, membersByTeam, serverNowMs }, seatMapTemplates] = await Promise.all([
     loadSeatMapInitialData(contest.id),

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
+import { baseUrl } from "@/lib/base-url";
 import { getIcpcContestBySlug, getPrintablePacketData, hasIcpcPermission } from "@/lib/icpc";
 import { dateTimeFmt } from "@/components/format";
 import { PrintPacketView } from "./PrintPacketView";
@@ -21,13 +22,16 @@ export default async function IcpcPrintPage({
   if (!contest) notFound();
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
 
-  const data = await getPrintablePacketData(contest.id, {
-    teamId: query.team,
-    lab: query.lab,
-  });
+  const [data, origin] = await Promise.all([
+    getPrintablePacketData(contest.id, {
+      teamId: query.team,
+      lab: query.lab,
+    }),
+    baseUrl(),
+  ]);
 
-  const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://arena.psutacm.com").replace(/\/+$/, "");
-  const loginUrl = `${baseUrl}/c/${contest.shortCode}`;
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const loginUrl = `${cleanOrigin}/c/${encodeURIComponent(contest.shortCode)}`;
 
   return (
     <PrintPacketView
@@ -40,6 +44,7 @@ export default async function IcpcPrintPage({
       }}
       teams={data.teams}
       problems={data.problems}
+      baseUrl={cleanOrigin}
       loginUrl={loginUrl}
       autoPrint={query.autoprint === "1"}
       labs={data.allLabs}
