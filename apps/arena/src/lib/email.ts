@@ -1,6 +1,7 @@
 import { hmac, safeEqual } from "./crypto";
 import {
   type ClubSocialLinks,
+  DEFAULT_REPLY_TO_EMAIL,
   isNotifyCategory,
   NOTIFICATION_CATEGORIES,
   type NotifyCategory,
@@ -11,13 +12,14 @@ import {
 } from "./notify-rules";
 
 // Outbound email via Resend's REST API (zero extra npm dependencies).
-// Set RESEND_API_KEY (and optionally EMAIL_FROM, e.g. "PXL Arena <arena@psutacm.com>").
+// Set RESEND_API_KEY (and optionally EMAIL_FROM / EMAIL_REPLY_TO).
 // EMAIL_API_BASE exists only for local testing against a fake server.
 // Sending never throws: an email outage must not break Arena actions.
 
 const API = () => process.env.EMAIL_API_BASE?.trim() || "https://api.resend.com";
 const SITE = () => (process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://arena.psutacm.com").replace(/\/$/, "");
 export const emailFrom = () => process.env.EMAIL_FROM?.trim() || "PXL Arena <arena@psutacm.com>";
+export const emailReplyTo = () => sanitizeReplyToEmail(process.env.EMAIL_REPLY_TO) ?? DEFAULT_REPLY_TO_EMAIL;
 const apiKey = () => process.env.RESEND_API_KEY?.trim() || "";
 
 export function emailConfigured(): boolean {
@@ -277,7 +279,7 @@ export function renderAttendanceEmail(input: AttendanceEmailInput): {
   const subject = `[PXL Arena] Confirm Attendance: ${cleanFormTitle}`.slice(0, 180);
   const confirmHref = absoluteUrl(input.confirmUrl);
   const declineHref = absoluteUrl(input.declineUrl);
-  const replyTo = sanitizeReplyToEmail(input.replyTo);
+  const replyTo = sanitizeReplyToEmail(input.replyTo) ?? emailReplyTo();
   const { discordCalloutHtml, discordCalloutText, socialFooterHtml, socialText } = renderEmailFooterParts(
     input.discordInviteUrl,
     input.socialLinks,
@@ -394,7 +396,7 @@ function buildResendItem(
   rendered: { subject: string; html: string; text: string; headers: Record<string, string> },
   replyTo?: string | null,
 ): ResendPayloadItem {
-  const cleanReplyTo = sanitizeReplyToEmail(replyTo);
+  const cleanReplyTo = sanitizeReplyToEmail(replyTo) ?? emailReplyTo();
   return {
     from: emailFrom(),
     to: [to],
@@ -402,7 +404,7 @@ function buildResendItem(
     html: rendered.html,
     text: rendered.text,
     headers: rendered.headers,
-    ...(cleanReplyTo ? { reply_to: cleanReplyTo } : {}),
+    reply_to: cleanReplyTo,
   };
 }
 

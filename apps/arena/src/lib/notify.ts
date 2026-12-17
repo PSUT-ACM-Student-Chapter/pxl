@@ -20,7 +20,14 @@ import {
   users,
 } from "@/db";
 import { discordConfigured, sendDmResult } from "./discord";
-import { absoluteUrl, emailConfigured, type NotificationEmailInput, sendEmail, sendEmailBatch } from "./email";
+import {
+  absoluteUrl,
+  emailConfigured,
+  emailReplyTo,
+  type NotificationEmailInput,
+  sendEmail,
+  sendEmailBatch,
+} from "./email";
 import { getKv, setKv } from "./kv";
 import { dayKey } from "./scoring";
 import {
@@ -55,7 +62,8 @@ export async function recordEmailStatus(error: string | null) {
 }
 
 export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
-  const base = defaultGlobalConfig();
+  const defaultReply = emailReplyTo();
+  const base: NotifyGlobalConfig = { ...defaultGlobalConfig(), replyToEmail: defaultReply };
   const raw = await getKv(CONFIG_KEY);
   if (!raw) return base;
   try {
@@ -65,7 +73,7 @@ export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
       categories: { ...base.categories, ...parsed.categories },
       discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
       socialLinks: sanitizeSocialLinks(parsed.socialLinks),
-      replyToEmail: sanitizeReplyToEmail(parsed.replyToEmail),
+      replyToEmail: sanitizeReplyToEmail(parsed.replyToEmail) ?? defaultReply,
     };
   } catch {
     return base;
@@ -75,7 +83,8 @@ export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
 export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Promise<NotifyGlobalConfig> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${CONFIG_KEY}))`);
-    const base = defaultGlobalConfig();
+    const defaultReply = emailReplyTo();
+    const base: NotifyGlobalConfig = { ...defaultGlobalConfig(), replyToEmail: defaultReply };
     const [row] = await tx.select({ value: kv.value }).from(kv).where(eq(kv.key, CONFIG_KEY)).limit(1);
     let current: NotifyGlobalConfig = base;
     if (row?.value) {
@@ -86,7 +95,7 @@ export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Prom
           categories: { ...base.categories, ...parsed.categories },
           discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
           socialLinks: sanitizeSocialLinks(parsed.socialLinks),
-          replyToEmail: sanitizeReplyToEmail(parsed.replyToEmail),
+          replyToEmail: sanitizeReplyToEmail(parsed.replyToEmail) ?? defaultReply,
         };
       } catch {
         current = base;
@@ -105,8 +114,8 @@ export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Prom
           : sanitizeSocialLinks(current.socialLinks),
       replyToEmail:
         patch.replyToEmail !== undefined
-          ? sanitizeReplyToEmail(patch.replyToEmail)
-          : (current.replyToEmail ?? null),
+          ? (sanitizeReplyToEmail(patch.replyToEmail) ?? defaultReply)
+          : (current.replyToEmail ?? defaultReply),
     };
     const serialized = JSON.stringify(next);
     await tx

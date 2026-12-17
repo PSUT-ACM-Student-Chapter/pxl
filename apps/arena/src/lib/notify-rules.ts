@@ -139,6 +139,9 @@ export type ClubSocialLinks = {
   website?: string | null;
 };
 
+/** Default Reply-To address for all outbound Arena emails when no custom override is configured. */
+export const DEFAULT_REPLY_TO_EMAIL = "acm-club@std.psut.edu.jo";
+
 /** Stored globally by admins in `kv` under `notify:config`. */
 export type NotifyGlobalConfig = {
   channels: ChannelPrefs;
@@ -147,7 +150,7 @@ export type NotifyGlobalConfig = {
   discordInviteUrl?: string | null;
   /** Optional club social links (Instagram, LinkedIn, Website) shown in emails & community prompts. */
   socialLinks?: ClubSocialLinks;
-  /** Optional Reply-To email address configured in admin settings for outbound emails. */
+  /** Reply-To email address configured in admin settings for outbound emails (defaults to acm-club@std.psut.edu.jo). */
   replyToEmail?: string | null;
 };
 
@@ -159,7 +162,7 @@ export function defaultGlobalConfig(): NotifyGlobalConfig {
     categories,
     discordInviteUrl: null,
     socialLinks: { instagram: null, linkedin: null, website: null },
-    replyToEmail: null,
+    replyToEmail: DEFAULT_REPLY_TO_EMAIL,
   };
 }
 
