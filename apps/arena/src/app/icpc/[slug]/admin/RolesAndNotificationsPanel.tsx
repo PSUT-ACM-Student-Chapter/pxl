@@ -87,7 +87,10 @@ export function RolesAndNotificationsPanel({
   baseUrl,
   labs = [],
   initialRunnerInvite = null,
+  runnerShareRef = null,
   onRunnerInviteChange,
+  serverNowMs,
+  isFrozen = false,
   teamCount,
   contestantMemberCount,
   showSubmissionDetails,
@@ -103,7 +106,14 @@ export function RolesAndNotificationsPanel({
   baseUrl: string;
   labs?: string[];
   initialRunnerInvite?: IcpcRunnerInviteConfig | null;
-  onRunnerInviteChange?: (next: IcpcRunnerInviteConfig) => void;
+  runnerShareRef?: string | null;
+  onRunnerInviteChange?: (
+    next: IcpcRunnerInviteConfig | null,
+    nextServerNowMs?: number,
+    nextShareRefToken?: string | null,
+  ) => void;
+  serverNowMs: number;
+  isFrozen?: boolean;
   teamCount: number;
   contestantMemberCount: number;
   showSubmissionDetails: boolean;
@@ -450,8 +460,12 @@ export function RolesAndNotificationsPanel({
         contestTitle={contestTitle}
         baseUrl={baseUrl}
         labs={labs}
-        initialInvite={initialRunnerInvite}
+        invite={initialRunnerInvite}
+        shareRefToken={runnerShareRef}
         onInviteChange={onRunnerInviteChange}
+        canManage={true}
+        serverNowMs={serverNowMs}
+        isFrozen={isFrozen}
       />
 
       {/* 2. Assign Staff & Roster */}

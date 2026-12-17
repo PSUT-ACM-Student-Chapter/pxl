@@ -3,7 +3,11 @@ import { describe, it } from "node:test";
 import {
   buildDeskQrUrl,
   computeWaitUrgency,
+  formatRunnerInviteExpiry,
+  getRunnerQrCapabilities,
+  isRunnerInviteActive,
   partitionDeskBalloons,
+  sanitizeRunnerInviteForViewer,
   selectBatchClaimIds,
 } from "./icpc-runner-utils";
 
@@ -104,5 +108,86 @@ describe("selectBatchClaimIds & buildDeskQrUrl", () => {
       buildDeskQrUrl("https://arena.psutacm.com/", "jcpc-2026", "team-uuid-1", "Lab A"),
       "https://arena.psutacm.com/icpc/jcpc-2026/balloons?desk=team-uuid-1&lab=Lab+A",
     );
+  });
+});
+
+describe("Runner QR permissions, expiry, and viewer sanitization", () => {
+  const now = Date.parse("2026-05-01T10:00:00Z");
+  const baseConfig = {
+    code: "secret-runner-token-1234",
+    enabled: true,
+    createdAt: "2026-05-01T09:00:00Z",
+    createdBy: null,
+    runnerAccess: "managers_only" as const,
+    expiresAt: "2026-05-01T11:30:00Z",
+  };
+
+  it("formats expiry countdowns accurately including sub-second and non-finite boundaries", () => {
+    assert.equal(formatRunnerInviteExpiry(null, now), null);
+    assert.equal(formatRunnerInviteExpiry("2026-05-01T10:00:30Z", Number.NaN), null);
+    assert.equal(formatRunnerInviteExpiry("2026-05-01T10:00:00.500Z", now), "<1m left");
+    assert.equal(formatRunnerInviteExpiry("2026-05-01T10:00:30Z", now), "<1m left");
+    assert.equal(formatRunnerInviteExpiry("2026-05-01T10:42:00Z", now), "42m left");
+    assert.equal(formatRunnerInviteExpiry("2026-05-01T11:30:00Z", now), "1h 30m left");
+    assert.equal(formatRunnerInviteExpiry("2026-05-01T10:00:00.000Z", now), "Expired");
+    assert.equal(formatRunnerInviteExpiry("2026-05-01T09:59:59Z", now), "Expired");
+    assert.equal(isRunnerInviteActive(baseConfig, now), true);
+    assert.equal(isRunnerInviteActive(baseConfig, Number.NaN), false);
+    assert.equal(isRunnerInviteActive({ ...baseConfig, expiresAt: "2026-05-01T10:00:00.500Z" }, now), true);
+    assert.equal(isRunnerInviteActive({ ...baseConfig, expiresAt: "2026-05-01T10:00:00.000Z" }, now), false);
+    assert.equal(isRunnerInviteActive({ ...baseConfig, expiresAt: "2026-05-01T09:59:59Z" }, now), false);
+  });
+
+  it("blocks regular runners in managers_only mode and never leaks invite codes", () => {
+    const caps = getRunnerQrCapabilities(baseConfig, { canManage: false, canRun: true }, now);
+    assert.equal(caps.canViewCard, false);
+    assert.equal(caps.canCreateOrRotate, false);
+    assert.equal(sanitizeRunnerInviteForViewer(baseConfig, { canManage: false, canRun: true }, now), null);
+    // Unauthorized viewer with neither manage nor run receives null
+    assert.equal(sanitizeRunnerInviteForViewer(baseConfig, { canManage: false, canRun: false }, now), null);
+    // Manager always receives full config
+    assert.equal(sanitizeRunnerInviteForViewer(baseConfig, { canManage: true, canRun: false }, now)?.code, baseConfig.code);
+  });
+
+  it("allows read-only sharing for regular runners in runners_share mode only while active", () => {
+    const shareCfg = { ...baseConfig, runnerAccess: "runners_share" as const };
+    const activeCaps = getRunnerQrCapabilities(shareCfg, { canManage: false, canRun: true }, now);
+    assert.equal(activeCaps.canViewCard, true);
+    assert.equal(activeCaps.isReadOnlyShare, true);
+    assert.equal(activeCaps.canCreateOrRotate, false);
+    assert.equal(activeCaps.canConfigurePolicy, false);
+    assert.equal(
+      sanitizeRunnerInviteForViewer(shareCfg, { canManage: false, canRun: true }, now)?.code,
+      shareCfg.code,
+    );
+
+    const expiredCfg = { ...shareCfg, expiresAt: "2026-05-01T09:00:00Z" };
+    assert.equal(getRunnerQrCapabilities(expiredCfg, { canManage: false, canRun: true }, now).canViewCard, false);
+    assert.equal(sanitizeRunnerInviteForViewer(expiredCfg, { canManage: false, canRun: true }, now), null);
+  });
+
+  it("allows regular runners to create/rotate in runners_create mode without leaking disabled or expired codes", () => {
+    const createCfg = { ...baseConfig, runnerAccess: "runners_create" as const, enabled: false };
+    const caps = getRunnerQrCapabilities(createCfg, { canManage: false, canRun: true }, now);
+    assert.equal(caps.canViewCard, true);
+    assert.equal(caps.canCreateOrRotate, true);
+    assert.equal(caps.canConfigurePolicy, false);
+
+    const sanitized = sanitizeRunnerInviteForViewer(createCfg, { canManage: false, canRun: true }, now);
+    assert.equal(sanitized?.runnerAccess, "runners_create");
+    assert.equal(sanitized?.enabled, false);
+    assert.equal(sanitized?.code, "");
+
+    // Expired runners_create config also strips the expired code while preserving creator card access
+    const expiredCreate = {
+      ...baseConfig,
+      runnerAccess: "runners_create" as const,
+      enabled: true,
+      expiresAt: "2026-05-01T09:00:00Z",
+    };
+    const sanitizedExpired = sanitizeRunnerInviteForViewer(expiredCreate, { canManage: false, canRun: true }, now);
+    assert.equal(sanitizedExpired?.runnerAccess, "runners_create");
+    assert.equal(sanitizedExpired?.enabled, false);
+    assert.equal(sanitizedExpired?.code, "");
   });
 });

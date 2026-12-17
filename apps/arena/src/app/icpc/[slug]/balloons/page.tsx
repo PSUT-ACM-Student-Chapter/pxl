@@ -2,9 +2,14 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
-import { getIcpcContestBySlug, hasIcpcPermission, UUID_RE } from "@/lib/icpc";
+import {
+  getCachedRunnerInviteConfig,
+  getIcpcBalloonPermissions,
+  getIcpcContestBySlug,
+  UUID_RE,
+} from "@/lib/icpc";
 import { getBalloonQueuePageData, syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
-import { parseRunnerInviteConfig, runnerInviteKvKey } from "@/lib/icpc-runner-invite";
+import { prepareRunnerInviteForViewer } from "@/lib/icpc-runner-invite";
 import { labBlueprintsKvKey, parseLabBlueprints } from "@/lib/icpc-seat-map";
 import { getKv } from "@/lib/kv";
 import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
@@ -37,23 +42,25 @@ export default async function IcpcBalloonsPage({
     redirect(`/login?next=${encodeURIComponent(nextPath)}`);
   }
 
-  const [canRun, canManage, canAdminStudio] = await Promise.all([
-    hasIcpcPermission(user, "icpc.balloons.run", contest.id),
-    hasIcpcPermission(user, "icpc.balloons.manage", contest.id),
-    hasIcpcPermission(user, "icpc.manage", contest.id),
-  ]);
+  const {
+    canRun,
+    canManageBalloons: canManage,
+    canManageContest: canAdminStudio,
+    canManageQr,
+  } = await getIcpcBalloonPermissions(user, contest.id);
   if (!canRun && !canManage) notFound();
 
   const syncRes = await syncBalloonsFromDomjudge(contest.id).catch(() => ({
     added: 0,
     heldForFreeze: false,
   }));
-  const [data, rawBlueprints, rawRunnerInvite, origin] = await Promise.all([
+  const [data, rawBlueprints, rawRunnerInviteConfig, origin] = await Promise.all([
     getBalloonQueuePageData(contest.id),
     getKv(labBlueprintsKvKey(contest.id)),
-    canManage ? getKv(runnerInviteKvKey(contest.id)) : Promise.resolve(null),
+    getCachedRunnerInviteConfig(contest.id),
     baseUrl(),
   ]);
+  const nowMs = currentServerMs();
   const labBlueprints = parseLabBlueprints(rawBlueprints);
   const allLabs = Array.from(
     new Set([
@@ -66,6 +73,14 @@ export default async function IcpcBalloonsPage({
   const scannedDeskTeam = initialDeskTeamId
     ? data.teams.find((t) => t.id === initialDeskTeamId) ?? null
     : null;
+  const { runnerInvite: initialRunnerInvite, runnerShareRef: initialRunnerShareRef } =
+    prepareRunnerInviteForViewer(
+      contest.id,
+      rawRunnerInviteConfig,
+      user.id,
+      { canManage: canManageQr, canRun },
+      nowMs,
+    );
 
   return (
     <BalloonRunnerClient
@@ -73,16 +88,19 @@ export default async function IcpcBalloonsPage({
       baseUrl={origin.replace(/\/+$/, "")}
       currentUserId={user.id}
       canManage={canManage}
+      canManageQr={canManageQr}
+      canRun={canRun}
       canAdminStudio={canAdminStudio}
       pushPublicKey={pushConfigured() ? vapidPublicKey() : null}
       initialBalloons={data.balloons}
       initialHeldForFreeze={Boolean(syncRes.heldForFreeze)}
-      initialServerNowMs={currentServerMs()}
+      initialServerNowMs={nowMs}
       initialPendingPrintCount={data.pendingPrintCount}
       initialPendingPrintsByLab={data.pendingPrintsByLab}
       initialLab={query.lab?.trim().slice(0, 64) || null}
       initialDeskTeam={scannedDeskTeam}
-      initialRunnerInvite={canManage ? parseRunnerInviteConfig(rawRunnerInvite) : null}
+      initialRunnerInvite={initialRunnerInvite}
+      initialRunnerShareRef={initialRunnerShareRef}
       teams={canManage ? data.teams : []}
       problems={canManage ? data.problems : []}
       labBlueprints={labBlueprints}

@@ -9,6 +9,7 @@ import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/
 import { formatDeskLabel } from "@/lib/icpc-ops-alerts";
 import {
   computeWaitUrgency,
+  getRunnerQrCapabilities,
   partitionDeskBalloons,
   selectBatchClaimIds,
   type IcpcRunnerInviteConfig,
@@ -168,6 +169,8 @@ export function BalloonRunnerClient({
   baseUrl,
   currentUserId,
   canManage,
+  canManageQr = canManage,
+  canRun = true,
   canAdminStudio,
   pushPublicKey,
   initialBalloons,
@@ -178,6 +181,7 @@ export function BalloonRunnerClient({
   initialLab = null,
   initialDeskTeam = null,
   initialRunnerInvite = null,
+  initialRunnerShareRef = null,
   teams,
   problems,
   labBlueprints = [],
@@ -187,6 +191,8 @@ export function BalloonRunnerClient({
   baseUrl: string;
   currentUserId: string;
   canManage: boolean;
+  canManageQr?: boolean;
+  canRun?: boolean;
   canAdminStudio: boolean;
   pushPublicKey: string | null;
   initialBalloons: EnrichedBalloon[];
@@ -197,6 +203,7 @@ export function BalloonRunnerClient({
   initialLab?: string | null;
   initialDeskTeam?: { id: string; name: string; lab: string | null; seat: string | null } | null;
   initialRunnerInvite?: IcpcRunnerInviteConfig | null;
+  initialRunnerShareRef?: string | null;
   teams: Array<{ id: string; name: string; lab: string | null; seat: string | null }>;
   problems: Array<{ id: string; letter: string; title: string; balloonLabel: string }>;
   labBlueprints?: LabBlueprint[];
@@ -205,6 +212,7 @@ export function BalloonRunnerClient({
   const [balloons, setBalloons] = useState<EnrichedBalloon[]>(initialBalloons);
   const [heldForFreeze, setHeldForFreeze] = useState(initialHeldForFreeze);
   const [serverNowMs, setServerNowMs] = useState<number>(initialServerNowMs);
+  const serverNowMsRef = useRef<number>(initialServerNowMs);
   const [pendingPrintCount, setPendingPrintCount] = useState<number>(initialPendingPrintCount);
   const [pendingPrintsByLab, setPendingPrintsByLab] = useState<Record<string, number>>(
     initialPendingPrintsByLab,
@@ -219,7 +227,9 @@ export function BalloonRunnerClient({
   const [expandedMapId, setExpandedMapId] = useState<string | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
   const [showRunnerQr, setShowRunnerQr] = useState(false);
+  const showRunnerQrRef = useRef(false);
   const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
+  const [runnerShareRef, setRunnerShareRef] = useState<string | null>(initialRunnerShareRef);
   const [showPushSettings, setShowPushSettings] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [wakeLockSupported, setWakeLockSupported] = useState(false);
@@ -234,6 +244,15 @@ export function BalloonRunnerClient({
   const baseTitleRef = useRef<string | null>(null);
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
   const [pending, start] = useTransition();
+
+  const qrCaps = useMemo(
+    () => getRunnerQrCapabilities(runnerInvite, { canManage: canManageQr, canRun }, serverNowMs),
+    [runnerInvite, canManageQr, canRun, serverNowMs],
+  );
+
+  useEffect(() => {
+    showRunnerQrRef.current = showRunnerQr;
+  }, [showRunnerQr]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -314,14 +333,39 @@ export function BalloonRunnerClient({
         heldForFreeze?: boolean;
         pendingPrintCount?: number;
         pendingPrintsByLab?: Record<string, number>;
+        runnerInvite?: IcpcRunnerInviteConfig | null;
+        runnerShareRef?: string | null;
       };
       if (seq !== pollSeqRef.current || !d?.ok) return;
 
       const next = Array.isArray(d.balloons) ? d.balloons : [];
-      if (typeof d.serverNowMs === "number") setServerNowMs(d.serverNowMs);
+      const nextNowMs = typeof d.serverNowMs === "number" ? d.serverNowMs : serverNowMsRef.current;
+      if (typeof d.serverNowMs === "number") {
+        serverNowMsRef.current = d.serverNowMs;
+        setServerNowMs(d.serverNowMs);
+      }
       if (typeof d.pendingPrintCount === "number") setPendingPrintCount(d.pendingPrintCount);
       if (d.pendingPrintsByLab && typeof d.pendingPrintsByLab === "object") {
         setPendingPrintsByLab(d.pendingPrintsByLab);
+      }
+      if ("runnerInvite" in d) {
+        const nextInvite = d.runnerInvite ?? null;
+        setRunnerInvite(nextInvite);
+        const nextCaps = getRunnerQrCapabilities(
+          nextInvite,
+          { canManage: canManageQr, canRun },
+          nextNowMs,
+        );
+        if (showRunnerQrRef.current && !nextCaps.canViewCard) {
+          setShowRunnerQr(false);
+          setFlash({
+            ok: false,
+            text: "Runner QR sharing was turned off or expired by an organizer.",
+          });
+        }
+      }
+      if ("runnerShareRef" in d) {
+        setRunnerShareRef(d.runnerShareRef ?? null);
       }
       setHeldForFreeze(Boolean(d.heldForFreeze));
       const nextUnclaimed = next.filter((b) => b.status === "unclaimed");
@@ -354,7 +398,7 @@ export function BalloonRunnerClient({
     } catch {
       if (seq === pollSeqRef.current) setLiveStatus("error");
     }
-  }, [contest.slug]);
+  }, [contest.slug, canManageQr, canRun]);
 
   // Continuous live JSON polling (4s active, 12s hidden) — never loses form input!
   useEffect(() => {
@@ -609,28 +653,28 @@ export function BalloonRunnerClient({
             >
               ⟳ Sync
             </button>
+            {qrCaps.canViewCard && (
+              <button
+                type="button"
+                onClick={() => setShowRunnerQr((v) => !v)}
+                aria-expanded={showRunnerQr}
+                className={`inline-flex items-center justify-center border-2 px-2.5 py-1.5 font-mono text-xs font-bold [@media(pointer:coarse)]:min-h-11 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                  showRunnerQr
+                    ? "border-control bg-acm text-white"
+                    : "border-control/70 bg-panel text-ink hover:border-control"
+                }`}
+              >
+                {qrCaps.isReadOnlyShare ? "📱 Share QR" : "📱 Runner QR"}
+              </button>
+            )}
             {canManage && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowRunnerQr((v) => !v)}
-                  aria-expanded={showRunnerQr}
-                  className={`inline-flex items-center justify-center border-2 px-2.5 py-1.5 font-mono text-xs font-bold ${
-                    showRunnerQr
-                      ? "border-line bg-acm text-white"
-                      : "border-line/50 bg-panel text-ink hover:border-line"
-                  }`}
-                >
-                  📱 Runner QR
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowManualForm((v) => !v)}
-                  className="inline-flex items-center justify-center border-2 border-line bg-acm px-2.5 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
-                >
-                  + Manual
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => setShowManualForm((v) => !v)}
+                className="inline-flex items-center justify-center border-2 border-line bg-acm px-2.5 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
+              >
+                + Manual
+              </button>
             )}
           </div>
         </div>
@@ -674,15 +718,28 @@ export function BalloonRunnerClient({
         />
       )}
 
-      {/* Manager Volunteer Runner QR Drawer */}
-      {canManage && showRunnerQr && (
+      {/* Volunteer Runner QR Drawer (Managers + authorized Runners) */}
+      {qrCaps.canViewCard && showRunnerQr && (
         <RunnerInviteQrCard
           contestSlug={contest.slug}
           contestTitle={contest.title}
           baseUrl={baseUrl}
           labs={labs}
-          initialInvite={runnerInvite}
-          onInviteChange={setRunnerInvite}
+          invite={runnerInvite}
+          shareRefToken={runnerShareRef}
+          onInviteChange={(next, nextNowMs, nextRef) => {
+            pollSeqRef.current += 1;
+            setRunnerInvite(next);
+            if (typeof nextNowMs === "number") {
+              serverNowMsRef.current = nextNowMs;
+              setServerNowMs(nextNowMs);
+            }
+            if (nextRef !== undefined) setRunnerShareRef(nextRef);
+          }}
+          canManage={canManageQr}
+          canRun={canRun}
+          serverNowMs={serverNowMs}
+          isFrozen={heldForFreeze}
           compact
         />
       )}

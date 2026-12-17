@@ -210,6 +210,7 @@ export function AdminContestStudio({
   initialStaff = [],
   initialRolePolicy = DEFAULT_ICPC_ROLE_POLICY,
   initialRunnerInvite = null,
+  initialRunnerShareRef = null,
   baseUrl = "https://arena.psutacm.com",
   globalPolicyRoles = [],
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
@@ -234,6 +235,7 @@ export function AdminContestStudio({
   initialStaff?: ContestStaffEntry[];
   initialRolePolicy?: IcpcContestRolePolicy;
   initialRunnerInvite?: IcpcRunnerInviteConfig | null;
+  initialRunnerShareRef?: string | null;
   baseUrl?: string;
   globalPolicyRoles?: GlobalIcpcPolicyRoleSummary[];
   upsolvingPolicy?: IcpcUpsolvingPolicy;
@@ -258,6 +260,8 @@ export function AdminContestStudio({
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
+  const [runnerShareRef, setRunnerShareRef] = useState<string | null>(initialRunnerShareRef);
+  const [runnerServerNowMs, setRunnerServerNowMs] = useState<number>(serverNowMs);
   const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
     problems.length === 0 ? "polygon" : "none",
   );
@@ -299,22 +303,36 @@ export function AdminContestStudio({
   const [expDefDq, setExpDefDq] = useState(initialExportPolicy.defaultIncludeDisqualified);
   const { mode: flowMode, setMode: setFlowMode, manualChecks, toggleManualCheck } = useStudioFlowPrefs(contest.id);
   const [launchGateOpen, setLaunchGateOpen] = useState(false);
+  const clockBaseMs = Math.max(serverNowMs, runnerServerNowMs);
   const [clockTick, setClockTick] = useState<{ baseMs: number; elapsedMs: number }>({
-    baseMs: serverNowMs,
+    baseMs: clockBaseMs,
     elapsedMs: 0,
   });
 
   useEffect(() => {
-    if (contest.status !== "running" && contest.status !== "scheduled") return;
+    const t = setTimeout(() => {
+      setRunnerInvite(initialRunnerInvite);
+      setRunnerShareRef(initialRunnerShareRef);
+      setRunnerServerNowMs((prev) => Math.max(prev, serverNowMs));
+    }, 0);
+    return () => clearTimeout(t);
+  }, [initialRunnerInvite, initialRunnerShareRef, serverNowMs]);
+
+  const hasTimedRunnerQr = Boolean(runnerInvite?.enabled && runnerInvite.expiresAt);
+
+  useEffect(() => {
+    if (contest.status !== "running" && contest.status !== "scheduled" && !hasTimedRunnerQr) {
+      return;
+    }
     const startedAt = Date.now();
     const id = setInterval(() => {
-      setClockTick({ baseMs: serverNowMs, elapsedMs: Date.now() - startedAt });
-    }, 30_000);
+      setClockTick({ baseMs: clockBaseMs, elapsedMs: Date.now() - startedAt });
+    }, 15_000);
     return () => clearInterval(id);
-  }, [contest.status, serverNowMs]);
+  }, [contest.status, clockBaseMs, hasTimedRunnerQr]);
 
   const effectiveNowMs =
-    clockTick.baseMs === serverNowMs ? serverNowMs + clockTick.elapsedMs : serverNowMs;
+    clockTick.baseMs === clockBaseMs ? clockBaseMs + clockTick.elapsedMs : clockBaseMs;
 
   const flowReport = useMemo(
     () =>
@@ -1638,7 +1656,14 @@ export function AdminContestStudio({
             new Set(teams.map((t) => t.lab?.trim()).filter((x): x is string => Boolean(x))),
           ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))}
           initialRunnerInvite={runnerInvite}
-          onRunnerInviteChange={setRunnerInvite}
+          runnerShareRef={runnerShareRef}
+          onRunnerInviteChange={(next, nextNowMs, nextRef) => {
+            setRunnerInvite(next);
+            if (typeof nextNowMs === "number") setRunnerServerNowMs(nextNowMs);
+            if (nextRef !== undefined) setRunnerShareRef(nextRef);
+          }}
+          serverNowMs={effectiveNowMs}
+          isFrozen={Boolean(contest.isFrozen || contest.isEffectivelyFrozen)}
           teamCount={teams.length}
           contestantMemberCount={teams.reduce((sum, t) => sum + t.members.length, 0)}
           showSubmissionDetails={contest.showSubmissionDetails}
