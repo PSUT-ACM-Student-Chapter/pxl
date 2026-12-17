@@ -354,16 +354,18 @@ export async function computeContestResolverData(
   }
 
   // Strictly anchor the resolver to the actual blind-hour start (never epoch 0 or pre-blind-hour submissions).
-  // If freezeMinutesBeforeEnd === 0, only use manualFrozenAt if an admin manually froze during the contest.
+  // Respect an earlier manual freeze if an admin froze before the scheduled blind hour.
   const manualFrozenMs = effective.blindHourPolicy.manualFrozenAt
     ? Date.parse(effective.blindHourPolicy.manualFrozenAt)
     : Number.NaN;
+  const validManualFrozenMs =
+    Number.isFinite(manualFrozenMs) && manualFrozenMs > effective.startsAtMs && manualFrozenMs < effective.endsAtMs
+      ? manualFrozenMs
+      : null;
   const freezeCutoffMs =
-    effective.freezeStartsAtMs !== null
-      ? effective.freezeStartsAtMs
-      : Number.isFinite(manualFrozenMs) && manualFrozenMs > effective.startsAtMs && manualFrozenMs < effective.endsAtMs
-        ? manualFrozenMs
-        : null;
+    effective.freezeStartsAtMs !== null && validManualFrozenMs !== null
+      ? Math.min(effective.freezeStartsAtMs, validManualFrozenMs)
+      : effective.freezeStartsAtMs ?? validManualFrozenMs;
 
   const finalComputed = computeContestScoreboard({
     submissions: inputs.submissions,

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { PushToggle } from "@/components/PushToggle";
+import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import type { EnrichedBalloon } from "@/lib/icpc-balloons";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import { formatDeskLabel } from "@/lib/icpc-ops-alerts";
@@ -188,6 +189,9 @@ export function BalloonRunnerClient({
   const [showManualForm, setShowManualForm] = useState(false);
   const [showPushSettings, setShowPushSettings] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [wakeLockSupported, setWakeLockSupported] = useState(false);
+  const [wakeLockEnabled, setWakeLockEnabled] = useState(false);
+  const wakeLockSentinelRef = useRef<{ release: () => Promise<void> } | null>(null);
   const soundEnabledRef = useRef(true);
   const pollSeqRef = useRef(0);
   const seenUnclaimedIdsRef = useRef<Set<string>>(
@@ -200,6 +204,9 @@ export function BalloonRunnerClient({
 
   useEffect(() => {
     const t = setTimeout(() => {
+      if (typeof navigator !== "undefined" && "wakeLock" in navigator) {
+        setWakeLockSupported(true);
+      }
       try {
         const pref = localStorage.getItem(BALLOON_SOUND_KEY) !== "0";
         soundEnabledRef.current = pref;
@@ -214,6 +221,46 @@ export function BalloonRunnerClient({
       visualFlashCleanupRef.current = null;
     };
   }, []);
+
+  // Manage Screen Wake Lock so balloon runners' phones stay awake during rush hour
+  useEffect(() => {
+    if (!wakeLockEnabled) {
+      void wakeLockSentinelRef.current?.release().catch(() => {});
+      wakeLockSentinelRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    const acquire = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+        };
+        if (!nav.wakeLock) return;
+        const sentinel = await nav.wakeLock.request("screen");
+        if (cancelled) {
+          void sentinel.release().catch(() => {});
+          return;
+        }
+        wakeLockSentinelRef.current = sentinel;
+      } catch {
+        if (!cancelled) setWakeLockEnabled(false);
+      }
+    };
+
+    void acquire();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void acquire();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      void wakeLockSentinelRef.current?.release().catch(() => {});
+      wakeLockSentinelRef.current = null;
+    };
+  }, [wakeLockEnabled]);
 
   const fetchLive = useCallback(async () => {
     const seq = ++pollSeqRef.current;
@@ -240,6 +287,13 @@ export function BalloonRunnerClient({
         visualFlashCleanupRef.current?.();
         visualFlashCleanupRef.current = triggerHubVisualFlash("ac", newlyUnclaimed[0].balloonColor);
         if (soundEnabledRef.current) playHubChime("ac");
+        try {
+          if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+            navigator.vibrate([180, 80, 180]);
+          }
+        } catch {
+          // ignore vibration errors
+        }
         const first = newlyUnclaimed[0];
         sendStaffOsNotification(
           newlyUnclaimed.length === 1
@@ -438,6 +492,17 @@ export function BalloonRunnerClient({
             >
               {soundEnabled ? "🔊" : "🔇"}
             </button>
+            {wakeLockSupported && (
+              <button
+                type="button"
+                onClick={() => setWakeLockEnabled((v) => !v)}
+                aria-pressed={wakeLockEnabled}
+                title={wakeLockEnabled ? "Screen Wake Lock ON — phone stays awake" : "Keep screen awake while running balloons"}
+                className={`btn text-xs px-2 ${wakeLockEnabled ? "btn-primary" : "btn-ghost"}`}
+              >
+                {wakeLockEnabled ? "☀️ Awake" : "🌙 Awake"}
+              </button>
+            )}
             {pushPublicKey && (
               <button
                 type="button"
@@ -491,6 +556,14 @@ export function BalloonRunnerClient({
       </header>
 
       {showPushSettings && pushPublicKey && <PushToggle publicKey={pushPublicKey} />}
+      {!showPushSettings && (
+        <IcpcNotificationPrompt
+          role="balloon_runner"
+          contestSlug={contest.slug}
+          pushPublicKey={pushPublicKey}
+          persistent
+        />
+      )}
 
       {/* Blind Hour Hold Banner */}
       {heldForFreeze && (
@@ -721,9 +794,24 @@ export function BalloonRunnerClient({
                       <span className="mt-0.5 font-mono text-[10px] font-bold">×{b.balloonCount}</span>
                     </div>
                     <div>
-                      <p className="font-mono text-xl font-black leading-tight text-title">
-                        {deskHeader}
-                      </p>
+                      {canShowMiniMap ? (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedMapId(isMapOpen ? null : b.id)}
+                          className="text-left font-mono text-xl font-black leading-tight text-title hover:text-acm hover:underline"
+                          title="Tap to show/hide desk location on map"
+                        >
+                          {deskHeader} <span className="text-sm font-normal">📍</span>
+                        </button>
+                      ) : (
+                        <Link
+                          href={`/icpc/${encodeURIComponent(contest.slug)}/seat-map`}
+                          className="font-mono text-xl font-black leading-tight text-title hover:text-acm hover:underline"
+                          title="Open full Lab Seat Map"
+                        >
+                          {deskHeader}
+                        </Link>
+                      )}
                       <p className="font-term text-lg font-semibold leading-snug">{b.teamName}</p>
                       <p className="font-term text-sm text-ink/70">
                         {b.balloonLabel}

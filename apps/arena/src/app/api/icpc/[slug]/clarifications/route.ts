@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcProblems, icpcTeams } from "@/db";
-import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
+import { getIcpcContestBySlug, getIcpcRolePolicy, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { getEffectiveContestState, invalidateContestDomjudgeCaches } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
@@ -41,6 +41,12 @@ export async function GET(
   const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
   if (!actor.isStaff && !contestStarted) {
     return reply({ ok: true, clarifications: [] });
+  }
+  if (!actor.isStaff) {
+    const rolePolicy = await getIcpcRolePolicy(contest.id);
+    if (!rolePolicy.contestantAccess.allowClarifications) {
+      return reply({ ok: true, clarifications: [] });
+    }
   }
 
   const dj = getDomjudgeClient();
@@ -99,7 +105,13 @@ export async function POST(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
 
-  const effective = await getEffectiveContestState(contest);
+  const [effective, rolePolicy] = await Promise.all([
+    getEffectiveContestState(contest),
+    getIcpcRolePolicy(contest.id),
+  ]);
+  if (!actor.isStaff && !rolePolicy.contestantAccess.allowClarifications) {
+    return reply({ ok: false, error: "Clarifications are disabled for contestants in this contest." }, 403);
+  }
   if (!actor.isStaff && !effective.isRunningWindow) {
     return reply({ ok: false, error: "Clarifications are only open while the contest is running." }, 403);
   }

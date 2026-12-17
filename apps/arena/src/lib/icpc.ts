@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -12,6 +13,7 @@ import {
   forms,
   icpcBalloons,
   icpcContests,
+  icpcJudgeAuditLog,
   icpcProblems,
   icpcProblemSolutions,
   icpcStaff,
@@ -26,6 +28,13 @@ import { extractStudentIdFromEmail } from "./form-schema";
 import { policyForUser } from "./policy";
 import type { ArenaCapability } from "./policy-catalog";
 import { normalizePasscodeInput, resolveIcpcContestStatus } from "./icpc-rules";
+import {
+  icpcRolePolicyKvKey,
+  parseIcpcRolePolicy,
+  resolveStaffCapabilities,
+  type IcpcContestRolePolicy,
+  type IcpcPolicyCapability,
+} from "./icpc-roles";
 import { extractStatementFromZip } from "./icpc-package";
 import { sanitizeIcpcProblemStatement, type IcpcProblemStatement } from "./icpc-statement";
 import {
@@ -34,6 +43,7 @@ import {
   ensureIcpcContestModeSession,
 } from "./ide-contest";
 import { normalizeIdeRestrictions } from "./ide-contest-rules";
+import { getKv, setKv } from "./kv";
 
 const scryptAsync = promisify(scryptCb);
 
@@ -139,6 +149,28 @@ export async function clearIcpcTeamSessionCookie(): Promise<void> {
 // Permissions (Policy Engine + Per-Contest Volunteer Staff)
 // ---------------------------------------------------------------------------
 
+export const getIcpcRolePolicy = cache(async (contestId: string): Promise<IcpcContestRolePolicy> => {
+  const raw = await getKv(icpcRolePolicyKvKey(contestId));
+  return parseIcpcRolePolicy(raw);
+});
+
+const getUserContestStaffRoles = cache(async (contestId: string, userId: string) => {
+  const rows = await db
+    .select({ role: icpcStaff.role })
+    .from(icpcStaff)
+    .where(and(eq(icpcStaff.contestId, contestId), eq(icpcStaff.userId, userId)));
+  return rows.map((r) => r.role);
+});
+
+export async function saveIcpcRolePolicy(
+  contestId: string,
+  policy: IcpcContestRolePolicy,
+): Promise<IcpcContestRolePolicy> {
+  const clean = parseIcpcRolePolicy(JSON.stringify(policy));
+  await setKv(icpcRolePolicyKvKey(contestId), JSON.stringify(clean));
+  return clean;
+}
+
 export async function hasAnyIcpcPermission(
   user: User | null | undefined,
   capabilities: readonly ArenaCapability[],
@@ -149,18 +181,12 @@ export async function hasAnyIcpcPermission(
   if (capabilities.some((cap) => policy.can(cap))) return true;
   if (!contestId) return false;
 
-  const staffRows = await db
-    .select({ role: icpcStaff.role })
-    .from(icpcStaff)
-    .where(and(eq(icpcStaff.contestId, contestId), eq(icpcStaff.userId, user.id)));
+  const staffRoles = await getUserContestStaffRoles(contestId, user.id);
+  if (staffRoles.length === 0) return false;
 
-  const roles = new Set(staffRows.map((r) => r.role));
-  if (roles.has("admin")) return true;
-  for (const cap of capabilities) {
-    if ((cap === "icpc.judge" || cap === "icpc.problems.edit") && roles.has("judge")) return true;
-    if (cap === "icpc.balloons.run" && (roles.has("balloon_runner") || roles.has("judge"))) return true;
-  }
-  return false;
+  const rolePolicy = await getIcpcRolePolicy(contestId);
+  const granted = resolveStaffCapabilities(staffRoles, rolePolicy);
+  return capabilities.some((cap) => granted.has(cap as IcpcPolicyCapability));
 }
 
 export async function hasIcpcPermission(
@@ -206,76 +232,292 @@ export function invalidateIcpcCache(): void {
   bustTag(ICPC_TAG);
 }
 
+export type ActiveIcpcLockoutMatch = {
+  contestId: string;
+  slug: string;
+  shortCode: string;
+  title: string;
+  teamId: string;
+  teamName: string;
+  lab: string | null;
+  seat: string | null;
+  memberDisplayName: string;
+  contestStudentId: string | null;
+  emailStudentId: string | null;
+  matchedBy: "student_id" | "email" | "user_id" | "team_cookie";
+};
+
+const LOCKOUT_LOG_DEDUPE_MS = 60_000;
+const LOCKOUT_LOG_DEDUPE_MAX = 1000;
+const globalLockoutDedupe = globalThis as typeof globalThis & {
+  __pxlIcpcLockoutLogDedupe?: Map<string, number>;
+};
+const lockoutLogDedupe = (globalLockoutDedupe.__pxlIcpcLockoutLogDedupe ??= new Map<string, number>());
+
 /**
- * Returns the active locked contest if the visitor (standalone team cookie OR linked Arena member)
- * is participating in a running `strict_ide` ICPC contest. Staff/admins are never locked out
- * even when testing `/c/[shortCode]`.
+ * Check whether a user / university email belongs to a contestant in any currently running ICPC contest.
+ * Matches by `userId`, university Student ID (from `email` or `user.studentId`) vs `icpc_team_members.student_id`,
+ * or case-insensitive email. Staff/admins on that contest are never locked out.
  */
-export async function getActiveLockedIcpcContest(
+export async function findRunningIcpcParticipantForEmail(
   user: User | null,
-): Promise<{ id: string; slug: string; shortCode: string; title: string } | null> {
+  email: string | null | undefined,
+): Promise<ActiveIcpcLockoutMatch | null> {
   if (!(await isIcpcContestPriorityActive())) return null;
   if (user && (await hasIcpcPermission(user, "icpc.manage"))) return null;
 
-  const now = new Date();
-  const cutoff = new Date(now.getTime() - RUNNING_GRACE_MS);
-  const teamSession = await getCurrentIcpcTeamSession();
-  if (teamSession) {
-    const [row] = await db
-      .select({
-        id: icpcContests.id,
-        slug: icpcContests.slug,
-        shortCode: icpcContests.shortCode,
-        title: icpcContests.title,
-        status: icpcContests.status,
-        idePolicy: icpcContests.idePolicy,
-        startsAt: icpcContests.startsAt,
-        endsAt: icpcContests.endsAt,
-      })
-      .from(icpcTeams)
-      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
-      .where(and(eq(icpcTeams.id, teamSession.teamId), eq(icpcTeams.contestId, teamSession.contestId)))
-      .limit(1);
+  const lowerEmail = email?.trim().toLowerCase() || "";
+  const emailStudentId = lowerEmail ? extractStudentIdFromEmail(lowerEmail) : null;
+  const effectiveStudentId = emailStudentId ?? user?.studentId?.trim() ?? null;
 
-    const effective = row ? resolveIcpcContestStatus(row.status, row.startsAt, row.endsAt, now.getTime()) : null;
-    if (row && effective === "running" && row.idePolicy === "strict_ide" && row.endsAt > cutoff) {
-      if (user && (await hasAnyIcpcPermission(user, ["icpc.judge", "icpc.balloons.run"], row.id))) {
-        return null;
-      }
-      return { id: row.id, slug: row.slug, shortCode: row.shortCode, title: row.title };
-    }
+  const indexedPredicates = [
+    ...(user ? [eq(icpcTeamMembers.userId, user.id)] : []),
+    ...(effectiveStudentId ? [eq(icpcTeamMembers.studentId, effectiveStudentId)] : []),
+  ];
+  if (indexedPredicates.length === 0 && !lowerEmail) return null;
+
+  const now = new Date();
+  const runningContestFilter = and(
+    or(
+      eq(icpcContests.status, "running"),
+      and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, now)),
+    ),
+    gt(icpcContests.endsAt, now),
+  );
+
+  const selectCols = {
+    contestId: icpcContests.id,
+    slug: icpcContests.slug,
+    shortCode: icpcContests.shortCode,
+    title: icpcContests.title,
+    teamId: icpcTeams.id,
+    teamName: icpcTeams.name,
+    lab: icpcTeams.lab,
+    seat: icpcTeams.seat,
+    memberDisplayName: icpcTeamMembers.displayName,
+    memberUserId: icpcTeamMembers.userId,
+    contestStudentId: icpcTeamMembers.studentId,
+    memberEmail: icpcTeamMembers.email,
+  };
+
+  // Run indexed userId/studentId lookup first; fall back to lower(email) only when needed.
+  let rows =
+    indexedPredicates.length > 0
+      ? await db
+          .select(selectCols)
+          .from(icpcTeamMembers)
+          .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+          .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+          .where(and(or(...indexedPredicates), runningContestFilter))
+          .limit(3)
+      : [];
+
+  if (rows.length === 0 && lowerEmail) {
+    rows = await db
+      .select(selectCols)
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(sql`lower(${icpcTeamMembers.email}) = ${lowerEmail}`, runningContestFilter))
+      .limit(3);
   }
 
-  if (!user) return null;
+  for (const hit of rows) {
+    if (
+      user &&
+      (await hasAnyIcpcPermission(
+        user,
+        ["icpc.manage", "icpc.problems.edit", "icpc.judge", "icpc.balloons.run", "icpc.balloons.manage"],
+        hit.contestId,
+      ))
+    ) {
+      continue;
+    }
 
-  const memberships = await db
-    .select({
-      contestId: icpcContests.id,
-      slug: icpcContests.slug,
-      shortCode: icpcContests.shortCode,
-      title: icpcContests.title,
-    })
-    .from(icpcTeamMembers)
-    .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-    .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
-    .where(
-      and(
-        eq(icpcTeamMembers.userId, user.id),
-        or(
-          eq(icpcContests.status, "running"),
-          and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, now)),
-        ),
-        eq(icpcContests.idePolicy, "strict_ide"),
-        gt(icpcContests.endsAt, now),
-      ),
-    )
-    .limit(1);
+    const matchedBy: ActiveIcpcLockoutMatch["matchedBy"] =
+      effectiveStudentId && hit.contestStudentId === effectiveStudentId
+        ? "student_id"
+        : user && hit.memberUserId === user.id
+          ? "user_id"
+          : "email";
 
-  if (memberships.length === 0) return null;
-  const hit = memberships[0];
-  if (await hasAnyIcpcPermission(user, ["icpc.judge", "icpc.balloons.run"], hit.contestId)) return null;
+    return {
+      contestId: hit.contestId,
+      slug: hit.slug,
+      shortCode: hit.shortCode,
+      title: hit.title,
+      teamId: hit.teamId,
+      teamName: hit.teamName,
+      lab: hit.lab,
+      seat: hit.seat,
+      memberDisplayName: hit.memberDisplayName,
+      contestStudentId: hit.contestStudentId,
+      emailStudentId: effectiveStudentId,
+      matchedBy,
+    };
+  }
 
-  return { id: hit.contestId, slug: hit.slug, shortCode: hit.shortCode, title: hit.title };
+  return null;
+}
+
+/**
+ * Returns the active locked contest if the visitor (standalone team cookie OR linked/matched Arena member)
+ * is participating in a currently running ICPC contest. Staff/admins are never locked out
+ * even when testing `/c/[shortCode]`.
+ */
+export const getActiveLockedIcpcContest = cache(
+  async (user: User | null): Promise<ActiveIcpcLockoutMatch | null> => {
+    if (!(await isIcpcContestPriorityActive())) return null;
+    if (user && (await hasIcpcPermission(user, "icpc.manage"))) return null;
+
+    const now = new Date();
+    const teamSession = await getCurrentIcpcTeamSession();
+    if (teamSession) {
+      const [row] = await db
+        .select({
+          contestId: icpcContests.id,
+          slug: icpcContests.slug,
+          shortCode: icpcContests.shortCode,
+          title: icpcContests.title,
+          status: icpcContests.status,
+          startsAt: icpcContests.startsAt,
+          endsAt: icpcContests.endsAt,
+          teamId: icpcTeams.id,
+          teamName: icpcTeams.name,
+          lab: icpcTeams.lab,
+          seat: icpcTeams.seat,
+        })
+        .from(icpcTeams)
+        .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+        .where(and(eq(icpcTeams.id, teamSession.teamId), eq(icpcTeams.contestId, teamSession.contestId)))
+        .limit(1);
+
+      const effective = row ? resolveIcpcContestStatus(row.status, row.startsAt, row.endsAt, now.getTime()) : null;
+      if (row && effective === "running" && row.endsAt > now) {
+        const isStaffOnCookieContest =
+          user &&
+          (await hasAnyIcpcPermission(
+            user,
+            ["icpc.manage", "icpc.problems.edit", "icpc.judge", "icpc.balloons.run", "icpc.balloons.manage"],
+            row.contestId,
+          ));
+        if (!isStaffOnCookieContest) {
+          return {
+            contestId: row.contestId,
+            slug: row.slug,
+            shortCode: row.shortCode,
+            title: row.title,
+            teamId: row.teamId,
+            teamName: row.teamName,
+            lab: row.lab,
+            seat: row.seat,
+            memberDisplayName: user?.name || row.teamName,
+            contestStudentId: null,
+            emailStudentId: user?.email ? extractStudentIdFromEmail(user.email) : null,
+            matchedBy: "team_cookie",
+          };
+        }
+      }
+    }
+
+    if (!user) return null;
+    return findRunningIcpcParticipantForEmail(user, user.email);
+  },
+);
+
+/**
+ * Read-only pre-login lockout check run BEFORE invite redemption or user creation.
+ * Checks any existing user row, the `pxl_icpc_team` desk cookie, and the running contest roster
+ * (by university student ID, userId, or email).
+ */
+export async function findRunningIcpcLockoutForLogin(
+  email: string,
+): Promise<{ match: ActiveIcpcLockoutMatch; existingUser: User | null } | null> {
+  if (!(await isIcpcContestPriorityActive())) return null;
+  const lowerEmail = email.trim().toLowerCase();
+  const [existingUser] = lowerEmail
+    ? await db.select().from(users).where(eq(users.email, lowerEmail)).limit(1)
+    : [];
+
+  const fromCookieOrUser = await getActiveLockedIcpcContest(existingUser ?? null);
+  if (fromCookieOrUser) {
+    return { match: fromCookieOrUser, existingUser: existingUser ?? null };
+  }
+  if (!existingUser && lowerEmail) {
+    const fromEmail = await findRunningIcpcParticipantForEmail(null, lowerEmail);
+    if (fromEmail) {
+      return { match: fromEmail, existingUser: null };
+    }
+  }
+  return null;
+}
+
+/**
+ * Record a contestant's blocked attempt to sign in to Arena or access a non-ICPC route
+ * during a running ICPC contest in `icpc_judge_audit_log` (deduped 60s per contest+actor+kind).
+ */
+export async function logIcpcLockoutAttempt(
+  match: ActiveIcpcLockoutMatch,
+  info: {
+    kind: "arena_login" | "arena_route";
+    path: string;
+    userId?: string | null;
+    email?: string | null;
+    name?: string | null;
+    ip?: string | null;
+  },
+): Promise<void> {
+  const actorKey = info.email?.trim().toLowerCase() || info.userId || match.teamId;
+  const cleanPath = info.path.slice(0, 120);
+  // Dedupe per (contest, actor, kind) so varying paths cannot flood the audit log.
+  const dedupeKey = `${match.contestId}:${actorKey}:${info.kind}`;
+  const nowMs = Date.now();
+  const prev = lockoutLogDedupe.get(dedupeKey) ?? 0;
+  if (nowMs - prev < LOCKOUT_LOG_DEDUPE_MS) return;
+  lockoutLogDedupe.delete(dedupeKey);
+  lockoutLogDedupe.set(dedupeKey, nowMs);
+  while (lockoutLogDedupe.size > LOCKOUT_LOG_DEDUPE_MAX) {
+    const oldest = lockoutLogDedupe.keys().next().value;
+    if (!oldest) break;
+    lockoutLogDedupe.delete(oldest);
+  }
+
+  const displayId = match.emailStudentId || match.contestStudentId;
+  const desk = [match.lab, match.seat].filter(Boolean).join(" / ");
+  const who = info.name?.trim() || info.email?.trim() || match.memberDisplayName;
+  const actionLabel = info.kind === "arena_login" ? "Blocked Arena login attempt" : "Blocked non-ICPC Arena access";
+  const summary =
+    `${actionLabel} by ${who}` +
+    `${displayId ? ` (Uni ID: ${displayId})` : ""}` +
+    ` · Team: ${match.teamName}` +
+    `${desk ? ` (${desk})` : ""}` +
+    ` · Path: ${cleanPath} [${match.matchedBy}]`;
+
+  try {
+    await db.insert(icpcJudgeAuditLog).values({
+      contestId: match.contestId,
+      actorUserId: info.userId ?? null,
+      actorName: who.slice(0, 120),
+      action: "contest_lockout_attempt",
+      targetType: "team",
+      targetId: match.teamId.slice(0, 120),
+      summary: summary.slice(0, 400),
+      details: {
+        kind: info.kind,
+        path: cleanPath,
+        email: info.email ?? null,
+        emailStudentId: match.emailStudentId,
+        contestStudentId: match.contestStudentId,
+        matchedBy: match.matchedBy,
+        teamName: match.teamName,
+        lab: match.lab,
+        seat: match.seat,
+        ip: info.ip ?? null,
+      },
+    });
+  } catch (err) {
+    console.error("[icpc] logIcpcLockoutAttempt failed:", err);
+  }
 }
 
 // ---------------------------------------------------------------------------

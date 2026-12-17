@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { db, icpcPrintJobs, icpcTeams, users } from "@/db";
 import { currentUser } from "@/lib/auth";
-import { getIcpcContestBySlug, hasAnyIcpcPermission, UUID_RE } from "@/lib/icpc";
+import { getIcpcContestBySlug, getIcpcRolePolicy, hasAnyIcpcPermission, UUID_RE } from "@/lib/icpc";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import {
@@ -271,6 +271,11 @@ export async function POST(
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
   if (!actor.teamId) {
     return reply({ ok: false, error: "Sign in as a contest team to request code printing." }, 400);
+  }
+
+  const rolePolicy = await getIcpcRolePolicy(contest.id);
+  if (!actor.isStaff && !rolePolicy.contestantAccess.allowPrintQueue) {
+    return reply({ ok: false, error: "Code printing is disabled for contestants in this contest." }, 403);
   }
 
   const effStatus = resolveIcpcContestStatus(contest.status, contest.startsAt, contest.endsAt);

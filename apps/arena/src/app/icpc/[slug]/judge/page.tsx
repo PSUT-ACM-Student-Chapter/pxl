@@ -4,7 +4,13 @@ import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { loadJudgeConsoleData } from "@/lib/icpc-judge";
+import {
+  getContestSubmissionHandlers,
+  judgeNotesKvKey,
+  parseJudgeHandoffNotes,
+} from "@/lib/icpc-judge-presence";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
+import { getKv } from "@/lib/kv";
 import { vapidPublicKey } from "@/lib/web-push";
 import { JudgeConsoleClient } from "./JudgeConsoleClient";
 
@@ -26,8 +32,11 @@ export default async function IcpcJudgePage({
     hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id),
   ]);
 
-  const data = await loadJudgeConsoleData(contest, { canManage });
-  const serverNowMs = await serverNow();
+  const [data, serverNowMs, rawJudgeNotes] = await Promise.all([
+    loadJudgeConsoleData(contest, { canManage }),
+    serverNow(),
+    getKv(judgeNotesKvKey(contest.id)),
+  ]);
 
   return (
     <JudgeConsoleClient
@@ -48,6 +57,8 @@ export default async function IcpcJudgePage({
       teams={data.teams}
       initialThreads={data.threads}
       initialSubmissions={data.submissions}
+      initialSubmissionHandlers={getContestSubmissionHandlers(contest.id)}
+      initialJudgeNotes={parseJudgeHandoffNotes(rawJudgeNotes)}
       initialProblemHealth={data.problemHealth}
       initialDomjudgeHealth={data.domjudgeHealth}
       initialUnclaimedBalloonsCount={data.unclaimedBalloonsCount}

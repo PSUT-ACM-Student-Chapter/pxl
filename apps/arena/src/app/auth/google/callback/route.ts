@@ -1,6 +1,7 @@
-import { admit, startSession } from "@/lib/auth";
+import { admit, endSession, startSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { finishGoogleLogin } from "@/lib/google";
+import { findRunningIcpcLockoutForLogin, logIcpcLockoutAttempt } from "@/lib/icpc";
 import { attachRedemptionUser, redeemInviteForEmail } from "@/lib/invites";
 import { postLoginDestination } from "@/lib/onboarding-rules";
 import { trackServer } from "@/lib/posthog-server";
@@ -12,6 +13,26 @@ export async function GET(request: Request) {
 
   const identity = await finishGoogleLogin(base, new URL(request.url).searchParams);
   if (!identity.ok) return fail("google", identity.next);
+
+  // Block Arena login BEFORE redeeming invites or creating/mutating user rows.
+  const preLockout = await findRunningIcpcLockoutForLogin(identity.email);
+  if (preLockout) {
+    await endSession();
+    const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+    await logIcpcLockoutAttempt(preLockout.match, {
+      kind: "arena_login",
+      path: identity.next ? `/auth/google/callback -> ${identity.next}` : "/auth/google/callback",
+      userId: preLockout.existingUser?.id ?? null,
+      email: identity.email,
+      name: preLockout.existingUser?.name || identity.name,
+      ip,
+    });
+    const lockedUrl = new URL("/login", base);
+    lockedUrl.searchParams.set("e", "icpc_locked");
+    lockedUrl.searchParams.set("contest", preLockout.match.slug);
+    lockedUrl.searchParams.set("code", preLockout.match.shortCode);
+    return Response.redirect(lockedUrl, 303);
+  }
 
   let redeemedInviteId: string | null = null;
   let inviteFailReason: string | null = null;
@@ -29,6 +50,7 @@ export async function GET(request: Request) {
   if (redeemedInviteId) {
     await attachRedemptionUser(redeemedInviteId, identity.email, result.user.id);
   }
+
   await startSession(result.user);
   const isTestAccount = Boolean(result.user.testExpiresAt);
   if (result.isNew) {

@@ -133,6 +133,9 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
 
 import { latestLiveWrappedYear } from "@/lib/wrapped";
 import { getContestLockdown } from "@/lib/contest-lockdown";
+import { getActiveLockedIcpcContest, logIcpcLockoutAttempt } from "@/lib/icpc";
+import { isAllowedDuringIcpcContest } from "@/lib/icpc-rules";
+import { IcpcContestLockoutCard, IcpcContestLockoutGuard } from "@/components/IcpcContestLockoutGuard";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -143,13 +146,15 @@ const TOURNAMENT_TONE: Record<string, string> = {
 const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const nonce = CF_BEACON_TOKEN ? ((await headers()).get("x-nonce") ?? undefined) : undefined;
+  const reqHeaders = await headers();
+  const nonce = CF_BEACON_TOKEN ? (reqHeaders.get("x-nonce") ?? undefined) : undefined;
+  const reqPathname = reqHeaders.get("x-pathname") || "/";
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
   const posthog = readPostHogConfig();
-  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest, contestLockdown] = await Promise.all([
+  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest, contestLockdown, lockedIcpcContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
     currentLook(),
@@ -171,6 +176,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? activeContestCount().catch(() => 0) : 0,
     user ? findActiveContestForUser(user.id).catch(() => null) : null,
     getContestLockdown().catch(() => false),
+    getActiveLockedIcpcContest(user).catch(() => null),
   ]);
   const { incoming, replies, dailyDone, unreadNotifications, teamInvites: pendingTeamInvites } = counts;
   const dailyDot = dailyDone === 0;
@@ -255,14 +261,40 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     discordOAuthReady,
   };
   const allGroups = navGroups(viewer);
-  const isContestLockedForUser = contestLockdown && !icpcStaff;
+  const isContestLockedForUser = (contestLockdown && !icpcStaff) || Boolean(lockedIcpcContest);
+  const isServerBlockedByIcpc = Boolean(lockedIcpcContest && !isAllowedDuringIcpcContest(reqPathname));
+  if (isServerBlockedByIcpc && lockedIcpcContest) {
+    await logIcpcLockoutAttempt(lockedIcpcContest, {
+      kind: "arena_route",
+      path: reqPathname,
+      userId: user?.id ?? null,
+      email: user?.email ?? null,
+      name: user?.name ?? null,
+      ip: reqHeaders.get("x-forwarded-for")?.split(",")[0]?.trim() || null,
+    });
+  }
+  const lockedContestSummary = lockedIcpcContest
+    ? {
+        slug: lockedIcpcContest.slug,
+        shortCode: lockedIcpcContest.shortCode,
+        title: lockedIcpcContest.title,
+        teamName: lockedIcpcContest.teamName,
+        studentId: lockedIcpcContest.emailStudentId || lockedIcpcContest.contestStudentId,
+      }
+    : null;
   const groups = isContestLockedForUser
     ? [
         {
           label: "Contest",
           icon: "🏆",
           match: ["/icpc"],
-          items: [{ href: "/icpc", label: "ICPC Contests", hint: "Active contest hub & standings" }],
+          items: [
+            {
+              href: lockedIcpcContest ? `/icpc/${encodeURIComponent(lockedIcpcContest.slug)}` : "/icpc",
+              label: lockedIcpcContest ? lockedIcpcContest.title : "ICPC Contests",
+              hint: "Active contest hub & standings",
+            },
+          ],
         },
       ]
     : allGroups;
@@ -273,30 +305,32 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
 
   // One contextual banner at a time (highest priority wins) so banners never stack 3–4 deep.
   const topBanner: { label: string; tone: string; icon: string; text: string; href?: string; cta?: string; external?: boolean } | null =
-    contestLockdown
-      ? icpcStaff
-        ? { label: "Contest Lockdown", tone: "bg-amber text-console", icon: "🔒", text: "CONTEST LOCKDOWN ACTIVE — Website features & cats are disabled for contestants.", href: "/icpc", cta: "ICPC HUB ▶" }
-        : null
-      : live.length > 0
-        ? { label: "Live contest", tone: "bg-crt text-phosphor", icon: "●", text: `LIVE NOW: ${live.map((c) => c.name).join(" + ")}`, href: "/contests?tab=live", cta: "WATCH LIVE ▶" }
-        : tournamentBanner
-          ? { label: "Tournament announcement", tone: TOURNAMENT_TONE[tournamentBanner.tone] ?? "bg-amber", icon: tournamentBanner.icon, text: tournamentBanner.text, href: tournamentBanner.href, cta: tournamentBanner.cta }
-          : announcement
-            ? { label: "Announcement", tone: ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky", icon: "📣", text: announcement.text, href: announcement.link ?? undefined, cta: announcement.link ? "OPEN ↗" : undefined, external: Boolean(announcement.link) }
-            : member && member.kind === "student" && member.batch == null
-              ? { label: "Pick your batch", tone: "bg-amber", icon: "📌", text: "Pick your batch to join your batch's scoreboard.", href: "/me#batch", cta: "PICK MY BATCH ▶" }
-              : null;
+    isContestLockedForUser
+      ? null
+      : contestLockdown
+        ? icpcStaff
+          ? { label: "Contest Lockdown", tone: "bg-amber text-console", icon: "🔒", text: "CONTEST LOCKDOWN ACTIVE — Website features & cats are disabled for contestants.", href: "/icpc", cta: "ICPC HUB ▶" }
+          : null
+        : live.length > 0
+          ? { label: "Live contest", tone: "bg-crt text-phosphor", icon: "●", text: `LIVE NOW: ${live.map((c) => c.name).join(" + ")}`, href: "/contests?tab=live", cta: "WATCH LIVE ▶" }
+          : tournamentBanner
+            ? { label: "Tournament announcement", tone: TOURNAMENT_TONE[tournamentBanner.tone] ?? "bg-amber", icon: tournamentBanner.icon, text: tournamentBanner.text, href: tournamentBanner.href, cta: tournamentBanner.cta }
+            : announcement
+              ? { label: "Announcement", tone: ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky", icon: "📣", text: announcement.text, href: announcement.link ?? undefined, cta: announcement.link ? "OPEN ↗" : undefined, external: Boolean(announcement.link) }
+              : member && member.kind === "student" && member.batch == null
+                ? { label: "Pick your batch", tone: "bg-amber", icon: "📌", text: "Pick your batch to join your batch's scoreboard.", href: "/me#batch", cta: "PICK MY BATCH ▶" }
+                : null;
 
   return (
     <html
       lang="en"
       data-theme={theme}
-      data-look={look.on && !contestLockdown ? look.look : undefined}
+      data-look={look.on && !contestLockdown && !isContestLockedForUser ? look.look : undefined}
       className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
     >
       <body className="flex min-h-full flex-col overflow-x-clip pb-[calc(4rem+env(safe-area-inset-bottom))] font-sans antialiased md:pb-0">
         {/* Today's look: the checker colors and PXL's outfit (the effects come from <LookFx>). */}
-        {!contestLockdown && (
+        {!contestLockdown && !isContestLockedForUser && (
           <style>{`:root[data-look]{--look-check:${LOOKS[look.look].check[0]};--look-check-dark:${LOOKS[look.look].check[1]}}${outfitCss(look.look)}`}</style>
         )}
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
@@ -331,7 +365,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 tour="menu"
                 items={[
                   ...groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` }))),
-                  ...(!contestLockdown
+                  ...(!contestLockdown && !isContestLockedForUser
                     ? [{ href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" }]
                     : []),
                 ]}
@@ -344,8 +378,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </nav>
             <div className="ml-auto flex shrink-0 items-center gap-2.5 font-term text-xl sm:gap-3">
               {!isContestLockedForUser && <SearchButton />}
-              {!user && <ThemeToggle initial={theme} />}
-              {user && featureNav.notifications !== false && (
+              {(!user || isContestLockedForUser) && <ThemeToggle initial={theme} />}
+              {!isContestLockedForUser && user && featureNav.notifications !== false && (
                 <NotificationBell
                   unread={unreadNotifications}
                   hasDiscord={Boolean(user.discordId)}
@@ -363,26 +397,28 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   }))}
                 />
               )}
-              {user && account ? (
-                <AccountMenu
-                  sections={account}
-                  handle={member?.cfHandle ?? null}
-                  theme={theme}
-                  avatar={member ? <Avatar seed={member.cfHandle} size={30} equipped={member.equipped} /> : undefined}
-                  trigger={
-                    <span className="flex items-center gap-2 text-glow">
-                      {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
-                      <span className="hidden max-w-32 truncate sm:inline">
-                        {member?.cfHandle ?? "link handle"}
+              {!isContestLockedForUser && (
+                user && account ? (
+                  <AccountMenu
+                    sections={account}
+                    handle={member?.cfHandle ?? null}
+                    theme={theme}
+                    avatar={member ? <Avatar seed={member.cfHandle} size={30} equipped={member.equipped} /> : undefined}
+                    trigger={
+                      <span className="flex items-center gap-2 text-glow">
+                        {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
+                        <span className="hidden max-w-32 truncate sm:inline">
+                          {member?.cfHandle ?? "link handle"}
+                        </span>
+                        <span className="sr-only">: your account menu</span>
                       </span>
-                      <span className="sr-only">: your account menu</span>
-                    </span>
-                  }
-                />
-              ) : (
-                <Link href="/login" data-tour="account" className="nav-link border-b-[3px] border-transparent pb-0.5 text-glow hover:text-phosphor">
-                  login ▶
-                </Link>
+                    }
+                  />
+                ) : (
+                  <Link href="/login" data-tour="account" className="nav-link border-b-[3px] border-transparent pb-0.5 text-glow hover:text-phosphor">
+                    login ▶
+                  </Link>
+                )
               )}
             </div>
           </div>
@@ -441,7 +477,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               )}
             </p>
           </aside>
-        ) : formBanner && !contestLockdown ? (
+        ) : formBanner && !contestLockdown && !isContestLockedForUser ? (
           <div data-print-hide="true" className="print:hidden">
             <FormBanner
               id={formBanner.id}
@@ -456,7 +492,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </div>
         ) : null}
         <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4 sm:py-7 print:max-w-none print:p-0">
-          <TourProvider context={tourContext}>{children}</TourProvider>
+          {isServerBlockedByIcpc && lockedContestSummary ? (
+            <IcpcContestLockoutCard contest={lockedContestSummary} pathname={reqPathname} />
+          ) : (
+            <IcpcContestLockoutGuard contest={lockedContestSummary}>
+              <TourProvider context={tourContext}>{children}</TourProvider>
+            </IcpcContestLockoutGuard>
+          )}
         </main>
         <footer className="site-footer print:hidden border-t-2 border-line bg-console px-4 py-3.5 text-center text-xs text-paper/75">
           <p className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
@@ -483,7 +525,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </Link>
             <span aria-hidden>·</span>
             <HelpLink className="hover:text-paper hover:underline">Feedback &amp; bugs</HelpLink>
-            {!contestLockdown && (
+            {!contestLockdown && !isContestLockedForUser && (
               <>
                 <span aria-hidden>·</span>
                 <TourFooterButton />
@@ -506,20 +548,22 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               moreDot={replies > 0 || (featureNav.notifications !== false && unreadNotifications > 0)}
             />
           )}
-          <MoreSheet
-            groups={groups}
-            account={account}
-            notificationsEnabled={Boolean(user && featureNav.notifications !== false)}
-            unreadNotifications={unreadNotifications}
-            theme={theme}
-          />
+          {!isContestLockedForUser && (
+            <MoreSheet
+              groups={groups}
+              account={account}
+              notificationsEnabled={Boolean(user && featureNav.notifications !== false)}
+              unreadNotifications={unreadNotifications}
+              theme={theme}
+            />
+          )}
           {!isContestLockedForUser && <CommandPalette pages={searchEntries(viewer)} />}
-          {!contestLockdown && <LookFx look={look.look} on={look.on} />}
-          {!contestLockdown && <IdleScreensaverProvider />}
+          {!contestLockdown && !isContestLockedForUser && <LookFx look={look.look} on={look.on} />}
+          {!contestLockdown && !isContestLockedForUser && <IdleScreensaverProvider />}
           {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
-          {!contestLockdown && member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
-          {!contestLockdown && <CatCompanions />}
-          {!contestLockdown && <PxlTour context={tourContext} />}
+          {!contestLockdown && !isContestLockedForUser && member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
+          {!contestLockdown && !isContestLockedForUser && <CatCompanions />}
+          {!contestLockdown && !isContestLockedForUser && <PxlTour context={tourContext} />}
           <UndoToastHost />
         </div>
         {posthog && (
