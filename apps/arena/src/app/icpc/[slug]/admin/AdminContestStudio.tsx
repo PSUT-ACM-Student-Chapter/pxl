@@ -10,7 +10,8 @@ import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { dateTimeSecFmt } from "@/components/format";
 import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
-import { AdminLiveBar } from "./AdminLiveBar";
+import { AdminControlRoom } from "./AdminControlRoom";
+import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
 import {
   createDomjudgeContestAction,
   createWalkInTeamAction,
@@ -59,18 +60,18 @@ import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
   draft: "border-line/50 bg-ink/10 text-ink/75",
-  scheduled: "border-sky bg-sky/25 text-ink",
+  scheduled: "border-sky-500/70 bg-sky-500/15 text-sky-950 dark:text-sky-100",
   running: "border-line bg-phosphor text-console",
-  ended: "border-amber bg-amber/25 text-ink",
+  ended: "border-amber-500 bg-amber-500/20 text-ink",
   archived: "border-line/60 bg-console text-paper/85",
 };
 
 const STATUS_BTN_ACTIVE: Record<StudioContest["status"], string> = {
-  draft: "border-line bg-ink/25 text-ink font-bold shadow-hard",
-  scheduled: "border-line bg-sky text-console font-bold shadow-hard",
-  running: "border-line bg-phosphor text-console font-bold shadow-hard",
-  ended: "border-line bg-amber text-console font-bold shadow-hard",
-  archived: "border-line bg-console text-paper font-bold shadow-hard",
+  draft: "border-line bg-ink/25 text-ink font-bold shadow-pixel-sm",
+  scheduled: "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100 font-bold shadow-pixel-sm",
+  running: "border-line bg-phosphor text-console font-bold shadow-pixel-sm",
+  ended: "border-line bg-amber-400 text-slate-950 font-bold shadow-pixel-sm",
+  archived: "border-line bg-console text-paper font-bold shadow-pixel-sm",
 };
 
 const STATUS_BTN_INACTIVE: Record<StudioContest["status"], string> = {
@@ -196,6 +197,7 @@ type DomjudgeStatus = {
 
 export function AdminContestStudio({
   initialTab = "overview",
+  hasExplicitTab = false,
   ceremonyConfig = DEFAULT_CEREMONY_CONFIG,
   contest,
   problems,
@@ -219,6 +221,7 @@ export function AdminContestStudio({
   initialContestLockdown = false,
 }: {
   initialTab?: StudioTab;
+  hasExplicitTab?: boolean;
   ceremonyConfig?: IcpcCeremonyConfig;
   contest: StudioContest;
   problems: StudioProblem[];
@@ -249,6 +252,10 @@ export function AdminContestStudio({
   pushPublicKey?: string | null;
   initialContestLockdown?: boolean;
 }) {
+  const [studioMode, setStudioMode] = useState<"control" | "setup">(
+    !hasExplicitTab && (contest.status === "running" || contest.status === "scheduled") ? "control" : "setup",
+  );
+  const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
   const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
@@ -358,6 +365,7 @@ export function AdminContestStudio({
   }, [tab, problemDrawer, teamsView, settingsView, domjudgeOpsOpen, pendingJump]);
 
   function jumpToStudioSection(targetTab: StudioTab, anchorId?: string) {
+    setStudioMode("setup");
     setTab(targetTab);
     if (anchorId === "studio-problems-import") setProblemDrawer("polygon");
     if (anchorId === "studio-teams-import") setTeamsView("import");
@@ -1248,12 +1256,12 @@ export function AdminContestStudio({
               type="button"
               disabled={pending}
               onClick={triggerPrimaryLifecycleCta}
-              className={`border-2 border-line px-3.5 py-1.5 font-mono text-xs font-bold uppercase shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50 ${
+              className={`border-2 px-3.5 py-1.5 font-mono text-xs font-bold uppercase shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50 ${
                 contest.status === "running" && effectiveFrozen
-                  ? "bg-signal text-white hover:brightness-110"
+                  ? "border-line bg-signal text-white hover:brightness-110"
                   : contest.status === "running"
-                    ? "bg-sky text-console hover:brightness-95"
-                    : "bg-acm text-white hover:brightness-110"
+                    ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100 hover:bg-sky-500/30"
+                    : "border-line bg-acm text-white hover:brightness-110"
               }`}
             >
               {pending
@@ -1281,6 +1289,7 @@ export function AdminContestStudio({
         pushPublicKey={pushPublicKey}
         initialContestLockdown={initialContestLockdown}
         canGlobalManage={canGlobalManage}
+        onTelemetry={setLiveTelemetry}
       />
 
       {/* Resource & Judgehost Pressure Alert Banner */}
@@ -1419,6 +1428,85 @@ export function AdminContestStudio({
         pushPublicKey={pushPublicKey}
       />
 
+      {/* Focused Live Control Room vs Full Setup Studio Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-2.5">
+        <div role="tablist" aria-label="Studio mode" className="inline-flex border-2 border-line bg-surface p-0.5">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioMode === "control"}
+            onClick={() => setStudioMode("control")}
+            className={`px-3 py-1.5 font-mono text-xs font-bold uppercase transition-colors ${
+              studioMode === "control"
+                ? "bg-acm text-white"
+                : "text-ink/80 hover:text-title"
+            }`}
+          >
+            🎛 Control Room
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioMode === "setup"}
+            onClick={() => setStudioMode("setup")}
+            className={`px-3 py-1.5 font-mono text-xs font-bold uppercase transition-colors ${
+              studioMode === "setup"
+                ? "bg-acm text-white"
+                : "text-ink/80 hover:text-title"
+            }`}
+          >
+            🛠 Full Setup Studio
+          </button>
+        </div>
+        <span className="font-mono text-[11px] text-ink/65">
+          {studioMode === "control"
+            ? "Focused live operations view — clock, queues, attendance & announcements"
+            : "Full configuration — problems, teams, roles, ceremony & settings"}
+        </span>
+      </div>
+
+      {studioMode === "control" ? (
+        <AdminControlRoom
+          contest={contest}
+          teams={teams}
+          serverNowMs={serverNowMs}
+          initialBalloonSummary={balloonSummary}
+          initialDomjudge={domjudge}
+          liveTelemetry={liveTelemetry}
+          pending={pending}
+          onSetFrozen={(nextFrozen) =>
+            runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: nextFrozen }))
+          }
+          onExtendMinutes={(minutes) =>
+            runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: minutes }))
+          }
+          onDelayStartMinutes={(minutes) =>
+            runAction(() => updateIcpcContestSettingsAction(contest.slug, { shiftStartMinutes: minutes }))
+          }
+          onPinAnnouncement={(text, severity, onSuccess) =>
+            runAction(() => pinIcpcAnnouncementAction(contest.slug, severity, text), onSuccess)
+          }
+          onRemoveAnnouncement={(id) =>
+            runAction(() => removeIcpcAnnouncementAction(contest.slug, id))
+          }
+          onOpenWalkIn={() => {
+            setStudioMode("setup");
+            setTab("teams");
+            setWalkInOpen(true);
+          }}
+          onOpenAuditLog={() => {
+            setSettingsView("audit");
+            setTab("settings");
+            setStudioMode("setup");
+          }}
+          onOpenSetupTab={(nextTab) => {
+            setTab(nextTab);
+            setStudioMode("setup");
+          }}
+          onBoundaryCrossed={() => router.refresh()}
+        />
+      ) : (
+        <>
       {/* 4-Stage Horizontal Pipeline Stepper + Roles & Alerts + Advanced & Recovery */}
       <nav aria-label="Contest setup pipeline" className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1704,7 +1792,7 @@ export function AdminContestStudio({
                       }
                       className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
                         contest.isFrozen
-                          ? "border-line bg-sky text-console"
+                          ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100"
                           : "border-line/50 bg-surface text-ink hover:border-line"
                       }`}
                     >
@@ -5081,6 +5169,8 @@ export function AdminContestStudio({
           </section>
           )}
         </div>
+      )}
+        </>
       )}
 
       {selectedTeamId && (

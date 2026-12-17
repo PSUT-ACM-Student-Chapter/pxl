@@ -317,6 +317,7 @@ export default async function IcpcAdminStudioPage({
   return (
     <AdminContestStudio
       initialTab={initialTab}
+      hasExplicitTab={explicitTab !== null}
       initialContestLockdown={contestLockdown}
       ceremonyConfig={ceremonyConfig}
       upsolvingPolicy={upsolvingPolicy}

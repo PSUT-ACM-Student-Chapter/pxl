@@ -1,5 +1,12 @@
-import { and, count, eq, gt } from "drizzle-orm";
-import { db, icpcBalloons, icpcClarificationClaims, icpcTeams } from "@/db";
+import { and, count, eq, gt, inArray, isNotNull } from "drizzle-orm";
+import {
+  db,
+  icpcBalloons,
+  icpcClarificationClaims,
+  icpcJudgeAuditLog,
+  icpcPrintJobs,
+  icpcTeams,
+} from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
@@ -32,9 +39,10 @@ export async function GET(
   }
 
   const nowMs = Date.now();
-  const onlineCutoff = new Date(nowMs - 3 * 60_000);
+  const onlineCutoffMs = nowMs - 3 * 60_000;
+  const lockoutCutoff = new Date(nowMs - 30 * 60_000);
 
-  const [balloonGroups, claimsRows, onlineRows] = await Promise.all([
+  const [balloonGroups, claimsRows, seenTeamRows, printRows, lockoutRows] = await Promise.all([
     db
       .select({ status: icpcBalloons.status, n: count() })
       .from(icpcBalloons)
@@ -45,14 +53,38 @@ export async function GET(
       .from(icpcClarificationClaims)
       .where(eq(icpcClarificationClaims.contestId, contest.id)),
     db
-      .select({ n: count() })
+      .select({ id: icpcTeams.id, lastSeenAt: icpcTeams.lastSeenAt })
       .from(icpcTeams)
-      .where(and(eq(icpcTeams.contestId, contest.id), gt(icpcTeams.lastSeenAt, onlineCutoff))),
+      .where(and(eq(icpcTeams.contestId, contest.id), isNotNull(icpcTeams.lastSeenAt))),
+    db
+      .select({ n: count() })
+      .from(icpcPrintJobs)
+      .where(
+        and(
+          eq(icpcPrintJobs.contestId, contest.id),
+          inArray(icpcPrintJobs.status, ["queued", "printing"]),
+        ),
+      ),
+    db
+      .select({ n: count() })
+      .from(icpcJudgeAuditLog)
+      .where(
+        and(
+          eq(icpcJudgeAuditLog.contestId, contest.id),
+          eq(icpcJudgeAuditLog.action, "contest_lockout_attempt"),
+          gt(icpcJudgeAuditLog.createdAt, lockoutCutoff),
+        ),
+      ),
   ]);
 
   const countByStatus = new Map(balloonGroups.map((g) => [g.status, Number(g.n)]));
   const claimedClarIds = new Set(claimsRows.map((c) => c.clarificationId));
-  const teamsOnlineCount = Number(onlineRows[0]?.n ?? 0);
+  const seenTeamIds = seenTeamRows.map((r) => r.id);
+  const teamsOnlineCount = seenTeamRows.filter(
+    (r) => r.lastSeenAt !== null && r.lastSeenAt.getTime() > onlineCutoffMs,
+  ).length;
+  const pendingPrintJobs = Number(printRows[0]?.n ?? 0);
+  const lockoutAttemptsRecent = Number(lockoutRows[0]?.n ?? 0);
 
   let unansweredClars = 0;
   let unclaimedClars = 0;
@@ -150,6 +182,9 @@ export async function GET(
         delivered: countByStatus.get("delivered") ?? 0,
       },
       teamsOnlineCount,
+      pendingPrintJobs,
+      lockoutAttemptsRecent,
+      seenTeamIds,
       domjudge: {
         configured: Boolean(dj),
         ok: domjudgeOk,
