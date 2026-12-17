@@ -21,7 +21,7 @@ import {
   isJudgeJoinRateLimited,
   JUDGE_ROOM_CODE_ALPHABET,
   judgeInviteKvKey,
-  mintJudgeOAuthCookieValue,
+  mintJudgeGoogleIntentCookieValue,
   mintJudgeRequestCookieValue,
   mintJudgeSeatSessionCookieValue,
   normalizeRoomCode,
@@ -29,9 +29,9 @@ import {
   projectJudgeRequestStatus,
   toJudgeInviteAdminView,
   verifyClientTokenHash,
+  verifyJudgeGoogleIntentCookieValue,
   verifyJudgeInviteLinkCode,
   verifyJudgeInvitePasscode,
-  verifyJudgeOAuthCookieValue,
   verifyJudgeRequestCookieValue,
   verifyJudgeRoomCode,
   verifyJudgeSeatSessionCookieValue,
@@ -279,9 +279,9 @@ describe("icpc-judge-invite", () => {
     assert.equal(computeJudgeAccessExpiry(farFuture, nowMs).toISOString(), "2026-12-24T10:00:00.000Z");
   });
 
-  it("signs, verifies, and domain-separates judge OAuth, pending request, and lab seat cookies", () => {
+  it("signs, verifies, and domain-separates judge Google intent, pending request, and lab seat cookies", () => {
     const nowSec = 1_800_000_000;
-    const oauthCookie = mintJudgeOAuthCookieValue(
+    const intentCookie = mintJudgeGoogleIntentCookieValue(
       { contestId: "c1", slug: "pcpc-2026", code: "secret-code-123" },
       nowSec,
     );
@@ -294,14 +294,14 @@ describe("icpc-judge-invite", () => {
       nowSec,
     );
 
-    assert.equal(verifyJudgeOAuthCookieValue(oauthCookie, nowSec + 10)?.slug, "pcpc-2026");
-    assert.equal(verifyJudgeOAuthCookieValue(oauthCookie, nowSec + 601), null);
-    assert.equal(verifyJudgeOAuthCookieValue(`${oauthCookie}x`, nowSec + 10), null);
+    assert.equal(verifyJudgeGoogleIntentCookieValue(intentCookie, nowSec + 10)?.slug, "pcpc-2026");
+    assert.equal(verifyJudgeGoogleIntentCookieValue(intentCookie, nowSec + 601), null);
+    assert.equal(verifyJudgeGoogleIntentCookieValue(`${intentCookie}x`, nowSec + 10), null);
 
     // Cross-domain tokens MUST NOT verify across cookie types
     assert.equal(verifyJudgeSeatSessionCookieValue(reqCookie, nowSec + 10), null);
     assert.equal(verifyJudgeRequestCookieValue(seatCookie.value, nowSec + 10), null);
-    assert.equal(verifyJudgeOAuthCookieValue(reqCookie, nowSec + 10), null);
+    assert.equal(verifyJudgeGoogleIntentCookieValue(reqCookie, nowSec + 10), null);
 
     assert.equal(verifyJudgeRequestCookieValue(reqCookie, nowSec + 10)?.requestId, "r1");
     assert.equal(verifyJudgeSeatSessionCookieValue(seatCookie.value, nowSec + 10)?.requestId, "r1");

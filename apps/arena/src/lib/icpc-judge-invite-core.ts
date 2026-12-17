@@ -1,7 +1,7 @@
 // Pure Node-side crypto, parsing, signed cookie token, and rate-limit helpers
 // for ICPC Judge Onboarding (no DB or Next.js cookies imports — directly unit-testable).
 
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { hmac, safeEqual } from "./crypto";
 import {
@@ -22,7 +22,7 @@ const DUMMY_PASSCODE_HASH =
   "00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000";
 
 const UUID_SIMPLE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const JUDGE_OAUTH_TTL_SEC = 10 * 60;
+export const JUDGE_INTENT_TTL_SEC = 10 * 60;
 export const JUDGE_REQ_TTL_SEC = 24 * 3600;
 
 export function judgeInviteKvKey(contestId: string): string {
@@ -30,13 +30,9 @@ export function judgeInviteKvKey(contestId: string): string {
 }
 
 function randomFromAlphabet(len: number, alphabet = JUDGE_ROOM_CODE_ALPHABET): string {
-  const bytes = randomBytes(len * 2);
   let out = "";
-  for (let i = 0; i < bytes.length && out.length < len; i++) {
-    out += alphabet[bytes[i] % alphabet.length];
-  }
-  while (out.length < len) {
-    out += alphabet[randomBytes(1)[0] % alphabet.length];
+  for (let i = 0; i < len; i++) {
+    out += alphabet[randomInt(alphabet.length)];
   }
   return out;
 }
@@ -122,12 +118,6 @@ export function toJudgeInviteAdminView(config: IcpcJudgeInviteConfig | null): Ic
   };
 }
 
-function timingSafeStringEq(expected: string, actual: string): boolean {
-  const a = createHash("sha256").update(expected).digest();
-  const b = createHash("sha256").update(actual).digest();
-  return timingSafeEqual(a, b);
-}
-
 /** Constant-time verification of a direct Judge Invite link `?code=` token. */
 export function verifyJudgeInviteLinkCode(
   config: IcpcJudgeInviteConfig | null | undefined,
@@ -137,7 +127,7 @@ export function verifyJudgeInviteLinkCode(
   if (!config || !isJudgeInviteActive(config, nowMs) || !candidate) return false;
   const trimmed = candidate.trim();
   if (!trimmed) return false;
-  return timingSafeStringEq(config.code, trimmed);
+  return safeEqual(config.code, trimmed);
 }
 
 /** Constant-time verification of a 6-char Judge Room Code (`XXX-XXX`). */
@@ -149,7 +139,7 @@ export function verifyJudgeRoomCode(
   if (!config || !isJudgeInviteActive(config, nowMs) || !candidate) return false;
   const normalized = normalizeRoomCode(candidate);
   if (normalized.length !== JUDGE_ROOM_CODE_LEN) return false;
-  return timingSafeStringEq(config.roomCode, normalized);
+  return safeEqual(config.roomCode, normalized);
 }
 
 /** Hash an optional IDE-style judge invite passcode with scrypt (trimmed, case-sensitive). */
@@ -299,14 +289,14 @@ function signPayload(domain: string, payload: unknown): string {
 
 function verifyPayload<T extends { exp: number }>(
   domain: string,
-  token: string | undefined,
+  signedEnvelope: string | undefined,
   nowSec = Math.floor(Date.now() / 1000),
 ): T | null {
-  if (!token) return null;
-  const dot = token.indexOf(".");
+  if (!signedEnvelope) return null;
+  const dot = signedEnvelope.indexOf(".");
   if (dot <= 0) return null;
-  const b64 = token.slice(0, dot);
-  const sig = token.slice(dot + 1);
+  const b64 = signedEnvelope.slice(0, dot);
+  const sig = signedEnvelope.slice(dot + 1);
   if (!safeEqual(sig, hmac(`${domain}:${b64}`))) return null;
   try {
     const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")) as T;
@@ -318,31 +308,31 @@ function verifyPayload<T extends { exp: number }>(
   }
 }
 
-export type JudgeOAuthIntent = {
+export type JudgeGoogleIntent = {
   contestId: string;
   slug: string;
   code: string;
   exp: number;
 };
 
-export function mintJudgeOAuthCookieValue(
+export function mintJudgeGoogleIntentCookieValue(
   input: { contestId: string; slug: string; code: string },
   nowSec = Math.floor(Date.now() / 1000),
 ): string {
-  const payload: JudgeOAuthIntent = {
+  const payload: JudgeGoogleIntent = {
     contestId: input.contestId,
     slug: input.slug,
     code: input.code,
-    exp: nowSec + JUDGE_OAUTH_TTL_SEC,
+    exp: nowSec + JUDGE_INTENT_TTL_SEC,
   };
-  return signPayload("icpc-judge-oauth:v1", payload);
+  return signPayload("icpc-judge-intent:v1", payload);
 }
 
-export function verifyJudgeOAuthCookieValue(
+export function verifyJudgeGoogleIntentCookieValue(
   raw: string | undefined,
   nowSec = Math.floor(Date.now() / 1000),
-): JudgeOAuthIntent | null {
-  const parsed = verifyPayload<JudgeOAuthIntent>("icpc-judge-oauth:v1", raw, nowSec);
+): JudgeGoogleIntent | null {
+  const parsed = verifyPayload<JudgeGoogleIntent>("icpc-judge-intent:v1", raw, nowSec);
   if (!parsed?.contestId || !parsed.slug || !parsed.code) return null;
   return parsed;
 }

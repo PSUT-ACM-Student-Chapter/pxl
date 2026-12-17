@@ -7,7 +7,7 @@ import {
   getContestJudgeInviteConfig,
   getJudgeJoinClientIp,
   isJudgeJoinRateLimited,
-  setJudgeOAuthCookie,
+  setJudgeGoogleIntentCookie,
   verifyJudgeInviteLinkCode,
   verifyJudgeInvitePasscode,
   verifyJudgeRoomCode,
@@ -92,7 +92,7 @@ export async function POST(
 
   // Clear any leftover Lab PC seat cookie so Google onboarding shows the waiting/pairing screen cleanly.
   await clearJudgeSeatSessionCookie();
-  await setJudgeOAuthCookie({
+  await setJudgeGoogleIntentCookie({
     contestId: contest.id,
     slug: contest.slug,
     code: inviteCfg.code,

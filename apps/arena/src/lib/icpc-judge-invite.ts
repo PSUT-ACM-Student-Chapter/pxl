@@ -25,22 +25,22 @@ import {
   generateClientToken,
   generatePairingCode,
   hashClientToken,
-  JUDGE_OAUTH_TTL_SEC,
+  JUDGE_INTENT_TTL_SEC,
   JUDGE_REQ_TTL_SEC,
   JUDGE_ROOM_CODE_LEN,
   judgeInviteKvKey,
-  mintJudgeOAuthCookieValue,
+  mintJudgeGoogleIntentCookieValue,
   mintJudgeRequestCookieValue,
   mintJudgeSeatSessionCookieValue,
   normalizeRoomCode,
   parseJudgeInviteConfig,
   verifyClientTokenHash,
-  verifyJudgeOAuthCookieValue,
+  verifyJudgeGoogleIntentCookieValue,
   verifyJudgeRequestCookieValue,
   verifyJudgeRoomCode,
   verifyJudgeSeatSessionCookieValue,
   type IcpcJudgeInviteConfig,
-  type JudgeOAuthIntent,
+  type JudgeGoogleIntent,
   type JudgeRequestCookiePayload,
   type JudgeRequestItem,
   type JudgeSeatSessionPayload,
@@ -52,9 +52,9 @@ import { bootstrapAdminEmails, getPolicySnapshot } from "./policy";
 
 export * from "./icpc-judge-invite-core";
 
-export const ICPC_JUDGE_OAUTH_COOKIE = "pxl_icpc_judge_oauth";
+export const ICPC_JUDGE_INTENT_COOKIE = "pxl_icpc_judge_intent";
 export const ICPC_JUDGE_REQ_COOKIE = "pxl_icpc_judge_req";
-export const ICPC_JUDGE_SESSION_COOKIE = "pxl_icpc_judge_seat";
+export const ICPC_JUDGE_SEAT_COOKIE = "pxl_icpc_judge_seat";
 
 const UUID_SIMPLE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -112,24 +112,24 @@ export async function findActiveContestByJudgeRoomCode(rawRoomCode: string): Pro
   return { contest, config: matchedConfig };
 }
 
-export async function setJudgeOAuthCookie(input: { contestId: string; slug: string; code: string }) {
+export async function setJudgeGoogleIntentCookie(input: { contestId: string; slug: string; code: string }) {
   const store = await cookies();
-  store.set(ICPC_JUDGE_OAUTH_COOKIE, mintJudgeOAuthCookieValue(input), {
+  store.set(ICPC_JUDGE_INTENT_COOKIE, mintJudgeGoogleIntentCookieValue(input), {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
     path: "/auth",
-    maxAge: JUDGE_OAUTH_TTL_SEC,
+    maxAge: JUDGE_INTENT_TTL_SEC,
   });
 }
 
-export async function consumeJudgeOAuthCookie(): Promise<JudgeOAuthIntent | null> {
+export async function consumeJudgeGoogleIntentCookie(): Promise<JudgeGoogleIntent | null> {
   const store = await cookies();
-  const raw = store.get(ICPC_JUDGE_OAUTH_COOKIE)?.value;
+  const raw = store.get(ICPC_JUDGE_INTENT_COOKIE)?.value;
   if (raw) {
-    store.delete({ name: ICPC_JUDGE_OAUTH_COOKIE, path: "/auth" });
+    store.delete({ name: ICPC_JUDGE_INTENT_COOKIE, path: "/auth" });
   }
-  return verifyJudgeOAuthCookieValue(raw);
+  return verifyJudgeGoogleIntentCookieValue(raw);
 }
 
 export async function setJudgeRequestCookie(input: {
@@ -165,7 +165,7 @@ export async function setJudgeSeatSessionCookie(input: {
 }) {
   const { value, maxAgeSec } = mintJudgeSeatSessionCookieValue(input);
   const store = await cookies();
-  store.set(ICPC_JUDGE_SESSION_COOKIE, value, {
+  store.set(ICPC_JUDGE_SEAT_COOKIE, value, {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
@@ -176,12 +176,12 @@ export async function setJudgeSeatSessionCookie(input: {
 
 export async function getJudgeSeatSessionCookie(): Promise<JudgeSeatSessionPayload | null> {
   const store = await cookies();
-  return verifyJudgeSeatSessionCookieValue(store.get(ICPC_JUDGE_SESSION_COOKIE)?.value);
+  return verifyJudgeSeatSessionCookieValue(store.get(ICPC_JUDGE_SEAT_COOKIE)?.value);
 }
 
 export async function clearJudgeSeatSessionCookie() {
   const store = await cookies();
-  store.delete(ICPC_JUDGE_SESSION_COOKIE);
+  store.delete(ICPC_JUDGE_SEAT_COOKIE);
 }
 
 // ---------------------------------------------------------------------------

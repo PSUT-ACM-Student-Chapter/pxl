@@ -10,7 +10,7 @@ import {
   logIcpcLockoutAttempt,
 } from "@/lib/icpc";
 import {
-  consumeJudgeOAuthCookie,
+  consumeJudgeGoogleIntentCookie,
   createPendingJudgeRequest,
   getContestJudgeInviteConfig,
   isCompetingContestantInContest,
@@ -28,7 +28,7 @@ export async function GET(request: Request) {
   const fail = (e: string, next?: string | null) => Response.redirect(new URL(loginHref(next, e), base), 303);
 
   const identity = await finishGoogleLogin(base, new URL(request.url).searchParams);
-  const judgeIntent = await consumeJudgeOAuthCookie();
+  const judgeIntent = await consumeJudgeGoogleIntentCookie();
   if (!identity.ok) {
     if (judgeIntent) {
       return Response.redirect(
