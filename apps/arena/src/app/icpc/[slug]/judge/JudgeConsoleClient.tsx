@@ -1467,19 +1467,21 @@ export function JudgeConsoleClient({
             </button>
             {showToolsMenu && (
               <div className="absolute right-0 z-30 mt-1.5 w-52 border-2 border-line bg-surface p-1.5 shadow-pixel space-y-0.5 font-mono text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowIdeLocks((v) => !v);
-                    setShowToolsMenu(false);
-                  }}
-                  className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-panel"
-                >
-                  <span>IDE Locks</span>
-                  <span className="text-ink/60">
-                    {IDE_RESTRICTION_OPTIONS.filter((o) => ideRestrictions[o.key]).length}
-                  </span>
-                </button>
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowIdeLocks((v) => !v);
+                      setShowToolsMenu(false);
+                    }}
+                    className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-panel"
+                  >
+                    <span>IDE Locks</span>
+                    <span className="text-ink/60">
+                      {IDE_RESTRICTION_OPTIONS.filter((o) => ideRestrictions[o.key]).length}
+                    </span>
+                  </button>
+                )}
                 {pushPublicKey && (
                   <button
                     type="button"
@@ -1637,7 +1639,7 @@ export function JudgeConsoleClient({
       )}
 
       {/* Collapsible Secondary Panels (IDE Locks / Push / Alerts) */}
-      {showIdeLocks && (
+      {showIdeLocks && canManage && (
         <div className="border border-line/30 bg-surface p-3 space-y-2">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs font-bold uppercase text-title">PXL IDE Contest Locks</span>

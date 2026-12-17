@@ -23,7 +23,7 @@ async function authorizeRunner(slug: string) {
   if (!allowed) return { ok: false as const, error: "Permission denied." };
   const canOverride = await hasAnyIcpcPermission(
     user,
-    ["icpc.balloons.manage", "icpc.manage"],
+    ["icpc.balloons.manage", "icpc.judge", "icpc.manage"],
     contest.id,
   );
   return { ok: true as const, user, contest, canOverride };
@@ -68,12 +68,9 @@ export async function deliverPrintJobAction(slug: string, jobId: string): Promis
 
   const ownerGuard = auth.canOverride
     ? inArray(icpcPrintJobs.status, ["queued", "printing"])
-    : or(
-        eq(icpcPrintJobs.status, "queued"),
-        and(
-          eq(icpcPrintJobs.status, "printing"),
-          or(eq(icpcPrintJobs.claimedBy, auth.user.id), isNull(icpcPrintJobs.claimedBy)),
-        ),
+    : and(
+        eq(icpcPrintJobs.status, "printing"),
+        eq(icpcPrintJobs.claimedBy, auth.user.id),
       );
 
   const updated = await db
@@ -87,7 +84,7 @@ export async function deliverPrintJobAction(slug: string, jobId: string): Promis
     .returning({ id: icpcPrintJobs.id });
 
   if (updated.length === 0) {
-    return { ok: false, error: "Cannot mark delivered (claimed by another runner or already finalized)." };
+    return { ok: false, error: "Cannot mark delivered (claim & print the job first, or ask a coordinator)." };
   }
   invalidateBalloonQueueCache(auth.contest.id);
   revalidatePath(`/icpc/${slug}/print-queue`);
@@ -129,12 +126,9 @@ export async function cancelPrintJobAction(slug: string, jobId: string): Promise
 
   const ownerGuard = auth.canOverride
     ? inArray(icpcPrintJobs.status, ["queued", "printing"])
-    : or(
-        eq(icpcPrintJobs.status, "queued"),
-        and(
-          eq(icpcPrintJobs.status, "printing"),
-          or(eq(icpcPrintJobs.claimedBy, auth.user.id), isNull(icpcPrintJobs.claimedBy)),
-        ),
+    : and(
+        eq(icpcPrintJobs.status, "printing"),
+        eq(icpcPrintJobs.claimedBy, auth.user.id),
       );
 
   const updated = await db
@@ -144,7 +138,10 @@ export async function cancelPrintJobAction(slug: string, jobId: string): Promise
     .returning({ id: icpcPrintJobs.id });
 
   if (updated.length === 0) {
-    return { ok: false, error: "Cannot cancel (claimed by another runner or already finalized)." };
+    return {
+      ok: false,
+      error: "Cannot cancel (claim the job first, or ask a coordinator to cancel queued jobs).",
+    };
   }
   invalidateBalloonQueueCache(auth.contest.id);
   revalidatePath(`/icpc/${slug}/print-queue`);

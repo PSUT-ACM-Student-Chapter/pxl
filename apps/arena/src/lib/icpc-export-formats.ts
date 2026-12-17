@@ -128,9 +128,10 @@ export type ExportViewerContext = {
 
 /**
  * Pure access-control check for contest data exports.
- * Admins (`icpc.manage`) always have access. Staff roles and explicitly granted emails follow
- * the contest's configured policy. Non-staff participant/public access is ONLY honored once the
- * contest has ended/archived AND is unfrozen (prevents mid-contest / freeze leaks).
+ * Admins (`icpc.manage`), judges (when allowed), and explicitly granted emails follow
+ * the contest's configured policy. Volunteer balloon runners, participants, and public
+ * access are ONLY honored once the contest has ended/archived AND is unfrozen
+ * (prevents mid-contest / Blind Hour freeze leaks).
  */
 export function canAccessIcpcExport(
   policy: IcpcExportPolicy,
@@ -138,7 +139,6 @@ export function canAccessIcpcExport(
 ): boolean {
   if (viewer.isAdmin) return true;
   if (viewer.isJudge && policy.allowJudges) return true;
-  if (viewer.isBalloonRunner && policy.allowBalloonRunners) return true;
 
   if (viewer.userEmail) {
     const normalized = viewer.userEmail.trim().toLowerCase();
@@ -151,6 +151,7 @@ export function canAccessIcpcExport(
     (viewer.contestStatus === "ended" || viewer.contestStatus === "archived") && !viewer.isFrozen;
   if (!isPubliclyOver) return false;
 
+  if (viewer.isBalloonRunner && policy.allowBalloonRunners) return true;
   if (policy.allowPublicAfterEnd) return true;
   if (policy.allowParticipantsAfterEnd && viewer.isParticipant) return true;
   return false;

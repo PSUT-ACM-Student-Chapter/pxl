@@ -99,6 +99,10 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
     return { ok: false, error: "Recipient team is required for direct replies." };
   }
 
+  if (replyToId && replyToId.length > 64) {
+    return { ok: false, error: "Invalid clarification ID." };
+  }
+
   const dj = getDomjudgeClient();
   if (!dj) {
     return { ok: false, error: describeDomjudgeConfigError() };
@@ -138,6 +142,21 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
     djProbId = prob.domjudgeProblemId;
   }
 
+  // Atomically acquire/verify the clarification claim AFTER read-only validation and BEFORE
+  // sending to DOMjudge so two judges cannot race and post duplicate or conflicting replies.
+  let newlyClaimed = false;
+  if (replyToId) {
+    const claim = await claimClarificationAtomic(contest.id, replyToId, {
+      userId: actor.userId,
+      seatId: actor.seatId,
+      displayName: actor.displayName,
+    });
+    if (!claim.ok) {
+      return { ok: false, error: `${claim.error} Release the claim first before replying.` };
+    }
+    newlyClaimed = claim.newlyClaimed;
+  }
+
   try {
     const created = await dj.createClarification(djContestId, {
       text,
@@ -172,6 +191,14 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
       message: broadcast ? "Broadcast sent to all teams." : "Reply sent to team.",
     };
   } catch (err) {
+    if (replyToId && newlyClaimed) {
+      await releaseClarificationClaim(
+        contest.id,
+        replyToId,
+        { userId: actor.userId, seatId: actor.seatId, displayName: actor.displayName },
+        false,
+      ).catch(() => {});
+    }
     console.error("[icpc] createClarification failed:", err);
     return { ok: false, error: "DOMjudge rejected the clarification." };
   }
@@ -804,6 +831,7 @@ export async function promoteClarificationToAnnouncementAction(
         .select({ announcements: icpcContests.announcements })
         .from(icpcContests)
         .where(eq(icpcContests.id, contest.id))
+        .for("update")
         .limit(1);
       const nextList = [newItem, ...(latest?.announcements ?? [])].slice(0, 10);
       await tx
@@ -871,7 +899,9 @@ export async function updateJudgeIdeRestrictionsAction(
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
   const actor = await resolveIcpcJudgeActor(contest.id);
-  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
+  if (!actor || actor.kind !== "user" || !actor.canManage) {
+    return { ok: false, error: "Only contest managers can change IDE Contest Mode restrictions." };
+  }
 
   const clean = normalizeIdeRestrictions(restrictions);
   try {
@@ -880,6 +910,16 @@ export async function updateJudgeIdeRestrictionsAction(
       .set({ ideRestrictions: clean, updatedAt: new Date() })
       .where(eq(icpcContests.id, contest.id));
     await syncIcpcContestRestrictions(contest.id, clean);
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: actor.userId,
+      actorName: actor.displayName,
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: "Updated IDE Contest Mode restrictions.",
+      details: { ideRestrictions: clean },
+    }).catch(() => {});
     invalidateIcpcCache();
     revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}/admin`);

@@ -1,5 +1,6 @@
 import { currentUser } from "@/lib/auth";
 import { getActiveLockedIcpcContest, logIcpcLockoutAttempt } from "@/lib/icpc";
+import { getTrustedClientIp } from "@/lib/icpc-judge-invite-core";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 
 export async function POST(
@@ -20,7 +21,8 @@ export async function POST(
   const body = (await request.json().catch(() => ({}))) as { path?: string };
   const rawPath = typeof body.path === "string" ? body.path.trim() : "/";
   const cleanPath = rawPath.startsWith("/") ? rawPath.slice(0, 120) : "/";
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+  const trustedIp = getTrustedClientIp(request.headers);
+  const ip = trustedIp === "unknown" ? null : trustedIp;
 
   await logIcpcLockoutAttempt(match, {
     kind: "arena_route",

@@ -129,3 +129,34 @@ export function evaluateBlindHourState(input: {
     awaitingUnfreezeApproval,
   };
 }
+
+/**
+ * Extra buffer added to DOMjudge's contest `duration` so Arena (not DOMjudge)
+ * enforces the authoritative `endsAt` (and live `+15 min` extensions don't get
+ * rejected by DOMjudge).
+ */
+export const DOMJUDGE_DURATION_HEADROOM_MS = 2 * 3600_000;
+
+/**
+ * Compute DOMjudge's `scoreboard_freeze_duration` when DOMjudge's contest end is extended
+ * by `DOMJUDGE_DURATION_HEADROOM_MS` past Arena's `endsAt`. Without adding headroom, DOMjudge
+ * would freeze after Arena's contest has already ended instead of at Arena's Blind Hour.
+ */
+export function computeDomjudgeFreezeBeforeEndMs(
+  startsAt: Date,
+  endsAt: Date,
+  freezeMinutesBeforeEnd: number,
+): number {
+  const startMs = startsAt.getTime();
+  const endMs = endsAt.getTime();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !Number.isFinite(freezeMinutesBeforeEnd)) {
+    return 0;
+  }
+  const freezeMs = Math.max(0, Math.floor(freezeMinutesBeforeEnd)) * 60_000;
+  if (freezeMs <= 0) return 0;
+  const djDurationMs = Math.max(0, endMs - startMs) + DOMJUDGE_DURATION_HEADROOM_MS;
+  const targetFreezeMs = freezeMs + DOMJUDGE_DURATION_HEADROOM_MS;
+  // DOMjudge requires freeze duration strictly less than total contest duration.
+  if (djDurationMs <= 60_000) return 0;
+  return Math.min(targetFreezeMs, djDurationMs - 60_000);
+}

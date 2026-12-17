@@ -1,10 +1,12 @@
 import "server-only";
 import { asc, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcTeams, type icpcContests } from "@/db";
+import { db, icpcProblems, icpcSubmissionReviews, icpcTeams, type icpcContests } from "@/db";
 import { currentUser } from "@/lib/auth";
-import { hasIcpcPermission } from "@/lib/icpc";
+import { hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { computeContestScoreboard } from "@/lib/icpc-rules";
 import { getKv, setKv } from "@/lib/kv";
 import {
   canAccessIcpcExport,
@@ -17,7 +19,6 @@ import {
   type StructuredExportInput,
 } from "./icpc-export-formats";
 import { parseContestTimeSec, type GhostSubmissionInput } from "./icpc-ghost-export";
-import { sortAndRankRows } from "./icpc-resolver";
 
 type ContestRow = typeof icpcContests.$inferSelect;
 
@@ -37,77 +38,70 @@ export async function saveIcpcExportPolicy(
   await setKv(exportPolicyKvKey(contestId), JSON.stringify(policy));
 }
 
-/**
- * Determine whether DOMjudge has auto-frozen the contest without being thawed yet.
- * Fails closed (returns `true`) if DOMjudge is configured & linked but unreachable,
- * preventing premature frozen-standings leakage before the Closing Ceremony.
- */
-async function isEffectivelyFrozenForPublic(contest: ContestRow): Promise<boolean> {
-  if (contest.isFrozen) return true;
-  const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) return false;
-  try {
-    const state = await dj.getContestState(contest.domjudgeContestId, 3_000);
-    return Boolean(state.frozen && !state.thawed);
-  } catch {
-    return true;
-  }
-}
-
 export async function authorizeIcpcExport(
   request: Request,
   contest: ContestRow,
 ): Promise<{ allowed: boolean; isStaff: boolean; policy: IcpcExportPolicy }> {
-  const [policy, user] = await Promise.all([
+  const [policy, user, effective] = await Promise.all([
     getIcpcExportPolicy(contest.id),
     currentUser(),
+    getEffectiveContestState(contest),
   ]);
 
   const [isAdmin, isJudge, isBalloonRunner] = user
     ? await Promise.all([
         hasIcpcPermission(user, "icpc.manage", contest.id),
         hasIcpcPermission(user, "icpc.judge", contest.id),
-        hasIcpcPermission(user, "icpc.balloons.run", contest.id),
+        hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id),
       ])
     : [false, false, false];
 
   const isStaff = isAdmin || isJudge;
 
-  // Fast path: staff or explicitly granted emails don't need DOMjudge state or participant lookups
+  // Fast path: staff or explicitly granted emails don't need participant lookups.
+  // Balloon staff are intentionally excluded from the frozen fast path so Blind Hour cannot be bypassed.
   if (
     canAccessIcpcExport(policy, {
       isAdmin,
       isJudge,
-      isBalloonRunner,
+      isBalloonRunner: false,
       isParticipant: false,
       userEmail: user?.email ?? null,
-      contestStatus: contest.status,
+      contestStatus: effective.status,
       isFrozen: true, // force staff/granted-email path only
     })
   ) {
     return { allowed: true, isStaff, policy };
   }
 
-  // Non-staff post-contest path: verify live DOMjudge freeze state (fail-closed)
-  if (!policy.allowPublicAfterEnd && !policy.allowParticipantsAfterEnd) {
+  // Non-staff post-contest path: short-circuit immediately while running/scheduled or frozen
+  // so unauthenticated hits during a live contest never amplify into DB or DOMjudge lookups.
+  const canTryPostEnd =
+    policy.allowPublicAfterEnd ||
+    policy.allowParticipantsAfterEnd ||
+    (isBalloonRunner && policy.allowBalloonRunners);
+  const isPubliclyOver =
+    (effective.status === "ended" || effective.status === "archived") &&
+    !effective.isEffectivelyFrozen;
+  if (!canTryPostEnd || !isPubliclyOver) {
     return { allowed: false, isStaff: false, policy };
   }
 
-  const [effectivelyFrozen, actor] = await Promise.all([
-    isEffectivelyFrozenForPublic(contest),
-    policy.allowParticipantsAfterEnd && !policy.allowPublicAfterEnd
-      ? resolveIcpcApiActor(request, contest.id)
-      : Promise.resolve(null),
-  ]);
+  const actor =
+    policy.allowParticipantsAfterEnd &&
+    !policy.allowPublicAfterEnd &&
+    !(isBalloonRunner && policy.allowBalloonRunners)
+      ? await resolveIcpcApiActor(request, contest.id)
+      : null;
 
   const allowed = canAccessIcpcExport(policy, {
     isAdmin: false,
     isJudge: false,
-    isBalloonRunner: false,
+    isBalloonRunner,
     isParticipant: Boolean(actor?.teamId),
     userEmail: user?.email ?? null,
-    contestStatus: contest.status,
-    isFrozen: effectivelyFrozen,
+    contestStatus: effective.status,
+    isFrozen: false,
   });
 
   return { allowed, isStaff: false, policy };
@@ -117,9 +111,11 @@ export async function loadIcpcExportBundle(
   contest: ContestRow,
   filters: ExportFilterOptions,
 ): Promise<{ ok: true; data: StructuredExportInput } | { ok: false; error: string }> {
-  const [problems, rawTeams] = await Promise.all([
+  const [effective, problems, rawTeams] = await Promise.all([
+    getEffectiveContestState(contest),
     db
       .select({
+        id: icpcProblems.id,
         letter: icpcProblems.letter,
         title: icpcProblems.title,
         domjudgeProblemId: icpcProblems.domjudgeProblemId,
@@ -141,7 +137,8 @@ export async function loadIcpcExportBundle(
       .where(eq(icpcTeams.contestId, contest.id)),
   ]);
 
-  const filteredTeams: ExportTeamInput[] = filterExportTeams(rawTeams, filters).map((t) => ({
+  const filteredRawTeams = filterExportTeams(rawTeams, filters);
+  const filteredTeams: ExportTeamInput[] = filteredRawTeams.map((t) => ({
     id: t.id,
     teamKey: t.domjudgeTeamId ?? t.id,
     name: t.name,
@@ -158,7 +155,7 @@ export async function loadIcpcExportBundle(
 
   const durationMin = Math.max(
     1,
-    Math.round((contest.endsAt.getTime() - contest.startsAt.getTime()) / 60_000),
+    Math.round((effective.endsAtMs - effective.startsAtMs) / 60_000),
   );
 
   let submissions: GhostSubmissionInput[] = [];
@@ -167,53 +164,90 @@ export async function loadIcpcExportBundle(
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId) {
     try {
-      const [djSubs, djJudgements, djBoard] = await Promise.all([
-        dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
-        dj.listJudgementsCached(contest.domjudgeContestId, 10_000),
-        dj.getScoreboardCached(contest.domjudgeContestId, { publicOnly: false, ttlMs: 5_000 }),
-      ]);
-
-      const latest = latestJudgementsBySubmission(djJudgements);
+      // Honor Arena's judging mode (`auto_manual` uses published judge reviews; `auto` uses DOMjudge judgements)
+      const verdicts = new Map<string, string>();
+      const [djSubs] =
+        contest.judgingMode === "auto_manual"
+          ? await Promise.all([
+              dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
+              db
+                .select({
+                  domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+                  verdict: icpcSubmissionReviews.verdict,
+                })
+                .from(icpcSubmissionReviews)
+                .where(eq(icpcSubmissionReviews.contestId, contest.id))
+                .then((rows) => {
+                  for (const r of rows) verdicts.set(r.domjudgeSubmissionId, r.verdict);
+                }),
+            ])
+          : await Promise.all([
+              dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
+              dj.listJudgementsCached(contest.domjudgeContestId, 10_000).then((djJudgements) => {
+                const latest = latestJudgementsBySubmission(djJudgements);
+                for (const [subId, j] of latest) verdicts.set(subId, j.verdict);
+              }),
+            ]);
 
       submissions = djSubs
         .map((sub) => {
           const letter = problemLetterByDjId.get(sub.problem_id);
           const timeSec = parseContestTimeSec(sub.contest_time);
           if (!letter || timeSec === null || !teamByKey.has(sub.team_id)) return null;
-          const j = latest.get(sub.id);
+          // Restrict to Arena's authoritative [startsAtMs, endsAtMs] window (excluding pre-contest & headroom runs)
+          const subTimeMs = Date.parse(sub.time);
+          if (!Number.isFinite(subTimeMs) || subTimeMs < effective.startsAtMs || subTimeMs > effective.endsAtMs) {
+            return null;
+          }
+          const v = verdicts.get(sub.id) ?? null;
           return {
             id: sub.id,
             teamKey: sub.team_id,
             problemLetter: letter,
             timeSec,
-            verdict: j && j.verdict !== "PENDING" ? j.verdict : null,
+            verdict: v && v !== "PENDING" ? v : null,
           };
         })
         .filter((s): s is GhostSubmissionInput => s !== null);
 
-      const eligibleStandings: ExportStandingRow[] = [];
-      const disqualifiedStandings: ExportStandingRow[] = [];
-      for (const r of djBoard.rows) {
-        const team = teamByKey.get(r.team_id);
-        if (!team) continue;
-        const row: ExportStandingRow = {
-          rank: r.rank,
-          teamKey: team.teamKey,
-          teamName: team.name,
-          affiliation: team.affiliation,
-          category: team.category,
-          isDisqualified: team.isDisqualified,
-          solved: r.score.num_solved,
-          penalty: Math.max(0, r.score.total_time + (team.penaltyAdjustmentMin ?? 0)),
-        };
-        if (team.isDisqualified) disqualifiedStandings.push({ ...row, rank: 0 });
-        else eligibleStandings.push(row);
-      }
+      const computedRows = computeContestScoreboard({
+        submissions: djSubs.map((s) => ({
+          id: s.id,
+          teamDjId: s.team_id,
+          problemDjId: s.problem_id,
+          timeIso: s.time,
+        })),
+        verdicts,
+        problems: problems.map((p) => ({
+          id: p.id,
+          letter: p.letter,
+          domjudgeProblemId: p.domjudgeProblemId,
+        })),
+        teams: filteredRawTeams,
+        contestStartsAtMs: effective.startsAtMs,
+        contestEndsAtMs: effective.endsAtMs,
+        freezeCutoffMs: null,
+        publicOnly: false,
+        actorTeamId: null,
+      });
 
-      standings = [
-        ...sortAndRankRows(eligibleStandings),
-        ...disqualifiedStandings.sort((a, b) => a.teamName.localeCompare(b.teamName)),
-      ];
+      const teamById = new Map(filteredTeams.map((t) => [t.id, t]));
+      standings = computedRows
+        .map((r): ExportStandingRow | null => {
+          const team = teamById.get(r.teamId);
+          if (!team) return null;
+          return {
+            rank: r.isDisqualified ? 0 : r.rank,
+            teamKey: team.teamKey,
+            teamName: team.name,
+            affiliation: team.affiliation,
+            category: team.category,
+            isDisqualified: team.isDisqualified,
+            solved: r.solved,
+            penalty: r.penalty,
+          };
+        })
+        .filter((row): row is ExportStandingRow => row !== null);
     } catch (err) {
       console.error("[icpc/export] failed to fetch DOMjudge data:", (err as Error).message);
       return { ok: false, error: "Could not load submissions & standings from DOMjudge." };
@@ -225,10 +259,10 @@ export async function loadIcpcExportBundle(
     data: {
       contestSlug: contest.slug,
       contestTitle: contest.title,
-      status: contest.status,
-      isFrozen: contest.isFrozen,
+      status: effective.status,
+      isFrozen: effective.isEffectivelyFrozen,
       startsAtIso: contest.startsAt.toISOString(),
-      endsAtIso: contest.endsAt.toISOString(),
+      endsAtIso: new Date(effective.endsAtMs).toISOString(),
       durationMin,
       filters,
       problems: problems.map((p) => ({ letter: p.letter, title: p.title })),

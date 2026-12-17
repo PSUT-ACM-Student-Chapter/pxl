@@ -10,6 +10,8 @@ import {
 } from "@/db";
 import {
   blindHourKvKey,
+  computeDomjudgeFreezeBeforeEndMs,
+  DOMJUDGE_DURATION_HEADROOM_MS,
   evaluateBlindHourState,
   parseBlindHourPolicy,
   type BlindHourEvaluation,
@@ -29,13 +31,7 @@ import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey, type IcpcUpsolvingPolicy } from "./icpc-upsolving";
 import { getKv } from "./kv";
 
-/**
- * Extra duration headroom added when creating a DOMjudge contest so mid-contest
- * +15m/+30m Arena extensions and post-contest upsolving always grade cleanly on
- * DOMjudge without being rejected as `too_late`, while Arena's `endsAt` remains
- * the strict authoritative submission and scoring cutoff.
- */
-export const DOMJUDGE_DURATION_HEADROOM_MS = 2 * 3600_000;
+export { computeDomjudgeFreezeBeforeEndMs, DOMJUDGE_DURATION_HEADROOM_MS };
 
 export type ContestControlSlice = Pick<
   typeof icpcContests.$inferSelect,

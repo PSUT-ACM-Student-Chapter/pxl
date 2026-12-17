@@ -424,7 +424,7 @@ export async function claimClarificationAtomic(
   contestId: string,
   clarificationId: string,
   actor: ClarificationJudgeActor,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; newlyClaimed: boolean } | { ok: false; error: string }> {
   const inserted = await db
     .insert(icpcClarificationClaims)
     .values({
@@ -439,7 +439,7 @@ export async function claimClarificationAtomic(
 
   if (inserted.length > 0) {
     invalidateJudgeConsoleCache(contestId);
-    return { ok: true };
+    return { ok: true, newlyClaimed: true };
   }
 
   const [existing] = await db
@@ -463,7 +463,7 @@ export async function claimClarificationAtomic(
     (actor.userId && existing?.claimedBy === actor.userId) ||
     (actor.seatId && existing?.claimedBySeatId === actor.seatId)
   ) {
-    return { ok: true };
+    return { ok: true, newlyClaimed: false };
   }
   const holderName = existing?.userName ?? existing?.claimedByName;
   return {

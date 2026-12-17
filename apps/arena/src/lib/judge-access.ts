@@ -1,6 +1,7 @@
 import "server-only";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, or, type SQL } from "drizzle-orm";
-import { db, icpcContests, icpcJudgeRequests, userRoles, users } from "@/db";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { db, icpcContests, icpcJudgeRequests, icpcStaff, icpcTeamMembers, icpcTeams, userRoles, users } from "@/db";
+import { extractStudentIdFromEmail } from "./form-schema";
 import {
   buildCloudflareAccessGroupPayload,
   type CloudflareAccessGroupShape,
@@ -59,7 +60,14 @@ export function isCloudflareAccessConfigured(): boolean {
  * True when `userId` holds an active, non-expired, non-archived contest DOMjudge grant
  * AND is not currently locked as a competing contestant in any live running ICPC contest.
  */
-export async function hasActiveContestDomjudgeGrant(userId: string, email?: string | null): Promise<boolean> {
+export async function hasActiveContestDomjudgeGrant(
+  userId: string,
+  email?: string | null,
+  loadedUser?: Pick<
+    typeof users.$inferSelect,
+    "id" | "email" | "studentId" | "kind" | "batch" | "isAdmin" | "isDeveloper" | "isCommittee"
+  > | null,
+): Promise<boolean> {
   const now = new Date();
   const [row] = await db
     .select({ id: icpcJudgeRequests.id })
@@ -79,20 +87,39 @@ export async function hasActiveContestDomjudgeGrant(userId: string, email?: stri
   if (!row) return false;
 
   // Prevent a student who judged Contest A earlier in the week from using a contest DOMjudge
-  // grant while actively competing in a running Contest B.
+  // grant while actively competing in a running Contest B (matching by userId, studentId, OR email).
   const { findRunningIcpcParticipantForEmail } = await import("./icpc");
-  const resolvedEmail =
-    email ??
-    (await db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1))[0]?.email ??
+  const userRow =
+    loadedUser ??
+    (
+      await db
+        .select({
+          id: users.id,
+          email: users.email,
+          studentId: users.studentId,
+          kind: users.kind,
+          batch: users.batch,
+          isAdmin: users.isAdmin,
+          isDeveloper: users.isDeveloper,
+          isCommittee: users.isCommittee,
+        })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1)
+    )[0] ??
     null;
-  if (resolvedEmail) {
-    const competingInLiveContest = await findRunningIcpcParticipantForEmail(null, resolvedEmail);
+  const resolvedEmail = email ?? userRow?.email ?? null;
+  if (userRow || resolvedEmail) {
+    const competingInLiveContest = await findRunningIcpcParticipantForEmail(
+      userRow as Parameters<typeof findRunningIcpcParticipantForEmail>[0],
+      resolvedEmail,
+    );
     if (competingInLiveContest) return false;
   }
   return true;
 }
 
-/** Return distinct user IDs currently holding active contest-scoped DOMjudge grants. */
+/** Return distinct user IDs currently holding active contest-scoped DOMjudge grants (excluding live competitors). */
 async function listContestDomjudgeGrantUserIds(): Promise<string[]> {
   const now = new Date();
   const rows = await db
@@ -109,7 +136,113 @@ async function listContestDomjudgeGrantUserIds(): Promise<string[]> {
         ne(icpcContests.status, "archived"),
       ),
     );
-  return [...new Set(rows.map((r) => r.userId).filter((id): id is string => Boolean(id)))];
+  const candidateIds = [...new Set(rows.map((r) => r.userId).filter((id): id is string => Boolean(id)))];
+  if (candidateIds.length === 0) return [];
+
+  const { isIcpcContestPriorityActive } = await import("./icpc");
+  if (!(await isIcpcContestPriorityActive())) return candidateIds;
+
+  const [candidateUsers, snapshot] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        email: users.email,
+        studentId: users.studentId,
+        isAdmin: users.isAdmin,
+        isDeveloper: users.isDeveloper,
+        isCommittee: users.isCommittee,
+      })
+      .from(users)
+      .where(inArray(users.id, candidateIds)),
+    getPolicySnapshot(),
+  ]);
+  if (candidateUsers.length === 0) return [];
+
+  const bootstrapSet = new Set(bootstrapAdminEmails());
+  const globalManageSlugs = new Set(
+    snapshot.roles
+      .filter((r) => r.isSuper || r.capabilities.includes("*") || r.capabilities.includes("icpc.manage"))
+      .map((r) => r.slug),
+  );
+  const assignedRoles = await rolesForUsers(candidateUsers.map((u) => u.id));
+
+  const nonAdminCandidates = candidateUsers.filter((u) => {
+    if (u.isAdmin) return false;
+    if (bootstrapSet.has(u.email.trim().toLowerCase())) return false;
+    const slugs = new Set(assignedRoles.get(u.id) ?? []);
+    if (u.isDeveloper) slugs.add("developer");
+    if (u.isCommittee) slugs.add("committee");
+    for (const s of slugs) {
+      if (globalManageSlugs.has(s)) return false;
+    }
+    return true;
+  });
+  if (nonAdminCandidates.length === 0) return candidateIds;
+
+  const candidateEmails = nonAdminCandidates
+    .map((u) => u.email.trim().toLowerCase())
+    .filter(Boolean);
+  const candidateStudentIds = [
+    ...new Set(
+      nonAdminCandidates
+        .map((u) => extractStudentIdFromEmail(u.email) ?? u.studentId?.trim() ?? null)
+        .filter((s): s is string => Boolean(s)),
+    ),
+  ];
+  const nonAdminIds = nonAdminCandidates.map((u) => u.id);
+
+  const memberMatchPredicates: SQL[] = [inArray(icpcTeamMembers.userId, nonAdminIds)];
+  if (candidateStudentIds.length > 0) {
+    memberMatchPredicates.push(inArray(icpcTeamMembers.studentId, candidateStudentIds));
+  }
+  if (candidateEmails.length > 0) {
+    memberMatchPredicates.push(inArray(sql`lower(${icpcTeamMembers.email})`, candidateEmails));
+  }
+
+  const runningContestFilter = and(
+    or(
+      eq(icpcContests.status, "running"),
+      and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, now)),
+    ),
+    gt(icpcContests.endsAt, now),
+  );
+
+  const [competingRows, staffRows] = await Promise.all([
+    db
+      .select({
+        contestId: icpcContests.id,
+        memberUserId: icpcTeamMembers.userId,
+        memberStudentId: icpcTeamMembers.studentId,
+        memberEmail: icpcTeamMembers.email,
+      })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(runningContestFilter, or(...memberMatchPredicates))),
+    db
+      .select({ contestId: icpcStaff.contestId, userId: icpcStaff.userId })
+      .from(icpcStaff)
+      .where(inArray(icpcStaff.userId, nonAdminIds)),
+  ]);
+
+  const staffByContestUser = new Set(staffRows.map((s) => `${s.contestId}:${s.userId}`));
+  const excludedUserIds = new Set<string>();
+  for (const u of nonAdminCandidates) {
+    const uEmail = u.email.trim().toLowerCase();
+    const uSid = extractStudentIdFromEmail(u.email) ?? u.studentId?.trim() ?? null;
+    for (const r of competingRows) {
+      const matched =
+        r.memberUserId === u.id ||
+        (uSid !== null && r.memberStudentId === uSid) ||
+        (uEmail.length > 0 && r.memberEmail?.trim().toLowerCase() === uEmail);
+      if (matched && !staffByContestUser.has(`${r.contestId}:${u.id}`)) {
+        excludedUserIds.add(u.id);
+        break;
+      }
+    }
+  }
+
+  return candidateIds.filter((id) => !excludedUserIds.has(id));
 }
 
 // ---------------------------------------------------------------------------
@@ -142,6 +275,9 @@ export async function verifyAuthorizedJudgeUser(
     .select({
       id: users.id,
       email: users.email,
+      studentId: users.studentId,
+      kind: users.kind,
+      batch: users.batch,
       cfHandle: users.cfHandle,
       banned: users.banned,
       sessionVersion: users.sessionVersion,
@@ -173,7 +309,7 @@ export async function verifyAuthorizedJudgeUser(
     }
 
     if (!allowed) {
-      allowed = await hasActiveContestDomjudgeGrant(user.id, email);
+      allowed = await hasActiveContestDomjudgeGrant(user.id, email, user);
     }
 
     if (allowed) {

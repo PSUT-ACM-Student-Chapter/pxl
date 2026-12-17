@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  computeDomjudgeFreezeBeforeEndMs,
   DEFAULT_BLIND_HOUR_POLICY,
+  DOMJUDGE_DURATION_HEADROOM_MS,
   evaluateBlindHourState,
   parseBlindHourPolicy,
 } from "./icpc-blind-hour";
@@ -87,5 +89,24 @@ describe("icpc-blind-hour", () => {
     );
     assert.equal(parsed.requireUnfreezeApproval, false);
     assert.equal(parsed.unfreezeApprovedAt, "2026-12-12T15:00:00.000Z");
+  });
+
+  it("aligns DOMjudge freeze duration across DOMJUDGE_DURATION_HEADROOM_MS and caps below total duration", () => {
+    const startsAt = new Date("2026-12-12T10:00:00.000Z");
+    const endsAt = new Date("2026-12-12T15:00:00.000Z"); // 5h contest
+    assert.equal(computeDomjudgeFreezeBeforeEndMs(startsAt, endsAt, 0), 0);
+    assert.equal(
+      computeDomjudgeFreezeBeforeEndMs(startsAt, endsAt, 60),
+      60 * 60_000 + DOMJUDGE_DURATION_HEADROOM_MS,
+    );
+    // Freeze exceeding contest length is capped strictly below DOMjudge total duration
+    const djDurationMs = endsAt.getTime() - startsAt.getTime() + DOMJUDGE_DURATION_HEADROOM_MS;
+    assert.equal(
+      computeDomjudgeFreezeBeforeEndMs(startsAt, endsAt, 999),
+      djDurationMs - 60_000,
+    );
+    // Non-finite inputs fail safely to 0
+    assert.equal(computeDomjudgeFreezeBeforeEndMs(startsAt, endsAt, Number.NaN), 0);
+    assert.equal(computeDomjudgeFreezeBeforeEndMs(new Date("invalid"), endsAt, 60), 0);
   });
 });

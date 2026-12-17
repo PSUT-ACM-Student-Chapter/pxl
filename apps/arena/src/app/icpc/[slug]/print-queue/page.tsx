@@ -26,7 +26,7 @@ export default async function IcpcPrintQueuePage({
 
   const [canAdminStudio, canOverride] = await Promise.all([
     hasAnyIcpcPermission(user, ["icpc.manage"], contest.id),
-    hasAnyIcpcPermission(user, ["icpc.manage", "icpc.balloons.manage"], contest.id),
+    hasAnyIcpcPermission(user, ["icpc.manage", "icpc.judge", "icpc.balloons.manage"], contest.id),
   ]);
 
   return (

@@ -15,6 +15,7 @@ import {
   generateJudgeRoomCode,
   generatePairingCode,
   getJudgeJoinClientIp,
+  getTrustedClientIp,
   hashClientToken,
   hashJudgeInvitePasscode,
   isJudgeInviteActive,
@@ -350,5 +351,24 @@ describe("icpc-judge-invite", () => {
       "https://arena.psutacm.com/c/PSUT26/judge",
     );
     assert.equal(buildJudgeHubUrl("https://arena.psutacm.com/"), "https://arena.psutacm.com/j");
+  });
+
+  it("extracts trusted client IP without trusting spoofed leftmost X-Forwarded-For", () => {
+    assert.equal(getTrustedClientIp, getJudgeJoinClientIp);
+    assert.equal(
+      getTrustedClientIp(
+        new Headers({
+          "cf-connecting-ip": "198.51.100.7",
+          "x-real-ip": "192.0.2.1",
+          "x-forwarded-for": "1.2.3.4, 203.0.113.9",
+        }),
+      ),
+      "198.51.100.7",
+    );
+    assert.equal(
+      getTrustedClientIp(new Headers({ "x-forwarded-for": "1.2.3.4, 203.0.113.9" })),
+      "203.0.113.9",
+    );
+    assert.equal(getTrustedClientIp(new Headers()), "unknown");
   });
 });

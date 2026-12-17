@@ -12,47 +12,66 @@ import {
   setIcpcTeamSessionCookie,
   verifyPasscode,
 } from "@/lib/icpc";
+import { getTrustedClientIp } from "@/lib/icpc-judge-invite-core";
 
 export type LabLoginState = { error?: string };
 
-// Sliding-window rate limiters: max 15 attempts/5m per (contest, ip, username) and 60/5m per (contest, ip).
+// Sliding-window rate limiters (separate bounded Maps so random-username spraying cannot evict IP buckets):
+// - 60 attempts/5m per (contest, ip)
+// - 15 attempts/5m per (contest, ip, username)
 const LOGIN_WINDOW_MS = 5 * 60_000;
 const MAX_USER_ATTEMPTS = 15;
 const MAX_IP_ATTEMPTS = 60;
-const MAX_TRACKED_KEYS = 2000;
-const loginAttempts = new Map<string, number[]>();
+const MAX_IP_KEYS = 2000;
+const MAX_USER_KEYS = 4000;
+
+function getGlobalAttemptsMap(key: string): Map<string, number[]> {
+  const g = globalThis as Record<string, unknown>;
+  let map = g[key] as Map<string, number[]> | undefined;
+  if (!map) {
+    map = new Map<string, number[]>();
+    g[key] = map;
+  }
+  return map;
+}
+
+const ipAttempts = getGlobalAttemptsMap("__pxlIcpcTeamLoginIpAttempts__");
+const userAttempts = getGlobalAttemptsMap("__pxlIcpcTeamLoginUserAttempts__");
 // Constant dummy scrypt hash so unknown usernames take the same verification time.
 const DUMMY_HASH =
   "00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000";
 
-function checkAndRecordAttempt(key: string, maxAttempts: number): boolean {
+function checkAndRecordAttempt(
+  store: Map<string, number[]>,
+  key: string,
+  maxAttempts: number,
+  maxTrackedKeys: number,
+): boolean {
   const now = Date.now();
   const cutoff = now - LOGIN_WINDOW_MS;
-  const recent = (loginAttempts.get(key) ?? []).filter((t) => t > cutoff);
+  const recent = (store.get(key) ?? []).filter((t) => t > cutoff);
   if (recent.length >= maxAttempts) {
-    loginAttempts.set(key, recent);
+    store.set(key, recent);
     return false;
   }
   recent.push(now);
-  loginAttempts.delete(key);
-  loginAttempts.set(key, recent);
-  if (loginAttempts.size > MAX_TRACKED_KEYS) {
-    for (const [k, ts] of loginAttempts) {
-      if (ts.every((t) => t <= cutoff)) loginAttempts.delete(k);
+  store.delete(key);
+  store.set(key, recent);
+  if (store.size > maxTrackedKeys) {
+    for (const [k, ts] of store) {
+      if (ts.every((t) => t <= cutoff)) store.delete(k);
     }
-    while (loginAttempts.size > MAX_TRACKED_KEYS) {
-      const oldest = loginAttempts.keys().next().value;
+    while (store.size > maxTrackedKeys) {
+      const oldest = store.keys().next().value;
       if (oldest === undefined) break;
-      loginAttempts.delete(oldest);
+      store.delete(oldest);
     }
   }
   return true;
 }
 
 async function clientIpKey(): Promise<string> {
-  const h = await headers();
-  const xff = h.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return xff || h.get("x-real-ip")?.trim() || "unknown";
+  return getTrustedClientIp(await headers());
 }
 
 export async function teamPasscodeLoginAction(
@@ -70,11 +89,13 @@ export async function teamPasscodeLoginAction(
   }
 
   const ip = await clientIpKey();
-  if (!checkAndRecordAttempt(`ip:${contest.id}:${ip}`, MAX_IP_ATTEMPTS)) {
+  const ipKey = `ip:${contest.id}:${ip}`;
+  // Enforce IP limit FIRST before recording any per-username bucket.
+  if (!checkAndRecordAttempt(ipAttempts, ipKey, MAX_IP_ATTEMPTS, MAX_IP_KEYS)) {
     return { error: "Too many login attempts from this computer. Please wait a few minutes and try again." };
   }
   const userKey = `u:${contest.id}:${ip}:${username}`;
-  if (!checkAndRecordAttempt(userKey, MAX_USER_ATTEMPTS)) {
+  if (!checkAndRecordAttempt(userAttempts, userKey, MAX_USER_ATTEMPTS, MAX_USER_KEYS)) {
     return { error: "Too many login attempts for this team. Please wait a few minutes and try again." };
   }
 
@@ -89,7 +110,13 @@ export async function teamPasscodeLoginAction(
     return { error: "Invalid username or passcode. Check your desk sheet and try again." };
   }
 
-  loginAttempts.delete(userKey);
+  // Successful logins do not count toward the campus-NAT IP brute-force budget.
+  userAttempts.delete(userKey);
+  const ipHits = ipAttempts.get(ipKey);
+  if (ipHits && ipHits.length > 0) {
+    ipHits.pop();
+    if (ipHits.length === 0) ipAttempts.delete(ipKey);
+  }
   await setIcpcTeamSessionCookie(contest.id, team.id);
   redirect(`/icpc/${contest.slug}`);
 }
