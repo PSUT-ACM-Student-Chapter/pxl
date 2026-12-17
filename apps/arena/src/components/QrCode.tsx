@@ -24,7 +24,7 @@ export function QrCode({
   return (
     <div
       className={`inline-flex shrink-0 items-center justify-center bg-white ${className}`}
-      style={{ width: size, height: size }}
+      style={{ width: size, maxWidth: "100%", aspectRatio: "1 / 1" }}
     >
       <svg
         role="img"

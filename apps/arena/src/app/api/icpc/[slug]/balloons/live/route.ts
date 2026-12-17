@@ -1,6 +1,11 @@
 import { currentUser } from "@/lib/auth";
-import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
+import {
+  getCachedRunnerInviteConfig,
+  getIcpcBalloonPermissions,
+  getIcpcContestBySlug,
+} from "@/lib/icpc";
 import { getBalloonQueuePageData, syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
+import { prepareRunnerInviteForViewer } from "@/lib/icpc-runner-invite";
 
 export async function GET(
   _request: Request,
@@ -17,22 +22,38 @@ export async function GET(
     return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
-  const allowed = await hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id);
-  if (!allowed) {
+  const { canRun, canManageBalloons, canManageQr } = await getIcpcBalloonPermissions(
+    user,
+    contest.id,
+  );
+  if (!canRun && !canManageBalloons) {
     return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
   const syncRes = await syncBalloonsFromDomjudge(contest.id).catch(() => ({ added: 0, heldForFreeze: false }));
-  const data = await getBalloonQueuePageData(contest.id);
+  const [data, rawRunnerInviteConfig] = await Promise.all([
+    getBalloonQueuePageData(contest.id),
+    getCachedRunnerInviteConfig(contest.id),
+  ]);
+  const serverNowMs = Date.now();
+  const { runnerInvite, runnerShareRef } = prepareRunnerInviteForViewer(
+    contest.id,
+    rawRunnerInviteConfig,
+    user.id,
+    { canManage: canManageQr, canRun },
+    serverNowMs,
+  );
 
   return Response.json(
     {
       ok: true,
-      serverNowMs: Date.now(),
+      serverNowMs,
       heldForFreeze: Boolean(syncRes.heldForFreeze),
       balloons: data.balloons,
       pendingPrintCount: data.pendingPrintCount,
       pendingPrintsByLab: data.pendingPrintsByLab,
+      runnerInvite,
+      runnerShareRef,
     },
     { headers: { "Cache-Control": "no-store" } },
   );

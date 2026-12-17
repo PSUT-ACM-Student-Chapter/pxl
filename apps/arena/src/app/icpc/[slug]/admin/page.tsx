@@ -15,7 +15,11 @@ import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
 import { getEffectiveContestState, listContestAuditLog } from "@/lib/icpc-control-plane";
 import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
-import { parseRunnerInviteConfig, runnerInviteKvKey } from "@/lib/icpc-runner-invite";
+import {
+  parseRunnerInviteConfig,
+  prepareRunnerInviteForViewer,
+  runnerInviteKvKey,
+} from "@/lib/icpc-runner-invite";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
 import { getContestLockdown } from "@/lib/contest-lockdown";
@@ -313,6 +317,14 @@ export default async function IcpcAdminStudioPage({
           : "overview");
 
   const origin = (await baseUrl()).replace(/\/+$/, "");
+  const { runnerInvite: initialRunnerInvite, runnerShareRef: initialRunnerShareRef } =
+    prepareRunnerInviteForViewer(
+      contest.id,
+      parseRunnerInviteConfig(rawRunnerInvite),
+      user.id,
+      { canManage: true, canRun: false },
+      serverNowMs,
+    );
 
   return (
     <AdminContestStudio
@@ -407,7 +419,8 @@ export default async function IcpcAdminStudioPage({
       initialExportPolicy={exportPolicy}
       initialStaff={staffWithPush}
       initialRolePolicy={rolePolicy}
-      initialRunnerInvite={parseRunnerInviteConfig(rawRunnerInvite)}
+      initialRunnerInvite={initialRunnerInvite}
+      initialRunnerShareRef={initialRunnerShareRef}
       baseUrl={origin}
       globalPolicyRoles={globalPolicyRoles}
       canGlobalManage={canGlobalManage}

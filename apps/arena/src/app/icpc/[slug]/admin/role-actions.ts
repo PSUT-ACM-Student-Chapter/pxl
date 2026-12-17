@@ -1,13 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, asc, count, eq, ilike, isNull, or } from "drizzle-orm";
+import { and, asc, count, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcStaff, pushSubscriptions, users } from "@/db";
+import { db, icpcStaff, kv, pushSubscriptions, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import {
+  getIcpcBalloonPermissions,
   getIcpcContestBySlug,
-  hasAnyIcpcPermission,
   hasIcpcPermission,
   invalidateIcpcCache,
   saveIcpcRolePolicy,
@@ -15,12 +15,12 @@ import {
 } from "@/lib/icpc";
 import { logIcpcAudit } from "@/lib/icpc-control-plane";
 import {
-  generateRunnerInviteCode,
+  applyRunnerInviteMutation,
   parseRunnerInviteConfig,
+  prepareRunnerInviteForViewer,
   runnerInviteKvKey,
   type IcpcRunnerInviteConfig,
 } from "@/lib/icpc-runner-invite";
-import { getKv, setKv } from "@/lib/kv";
 import {
   ICPC_NOTIFICATION_EVENTS,
   ICPC_ROLE_META,
@@ -318,79 +318,103 @@ export async function sendIcpcTestNotificationAction(
   };
 }
 
-const runnerInviteActionSchema = z.enum(["enable", "rotate", "disable"]);
+const runnerQrShareModeSchema = z.enum(["managers_only", "runners_share", "runners_create"]);
+const runnerInviteMutationSchema = z.object({
+  action: z.enum(["enable", "rotate", "disable", "update_policy"]),
+  runnerAccess: runnerQrShareModeSchema.optional(),
+  expiresInMinutes: z.number().int().min(15).max(1440).nullable().optional(),
+});
+
+export type UpsertRunnerInviteInput = z.infer<typeof runnerInviteMutationSchema>;
 
 export async function upsertRunnerInviteAction(
   slug: string,
-  action: "enable" | "rotate" | "disable",
-): Promise<ActionResult<IcpcRunnerInviteConfig>> {
+  input: UpsertRunnerInviteInput,
+): Promise<
+  ActionResult<{
+    config: IcpcRunnerInviteConfig | null;
+    shareRefToken: string | null;
+    serverNowMs: number;
+  }>
+> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  const allowed = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.balloons.manage"], contest.id);
-  if (!allowed) return { ok: false, error: "Permission denied." };
 
-  const parsedAction = runnerInviteActionSchema.safeParse(action);
-  if (!parsedAction.success) return { ok: false, error: "Invalid runner invite action." };
-  const safeAction = parsedAction.data;
+  const { canManageQr: canManage, canRun } = await getIcpcBalloonPermissions(user, contest.id);
+  if (!canManage && !canRun) return { ok: false, error: "Permission denied." };
 
-  if (contest.status === "archived" && safeAction !== "disable") {
-    return { ok: false, error: "Cannot enable runner QR invites on an archived contest." };
-  }
+  const parsed = runnerInviteMutationSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid runner invite request." };
 
   const key = runnerInviteKvKey(contest.id);
-  const existing = parseRunnerInviteConfig(await getKv(key));
+  const nowMs = Date.now();
 
-  const next: IcpcRunnerInviteConfig =
-    safeAction === "disable"
-      ? {
-          code: existing?.code ?? generateRunnerInviteCode(),
-          enabled: false,
-          createdAt: existing?.createdAt ?? new Date().toISOString(),
-          createdBy: existing?.createdBy ?? user.id,
-        }
-      : safeAction === "rotate"
-        ? {
-            code: generateRunnerInviteCode(),
-            enabled: true,
-            createdAt: new Date().toISOString(),
-            createdBy: user.id,
-          }
-        : {
-            code: existing?.code ?? generateRunnerInviteCode(),
-            enabled: true,
-            createdAt: existing?.createdAt ?? new Date().toISOString(),
-            createdBy: existing?.createdBy ?? user.id,
-          };
+  const txResult = await db.transaction(async (tx) => {
+    // Serialize concurrent runner-QR mutations per contest so a runner's in-flight
+    // rotate/enable can never overwrite an organizer's simultaneous disable/lockdown.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(73420, hashtext(${contest.id}))`);
 
-  await setKv(key, JSON.stringify(next));
+    const [row] = await tx.select({ value: kv.value }).from(kv).where(eq(kv.key, key));
+    const existing = parseRunnerInviteConfig(row?.value ?? null);
 
-  await logIcpcAudit(db, {
-    contestId: contest.id,
-    actorUserId: user.id,
-    actorName: user.name || user.email,
-    action: "role_policy_update",
-    targetType: "contest",
-    targetId: contest.id,
-    summary:
-      safeAction === "disable"
-        ? "Disabled volunteer Balloon Runner QR invite link."
-        : safeAction === "rotate"
-          ? "Rotated volunteer Balloon Runner QR invite link."
-          : "Enabled volunteer Balloon Runner QR invite link.",
-    details: { runnerInviteAction: safeAction, enabled: next.enabled },
+    const transition = applyRunnerInviteMutation({
+      existing,
+      input: parsed.data,
+      actorUserId: user.id,
+      canManage,
+      canRun,
+      contestStatus: contest.status,
+      nowMs,
+    });
+    if (!transition.ok) {
+      return transition;
+    }
+
+    const { next, message, auditSummary } = transition;
+    const serialized = JSON.stringify(next);
+    await tx
+      .insert(kv)
+      .values({ key, value: serialized })
+      .onConflictDoUpdate({ target: kv.key, set: { value: serialized, updatedAt: new Date(nowMs) } });
+
+    await logIcpcAudit(tx, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name || user.email,
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: auditSummary,
+      details: {
+        runnerInviteAction: parsed.data.action,
+        enabled: next.enabled,
+        runnerAccess: next.runnerAccess,
+        expiresAt: next.expiresAt,
+        actorWasManager: canManage,
+      },
+    });
+
+    return { ok: true as const, next, message };
   });
 
+  if (!txResult.ok) {
+    return { ok: false, error: txResult.error };
+  }
+
   revalidateContestRolePaths(contest.slug);
+  const { runnerInvite: config, runnerShareRef: shareRefToken } = prepareRunnerInviteForViewer(
+    contest.id,
+    txResult.next,
+    user.id,
+    { canManage, canRun },
+    nowMs,
+  );
+
   return {
     ok: true,
-    message:
-      safeAction === "disable"
-        ? "Volunteer runner QR disabled."
-        : safeAction === "rotate"
-          ? "Generated a fresh QR code — previous QR links are now invalid."
-          : "Volunteer runner QR is now active.",
-    data: next,
+    message: txResult.message,
+    data: { config, shareRefToken, serverNowMs: nowMs },
   };
 }
 

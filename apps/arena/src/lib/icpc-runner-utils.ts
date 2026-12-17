@@ -1,4 +1,5 @@
-// Pure helpers for Balloon Runner wait urgency, desk QR matching, and batch claiming.
+// Pure helpers for Balloon Runner wait urgency, desk QR matching, batch claiming,
+// and admin-configurable Runner QR sharing permissions.
 
 export type WaitUrgency = {
   minutes: number;
@@ -113,25 +114,175 @@ export function buildDeskQrUrl(baseUrl: string, slug: string, teamId: string, la
   return `${cleanBase}/icpc/${encodeURIComponent(slug)}/balloons?${params.toString()}`;
 }
 
+/**
+ * Admin-configurable permission level for regular Balloon Runners (`icpc.balloons.run`):
+ * - `managers_only`: Only Admins & Balloon Managers can see, generate, rotate, or disable the QR.
+ * - `runners_share`: Regular runners can display & copy the currently active QR (read-only) to onboard others.
+ * - `runners_create`: Regular runners can also create/enable, rotate, or turn off the QR themselves.
+ */
+export type RunnerQrShareMode = "managers_only" | "runners_share" | "runners_create";
+
 export type IcpcRunnerInviteConfig = {
   code: string;
   enabled: boolean;
   createdAt: string;
   createdBy: string | null;
+  runnerAccess: RunnerQrShareMode;
+  expiresAt: string | null;
 };
 
-export function buildRunnerJoinPath(slug: string, code: string, lab?: string | null): string {
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** True when a runner QR invite is enabled, has a valid code, and has not expired. */
+export function isRunnerInviteActive(
+  config: IcpcRunnerInviteConfig | null | undefined,
+  nowMs: number,
+): boolean {
+  if (!config || !config.enabled || !config.code || config.code.trim().length < 12) return false;
+  if (!config.expiresAt) return true;
+  if (!Number.isFinite(nowMs)) return false;
+  const expMs = Date.parse(config.expiresAt);
+  if (!Number.isFinite(expMs)) return false;
+  return expMs > nowMs;
+}
+
+/** Pure human-readable expiry countdown label safe for React 19 render. */
+export function formatRunnerInviteExpiry(expiresAt: string | null | undefined, nowMs: number): string | null {
+  if (!expiresAt || !Number.isFinite(nowMs)) return null;
+  const expMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expMs)) return null;
+  const remainingMs = expMs - nowMs;
+  if (remainingMs <= 0) return "Expired";
+  if (remainingMs < 60_000) return "<1m left";
+  const mins = Math.ceil(remainingMs / 60_000);
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? `${hrs}h ${rem}m left` : `${hrs}h left`;
+  }
+  return `${mins}m left`;
+}
+
+/** Compute what QR actions the current viewer is permitted to perform. */
+export function getRunnerQrCapabilities(
+  config: IcpcRunnerInviteConfig | null | undefined,
+  perms: { canManage: boolean; canRun: boolean },
+  nowMs: number,
+): {
+  active: boolean;
+  canViewCard: boolean;
+  canCreateOrRotate: boolean;
+  canDisable: boolean;
+  canConfigurePolicy: boolean;
+  isReadOnlyShare: boolean;
+} {
+  const active = isRunnerInviteActive(config, nowMs);
+  if (perms.canManage) {
+    return {
+      active,
+      canViewCard: true,
+      canCreateOrRotate: true,
+      canDisable: true,
+      canConfigurePolicy: true,
+      isReadOnlyShare: false,
+    };
+  }
+  if (!perms.canRun || !config) {
+    return {
+      active: false,
+      canViewCard: false,
+      canCreateOrRotate: false,
+      canDisable: false,
+      canConfigurePolicy: false,
+      isReadOnlyShare: false,
+    };
+  }
+  if (config.runnerAccess === "runners_create") {
+    return {
+      active,
+      canViewCard: true,
+      canCreateOrRotate: true,
+      canDisable: true,
+      canConfigurePolicy: false,
+      isReadOnlyShare: false,
+    };
+  }
+  if (config.runnerAccess === "runners_share" && active) {
+    return {
+      active: true,
+      canViewCard: true,
+      canCreateOrRotate: false,
+      canDisable: false,
+      canConfigurePolicy: false,
+      isReadOnlyShare: true,
+    };
+  }
+  return {
+    active: false,
+    canViewCard: false,
+    canCreateOrRotate: false,
+    canDisable: false,
+    canConfigurePolicy: false,
+    isReadOnlyShare: false,
+  };
+}
+
+/**
+ * Strip secret invite codes before sending config to non-manager runners.
+ * Managers always receive the full config; regular runners only receive `code`
+ * when active and permitted by `runnerAccess`.
+ */
+export function sanitizeRunnerInviteForViewer(
+  config: IcpcRunnerInviteConfig | null | undefined,
+  perms: { canManage: boolean; canRun: boolean },
+  nowMs: number,
+): IcpcRunnerInviteConfig | null {
+  if (!config) return null;
+  if (perms.canManage) return config;
+  if (!perms.canRun) return null;
+
+  const active = isRunnerInviteActive(config, nowMs);
+  if (config.runnerAccess === "runners_create") {
+    return active
+      ? config
+      : {
+          ...config,
+          code: "",
+          enabled: false,
+        };
+  }
+  if (config.runnerAccess === "runners_share" && active) {
+    return config;
+  }
+  return null;
+}
+
+export function buildRunnerJoinPath(
+  slug: string,
+  code: string,
+  lab?: string | null,
+  shareRefToken?: string | null,
+): string {
   const params = new URLSearchParams();
   params.set("code", code);
   const cleanLab = lab?.trim();
   if (cleanLab && cleanLab !== "ALL") {
     params.set("lab", cleanLab);
   }
+  const cleanRef = shareRefToken?.trim();
+  if (cleanRef) {
+    params.set("ref", cleanRef);
+  }
   return `/icpc/${encodeURIComponent(slug)}/join-runner?${params.toString()}`;
 }
 
-export function buildRunnerJoinUrl(baseUrl: string, slug: string, code: string, lab?: string | null): string {
+export function buildRunnerJoinUrl(
+  baseUrl: string,
+  slug: string,
+  code: string,
+  lab?: string | null,
+  shareRefToken?: string | null,
+): string {
   const cleanBase = baseUrl.replace(/\/+$/, "");
-  return `${cleanBase}${buildRunnerJoinPath(slug, code, lab)}`;
+  return `${cleanBase}${buildRunnerJoinPath(slug, code, lab, shareRefToken)}`;
 }
-
