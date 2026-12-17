@@ -25,6 +25,8 @@ import {
   computeSampleCheckKey,
   evaluateSampleRunResult,
   formatSampleVerdictLabel,
+  hasOutputMismatch,
+  isOutputMismatchOnly,
   type SampleCheckSummary,
 } from "@/lib/icpc-sample-gate";
 import { renderStatementLatexToHtml, type IcpcProblemStatement } from "@/lib/icpc-statement";
@@ -1722,56 +1724,99 @@ export function IcpcCockpit({
       )}
 
       {/* Pre-Submit Sample Gate Paused Banner (soft-gate with explicit Submit Anyway override) */}
-      {activeSampleGatePaused && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-signal bg-signal/15 px-3 py-2 font-mono text-xs text-ink"
-        >
-          <span className="font-bold text-signal">
-            {activeSampleGatePaused.summary.compileError
-              ? `⚠ Compilation failed on Problem ${activeSampleGatePaused.problemLetter} — submission paused.`
-              : activeSampleGatePaused.summary.status === "error"
-                ? `⚠ Sample runner error on Problem ${activeSampleGatePaused.problemLetter}: ${activeSampleGatePaused.summary.errorMessage ?? "runner unavailable"} — submission paused.`
-                : `⚠ Sample check failed on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} passed) — submission paused to save you a +20 min penalty.`}
-          </span>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setProblemPaneOpen(true);
-                setProblemPaneTab("samples");
-              }}
-              className="border-2 border-line bg-surface px-2.5 py-1 font-bold text-ink hover:border-acm"
-            >
-              View Samples
-            </button>
-            <button
-              type="button"
-              disabled={!canSubmitNow || blockedByAc || testingSamples || submitting || cooldownRemSec > 0}
-              onClick={() => void handleSubmit()}
-              className="border-2 border-line bg-phosphor px-2.5 py-1 font-bold text-navy hover:brightness-105 disabled:opacity-50"
-            >
-              {testingSamples ? "⟳ Testing…" : "⟳ Re-test & Submit"}
-            </button>
-            <button
-              type="button"
-              disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
-              onClick={() => void handleSubmit({ skipSampleGate: true })}
-              title="Use this for special-judge / multiple-answer problems or if the IDE runner is unavailable"
-              className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
-            >
-              Submit {activeSampleGatePaused.problemLetter} Anyway
-            </button>
-            <button
-              type="button"
-              onClick={() => setSampleGatePaused(null)}
-              className="underline text-ink/70 hover:text-ink"
-            >
-              dismiss
-            </button>
+      {activeSampleGatePaused && (() => {
+        const mismatchOnly = isOutputMismatchOnly(activeSampleGatePaused.summary);
+        const anyMismatch = hasOutputMismatch(activeSampleGatePaused.summary);
+        const isRunnerErr = activeSampleGatePaused.summary.status === "error";
+        const useWarmTone = mismatchOnly || isRunnerErr;
+        return (
+          <div
+            role="alert"
+            className={`flex flex-wrap items-center justify-between gap-2.5 border-b-2 px-3 py-2.5 font-mono text-xs text-ink ${
+              useWarmTone ? "border-amber bg-amber/15" : "border-signal bg-signal/15"
+            }`}
+          >
+            <div className="min-w-48 flex-1 space-y-0.5">
+              <p className={`font-bold ${useWarmTone ? "text-ink" : "text-signal"}`}>
+                {activeSampleGatePaused.summary.compileError
+                  ? `⚠ Compilation failed on Problem ${activeSampleGatePaused.problemLetter} — submission paused.`
+                  : isRunnerErr
+                    ? `⚠ Sample runner error on Problem ${activeSampleGatePaused.problemLetter}: ${activeSampleGatePaused.summary.errorMessage ?? "runner unavailable"} — submission paused.`
+                    : mismatchOnly
+                      ? `⚠ Sample output doesn't match on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} matched).`
+                      : `⚠ Sample check failed on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} passed) — submission paused to save you a +20 min penalty.`}
+              </p>
+              {mismatchOnly ? (
+                <p className="text-[11px] leading-snug text-ink/85">
+                  Does this question have <strong>multiple valid answers</strong> (custom checker / any valid order)? Would you like to submit anyway?
+                </p>
+              ) : anyMismatch ? (
+                <p className="text-[11px] leading-snug text-ink/80">
+                  Some samples differed in output while another had a runtime/time error — check Samples before submitting anyway.
+                </p>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {mismatchOnly && (
+                <button
+                  type="button"
+                  disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
+                  onClick={() => void handleSubmit({ skipSampleGate: true })}
+                  className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {submitting
+                    ? "Submitting…"
+                    : cooldownRemSec > 0
+                      ? `Wait ${cooldownRemSec}s`
+                      : `Yes, Submit ${activeSampleGatePaused.problemLetter} Anyway`}
+                </button>
+              )}
+              {!(problemPaneOpen && problemPaneTab === "samples") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProblemPaneOpen(true);
+                    setProblemPaneTab("samples");
+                  }}
+                  className="border-2 border-line bg-surface px-2.5 py-1 font-bold text-ink hover:border-acm"
+                >
+                  View Samples
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!canSubmitNow || blockedByAc || testingSamples || submitting || cooldownRemSec > 0}
+                onClick={() => void handleSubmit()}
+                className="border-2 border-line bg-phosphor px-2.5 py-1 font-bold text-navy hover:brightness-105 disabled:opacity-50"
+              >
+                {testingSamples ? "⟳ Testing…" : "⟳ Re-test & Submit"}
+              </button>
+              {!mismatchOnly && (
+                <button
+                  type="button"
+                  disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
+                  onClick={() => void handleSubmit({ skipSampleGate: true })}
+                  title="Use this for special-judge / multiple-answer problems or if the IDE runner is unavailable"
+                  className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {submitting
+                    ? "Submitting…"
+                    : cooldownRemSec > 0
+                      ? `Wait ${cooldownRemSec}s`
+                      : `Submit ${activeSampleGatePaused.problemLetter} Anyway`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSampleGatePaused(null)}
+                className="underline text-ink/70 hover:text-ink"
+              >
+                dismiss
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Problem & Samples Reader: Left Split Pane (portaled into workspace flex row so it NEVER hides contest buttons or I/O) or Centered Modal */}
       {problemPaneOpen && (() => {
@@ -2096,6 +2141,35 @@ export function IcpcCockpit({
                       <strong>Runner error:</strong> {activeSampleSummary.errorMessage}
                     </div>
                   )}
+
+                  {activeSampleSummary &&
+                    isOutputMismatchOnly(activeSampleSummary) &&
+                    (!activeSampleGatePaused || !useSideSplit) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 p-2.5 font-mono text-xs text-ink">
+                        <div className="min-w-44 flex-1 space-y-0.5">
+                          <p className="font-bold">
+                            Output doesn&apos;t match sample — does this question have multiple valid answers?
+                          </p>
+                          <p className="text-[11px] text-ink/80">
+                            If your output is another valid answer (custom checker / any valid order), you can submit anyway.
+                          </p>
+                        </div>
+                        {canSubmitNow && !blockedByAc && (
+                          <button
+                            type="button"
+                            disabled={submitting || testingSamples || cooldownRemSec > 0}
+                            onClick={() => void handleSubmit({ skipSampleGate: true })}
+                            className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                          >
+                            {submitting
+                              ? "Submitting…"
+                              : cooldownRemSec > 0
+                                ? `Wait ${cooldownRemSec}s`
+                                : `Submit ${activeProblem.letter} Anyway`}
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                   {activeProblem.samples.length === 0 ? (
                     <p className="font-mono text-xs text-ink/70">No sample tests attached to this problem.</p>
