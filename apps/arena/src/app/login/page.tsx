@@ -51,9 +51,9 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           </p>
           {error && <Flash>{error}</Flash>}
           {e === "icpc_locked" && (lockedCode || lockedSlug) && (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               {lockedCode && (
-                <Link href={`/c/${encodeURIComponent(lockedCode)}`} className="btn btn-primary flex-1 text-center text-xs">
+                <Link href={`/c/${encodeURIComponent(lockedCode)}`} className="btn flex-1 text-center text-xs">
                   🔑 TEAM DESK LOGIN (/c/{lockedCode})
                 </Link>
               )}

@@ -3,61 +3,29 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
+import { isAllowedDuringIcpcContest } from "@/lib/icpc-rules";
 import { Pxl } from "./Pxl";
 
-function isAllowedDuringIcpcContest(pathname: string): boolean {
-  return (
-    pathname === "/icpc" ||
-    pathname.startsWith("/icpc/") ||
-    pathname.startsWith("/c/") ||
-    pathname === "/login" ||
-    pathname.startsWith("/auth/")
-  );
-}
+const CLIENT_LOG_TTL_MS = 60_000;
 
-/**
- * Enforces ICPC contest isolation for contestants who were already signed in to Arena
- * before the contest started: blocks rendering any non-ICPC route and logs the attempt
- * to the contest's audit log.
- */
-export function IcpcContestLockoutGuard({
+export type LockedIcpcContestSummary = {
+  slug: string;
+  shortCode: string;
+  title: string;
+  teamName: string;
+  studentId: string | null;
+};
+
+export function IcpcContestLockoutCard({
   contest,
-  children,
+  pathname,
 }: {
-  contest: {
-    slug: string;
-    shortCode: string;
-    title: string;
-    teamName: string;
-    studentId: string | null;
-  } | null;
-  children: React.ReactNode;
+  contest: LockedIcpcContestSummary;
+  pathname: string;
 }) {
-  const pathname = usePathname() || "/";
-  const loggedPathsRef = useRef<Set<string>>(new Set());
-
-  const isBlocked = Boolean(contest && !isAllowedDuringIcpcContest(pathname));
-
-  useEffect(() => {
-    if (!contest || !isBlocked) return;
-    const key = `${contest.slug}:${pathname}`;
-    if (loggedPathsRef.current.has(key)) return;
-    loggedPathsRef.current.add(key);
-
-    void fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/lockout-log`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: pathname }),
-    }).catch(() => {});
-  }, [contest, isBlocked, pathname]);
-
-  if (!isBlocked || !contest) {
-    return <>{children}</>;
-  }
-
   return (
     <div className="mx-auto max-w-lg py-10">
-      <div className="border-2 border-signal bg-panel p-6 shadow-hard space-y-5 text-center">
+      <div className="border-2 border-signal bg-panel p-6 shadow-pixel space-y-5 text-center">
         <div className="flex justify-center">
           <Pxl mood="think" size={100} />
         </div>
@@ -77,14 +45,14 @@ export function IcpcContestLockoutGuard({
             {contest.studentId ? ` · Uni ID: ${contest.studentId}` : ""}
           </p>
           <p className="text-[11px] text-signal">
-            Blocked path <code className="font-bold">{pathname}</code> has been logged for contest admins.
+            Blocked path <code className="break-all font-bold">{pathname}</code> has been logged for contest admins.
           </p>
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row">
           <Link
             href={`/icpc/${encodeURIComponent(contest.slug)}`}
-            className="btn btn-primary flex-1 text-center text-xs py-2.5"
+            className="btn flex-1 text-center text-xs py-2.5"
           >
             🏆 RETURN TO CONTEST HUB
           </Link>
@@ -98,4 +66,42 @@ export function IcpcContestLockoutGuard({
       </div>
     </div>
   );
+}
+
+/**
+ * Client-side SPA fallback for ICPC contest isolation: if a locked contestant navigates
+ * client-side to a non-ICPC route, hides children, logs the attempt (60s TTL), and shows the lockout card.
+ */
+export function IcpcContestLockoutGuard({
+  contest,
+  children,
+}: {
+  contest: LockedIcpcContestSummary | null;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname() || "/";
+  const loggedAtRef = useRef<Map<string, number>>(new Map());
+
+  const isBlocked = Boolean(contest && !isAllowedDuringIcpcContest(pathname));
+
+  useEffect(() => {
+    if (!contest || !isBlocked) return;
+    const key = `${contest.slug}:${pathname}`;
+    const now = Date.now();
+    const prev = loggedAtRef.current.get(key) ?? 0;
+    if (now - prev < CLIENT_LOG_TTL_MS) return;
+    loggedAtRef.current.set(key, now);
+
+    void fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/lockout-log`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: pathname }),
+    }).catch(() => {});
+  }, [contest, isBlocked, pathname]);
+
+  if (!isBlocked || !contest) {
+    return <>{children}</>;
+  }
+
+  return <IcpcContestLockoutCard contest={contest} pathname={pathname} />;
 }

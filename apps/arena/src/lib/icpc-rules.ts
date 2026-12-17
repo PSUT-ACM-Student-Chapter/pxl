@@ -820,3 +820,13 @@ export function areIcpcStatementsOpen(
   return false;
 }
 
+/** Routes a contestant in a running ICPC contest is still permitted to visit. */
+export function isAllowedDuringIcpcContest(pathname: string): boolean {
+  return (
+    pathname === "/icpc" ||
+    pathname.startsWith("/icpc/") ||
+    pathname.startsWith("/c/") ||
+    pathname === "/login" ||
+    pathname.startsWith("/auth/")
+  );
+}

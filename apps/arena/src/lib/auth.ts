@@ -1,12 +1,13 @@
 import "server-only";
 import { cache } from "react";
 import { eq } from "drizzle-orm";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { allowlist, db, users } from "@/db";
 import { batchFromStudentEmail, STUDENT_DOMAIN } from "./batch";
 import { hmac, safeEqual } from "./crypto";
 import { extractStudentIdFromEmail } from "./form-schema";
+import { isAllowedDuringIcpcContest } from "./icpc-rules";
 
 export { STUDENT_DOMAIN };
 
@@ -58,6 +59,23 @@ export type User = NonNullable<Awaited<ReturnType<typeof currentUser>>>;
 export async function requireUser() {
   const user = await currentUser();
   if (!user) redirect("/login");
+  const reqHeaders = await headers();
+  const reqPathname = reqHeaders.get("x-pathname");
+  if (reqPathname && !isAllowedDuringIcpcContest(reqPathname)) {
+    const { getActiveLockedIcpcContest, logIcpcLockoutAttempt } = await import("./icpc");
+    const locked = await getActiveLockedIcpcContest(user);
+    if (locked) {
+      await logIcpcLockoutAttempt(locked, {
+        kind: "arena_route",
+        path: reqPathname,
+        userId: user.id,
+        email: user.email,
+        name: user.name,
+        ip: reqHeaders.get("x-forwarded-for")?.split(",")[0]?.trim() || null,
+      });
+      redirect(`/icpc/${encodeURIComponent(locked.slug)}`);
+    }
+  }
   return user;
 }
 

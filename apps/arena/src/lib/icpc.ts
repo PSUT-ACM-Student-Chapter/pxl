@@ -248,6 +248,7 @@ export type ActiveIcpcLockoutMatch = {
 };
 
 const LOCKOUT_LOG_DEDUPE_MS = 60_000;
+const LOCKOUT_LOG_DEDUPE_MAX = 1000;
 const globalLockoutDedupe = globalThis as typeof globalThis & {
   __pxlIcpcLockoutLogDedupe?: Map<string, number>;
 };
@@ -255,7 +256,7 @@ const lockoutLogDedupe = (globalLockoutDedupe.__pxlIcpcLockoutLogDedupe ??= new 
 
 /**
  * Check whether a user / university email belongs to a contestant in any currently running ICPC contest.
- * Matches by `userId`, university Student ID extracted from `email` vs `icpc_team_members.student_id`,
+ * Matches by `userId`, university Student ID (from `email` or `user.studentId`) vs `icpc_team_members.student_id`,
  * or case-insensitive email. Staff/admins on that contest are never locked out.
  */
 export async function findRunningIcpcParticipantForEmail(
@@ -267,43 +268,59 @@ export async function findRunningIcpcParticipantForEmail(
 
   const lowerEmail = email?.trim().toLowerCase() || "";
   const emailStudentId = lowerEmail ? extractStudentIdFromEmail(lowerEmail) : null;
-  const matchPredicates = [
+  const effectiveStudentId = emailStudentId ?? user?.studentId?.trim() ?? null;
+
+  const indexedPredicates = [
     ...(user ? [eq(icpcTeamMembers.userId, user.id)] : []),
-    ...(emailStudentId ? [eq(icpcTeamMembers.studentId, emailStudentId)] : []),
-    ...(lowerEmail ? [sql`lower(${icpcTeamMembers.email}) = ${lowerEmail}`] : []),
+    ...(effectiveStudentId ? [eq(icpcTeamMembers.studentId, effectiveStudentId)] : []),
   ];
-  if (matchPredicates.length === 0) return null;
+  if (indexedPredicates.length === 0 && !lowerEmail) return null;
 
   const now = new Date();
-  const rows = await db
-    .select({
-      contestId: icpcContests.id,
-      slug: icpcContests.slug,
-      shortCode: icpcContests.shortCode,
-      title: icpcContests.title,
-      teamId: icpcTeams.id,
-      teamName: icpcTeams.name,
-      lab: icpcTeams.lab,
-      seat: icpcTeams.seat,
-      memberDisplayName: icpcTeamMembers.displayName,
-      memberUserId: icpcTeamMembers.userId,
-      contestStudentId: icpcTeamMembers.studentId,
-      memberEmail: icpcTeamMembers.email,
-    })
-    .from(icpcTeamMembers)
-    .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-    .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
-    .where(
-      and(
-        or(...matchPredicates),
-        or(
-          eq(icpcContests.status, "running"),
-          and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, now)),
-        ),
-        gt(icpcContests.endsAt, now),
-      ),
-    )
-    .limit(3);
+  const runningContestFilter = and(
+    or(
+      eq(icpcContests.status, "running"),
+      and(eq(icpcContests.status, "scheduled"), lte(icpcContests.startsAt, now)),
+    ),
+    gt(icpcContests.endsAt, now),
+  );
+
+  const selectCols = {
+    contestId: icpcContests.id,
+    slug: icpcContests.slug,
+    shortCode: icpcContests.shortCode,
+    title: icpcContests.title,
+    teamId: icpcTeams.id,
+    teamName: icpcTeams.name,
+    lab: icpcTeams.lab,
+    seat: icpcTeams.seat,
+    memberDisplayName: icpcTeamMembers.displayName,
+    memberUserId: icpcTeamMembers.userId,
+    contestStudentId: icpcTeamMembers.studentId,
+    memberEmail: icpcTeamMembers.email,
+  };
+
+  // Run indexed userId/studentId lookup first; fall back to lower(email) only when needed.
+  let rows =
+    indexedPredicates.length > 0
+      ? await db
+          .select(selectCols)
+          .from(icpcTeamMembers)
+          .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+          .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+          .where(and(or(...indexedPredicates), runningContestFilter))
+          .limit(3)
+      : [];
+
+  if (rows.length === 0 && lowerEmail) {
+    rows = await db
+      .select(selectCols)
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(sql`lower(${icpcTeamMembers.email}) = ${lowerEmail}`, runningContestFilter))
+      .limit(3);
+  }
 
   for (const hit of rows) {
     if (
@@ -318,7 +335,7 @@ export async function findRunningIcpcParticipantForEmail(
     }
 
     const matchedBy: ActiveIcpcLockoutMatch["matchedBy"] =
-      emailStudentId && hit.contestStudentId === emailStudentId
+      effectiveStudentId && hit.contestStudentId === effectiveStudentId
         ? "student_id"
         : user && hit.memberUserId === user.id
           ? "user_id"
@@ -335,7 +352,7 @@ export async function findRunningIcpcParticipantForEmail(
       seat: hit.seat,
       memberDisplayName: hit.memberDisplayName,
       contestStudentId: hit.contestStudentId,
-      emailStudentId,
+      emailStudentId: effectiveStudentId,
       matchedBy,
     };
   }
@@ -377,30 +394,29 @@ export const getActiveLockedIcpcContest = cache(
 
       const effective = row ? resolveIcpcContestStatus(row.status, row.startsAt, row.endsAt, now.getTime()) : null;
       if (row && effective === "running" && row.endsAt > now) {
-        if (
+        const isStaffOnCookieContest =
           user &&
           (await hasAnyIcpcPermission(
             user,
             ["icpc.manage", "icpc.problems.edit", "icpc.judge", "icpc.balloons.run", "icpc.balloons.manage"],
             row.contestId,
-          ))
-        ) {
-          return null;
+          ));
+        if (!isStaffOnCookieContest) {
+          return {
+            contestId: row.contestId,
+            slug: row.slug,
+            shortCode: row.shortCode,
+            title: row.title,
+            teamId: row.teamId,
+            teamName: row.teamName,
+            lab: row.lab,
+            seat: row.seat,
+            memberDisplayName: user?.name || row.teamName,
+            contestStudentId: null,
+            emailStudentId: user?.email ? extractStudentIdFromEmail(user.email) : null,
+            matchedBy: "team_cookie",
+          };
         }
-        return {
-          contestId: row.contestId,
-          slug: row.slug,
-          shortCode: row.shortCode,
-          title: row.title,
-          teamId: row.teamId,
-          teamName: row.teamName,
-          lab: row.lab,
-          seat: row.seat,
-          memberDisplayName: user?.name || row.teamName,
-          contestStudentId: null,
-          emailStudentId: user?.email ? extractStudentIdFromEmail(user.email) : null,
-          matchedBy: "team_cookie",
-        };
       }
     }
 
@@ -410,8 +426,35 @@ export const getActiveLockedIcpcContest = cache(
 );
 
 /**
+ * Read-only pre-login lockout check run BEFORE invite redemption or user creation.
+ * Checks any existing user row, the `pxl_icpc_team` desk cookie, and the running contest roster
+ * (by university student ID, userId, or email).
+ */
+export async function findRunningIcpcLockoutForLogin(
+  email: string,
+): Promise<{ match: ActiveIcpcLockoutMatch; existingUser: User | null } | null> {
+  if (!(await isIcpcContestPriorityActive())) return null;
+  const lowerEmail = email.trim().toLowerCase();
+  const [existingUser] = lowerEmail
+    ? await db.select().from(users).where(eq(users.email, lowerEmail)).limit(1)
+    : [];
+
+  const fromCookieOrUser = await getActiveLockedIcpcContest(existingUser ?? null);
+  if (fromCookieOrUser) {
+    return { match: fromCookieOrUser, existingUser: existingUser ?? null };
+  }
+  if (!existingUser && lowerEmail) {
+    const fromEmail = await findRunningIcpcParticipantForEmail(null, lowerEmail);
+    if (fromEmail) {
+      return { match: fromEmail, existingUser: null };
+    }
+  }
+  return null;
+}
+
+/**
  * Record a contestant's blocked attempt to sign in to Arena or access a non-ICPC route
- * during a running ICPC contest in `icpc_judge_audit_log` (deduped 60s per actor+path).
+ * during a running ICPC contest in `icpc_judge_audit_log` (deduped 60s per contest+actor+kind).
  */
 export async function logIcpcLockoutAttempt(
   match: ActiveIcpcLockoutMatch,
@@ -426,15 +469,17 @@ export async function logIcpcLockoutAttempt(
 ): Promise<void> {
   const actorKey = info.email?.trim().toLowerCase() || info.userId || match.teamId;
   const cleanPath = info.path.slice(0, 120);
-  const dedupeKey = `${match.contestId}:${actorKey}:${info.kind}:${cleanPath}`;
+  // Dedupe per (contest, actor, kind) so varying paths cannot flood the audit log.
+  const dedupeKey = `${match.contestId}:${actorKey}:${info.kind}`;
   const nowMs = Date.now();
   const prev = lockoutLogDedupe.get(dedupeKey) ?? 0;
   if (nowMs - prev < LOCKOUT_LOG_DEDUPE_MS) return;
+  lockoutLogDedupe.delete(dedupeKey);
   lockoutLogDedupe.set(dedupeKey, nowMs);
-  if (lockoutLogDedupe.size > 1000) {
-    for (const [k, ts] of lockoutLogDedupe) {
-      if (nowMs - ts >= LOCKOUT_LOG_DEDUPE_MS) lockoutLogDedupe.delete(k);
-    }
+  while (lockoutLogDedupe.size > LOCKOUT_LOG_DEDUPE_MAX) {
+    const oldest = lockoutLogDedupe.keys().next().value;
+    if (!oldest) break;
+    lockoutLogDedupe.delete(oldest);
   }
 
   const displayId = match.emailStudentId || match.contestStudentId;
