@@ -267,7 +267,7 @@ export function resolveChannels(input: ResolveInput): ResolvedDelivery {
  */
 export function sanitizeNotificationUrl(raw: string | null | undefined): string | null {
   const s = (raw ?? "").trim();
-  if (!s || s.length > 500) return null;
+  if (!s || s.length > 1024) return null;
   if (/^\/(?!\/)[\w\-./?=&%#]*$/.test(s)) return s;
   try {
     const parsed = new URL(s);
