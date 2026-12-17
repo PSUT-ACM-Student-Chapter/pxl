@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { db, icpcPrintJobs, icpcTeams, users } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, getIcpcRolePolicy, hasAnyIcpcPermission, UUID_RE } from "@/lib/icpc";
+import { invalidateBalloonQueueCache } from "@/lib/icpc-balloons";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import {
@@ -361,6 +362,8 @@ export async function POST(
       result.retryAfterSec ? { "Retry-After": String(result.retryAfterSec) } : undefined,
     );
   }
+
+  invalidateBalloonQueueCache(contest.id);
 
   const teamMeta = await db
     .select({ name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })

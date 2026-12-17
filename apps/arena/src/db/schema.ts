@@ -2630,6 +2630,9 @@ export const icpcTeamMembers = pgTable(
     index("icpc_team_members_student_id_idx")
       .on(t.studentId)
       .where(sql`${t.studentId} IS NOT NULL`),
+    index("icpc_team_members_lower_email_idx")
+      .on(sql`lower(${t.email})`)
+      .where(sql`${t.email} IS NOT NULL`),
   ],
 );
 
@@ -2671,6 +2674,10 @@ export const icpcBalloons = pgTable(
       .on(t.contestId, t.problemId)
       .where(sql`${t.isFirstSolve} = true AND ${t.problemId} IS NOT NULL`),
     index("icpc_balloons_contest_status_idx").on(t.contestId, t.status, t.solvedAt),
+    index("icpc_balloons_contest_team_idx").on(t.contestId, t.teamId),
+    index("icpc_balloons_contest_dj_sub_idx")
+      .on(t.contestId, t.domjudgeSubmissionId)
+      .where(sql`${t.domjudgeSubmissionId} IS NOT NULL`),
     index("icpc_balloons_claimed_by_idx").on(t.contestId, t.claimedBy),
   ],
 );

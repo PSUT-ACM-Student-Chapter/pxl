@@ -1,6 +1,10 @@
-import { and, eq } from "drizzle-orm";
-import { db, icpcProblems } from "@/db";
-import { getIcpcContestBySlug, readProblemStatement, readProblemStatementPdf, UUID_RE } from "@/lib/icpc";
+import {
+  getIcpcContestBySlug,
+  getIcpcContestProblemsCached,
+  readProblemStatement,
+  readProblemStatementPdf,
+  UUID_RE,
+} from "@/lib/icpc";
 import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
@@ -12,7 +16,8 @@ export function OPTIONS(request: Request) {
 /**
  * GET /api/icpc/[slug]/problems/[problemId]/statement
  * Serves the cached PDF statement (default) or structured JSON statement (`?format=json`)
- * with versioned ETag (`private, no-cache` + `Vary: Origin, Authorization`).
+ * with versioned ETag (`Vary: Origin, Authorization`). Version-pinned `?v=<n>` requests
+ * get `private, max-age=300` so browsers skip redundant revalidations during kickoff bursts.
  */
 export async function GET(
   request: Request,
@@ -38,22 +43,26 @@ export async function GET(
     return new Response("Statements unlock when the contest begins.", { status: 403, headers: cors });
   }
 
-  const [problem] = await db
-    .select({ id: icpcProblems.id, letter: icpcProblems.letter, statementVersion: icpcProblems.statementVersion })
-    .from(icpcProblems)
-    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
-    .limit(1);
+  const problems = await getIcpcContestProblemsCached(contest.id);
+  const problem = problems.find((p) => p.id === problemId);
   if (!problem) return new Response("Problem not found", { status: 404, headers: cors });
 
-  const format = new URL(request.url).searchParams.get("format");
+  const url = new URL(request.url);
+  const format = url.searchParams.get("format");
+  const versionParam = url.searchParams.get("v");
+  const isVersionPinned = versionParam === String(problem.statementVersion);
+  const cacheControl = isVersionPinned ? "private, max-age=300" : "private, no-cache";
   const vary = "Origin, Authorization";
 
   if (format === "json") {
     const etag = `"icpc-json-${problem.id}-v${problem.statementVersion}"`;
     if (request.headers.get("if-none-match") === etag) {
-      return new Response(null, { status: 304, headers: { ...cors, ETag: etag, Vary: vary } });
+      return new Response(null, {
+        status: 304,
+        headers: { ...cors, ETag: etag, Vary: vary, "Cache-Control": cacheControl },
+      });
     }
-    const statement = await readProblemStatement(contest.id, problem.id);
+    const statement = await readProblemStatement(contest.id, problem.id, problem.statementVersion);
     if (!statement) {
       return Response.json(
         { ok: false, error: "No structured text statement available for this problem." },
@@ -68,7 +77,7 @@ export async function GET(
           ...cors,
           ETag: etag,
           Vary: vary,
-          "Cache-Control": "private, no-cache",
+          "Cache-Control": cacheControl,
         },
       },
     );
@@ -76,10 +85,13 @@ export async function GET(
 
   const etag = `"icpc-${problem.id}-v${problem.statementVersion}"`;
   if (request.headers.get("if-none-match") === etag) {
-    return new Response(null, { status: 304, headers: { ...cors, ETag: etag, Vary: vary } });
+    return new Response(null, {
+      status: 304,
+      headers: { ...cors, ETag: etag, Vary: vary, "Cache-Control": cacheControl },
+    });
   }
 
-  const pdfBytes = await readProblemStatementPdf(contest.id, problem.id);
+  const pdfBytes = await readProblemStatementPdf(contest.id, problem.id, problem.statementVersion);
   if (!pdfBytes) {
     return new Response("No PDF statement uploaded for this problem yet.", { status: 404, headers: cors });
   }
@@ -90,9 +102,11 @@ export async function GET(
       ...cors,
       "Content-Type": "application/pdf",
       "Content-Disposition": `inline; filename="Problem-${problem.letter}.pdf"`,
+      "Content-Security-Policy": "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
+      "X-Content-Type-Options": "nosniff",
       ETag: etag,
       Vary: vary,
-      "Cache-Control": "private, no-cache",
+      "Cache-Control": cacheControl,
     },
   });
 }

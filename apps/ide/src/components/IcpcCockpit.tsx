@@ -393,78 +393,85 @@ export function IcpcCockpit({
     if (res.status !== "ok") return;
     setSessionExpired(false);
     const next = res.state;
+    const isDegraded = Boolean(next.degraded);
 
     const letterByProbId = new Map(next.problems.map((p) => [p.id, p.letter]));
 
-    if (knownVerdictsRef.current === null) {
-      if (next.problemVerdicts) {
-        for (const [pid, v] of Object.entries(next.problemVerdicts)) {
-          if (v === "AC") {
-            const letter = letterByProbId.get(pid);
-            if (letter) knownSolvedRef.current.add(letter);
+    if (!isDegraded) {
+      if (knownVerdictsRef.current === null) {
+        if (next.problemVerdicts) {
+          for (const [pid, v] of Object.entries(next.problemVerdicts)) {
+            if (v === "AC") {
+              const letter = letterByProbId.get(pid);
+              if (letter) knownSolvedRef.current.add(letter);
+            }
           }
         }
-      }
-      const seed = new Map<string, string>();
-      for (const s of next.submissions) {
-        seed.set(s.id, s.verdict);
-        if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
-      }
-      knownVerdictsRef.current = seed;
-    } else if (next.submissions.length > 0) {
-      const balloonByLetter = new Map(next.problems.map((p) => [p.letter, p.balloonColor]));
-      const events = detectVerdictTransitions(
-        knownVerdictsRef.current,
-        knownSolvedRef.current,
-        next.submissions,
-        balloonByLetter,
-      );
-      for (const s of next.submissions) {
-        knownVerdictsRef.current.set(s.id, s.verdict);
-        if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
-      }
-      if (next.problemVerdicts) {
-        for (const [pid, v] of Object.entries(next.problemVerdicts)) {
-          if (v === "AC") {
-            const letter = letterByProbId.get(pid);
-            if (letter) knownSolvedRef.current.add(letter);
+        const seed = new Map<string, string>();
+        for (const s of next.submissions) {
+          seed.set(s.id, s.verdict);
+          if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+        }
+        knownVerdictsRef.current = seed;
+      } else if (next.submissions.length > 0) {
+        const balloonByLetter = new Map(next.problems.map((p) => [p.letter, p.balloonColor]));
+        const events = detectVerdictTransitions(
+          knownVerdictsRef.current,
+          knownSolvedRef.current,
+          next.submissions,
+          balloonByLetter,
+        );
+        for (const s of next.submissions) {
+          knownVerdictsRef.current.set(s.id, s.verdict);
+          if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+        }
+        if (next.problemVerdicts) {
+          for (const [pid, v] of Object.entries(next.problemVerdicts)) {
+            if (v === "AC") {
+              const letter = letterByProbId.get(pid);
+              if (letter) knownSolvedRef.current.add(letter);
+            }
           }
         }
+        pushEvents(events);
       }
-      pushEvents(events);
     }
 
     // Keep the live submit banner in sync with the tracked submission's verdict.
     let bannerStillPending = false;
-    setSubmitBanner((prev) => {
-      if (!prev?.submissionId) return prev;
-      const matched = next.submissions.find((s) => s.id === prev.submissionId);
-      if (!matched) {
-        if (prev.tone === "pending") bannerStillPending = true;
-        return prev;
-      }
-      const v = matched.verdict.toUpperCase();
-      const label = `Problem ${prev.problemLetter ?? matched.problemLetter} (${prev.language ?? matched.language.toUpperCase()})`;
-      const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
-      if (v === "AWAITING_REVIEW") {
-        bannerStillPending = true;
-        const text = `${label} — auto-tests done, awaiting judge review…`;
-        return prev.text === text && prev.tone === "pending" ? prev : { ...prev, tone: "pending", text };
-      }
-      if (isPendingVerdict(v)) {
-        bannerStillPending = true;
-        return prev;
-      }
-      const isAc = v === "AC";
-      const text = isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`;
-      return {
-        ...prev,
-        tone: isAc ? "ac" : "wrong",
-        text,
-      };
-    });
+    if (!isDegraded) {
+      setSubmitBanner((prev) => {
+        if (!prev?.submissionId) return prev;
+        const matched = next.submissions.find((s) => s.id === prev.submissionId);
+        if (!matched) {
+          if (prev.tone === "pending") bannerStillPending = true;
+          return prev;
+        }
+        const v = matched.verdict.toUpperCase();
+        const label = `Problem ${prev.problemLetter ?? matched.problemLetter} (${prev.language ?? matched.language.toUpperCase()})`;
+        const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
+        if (v === "AWAITING_REVIEW") {
+          bannerStillPending = true;
+          const text = `${label} — auto-tests done, awaiting judge review…`;
+          return prev.text === text && prev.tone === "pending" ? prev : { ...prev, tone: "pending", text };
+        }
+        if (isPendingVerdict(v)) {
+          bannerStillPending = true;
+          return prev;
+        }
+        const isAc = v === "AC";
+        const text = isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`;
+        return {
+          ...prev,
+          tone: isAc ? "ac" : "wrong",
+          text,
+        };
+      });
+    }
 
-    hasPendingRef.current = bannerStillPending || next.submissions.some((s) => isPendingVerdict(s.verdict));
+    if (!isDegraded) {
+      hasPendingRef.current = bannerStillPending || next.submissions.some((s) => isPendingVerdict(s.verdict));
+    }
     contestEndedRef.current = next.contest.status === "ended" || next.contest.status === "archived";
 
     onRestrictionsChange?.(
@@ -472,7 +479,29 @@ export function IcpcCockpit({
     );
     onLockdownChange?.(Boolean(next.contest.contestLockdown));
 
-    setState(next);
+    setState((prev) => {
+      const preserveSolveStats = isDegraded || Boolean(next.solveStatsDegraded);
+      if ((!isDegraded && !preserveSolveStats) || !prev) return next;
+      const prevById = new Map(prev.problems.map((p) => [p.id, p]));
+      return {
+        ...next,
+        problems: next.problems.map((p) => {
+          const old = prevById.get(p.id);
+          if (!old) return p;
+          return {
+            ...p,
+            solvedCount: typeof p.solvedCount === "number" ? p.solvedCount : old.solvedCount,
+            attemptedCount: typeof p.attemptedCount === "number" ? p.attemptedCount : old.attemptedCount,
+          };
+        }),
+        ...(isDegraded
+          ? {
+              problemVerdicts: prev.problemVerdicts,
+              submissions: prev.submissions,
+            }
+          : {}),
+      };
+    });
     const localNow = Date.now();
     clockOffsetRef.current = next.serverNowMs - localNow;
     setNowMs(next.serverNowMs);
@@ -486,13 +515,16 @@ export function IcpcCockpit({
 
   const kickPollRef = useRef<((delayMs?: number) => void) | null>(null);
 
-  // Adaptive recursive-timeout polling: 3s while judging, 8s active, 15s background (so OS notifications fire!)
+  // Adaptive recursive-timeout polling with ±20% jitter so 150+ lab PCs desynchronize cleanly.
   useEffect(() => {
     if (sessionExpired) return;
     const seqRef = pollSeqRef;
     let cancelled = false;
     let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const jitterDelay = (baseMs: number) =>
+      baseMs <= 0 ? 0 : Math.round(baseMs * (0.85 + Math.random() * 0.3));
 
     const schedule = (delayMs: number, gen: number) => {
       if (cancelled || gen !== loopGen) return;
@@ -504,7 +536,7 @@ export function IcpcCockpit({
         const nextDelay = document.hidden
           ? (hasPendingRef.current ? 10_000 : 20_000)
           : (hasPendingRef.current ? 3_000 : 8_000);
-        schedule(nextDelay, gen);
+        schedule(jitterDelay(nextDelay), gen);
       }, delayMs);
     };
 
@@ -514,7 +546,7 @@ export function IcpcCockpit({
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
-        schedule(0, ++loopGen);
+        schedule(Math.round(Math.random() * 400), ++loopGen);
       }
     };
 
@@ -707,7 +739,7 @@ export function IcpcCockpit({
       timerId = setTimeout(async () => {
         const res = await fetchIcpcClarifications(arenaOrigin, creds);
         if (cancelled) return;
-        if (res.ok) {
+        if (res.ok && !res.degraded) {
           const rows = res.data;
           setClarifications(rows);
           if (clarsOpenRef.current) setDrawerError(null);
@@ -727,12 +759,12 @@ export function IcpcCockpit({
           setDrawerError("Could not refresh clarifications. Retrying…");
         }
         if (contestEndedRef.current) return;
-        const nextDelay = document.hidden ? 30_000 : clarsOpenRef.current ? 10_000 : 20_000;
-        schedule(nextDelay);
+        const baseDelay = document.hidden ? 30_000 : clarsOpenRef.current ? 10_000 : 20_000;
+        schedule(Math.round(baseDelay * (0.85 + Math.random() * 0.3)));
       }, delayMs);
     };
 
-    schedule(1_500);
+    schedule(1_500 + Math.round(Math.random() * 1_500));
     return () => {
       cancelled = true;
       if (timerId !== undefined) clearTimeout(timerId);
@@ -747,7 +779,7 @@ export function IcpcCockpit({
       const seq = ++drawerSeqRef.current;
       void fetchIcpcScoreboard(arenaOrigin, creds).then((res) => {
         if (cancelled || seq !== drawerSeqRef.current) return;
-        if (res.ok) {
+        if (res.ok && !res.data.degraded) {
           setScoreboard(res.data);
           setDrawerError(null);
         } else {

@@ -197,7 +197,13 @@ export type ActiveLabJudgeSeat = {
 
 const SEAT_CACHE_TTL_MS = 5_000;
 const SEAT_CACHE_MAX = 256;
-const seatCache = new Map<string, { exp: number; seat: ActiveLabJudgeSeat | null }>();
+const globalForSeatCache = globalThis as typeof globalThis & {
+  __pxlIcpcJudgeSeatCache?: Map<string, { exp: number; seat: ActiveLabJudgeSeat | null }>;
+};
+const seatCache = (globalForSeatCache.__pxlIcpcJudgeSeatCache ??= new Map<
+  string,
+  { exp: number; seat: ActiveLabJudgeSeat | null }
+>());
 
 export function clearJudgeSeatCache() {
   seatCache.clear();

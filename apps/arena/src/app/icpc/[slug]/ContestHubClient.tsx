@@ -644,6 +644,8 @@ export function ContestHubClient({
         if (!res.ok) return;
         const d = (await res.json()) as {
           ok?: boolean;
+          degraded?: boolean;
+          solveStatsDegraded?: boolean;
           serverNowMs?: number;
           contest?: {
             status?: string;
@@ -682,6 +684,8 @@ export function ContestHubClient({
           submissions?: HubSubmission[];
         };
         if (cancelled || seq !== pollSeqRef.current || !d?.ok) return;
+        const isDegraded = Boolean(d.degraded);
+        const preserveSolveStats = isDegraded || Boolean(d.solveStatsDegraded);
 
         if (d.contest?.status) setLiveStatus(d.contest.status);
         if (typeof d.contest?.isFrozen === "boolean") setLiveFrozen(d.contest.isFrozen);
@@ -695,7 +699,7 @@ export function ContestHubClient({
         if (d.balloonStatuses && typeof d.balloonStatuses === "object") {
           setBalloonStatuses(d.balloonStatuses);
         }
-        if (d.problemVerdicts && Array.isArray(d.problems)) {
+        if (!isDegraded && d.problemVerdicts && Array.isArray(d.problems)) {
           setProblemVerdicts(d.problemVerdicts as Record<string, "AC" | "PENDING" | "ATTEMPTED">);
           const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
           for (const [pid, v] of Object.entries(d.problemVerdicts)) {
@@ -706,101 +710,113 @@ export function ContestHubClient({
           }
         }
         if (Array.isArray(d.problems)) {
-          const nextProblems: HubProblem[] = d.problems.map((p) => ({
-            id: p.id,
-            letter: p.letter,
-            title: p.title ?? `Problem ${p.letter}`,
-            balloonColor: p.balloonColor ?? "#3B82F6",
-            balloonLabel: p.balloonLabel ?? "Blue",
-            timeLimitMs: p.timeLimitMs ?? 2000,
-            memoryLimitMb: p.memoryLimitMb ?? 256,
-            sampleCount: Array.isArray(p.samples) ? p.samples.length : 0,
-            samples: Array.isArray(p.samples) ? p.samples : [],
-            hasStatementPdf: Boolean(p.hasStatementPdf),
-            hasStatementText: Boolean(p.hasStatementText),
-            ...(typeof p.solvedCount === "number" ? { solvedCount: p.solvedCount } : {}),
-            ...(typeof p.attemptedCount === "number" ? { attemptedCount: p.attemptedCount } : {}),
-          }));
-          setProblems((prev) =>
-            prev.length === nextProblems.length &&
-            prev.every(
-              (x, i) =>
-                x.id === nextProblems[i].id &&
-                x.title === nextProblems[i].title &&
-                x.sampleCount === nextProblems[i].sampleCount &&
-                (x.samples?.length ?? 0) === (nextProblems[i].samples?.length ?? 0) &&
-                x.hasStatementPdf === nextProblems[i].hasStatementPdf &&
-                x.hasStatementText === nextProblems[i].hasStatementText &&
-                x.solvedCount === nextProblems[i].solvedCount &&
-                x.attemptedCount === nextProblems[i].attemptedCount,
-            )
+          setProblems((prev) => {
+            const prevStatsById = preserveSolveStats
+              ? new Map(prev.map((x) => [x.id, { solvedCount: x.solvedCount, attemptedCount: x.attemptedCount }]))
+              : null;
+            const nextProblems: HubProblem[] = d.problems!.map((p) => {
+              const prevStats = prevStatsById?.get(p.id);
+              const solvedCount = typeof p.solvedCount === "number" ? p.solvedCount : prevStats?.solvedCount;
+              const attemptedCount = typeof p.attemptedCount === "number" ? p.attemptedCount : prevStats?.attemptedCount;
+              return {
+                id: p.id,
+                letter: p.letter,
+                title: p.title ?? `Problem ${p.letter}`,
+                balloonColor: p.balloonColor ?? "#3B82F6",
+                balloonLabel: p.balloonLabel ?? "Blue",
+                timeLimitMs: p.timeLimitMs ?? 2000,
+                memoryLimitMb: p.memoryLimitMb ?? 256,
+                sampleCount: Array.isArray(p.samples) ? p.samples.length : 0,
+                samples: Array.isArray(p.samples) ? p.samples : [],
+                hasStatementPdf: Boolean(p.hasStatementPdf),
+                hasStatementText: Boolean(p.hasStatementText),
+                ...(typeof solvedCount === "number" ? { solvedCount } : {}),
+                ...(typeof attemptedCount === "number" ? { attemptedCount } : {}),
+              };
+            });
+            return prev.length === nextProblems.length &&
+              prev.every(
+                (x, i) =>
+                  x.id === nextProblems[i].id &&
+                  x.title === nextProblems[i].title &&
+                  x.sampleCount === nextProblems[i].sampleCount &&
+                  (x.samples?.length ?? 0) === (nextProblems[i].samples?.length ?? 0) &&
+                  x.hasStatementPdf === nextProblems[i].hasStatementPdf &&
+                  x.hasStatementText === nextProblems[i].hasStatementText &&
+                  x.solvedCount === nextProblems[i].solvedCount &&
+                  x.attemptedCount === nextProblems[i].attemptedCount,
+              )
               ? prev
-              : nextProblems,
-          );
+              : nextProblems;
+          });
         }
 
         const nextSubs: HubSubmission[] = Array.isArray(d.submissions) ? d.submissions : [];
-        if (knownVerdictsRef.current === null) {
-          if (d.problemVerdicts && Array.isArray(d.problems)) {
-            const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
-            for (const [pid, v] of Object.entries(d.problemVerdicts)) {
-              if (v === "AC") {
-                const letter = letterById.get(pid);
-                if (letter) knownSolvedRef.current.add(letter);
+        if (!isDegraded) {
+          if (knownVerdictsRef.current === null) {
+            if (d.problemVerdicts && Array.isArray(d.problems)) {
+              const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+              for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+                if (v === "AC") {
+                  const letter = letterById.get(pid);
+                  if (letter) knownSolvedRef.current.add(letter);
+                }
               }
             }
-          }
-          const seed = new Map<string, string>();
-          for (const s of nextSubs) {
-            seed.set(s.id, s.verdict);
-            if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
-          }
-          knownVerdictsRef.current = seed;
-        } else if (nextSubs.length > 0) {
-          const events = detectHubVerdictTransitions(
-            knownVerdictsRef.current,
-            knownSolvedRef.current,
-            nextSubs,
-            balloonByLetterRef.current,
-          );
-          for (const s of nextSubs) {
-            knownVerdictsRef.current.set(s.id, s.verdict);
-            if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
-          }
-          if (d.problemVerdicts && Array.isArray(d.problems)) {
-            const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
-            for (const [pid, v] of Object.entries(d.problemVerdicts)) {
-              if (v === "AC") {
-                const letter = letterById.get(pid);
-                if (letter) knownSolvedRef.current.add(letter);
+            const seed = new Map<string, string>();
+            for (const s of nextSubs) {
+              seed.set(s.id, s.verdict);
+              if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+            }
+            knownVerdictsRef.current = seed;
+          } else if (nextSubs.length > 0) {
+            const events = detectHubVerdictTransitions(
+              knownVerdictsRef.current,
+              knownSolvedRef.current,
+              nextSubs,
+              balloonByLetterRef.current,
+            );
+            for (const s of nextSubs) {
+              knownVerdictsRef.current.set(s.id, s.verdict);
+              if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+            }
+            if (d.problemVerdicts && Array.isArray(d.problems)) {
+              const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+              for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+                if (v === "AC") {
+                  const letter = letterById.get(pid);
+                  if (letter) knownSolvedRef.current.add(letter);
+                }
               }
             }
+            pushAlertEvents(events);
           }
-          pushAlertEvents(events);
+
+          setSubBanner((prev) => {
+            if (!prev?.submissionId) return prev;
+            const matched = nextSubs.find((s) => s.id === prev.submissionId);
+            if (!matched) return prev;
+            const v = matched.verdict.toUpperCase();
+            const label = `Problem ${prev.problemLetter ?? matched.problemLetter} (${prev.language ?? matched.language.toUpperCase()})`;
+            const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
+            if (v === "AWAITING_REVIEW") {
+              const text = `${label} — auto-tests done, awaiting judge review…`;
+              return prev.text === text && prev.tone === "pending" ? prev : { ...prev, ok: true, tone: "pending", text };
+            }
+            if (isHubPendingVerdict(v)) return prev;
+            const isAc = v === "AC";
+            return {
+              ...prev,
+              ok: isAc,
+              tone: isAc ? "ac" : "wrong",
+              text: isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`,
+            };
+          });
+
+          hasPendingRef.current = nextSubs.some((s) => isHubPendingVerdict(s.verdict));
+          setSubmissions(nextSubs);
         }
 
-        setSubBanner((prev) => {
-          if (!prev?.submissionId) return prev;
-          const matched = nextSubs.find((s) => s.id === prev.submissionId);
-          if (!matched) return prev;
-          const v = matched.verdict.toUpperCase();
-          const label = `Problem ${prev.problemLetter ?? matched.problemLetter} (${prev.language ?? matched.language.toUpperCase()})`;
-          const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
-          if (v === "AWAITING_REVIEW") {
-            const text = `${label} — auto-tests done, awaiting judge review…`;
-            return prev.text === text && prev.tone === "pending" ? prev : { ...prev, ok: true, tone: "pending", text };
-          }
-          if (isHubPendingVerdict(v)) return prev;
-          const isAc = v === "AC";
-          return {
-            ...prev,
-            ok: isAc,
-            tone: isAc ? "ac" : "wrong",
-            text: isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`,
-          };
-        });
-
-        hasPendingRef.current = nextSubs.some((s) => isHubPendingVerdict(s.verdict));
         contestEndedRef.current = d.contest?.status === "ended" || d.contest?.status === "archived";
         if (d.contest?.status) setLiveStatus(d.contest.status);
         if (d.contest?.upsolving) {
@@ -810,7 +826,6 @@ export function ContestHubClient({
             note: d.contest.upsolving.note ?? null,
           });
         }
-        setSubmissions(nextSubs);
 
         if (typeof d.serverNowMs === "number" && d.contest?.startsAt && d.contest?.endsAt) {
           clockOffsetRef.current = d.serverNowMs - Date.now();
@@ -829,6 +844,8 @@ export function ContestHubClient({
 
     const seqRef = pollSeqRef;
     let loopGen = 0;
+    const jitterDelay = (baseMs: number) =>
+      baseMs <= 0 ? 0 : Math.round(baseMs * (0.85 + Math.random() * 0.3));
     const schedule = (delayMs: number, gen: number) => {
       if (cancelled || authStopped || gen !== loopGen) return;
       if (timerId !== undefined) clearTimeout(timerId);
@@ -839,13 +856,13 @@ export function ContestHubClient({
         const nextDelay = document.hidden
           ? (hasPendingRef.current ? 10_000 : 25_000)
           : (hasPendingRef.current ? 4_000 : 10_000);
-        schedule(nextDelay, gen);
+        schedule(jitterDelay(nextDelay), gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled && !authStopped) {
-        schedule(0, ++loopGen);
+        schedule(Math.round(Math.random() * 400), ++loopGen);
       }
     };
 
@@ -888,8 +905,16 @@ export function ContestHubClient({
           if (clarsTabOpenRef.current) setClarError("Could not refresh clarifications. Retrying…");
           return;
         }
-        const d = (await res.json()) as { ok?: boolean; clarifications?: HubClarification[] };
+        const d = (await res.json()) as {
+          ok?: boolean;
+          degraded?: boolean;
+          clarifications?: HubClarification[];
+        };
         if (cancelled || !d?.ok) return;
+        if (d.degraded) {
+          if (clarsTabOpenRef.current) setClarError("Judge backend temporarily busy — retrying…");
+          return;
+        }
         const rows: HubClarification[] = Array.isArray(d.clarifications) ? d.clarifications : [];
         setClars(rows);
         if (clarsTabOpenRef.current) setClarError(null);
@@ -919,12 +944,12 @@ export function ContestHubClient({
         await loadClars();
         if (cancelled || authStopped) return;
         if (contestEndedRef.current) return;
-        const nextDelay = document.hidden ? 30_000 : clarsTabOpenRef.current ? 10_000 : 20_000;
-        schedule(nextDelay);
+        const baseDelay = document.hidden ? 30_000 : clarsTabOpenRef.current ? 10_000 : 20_000;
+        schedule(Math.round(baseDelay * (0.85 + Math.random() * 0.3)));
       }, delayMs);
     };
 
-    schedule(1_500);
+    schedule(1_500 + Math.round(Math.random() * 1_500));
     return () => {
       cancelled = true;
       clearTimeout(resetUnread);
@@ -941,8 +966,12 @@ export function ContestHubClient({
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
         .then((d) => {
           if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
-            setBoard(d);
-            setScoreboardError(null);
+            if (d.degraded) {
+              setScoreboardError("Judge backend temporarily busy — showing last standings…");
+            } else {
+              setBoard(d);
+              setScoreboardError(null);
+            }
           }
         })
         .catch(() => {
@@ -954,7 +983,7 @@ export function ContestHubClient({
     const t = setTimeout(load, 0);
     const id = setInterval(() => {
       if (!document.hidden) load();
-    }, 10_000);
+    }, 10_000 + Math.round(Math.random() * 2_000));
     return () => {
       cancelled = true;
       clearTimeout(t);

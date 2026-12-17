@@ -86,6 +86,7 @@ export async function GET(
     });
     return reply({
       ok: true,
+      degraded: false,
       ...meta,
       isFrozen: effective.isEffectivelyFrozen,
       problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
@@ -94,6 +95,7 @@ export async function GET(
   } catch {
     return reply({
       ok: true,
+      degraded: true,
       ...meta,
       isFrozen: effective.isEffectivelyFrozen,
       problems: [],

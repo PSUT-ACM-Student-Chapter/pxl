@@ -1891,9 +1891,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           return;
         }
       }
+      const runToken = icpcTokenRef.current || arenaTokenRef.current;
       const res = await fetch(endpointsRef.current.runUrl, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          ...(runToken ? { Authorization: `Bearer ${runToken}` } : {}),
+        },
         body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }] }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
@@ -1942,9 +1946,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           }
         }
 
+        const runToken = icpcTokenRef.current || arenaTokenRef.current;
         const res = await fetch(endpointsRef.current.runUrl, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: {
+            "content-type": "application/json",
+            ...(runToken ? { Authorization: `Bearer ${runToken}` } : {}),
+          },
           body: JSON.stringify({
             language: file.language,
             code: file.code,

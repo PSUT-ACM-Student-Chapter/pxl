@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { db, icpcPrintJobs } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission, UUID_RE } from "@/lib/icpc";
+import { invalidateBalloonQueueCache } from "@/lib/icpc-balloons";
 
 type PrintActionResult<T = undefined> =
   | (T extends undefined ? { ok: true; message: string } : { ok: true; message: string; data: T })
@@ -55,6 +56,7 @@ export async function claimPrintJobAction(
   if (!updated) {
     return { ok: false, error: "This print job was already claimed or completed." };
   }
+  invalidateBalloonQueueCache(auth.contest.id);
   revalidatePath(`/icpc/${slug}/print-queue`);
   return { ok: true, message: "Print job claimed.", data: { code: updated.code } };
 }
@@ -87,6 +89,7 @@ export async function deliverPrintJobAction(slug: string, jobId: string): Promis
   if (updated.length === 0) {
     return { ok: false, error: "Cannot mark delivered (claimed by another runner or already finalized)." };
   }
+  invalidateBalloonQueueCache(auth.contest.id);
   revalidatePath(`/icpc/${slug}/print-queue`);
   return { ok: true, message: "Marked as delivered." };
 }
@@ -114,6 +117,7 @@ export async function releasePrintJobAction(slug: string, jobId: string): Promis
   if (updated.length === 0) {
     return { ok: false, error: "Cannot release (already delivered, cancelled, or owned by another runner)." };
   }
+  invalidateBalloonQueueCache(auth.contest.id);
   revalidatePath(`/icpc/${slug}/print-queue`);
   return { ok: true, message: "Returned to queue." };
 }
@@ -142,6 +146,7 @@ export async function cancelPrintJobAction(slug: string, jobId: string): Promise
   if (updated.length === 0) {
     return { ok: false, error: "Cannot cancel (claimed by another runner or already finalized)." };
   }
+  invalidateBalloonQueueCache(auth.contest.id);
   revalidatePath(`/icpc/${slug}/print-queue`);
   return { ok: true, message: "Print job cancelled." };
 }

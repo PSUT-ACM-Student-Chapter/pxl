@@ -35,7 +35,17 @@ import {
   type IcpcContestRolePolicy,
   type IcpcPolicyCapability,
 } from "./icpc-roles";
-import { extractStatementFromZip } from "./icpc-package";
+import {
+  extractAllTestcasesFromCdpZip,
+  extractStatementFromZip,
+  type ExtractedTestcasePreview,
+} from "./icpc-package";
+import {
+  bumpIcpcCacheGen,
+  getGlobalByteLruCache,
+  getGlobalTtlCache,
+  getIcpcCacheGen,
+} from "./icpc-runtime-cache";
 import { sanitizeIcpcProblemStatement, type IcpcProblemStatement } from "./icpc-statement";
 import {
   endContestSessionForTarget,
@@ -163,9 +173,15 @@ export async function clearIcpcTeamSessionCookie(): Promise<void> {
 // Permissions (Policy Engine + Per-Contest Volunteer Staff)
 // ---------------------------------------------------------------------------
 
+const ROLE_POLICY_CACHE_TTL_MS = 5_000;
+const rolePolicyCache = getGlobalTtlCache<IcpcContestRolePolicy>("icpc:role-policy", 200);
+
 export const getIcpcRolePolicy = cache(async (contestId: string): Promise<IcpcContestRolePolicy> => {
-  const raw = await getKv(icpcRolePolicyKvKey(contestId));
-  return parseIcpcRolePolicy(raw);
+  const key = `${contestId}:g${getIcpcCacheGen()}`;
+  return rolePolicyCache.getOrLoad(key, ROLE_POLICY_CACHE_TTL_MS, async () => {
+    const raw = await getKv(icpcRolePolicyKvKey(contestId));
+    return parseIcpcRolePolicy(raw);
+  });
 });
 
 const getUserContestStaffRoles = cache(async (contestId: string, userId: string) => {
@@ -182,6 +198,8 @@ export async function saveIcpcRolePolicy(
 ): Promise<IcpcContestRolePolicy> {
   const clean = parseIcpcRolePolicy(JSON.stringify(policy));
   await setKv(icpcRolePolicyKvKey(contestId), JSON.stringify(clean));
+  rolePolicyCache.deletePrefix(`${contestId}:`);
+  bumpIcpcCacheGen();
   return clean;
 }
 
@@ -286,6 +304,7 @@ export const isIcpcContestPriorityActive = cached(
 );
 
 export function invalidateIcpcCache(): void {
+  bumpIcpcCacheGen();
   bustTag(ICPC_TAG);
 }
 
@@ -578,33 +597,65 @@ export async function logIcpcLockoutAttempt(
 }
 
 // ---------------------------------------------------------------------------
-// Package Disk Cache (Canonical CDP Zips + Statement PDFs)
+// Package Disk Cache (Canonical CDP Zips + Statement PDFs + Testcase Previews)
 // ---------------------------------------------------------------------------
 
-// Bounded in-memory cache of whether a problem has a structured text statement (`${problemId}:v${version}` -> boolean).
-// Prevents /api/icpc/[slug]/state polls from reading/parsing JSON or inflating ZIPs on every poll.
-const statementAvailCache = new Map<string, boolean>();
-const MAX_STMT_AVAIL_CACHE = 2_000;
+// Process-wide singleflight + bounded byte-budget caches anchored on globalThis.
+// Prevents T=00:00:00 kickoff storms and concurrent judge inspections from reading
+// multi-MB PDFs or synchronously inflating ZIP archives on every request.
+const STMT_AVAIL_TTL_MS = 60 * 60_000;
+const statementAvailCache = getGlobalTtlCache<boolean>("icpc:stmt-avail", 2_000);
+const statementPdfCache = getGlobalByteLruCache<Uint8Array | null>("icpc:stmt-pdf", {
+  maxBytes: 48 * 1024 * 1024,
+  maxEntries: 96,
+  maxItemBytes: 16 * 1024 * 1024,
+});
+const statementJsonCache = getGlobalByteLruCache<IcpcProblemStatement | null>("icpc:stmt-json", {
+  maxBytes: 32 * 1024 * 1024,
+  maxEntries: 96,
+  maxItemBytes: 12 * 1024 * 1024,
+});
+const testcasePreviewsCache = getGlobalByteLruCache<ExtractedTestcasePreview[]>("icpc:tc-previews", {
+  maxBytes: 24 * 1024 * 1024,
+  maxEntries: 48,
+  maxItemBytes: 8 * 1024 * 1024,
+});
 
-function invalidateStatementAvailCache(problemId?: string): void {
+function estimateStatementBytes(stmt: IcpcProblemStatement | null): number {
+  if (!stmt) return 64;
+  let total = 256;
+  for (const val of Object.values(stmt)) {
+    if (typeof val === "string") total += val.length * 2;
+  }
+  if (stmt.images) {
+    for (const dataUri of Object.values(stmt.images)) {
+      total += dataUri.length * 2;
+    }
+  }
+  return total;
+}
+
+function estimateTestcasePreviewBytes(previews: readonly ExtractedTestcasePreview[]): number {
+  let total = 128;
+  for (const tc of previews) {
+    total += 128 + (tc.input.length + tc.expectedOutput.length) * 2;
+  }
+  return total;
+}
+
+function invalidateProblemAssetCaches(problemId?: string): void {
   if (!problemId) {
     statementAvailCache.clear();
+    statementPdfCache.clear();
+    statementJsonCache.clear();
+    testcasePreviewsCache.clear();
     return;
   }
   const prefix = `${problemId}:`;
-  for (const key of statementAvailCache.keys()) {
-    if (key.startsWith(prefix)) statementAvailCache.delete(key);
-  }
-}
-
-function setStatementAvailCache(key: string, value: boolean): void {
-  statementAvailCache.delete(key);
-  statementAvailCache.set(key, value);
-  while (statementAvailCache.size > MAX_STMT_AVAIL_CACHE) {
-    const oldest = statementAvailCache.keys().next().value;
-    if (oldest === undefined) break;
-    statementAvailCache.delete(oldest);
-  }
+  statementAvailCache.deletePrefix(prefix);
+  statementPdfCache.deletePrefix(prefix);
+  statementJsonCache.deletePrefix(prefix);
+  testcasePreviewsCache.deletePrefix(prefix);
 }
 
 export function icpcStorageRoot(): string {
@@ -621,14 +672,14 @@ function problemDir(contestId: string, problemId: string): string {
 /** Remove all cached CDP zips and statement PDFs for a deleted contest (best-effort). */
 export async function deleteContestStorageDir(contestId: string): Promise<void> {
   if (!UUID_RE.test(contestId)) return;
-  invalidateStatementAvailCache();
+  invalidateProblemAssetCaches();
   await rm(path.join(icpcStorageRoot(), contestId), { recursive: true, force: true }).catch(() => {});
 }
 
 /** Remove cached CDP zip and statement PDF for a single deleted problem (best-effort). */
 export async function deleteProblemStorageDir(contestId: string, problemId: string): Promise<void> {
   if (!UUID_RE.test(contestId) || !UUID_RE.test(problemId)) return;
-  invalidateStatementAvailCache(problemId);
+  invalidateProblemAssetCaches(problemId);
   await rm(problemDir(contestId, problemId), { recursive: true, force: true }).catch(() => {});
 }
 
@@ -655,13 +706,12 @@ export async function saveProblemPackageFiles(
   const jsonPath = path.join(dir, "statement.json");
   if (files.statement) {
     await writeFile(jsonPath, JSON.stringify(files.statement), "utf8");
-    invalidateStatementAvailCache(problemId);
   } else if (files.statement === null || files.statementPdf) {
     // Re-uploading a PDF-only package or swapping the statement PDF via Quick Tweaks invalidates
     // any older text statement so teams never see stale text instead of the updated PDF.
     await rm(jsonPath, { force: true }).catch(() => {});
-    invalidateStatementAvailCache(problemId);
   }
+  invalidateProblemAssetCaches(problemId);
   return { packagePath, statementPath };
 }
 
@@ -674,18 +724,30 @@ export async function readProblemZip(contestId: string, problemId: string): Prom
   }
 }
 
-export async function readProblemStatementPdf(contestId: string, problemId: string): Promise<Uint8Array | null> {
-  try {
-    const buf = await readFile(path.join(problemDir(contestId, problemId), "statement.pdf"));
-    return new Uint8Array(buf);
-  } catch {
-    return null;
-  }
+export async function readProblemStatementPdf(
+  contestId: string,
+  problemId: string,
+  statementVersion?: number,
+): Promise<Uint8Array | null> {
+  const cacheKey = `${problemId}:v${statementVersion ?? "latest"}`;
+  return statementPdfCache.getOrLoad(
+    cacheKey,
+    async () => {
+      try {
+        const buf = await readFile(path.join(problemDir(contestId, problemId), "statement.pdf"));
+        return new Uint8Array(buf);
+      } catch {
+        return null;
+      }
+    },
+    (bytes) => (bytes ? bytes.byteLength : 64),
+    (bytes) => bytes !== null,
+  );
 }
 
 /**
- * Fast, cached check for whether a problem has a structured text statement.
- * Avoids reading/parsing JSON or inflating ZIPs on hot `/api/icpc/[slug]/state` polls.
+ * Fast, singleflight-cached check for whether a problem has a structured text statement.
+ * Prevents T=00:00:00 kickoff bursts from concurrently reading/inflating `package.zip` on disk.
  */
 export async function hasProblemStatement(
   contestId: string,
@@ -693,54 +755,105 @@ export async function hasProblemStatement(
   statementVersion: number,
 ): Promise<boolean> {
   const cacheKey = `${problemId}:v${statementVersion}`;
-  const cachedVal = statementAvailCache.get(cacheKey);
-  if (cachedVal !== undefined) return cachedVal;
-
-  const jsonPath = path.join(problemDir(contestId, problemId), "statement.json");
-  try {
-    await access(jsonPath);
-    setStatementAvailCache(cacheKey, true);
-    return true;
-  } catch {
-    // Check once for legacy packages cached before statement.json existed, caching both true and false.
-    const extracted = await readProblemStatement(contestId, problemId);
-    const has = Boolean(extracted);
-    setStatementAvailCache(cacheKey, has);
-    return has;
-  }
+  return statementAvailCache.getOrLoad(cacheKey, STMT_AVAIL_TTL_MS, async () => {
+    const jsonPath = path.join(problemDir(contestId, problemId), "statement.json");
+    try {
+      await access(jsonPath);
+      return true;
+    } catch {
+      // Check once for legacy packages cached before statement.json existed, caching both true and false.
+      const extracted = await readProblemStatement(contestId, problemId, statementVersion);
+      return Boolean(extracted);
+    }
+  });
 }
 
 /**
- * Read cached structured problem statement (`statement.json`) from disk, falling back to
- * lazy extraction from `package.zip` for already-uploaded problems.
+ * Read cached structured problem statement (`statement.json`) from memory LRU or disk,
+ * falling back to singleflight lazy extraction from `package.zip` for legacy problems.
  */
 export async function readProblemStatement(
   contestId: string,
   problemId: string,
+  statementVersion?: number,
 ): Promise<IcpcProblemStatement | null> {
-  const jsonPath = path.join(problemDir(contestId, problemId), "statement.json");
-  try {
-    const raw = await readFile(jsonPath, "utf8");
-    const sanitized = sanitizeIcpcProblemStatement(JSON.parse(raw));
-    if (sanitized) return sanitized;
-  } catch {
-    // fallback to lazy extraction from cached package.zip
-  }
+  const cacheKey = `${problemId}:v${statementVersion ?? "latest"}`;
+  return statementJsonCache.getOrLoad(
+    cacheKey,
+    async () => {
+      const jsonPath = path.join(problemDir(contestId, problemId), "statement.json");
+      try {
+        const raw = await readFile(jsonPath, "utf8");
+        const sanitized = sanitizeIcpcProblemStatement(JSON.parse(raw));
+        if (sanitized) return sanitized;
+      } catch {
+        // fallback to lazy extraction from cached package.zip
+      }
 
-  const zip = await readProblemZip(contestId, problemId);
-  if (!zip) return null;
-  const extracted = extractStatementFromZip(zip);
-  if (extracted) {
-    void writeFile(jsonPath, JSON.stringify(extracted), "utf8").catch(() => {});
-  }
-  return extracted;
+      const zip = await readProblemZip(contestId, problemId);
+      if (!zip) return null;
+      const extracted = extractStatementFromZip(zip);
+      if (extracted) {
+        void writeFile(jsonPath, JSON.stringify(extracted), "utf8").catch(() => {});
+      }
+      return extracted;
+    },
+    estimateStatementBytes,
+    (stmt) => stmt !== null,
+  );
+}
+
+/**
+ * Singleflight + byte-budgeted LRU cache for extracted CDP testcase previews (`12 KB` per case).
+ * Prevents concurrent judge submission inspections from repeatedly inflating the entire `package.zip`
+ * synchronously on the Node.js event loop.
+ */
+export async function readProblemTestcasePreviews(
+  contestId: string,
+  problemId: string,
+  opts?: { maxPreviewChars?: number; versionKey?: string | number },
+): Promise<ExtractedTestcasePreview[]> {
+  const maxPreviewChars = opts?.maxPreviewChars ?? 12_000;
+  const cacheKey = `${problemId}:v${opts?.versionKey ?? "latest"}:c${maxPreviewChars}`;
+  return testcasePreviewsCache.getOrLoad(
+    cacheKey,
+    async () => {
+      const zip = await readProblemZip(contestId, problemId);
+      if (!zip) return [];
+      try {
+        return extractAllTestcasesFromCdpZip(zip, { maxPreviewChars });
+      } catch (err) {
+        console.error("[icpc] extractAllTestcasesFromCdpZip failed:", err);
+        return [];
+      }
+    },
+    estimateTestcasePreviewBytes,
+    (previews) => previews.length > 0,
+  );
 }
 
 // ---------------------------------------------------------------------------
 // Queries for Directory, Admin Contest Studio & Lightweight Printable Packets
 // ---------------------------------------------------------------------------
 
-const lifecycleSyncInflight = new Map<string, Promise<void>>();
+const globalForLifecycle = globalThis as typeof globalThis & {
+  __pxlIcpcLifecycleSyncInflight?: Map<string, Promise<void>>;
+};
+const lifecycleSyncInflight = (globalForLifecycle.__pxlIcpcLifecycleSyncInflight ??= new Map<
+  string,
+  Promise<void>
+>());
+
+const CONTEST_BY_SLUG_TTL_MS = 2_000;
+const CONTEST_PROBLEMS_TTL_MS = 3_000;
+const contestBySlugCache = getGlobalTtlCache<typeof icpcContests.$inferSelect | null>(
+  "icpc:contest-by-slug",
+  100,
+);
+const contestProblemsCache = getGlobalTtlCache<Array<typeof icpcProblems.$inferSelect>>(
+  "icpc:contest-problems",
+  100,
+);
 
 /**
  * Lazily persist schedule-driven contest status transitions (`scheduled` -> `running` -> `ended`)
@@ -838,8 +951,34 @@ export async function listIcpcContests() {
 }
 
 export async function getIcpcContestBySlug(slug: string) {
-  const [row] = await db.select().from(icpcContests).where(eq(icpcContests.slug, slug)).limit(1);
-  return row ? syncContestStatusIfNeeded(row) : null;
+  const cacheKey = `${slug}:g${getIcpcCacheGen()}`;
+  const cachedRow = contestBySlugCache.get(cacheKey);
+  if (cachedRow !== undefined) {
+    if (!cachedRow) return null;
+    const nowMs = Date.now();
+    if (resolveIcpcContestStatus(cachedRow.status, cachedRow.startsAt, cachedRow.endsAt, nowMs) === cachedRow.status) {
+      return cachedRow;
+    }
+    // Clock just crossed startsAt or endsAt — bypass cache and persist lifecycle transition immediately.
+    contestBySlugCache.delete(cacheKey);
+  }
+
+  return contestBySlugCache.getOrLoad(cacheKey, CONTEST_BY_SLUG_TTL_MS, async () => {
+    const [row] = await db.select().from(icpcContests).where(eq(icpcContests.slug, slug)).limit(1);
+    return row ? syncContestStatusIfNeeded(row) : null;
+  });
+}
+
+/** Short-TTL singleflight-cached problem list for hot contestant polling routes (`/state`, `/clarifications`). */
+export async function getIcpcContestProblemsCached(contestId: string) {
+  const cacheKey = `${contestId}:g${getIcpcCacheGen()}`;
+  return contestProblemsCache.getOrLoad(cacheKey, CONTEST_PROBLEMS_TTL_MS, async () =>
+    db
+      .select()
+      .from(icpcProblems)
+      .where(eq(icpcProblems.contestId, contestId))
+      .orderBy(asc(icpcProblems.letter)),
+  );
 }
 
 export async function getIcpcContestByShortCode(shortCode: string) {

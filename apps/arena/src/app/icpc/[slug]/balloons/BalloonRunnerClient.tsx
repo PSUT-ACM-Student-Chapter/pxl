@@ -413,17 +413,18 @@ export function BalloonRunnerClient({
       timerId = setTimeout(async () => {
         await fetchLive();
         if (cancelled || gen !== loopGen) return;
-        schedule(document.hidden ? 12_000 : 4_000, gen);
+        const base = document.hidden ? 12_000 : 4_000;
+        schedule(Math.round(base * (0.85 + Math.random() * 0.3)), gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
-        schedule(0, ++loopGen);
+        schedule(Math.round(Math.random() * 350), ++loopGen);
       }
     };
 
-    schedule(4_000, ++loopGen);
+    schedule(3_500 + Math.round(Math.random() * 1_000), ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;

@@ -5,8 +5,14 @@ import { revalidatePath } from "next/cache";
 import { and, eq, ne } from "drizzle-orm";
 import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import type { IcpcAnnouncement } from "@/db/schema";
-import { getIcpcContestBySlug, invalidateIcpcCache, readProblemZip, UUID_RE } from "@/lib/icpc";
-import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
+import {
+  getIcpcContestBySlug,
+  invalidateIcpcCache,
+  readProblemTestcasePreviews,
+  readProblemZip,
+  UUID_RE,
+} from "@/lib/icpc";
+import { invalidateBalloonQueueCache, syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
 import { describeDomjudgeConfigError, DomjudgeApiError, getDomjudgeClient, isCurrentJudgement } from "@/lib/icpc-client";
 import {
   invalidateContestDomjudgeCaches,
@@ -15,14 +21,15 @@ import {
   logIcpcAudit,
   type IcpcAuditEntry,
 } from "@/lib/icpc-control-plane";
-import { claimClarificationAtomic, recordClarificationHandler, releaseClarificationClaim } from "@/lib/icpc-judge";
+import {
+  claimClarificationAtomic,
+  invalidateJudgeConsoleCache,
+  recordClarificationHandler,
+  releaseClarificationClaim,
+} from "@/lib/icpc-judge";
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
 import { approveJudgeRequest, denyJudgeRequest } from "@/lib/icpc-judge-invite";
-import {
-  extractAllTestcasesFromCdpZip,
-  extractTestcaseByOrdinal,
-  type ExtractedTestcasePreview,
-} from "@/lib/icpc-package";
+import { extractTestcaseByOrdinal, type ExtractedTestcasePreview } from "@/lib/icpc-package";
 import { MANUAL_VERDICTS, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import type { Language } from "@/lib/ide";
 import { syncIcpcContestRestrictions } from "@/lib/ide-contest";
@@ -329,26 +336,22 @@ export async function inspectSubmissionAction(
       .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
     const latest = validJudgements[0] ?? judgements[0] ?? null;
 
-    // Resolve local problem & cached CDP package so judges can inspect testcase inputs and expected outputs.
+    // Resolve local problem & cached CDP testcase previews (singleflight byte-LRU) so concurrent
+    // judge inspections don't block the Node event loop inflating package.zip on every click.
     let problemId: string | null = null;
-    let packageZip: Uint8Array | null = null;
     let packageTestcases: ExtractedTestcasePreview[] = [];
     if (subMeta?.problem_id) {
       const [prob] = await db
-        .select({ id: icpcProblems.id })
+        .select({ id: icpcProblems.id, statementVersion: icpcProblems.statementVersion })
         .from(icpcProblems)
         .where(and(eq(icpcProblems.contestId, contest.id), eq(icpcProblems.domjudgeProblemId, subMeta.problem_id)))
         .limit(1);
       if (prob) {
         problemId = prob.id;
-        packageZip = await readProblemZip(contest.id, prob.id);
-        if (packageZip) {
-          try {
-            packageTestcases = extractAllTestcasesFromCdpZip(packageZip, { maxPreviewChars: 12_000 });
-          } catch (err) {
-            console.error("[icpc] extractAllTestcasesFromCdpZip failed:", err);
-          }
-        }
+        packageTestcases = await readProblemTestcasePreviews(contest.id, prob.id, {
+          maxPreviewChars: 12_000,
+          versionKey: prob.statementVersion,
+        });
       }
     }
     let runs: SubmissionInspection["runs"] = [];
@@ -743,6 +746,8 @@ export async function submitManualVerdictAction(
 
     invalidateContestScoreboardCache(contest.id);
     invalidateContestDomjudgeCaches(contest.domjudgeContestId);
+    invalidateJudgeConsoleCache(contest.id);
+    invalidateBalloonQueueCache(contest.id, { resetSyncFingerprint: true });
     void syncBalloonsFromDomjudge(contest.id, { force: true }).catch(() => {});
 
     revalidatePath(`/icpc/${slug}/judge`);

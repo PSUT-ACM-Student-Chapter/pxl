@@ -10,10 +10,10 @@ import {
   type icpcContests,
 } from "@/db";
 import type { User } from "./auth";
-import { hasIcpcPermission, readProblemZip } from "./icpc";
+import { hasIcpcPermission, readProblemTestcasePreviews } from "./icpc";
 import { DomjudgeApiError, getDomjudgeClient, isCurrentJudgement } from "./icpc-client";
 import type { IcpcApiActor } from "./icpc-ide-auth";
-import { extractAllTestcasesFromCdpZip, type ExtractedTestcasePreview } from "./icpc-package";
+import type { ExtractedTestcasePreview } from "./icpc-package";
 import {
   canViewerOpenOwnSubmissionDetails,
   decodeCompileOutput,
@@ -191,6 +191,7 @@ export async function loadIcpcSubmissionDetail(
           title: icpcProblems.title,
           timeLimitMs: icpcProblems.timeLimitMs,
           memoryLimitMb: icpcProblems.memoryLimitMb,
+          statementVersion: icpcProblems.statementVersion,
           samples: icpcProblems.samples,
         })
         .from(icpcProblems)
@@ -260,14 +261,10 @@ export async function loadIcpcSubmissionDetail(
     let packageTestcases: ExtractedTestcasePreview[] = [];
     if (prob) {
       if (access.scope === "staff") {
-        const zip = await readProblemZip(contest.id, prob.id);
-        if (zip) {
-          try {
-            packageTestcases = extractAllTestcasesFromCdpZip(zip, { maxPreviewChars: 12_000 });
-          } catch (err) {
-            console.error("[icpc] extractAllTestcasesFromCdpZip failed:", err);
-          }
-        }
+        packageTestcases = await readProblemTestcasePreviews(contest.id, prob.id, {
+          maxPreviewChars: 12_000,
+          versionKey: prob.statementVersion,
+        });
       } else if (Array.isArray(prob.samples)) {
         packageTestcases = prob.samples.map((s, idx) => {
           const input = String(s.input ?? "");

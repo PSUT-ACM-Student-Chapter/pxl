@@ -27,7 +27,15 @@ import {
   type ProblemHealthRow,
 } from "./icpc-ops-alerts";
 import { resolveEffectiveVerdict, type IcpcManualVerdict } from "./icpc-rules";
+import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { notifyIcpcStaffDomjudgeAlert } from "./icpc-staff-notify";
+
+const JUDGE_CONSOLE_TTL_MS = 2_000;
+const judgeConsoleCache = getGlobalTtlCache<JudgeConsoleData>("icpc:judge-console", 64);
+
+export function invalidateJudgeConsoleCache(contestId: string): void {
+  judgeConsoleCache.deletePrefix(`${contestId}:`);
+}
 
 export type JudgeSubRow = {
   id: string;
@@ -82,6 +90,16 @@ export type JudgeConsoleData = {
 };
 
 export async function loadJudgeConsoleData(
+  contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode">,
+  opts: { canManage: boolean; notifyCritical?: boolean },
+): Promise<JudgeConsoleData> {
+  const cacheKey = `${contest.id}:g${getIcpcCacheGen()}:${opts.canManage ? "mgr" : "std"}`;
+  return judgeConsoleCache.getOrLoad(cacheKey, JUDGE_CONSOLE_TTL_MS, () =>
+    loadJudgeConsoleDataUncached(contest, opts),
+  );
+}
+
+async function loadJudgeConsoleDataUncached(
   contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode">,
   opts: { canManage: boolean; notifyCritical?: boolean },
 ): Promise<JudgeConsoleData> {
@@ -419,7 +437,10 @@ export async function claimClarificationAtomic(
     .onConflictDoNothing()
     .returning({ id: icpcClarificationClaims.id });
 
-  if (inserted.length > 0) return { ok: true };
+  if (inserted.length > 0) {
+    invalidateJudgeConsoleCache(contestId);
+    return { ok: true };
+  }
 
   const [existing] = await db
     .select({
@@ -476,6 +497,7 @@ export async function recordClarificationHandler(
         claimedAt: now,
       },
     });
+  invalidateJudgeConsoleCache(contestId);
 }
 
 export async function releaseClarificationClaim(
@@ -513,5 +535,6 @@ export async function releaseClarificationClaim(
   if (deleted.length === 0) {
     return { ok: false, error: "Claim not found or held by another judge." };
   }
+  invalidateJudgeConsoleCache(contestId);
   return { ok: true };
 }

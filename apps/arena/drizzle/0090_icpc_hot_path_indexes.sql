@@ -1,0 +1,4 @@
+-- Hot-path ICPC indexes for high-concurrency contest polling and lockout checks.
+CREATE INDEX IF NOT EXISTS "icpc_balloons_contest_team_idx" ON "icpc_balloons" USING btree ("contest_id","team_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "icpc_balloons_contest_dj_sub_idx" ON "icpc_balloons" USING btree ("contest_id","domjudge_submission_id") WHERE "icpc_balloons"."domjudge_submission_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "icpc_team_members_lower_email_idx" ON "icpc_team_members" USING btree (lower("email")) WHERE "icpc_team_members"."email" IS NOT NULL;

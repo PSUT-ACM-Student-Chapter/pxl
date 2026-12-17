@@ -34,6 +34,7 @@ type ScoreboardRow = {
 
 type ScoreboardApiResponse = {
   ok: boolean;
+  degraded?: boolean;
   serverNowMs?: number;
   status?: string;
   startsAt?: string;
@@ -143,33 +144,35 @@ export function ProjectorScoreboardClient({
         if (!res.ok) return;
         const data = (await res.json()) as ScoreboardApiResponse;
         if (!data.ok || !active) return;
-        if (data.problems) setProblems(data.problems);
-        if (data.rows) {
-          const newlySolved = detectNewScoreboardSolves(knownSolvedRef.current, data.rows);
-          for (const k of newlySolved) knownSolvedRef.current.add(k);
-          if (baselineLoadedRef.current && newlySolved.length > 0) {
-            setFreshKeys((prev) => {
-              const next = new Set(prev);
-              for (const k of newlySolved) next.add(k);
-              return next;
-            });
-            for (const k of newlySolved) {
-              const existing = freshTimersRef.current.get(k);
-              if (existing !== undefined) clearTimeout(existing);
-              const expiry = setTimeout(() => {
-                freshTimersRef.current.delete(k);
-                setFreshKeys((prev) => {
-                  if (!prev.has(k)) return prev;
-                  const next = new Set(prev);
-                  next.delete(k);
-                  return next;
-                });
-              }, 25_000);
-              freshTimersRef.current.set(k, expiry);
+        if (!data.degraded) {
+          if (data.problems) setProblems(data.problems);
+          if (data.rows) {
+            const newlySolved = detectNewScoreboardSolves(knownSolvedRef.current, data.rows);
+            for (const k of newlySolved) knownSolvedRef.current.add(k);
+            if (baselineLoadedRef.current && newlySolved.length > 0) {
+              setFreshKeys((prev) => {
+                const next = new Set(prev);
+                for (const k of newlySolved) next.add(k);
+                return next;
+              });
+              for (const k of newlySolved) {
+                const existing = freshTimersRef.current.get(k);
+                if (existing !== undefined) clearTimeout(existing);
+                const expiry = setTimeout(() => {
+                  freshTimersRef.current.delete(k);
+                  setFreshKeys((prev) => {
+                    if (!prev.has(k)) return prev;
+                    const next = new Set(prev);
+                    next.delete(k);
+                    return next;
+                  });
+                }, 25_000);
+                freshTimersRef.current.set(k, expiry);
+              }
             }
+            baselineLoadedRef.current = true;
+            setRows(data.rows);
           }
-          baselineLoadedRef.current = true;
-          setRows(data.rows);
         }
         if (data.status) {
           setStatus(data.status);
@@ -197,7 +200,9 @@ export function ProjectorScoreboardClient({
         if (typeof data.serverNowMs === "number") {
           setClockOffsetMs(data.serverNowMs - Date.now());
         }
-        setLastUpdated(new Date().toLocaleTimeString());
+        if (!data.degraded) {
+          setLastUpdated(new Date().toLocaleTimeString());
+        }
       } catch {
         // Keep last valid standings on screen during transient hiccups
       }
@@ -207,7 +212,7 @@ export function ProjectorScoreboardClient({
       if (!active || stopped) return;
       timerId = setTimeout(async () => {
         await load();
-        if (active && !stopped) schedule(10_000);
+        if (active && !stopped) schedule(9_000 + Math.round(Math.random() * 2_000));
       }, delayMs);
     };
 

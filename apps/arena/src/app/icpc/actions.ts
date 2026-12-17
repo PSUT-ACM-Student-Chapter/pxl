@@ -2524,6 +2524,8 @@ export async function updateIcpcUpsolvingPolicyAction(
   if (!validated.ok) return { ok: false, error: validated.error };
 
   await setKv(upsolvingPolicyKvKey(contest.id), JSON.stringify(validated.policy));
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/admin`);
   return {
