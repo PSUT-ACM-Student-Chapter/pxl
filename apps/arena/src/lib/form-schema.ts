@@ -1282,6 +1282,8 @@ export type ExportableResponseRow = {
   answers: FormAnswers;
   assignedTeam?: string | null;
   assignedTeammates?: string | null;
+  attendanceStatus?: string | null;
+  attendanceNote?: string | null;
 };
 
 /** Build a CSV or TSV (Google Sheets pasteable) table of all responses. */
@@ -1291,12 +1293,14 @@ export function buildResponsesExport(
   delimiter: "," | "\t" = ",",
 ): string {
   const hasAssignedTeams = rows.some((r) => Boolean(r.assignedTeam));
+  const hasAttendance = rows.some((r) => Boolean(r.attendanceStatus));
   const header = [
     "Submitted At",
     "Handle",
     "Name",
     "Email",
     ...(hasAssignedTeams ? ["Assigned Team", "Assigned Teammates"] : []),
+    ...(hasAttendance ? ["Attendance Status", "Attendance Note"] : []),
     ...questions.map((q) => q.label),
   ];
   const lines = [header.map((h) => escapeSpreadsheetCell(h, delimiter)).join(delimiter)];
@@ -1307,6 +1311,7 @@ export function buildResponsesExport(
       r.accountName ?? "",
       r.accountEmail ?? "",
       ...(hasAssignedTeams ? [r.assignedTeam ?? "", r.assignedTeammates ?? ""] : []),
+      ...(hasAttendance ? [r.attendanceStatus ?? "not_sent", r.attendanceNote ?? ""] : []),
       ...questions.map((q) => formatAnswerValue(r.answers[q.id])),
     ];
     lines.push(cells.map((c) => escapeSpreadsheetCell(c, delimiter)).join(delimiter));

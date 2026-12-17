@@ -142,6 +142,37 @@ function renderEmailFooterParts(
   return { discordCalloutHtml, discordCalloutText, socialFooterHtml, socialText };
 }
 
+function renderEmailShell(input: {
+  badge: string;
+  bodyInnerHtml: string;
+  footerInnerHtml: string;
+  discordCalloutHtml: string;
+}): string {
+  return `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#f4efe6;color:#1b1b26;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#fffdf8;border:3px solid #1b1b26;">
+    <tr>
+      <td style="background:#1b2447;color:#fffdf8;padding:14px 20px;border-bottom:3px solid #1b1b26;font-weight:700;font-size:14px;letter-spacing:0.5px;">
+        PSUT ACM // PXL ARENA
+        <span style="float:right;color:#7bf1a8;font-size:12px;">${escapeHtml(input.badge)}</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:22px 20px;">
+        ${input.bodyInnerHtml}
+      </td>
+    </tr>${input.discordCalloutHtml}
+    <tr>
+      <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
+        ${input.footerInnerHtml}
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
 export function renderNotificationEmail(input: NotificationEmailInput): {
   subject: string;
   html: string;
@@ -168,33 +199,16 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
 
   const bodyHtml = escapeHtml(input.body).replaceAll("\n", "<br />");
   const emailReasonLabel = input.forced ? "this email" : "this backup email";
-  const html = `<!doctype html>
-<html lang="en">
-<body style="margin:0;padding:24px;background:#f4efe6;color:#1b1b26;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#fffdf8;border:3px solid #1b1b26;">
-    <tr>
-      <td style="background:#1b2447;color:#fffdf8;padding:14px 20px;border-bottom:3px solid #1b1b26;font-weight:700;font-size:14px;letter-spacing:0.5px;">
-        PSUT ACM // PXL ARENA
-        <span style="float:right;color:#7bf1a8;font-size:12px;">${escapeHtml(meta.label.toUpperCase())}</span>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:22px 20px;">
-        <h1 style="margin:0 0 12px;font-size:18px;line-height:1.35;color:#1b2447;">${escapeHtml(cleanTitle)}</h1>
+  const html = renderEmailShell({
+    badge: meta.label.toUpperCase(),
+    bodyInnerHtml: `<h1 style="margin:0 0 12px;font-size:18px;line-height:1.35;color:#1b2447;">${escapeHtml(cleanTitle)}</h1>
         <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#2b2b38;">${bodyHtml}</p>
         <a href="${escapeHtml(ctaUrl)}" style="display:inline-block;background:#1b2447;color:#fffdf8;text-decoration:none;padding:10px 16px;border:2px solid #1b1b26;font-weight:700;font-size:13px;">
           OPEN IN PXL ARENA ▶
-        </a>
-      </td>
-    </tr>${discordCalloutHtml}
-    <tr>
-      <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
-        You received ${emailReasonLabel} for <strong>${escapeHtml(meta.label)}</strong>.${manageLinksHtml}${socialFooterHtml}
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+        </a>`,
+    footerInnerHtml: `You received ${emailReasonLabel} for <strong>${escapeHtml(meta.label)}</strong>.${manageLinksHtml}${socialFooterHtml}`,
+    discordCalloutHtml,
+  });
 
   const text = [
     `PSUT ACM // PXL ARENA — ${meta.label}`,
@@ -303,48 +317,25 @@ export function renderAttendanceEmail(input: AttendanceEmailInput): {
     ? `<br />Have a question? Reply directly to this email (<a href="mailto:${escapeHtml(replyTo)}" style="color:#1b2447;font-weight:700;">${escapeHtml(replyTo)}</a>).`
     : "";
 
-  const html = `<!doctype html>
-<html lang="en">
-<body style="margin:0;padding:24px;background:#f4efe6;color:#1b1b26;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#fffdf8;border:3px solid #1b1b26;">
-    <tr>
-      <td style="background:#1b2447;color:#fffdf8;padding:14px 20px;border-bottom:3px solid #1b1b26;font-weight:700;font-size:14px;letter-spacing:0.5px;">
-        PSUT ACM // PXL ARENA
-        <span style="float:right;color:#7bf1a8;font-size:12px;">ATTENDANCE</span>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:22px 20px;">
-        <h1 style="margin:0 0 10px;font-size:18px;line-height:1.35;color:#1b2447;">Confirm your attendance: ${escapeHtml(cleanFormTitle)}</h1>
+  const html = renderEmailShell({
+    badge: "ATTENDANCE",
+    bodyInnerHtml: `<h1 style="margin:0 0 10px;font-size:18px;line-height:1.35;color:#1b2447;">Confirm your attendance: ${escapeHtml(cleanFormTitle)}</h1>
         <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#2b2b38;">${escapeHtml(greeting)} please let us know if you${input.isTeam ? " and your team" : ""} will be attending <strong>${escapeHtml(cleanFormTitle)}</strong>.</p>
         ${eventBoxHtml}${teamCalloutHtml}${customMsgHtml}
-        <table role="presentation" cellspacing="0" cellpadding="0" style="margin:4px 0 16px;">
-          <tr>
-            <td style="padding-right:10px;padding-bottom:8px;">
-              <a href="${escapeHtml(confirmHref)}" style="display:inline-block;background:#16a34a;color:#ffffff;text-decoration:none;padding:11px 18px;border:2px solid #1b1b26;font-weight:700;font-size:13px;">
-                ✓ YES, ${input.isTeam ? "WE'RE ATTENDING" : "I'M ATTENDING"}
-              </a>
-            </td>
-            <td style="padding-bottom:8px;">
-              <a href="${escapeHtml(declineHref)}" style="display:inline-block;background:#fffdf8;color:#b91c1c;text-decoration:none;padding:11px 18px;border:2px solid #b91c1c;font-weight:700;font-size:13px;">
-                ✕ CAN'T ATTEND
-              </a>
-            </td>
-          </tr>
-        </table>
+        <div style="margin:4px 0 16px;">
+          <a href="${escapeHtml(confirmHref)}" style="display:inline-block;background:#16a34a;color:#ffffff;text-decoration:none;padding:11px 18px;border:2px solid #1b1b26;font-weight:700;font-size:13px;margin:0 10px 8px 0;">
+            ✓ YES, ${input.isTeam ? "WE'RE ATTENDING" : "I'M ATTENDING"}
+          </a>
+          <a href="${escapeHtml(declineHref)}" style="display:inline-block;background:#fffdf8;color:#b91c1c;text-decoration:none;padding:11px 18px;border:2px solid #b91c1c;font-weight:700;font-size:13px;margin:0 0 8px 0;">
+            ✕ CAN'T ATTEND
+          </a>
+        </div>
         <p style="margin:0;font-size:12px;line-height:1.55;color:#5b5b6b;">
           Clicking a button opens PXL Arena so you can confirm your choice. Changed your plans later? Reopen either link anytime to update your response.
-        </p>
-      </td>
-    </tr>${discordCalloutHtml}
-    <tr>
-      <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
-        You received this attendance request because you are registered for <strong>${escapeHtml(cleanFormTitle)}</strong>.${replyHintHtml}${socialFooterHtml}
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+        </p>`,
+    footerInnerHtml: `You received this attendance request because you are registered for <strong>${escapeHtml(cleanFormTitle)}</strong>.${replyHintHtml}${socialFooterHtml}`,
+    discordCalloutHtml,
+  });
 
   const textLines = [
     `PSUT ACM // PXL ARENA — ATTENDANCE CONFIRMATION`,
@@ -426,6 +417,51 @@ async function postSingleResendEmail(
   }
 }
 
+async function postResendBatch<T>(
+  key: string,
+  items: T[],
+  toPayload: (item: T) => ResendPayloadItem,
+  onDelivered: (chunk: T[]) => void,
+  logTag: string,
+): Promise<{ sent: number; failed: number; error?: string }> {
+  let sent = 0;
+  let failed = 0;
+  let firstError: string | undefined;
+  const CHUNK = 100;
+  for (let i = 0; i < items.length; i += CHUNK) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 550));
+    const chunk = items.slice(i, i + CHUNK);
+    try {
+      const res = await fetch(`${API()}/emails/batch`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(chunk.map(toPayload)),
+        signal: AbortSignal.timeout(15_000),
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { message?: string };
+        const msg = data.message ?? `Email provider answered ${res.status}`;
+        console.error(`[email] ${logTag} failed`, msg);
+        firstError ??= msg;
+        failed += chunk.length;
+      } else {
+        sent += chunk.length;
+        onDelivered(chunk);
+      }
+    } catch (e) {
+      const msg = (e as Error).message;
+      console.error(`[email] ${logTag} failed`, msg);
+      firstError ??= msg;
+      failed += chunk.length;
+    }
+  }
+  return { sent, failed, ...(firstError ? { error: firstError } : {}) };
+}
+
 export async function sendEmail(input: NotificationEmailInput): Promise<{ ok: boolean; error?: string }> {
   const key = apiKey();
   if (!key) return { ok: false, error: "RESEND_API_KEY is not set." };
@@ -441,51 +477,24 @@ export async function sendEmailBatch(
   if (items.length === 0) return { sent: 0, failed: 0, deliveredUserIds: [] };
   if (!key) return { sent: 0, failed: items.length, deliveredUserIds: [], error: "RESEND_API_KEY is not set." };
 
-  let sent = 0;
-  let failed = 0;
-  let firstError: string | undefined;
   const deliveredUserIds: string[] = [];
-  const CHUNK = 100;
-  for (let i = 0; i < items.length; i += CHUNK) {
-    if (i > 0) await new Promise((r) => setTimeout(r, 550));
-    const chunk = items.slice(i, i + CHUNK);
-    try {
-      const payload = chunk.map((item) => buildResendItem(item.to, renderNotificationEmail(item), item.replyTo));
-      const res = await fetch(`${API()}/emails/batch`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${key}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15_000),
-        cache: "no-store",
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { message?: string };
-        const msg = data.message ?? `Email provider answered ${res.status}`;
-        console.error("[email] batch failed", msg);
-        firstError ??= msg;
-        failed += chunk.length;
-      } else {
-        sent += chunk.length;
-        for (const item of chunk) {
-          if (item.userId) deliveredUserIds.push(item.userId);
-        }
+  const res = await postResendBatch(
+    key,
+    items,
+    (item) => buildResendItem(item.to, renderNotificationEmail(item), item.replyTo),
+    (chunk) => {
+      for (const item of chunk) {
+        if (item.userId) deliveredUserIds.push(item.userId);
       }
-    } catch (e) {
-      const msg = (e as Error).message;
-      console.error("[email] batch failed", msg);
-      firstError ??= msg;
-      failed += chunk.length;
-    }
-  }
-  return { sent, failed, deliveredUserIds, ...(firstError ? { error: firstError } : {}) };
+    },
+    "batch",
+  );
+  return { ...res, deliveredUserIds };
 }
 
 /**
  * Send attendance confirmation emails via Resend (single or chunked batch up to 100/request).
- * Returns which tagged item keys were delivered so callers only mark delivered responses as pending.
+ * Returns which tagged response IDs were delivered so callers only mark delivered responses as pending.
  */
 export async function sendAttendanceEmailBatch<T extends AttendanceEmailInput & { responseId: string }>(
   items: T[],
@@ -505,41 +514,14 @@ export async function sendAttendanceEmailBatch<T extends AttendanceEmailInput & 
     return { sent: 0, failed: 1, deliveredResponseIds, error: r.error };
   }
 
-  let sent = 0;
-  let failed = 0;
-  let firstError: string | undefined;
-  const CHUNK = 100;
-  for (let i = 0; i < items.length; i += CHUNK) {
-    if (i > 0) await new Promise((r) => setTimeout(r, 550));
-    const chunk = items.slice(i, i + CHUNK);
-    try {
-      const payload = chunk.map((item) => buildResendItem(item.to, renderAttendanceEmail(item), item.replyTo));
-      const res = await fetch(`${API()}/emails/batch`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${key}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15_000),
-        cache: "no-store",
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { message?: string };
-        const msg = data.message ?? `Email provider answered ${res.status}`;
-        console.error("[email] attendance batch failed", msg);
-        firstError ??= msg;
-        failed += chunk.length;
-      } else {
-        sent += chunk.length;
-        for (const item of chunk) deliveredResponseIds.add(item.responseId);
-      }
-    } catch (e) {
-      const msg = (e as Error).message;
-      console.error("[email] attendance batch failed", msg);
-      firstError ??= msg;
-      failed += chunk.length;
-    }
-  }
-  return { sent, failed, deliveredResponseIds, ...(firstError ? { error: firstError } : {}) };
+  const res = await postResendBatch(
+    key,
+    items,
+    (item) => buildResendItem(item.to, renderAttendanceEmail(item), item.replyTo),
+    (chunk) => {
+      for (const item of chunk) deliveredResponseIds.add(item.responseId);
+    },
+    "attendance batch",
+  );
+  return { ...res, deliveredResponseIds };
 }

@@ -21,7 +21,7 @@ import {
   type FormSchema,
   type TeamSeeker,
 } from "@/lib/form-schema";
-import type { AttendanceStatus } from "@/lib/form-attendance";
+import { attendanceStatusBadge, type AttendanceStatus } from "@/lib/form-attendance";
 import { adminBulkDeleteResponsesAction, deleteResponseAction } from "../actions";
 import { AddResponsesModal } from "./AddResponsesModal";
 import { AttendancePanel, type AttendanceWorkspaceData } from "./AttendancePanel";
@@ -49,6 +49,7 @@ export type SerializedResponse = {
   userKind?: string | null;
   answers: FormAnswers;
   attendanceStatus?: AttendanceStatus | null;
+  attendanceNote?: string | null;
   lockedTeam?: LockedTeamBadgeMeta;
 };
 
@@ -204,6 +205,17 @@ export function ResponsesView({
     [analytics.conflictResponseIds],
   );
 
+  const attendanceTabLabel = useMemo(() => {
+    if (!attendanceData) return "✓ ATTENDANCE";
+    let confirmed = 0;
+    let tracked = false;
+    for (const r of attendanceData.rows) {
+      if (r.attendanceStatus === "confirmed") confirmed++;
+      if (r.attendanceStatus !== null) tracked = true;
+    }
+    return tracked ? `✓ ATTENDANCE (${confirmed}/${attendanceData.rows.length})` : "✓ ATTENDANCE";
+  }, [attendanceData]);
+
   const eligibleNudgeUserIds = useMemo(() => {
     const hasTeamForm = formHasTeamStructure(schema) || analytics.hasTeamStructure;
     const teamCap = hasTeamForm ? resolveTeamPolicy(schema.teamFinder).maxTeamSize : undefined;
@@ -326,6 +338,8 @@ export function ResponsesView({
           accountName: r.accountName,
           accountEmail: r.accountEmail,
           answers: r.answers,
+          attendanceStatus: r.attendanceStatus ?? null,
+          attendanceNote: r.attendanceNote ?? null,
         })),
         ",",
       );
@@ -1009,20 +1023,7 @@ export function ResponsesView({
                     ["table", `⊞ TABLE (${filtered.length})`],
                     ["individual", `≡ INDIVIDUAL (${filtered.length})`],
                     ...(attendanceData
-                      ? ([
-                          [
-                            "attendance",
-                            (() => {
-                              const confirmedCount = attendanceData.rows.filter(
-                                (r) => r.attendanceStatus === "confirmed",
-                              ).length;
-                              const anyTracked = attendanceData.rows.some((r) => r.attendanceStatus !== null);
-                              return anyTracked
-                                ? `✓ ATTENDANCE (${confirmedCount}/${attendanceData.rows.length})`
-                                : "✓ ATTENDANCE";
-                            })(),
-                          ],
-                        ] as const)
+                      ? ([["attendance", attendanceTabLabel]] as const)
                       : []),
                     ...(nudgeData.visible
                       ? ([
@@ -1529,25 +1530,14 @@ export function ResponsesView({
                               )}
                               {showAttendanceCol && (
                                 <td className="whitespace-nowrap px-3 py-2">
-                                  <span
-                                    className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${
-                                      r.attendanceStatus === "confirmed"
-                                        ? "bg-phosphor text-ink"
-                                        : r.attendanceStatus === "declined"
-                                          ? "bg-signal text-white"
-                                          : r.attendanceStatus === "pending"
-                                            ? "bg-amber text-ink"
-                                            : "bg-beige text-ink/70"
-                                    }`}
-                                  >
-                                    {r.attendanceStatus === "confirmed"
-                                      ? "✓ CONFIRMED"
-                                      : r.attendanceStatus === "declined"
-                                        ? "✕ DECLINED"
-                                        : r.attendanceStatus === "pending"
-                                          ? "⏳ PENDING"
-                                          : "—"}
-                                  </span>
+                                  {(() => {
+                                    const badge = attendanceStatusBadge(r.attendanceStatus);
+                                    return (
+                                      <span className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${badge.cls}`}>
+                                        {r.attendanceStatus ? badge.label : "—"}
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                               )}
                               {questions.map((q) => (

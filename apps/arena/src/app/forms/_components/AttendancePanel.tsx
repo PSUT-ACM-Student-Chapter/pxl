@@ -6,6 +6,7 @@ import { useMemo, useState, useTransition } from "react";
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { Pagination } from "@/components/Pagination";
 import {
+  attendanceStatusBadge,
   computeAttendanceStats,
   type AttendanceStatus,
   type ResolvedAttendanceRecipient,
@@ -33,6 +34,7 @@ export type SerializedAttendanceRow = {
 
 export type AttendanceWorkspaceData = {
   rows: SerializedAttendanceRow[];
+  untrackedLockedTeamsCount?: number;
   replyToEmail: string | null;
   emailConfigured: boolean;
   emailChannelEnabled: boolean;
@@ -43,13 +45,6 @@ export type AttendanceWorkspaceData = {
 
 type ScopeOption = "not_sent" | "pending" | "all" | "selected";
 type StatusFilter = "all" | "confirmed" | "pending" | "declined" | "not_sent" | "no_email";
-
-function statusBadgeMeta(status: AttendanceStatus | null): { label: string; cls: string } {
-  if (status === "confirmed") return { label: "✓ CONFIRMED", cls: "bg-phosphor text-ink" };
-  if (status === "declined") return { label: "✕ DECLINED", cls: "bg-signal text-white" };
-  if (status === "pending") return { label: "⏳ PENDING", cls: "bg-amber text-ink" };
-  return { label: "— NOT SENT", cls: "bg-beige text-ink/75" };
-}
 
 export function AttendancePanel({
   formId,
@@ -170,30 +165,34 @@ export function AttendancePanel({
     setConfirmOpen(false);
     setSendFeedback(null);
     startSendTransition(async () => {
-      const res = await sendFormAttendanceEmailsAction({
-        formId,
-        scope: effectiveScope,
-        responseIds: effectiveScope === "selected" ? selectedResponseIds : undefined,
-        customMessage: customMessage.trim() || null,
-      });
-      if (!res.ok) {
-        setSendFeedback({ kind: "error", text: res.error });
-        return;
+      try {
+        const res = await sendFormAttendanceEmailsAction({
+          formId,
+          scope: effectiveScope,
+          responseIds: effectiveScope === "selected" ? selectedResponseIds : undefined,
+          customMessage: customMessage.trim() || null,
+        });
+        if (!res.ok) {
+          setSendFeedback({ kind: "error", text: res.error });
+          return;
+        }
+        const parts = [
+          `Sent ${res.emailsSent} email${res.emailsSent === 1 ? "" : "s"} covering ${res.responsesReached} registration${res.responsesReached === 1 ? "" : "s"}.`,
+        ];
+        if (res.skippedNoEmail > 0) {
+          parts.push(`Skipped ${res.skippedNoEmail} without a resolvable email.`);
+        }
+        if (res.replyToUsed) {
+          parts.push(`Replies route to ${res.replyToUsed}.`);
+        }
+        if (res.warning) {
+          parts.push(`Warning: ${res.warning}`);
+        }
+        setSendFeedback({ kind: res.emailsFailed > 0 ? "warn" : "ok", text: parts.join(" ") });
+        router.refresh();
+      } catch {
+        setSendFeedback({ kind: "error", text: "Failed to send emails. Please try again." });
       }
-      const parts = [
-        `Sent ${res.emailsSent} email${res.emailsSent === 1 ? "" : "s"} covering ${res.responsesReached} registration${res.responsesReached === 1 ? "" : "s"}.`,
-      ];
-      if (res.skippedNoEmail > 0) {
-        parts.push(`Skipped ${res.skippedNoEmail} without a resolvable email.`);
-      }
-      if (res.replyToUsed) {
-        parts.push(`Replies route to ${res.replyToUsed}.`);
-      }
-      if (res.warning) {
-        parts.push(`Warning: ${res.warning}`);
-      }
-      setSendFeedback({ kind: res.emailsFailed > 0 ? "warn" : "ok", text: parts.join(" ") });
-      router.refresh();
     });
   }
 
@@ -218,6 +217,9 @@ export function AttendancePanel({
           router.refresh();
         }
       })
+      .catch(() => {
+        setRowFeedback({ kind: "error", text: "Network error while sending attendance email." });
+      })
       .finally(() => setBusyRowId(null));
   }
 
@@ -237,6 +239,9 @@ export function AttendancePanel({
           router.refresh();
         }
       })
+      .catch(() => {
+        setRowFeedback({ kind: "error", text: "Network error while updating attendance status." });
+      })
       .finally(() => setBusyRowId(null));
   }
 
@@ -250,6 +255,14 @@ export function AttendancePanel({
         </div>
       )}
 
+      {(data.untrackedLockedTeamsCount ?? 0) > 0 && (
+        <div className="border-2 border-line/35 bg-panel px-4 py-2.5 text-xs text-ink/85">
+          Note: {data.untrackedLockedTeamsCount} committee-formed locked team
+          {data.untrackedLockedTeamsCount === 1 ? "" : "s"} without an underlying form response{" "}
+          {data.untrackedLockedTeamsCount === 1 ? "is" : "are"} not listed here.
+        </div>
+      )}
+
       {/* KPI Summary Strip (clickable filters) */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {(
@@ -260,8 +273,8 @@ export function AttendancePanel({
               count: stats.confirmed,
               users: stats.confirmedUsers,
               sub: `${confirmedPct}% of ${stats.total}`,
-              bg: "bg-phosphor/20 border-phosphor-dark",
-              activeBg: "ring-2 ring-navy",
+              bg: "bg-phosphor/20 border-phosphor",
+              activeBg: "ring-2 ring-acm",
             },
             {
               key: "pending" as const,
@@ -270,7 +283,7 @@ export function AttendancePanel({
               users: stats.pendingUsers,
               sub: "Awaiting reply",
               bg: "bg-amber/20 border-amber",
-              activeBg: "ring-2 ring-navy",
+              activeBg: "ring-2 ring-acm",
             },
             {
               key: "declined" as const,
@@ -279,7 +292,7 @@ export function AttendancePanel({
               users: stats.declinedUsers,
               sub: "Can't attend",
               bg: "bg-signal/10 border-signal",
-              activeBg: "ring-2 ring-navy",
+              activeBg: "ring-2 ring-acm",
             },
             {
               key: "not_sent" as const,
@@ -288,13 +301,14 @@ export function AttendancePanel({
               users: stats.notSentUsers,
               sub: "No email sent yet",
               bg: "bg-panel border-line/40",
-              activeBg: "ring-2 ring-navy",
+              activeBg: "ring-2 ring-acm",
             },
           ] as const
         ).map((card) => (
           <button
             key={card.key}
             type="button"
+            aria-pressed={filter === card.key}
             onClick={() => {
               setFilter((prev) => (prev === card.key ? "all" : card.key));
               setPage(1);
@@ -445,7 +459,7 @@ export function AttendancePanel({
             role={sendFeedback.kind === "error" ? "alert" : "status"}
             className={`border-2 px-3.5 py-2.5 text-xs font-medium ${
               sendFeedback.kind === "ok"
-                ? "border-phosphor-dark bg-phosphor/15 text-ink"
+                ? "border-phosphor bg-phosphor/15 text-ink"
                 : sendFeedback.kind === "warn"
                   ? "border-amber bg-amber/20 text-ink"
                   : "border-signal bg-signal/10 text-signal"
@@ -505,12 +519,17 @@ export function AttendancePanel({
           role={rowFeedback.kind === "error" ? "alert" : "status"}
           className={`flex items-center justify-between gap-2 border-2 px-3.5 py-2 text-xs font-medium ${
             rowFeedback.kind === "ok"
-              ? "border-phosphor-dark bg-phosphor/15 text-ink"
+              ? "border-phosphor bg-phosphor/15 text-ink"
               : "border-signal bg-signal/10 text-signal"
           }`}
         >
           <span>{rowFeedback.text}</span>
-          <button type="button" onClick={() => setRowFeedback(null)} className="font-bold hover:opacity-70">
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={() => setRowFeedback(null)}
+            className="font-bold hover:opacity-70"
+          >
             ✕
           </button>
         </div>
@@ -535,7 +554,7 @@ export function AttendancePanel({
             </thead>
             <tbody className="divide-y divide-line/15">
               {paged.items.map((row) => {
-                const badge = statusBadgeMeta(row.attendanceStatus);
+                const badge = attendanceStatusBadge(row.attendanceStatus, row.attendanceSentCount);
                 const isBusy = busyRowId === row.responseId;
                 return (
                   <tr key={row.responseId} className="align-top hover:bg-panel/60">
@@ -626,7 +645,8 @@ export function AttendancePanel({
                           disabled={data.readOnly || isBusy || row.attendanceStatus === "confirmed"}
                           onClick={() => handleSetStatus(row, "confirmed")}
                           title="Mark as Confirmed"
-                          className="cursor-pointer border border-line/40 bg-phosphor/20 px-1.5 py-1 text-[11px] font-bold text-ink hover:bg-phosphor disabled:opacity-40"
+                          aria-label={`Mark ${row.displayLabel} as confirmed`}
+                          className="cursor-pointer border border-line/40 bg-phosphor/20 px-1.5 py-1 text-[11px] font-bold text-ink hover:bg-phosphor hover:text-console disabled:opacity-40"
                         >
                           ✓
                         </button>
@@ -635,6 +655,7 @@ export function AttendancePanel({
                           disabled={data.readOnly || isBusy || row.attendanceStatus === "declined"}
                           onClick={() => handleSetStatus(row, "declined")}
                           title="Mark as Declined"
+                          aria-label={`Mark ${row.displayLabel} as declined`}
                           className="cursor-pointer border border-signal/50 bg-signal/10 px-1.5 py-1 text-[11px] font-bold text-signal hover:bg-signal hover:text-white disabled:opacity-40"
                         >
                           ✕
@@ -645,7 +666,8 @@ export function AttendancePanel({
                             disabled={data.readOnly || isBusy}
                             onClick={() => handleSetStatus(row, null)}
                             title="Reset attendance status"
-                            className="cursor-pointer border border-line/35 bg-panel px-1.5 py-1 text-[11px] text-ink/75 hover:bg-beige disabled:opacity-40"
+                            aria-label={`Reset attendance status for ${row.displayLabel}`}
+                            className="cursor-pointer border border-line/35 bg-panel px-1.5 py-1 text-[11px] text-ink/75 hover:bg-beige hover:text-console disabled:opacity-40"
                           >
                             ↺
                           </button>

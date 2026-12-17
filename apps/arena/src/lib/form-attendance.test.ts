@@ -136,3 +136,43 @@ test("computeAttendanceStats counts responses and participant headcount accurate
     notSentUsers: 3,
   });
 });
+
+test("resolveResponseAttendanceTargets skips banned users and synthetic .local test emails", async () => {
+  const { attendanceStatusBadge } = await import("./form-attendance");
+  const userMaps = buildAttendanceUserMaps([
+    { id: "u-banned", name: "Banned User", email: "ban20240001@std.psut.edu.jo", studentId: "20240001", banned: true },
+    { id: "u-ok", name: "Valid User", email: "val20240002@std.psut.edu.jo", studentId: "20240002", banned: false },
+  ]);
+
+  const resolved = resolveResponseAttendanceTargets(
+    TEAM_SCHEMA,
+    {
+      id: "r-test",
+      userId: "u-test",
+      userEmail: "test+abc@test.arena.local",
+      isTestAccount: true,
+      answers: {
+        q_m1_email: "ban20240001@std.psut.edu.jo",
+        q_m2_sid: "20240002",
+        q_m3_email: "fake@test.arena.local",
+      },
+    },
+    userMaps,
+  );
+
+  assert.deepEqual(
+    resolved.recipients.map((r) => r.email),
+    ["val20240002@std.psut.edu.jo"],
+  );
+
+  assert.equal(attendanceStatusBadge(null, 0).label, "— NOT SENT");
+  assert.equal(attendanceStatusBadge(null, 2).label, "— RESET");
+  assert.equal(attendanceStatusBadge("confirmed", 1).label, "✓ CONFIRMED");
+
+  const { sanitizeReplyToEmail } = await import("./notify-rules");
+  assert.equal(sanitizeReplyToEmail("acm@psut.edu.jo"), "acm@psut.edu.jo");
+  assert.equal(sanitizeReplyToEmail("أحمد@std.psut.edu.jo"), null);
+  assert.equal(sanitizeReplyToEmail("user@foo!bar.12"), null);
+  assert.equal(sanitizeReplyToEmail("user@-bad.com"), null);
+  assert.equal(sanitizeReplyToEmail("test@test.arena.local"), null);
+});

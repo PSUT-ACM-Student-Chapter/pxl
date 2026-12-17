@@ -6,7 +6,7 @@ import { serverNow } from "@/lib/clock";
 import { isAttendanceDecision, verifyAttendanceToken } from "@/lib/form-attendance";
 import { FORM_CATEGORIES } from "@/lib/form-schema";
 import { detectFormTeamFieldMap } from "@/lib/form-teams-projection";
-import { getFormBySlug, getFormResponseForAttendance, getUserAssignedFormTeam } from "@/lib/forms";
+import { findLockedTeamForResponse, getFormBySlug, getFormResponseForAttendance } from "@/lib/forms";
 import { getNotifyConfig } from "@/lib/notify";
 import { EventMetaStrip } from "../../_components/EventMetaStrip";
 import { AttendanceConfirmClient } from "./AttendanceConfirmClient";
@@ -87,7 +87,11 @@ export default async function FormAttendancePage({
     );
   }
 
-  const lockedTeam = response.userId ? await getUserAssignedFormTeam(form.id, response.userId) : null;
+  const lockedTeam = await findLockedTeamForResponse(
+    form.id,
+    response.userId,
+    response.userEmail ?? response.respondentEmail ?? verified.email,
+  );
   const teamFieldMap = detectFormTeamFieldMap(form.schema);
   const rawTeamName = teamFieldMap.teamNameFieldId ? response.answers[teamFieldMap.teamNameFieldId] : undefined;
   const answerTeamName = typeof rawTeamName === "string" && rawTeamName.trim() ? rawTeamName.trim() : null;
@@ -127,7 +131,7 @@ export default async function FormAttendancePage({
                 </p>
                 <p className="mt-0.5 font-semibold text-title">{registrationLabel}</p>
               </div>
-              <div className="text-right text-xs text-ink/75">
+              <div className="text-xs text-ink/75 sm:text-right">
                 <p>Responding as</p>
                 <p className="font-mono font-medium text-ink">{verified.name ? `${verified.name} (${verified.email})` : verified.email}</p>
               </div>

@@ -23,7 +23,7 @@ import {
   users,
 } from "@/db";
 import { logAdmin } from "@/lib/admin";
-import { currentUser, requireUser } from "@/lib/auth";
+import { currentUser, isTestUser, requireUser } from "@/lib/auth";
 import { trackServer } from "@/lib/posthog-server";
 import {
   buildEntryAddedNotification,
@@ -89,6 +89,7 @@ import { computeResponsePartySize } from "@/lib/form-analytics";
 import {
   attendanceActionUrl,
   buildAttendanceUserMaps,
+  buildCanonicalAttendanceEntries,
   collectAttendanceLookupKeys,
   isAttendanceDecision,
   makeAttendanceToken,
@@ -96,7 +97,6 @@ import {
   resolveResponseAttendanceTargets,
   verifyAttendanceToken,
   type AttendanceDecision,
-  type AttendanceResponseInput,
   type AttendanceStatus,
 } from "@/lib/form-attendance";
 import {
@@ -111,6 +111,7 @@ import {
   listFormTeams,
   notifyFormCapacityTransition,
   requireFormManager,
+  resolveLockedTeamSiblingResponseIds,
   resolveUsersForFormAttendance,
   syncFormResponsePartySizes,
   uniqueFormSlug,
@@ -119,6 +120,7 @@ import { tryLock } from "@/lib/kv";
 import { getNotifyConfig, notifyMany, recordEmailStatus, resolveAudienceIds } from "@/lib/notify";
 import { guardFeatureWrite } from "@/lib/policy";
 import { upsertReminderRule } from "@/lib/reminders";
+import { recordTestReaction } from "@/lib/test-accounts";
 import { ammanDateTime } from "@/lib/track-input";
 
 const uuid = z.string().uuid();
@@ -3533,6 +3535,20 @@ export async function sendFormAttendanceEmailsAction(
     return { ok: false, error: "Invalid recipient scope." };
   }
 
+  if (isTestUser(actor)) {
+    await recordTestReaction(
+      actor,
+      "email",
+      "form.attendance.send",
+      `[TEST MODE] Simulated sending attendance confirmation emails (scope=${scope})`,
+      { formId: idParsed.data, scope, count: input.responseIds?.length ?? null },
+    );
+    return {
+      ok: false,
+      error: "[TEST MODE] Ephemeral test accounts cannot send real attendance emails to students.",
+    };
+  }
+
   const [formRow] = await db
     .select({
       id: forms.id,
@@ -3558,12 +3574,9 @@ export async function sendFormAttendanceEmailsAction(
     return { ok: false, error: "Email delivery is currently disabled in Admin → Notifications settings." };
   }
 
-  // Group committee-formed locked teams onto a canonical lead response so teammates aren't emailed twice.
-  const teamByUserId = new Map<string, (typeof formedTeams)[number]>();
-  for (const t of formedTeams) {
-    for (const m of t.membersSnapshot) {
-      if (m.userId) teamByUserId.set(m.userId, t);
-    }
+  const acquired = await tryLock(`form-att-send:${formRow.id}`, 15);
+  if (!acquired) {
+    return { ok: false, error: "Another attendance email send is already in progress for this form. Wait a few seconds and retry." };
   }
 
   const selectedSet =
@@ -3571,56 +3584,14 @@ export async function sendFormAttendanceEmailsAction(
       ? new Set((input.responseIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0))
       : null;
 
-  const teamFieldMap = detectFormTeamFieldMap(formRow.schema);
-  const teamNameQId = teamFieldMap.teamNameFieldId;
+  const { entries: canonicalRows } = buildCanonicalAttendanceEntries(formRow.schema, responses, formedTeams);
 
-  const seenTeamIds = new Set<string>();
-  const canonicalRows: Array<{
-    row: (typeof responses)[number];
-    siblingIds: string[];
-    teamName: string | null;
-    lockedTeamMembers?: (typeof formedTeams)[number]["membersSnapshot"];
-  }> = [];
-
-  // Map locked team id -> all response ids belonging to its members (for synced updates)
-  const responseIdsByTeamId = new Map<string, string[]>();
-  for (const r of responses) {
-    const lt = r.userId ? teamByUserId.get(r.userId) : undefined;
-    if (lt) {
-      const list = responseIdsByTeamId.get(lt.id);
-      if (list) list.push(r.id);
-      else responseIdsByTeamId.set(lt.id, [r.id]);
-    }
-  }
-
-  for (const r of responses) {
-    const lt = r.userId ? teamByUserId.get(r.userId) : undefined;
-    if (lt) {
-      if (seenTeamIds.has(lt.id)) continue;
-      seenTeamIds.add(lt.id);
-      canonicalRows.push({
-        row: r,
-        siblingIds: responseIdsByTeamId.get(lt.id) ?? [r.id],
-        teamName: lt.name,
-        lockedTeamMembers: lt.membersSnapshot,
-      });
-    } else {
-      const rawTname = teamNameQId ? r.answers[teamNameQId] : undefined;
-      const tname = typeof rawTname === "string" && rawTname.trim() ? rawTname.trim() : null;
-      canonicalRows.push({
-        row: r,
-        siblingIds: [r.id],
-        teamName: tname,
-      });
-    }
-  }
-
-  const targeted = canonicalRows.filter(({ row, siblingIds }) => {
+  const targeted = canonicalRows.filter(({ leadRow, siblingIds }) => {
     if (scope === "selected") {
       return selectedSet ? siblingIds.some((id) => selectedSet.has(id)) : false;
     }
-    if (scope === "not_sent") return row.attendanceStatus === null;
-    if (scope === "pending") return row.attendanceStatus === null || row.attendanceStatus === "pending";
+    if (scope === "not_sent") return leadRow.attendanceStatus === null;
+    if (scope === "pending") return leadRow.attendanceStatus === null || leadRow.attendanceStatus === "pending";
     return true;
   });
 
@@ -3629,18 +3600,7 @@ export async function sendFormAttendanceEmailsAction(
   }
 
   const precomputed = precomputeAttendanceSchema(formRow.schema);
-  const targetInputs: AttendanceResponseInput[] = targeted.map(({ row, teamName, lockedTeamMembers }) => ({
-    id: row.id,
-    userId: row.userId,
-    respondentName: row.respondentName,
-    respondentEmail: row.respondentEmail,
-    userName: row.userName,
-    userEmail: row.userEmail,
-    answers: row.answers,
-    partySize: lockedTeamMembers ? Math.max(row.partySize, lockedTeamMembers.length) : row.partySize,
-    teamName,
-    lockedTeamMembers,
-  }));
+  const targetInputs = targeted.map((e) => e.input);
 
   const lookupKeys = collectAttendanceLookupKeys(formRow.schema, targetInputs, precomputed);
   const matchedUsers = await resolveUsersForFormAttendance(lookupKeys);
@@ -3661,20 +3621,20 @@ export async function sendFormAttendanceEmailsAction(
       skippedNoEmail++;
       continue;
     }
-    siblingIdsByLeadId.set(entry.row.id, entry.siblingIds);
+    siblingIdsByLeadId.set(entry.leadRow.id, entry.siblingIds);
 
     for (const recipient of resolved.recipients) {
       const token = makeAttendanceToken(
         {
           formId: formRow.id,
-          responseId: entry.row.id,
+          responseId: entry.leadRow.id,
           email: recipient.email,
           name: recipient.name,
         },
         nowMs,
       );
       emailItems.push({
-        responseId: entry.row.id,
+        responseId: entry.leadRow.id,
         to: recipient.email,
         recipientName: recipient.name,
         formTitle: formRow.title,
@@ -3763,6 +3723,9 @@ export async function submitAttendanceConfirmationAction(input: {
   decision: AttendanceDecision;
   note?: string | null;
 }): Promise<SubmitAttendanceResult> {
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
   if (!isAttendanceDecision(input?.decision)) {
     return { ok: false, error: "Invalid attendance choice." };
   }
@@ -3784,6 +3747,7 @@ export async function submitAttendanceConfirmationAction(input: {
     .select({
       id: formResponses.id,
       userId: formResponses.userId,
+      respondentEmail: formResponses.respondentEmail,
     })
     .from(formResponses)
     .where(and(eq(formResponses.id, verified.responseId), eq(formResponses.formId, formRow.id)))
@@ -3794,30 +3758,12 @@ export async function submitAttendanceConfirmationAction(input: {
 
   const cleanNote = typeof input.note === "string" ? input.note.trim().slice(0, 300) || null : null;
   const now = new Date();
-
-  // If this response belongs to a committee-formed locked team, update sibling member responses together.
-  const targetIds = new Set<string>([existing.id]);
-  if (existing.userId) {
-    const [membership] = await db
-      .select({ teamId: formTeamMembers.teamId })
-      .from(formTeamMembers)
-      .where(and(eq(formTeamMembers.formId, formRow.id), eq(formTeamMembers.userId, existing.userId)))
-      .limit(1);
-    if (membership) {
-      const teamMembers = await db
-        .select({ userId: formTeamMembers.userId })
-        .from(formTeamMembers)
-        .where(eq(formTeamMembers.teamId, membership.teamId));
-      const memberUserIds = teamMembers.map((m) => m.userId);
-      if (memberUserIds.length > 0) {
-        const siblingResponses = await db
-          .select({ id: formResponses.id })
-          .from(formResponses)
-          .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.userId, memberUserIds)));
-        for (const s of siblingResponses) targetIds.add(s.id);
-      }
-    }
-  }
+  const targetIds = await resolveLockedTeamSiblingResponseIds(
+    formRow.id,
+    existing.id,
+    existing.userId,
+    existing.respondentEmail ?? verified.email,
+  );
 
   await db
     .update(formResponses)
@@ -3828,7 +3774,7 @@ export async function submitAttendanceConfirmationAction(input: {
       attendanceActorName: verified.name,
       attendanceNote: cleanNote,
     })
-    .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, [...targetIds])));
+    .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, targetIds)));
 
   revalidatePath(`/forms/${formRow.slug}/responses`);
   revalidatePath(`/forms/${formRow.slug}/attendance`);
@@ -3864,6 +3810,20 @@ export async function adminSetResponseAttendanceAction(input: {
     return { ok: false, error: "Invalid attendance status." };
   }
 
+  if (isTestUser(actor)) {
+    await recordTestReaction(
+      actor,
+      "admin",
+      "form.attendance.set",
+      `[TEST MODE] Simulated setting attendance status to ${status ?? "reset"}`,
+      { formId: formParsed.data, responseId: respParsed.data, status },
+    );
+    return {
+      ok: false,
+      error: "[TEST MODE] Ephemeral test accounts cannot overwrite real attendance records.",
+    };
+  }
+
   const [formRow] = await db
     .select({ id: forms.id, slug: forms.slug })
     .from(forms)
@@ -3872,35 +3832,22 @@ export async function adminSetResponseAttendanceAction(input: {
   if (!formRow) return { ok: false, error: "Form not found." };
 
   const [existing] = await db
-    .select({ id: formResponses.id, userId: formResponses.userId })
+    .select({
+      id: formResponses.id,
+      userId: formResponses.userId,
+      respondentEmail: formResponses.respondentEmail,
+    })
     .from(formResponses)
     .where(and(eq(formResponses.id, respParsed.data), eq(formResponses.formId, formRow.id)))
     .limit(1);
   if (!existing) return { ok: false, error: "Response not found." };
 
-  const targetIds = new Set<string>([existing.id]);
-  if (existing.userId) {
-    const [membership] = await db
-      .select({ teamId: formTeamMembers.teamId })
-      .from(formTeamMembers)
-      .where(and(eq(formTeamMembers.formId, formRow.id), eq(formTeamMembers.userId, existing.userId)))
-      .limit(1);
-    if (membership) {
-      const teamMembers = await db
-        .select({ userId: formTeamMembers.userId })
-        .from(formTeamMembers)
-        .where(eq(formTeamMembers.teamId, membership.teamId));
-      const memberUserIds = teamMembers.map((m) => m.userId);
-      if (memberUserIds.length > 0) {
-        const siblingResponses = await db
-          .select({ id: formResponses.id })
-          .from(formResponses)
-          .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.userId, memberUserIds)));
-        for (const s of siblingResponses) targetIds.add(s.id);
-      }
-    }
-  }
-
+  const targetIds = await resolveLockedTeamSiblingResponseIds(
+    formRow.id,
+    existing.id,
+    existing.userId,
+    existing.respondentEmail,
+  );
   const now = new Date();
   const cleanNote = typeof input.note === "string" ? input.note.trim().slice(0, 300) || null : undefined;
 
@@ -3923,7 +3870,7 @@ export async function adminSetResponseAttendanceAction(input: {
             ...(cleanNote !== undefined ? { attendanceNote: cleanNote } : {}),
           },
     )
-    .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, [...targetIds])));
+    .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, targetIds)));
 
   await logAdmin(
     actor,

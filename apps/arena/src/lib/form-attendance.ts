@@ -7,13 +7,19 @@ import {
   type FormAnswers,
   type FormSchema,
 } from "./form-schema";
+import {
+  detectFormTeamFieldMap,
+  mergeFormedTeamsIntoResponses,
+  type FormedTeamInput,
+} from "./form-teams-projection";
 import { sanitizeReplyToEmail } from "./notify-rules";
 
 // Pure logic for form attendance confirmation:
 // - Signed, tamper-proof HMAC tokens so students/teammates can confirm or change
 //   their attendance from email buttons without logging in.
 // - Batched email + student-ID recipient resolution (reusing form-bulk-import & form-schema).
-// - Team-aware stats & filtering (one person from a team is enough to confirm).
+// - Canonical locked-team collapsing shared between UI and email sender.
+// - Team-aware stats, status badges & filtering (one person from a team is enough to confirm).
 
 export type AttendanceStatus = "pending" | "confirmed" | "declined";
 export type AttendanceDecision = "confirmed" | "declined";
@@ -24,6 +30,18 @@ export function isAttendanceDecision(v: unknown): v is AttendanceDecision {
 
 export function isAttendanceStatus(v: unknown): v is AttendanceStatus {
   return v === "pending" || v === "confirmed" || v === "declined";
+}
+
+/** Shared status badge label & Tailwind classes for AttendancePanel and ResponsesView Table. */
+export function attendanceStatusBadge(
+  status: AttendanceStatus | null | undefined,
+  sentCount = 0,
+): { label: string; cls: string } {
+  if (status === "confirmed") return { label: "✓ CONFIRMED", cls: "bg-phosphor text-console" };
+  if (status === "declined") return { label: "✕ DECLINED", cls: "bg-signal text-white" };
+  if (status === "pending") return { label: "⏳ PENDING", cls: "bg-amber text-console" };
+  if (sentCount > 0) return { label: "— RESET", cls: "bg-beige text-console/80" };
+  return { label: "— NOT SENT", cls: "bg-beige text-console/80" };
 }
 
 /** Attendance links stay valid for 60 days so students can revisit and change their answer before/during an event. */
@@ -120,6 +138,8 @@ export type AttendanceResponseInput = {
   respondentEmail?: string | null;
   userName?: string | null;
   userEmail?: string | null;
+  /** True when the linked user account is an ephemeral test account (its synthetic email must not be emailed). */
+  isTestAccount?: boolean;
   answers: FormAnswers;
   partySize?: number;
   teamName?: string | null;
@@ -172,10 +192,13 @@ export function collectAttendanceLookupKeys(
   const userIds = new Set<string>();
 
   for (const r of responses) {
-    if (r.userId) userIds.add(r.userId);
-    for (const email of extractEntryEmails(schema, r.answers, [r.userEmail, r.respondentEmail], emailQIds)) {
-      emails.add(email);
-      const sid = extractStudentIdFromEmail(email);
+    if (r.userId && !r.isTestAccount) userIds.add(r.userId);
+    const extraEmails = r.isTestAccount ? [r.respondentEmail] : [r.userEmail, r.respondentEmail];
+    for (const email of extractEntryEmails(schema, r.answers, extraEmails, emailQIds)) {
+      const clean = sanitizeReplyToEmail(email);
+      if (!clean) continue;
+      emails.add(clean);
+      const sid = extractStudentIdFromEmail(clean);
       if (sid) studentIds.add(sid);
     }
     for (const sid of extractEntryStudentIds(schema, r.answers, sidQIds)) {
@@ -236,7 +259,7 @@ export type ResolvedResponseAttendanceTargets = {
 /**
  * Resolve all unique, valid recipient emails for a single form response — combining:
  * 1. Explicit emails entered in the form (including teammate email fields),
- * 2. Linked account / respondent email,
+ * 2. Linked account / respondent email (skipping ephemeral test accounts & banned users),
  * 3. Committee-formed locked team member emails (when applicable), and
  * 4. Emails looked up from Student IDs in the form via the Arena users directory.
  */
@@ -259,6 +282,8 @@ export function resolveResponseAttendanceTargets(
     const clean = sanitizeReplyToEmail(rawEmail);
     if (!clean) return;
     const matched = userMaps.byEmail.get(clean);
+    // Consistently skip banned users across both direct email and Student-ID resolution
+    if (matched?.banned) return;
     const resolvedSid = sidHint?.trim() || matched?.studentId || extractStudentIdFromEmail(clean);
     if (resolvedSid) coveredSids.add(resolvedSid);
 
@@ -278,14 +303,18 @@ export function resolveResponseAttendanceTargets(
     });
   };
 
-  // 1. Linked user account email
-  const directUser = response.userId ? userMaps.byId.get(response.userId) : undefined;
-  addRecipient(
-    response.userEmail ?? directUser?.email,
-    "account",
-    response.userName ?? directUser?.name ?? response.respondentName,
-    directUser?.studentId,
-  );
+  // 1. Linked user account email (skip synthetic test accounts)
+  if (!response.isTestAccount) {
+    const directUser = response.userId ? userMaps.byId.get(response.userId) : undefined;
+    if (!directUser?.banned) {
+      addRecipient(
+        response.userEmail ?? directUser?.email,
+        "account",
+        response.userName ?? directUser?.name ?? response.respondentName,
+        directUser?.studentId,
+      );
+    }
+  }
 
   // 2. Explicit respondent email
   addRecipient(response.respondentEmail, "form", response.respondentName);
@@ -299,7 +328,9 @@ export function resolveResponseAttendanceTargets(
   const lockedSids: string[] = [];
   for (const m of response.lockedTeamMembers ?? []) {
     const mUser = m.userId ? userMaps.byId.get(m.userId) : undefined;
-    addRecipient(m.email ?? mUser?.email, "team", m.name ?? mUser?.name, m.studentId ?? mUser?.studentId);
+    if (!mUser?.banned) {
+      addRecipient(m.email ?? mUser?.email, "team", m.name ?? mUser?.name, m.studentId ?? mUser?.studentId);
+    }
     if (m.studentId?.trim()) lockedSids.push(m.studentId.trim());
   }
 
@@ -308,8 +339,10 @@ export function resolveResponseAttendanceTargets(
   const unresolvedStudentIds: string[] = [];
   for (const sid of allSids) {
     const matched = userMaps.byStudentId.get(sid);
-    if (matched && !matched.banned && sanitizeReplyToEmail(matched.email)) {
-      addRecipient(matched.email, "student_id", matched.name, sid);
+    if (matched) {
+      if (!matched.banned && sanitizeReplyToEmail(matched.email)) {
+        addRecipient(matched.email, "student_id", matched.name, sid);
+      }
     } else if (!coveredSids.has(sid)) {
       unresolvedStudentIds.push(sid);
     }
@@ -336,6 +369,132 @@ export function resolveResponseAttendanceTargets(
     recipients,
     unresolvedStudentIds,
   };
+}
+
+export type RawAttendanceResponseRow = {
+  id: string;
+  userId: string | null;
+  respondentName: string | null;
+  respondentEmail: string | null;
+  userName: string | null;
+  userEmail: string | null;
+  userTestExpiresAt?: Date | null;
+  answers: FormAnswers;
+  partySize: number;
+  attendanceStatus: AttendanceStatus | null;
+  attendanceSentAt: Date | null;
+  attendanceSentCount: number;
+  attendanceUpdatedAt: Date | null;
+  attendanceActorEmail: string | null;
+  attendanceActorName: string | null;
+  attendanceNote: string | null;
+};
+
+export type CanonicalAttendanceEntry<T extends RawAttendanceResponseRow = RawAttendanceResponseRow> = {
+  leadRow: T;
+  siblingIds: string[];
+  lockedTeamName: string | null;
+  input: AttendanceResponseInput;
+};
+
+/**
+ * Build canonical attendance entries using the exact same `mergeFormedTeamsIntoResponses`
+ * projection as `/forms/[slug]/responses`, guaranteeing that the UI preview and the
+ * `sendFormAttendanceEmailsAction` sender always agree on lead response IDs, merged
+ * team answers, sibling IDs, and attendance status.
+ */
+export function buildCanonicalAttendanceEntries<T extends RawAttendanceResponseRow>(
+  schema: FormSchema,
+  responses: ReadonlyArray<T>,
+  formedTeams: ReadonlyArray<FormedTeamInput>,
+): { entries: CanonicalAttendanceEntry<T>[]; untrackedLockedTeamsCount: number } {
+  const rawById = new Map(responses.map((r) => [r.id, r]));
+  const teamById = new Map(formedTeams.map((t) => [t.id, t]));
+  const teamFieldMap = detectFormTeamFieldMap(schema);
+  const teamNameQId = teamFieldMap.teamNameFieldId;
+
+  // Track every member response ID belonging to each locked team so updates sync across siblings
+  const memberIdsByTeamId = new Map<string, Set<string>>();
+  for (const team of formedTeams) {
+    const uidSet = new Set(team.membersSnapshot.map((m) => m.userId).filter((u): u is string => Boolean(u)));
+    const emailSet = new Set(
+      team.membersSnapshot.map((m) => m.email?.trim().toLowerCase()).filter((e): e is string => Boolean(e)),
+    );
+    const sidSet = new Set(team.membersSnapshot.map((m) => m.studentId?.trim()).filter((s): s is string => Boolean(s)));
+    const ids = new Set<string>();
+    for (const r of responses) {
+      if (r.userId && uidSet.has(r.userId)) {
+        ids.add(r.id);
+        continue;
+      }
+      const em = (r.userEmail ?? r.respondentEmail)?.trim().toLowerCase();
+      if (em && emailSet.has(em)) {
+        ids.add(r.id);
+        continue;
+      }
+      const sid = em ? extractStudentIdFromEmail(em) : null;
+      if (sid && sidSet.has(sid)) ids.add(r.id);
+    }
+    memberIdsByTeamId.set(team.id, ids);
+  }
+
+  const mergeable = responses.map((r) => ({
+    id: r.id,
+    userId: r.userId,
+    accountName: r.userName ?? r.respondentName,
+    accountEmail: r.userEmail ?? r.respondentEmail,
+    answers: r.answers,
+    lockedTeam: undefined as { id: string; name: string } | undefined,
+  }));
+
+  const merged = mergeFormedTeamsIntoResponses(schema, mergeable, formedTeams, (team, answers, lead, meta) => ({
+    id: lead?.id ?? `team:${team.id}`,
+    userId: lead?.userId ?? team.membersSnapshot[0]?.userId ?? null,
+    accountName: lead?.accountName ?? team.membersSnapshot[0]?.name ?? team.name,
+    accountEmail: lead?.accountEmail ?? team.membersSnapshot[0]?.email ?? null,
+    answers,
+    lockedTeam: { id: meta.id, name: meta.name },
+  }));
+
+  const entries: CanonicalAttendanceEntry<T>[] = [];
+  let untrackedLockedTeamsCount = 0;
+
+  for (const m of merged) {
+    if (m.id.startsWith("team:")) {
+      untrackedLockedTeamsCount++;
+      continue;
+    }
+    const raw = rawById.get(m.id);
+    if (!raw) continue;
+
+    const lockedTeamObj = m.lockedTeam ? teamById.get(m.lockedTeam.id) : undefined;
+    const siblingSet = lockedTeamObj ? new Set(memberIdsByTeamId.get(lockedTeamObj.id) ?? [raw.id]) : new Set([raw.id]);
+    siblingSet.add(raw.id);
+
+    const rawTname = teamNameQId ? m.answers[teamNameQId] : undefined;
+    const answerTeamName = typeof rawTname === "string" && rawTname.trim() ? rawTname.trim() : null;
+
+    entries.push({
+      leadRow: raw,
+      siblingIds: [...siblingSet],
+      lockedTeamName: lockedTeamObj?.name ?? null,
+      input: {
+        id: raw.id,
+        userId: raw.userId,
+        respondentName: raw.respondentName,
+        respondentEmail: raw.respondentEmail,
+        userName: raw.userName,
+        userEmail: raw.userEmail,
+        isTestAccount: Boolean(raw.userTestExpiresAt),
+        answers: m.answers,
+        partySize: lockedTeamObj ? Math.max(raw.partySize, lockedTeamObj.membersSnapshot.length) : raw.partySize,
+        teamName: lockedTeamObj?.name ?? answerTeamName,
+        lockedTeamMembers: lockedTeamObj?.membersSnapshot,
+      },
+    });
+  }
+
+  return { entries, untrackedLockedTeamsCount };
 }
 
 export type AttendanceStats = {

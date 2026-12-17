@@ -6,10 +6,10 @@ import { emailConfigured } from "@/lib/email";
 import { computeFormAnalytics } from "@/lib/form-analytics";
 import {
   buildAttendanceUserMaps,
+  buildCanonicalAttendanceEntries,
   collectAttendanceLookupKeys,
   precomputeAttendanceSchema,
   resolveResponseAttendanceTargets,
-  type AttendanceResponseInput,
   type AttendanceStatus,
 } from "@/lib/form-attendance";
 import {
@@ -130,6 +130,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     userKind: string | null;
     answers: typeof responses[number]["answers"];
     attendanceStatus: AttendanceStatus | null;
+    attendanceNote: string | null;
     lockedTeam?: LockedTeamBadgeMeta;
   }> = responses.map((r) => ({
     id: r.id,
@@ -148,6 +149,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     userKind: r.userKind,
     answers: r.answers,
     attendanceStatus: r.attendanceStatus,
+    attendanceNote: r.attendanceNote,
   }));
 
   // Reflect committee-formed & locked teams as canonical team rows in Summary, Table, and Individual views
@@ -172,6 +174,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       userKind: lead?.userKind ?? null,
       answers,
       attendanceStatus: lead?.attendanceStatus ?? null,
+      attendanceNote: lead?.attendanceNote ?? null,
       lockedTeam: meta,
     }),
   );
@@ -329,52 +332,36 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       userEmail: e.userEmail,
     }));
 
-  // Resolve attendance confirmation recipients (form emails + Student ID lookups) in a single batched query
-  const rawResponseById = new Map(responses.map((r) => [r.id, r]));
-  const formedTeamById = new Map(formedTeams.map((t) => [t.id, t]));
+  // Resolve attendance confirmation recipients (form emails + Student ID lookups) in one indexed batched query
   const precomputedAttSchema = precomputeAttendanceSchema(form.schema);
-  const attendanceInputs: Array<{
-    merged: (typeof mergedResponses)[number];
-    raw: (typeof responses)[number] | undefined;
-    input: AttendanceResponseInput;
-  }> = [];
+  const { entries: canonicalAttendanceEntries, untrackedLockedTeamsCount } = buildCanonicalAttendanceEntries(
+    form.schema,
+    responses,
+    formedTeams,
+  );
 
-  for (const m of mergedResponses) {
-    // Only real DB form_responses rows can be emailed/tracked (skip synthetic `team:<id>` without a lead response)
-    if (m.id.startsWith("team:")) continue;
-    const raw = rawResponseById.get(m.id);
-    if (!raw) continue;
-    const enrich = analytics.byResponseId[m.id];
-    const lockedTeamObj = m.lockedTeam ? formedTeamById.get(m.lockedTeam.id) : undefined;
-    attendanceInputs.push({
-      merged: m,
-      raw,
+  const attendanceInputs = canonicalAttendanceEntries.map((e) => {
+    const enrich = analytics.byResponseId[e.leadRow.id];
+    return {
+      ...e,
       input: {
-        id: raw.id,
-        userId: raw.userId,
-        respondentName: raw.respondentName,
-        respondentEmail: raw.respondentEmail,
-        userName: raw.userName,
-        userEmail: raw.userEmail,
-        answers: m.answers,
-        partySize: lockedTeamObj
-          ? Math.max(raw.partySize, lockedTeamObj.membersSnapshot.length)
-          : (enrich?.partySize ?? raw.partySize),
-        teamName: lockedTeamObj?.name ?? enrich?.teamName ?? null,
-        lockedTeamMembers: lockedTeamObj?.membersSnapshot,
+        ...e.input,
+        partySize: e.lockedTeamName ? e.input.partySize : (enrich?.partySize ?? e.input.partySize),
+        teamName: e.input.teamName ?? enrich?.teamName ?? null,
       },
-    });
-  }
+    };
+  });
 
   const attendanceLookupKeys = collectAttendanceLookupKeys(
     form.schema,
     attendanceInputs.map((a) => a.input),
     precomputedAttSchema,
   );
-  const attendanceMatchedUsers = await resolveUsersForFormAttendance(attendanceLookupKeys);
+  const attendanceMatchedUsers =
+    attendanceInputs.length > 0 ? await resolveUsersForFormAttendance(attendanceLookupKeys) : [];
   const attendanceUserMaps = buildAttendanceUserMaps(attendanceMatchedUsers);
 
-  const attendanceRows: SerializedAttendanceRow[] = attendanceInputs.map(({ merged, raw, input }) => {
+  const attendanceRows: SerializedAttendanceRow[] = attendanceInputs.map(({ leadRow, lockedTeamName, input }) => {
     const resolved = resolveResponseAttendanceTargets(form.schema, input, attendanceUserMaps, precomputedAttSchema);
     return {
       responseId: resolved.responseId,
@@ -382,21 +369,22 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       teamName: resolved.teamName,
       partySize: resolved.partySize,
       isTeam: resolved.isTeam,
-      lockedTeamName: merged.lockedTeam?.name ?? null,
+      lockedTeamName,
       recipients: resolved.recipients,
       unresolvedStudentIds: resolved.unresolvedStudentIds,
-      attendanceStatus: raw?.attendanceStatus ?? null,
-      attendanceSentLabel: raw?.attendanceSentAt ? dateTimeFmt.format(raw.attendanceSentAt) : null,
-      attendanceSentCount: raw?.attendanceSentCount ?? 0,
-      attendanceUpdatedLabel: raw?.attendanceUpdatedAt ? dateTimeFmt.format(raw.attendanceUpdatedAt) : null,
-      attendanceActorEmail: raw?.attendanceActorEmail ?? null,
-      attendanceActorName: raw?.attendanceActorName ?? null,
-      attendanceNote: raw?.attendanceNote ?? null,
+      attendanceStatus: leadRow.attendanceStatus,
+      attendanceSentLabel: leadRow.attendanceSentAt ? dateTimeFmt.format(leadRow.attendanceSentAt) : null,
+      attendanceSentCount: leadRow.attendanceSentCount,
+      attendanceUpdatedLabel: leadRow.attendanceUpdatedAt ? dateTimeFmt.format(leadRow.attendanceUpdatedAt) : null,
+      attendanceActorEmail: leadRow.attendanceActorEmail,
+      attendanceActorName: leadRow.attendanceActorName,
+      attendanceNote: leadRow.attendanceNote,
     };
   });
 
   const attendanceData: AttendanceWorkspaceData = {
     rows: attendanceRows,
+    untrackedLockedTeamsCount,
     replyToEmail: notifyCfg.replyToEmail ?? null,
     emailConfigured: emailConfigured(),
     emailChannelEnabled: notifyCfg.channels.email,

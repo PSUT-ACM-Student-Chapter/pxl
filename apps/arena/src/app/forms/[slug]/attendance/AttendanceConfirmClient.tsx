@@ -34,6 +34,7 @@ export function AttendanceConfirmClient({
   const [updatedLabel, setUpdatedLabel] = useState<string | null>(initialUpdatedLabel);
   const [actorEmail, setActorEmail] = useState<string | null>(initialActorEmail);
   const [actorName, setActorName] = useState<string | null>(initialActorName);
+  const [savedNote, setSavedNote] = useState<string>(initialNote ?? "");
   const [note, setNote] = useState<string>(initialNote ?? "");
   const [selectedChoice, setSelectedChoice] = useState<AttendanceDecision>(
     initialChoice ?? (initialStatus === "declined" ? "declined" : "confirmed"),
@@ -71,6 +72,7 @@ export function AttendanceConfirmClient({
       setUpdatedLabel(res.updatedLabel);
       setActorEmail(res.actorEmail);
       setActorName(res.actorName);
+      setSavedNote(res.note ?? "");
       setNote(res.note ?? "");
       setSelectedChoice(res.status);
       setEditing(false);
@@ -95,7 +97,7 @@ export function AttendanceConfirmClient({
         <div
           className={`border-2 p-4 ${
             status === "confirmed"
-              ? "border-phosphor-dark bg-phosphor/20 text-ink"
+              ? "border-phosphor bg-phosphor/20 text-ink"
               : "border-signal bg-signal/10 text-ink"
           }`}
         >
@@ -103,7 +105,7 @@ export function AttendanceConfirmClient({
             <div className="flex items-center gap-2">
               <span
                 className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${
-                  status === "confirmed" ? "bg-phosphor text-ink" : "bg-signal text-white"
+                  status === "confirmed" ? "bg-phosphor text-console" : "bg-signal text-white"
                 }`}
               >
                 {status === "confirmed" ? "✓ CONFIRMED" : "✕ CAN'T ATTEND"}
@@ -123,6 +125,7 @@ export function AttendanceConfirmClient({
                 type="button"
                 onClick={() => {
                   setSelectedChoice(status === "confirmed" ? "declined" : "confirmed");
+                  setNote(savedNote);
                   setEditing(true);
                   setFeedback(null);
                 }}
@@ -138,9 +141,9 @@ export function AttendanceConfirmClient({
               {updatedLabel ? ` · ${updatedLabel}` : ""}
             </p>
           )}
-          {note.trim() && !editing && (
+          {savedNote.trim() && !editing && (
             <p className="mt-1.5 border-t border-line/15 pt-1.5 text-xs text-ink/85">
-              <strong>Note:</strong> {note.trim()}
+              <strong>Note:</strong> {savedNote.trim()}
             </p>
           )}
         </div>
@@ -151,7 +154,7 @@ export function AttendanceConfirmClient({
           role={feedback.kind === "error" ? "alert" : "status"}
           className={`border-2 px-3.5 py-2.5 text-xs font-medium ${
             feedback.kind === "ok"
-              ? "border-phosphor-dark bg-phosphor/15 text-ink"
+              ? "border-phosphor bg-phosphor/15 text-ink"
               : "border-signal bg-signal/10 text-signal"
           }`}
         >
@@ -186,7 +189,7 @@ export function AttendanceConfirmClient({
               <div className="flex items-center justify-between gap-2">
                 <span className="font-pixel text-[9px] text-title">✓ YES, {isTeam ? "WE'RE ATTENDING" : "I'M ATTENDING"}</span>
                 {selectedChoice === "confirmed" && (
-                  <span className="bg-phosphor px-1.5 py-0.5 font-pixel text-[7px] text-ink">SELECTED</span>
+                  <span className="bg-phosphor px-1.5 py-0.5 font-pixel text-[7px] text-console">SELECTED</span>
                 )}
               </div>
               <p className="mt-1.5 text-xs text-ink/75">
@@ -243,7 +246,7 @@ export function AttendanceConfirmClient({
               onClick={() => submitDecision(selectedChoice)}
               className={`cursor-pointer border-2 border-line px-4 py-2 font-pixel text-[9px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all disabled:opacity-50 ${
                 selectedChoice === "confirmed"
-                  ? "bg-phosphor text-ink hover:brightness-95"
+                  ? "bg-phosphor text-console hover:brightness-95"
                   : "bg-signal text-white hover:brightness-95"
               }`}
             >
@@ -259,7 +262,7 @@ export function AttendanceConfirmClient({
                 disabled={pending}
                 onClick={() => {
                   setEditing(false);
-                  setNote(initialNote ?? "");
+                  setNote(savedNote);
                 }}
                 className="chip text-xs"
               >
