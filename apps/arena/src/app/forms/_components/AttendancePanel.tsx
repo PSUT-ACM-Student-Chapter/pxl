@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { Pagination } from "@/components/Pagination";
+import { renderAttendanceEmailTemplate } from "@/lib/email-templates";
 import {
   attendanceStatusBadge,
   computeAttendanceStats,
@@ -12,6 +13,11 @@ import {
   type AttendanceStatus,
   type ResolvedAttendanceRecipient,
 } from "@/lib/form-attendance";
+import {
+  type ClubSocialLinks,
+  sanitizeDiscordInviteUrl,
+  sanitizeSocialLinks,
+} from "@/lib/notify-rules";
 import { paginate } from "@/lib/pagination";
 import { adminSetResponseAttendanceAction, sendFormAttendanceEmailsAction } from "../actions";
 
@@ -37,7 +43,15 @@ export type SerializedAttendanceRow = {
 export type AttendanceWorkspaceData = {
   rows: SerializedAttendanceRow[];
   untrackedLockedTeamsCount?: number;
+  formTitle: string;
+  formSlug: string;
+  eventWhen: string | null;
+  eventLocation: string | null;
+  emailFrom: string;
   replyToEmail: string | null;
+  effectiveReplyTo: string;
+  discordInviteUrl: string | null;
+  socialLinks: ClubSocialLinks | null;
   emailConfigured: boolean;
   emailChannelEnabled: boolean;
   canConfigureSettings: boolean;
@@ -47,6 +61,7 @@ export type AttendanceWorkspaceData = {
 
 type ScopeOption = "not_sent" | "pending" | "all" | "selected";
 type StatusFilter = "all" | "confirmed" | "pending" | "declined" | "member_out" | "not_sent" | "no_email";
+type PreviewVariant = "auto" | "team" | "individual";
 
 export function AttendancePanel({
   formId,
@@ -69,6 +84,9 @@ export function AttendancePanel({
     return hasUnsent ? "not_sent" : "pending";
   });
   const [customMessage, setCustomMessage] = useState("");
+  const [previewMessage, setPreviewMessage] = useState("");
+  const [showPreview, setShowPreview] = useState(false);
+  const [previewVariant, setPreviewVariant] = useState<PreviewVariant>("auto");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sendFeedback, setSendFeedback] = useState<{ kind: "ok" | "warn" | "error"; text: string } | null>(null);
   const [rowFeedback, setRowFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -78,6 +96,12 @@ export function AttendancePanel({
   const [pageSize, setPageSize] = useState(25);
   const [sendPending, startSendTransition] = useTransition();
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showPreview || customMessage === previewMessage) return;
+    const t = setTimeout(() => setPreviewMessage(customMessage), 180);
+    return () => clearTimeout(t);
+  }, [customMessage, previewMessage, showPreview]);
 
   const effectiveScope: ScopeOption = scope === "selected" && selectedResponseIds.length === 0 ? "not_sent" : scope;
 
@@ -114,6 +138,7 @@ export function AttendancePanel({
       unresolvedSidCount += r.unresolvedStudentIds.length;
     }
     return {
+      targeted,
       targetedCount: targeted.length,
       reachableResponses: targeted.length - skippedNoEmail,
       totalEmails,
@@ -123,6 +148,113 @@ export function AttendancePanel({
       unresolvedSidCount,
     };
   }, [data.rows, effectiveScope, selectedSet]);
+
+  const hasVariantChoice = useMemo(() => {
+    if (hasTeamStructure) return true;
+    let sawTeam = false;
+    let sawSolo = false;
+    for (const r of data.rows) {
+      if (r.isTeam) sawTeam = true;
+      else sawSolo = true;
+      if (sawTeam && sawSolo) return true;
+    }
+    return false;
+  }, [data.rows, hasTeamStructure]);
+
+  const configuredFooterLinks = useMemo(() => {
+    const socials = sanitizeSocialLinks(data.socialLinks);
+    const discordInvite = sanitizeDiscordInviteUrl(data.discordInviteUrl);
+    const socialLabels = [
+      socials.instagram ? "Instagram" : null,
+      socials.linkedin ? "LinkedIn" : null,
+      socials.website ? "Website" : null,
+    ].filter((x): x is string => Boolean(x));
+    return {
+      socialLabels,
+      hasDiscordInvite: Boolean(discordInvite),
+    };
+  }, [data.socialLinks, data.discordInviteUrl]);
+
+  // Lazy-render the exact HTML email template only while the inline preview is open
+  const emailPreview = useMemo(() => {
+    if (!showPreview) return null;
+
+    const findReachable = (rows: SerializedAttendanceRow[], wantTeam: boolean | null) =>
+      rows.find((r) => r.recipients.length > 0 && (wantTeam === null || r.isTeam === wantTeam)) ?? null;
+    const findAny = (rows: SerializedAttendanceRow[], wantTeam: boolean | null) =>
+      rows.find((r) => wantTeam === null || r.isTeam === wantTeam) ?? null;
+
+    const wantTeam = previewVariant === "auto" ? null : previewVariant === "team";
+    const sampleRow =
+      findReachable(scopePreview.targeted, wantTeam) ??
+      findReachable(data.rows, wantTeam) ??
+      findAny(scopePreview.targeted, wantTeam) ??
+      findAny(data.rows, wantTeam);
+
+    const isTeam = wantTeam ?? (sampleRow ? sampleRow.isTeam : hasTeamStructure);
+    const firstRecipient = sampleRow?.recipients[0] ?? null;
+    const recipientName = sampleRow ? (firstRecipient?.name ?? null) : "Sample Student";
+    const teamLabel = sampleRow
+      ? sampleRow.isTeam
+        ? (sampleRow.teamName ?? sampleRow.displayLabel)
+        : sampleRow.displayLabel
+      : isTeam
+        ? "Sample Team"
+        : "Sample Student";
+
+    const rendered = renderAttendanceEmailTemplate(
+      {
+        to: firstRecipient?.email ?? "student@std.psut.edu.jo",
+        recipientName,
+        formTitle: data.formTitle,
+        teamLabel,
+        isTeam,
+        eventWhen: data.eventWhen,
+        eventLocation: data.eventLocation,
+        customMessage: previewMessage.trim() || null,
+        confirmUrl: `/forms/${data.formSlug}/attendance?preview=confirm`,
+        declineUrl: `/forms/${data.formSlug}/attendance?preview=decline`,
+        replyTo: data.replyToEmail,
+        discordInviteUrl: data.discordInviteUrl,
+        socialLinks: data.socialLinks,
+      },
+      {
+        fallbackReplyTo: data.effectiveReplyTo,
+        preview: true,
+      },
+    );
+
+    const sampleLabel = sampleRow
+      ? firstRecipient
+        ? `${firstRecipient.email}${sampleRow.isTeam ? ` (${teamLabel})` : ""}`
+        : teamLabel
+      : isTeam
+        ? "Sample team registration"
+        : "Sample individual registration";
+
+    return {
+      subject: rendered.subject,
+      html: rendered.html,
+      sampleLabel,
+      isSampleFallback: !sampleRow,
+      isTeam,
+    };
+  }, [
+    showPreview,
+    previewVariant,
+    scopePreview.targeted,
+    data.rows,
+    data.formTitle,
+    data.formSlug,
+    data.eventWhen,
+    data.eventLocation,
+    data.replyToEmail,
+    data.effectiveReplyTo,
+    data.discordInviteUrl,
+    data.socialLinks,
+    hasTeamStructure,
+    previewMessage,
+  ]);
 
   // Pre-index search text once per row so keystrokes stay instant
   const searchIndex = useMemo(() => {
@@ -471,17 +603,133 @@ export function AttendancePanel({
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={!canSend}
-            onClick={() => setConfirmOpen(true)}
-            className="btn !px-4 !py-2 !text-[9px] disabled:opacity-50"
-          >
-            {sendPending
-              ? "SENDING EMAILS…"
-              : `✉ SEND CONFIRMATION EMAILS (${scopePreview.totalEmails})`}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-expanded={showPreview}
+              aria-controls="attendance-email-preview"
+              onClick={() => {
+                const next = !showPreview;
+                if (next) setPreviewMessage(customMessage);
+                setShowPreview(next);
+              }}
+              className={`cursor-pointer border-2 px-3 py-2 font-pixel text-[8px] transition-all focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                showPreview
+                  ? "border-line bg-navy text-paper shadow-[2px_2px_0_0_var(--color-shadow)] dark:border-acm dark:bg-acm dark:text-white"
+                  : "border-line/40 bg-panel text-title hover:border-line"
+              }`}
+            >
+              {showPreview ? "▲ HIDE PREVIEW" : "👁 PREVIEW EMAIL"}
+            </button>
+
+            <button
+              type="button"
+              disabled={!canSend}
+              onClick={() => setConfirmOpen(true)}
+              className="btn !px-4 !py-2 !text-[9px] disabled:opacity-50"
+            >
+              {sendPending
+                ? "SENDING EMAILS…"
+                : `✉ SEND CONFIRMATION EMAILS (${scopePreview.totalEmails})`}
+            </button>
+          </div>
         </div>
+
+        {/* Inline Collapsible Email Template Preview */}
+        {showPreview && emailPreview && (
+          <div
+            id="attendance-email-preview"
+            className="overflow-hidden border-2 border-line bg-panel shadow-[2px_2px_0_0_var(--color-shadow)]"
+          >
+            {/* Preview Header & Controls */}
+            <div className="flex flex-wrap items-start justify-between gap-2.5 border-b-2 border-line/20 bg-surface px-3.5 py-2.5 text-xs">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-pixel text-[7px] uppercase text-ink/65">SUBJECT</span>
+                  <span className="break-words font-semibold text-title">{emailPreview.subject}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink/75">
+                  <span>
+                    From: <strong className="break-all font-mono text-ink">{data.emailFrom}</strong>
+                  </span>
+                  <span>
+                    Reply-To: <strong className="break-all font-mono text-ink">{data.effectiveReplyTo}</strong>
+                  </span>
+                  <span>
+                    {emailPreview.isSampleFallback ? "Sample:" : "Previewing:"}{" "}
+                    <strong className="break-all font-mono text-ink">{emailPreview.sampleLabel}</strong>
+                  </span>
+                </div>
+              </div>
+
+              {hasVariantChoice && (
+                <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Preview email variant">
+                  {(
+                    [
+                      ["auto", "Auto"],
+                      ["team", "Team"],
+                      ["individual", "Individual"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={previewVariant === id}
+                      onClick={() => setPreviewVariant(id)}
+                      className={`min-h-8 cursor-pointer border px-2.5 py-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber sm:min-h-0 sm:py-1 ${
+                        previewVariant === id
+                          ? "border-line bg-navy text-paper dark:border-acm dark:bg-acm dark:text-white"
+                          : "border-line/35 bg-panel text-ink hover:border-line"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Footer Socials & Discord Config Status Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/15 bg-panel px-3.5 py-2 text-[11px] text-ink/80">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                {configuredFooterLinks.socialLabels.length > 0 ? (
+                  <span>
+                    Footer socials:{" "}
+                    <strong className="text-title">{configuredFooterLinks.socialLabels.join(" · ")}</strong>
+                  </span>
+                ) : (
+                  <span className="font-medium text-amber-900 dark:text-amber">
+                    No club social links configured for the email footer yet.
+                  </span>
+                )}
+                <span className="text-ink/40">·</span>
+                <span>
+                  Discord invite:{" "}
+                  <strong className="text-title">
+                    {configuredFooterLinks.hasDiscordInvite ? "Included" : "Not set"}
+                  </strong>
+                </span>
+              </div>
+              {data.canConfigureSettings && (
+                <Link href="/admin?section=notifications" className="font-semibold text-acm-dark underline">
+                  Configure in Settings →
+                </Link>
+              )}
+            </div>
+
+            {/* Sandboxed Exact HTML Email Render */}
+            <iframe
+              title="Attendance confirmation email preview"
+              sandbox=""
+              srcDoc={emailPreview.html}
+              className="block h-[540px] w-full border-0 bg-[#f4efe6] sm:h-[600px]"
+            />
+
+            <div className="border-t border-line/15 bg-surface px-3.5 py-1.5 text-[11px] text-ink/70">
+              Exact HTML template that will be sent (buttons and links are disabled in preview). Edits to your optional note above update live.
+            </div>
+          </div>
+        )}
 
         {sendFeedback && (
           <div

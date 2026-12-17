@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { dateTimeFmt } from "@/components/format";
 import { serverNow } from "@/lib/clock";
-import { emailConfigured } from "@/lib/email";
+import { emailConfigured, emailFrom, emailReplyTo } from "@/lib/email";
 import { computeFormAnalytics } from "@/lib/form-analytics";
 import {
   buildAttendanceUserMaps,
@@ -25,6 +25,7 @@ import {
 import {
   collectRegisteredIdentifiers,
   FORM_CATEGORIES,
+  formatEventSchedule,
   isEmailRegisteredInForm,
 } from "@/lib/form-schema";
 import {
@@ -39,6 +40,7 @@ import {
   resolveUsersForFormAttendance,
 } from "@/lib/forms";
 import { getNotifyConfig } from "@/lib/notify";
+import { sanitizeReplyToEmail } from "@/lib/notify-rules";
 import { checkFeature } from "@/lib/policy";
 import { isTeamStructuredForm } from "@/lib/form-auto-teams";
 import { countSyncedArenaTeamsForForm } from "@/lib/form-auto-teams-server";
@@ -386,10 +388,20 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     };
   });
 
+  const eventSchedule = formatEventSchedule(form.schema.eventDetails);
+
   const attendanceData: AttendanceWorkspaceData = {
     rows: attendanceRows,
     untrackedLockedTeamsCount,
+    formTitle: form.title,
+    formSlug: form.slug,
+    eventWhen: eventSchedule?.when ?? null,
+    eventLocation: eventSchedule?.location ?? eventSchedule?.modeLabel ?? null,
+    emailFrom: emailFrom(),
     replyToEmail: notifyCfg.replyToEmail ?? null,
+    effectiveReplyTo: sanitizeReplyToEmail(notifyCfg.replyToEmail) ?? emailReplyTo(),
+    discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
+    socialLinks: notifyCfg.socialLinks ?? null,
     emailConfigured: emailConfigured(),
     emailChannelEnabled: notifyCfg.channels.email,
     canConfigureSettings: actor.isAdmin || actor.isDeveloper,
