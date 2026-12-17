@@ -176,3 +176,44 @@ test("resolveResponseAttendanceTargets skips banned users and synthetic .local t
   assert.equal(sanitizeReplyToEmail("user@-bad.com"), null);
   assert.equal(sanitizeReplyToEmail("test@test.arena.local"), null);
 });
+
+test("resolveResponseAttendanceTargets attaches userId for Arena accounts and attendanceActionUrl supports omitted choice", () => {
+  const userMaps = buildAttendanceUserMaps([
+    { id: "u-lead", name: "Lead", email: "lead20240010@std.psut.edu.jo", studentId: "20240010", banned: false },
+    { id: "u-mate", name: "Mate", email: "mate20240011@std.psut.edu.jo", studentId: "20240011", banned: false },
+  ]);
+
+  const resolved = resolveResponseAttendanceTargets(
+    TEAM_SCHEMA,
+    {
+      id: "r-uid",
+      userId: "u-lead",
+      userEmail: "lead20240010@std.psut.edu.jo",
+      userName: "Lead",
+      answers: {
+        q_m1_email: "lead20240010@std.psut.edu.jo",
+        q_m2_sid: "20240011",
+        q_m3_email: "external@gmail.com",
+      },
+      lockedTeamMembers: [
+        { userId: "u-unverified-test", name: "Ghost", email: "ghost@example.com", studentId: null },
+      ],
+    },
+    userMaps,
+  );
+
+  const byEmail = new Map(resolved.recipients.map((r) => [r.email, r]));
+  assert.equal(byEmail.get("lead20240010@std.psut.edu.jo")?.userId, "u-lead");
+  assert.equal(byEmail.get("mate20240011@std.psut.edu.jo")?.userId, "u-mate");
+  assert.equal(byEmail.get("external@gmail.com")?.userId, null);
+  assert.equal(byEmail.get("ghost@example.com")?.userId, null);
+
+  assert.equal(
+    attendanceActionUrl("spring-cpc", "tok123"),
+    "/forms/spring-cpc/attendance?token=tok123",
+  );
+  assert.equal(
+    attendanceActionUrl("spring-cpc", "tok123", "confirmed"),
+    "/forms/spring-cpc/attendance?token=tok123&choice=confirmed",
+  );
+});

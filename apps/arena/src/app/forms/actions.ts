@@ -118,7 +118,7 @@ import {
   syncFormResponsePartySizes,
   uniqueFormSlug,
 } from "@/lib/forms";
-import { tryLock } from "@/lib/kv";
+import { tryLock, unlock } from "@/lib/kv";
 import { getNotifyConfig, notifyMany, recordEmailStatus, resolveAudienceIds } from "@/lib/notify";
 import { guardFeatureWrite } from "@/lib/policy";
 import { upsertReminderRule } from "@/lib/reminders";
@@ -3512,6 +3512,8 @@ export type SendFormAttendanceEmailsResult =
       emailsFailed: number;
       responsesReached: number;
       skippedNoEmail: number;
+      inAppSent: number;
+      discordSent: number;
       replyToUsed: string | null;
       warning?: string;
     }
@@ -3551,158 +3553,208 @@ export async function sendFormAttendanceEmailsAction(
     };
   }
 
-  const [formRow] = await db
-    .select({
-      id: forms.id,
-      slug: forms.slug,
-      title: forms.title,
-      schema: forms.schema,
-    })
-    .from(forms)
-    .where(and(eq(forms.id, idParsed.data), isNull(forms.deletedAt)))
-    .limit(1);
-  if (!formRow) return { ok: false, error: "Form not found or is in Trash." };
-
-  const [responses, formedTeams, notifyCfg] = await Promise.all([
-    listFormResponses(formRow.id),
-    listFormTeams(formRow.id),
-    getNotifyConfig(),
-  ]);
-
   if (!emailConfigured()) {
     return { ok: false, error: "Email delivery is not configured (RESEND_API_KEY is missing)." };
   }
+
+  const [[formRow], notifyCfg] = await Promise.all([
+    db
+      .select({
+        id: forms.id,
+        slug: forms.slug,
+        title: forms.title,
+        schema: forms.schema,
+      })
+      .from(forms)
+      .where(and(eq(forms.id, idParsed.data), isNull(forms.deletedAt)))
+      .limit(1),
+    getNotifyConfig(),
+  ]);
+  if (!formRow) return { ok: false, error: "Form not found or is in Trash." };
+
   if (!notifyCfg.channels.email) {
     return { ok: false, error: "Email delivery is currently disabled in Admin → Notifications settings." };
   }
 
-  const acquired = await tryLock(`form-att-send:${formRow.id}`, 15);
+  const lockKey = `form-att-send:${formRow.id}`;
+  const acquired = await tryLock(lockKey);
   if (!acquired) {
     return { ok: false, error: "Another attendance email send is already in progress for this form. Wait a few seconds and retry." };
   }
 
-  const selectedSet =
-    scope === "selected"
-      ? new Set((input.responseIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0))
-      : null;
+  try {
+    const [responses, formedTeams] = await Promise.all([
+      listFormResponses(formRow.id),
+      listFormTeams(formRow.id),
+    ]);
 
-  const { entries: canonicalRows } = buildCanonicalAttendanceEntries(formRow.schema, responses, formedTeams);
+    const selectedSet =
+      scope === "selected"
+        ? new Set((input.responseIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0))
+        : null;
 
-  const targeted = canonicalRows.filter(({ leadRow, siblingIds }) => {
-    if (scope === "selected") {
-      return selectedSet ? siblingIds.some((id) => selectedSet.has(id)) : false;
+    const { entries: canonicalRows } = buildCanonicalAttendanceEntries(formRow.schema, responses, formedTeams);
+
+    const targeted = canonicalRows.filter(({ leadRow, siblingIds }) => {
+      if (scope === "selected") {
+        return selectedSet ? siblingIds.some((id) => selectedSet.has(id)) : false;
+      }
+      if (scope === "not_sent") return leadRow.attendanceStatus === null;
+      if (scope === "pending") return leadRow.attendanceStatus === null || leadRow.attendanceStatus === "pending";
+      return true;
+    });
+
+    if (targeted.length === 0) {
+      return { ok: false, error: "No responses match the selected target group." };
     }
-    if (scope === "not_sent") return leadRow.attendanceStatus === null;
-    if (scope === "pending") return leadRow.attendanceStatus === null || leadRow.attendanceStatus === "pending";
-    return true;
-  });
 
-  if (targeted.length === 0) {
-    return { ok: false, error: "No responses match the selected target group." };
-  }
+    const precomputed = precomputeAttendanceSchema(formRow.schema);
+    const targetInputs = targeted.map((e) => e.input);
 
-  const precomputed = precomputeAttendanceSchema(formRow.schema);
-  const targetInputs = targeted.map((e) => e.input);
+    const lookupKeys = collectAttendanceLookupKeys(formRow.schema, targetInputs, precomputed);
+    const matchedUsers = await resolveUsersForFormAttendance(lookupKeys);
+    const userMaps = buildAttendanceUserMaps(matchedUsers);
 
-  const lookupKeys = collectAttendanceLookupKeys(formRow.schema, targetInputs, precomputed);
-  const matchedUsers = await resolveUsersForFormAttendance(lookupKeys);
-  const userMaps = buildAttendanceUserMaps(matchedUsers);
+    const schedule = formatEventSchedule(formRow.schema.eventDetails);
+    const customMessage = typeof input.customMessage === "string" ? input.customMessage.trim().slice(0, 1000) || null : null;
+    const nowMs = Date.now();
+    const siblingIdsByLeadId = new Map<string, string[]>();
 
-  const schedule = formatEventSchedule(formRow.schema.eventDetails);
-  const customMessage = typeof input.customMessage === "string" ? input.customMessage.trim().slice(0, 1000) || null : null;
-  const nowMs = Date.now();
-  const siblingIdsByLeadId = new Map<string, string[]>();
+    const emailItems: Array<AttendanceEmailInput & { responseId: string }> = [];
+    const notifyCandidates: Array<{ responseId: string; userId: string; url: string }> = [];
+    let skippedNoEmail = 0;
 
-  const emailItems: Array<AttendanceEmailInput & { responseId: string }> = [];
-  let skippedNoEmail = 0;
+    for (let i = 0; i < targeted.length; i++) {
+      const entry = targeted[i];
+      const resolved = resolveResponseAttendanceTargets(formRow.schema, targetInputs[i], userMaps, precomputed);
+      if (resolved.recipients.length === 0) {
+        skippedNoEmail++;
+        continue;
+      }
+      siblingIdsByLeadId.set(entry.leadRow.id, entry.siblingIds);
 
-  for (let i = 0; i < targeted.length; i++) {
-    const entry = targeted[i];
-    const resolved = resolveResponseAttendanceTargets(formRow.schema, targetInputs[i], userMaps, precomputed);
-    if (resolved.recipients.length === 0) {
-      skippedNoEmail++;
-      continue;
-    }
-    siblingIdsByLeadId.set(entry.leadRow.id, entry.siblingIds);
-
-    for (const recipient of resolved.recipients) {
-      const token = makeAttendanceToken(
-        {
-          formId: formRow.id,
+      for (const recipient of resolved.recipients) {
+        const token = makeAttendanceToken(
+          {
+            formId: formRow.id,
+            responseId: entry.leadRow.id,
+            email: recipient.email,
+            name: recipient.name,
+          },
+          nowMs,
+        );
+        emailItems.push({
           responseId: entry.leadRow.id,
-          email: recipient.email,
-          name: recipient.name,
-        },
-        nowMs,
-      );
-      emailItems.push({
-        responseId: entry.leadRow.id,
-        to: recipient.email,
-        recipientName: recipient.name,
-        formTitle: formRow.title,
-        teamLabel: resolved.isTeam ? resolved.teamName ?? resolved.displayLabel : resolved.displayLabel,
-        isTeam: resolved.isTeam,
-        eventWhen: schedule?.when ?? null,
-        eventLocation: schedule?.location ?? schedule?.modeLabel ?? null,
-        customMessage,
-        confirmUrl: attendanceActionUrl(formRow.slug, token, "confirmed"),
-        declineUrl: attendanceActionUrl(formRow.slug, token, "declined"),
-        replyTo: notifyCfg.replyToEmail ?? null,
-        discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
-        socialLinks: notifyCfg.socialLinks ?? null,
-      });
+          to: recipient.email,
+          recipientName: recipient.name,
+          formTitle: formRow.title,
+          teamLabel: resolved.isTeam ? resolved.teamName ?? resolved.displayLabel : resolved.displayLabel,
+          isTeam: resolved.isTeam,
+          eventWhen: schedule?.when ?? null,
+          eventLocation: schedule?.location ?? schedule?.modeLabel ?? null,
+          customMessage,
+          confirmUrl: attendanceActionUrl(formRow.slug, token, "confirmed"),
+          declineUrl: attendanceActionUrl(formRow.slug, token, "declined"),
+          replyTo: notifyCfg.replyToEmail ?? null,
+          discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
+          socialLinks: notifyCfg.socialLinks ?? null,
+        });
+        if (recipient.userId) {
+          notifyCandidates.push({
+            responseId: entry.leadRow.id,
+            userId: recipient.userId,
+            url: attendanceActionUrl(formRow.slug, token),
+          });
+        }
+      }
     }
-  }
 
-  if (emailItems.length === 0) {
+    if (emailItems.length === 0) {
+      return {
+        ok: false,
+        error: "None of the targeted responses have a valid email address or resolvable Student ID.",
+      };
+    }
+
+    const batch = await sendAttendanceEmailBatch(emailItems);
+    await recordEmailStatus(batch.failed > 0 ? (batch.error ?? "Attendance email delivery had failures.") : null);
+
+    const idsToMarkSent = new Set<string>();
+    for (const leadId of batch.deliveredResponseIds) {
+      const siblings = siblingIdsByLeadId.get(leadId) ?? [leadId];
+      for (const sid of siblings) idsToMarkSent.add(sid);
+    }
+
+    if (idsToMarkSent.size > 0) {
+      const now = new Date();
+      await db
+        .update(formResponses)
+        .set({
+          attendanceStatus: sql`coalesce(${formResponses.attendanceStatus}, 'pending')`,
+          attendanceSentAt: now,
+          attendanceSentCount: sql`${formResponses.attendanceSentCount} + 1`,
+        })
+        .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, [...idsToMarkSent])));
+    }
+
+    // Also notify matched Arena accounts via In-App + Discord DM (excluding email so we never double-email).
+    let inAppSent = 0;
+    let discordSent = 0;
+    const urlByUserId = new Map<string, string>();
+    for (const cand of notifyCandidates) {
+      if (!batch.deliveredResponseIds.has(cand.responseId)) continue;
+      if (!urlByUserId.has(cand.userId)) {
+        urlByUserId.set(cand.userId, cand.url);
+      }
+    }
+    if (urlByUserId.size > 0) {
+      const locationText = schedule?.location ?? schedule?.modeLabel ?? null;
+      const bodyParts = [
+        `Please confirm whether you'll be attending ${formRow.title}.`,
+        ...(schedule?.when ? [`When: ${schedule.when}`] : []),
+        ...(locationText ? [`Where: ${locationText}`] : []),
+        ...(customMessage ? [customMessage] : []),
+      ];
+      const notifyRes = await notifyMany([...urlByUserId.keys()], {
+        category: "events",
+        title: `Confirm attendance: ${formRow.title}`,
+        body: bodyParts.join("\n"),
+        url: "/notifications",
+        urlByUserId,
+        actorId: actor.id,
+        onlyChannels: ["in_app", "discord"],
+        skipRateLimit: true,
+      });
+      inAppSent = notifyRes.inApp;
+      discordSent = notifyRes.discord;
+    }
+
+    await logAdmin(
+      actor,
+      "form.attendance.send",
+      formRow.slug,
+      `scope=${scope} responses=${batch.deliveredResponseIds.size} emails=${batch.sent} failed=${batch.failed} skipped=${skippedNoEmail} inApp=${inAppSent} discord=${discordSent} replyTo=${notifyCfg.replyToEmail ?? "none"}`,
+    );
+    revalidatePath(`/forms/${formRow.slug}/responses`);
+
+    if (batch.sent === 0) {
+      return { ok: false, error: batch.error ?? "Failed to send attendance confirmation emails." };
+    }
+
     return {
-      ok: false,
-      error: "None of the targeted responses have a valid email address or resolvable Student ID.",
+      ok: true,
+      emailsSent: batch.sent,
+      emailsFailed: batch.failed,
+      responsesReached: batch.deliveredResponseIds.size,
+      skippedNoEmail,
+      inAppSent,
+      discordSent,
+      replyToUsed: notifyCfg.replyToEmail ?? null,
+      ...(batch.failed > 0 ? { warning: batch.error ?? `${batch.failed} email(s) failed to deliver.` } : {}),
     };
+  } finally {
+    await unlock(lockKey).catch(() => {});
   }
-
-  const batch = await sendAttendanceEmailBatch(emailItems);
-  await recordEmailStatus(batch.failed > 0 ? (batch.error ?? "Attendance email delivery had failures.") : null);
-
-  const idsToMarkSent = new Set<string>();
-  for (const leadId of batch.deliveredResponseIds) {
-    const siblings = siblingIdsByLeadId.get(leadId) ?? [leadId];
-    for (const sid of siblings) idsToMarkSent.add(sid);
-  }
-
-  if (idsToMarkSent.size > 0) {
-    const now = new Date();
-    await db
-      .update(formResponses)
-      .set({
-        attendanceStatus: sql`coalesce(${formResponses.attendanceStatus}, 'pending')`,
-        attendanceSentAt: now,
-        attendanceSentCount: sql`${formResponses.attendanceSentCount} + 1`,
-      })
-      .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, [...idsToMarkSent])));
-  }
-
-  await logAdmin(
-    actor,
-    "form.attendance.send",
-    formRow.slug,
-    `scope=${scope} responses=${batch.deliveredResponseIds.size} emails=${batch.sent} failed=${batch.failed} skipped=${skippedNoEmail} replyTo=${notifyCfg.replyToEmail ?? "none"}`,
-  );
-  revalidatePath(`/forms/${formRow.slug}/responses`);
-
-  if (batch.sent === 0) {
-    return { ok: false, error: batch.error ?? "Failed to send attendance confirmation emails." };
-  }
-
-  return {
-    ok: true,
-    emailsSent: batch.sent,
-    emailsFailed: batch.failed,
-    responsesReached: batch.deliveredResponseIds.size,
-    skippedNoEmail,
-    replyToUsed: notifyCfg.replyToEmail ?? null,
-    ...(batch.failed > 0 ? { warning: batch.error ?? `${batch.failed} email(s) failed to deliver.` } : {}),
-  };
 }
 
 export type SubmitAttendanceResult =

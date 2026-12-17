@@ -100,6 +100,7 @@ export function AttendancePanel({
     let fromStudentId = 0;
     let skippedNoEmail = 0;
     let unresolvedSidCount = 0;
+    const arenaUserIds = new Set<string>();
     for (const r of targeted) {
       if (r.recipients.length === 0) {
         skippedNoEmail++;
@@ -107,6 +108,7 @@ export function AttendancePanel({
         totalEmails += r.recipients.length;
         for (const rec of r.recipients) {
           if (rec.source === "student_id") fromStudentId++;
+          if (rec.userId) arenaUserIds.add(rec.userId);
         }
       }
       unresolvedSidCount += r.unresolvedStudentIds.length;
@@ -116,6 +118,7 @@ export function AttendancePanel({
       reachableResponses: targeted.length - skippedNoEmail,
       totalEmails,
       fromStudentId,
+      arenaAccounts: arenaUserIds.size,
       skippedNoEmail,
       unresolvedSidCount,
     };
@@ -187,6 +190,13 @@ export function AttendancePanel({
         const parts = [
           `Sent ${res.emailsSent} email${res.emailsSent === 1 ? "" : "s"} covering ${res.responsesReached} registration${res.responsesReached === 1 ? "" : "s"}.`,
         ];
+        const extraChannels = [
+          res.inAppSent > 0 ? `${res.inAppSent} in-app` : null,
+          res.discordSent > 0 ? `${res.discordSent} on Discord` : null,
+        ].filter((x): x is string => Boolean(x));
+        if (extraChannels.length > 0) {
+          parts.push(`Also notified ${extraChannels.join(" & ")}.`);
+        }
         if (res.skippedNoEmail > 0) {
           parts.push(`Skipped ${res.skippedNoEmail} without a resolvable email.`);
         }
@@ -218,9 +228,13 @@ export function AttendancePanel({
         if (!res.ok) {
           setRowFeedback({ kind: "error", text: res.error });
         } else {
+          const extra = [
+            res.inAppSent > 0 ? `${res.inAppSent} in-app` : null,
+            res.discordSent > 0 ? `${res.discordSent} Discord` : null,
+          ].filter((x): x is string => Boolean(x));
           setRowFeedback({
             kind: "ok",
-            text: `Sent ${res.emailsSent} attendance email${res.emailsSent === 1 ? "" : "s"} to ${row.displayLabel}.`,
+            text: `Sent ${res.emailsSent} attendance email${res.emailsSent === 1 ? "" : "s"}${extra.length > 0 ? ` (+ ${extra.join(" & ")})` : ""} to ${row.displayLabel}.`,
           });
           router.refresh();
         }
@@ -341,7 +355,7 @@ export function AttendancePanel({
           <div>
             <h2 className="font-pixel text-[9px] uppercase text-title">✉ SEND ATTENDANCE CONFIRMATION EMAILS</h2>
             <p className="mt-1 text-xs text-ink/75">
-              Emails every address in each response plus emails resolved from Student IDs.
+              Emails every address in each response plus emails resolved from Student IDs, and notifies matched Arena accounts in-app &amp; via Discord DM (when enabled &amp; linked).
               {hasTeamStructure && " For teams, any one teammate confirming updates the whole team."}
             </p>
           </div>
@@ -428,18 +442,25 @@ export function AttendancePanel({
 
         {/* Live Recipient Resolution Summary + Send Button */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/15 pt-3">
-          <div className="space-y-0.5 text-xs text-ink/80">
-            <p>
-              Will send <strong>{scopePreview.totalEmails}</strong> email
-              {scopePreview.totalEmails === 1 ? "" : "s"} for{" "}
-              <strong>{scopePreview.reachableResponses}</strong> registration
-              {scopePreview.reachableResponses === 1 ? "" : "s"}
+          <div className="space-y-1 text-xs text-ink/80">
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+              <span>
+                Will send <strong>{scopePreview.totalEmails}</strong> email
+                {scopePreview.totalEmails === 1 ? "" : "s"} for{" "}
+                <strong>{scopePreview.reachableResponses}</strong> registration
+                {scopePreview.reachableResponses === 1 ? "" : "s"}
+              </span>
               {scopePreview.fromStudentId > 0 && (
-                <span className="ml-1.5 bg-acm/15 px-1.5 py-0.5 font-semibold text-title">
+                <span className="inline-block bg-acm/15 px-1.5 py-0.5 font-semibold text-title">
                   {scopePreview.fromStudentId} resolved via Student ID
                 </span>
               )}
-            </p>
+              {scopePreview.arenaAccounts > 0 && (
+                <span className="inline-block bg-phosphor/20 px-1.5 py-0.5 font-semibold text-title">
+                  {scopePreview.arenaAccounts} matched Arena account{scopePreview.arenaAccounts === 1 ? "" : "s"} (in-app &amp; Discord if enabled)
+                </span>
+              )}
+            </div>
             {(scopePreview.skippedNoEmail > 0 || scopePreview.unresolvedSidCount > 0) && (
               <p className="text-[11px] text-amber-900 dark:text-amber">
                 {scopePreview.skippedNoEmail > 0 &&
@@ -748,18 +769,24 @@ export function AttendancePanel({
         danger={false}
         title="SEND ATTENDANCE CONFIRMATION"
         confirmLabel={`SEND ${scopePreview.totalEmails} EMAIL${scopePreview.totalEmails === 1 ? "" : "S"}`}
-        message={
-          `Send ${scopePreview.totalEmails} attendance confirmation email${scopePreview.totalEmails === 1 ? "" : "s"} covering ${scopePreview.reachableResponses} registration${scopePreview.reachableResponses === 1 ? "" : "s"}?` +
-          (scopePreview.fromStudentId > 0
-            ? `\n\n• ${scopePreview.fromStudentId} email${scopePreview.fromStudentId === 1 ? "" : "s"} resolved automatically via Student ID.`
-            : "") +
-          (scopePreview.skippedNoEmail > 0
-            ? `\n• ${scopePreview.skippedNoEmail} registration${scopePreview.skippedNoEmail === 1 ? "" : "s"} have no email and will be skipped.`
-            : "") +
-          (data.replyToEmail
-            ? `\n• Student replies will go to: ${data.replyToEmail}`
-            : "\n• No global Reply-To email is configured yet (you can set one in Admin → Notifications).")
-        }
+        message={(() => {
+          const intro = `Send ${scopePreview.totalEmails} attendance confirmation email${scopePreview.totalEmails === 1 ? "" : "s"} covering ${scopePreview.reachableResponses} registration${scopePreview.reachableResponses === 1 ? "" : "s"}?`;
+          const bullets = [
+            scopePreview.arenaAccounts > 0
+              ? `${scopePreview.arenaAccounts} matched Arena account${scopePreview.arenaAccounts === 1 ? "" : "s"} will also receive an In-App notification & Discord DM (when enabled & linked).`
+              : null,
+            scopePreview.fromStudentId > 0
+              ? `${scopePreview.fromStudentId} email${scopePreview.fromStudentId === 1 ? "" : "s"} resolved automatically via Student ID.`
+              : null,
+            scopePreview.skippedNoEmail > 0
+              ? `${scopePreview.skippedNoEmail} registration${scopePreview.skippedNoEmail === 1 ? "" : "s"} have no email and will be skipped.`
+              : null,
+            data.replyToEmail
+              ? `Student replies will go to: ${data.replyToEmail}`
+              : "No global Reply-To email is configured yet (you can set one in Admin → Notifications).",
+          ].filter((b): b is string => Boolean(b));
+          return `${intro}\n\n${bullets.map((b) => `• ${b}`).join("\n")}`;
+        })()}
         onConfirm={executeSend}
         onCancel={() => setConfirmOpen(false)}
       />

@@ -122,9 +122,10 @@ export function verifyAttendanceToken(token: string, nowMs = Date.now()): Attend
   }
 }
 
-/** Build the website confirmation page URL for an email button (`confirmed` or `declined`). */
-export function attendanceActionUrl(slug: string, token: string, choice: AttendanceDecision): string {
-  return `/forms/${encodeURIComponent(slug)}/attendance?token=${encodeURIComponent(token)}&choice=${choice}`;
+/** Build the website confirmation page URL for an attendance link (optionally pre-selecting confirmed/declined). */
+export function attendanceActionUrl(slug: string, token: string, choice?: AttendanceDecision): string {
+  const base = `/forms/${encodeURIComponent(slug)}/attendance?token=${encodeURIComponent(token)}`;
+  return choice ? `${base}&choice=${choice}` : base;
 }
 
 export type AttendanceRecipientSource = "form" | "account" | "student_id" | "team";
@@ -134,6 +135,8 @@ export type ResolvedAttendanceRecipient = {
   name: string | null;
   studentId: string | null;
   source: AttendanceRecipientSource;
+  /** Matched non-banned Arena user ID when this recipient has an Arena account. */
+  userId?: string | null;
 };
 
 export type AttendanceResponseInput = {
@@ -283,12 +286,15 @@ export function resolveResponseAttendanceTargets(
     source: AttendanceRecipientSource,
     nameHint?: string | null,
     sidHint?: string | null,
+    userIdHint?: string | null,
   ) => {
     const clean = sanitizeReplyToEmail(rawEmail);
     if (!clean) return;
     const matched = userMaps.byEmail.get(clean);
-    // Consistently skip banned users across both direct email and Student-ID resolution
-    if (matched?.banned) return;
+    const hintedUser = userIdHint ? userMaps.byId.get(userIdHint) : undefined;
+    // Consistently skip banned users across direct email, linked account, and Student-ID resolution
+    if (matched?.banned || hintedUser?.banned) return;
+    const resolvedUserId = matched?.id ?? hintedUser?.id ?? null;
     const resolvedSid = sidHint?.trim() || matched?.studentId || extractStudentIdFromEmail(clean);
     if (resolvedSid) coveredSids.add(resolvedSid);
 
@@ -298,6 +304,7 @@ export function resolveResponseAttendanceTargets(
         existing.name = nameHint?.trim() || matched?.name || null;
       }
       if (!existing.studentId && resolvedSid) existing.studentId = resolvedSid;
+      if (!existing.userId && resolvedUserId) existing.userId = resolvedUserId;
       return;
     }
     byEmail.set(clean, {
@@ -305,6 +312,7 @@ export function resolveResponseAttendanceTargets(
       name: nameHint?.trim() || matched?.name || null,
       studentId: resolvedSid ?? null,
       source,
+      userId: resolvedUserId,
     });
   };
 
@@ -317,6 +325,7 @@ export function resolveResponseAttendanceTargets(
         "account",
         response.userName ?? directUser?.name ?? response.respondentName,
         directUser?.studentId,
+        directUser?.id ?? response.userId ?? null,
       );
     }
   }
@@ -334,7 +343,13 @@ export function resolveResponseAttendanceTargets(
   for (const m of response.lockedTeamMembers ?? []) {
     const mUser = m.userId ? userMaps.byId.get(m.userId) : undefined;
     if (!mUser?.banned) {
-      addRecipient(m.email ?? mUser?.email, "team", m.name ?? mUser?.name, m.studentId ?? mUser?.studentId);
+      addRecipient(
+        m.email ?? mUser?.email,
+        "team",
+        m.name ?? mUser?.name,
+        m.studentId ?? mUser?.studentId,
+        mUser?.id ?? m.userId ?? null,
+      );
     }
     if (m.studentId?.trim()) lockedSids.push(m.studentId.trim());
   }
@@ -346,7 +361,7 @@ export function resolveResponseAttendanceTargets(
     const matched = userMaps.byStudentId.get(sid);
     if (matched) {
       if (!matched.banned && sanitizeReplyToEmail(matched.email)) {
-        addRecipient(matched.email, "student_id", matched.name, sid);
+        addRecipient(matched.email, "student_id", matched.name, sid, matched.id);
       }
     } else if (!coveredSids.has(sid)) {
       unresolvedStudentIds.push(sid);

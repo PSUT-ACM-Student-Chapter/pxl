@@ -242,3 +242,43 @@ test("forceEmail sends both Discord DM and Email when email is allowed", () => {
   assert.equal(optedOut.discord, true);
   assert.equal(optedOut.email, false);
 });
+
+test("sanitizeNotificationUrl accepts long signed attendance URLs up to 1024 chars and rejects over-limit", () => {
+  const longAttendanceUrl = `/forms/spring-collegiate-programming-contest-2026/attendance?token=${"a".repeat(600)}.${"b".repeat(43)}`;
+  assert.equal(sanitizeNotificationUrl(longAttendanceUrl), longAttendanceUrl);
+  const exactMax = `/${"a".repeat(1023)}`;
+  assert.equal(exactMax.length, 1024);
+  assert.equal(sanitizeNotificationUrl(exactMax), exactMax);
+  assert.equal(sanitizeNotificationUrl(`/${"a".repeat(1024)}`), null);
+});
+
+test("onlyChannels ['in_app', 'discord'] never enables email or email fallback", () => {
+  const global = defaultGlobalConfig();
+  const unlinked = resolveChannels({
+    global,
+    prefs: undefined,
+    category: "events",
+    hasDiscord: false,
+    hasEmail: true,
+    forceEmail: true,
+    onlyChannels: ["in_app", "discord"],
+  });
+  assert.equal(unlinked.inApp, true);
+  assert.equal(unlinked.discord, false);
+  assert.equal(unlinked.email, false);
+  assert.equal(unlinked.fallbackToEmailOnDiscordFailure, false);
+
+  const linked = resolveChannels({
+    global,
+    prefs: undefined,
+    category: "events",
+    hasDiscord: true,
+    hasEmail: true,
+    forceEmail: true,
+    onlyChannels: ["in_app", "discord"],
+  });
+  assert.equal(linked.inApp, true);
+  assert.equal(linked.discord, true);
+  assert.equal(linked.email, false);
+  assert.equal(linked.fallbackToEmailOnDiscordFailure, false);
+});

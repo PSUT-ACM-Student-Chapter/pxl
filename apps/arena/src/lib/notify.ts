@@ -132,6 +132,8 @@ export type NotifyInput = {
   body: string;
   /** Relative path (e.g. "/coach") or full https URL. */
   url?: string | null;
+  /** Optional per-user URL overrides (e.g. personalized signed links); sanitized and falling back to `url`. */
+  urlByUserId?: ReadonlyMap<string, string>;
   actorId?: string | null;
   /** Optional track slug for per-track mute filtering when category === "training". */
   trackSlug?: string | null;
@@ -194,6 +196,8 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
 
   try {
     const safeUrl = sanitizeNotificationUrl(input.url);
+    const urlForUser = (userId: string) =>
+      input.urlByUserId ? (sanitizeNotificationUrl(input.urlByUserId.get(userId)) ?? safeUrl) : safeUrl;
     const [global, targets] = await Promise.all([
       getNotifyConfig(),
       db
@@ -277,7 +281,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
             category: input.category,
             title: input.title.slice(0, 200),
             body: input.body.slice(0, 2000),
-            url: safeUrl,
+            url: urlForUser(p.user.id),
             actorId: input.actorId ?? null,
             dedupeKey: input.dedupeKey ?? null,
             channels: ["in_app"],
@@ -328,14 +332,18 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
     }
 
     // 2. Send Discord DMs with bounded concurrency; fall back to Email whenever Discord fails.
-    const discordText = input.discordText ?? defaultDiscordMessage(input.title, input.body, safeUrl);
+    const sharedDiscordText =
+      input.discordText ?? (input.urlByUserId ? null : defaultDiscordMessage(input.title, input.body, safeUrl));
     const dmTargets = eligible.filter((p) => p.plan.discord && p.user.discordId);
     const emailFallbackUsers = new Set<string>();
 
     for (let i = 0; i < dmTargets.length; i += DISCORD_CONCURRENCY) {
       const chunk = dmTargets.slice(i, i + DISCORD_CONCURRENCY);
       const results = await Promise.all(
-        chunk.map(async (p) => ({ p, res: await sendDmResult(p.user.discordId!, discordText) })),
+        chunk.map(async (p) => {
+          const dmText = sharedDiscordText ?? defaultDiscordMessage(input.title, input.body, urlForUser(p.user.id));
+          return { p, res: await sendDmResult(p.user.discordId!, dmText) };
+        }),
       );
       for (const { p, res } of results) {
         if (res.ok) {
@@ -360,7 +368,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       category: input.category,
       title: input.title,
       body: input.body,
-      url: safeUrl,
+      url: urlForUser(p.user.id),
       discordInviteUrl: global.discordInviteUrl ?? null,
       socialLinks: global.socialLinks,
       replyTo: global.replyToEmail ?? null,
