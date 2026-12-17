@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Flash } from "@/components/Flash";
 import { Pxl } from "@/components/Pxl";
@@ -16,13 +17,17 @@ const ERRORS: Record<string, string> = {
   invite_revoked: "That invite link has been revoked by an admin.",
   invite_expired: "That invite link has expired. Ask the committee for a fresh one.",
   invite_full: "That invite link has reached its maximum number of uses.",
+  icpc_locked:
+    "Arena sign-in is locked while your ICPC contest is running. This attempt has been logged. Use your team desk login or ICPC contest hub instead.",
 };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  const { e, next: rawNext } = await searchParams;
+  const { e, next: rawNext, contest: rawContest, code: rawCode } = await searchParams;
   const next = sanitizeNextPath(typeof rawNext === "string" ? rawNext : null);
   if (await currentUser()) redirect(next ?? "/");
   const error = typeof e === "string" ? ERRORS[e] : undefined;
+  const lockedSlug = typeof rawContest === "string" && /^[a-z0-9-]+$/i.test(rawContest) ? rawContest : null;
+  const lockedCode = typeof rawCode === "string" && /^[a-z0-9-]+$/i.test(rawCode) ? rawCode : null;
   const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
   const isFormRedirect = Boolean(next?.startsWith("/forms/"));
 
@@ -45,6 +50,20 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
             )}
           </p>
           {error && <Flash>{error}</Flash>}
+          {e === "icpc_locked" && (lockedCode || lockedSlug) && (
+            <div className="flex flex-wrap gap-2">
+              {lockedCode && (
+                <Link href={`/c/${encodeURIComponent(lockedCode)}`} className="btn btn-primary flex-1 text-center text-xs">
+                  🔑 TEAM DESK LOGIN (/c/{lockedCode})
+                </Link>
+              )}
+              {lockedSlug && (
+                <Link href={`/icpc/${encodeURIComponent(lockedSlug)}`} className="btn btn-ghost flex-1 text-center text-xs">
+                  🏆 CONTEST HUB
+                </Link>
+              )}
+            </div>
+          )}
           <a href={googleAuthHref(next)} className="btn w-full">
             ▶ SIGN IN WITH GOOGLE
           </a>

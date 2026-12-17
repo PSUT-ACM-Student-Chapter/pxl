@@ -1,5 +1,6 @@
 import { admit, startSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
+import { findRunningIcpcParticipantForEmail, logIcpcLockoutAttempt } from "@/lib/icpc";
 import { sanitizeInviteCode } from "@/lib/invite-rules";
 import { attachRedemptionUser, redeemInviteForEmail } from "@/lib/invites";
 import { postLoginDestination } from "@/lib/onboarding-rules";
@@ -34,6 +35,25 @@ export async function POST(request: Request) {
   if (redeemedInviteId) {
     await attachRedemptionUser(redeemedInviteId, email, result.user.id);
   }
+
+  const lockedContest = await findRunningIcpcParticipantForEmail(result.user, result.user.email);
+  if (lockedContest) {
+    const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+    await logIcpcLockoutAttempt(lockedContest, {
+      kind: "arena_login",
+      path: next ? `/auth/dev -> ${next}` : "/auth/dev",
+      userId: result.user.id,
+      email: result.user.email,
+      name: result.user.name,
+      ip,
+    });
+    const lockedUrl = new URL("/login", base);
+    lockedUrl.searchParams.set("e", "icpc_locked");
+    lockedUrl.searchParams.set("contest", lockedContest.slug);
+    lockedUrl.searchParams.set("code", lockedContest.shortCode);
+    return Response.redirect(lockedUrl, 303);
+  }
+
   await startSession(result.user);
   const destination = postLoginDestination(result.user, next);
   return Response.redirect(new URL(destination, base), 303);

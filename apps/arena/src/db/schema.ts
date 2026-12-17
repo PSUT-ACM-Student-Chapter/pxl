@@ -2778,6 +2778,7 @@ export const icpcJudgeAuditLog = pgTable(
         "staff_assign",
         "staff_remove",
         "role_policy_update",
+        "contest_lockout_attempt",
       ],
     }).notNull(),
     targetType: text("target_type", { enum: ["submission", "clarification", "contest", "team", "staff"] }).notNull(),

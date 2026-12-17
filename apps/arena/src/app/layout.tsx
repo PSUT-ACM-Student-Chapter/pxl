@@ -133,6 +133,8 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
 
 import { latestLiveWrappedYear } from "@/lib/wrapped";
 import { getContestLockdown } from "@/lib/contest-lockdown";
+import { getActiveLockedIcpcContest } from "@/lib/icpc";
+import { IcpcContestLockoutGuard } from "@/components/IcpcContestLockoutGuard";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -149,7 +151,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
   const posthog = readPostHogConfig();
-  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest, contestLockdown] = await Promise.all([
+  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest, contestLockdown, lockedIcpcContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
     currentLook(),
@@ -171,6 +173,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? activeContestCount().catch(() => 0) : 0,
     user ? findActiveContestForUser(user.id).catch(() => null) : null,
     getContestLockdown().catch(() => false),
+    getActiveLockedIcpcContest(user).catch(() => null),
   ]);
   const { incoming, replies, dailyDone, unreadNotifications, teamInvites: pendingTeamInvites } = counts;
   const dailyDot = dailyDone === 0;
@@ -255,14 +258,20 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     discordOAuthReady,
   };
   const allGroups = navGroups(viewer);
-  const isContestLockedForUser = contestLockdown && !icpcStaff;
+  const isContestLockedForUser = (contestLockdown && !icpcStaff) || Boolean(lockedIcpcContest);
   const groups = isContestLockedForUser
     ? [
         {
           label: "Contest",
           icon: "🏆",
           match: ["/icpc"],
-          items: [{ href: "/icpc", label: "ICPC Contests", hint: "Active contest hub & standings" }],
+          items: [
+            {
+              href: lockedIcpcContest ? `/icpc/${encodeURIComponent(lockedIcpcContest.slug)}` : "/icpc",
+              label: lockedIcpcContest ? lockedIcpcContest.title : "ICPC Contests",
+              hint: "Active contest hub & standings",
+            },
+          ],
         },
       ]
     : allGroups;
@@ -456,7 +465,21 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </div>
         ) : null}
         <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4 sm:py-7 print:max-w-none print:p-0">
-          <TourProvider context={tourContext}>{children}</TourProvider>
+          <IcpcContestLockoutGuard
+            contest={
+              lockedIcpcContest
+                ? {
+                    slug: lockedIcpcContest.slug,
+                    shortCode: lockedIcpcContest.shortCode,
+                    title: lockedIcpcContest.title,
+                    teamName: lockedIcpcContest.teamName,
+                    studentId: lockedIcpcContest.emailStudentId || lockedIcpcContest.contestStudentId,
+                  }
+                : null
+            }
+          >
+            <TourProvider context={tourContext}>{children}</TourProvider>
+          </IcpcContestLockoutGuard>
         </main>
         <footer className="site-footer print:hidden border-t-2 border-line bg-console px-4 py-3.5 text-center text-xs text-paper/75">
           <p className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
