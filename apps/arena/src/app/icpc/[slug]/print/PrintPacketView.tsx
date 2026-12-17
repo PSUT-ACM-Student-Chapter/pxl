@@ -47,18 +47,22 @@ function PrintableProblemPages({
   problems,
   watermark,
   watermarkText,
+  omitTrailingPageBreak = false,
 }: {
   contestTitle: string;
   problems: PreRenderedProblem[];
   watermark: boolean;
   watermarkText?: string;
+  omitTrailingPageBreak?: boolean;
 }) {
   return (
     <>
-      {problems.map((p) => (
+      {problems.map((p, idx) => {
+        const isLastProblem = omitTrailingPageBreak && idx === problems.length - 1;
+        return (
         <section
           key={p.id}
-          className="relative break-after-page border-2 border-black bg-white p-10 text-black print:border-0 print:min-h-[95vh]"
+          className={`relative ${isLastProblem ? "break-after-auto" : "break-after-page"} border-2 border-black bg-white p-10 text-black print:border-0 print:p-0`}
         >
           {watermark && watermarkText && (
             <div
@@ -73,7 +77,7 @@ function PrintableProblemPages({
 
           <div className="relative z-10 space-y-5">
             {/* Problem Header */}
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-black pb-3">
+            <div className="break-after-avoid flex flex-wrap items-start justify-between gap-3 border-b-2 border-black pb-3">
               <div>
                 <p className="font-mono text-xs uppercase tracking-wider text-neutral-600">
                   {contestTitle} · PROBLEM {p.letter}
@@ -91,7 +95,7 @@ function PrintableProblemPages({
                 </p>
                 <p className="inline-flex items-center gap-1.5">
                   <span
-                    className="inline-block h-2.5 w-2.5 rounded-full border border-black"
+                    className="icpc-print-exact inline-block h-2.5 w-2.5 rounded-full border border-black"
                     style={{ backgroundColor: p.balloonColor }}
                   />
                   <span>{p.balloonLabel}</span>
@@ -116,7 +120,7 @@ function PrintableProblemPages({
                   )}
                   {p.renderedHtml.input && (
                     <div className="space-y-1">
-                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                      <h4 className="break-after-avoid font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
                         Input
                       </h4>
                       <div
@@ -127,7 +131,7 @@ function PrintableProblemPages({
                   )}
                   {p.renderedHtml.output && (
                     <div className="space-y-1">
-                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                      <h4 className="break-after-avoid font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
                         Output
                       </h4>
                       <div
@@ -138,7 +142,7 @@ function PrintableProblemPages({
                   )}
                   {p.renderedHtml.interaction && (
                     <div className="space-y-1">
-                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                      <h4 className="break-after-avoid font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
                         Interaction
                       </h4>
                       <div
@@ -149,7 +153,7 @@ function PrintableProblemPages({
                   )}
                   {p.renderedHtml.scoring && (
                     <div className="space-y-1">
-                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                      <h4 className="break-after-avoid font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
                         Scoring
                       </h4>
                       <div
@@ -160,7 +164,7 @@ function PrintableProblemPages({
                   )}
                   {p.renderedHtml.notes && (
                     <div className="space-y-1">
-                      <h4 className="font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
+                      <h4 className="break-after-avoid font-mono text-xs font-bold uppercase tracking-wider border-b border-neutral-300 pb-0.5">
                         Note
                       </h4>
                       <div
@@ -180,19 +184,19 @@ function PrintableProblemPages({
             {/* Sample Tests Table */}
             {p.samples.length > 0 && (
               <div className="space-y-2 pt-2">
-                <h4 className="font-mono text-xs font-bold uppercase tracking-wider">Examples</h4>
-                <table className="w-full border-collapse border border-black font-mono text-xs">
+                <h4 className="break-after-avoid font-mono text-xs font-bold uppercase tracking-wider">Examples</h4>
+                <table className="w-full table-fixed border-collapse border border-black font-mono text-xs">
                   <thead>
-                    <tr className="bg-neutral-100 text-left">
+                    <tr className="icpc-print-exact bg-neutral-100 text-left">
                       <th className="w-1/2 border border-black px-2.5 py-1">Standard Input</th>
                       <th className="w-1/2 border border-black px-2.5 py-1">Standard Output</th>
                     </tr>
                   </thead>
                   <tbody>
                     {p.samples.map((s) => (
-                      <tr key={s.name} className="align-top">
-                        <td className="border border-black p-2 whitespace-pre-wrap break-all">{s.input}</td>
-                        <td className="border border-black p-2 whitespace-pre-wrap break-all">{s.output}</td>
+                      <tr key={s.name} className="align-top break-inside-avoid">
+                        <td className="border border-black p-2 whitespace-pre-wrap break-words">{s.input}</td>
+                        <td className="border border-black p-2 whitespace-pre-wrap break-words">{s.output}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -201,7 +205,8 @@ function PrintableProblemPages({
             )}
           </div>
         </section>
-      ))}
+        );
+      })}
     </>
   );
 }
@@ -306,7 +311,7 @@ export function PrintPacketView({
   return (
     <div className="space-y-6 print:space-y-0">
       {/* Control bar (hidden in print / PDF output) */}
-      <div className="print:hidden border-2 border-line bg-panel p-5 shadow-hard space-y-4">
+      <div className="print:hidden border-2 border-line bg-panel p-5 shadow-pixel space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="font-term text-sm uppercase tracking-wider text-acm-dark">PRINTABLE CONTEST PACKETS</p>
@@ -436,6 +441,7 @@ export function PrintPacketView({
               contestTitle={contest.title}
               problems={renderedProblems}
               watermark={false}
+              omitTrailingPageBreak
             />
           </div>
         )
@@ -445,12 +451,14 @@ export function PrintPacketView({
         </div>
       ) : (
       <div className="space-y-8 print:space-y-0">
-        {teams.map((team) => {
+        {teams.map((team, teamIdx) => {
+          const isLastTeam = teamIdx === teams.length - 1;
+          const hasProblemPages = includeFullStatements && renderedProblems.length > 0;
           const watermarkText = `${team.name.toUpperCase()} · ${team.lab ?? "LAB"} · ${team.seat ?? "SEAT"}`;
           return (
             <div key={team.id} className="icpc-team-packet">
               {/* PAGE 1: Safe Outer Cover (face-up on lab desk — zero secrets) */}
-              <section className="break-after-page border-2 border-black bg-white p-10 text-black print:border-0 print:min-h-[95vh] flex flex-col justify-between">
+              <section className="break-after-page border-2 border-black bg-white p-10 text-black print:border-0 print:p-0 print:min-h-[84vh] flex flex-col justify-between">
                 <div className="space-y-2 border-b-2 border-black pb-4">
                   <p className="font-mono text-xs uppercase tracking-widest text-neutral-600">
                     PSUT ACM STUDENT CHAPTER · ICPC CONTEST PACKET
@@ -506,7 +514,7 @@ export function PrintPacketView({
 
               {/* OPTIONAL BLANK BACK PAGE FOR DUPLEX PRINTING */}
               {duplexBlankBack && (
-                <section className="break-after-page hidden print:flex min-h-[95vh] items-center justify-center bg-white text-neutral-300">
+                <section className="break-after-page hidden print:flex min-h-[84vh] items-center justify-center bg-white text-neutral-300">
                   <span className="font-mono text-xs uppercase tracking-widest">
                     Intentionally left blank for duplex printing
                   </span>
@@ -514,7 +522,9 @@ export function PrintPacketView({
               )}
 
               {/* PAGE 2 (INSIDE): Credentials & Problem Overview Table */}
-              <section className="relative break-after-page border-2 border-black bg-white p-10 text-black print:border-0 print:min-h-[95vh]">
+              <section
+                className={`relative ${isLastTeam && !hasProblemPages ? "break-after-auto" : "break-after-page"} border-2 border-black bg-white p-10 text-black print:border-0 print:p-0`}
+              >
                 {watermark && (
                   <div
                     aria-hidden
@@ -567,10 +577,10 @@ export function PrintPacketView({
 
                   {includeProblemPages && problems.length > 0 && (
                     <div className="space-y-2 pt-2">
-                      <h4 className="font-mono text-sm font-bold uppercase tracking-wider">Problemset Summary</h4>
+                      <h4 className="break-after-avoid font-mono text-sm font-bold uppercase tracking-wider">Problemset Summary</h4>
                       <table className="w-full border-collapse border border-black text-sm">
                         <thead>
-                          <tr className="bg-neutral-100 text-left">
+                          <tr className="icpc-print-exact bg-neutral-100 text-left">
                             <th className="border border-black px-2 py-1.5 w-12">#</th>
                             <th className="border border-black px-2 py-1.5">Problem Title</th>
                             <th className="border border-black px-2 py-1.5 w-24">Time</th>
@@ -580,7 +590,7 @@ export function PrintPacketView({
                         </thead>
                         <tbody>
                           {problems.map((p) => (
-                            <tr key={p.id}>
+                            <tr key={p.id} className="break-inside-avoid">
                               <td className="border border-black px-2 py-1.5 font-mono font-bold">{p.letter}</td>
                               <td className="border border-black px-2 py-1.5">{p.title}</td>
                               <td className="border border-black px-2 py-1.5 font-mono">
@@ -590,7 +600,7 @@ export function PrintPacketView({
                               <td className="border border-black px-2 py-1.5">
                                 <span className="inline-flex items-center gap-1.5">
                                   <span
-                                    className="inline-block h-3 w-3 rounded-full border border-black"
+                                    className="icpc-print-exact inline-block h-3 w-3 rounded-full border border-black"
                                     style={{ backgroundColor: p.balloonColor }}
                                   />
                                   <span>{p.balloonLabel}</span>
@@ -609,12 +619,13 @@ export function PrintPacketView({
               </section>
 
               {/* PAGES 3+: Full Problem Statements & Samples */}
-              {includeFullStatements && renderedProblems.length > 0 && (
+              {hasProblemPages && (
                 <PrintableProblemPages
                   contestTitle={contest.title}
                   problems={renderedProblems}
                   watermark={watermark}
                   watermarkText={watermarkText}
+                  omitTrailingPageBreak={isLastTeam}
                 />
               )}
             </div>

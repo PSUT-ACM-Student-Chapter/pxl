@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
 import { QrCode } from "@/components/QrCode";
 import { detectNewScoreboardSolves, extractRecentSolves } from "@/lib/icpc-ticker";
+import { useFullscreen } from "@/lib/use-fullscreen";
 import { setBlindHourApprovalSettingAction, toggleScoreboardFreezeAction } from "./actions";
 
 type ScoreboardProblem = {
@@ -101,13 +102,17 @@ export function ProjectorScoreboardClient({
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [clockLabel, setClockLabel] = useState("--:--:--");
   const [blindHourLabel, setBlindHourLabel] = useState<string | null>(null);
-  const [autoScroll, setAutoScroll] = useState(false);
+  const [scrollMode, setScrollMode] = useState<"off" | "paged" | "smooth">("off");
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
+  const [controlsVisible, setControlsVisible] = useState(true);
   const [tickerOn, setTickerOn] = useState(true);
   const [showQr, setShowQr] = useState(initialStatus === "scheduled" || initialStatus === "draft");
   const [freshKeys, setFreshKeys] = useState<Set<string>>(() => new Set());
   const [revoked, setRevoked] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const scrollDirRef = useRef<1 | -1>(1);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const knownSolvedRef = useRef<Set<string>>(new Set());
   const baselineLoadedRef = useRef(false);
   const prevFrozenRef = useRef(initialFrozen);
@@ -271,38 +276,98 @@ export function ProjectorScoreboardClient({
     };
   }, [windowBounds.startsAt, windowBounds.endsAt, clockOffsetMs, freezeMin, isFrozen]);
 
-  // Optional smooth auto-scroll for hall TVs / projectors (pauses when hidden or on manual scroll)
+  // Auto-hide operator controls after 3s of inactivity in fullscreen (keep visible during keyboard focus or save)
   useEffect(() => {
-    if (!autoScroll) return;
-    const stopOnManual = () => setAutoScroll(false);
-    window.addEventListener("wheel", stopOnManual, { passive: true });
-    window.addEventListener("touchstart", stopOnManual, { passive: true });
-    const id = window.setInterval(() => {
-      if (document.hidden) return;
-      const maxY = document.documentElement.scrollHeight - window.innerHeight;
-      if (maxY <= 20) return;
-      if (window.scrollY >= maxY - 4) scrollDirRef.current = -1;
-      else if (window.scrollY <= 4) scrollDirRef.current = 1;
-      window.scrollBy({ top: scrollDirRef.current * 2, behavior: "auto" });
-    }, 50);
+    if (!isFullscreen) {
+      if (hideControlsTimerRef.current) {
+        clearTimeout(hideControlsTimerRef.current);
+        hideControlsTimerRef.current = null;
+      }
+      return;
+    }
+    const scheduleHide = () => {
+      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = setTimeout(() => {
+        hideControlsTimerRef.current = null;
+        if (headerRef.current?.querySelector(":focus-visible")) return;
+        setControlsVisible(false);
+      }, 3_000);
+    };
+    const bumpControls = () => {
+      setControlsVisible(true);
+      scheduleHide();
+    };
+    const onHeaderFocusOut = () => {
+      scheduleHide();
+    };
+    const showTimer = setTimeout(() => {
+      setControlsVisible(true);
+      scheduleHide();
+    }, 0);
+    const headerEl = headerRef.current;
+    headerEl?.addEventListener("focusout", onHeaderFocusOut);
+    window.addEventListener("mousemove", bumpControls, { passive: true });
+    window.addEventListener("pointerdown", bumpControls, { passive: true });
+    window.addEventListener("keydown", bumpControls);
+    return () => {
+      clearTimeout(showTimer);
+      headerEl?.removeEventListener("focusout", onHeaderFocusOut);
+      window.removeEventListener("mousemove", bumpControls);
+      window.removeEventListener("pointerdown", bumpControls);
+      window.removeEventListener("keydown", bumpControls);
+      if (hideControlsTimerRef.current) {
+        clearTimeout(hideControlsTimerRef.current);
+        hideControlsTimerRef.current = null;
+      }
+    };
+  }, [isFullscreen]);
+
+  // Optional auto-scroll for hall TVs / projectors: Paged dwell (easier to read) or Smooth glide
+  useEffect(() => {
+    if (scrollMode === "off") return;
+    const stopOnWheel = () => setScrollMode("off");
+    const stopOnTouchMove = (e: TouchEvent) => {
+      if ((e.target as HTMLElement | null)?.closest("header, button, a")) return;
+      setScrollMode("off");
+    };
+    window.addEventListener("wheel", stopOnWheel, { passive: true });
+    window.addEventListener("touchmove", stopOnTouchMove, { passive: true });
+
+    let id: number;
+    if (scrollMode === "paged") {
+      id = window.setInterval(() => {
+        if (document.hidden) return;
+        const maxY = document.documentElement.scrollHeight - window.innerHeight;
+        if (maxY <= 40) return;
+        const step = Math.max(240, Math.round(window.innerHeight * 0.72));
+        if (window.scrollY >= maxY - 12) {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        } else {
+          window.scrollTo({ top: Math.min(maxY, window.scrollY + step), behavior: "smooth" });
+        }
+      }, 7_000);
+    } else {
+      id = window.setInterval(() => {
+        if (document.hidden) return;
+        const maxY = document.documentElement.scrollHeight - window.innerHeight;
+        if (maxY <= 20) return;
+        if (window.scrollY >= maxY - 4) scrollDirRef.current = -1;
+        else if (window.scrollY <= 4) scrollDirRef.current = 1;
+        window.scrollBy({ top: scrollDirRef.current * 2, behavior: "auto" });
+      }, 50);
+    }
     return () => {
       window.clearInterval(id);
-      window.removeEventListener("wheel", stopOnManual);
-      window.removeEventListener("touchstart", stopOnManual);
+      window.removeEventListener("wheel", stopOnWheel);
+      window.removeEventListener("touchmove", stopOnTouchMove);
     };
-  }, [autoScroll]);
+  }, [scrollMode]);
 
-  function toggleFullscreen() {
-    if (document.fullscreenElement) {
-      void document.exitFullscreen();
-    } else {
-      void document.documentElement.requestFullscreen().catch(() => {});
-    }
-  }
+  const hideOperatorControls = isFullscreen && !controlsVisible && !freezePending;
 
   return (
     <div className={`min-h-screen bg-[#0b1020] text-slate-100 px-4 py-5 md:px-8 ${showQr && !revoked ? "pb-36" : ""}`}>
-      <header className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-700/80 pb-4">
+      <header ref={headerRef} className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-700/80 pb-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="font-pixel text-lg md:text-2xl tracking-wide text-white">{title}</h1>
@@ -342,136 +407,147 @@ export function ProjectorScoreboardClient({
           <div className="rounded border border-slate-700 bg-slate-900/90 px-4 py-2 font-mono text-xl md:text-2xl font-bold tracking-wider text-amber-300">
             {clockLabel}
           </div>
-          {isStaffViewer && !projectorKey && (
-            <button
-              type="button"
-              onClick={() => setPreviewFrozen((v) => !v)}
-              className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
-                previewFrozen
-                  ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
-                  : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
-              }`}
-              title="Toggle between staff live view and public/frozen hall view"
-            >
-              {previewFrozen ? "VIEW: PUBLIC FROZEN" : "VIEW: STAFF LIVE"}
-            </button>
-          )}
-          {canManageFreeze && !projectorKey && (
+          {!hideOperatorControls && (
             <>
+              {isStaffViewer && !projectorKey && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewFrozen((v) => !v)}
+                  className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
+                    previewFrozen
+                      ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
+                      : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+                  }`}
+                  title="Toggle between staff live view and public/frozen hall view"
+                >
+                  {previewFrozen ? "VIEW: PUBLIC FROZEN" : "VIEW: STAFF LIVE"}
+                </button>
+              )}
+              {canManageFreeze && !projectorKey && (
+                <>
+                  <button
+                    type="button"
+                    disabled={freezePending}
+                    onClick={() => {
+                      startFreezeTransition(async () => {
+                        try {
+                          const res = await setBlindHourApprovalSettingAction(slug, !requireApproval);
+                          if (res.ok) {
+                            setRequireApproval(res.requireUnfreezeApproval);
+                            setFreezeFlash(res.message);
+                          } else {
+                            setFreezeFlash(res.error);
+                          }
+                        } catch {
+                          setFreezeFlash("Network error updating Blind Hour approval setting.");
+                        }
+                      });
+                    }}
+                    title="When ON, the scoreboard stays frozen after Blind Hour ends until an admin explicitly approves unfreezing"
+                    className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors disabled:opacity-45 ${
+                      requireApproval
+                        ? "border-violet-400/70 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30"
+                        : "border-slate-600 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+                    }`}
+                  >
+                    {requireApproval ? "🔒 UNFREEZE APPROVAL: ON" : "🔓 UNFREEZE APPROVAL: OFF"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={freezePending}
+                    onClick={() => {
+                      startFreezeTransition(async () => {
+                        try {
+                          const res = await toggleScoreboardFreezeAction(slug, !isFrozen);
+                          if (res.ok) {
+                            setIsFrozen(res.isFrozen);
+                            setPreviewFrozen(res.isFrozen);
+                            if (!res.isFrozen) setAwaitingApproval(false);
+                            setFreezeFlash(res.message);
+                          } else {
+                            setFreezeFlash(res.error);
+                          }
+                        } catch {
+                          setFreezeFlash("Network error updating Blind Hour freeze state.");
+                        }
+                      });
+                    }}
+                    className={`rounded border px-3 py-2 font-mono text-xs font-bold transition-colors disabled:opacity-45 ${
+                      isFrozen
+                        ? "border-amber-400 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35"
+                        : "border-sky-400 bg-sky-500/25 text-sky-100 hover:bg-sky-500/35"
+                    }`}
+                  >
+                    {freezePending
+                      ? "SAVING…"
+                      : isFrozen
+                        ? awaitingApproval || requireApproval
+                          ? "☀ APPROVE & UNFREEZE"
+                          : "☀ UNFREEZE"
+                        : "❄ FREEZE NOW"}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                disabled={freezePending}
-                onClick={() => {
-                  startFreezeTransition(async () => {
-                    try {
-                      const res = await setBlindHourApprovalSettingAction(slug, !requireApproval);
-                      if (res.ok) {
-                        setRequireApproval(res.requireUnfreezeApproval);
-                        setFreezeFlash(res.message);
-                      } else {
-                        setFreezeFlash(res.error);
-                      }
-                    } catch {
-                      setFreezeFlash("Network error updating Blind Hour approval setting.");
-                    }
-                  });
-                }}
-                title="When ON, the scoreboard stays frozen after Blind Hour ends until an admin explicitly approves unfreezing"
-                className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors disabled:opacity-45 ${
-                  requireApproval
-                    ? "border-violet-400/70 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30"
-                    : "border-slate-600 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+                onClick={() => setTickerOn((v) => !v)}
+                className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
+                  tickerOn
+                    ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                    : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
                 }`}
               >
-                {requireApproval ? "🔒 UNFREEZE APPROVAL: ON" : "🔓 UNFREEZE APPROVAL: OFF"}
+                {tickerOn ? "AC TICKER: ON" : "AC TICKER: OFF"}
               </button>
               <button
                 type="button"
-                disabled={freezePending}
-                onClick={() => {
-                  startFreezeTransition(async () => {
-                    try {
-                      const res = await toggleScoreboardFreezeAction(slug, !isFrozen);
-                      if (res.ok) {
-                        setIsFrozen(res.isFrozen);
-                        setPreviewFrozen(res.isFrozen);
-                        if (!res.isFrozen) setAwaitingApproval(false);
-                        setFreezeFlash(res.message);
-                      } else {
-                        setFreezeFlash(res.error);
-                      }
-                    } catch {
-                      setFreezeFlash("Network error updating Blind Hour freeze state.");
-                    }
-                  });
-                }}
-                className={`rounded border px-3 py-2 font-mono text-xs font-bold transition-colors disabled:opacity-45 ${
-                  isFrozen
-                    ? "border-amber-400 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35"
-                    : "border-sky-400 bg-sky-500/25 text-sky-100 hover:bg-sky-500/35"
+                onClick={() =>
+                  setScrollMode((m) => (m === "off" ? "paged" : m === "paged" ? "smooth" : "off"))
+                }
+                title="Cycle projector auto-scroll: OFF → PAGED (7s dwell per page) → SMOOTH"
+                className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
+                  scrollMode !== "off"
+                    ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                    : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
                 }`}
               >
-                {freezePending
-                  ? "SAVING…"
-                  : isFrozen
-                    ? awaitingApproval || requireApproval
-                      ? "☀ APPROVE & UNFREEZE"
-                      : "☀ UNFREEZE"
-                    : "❄ FREEZE NOW"}
+                {scrollMode === "off"
+                  ? "AUTO-SCROLL: OFF"
+                  : scrollMode === "paged"
+                    ? "SCROLL: PAGED (7s)"
+                    : "SCROLL: SMOOTH"}
+              </button>
+              {(seatMapUrl || contestHubUrl) && (
+                <button
+                  type="button"
+                  onClick={() => setShowQr((v) => !v)}
+                  className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
+                    showQr
+                      ? "border-indigo-400 bg-indigo-500/25 text-indigo-200"
+                      : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+                  }`}
+                  title="Show or hide hall projector corner QR code"
+                >
+                  {showQr ? "QR: ON" : "QR: OFF"}
+                </button>
+              )}
+              {canOpenResolver && (
+                <Link
+                  href={`/icpc/${encodeURIComponent(slug)}/resolver`}
+                  className="rounded border border-amber-400/70 bg-amber-500/20 px-3 py-2 font-mono text-xs font-semibold text-amber-200 hover:bg-amber-500/30"
+                >
+                  RESOLVER →
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="rounded border border-slate-600 bg-slate-800/80 px-3 py-2 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700"
+              >
+                {isFullscreen ? "EXIT FULLSCREEN" : "FULLSCREEN"}
               </button>
             </>
           )}
-          <button
-            type="button"
-            onClick={() => setTickerOn((v) => !v)}
-            className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
-              tickerOn
-                ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
-            }`}
-          >
-            {tickerOn ? "AC TICKER: ON" : "AC TICKER: OFF"}
-          </button>
-          <button
-            type="button"
-            onClick={() => setAutoScroll((v) => !v)}
-            className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
-              autoScroll
-                ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
-                : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
-            }`}
-          >
-            {autoScroll ? "AUTO-SCROLL: ON" : "AUTO-SCROLL: OFF"}
-          </button>
-          {(seatMapUrl || contestHubUrl) && (
-            <button
-              type="button"
-              onClick={() => setShowQr((v) => !v)}
-              className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
-                showQr
-                  ? "border-indigo-400 bg-indigo-500/25 text-indigo-200"
-                  : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
-              }`}
-              title="Show or hide hall projector corner QR code"
-            >
-              {showQr ? "QR: ON" : "QR: OFF"}
-            </button>
-          )}
-          {canOpenResolver && (
-            <Link
-              href={`/icpc/${encodeURIComponent(slug)}/resolver`}
-              className="rounded border border-amber-400/70 bg-amber-500/20 px-3 py-2 font-mono text-xs font-semibold text-amber-200 hover:bg-amber-500/30"
-            >
-              RESOLVER →
-            </Link>
-          )}
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            className="rounded border border-slate-600 bg-slate-800/80 px-3 py-2 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700"
-          >
-            FULLSCREEN
-          </button>
         </div>
       </header>
 
@@ -494,7 +570,7 @@ export function ProjectorScoreboardClient({
           className="mb-5 flex items-center gap-3 overflow-x-auto rounded border border-emerald-500/30 bg-slate-900/90 px-3.5 py-2.5"
         >
           <div className="flex shrink-0 items-center gap-2 border-r border-slate-700/80 pr-3 font-mono text-xs font-bold uppercase tracking-wider text-emerald-300">
-            <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse motion-reduce:animate-none" />
             <span>{isFrozen ? "PRE-FREEZE ACs" : "LIVE AC TICKER"}</span>
           </div>
           <div className="flex items-center gap-2.5">
@@ -505,7 +581,7 @@ export function ProjectorScoreboardClient({
                   item.isNew
                     ? "border-emerald-400 bg-emerald-500/25 text-emerald-100 ring-1 ring-emerald-400/60"
                     : item.firstToSolve
-                      ? "border-emerald-500 bg-emerald-600 text-white"
+                      ? "border-emerald-500 bg-emerald-700 text-white"
                       : "border-slate-700 bg-slate-800/80 text-slate-200"
                 }`}
               >

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
+import { computeWaitUrgency } from "@/lib/icpc-runner-utils";
 import {
   cancelPrintJobAction,
   claimPrintJobAction,
@@ -59,6 +60,9 @@ export function PrintQueueClient({
   const [labs, setLabs] = useState<string[]>([]);
   const [selectedLab, setSelectedLab] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<"active" | "delivered" | "all">("active");
+  const [liveStatus, setLiveStatus] = useState<"live" | "syncing" | "error">("syncing");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [printRequest, setPrintRequest] = useState<PrintRequestState | null>(null);
   const [loadingCodeId, setLoadingCodeId] = useState<string | null>(null);
   const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -67,6 +71,22 @@ export function PrintQueueClient({
   const pollSeqRef = useRef(0);
   const pollAbortRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 30_000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (!confirmCancelId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmCancelId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmCancelId]);
 
   // Scope @media print rules to hide Arena chrome only on this page
   useEffect(() => {
@@ -93,24 +113,40 @@ export function PrintQueueClient({
     };
   }, [printRequest]);
 
-  const loadQueue = useCallback(async () => {
+  const loadQueue = useCallback(async (opts?: { silent?: boolean }) => {
     const seq = ++pollSeqRef.current;
     pollAbortRef.current?.abort();
     const controller = new AbortController();
     pollAbortRef.current = controller;
+    if (opts?.silent) {
+      setLiveStatus((prev) => (prev === "error" ? "syncing" : prev));
+    } else {
+      setLiveStatus("syncing");
+    }
     try {
       const qs = selectedLab !== "all" ? `?lab=${encodeURIComponent(selectedLab)}` : "";
       const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/print-jobs${qs}`, {
         cache: "no-store",
         signal: controller.signal,
       });
-      if (!res.ok || seq !== pollSeqRef.current) return;
+      if (seq !== pollSeqRef.current) return;
+      if (!res.ok) {
+        setLiveStatus("error");
+        return;
+      }
       const data = (await res.json()) as PrintQueueResponse;
-      if (!data.ok || seq !== pollSeqRef.current) return;
+      if (seq !== pollSeqRef.current) return;
+      if (!data.ok) {
+        setLiveStatus("error");
+        return;
+      }
       if (data.jobs) setJobs(data.jobs);
       if (data.labs) setLabs(data.labs);
-    } catch {
-      // Keep last known queue during transient network hiccups or aborts
+      setNowMs(Date.now());
+      setLiveStatus("live");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (seq === pollSeqRef.current) setLiveStatus("error");
     } finally {
       if (seq === pollSeqRef.current) setLoading(false);
     }
@@ -118,18 +154,37 @@ export function PrintQueueClient({
 
   useEffect(() => {
     let active = true;
-    const schedule = (delayMs: number) => {
-      if (!active) return;
+    let loopToken = 0;
+    const schedule = (delayMs: number, token: number, silent: boolean) => {
+      if (!active || token !== loopToken) return;
+      if (pollTimerRef.current) {
+        clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
       pollTimerRef.current = setTimeout(async () => {
-        if (!document.hidden) await loadQueue();
-        if (active) schedule(6_000);
+        pollTimerRef.current = null;
+        if (!active || token !== loopToken) return;
+        if (!document.hidden) await loadQueue({ silent });
+        if (active && token === loopToken) schedule(6_000, token, true);
       }, delayMs);
     };
-    schedule(0);
+    const onVisChange = () => {
+      if (!document.hidden && active) {
+        const nextToken = ++loopToken;
+        schedule(200, nextToken, true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+    schedule(0, loopToken, false);
     return () => {
       active = false;
+      loopToken += 1;
+      document.removeEventListener("visibilitychange", onVisChange);
       pollAbortRef.current?.abort();
-      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+      if (pollTimerRef.current) {
+        clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
     };
   }, [loadQueue]);
 
@@ -229,12 +284,23 @@ export function PrintQueueClient({
         <header className="space-y-2 border-b-2 border-line/30 pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">
-                {contest.title} · PC² Code Printing
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">
+                  {contest.title} · PC² Code Printing
+                </p>
+                <span
+                  className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                    liveStatus === "error"
+                      ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
+                      : "border-emerald-600/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
+                  }`}
+                >
+                  {liveStatus === "error" ? "● RETRYING" : liveStatus === "syncing" ? "● SYNCING" : "● LIVE"}
+                </span>
+              </div>
               <h1 className="font-pixel text-base text-title sm:text-lg">RUNNER PRINT QUEUE</h1>
             </div>
-            <button type="button" onClick={() => void loadQueue()} className="btn btn-ghost text-xs">
+            <button type="button" onClick={() => void loadQueue()} className="btn btn-ghost min-h-11 text-xs">
               ↻ Refresh
             </button>
           </div>
@@ -276,19 +342,19 @@ export function PrintQueueClient({
         <div className="grid grid-cols-3 gap-3 font-mono text-xs">
           <div className="border-2 border-line bg-panel p-3">
             <p className="text-ink/60">QUEUED</p>
-            <p className="mt-1 text-2xl font-bold text-amber-600 dark:text-amber-400">
+            <p className="mt-1 text-2xl font-bold text-amber-700 dark:text-amber-300">
               {counts.queued}
             </p>
           </div>
           <div className="border-2 border-line bg-panel p-3">
             <p className="text-ink/60">PRINTING / IN HAND</p>
-            <p className="mt-1 text-2xl font-bold text-sky-600 dark:text-sky-400">
+            <p className="mt-1 text-2xl font-bold text-sky-700 dark:text-sky-300">
               {counts.printing}
             </p>
           </div>
           <div className="border-2 border-line bg-panel p-3">
             <p className="text-ink/60">DELIVERED</p>
-            <p className="mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+            <p className="mt-1 text-2xl font-bold text-emerald-700 dark:text-emerald-300">
               {counts.delivered}
             </p>
           </div>
@@ -301,7 +367,7 @@ export function PrintQueueClient({
             <button
               type="button"
               onClick={() => setSelectedLab("all")}
-              className={`border px-2.5 py-1 ${
+              className={`min-h-11 border px-3 py-1.5 ${
                 selectedLab === "all"
                   ? "border-line bg-acm text-white font-bold"
                   : "border-line/40 bg-surface text-ink/80"
@@ -314,7 +380,7 @@ export function PrintQueueClient({
                 key={lab}
                 type="button"
                 onClick={() => setSelectedLab(lab)}
-                className={`border px-2.5 py-1 ${
+                className={`min-h-11 border px-3 py-1.5 ${
                   selectedLab === lab
                     ? "border-line bg-acm text-white font-bold"
                     : "border-line/40 bg-surface text-ink/80"
@@ -326,7 +392,7 @@ export function PrintQueueClient({
             <button
               type="button"
               onClick={() => setSelectedLab("__unassigned__")}
-              className={`border px-2.5 py-1 ${
+              className={`min-h-11 border px-3 py-1.5 ${
                 selectedLab === "__unassigned__"
                   ? "border-line bg-acm text-white font-bold"
                   : "border-line/40 bg-surface text-ink/80"
@@ -336,15 +402,15 @@ export function PrintQueueClient({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(["active", "delivered", "all"] as const).map((st) => (
               <button
                 key={st}
                 type="button"
                 onClick={() => setStatusFilter(st)}
-                className={`border px-2.5 py-1 uppercase ${
+                className={`min-h-11 border px-3 py-1.5 uppercase ${
                   statusFilter === st
-                    ? "border-line bg-acm text-paper font-bold"
+                    ? "border-line bg-acm text-white font-bold"
                     : "border-line/40 bg-surface text-ink/80"
                 }`}
               >
@@ -356,10 +422,11 @@ export function PrintQueueClient({
 
         {flash && (
           <div
+            role={flash.kind === "ok" ? "status" : "alert"}
             className={`border-2 px-4 py-2 font-mono text-xs ${
               flash.kind === "ok"
-                ? "border-emerald-600 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : "border-rose-600 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                ? "border-emerald-600 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                : "border-rose-600 bg-rose-500/10 text-rose-800 dark:text-rose-200"
             }`}
           >
             {flash.text}
@@ -381,6 +448,14 @@ export function PrintQueueClient({
 
           {visibleJobs.map((job) => {
             const isMine = job.claimedBy === currentUserId;
+            const isActiveJob = job.status === "queued" || job.status === "printing";
+            const wait = isActiveJob ? computeWaitUrgency(job.createdAt, nowMs) : null;
+            const waitBadgeClass =
+              wait?.level === "urgent"
+                ? "border-rose-600/80 bg-rose-500/15 text-rose-900 dark:text-rose-200"
+                : wait?.level === "warn"
+                  ? "border-amber-600/80 bg-amber-500/15 text-amber-950 dark:text-amber-200"
+                  : "border-line/40 bg-surface text-ink/75";
             return (
               <article key={job.id} className="border-2 border-line bg-panel p-4 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -395,16 +470,24 @@ export function PrintQueueClient({
                       <span
                         className={`border px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${
                           job.status === "queued"
-                            ? "border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            ? "border-amber-600 bg-amber-500/15 text-amber-950 dark:text-amber-200"
                             : job.status === "printing"
-                              ? "border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                              ? "border-sky-500 bg-sky-500/15 text-sky-900 dark:text-sky-200"
                               : job.status === "delivered"
-                                ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                ? "border-emerald-600 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
                                 : "border-line/40 bg-surface text-ink/60"
                         }`}
                       >
                         {job.status}
                       </span>
+                      {wait && (
+                        <span
+                          title={`Waiting ${wait.label} since requested`}
+                          className={`border px-1.5 py-0.5 font-mono text-[11px] font-bold ${waitBadgeClass}`}
+                        >
+                          ⏱ {wait.label}
+                        </span>
+                      )}
                     </div>
                     <p className="font-mono text-xs text-ink/70">
                       <span className="font-bold text-ink">{job.filename}</span> ({job.language}) ·{" "}
@@ -421,7 +504,7 @@ export function PrintQueueClient({
                         type="button"
                         disabled={pending}
                         onClick={() => handleClaimAndPrint(job)}
-                        className="btn btn-primary text-xs"
+                        className="btn btn-primary min-h-11 text-xs"
                       >
                         🖨 CLAIM &amp; PRINT
                       </button>
@@ -433,7 +516,7 @@ export function PrintQueueClient({
                             type="button"
                             disabled={loadingCodeId === job.id}
                             onClick={() => void handleReprint(job)}
-                            className="btn btn-ghost text-xs"
+                            className="btn btn-ghost min-h-11 text-xs"
                           >
                             {loadingCodeId === job.id ? "LOADING…" : "🖨 RE-PRINT"}
                           </button>
@@ -445,7 +528,7 @@ export function PrintQueueClient({
                             onClick={() =>
                               runJobAction(() => deliverPrintJobAction(contest.slug, job.id))
                             }
-                            className="btn btn-primary text-xs"
+                            className="btn btn-primary min-h-11 text-xs"
                           >
                             ✓ MARK DELIVERED
                           </button>
@@ -457,7 +540,7 @@ export function PrintQueueClient({
                             onClick={() =>
                               runJobAction(() => releasePrintJobAction(contest.slug, job.id))
                             }
-                            className="btn btn-ghost text-xs"
+                            className="btn btn-ghost min-h-11 text-xs"
                           >
                             RELEASE
                           </button>
@@ -469,24 +552,45 @@ export function PrintQueueClient({
                         type="button"
                         disabled={loadingCodeId === job.id}
                         onClick={() => void handleReprint(job)}
-                        className="btn btn-ghost text-xs"
+                        className="btn btn-ghost min-h-11 text-xs"
                       >
                         {loadingCodeId === job.id ? "LOADING…" : "🖨 RE-PRINT"}
                       </button>
                     )}
                     {((job.status === "queued" && canOverride) ||
-                      (job.status === "printing" && (isMine || canOverride))) && (
-                      <button
-                        type="button"
-                        disabled={pending}
-                        onClick={() =>
-                          runJobAction(() => cancelPrintJobAction(contest.slug, job.id))
-                        }
-                        className="font-mono text-xs text-signal underline"
-                      >
-                        Cancel
-                      </button>
-                    )}
+                      (job.status === "printing" && (isMine || canOverride))) &&
+                      (confirmCancelId === job.id ? (
+                        <div className="inline-flex flex-wrap items-center gap-2 border-2 border-signal bg-signal/15 px-2.5 py-1">
+                          <span className="font-bold text-rose-800 dark:text-rose-200">Cancel print?</span>
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => {
+                              setConfirmCancelId(null);
+                              runJobAction(() => cancelPrintJobAction(contest.slug, job.id));
+                            }}
+                            className="min-h-11 border border-line bg-signal px-3 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                          >
+                            CONFIRM
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmCancelId(null)}
+                            className="min-h-11 border border-line/40 bg-surface px-3 py-1 text-ink hover:border-line"
+                          >
+                            Keep
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => setConfirmCancelId(job.id)}
+                          className="min-h-11 px-2 font-mono text-xs font-bold text-rose-800 underline hover:opacity-80 dark:text-rose-200"
+                        >
+                          Cancel
+                        </button>
+                      ))}
                   </div>
                 </div>
               </article>

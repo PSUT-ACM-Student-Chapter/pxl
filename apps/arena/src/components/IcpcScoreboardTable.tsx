@@ -65,7 +65,7 @@ export function FrozenSnowOverlay({ stage = false }: { stage?: boolean }) {
 export function ScoreboardColorLegend({ stage = false }: { stage?: boolean }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold">
-      <span className="border border-emerald-500 bg-emerald-600 px-1.5 py-0.5 text-white">★ First AC</span>
+      <span className="border border-emerald-500 bg-emerald-700 px-1.5 py-0.5 text-white">★ First AC</span>
       <span
         className={`border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 ${
           stage ? "text-emerald-200" : "text-emerald-800 dark:text-emerald-200"
@@ -95,7 +95,7 @@ export function unifiedCellTone(cell: UnifiedScoreboardCell | undefined, stage: 
   if (!cell) return stage ? "text-slate-600" : "";
   if (cell.solved) {
     if (cell.firstToSolve) {
-      return "border border-emerald-500 bg-emerald-600 font-bold text-white shadow-sm";
+      return "border border-emerald-500 bg-emerald-700 font-bold text-white shadow-sm";
     }
     return stage
       ? "border border-emerald-400/50 bg-emerald-500/25 font-bold text-emerald-100"
@@ -130,10 +130,11 @@ export function IcpcScoreboardTable({
   errorText?: string | null;
 }) {
   const stage = variant === "projector";
+  const compactStage = stage && problems.length >= 10;
 
   return (
     <div
-      className={`relative overflow-hidden ${
+      className={`relative overflow-x-clip ${
         stage
           ? isFrozen
             ? "rounded border-2 border-sky-400/75 bg-gradient-to-b from-sky-500/20 via-cyan-500/10 to-slate-900/80 shadow-[0_0_40px_rgba(56,189,248,0.18)]"
@@ -163,7 +164,11 @@ export function IcpcScoreboardTable({
               ❄ FROZEN · BLIND HOUR
             </span>
           )}
-          {errorText && <span className="font-mono text-xs text-signal">{errorText}</span>}
+          {errorText && (
+            <span className={`font-mono text-xs ${stage ? "text-rose-300" : "text-rose-800 dark:text-rose-200"}`}>
+              {errorText}
+            </span>
+          )}
         </div>
         <ScoreboardColorLegend stage={stage} />
       </div>
@@ -177,32 +182,79 @@ export function IcpcScoreboardTable({
           {emptyText}
         </p>
       ) : (
-        <div className="relative z-10 overflow-x-auto">
-          <table className={`w-full border-collapse text-left font-mono ${stage ? "text-sm" : "text-xs"}`}>
-            <thead>
+        <div className={`relative z-10 ${stage ? "max-xl:overflow-x-auto xl:overflow-x-clip" : "overflow-x-auto"}`}>
+          <table
+            className={`w-full border-collapse text-left font-mono ${
+              compactStage ? "text-xs" : stage ? "text-sm" : "text-xs"
+            }`}
+          >
+            <thead className={`sticky top-0 z-20 ${stage ? "bg-slate-900 shadow-sm" : "bg-panel"}`}>
               <tr
                 className={
                   stage
-                    ? "border-b border-slate-700 bg-slate-900/90 text-xs uppercase text-slate-300"
-                    : "border-b-2 border-line/40 text-ink/70"
+                    ? "border-b border-slate-700 bg-slate-900 text-xs uppercase text-slate-300"
+                    : "border-b-2 border-line/40 bg-panel text-ink/70"
                 }
               >
-                <th className={`${stage ? "w-14 px-3 py-3" : "py-2 pr-2"} text-center`}>#</th>
-                <th className={stage ? "min-w-[220px] px-3 py-3" : "py-2 pr-3"}>Team</th>
-                <th className={`${stage ? "w-20 px-3 py-3" : "py-2 pr-2"} text-center`}>Solved</th>
-                <th className={`${stage ? "w-24 px-3 py-3" : "py-2 pr-3"} text-center`}>Penalty</th>
+                <th
+                  className={`${
+                    compactStage ? "w-10 px-1.5 py-2.5" : stage ? "w-14 px-3 py-3" : "py-2 pr-2"
+                  } text-center`}
+                >
+                  #
+                </th>
+                <th
+                  className={
+                    compactStage
+                      ? "min-w-[155px] max-w-[220px] px-2 py-2.5"
+                      : stage
+                        ? "min-w-[200px] px-3 py-3"
+                        : "py-2 pr-3"
+                  }
+                >
+                  Team
+                </th>
+                <th
+                  className={`${
+                    compactStage ? "w-12 px-1.5 py-2.5" : stage ? "w-20 px-3 py-3" : "py-2 pr-2"
+                  } text-center`}
+                >
+                  {compactStage ? "=" : "Solved"}
+                </th>
+                <th
+                  className={`${
+                    compactStage ? "w-16 px-1.5 py-2.5" : stage ? "w-24 px-3 py-3" : "py-2 pr-3"
+                  } text-center`}
+                >
+                  {compactStage ? "Pen" : "Penalty"}
+                </th>
                 {problems.map((p) => (
-                  <th key={p.id} className={`${stage ? "min-w-[70px] px-2 py-3" : "min-w-[54px] px-1.5 py-2"} text-center font-bold`}>
-                    <div className="inline-flex items-center justify-center gap-1.5">
+                  <th
+                    key={p.id}
+                    className={`${
+                      compactStage
+                        ? "min-w-[48px] px-1 py-2.5"
+                        : stage
+                          ? "min-w-[64px] px-1.5 py-3"
+                          : "min-w-[54px] px-1.5 py-2"
+                    } text-center font-bold`}
+                  >
+                    <div className="inline-flex items-center justify-center gap-1">
                       {p.balloonColor && (
                         <span
-                          className={`inline-block rounded-full border ${
-                            stage ? "h-3 w-3 border-white/40" : "h-2.5 w-2.5 border-line/40"
+                          className={`inline-block shrink-0 rounded-full border ${
+                            compactStage
+                              ? "h-2.5 w-2.5 border-white/40"
+                              : stage
+                                ? "h-3 w-3 border-white/40"
+                                : "h-2.5 w-2.5 border-line/40"
                           }`}
                           style={{ backgroundColor: p.balloonColor }}
                         />
                       )}
-                      <span className={stage ? "text-sm font-bold text-white" : ""}>{p.letter}</span>
+                      <span className={stage ? (compactStage ? "text-xs font-bold text-white" : "text-sm font-bold text-white") : ""}>
+                        {p.letter}
+                      </span>
                     </div>
                   </th>
                 ))}
@@ -222,27 +274,52 @@ export function IcpcScoreboardTable({
                   >
                     <td
                       className={`text-center tabular-nums ${
-                        stage ? "px-3 py-3 text-base font-bold text-slate-300" : "py-2 pr-2"
+                        compactStage
+                          ? "px-1.5 py-2 text-sm font-bold text-slate-300"
+                          : stage
+                            ? "px-3 py-3 text-base font-bold text-slate-300"
+                            : "py-2 pr-2"
                       }`}
                     >
                       {r.rank}
                     </td>
-                    <td className={stage ? "px-3 py-3" : "py-2 pr-3"}>
-                      <p className={stage ? "font-sans text-base font-semibold text-white" : ""}>{r.teamName}</p>
+                    <td className={compactStage ? "max-w-[220px] px-2 py-2" : stage ? "px-3 py-3" : "py-2 pr-3"}>
+                      <p
+                        className={
+                          compactStage
+                            ? "truncate font-sans text-sm font-semibold text-white"
+                            : stage
+                              ? "font-sans text-base font-semibold text-white"
+                              : ""
+                        }
+                        title={r.teamName}
+                      >
+                        {r.teamName}
+                      </p>
                       {stage && r.affiliation && (
-                        <p className="font-sans text-xs text-slate-400">{r.affiliation}</p>
+                        <p className={`font-sans text-xs text-slate-400 ${compactStage ? "truncate" : ""}`}>
+                          {r.affiliation}
+                        </p>
                       )}
                     </td>
                     <td
                       className={`text-center font-bold tabular-nums ${
-                        stage ? "px-3 py-3 text-lg text-emerald-300" : "py-2 pr-2"
+                        compactStage
+                          ? "px-1.5 py-2 text-base text-emerald-300"
+                          : stage
+                            ? "px-3 py-3 text-lg text-emerald-300"
+                            : "py-2 pr-2"
                       }`}
                     >
                       {r.solved}
                     </td>
                     <td
                       className={`text-center tabular-nums ${
-                        stage ? "px-3 py-3 text-sm text-slate-300" : "py-2 pr-3"
+                        compactStage
+                          ? "px-1.5 py-2 text-xs text-slate-300"
+                          : stage
+                            ? "px-3 py-3 text-sm text-slate-300"
+                            : "py-2 pr-3"
                       }`}
                     >
                       {r.penalty}
@@ -253,7 +330,7 @@ export function IcpcScoreboardTable({
                       let top = stage ? "·" : "";
                       let sub = "";
                       if (cell?.solved) {
-                        top = `${cell.firstToSolve ? "★ " : ""}+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
+                        top = `${cell.firstToSolve ? "★" : ""}+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
                         sub = cell.time !== null ? `${cell.time}m` : "";
                       } else if ((cell?.pending ?? 0) > 0) {
                         top = `?${cell!.pending > 1 ? cell!.pending : ""}`;
@@ -264,14 +341,24 @@ export function IcpcScoreboardTable({
                       return (
                         <td
                           key={hdr.id}
-                          className={`${stage ? "px-1.5 py-2" : "border-l border-line/15 px-1 py-1"} text-center tabular-nums`}
+                          className={`${
+                            compactStage
+                              ? "px-0.5 py-1.5"
+                              : stage
+                                ? "px-1.5 py-2"
+                                : "border-l border-line/15 px-1 py-1"
+                          } text-center tabular-nums`}
                         >
-                          <div className={`${stage ? "rounded px-1.5 py-1.5" : "px-1.5 py-1"} ${tone}`}>
-                            <div className={`${stage ? "text-sm" : "text-xs"} font-bold leading-tight`}>
+                          <div
+                            className={`${
+                              compactStage ? "rounded px-1 py-1" : stage ? "rounded px-1.5 py-1.5" : "px-1.5 py-1"
+                            } ${tone}`}
+                          >
+                            <div className={`${compactStage ? "text-xs" : stage ? "text-sm" : "text-xs"} font-bold leading-tight`}>
                               {top || "\u00A0"}
                             </div>
                             {sub && (
-                              <div className={`${stage ? "text-[11px]" : "text-[10px]"} leading-tight opacity-85`}>
+                              <div className={`${compactStage ? "text-[10px]" : stage ? "text-[11px]" : "text-[10px]"} leading-tight opacity-85`}>
                                 {sub}
                               </div>
                             )}
