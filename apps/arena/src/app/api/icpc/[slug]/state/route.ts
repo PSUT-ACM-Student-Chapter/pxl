@@ -1,9 +1,14 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
-import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
-import { getIcpcContestBySlug, hasProblemStatement } from "@/lib/icpc";
+import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { db, icpcBalloons, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
+import { getIcpcContestBySlug, getIcpcRolePolicy, hasProblemStatement } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
-import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { getContestLockdown } from "@/lib/contest-lockdown";
+import {
+  computeProblemSolveStats,
+  type ProblemBalloonStatus,
+  type ProblemSolveStats,
+} from "@/lib/icpc-hub-problems";
 import { resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
@@ -37,8 +42,9 @@ export function OPTIONS(request: Request) {
 
 /**
  * GET /api/icpc/[slug]/state
- * Single fanout endpoint polled by PXL IDE Contest Cockpit: returns contest clock,
- * team info, problem list with cached samples, full problemVerdicts map, and recent submissions.
+ * Single fanout endpoint polled by PXL IDE Contest Cockpit and Contest Hub: returns contest clock,
+ * team info, problem list with cached samples & freeze-safe solve counts, full problemVerdicts map,
+ * balloon delivery statuses, and recent submissions.
  */
 export async function GET(
   request: Request,
@@ -55,9 +61,10 @@ export async function GET(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
 
-  const [effective, contestLockdown] = await Promise.all([
+  const [effective, contestLockdown, rolePolicy] = await Promise.all([
     getEffectiveContestState(contest),
     getContestLockdown().catch(() => false),
+    getIcpcRolePolicy(contest.id),
   ]);
 
   if (actor.teamId && effective.status !== "ended" && effective.status !== "archived") {
@@ -65,6 +72,7 @@ export async function GET(
   }
 
   const contestStarted = effective.statementsOpen;
+  const canSeeSolveCounts = actor.isStaff || rolePolicy.contestantAccess.allowScoreboard;
   const problems =
     actor.isStaff || contestStarted
       ? await db
@@ -74,10 +82,51 @@ export async function GET(
           .orderBy(asc(icpcProblems.letter))
       : [];
 
-  const statementAvail =
+  const [statementAvail, solveStatsByProblemId, balloonRows] = await Promise.all([
     problems.length > 0
-      ? await Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
-      : [];
+      ? Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
+      : Promise.resolve([] as boolean[]),
+    contestStarted && canSeeSolveCounts && contest.domjudgeContestId && problems.length > 0
+      ? computeCachedContestScoreboard(contest, effective, {
+          publicOnly: !actor.isStaff,
+          actorTeamId: actor.teamId,
+        })
+          .then((board): Record<string, ProblemSolveStats> | null =>
+            board.domjudgeConnected ? computeProblemSolveStats(board.rows, problems) : null,
+          )
+          .catch(() => null)
+      : Promise.resolve(null as Record<string, ProblemSolveStats> | null),
+    contestStarted && actor.teamId
+      ? db
+          .select({
+            problemId: icpcBalloons.problemId,
+            status: icpcBalloons.status,
+          })
+          .from(icpcBalloons)
+          .where(
+            and(
+              eq(icpcBalloons.contestId, contest.id),
+              eq(icpcBalloons.teamId, actor.teamId),
+              isNotNull(icpcBalloons.problemId),
+            ),
+          )
+          .catch(() => [])
+      : Promise.resolve([] as Array<{ problemId: string | null; status: ProblemBalloonStatus }>),
+  ]);
+
+  const balloonStatuses: Record<string, ProblemBalloonStatus> = {};
+  const balloonRank: Record<ProblemBalloonStatus, number> = {
+    delivered: 1,
+    unclaimed: 2,
+    claimed: 3,
+  };
+  for (const row of balloonRows) {
+    if (!row.problemId) continue;
+    const prev = balloonStatuses[row.problemId];
+    if (!prev || balloonRank[row.status] > balloonRank[prev]) {
+      balloonStatuses[row.problemId] = row.status;
+    }
+  }
 
   const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
 
@@ -93,6 +142,7 @@ export async function GET(
   };
   let submissions: TeamSubView[] = [];
   const problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
+  let djVerdictsLoaded = false;
 
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
@@ -101,6 +151,7 @@ export async function GET(
         dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
         dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
       ]);
+      djVerdictsLoaded = true;
       const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
       const teamSubs = allSubs
         .filter((s) => s.team_id === actor.domjudgeTeamId)
@@ -168,35 +219,44 @@ export async function GET(
     }
   }
 
+  const visibleBalloonStatuses: Record<string, ProblemBalloonStatus> = {};
+  for (const [pid, st] of Object.entries(balloonStatuses)) {
+    if (!djVerdictsLoaded || problemVerdicts[pid] === "AC") {
+      visibleBalloonStatuses[pid] = st;
+    }
+  }
+
   const canViewSubmissionDetails = await canActorViewSubmissionDetails(contest, actor);
 
   return reply({
-      ok: true,
-      serverNowMs: effective.nowMs,
-      contest: {
-        id: contest.id,
-        slug: contest.slug,
-        shortCode: contest.shortCode,
-        title: contest.title,
-        status: effective.status,
-        isFrozen: effective.isEffectivelyFrozen,
-        contestLockdown,
-        idePolicy: contest.idePolicy,
-        ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
-        judgingMode: contest.judgingMode,
-        blockPostAcSubmissions: contest.blockPostAcSubmissions,
-        showSubmissionDetails: contest.showSubmissionDetails,
-        submissionCooldownSec: contest.submissionCooldownSec,
-        announcements: contest.announcements ?? [],
-        startsAt: contest.startsAt.toISOString(),
-        endsAt: contest.endsAt.toISOString(),
-        upsolving: {
-          active: effective.upsolvingActive,
-          enabled: effective.upsolvingPolicy.enabled,
-          codeforcesUrl: effective.upsolvingPolicy.codeforcesUrl,
-          note: effective.upsolvingPolicy.note,
-        },
+    ok: true,
+    serverNowMs: effective.nowMs,
+    contest: {
+      id: contest.id,
+      slug: contest.slug,
+      shortCode: contest.shortCode,
+      title: contest.title,
+      status: effective.status,
+      isFrozen: effective.isEffectivelyFrozen,
+      contestLockdown,
+      idePolicy: contest.idePolicy,
+      ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
+      judgingMode: contest.judgingMode,
+      blockPostAcSubmissions: contest.blockPostAcSubmissions,
+      showSubmissionDetails: contest.showSubmissionDetails,
+      submissionCooldownSec: contest.submissionCooldownSec,
+      allowScoreboard: rolePolicy.contestantAccess.allowScoreboard,
+      allowClarifications: rolePolicy.contestantAccess.allowClarifications,
+      announcements: contest.announcements ?? [],
+      startsAt: contest.startsAt.toISOString(),
+      endsAt: contest.endsAt.toISOString(),
+      upsolving: {
+        active: effective.upsolvingActive,
+        enabled: effective.upsolvingPolicy.enabled,
+        codeforcesUrl: effective.upsolvingPolicy.codeforcesUrl,
+        note: effective.upsolvingPolicy.note,
       },
+    },
     actor: {
       teamId: actor.teamId,
       teamName: actor.teamName,
@@ -205,20 +265,30 @@ export async function GET(
       isStaff: actor.isStaff,
       canViewSubmissionDetails,
     },
-    problems: problems.map((p, idx) => ({
-      id: p.id,
-      letter: p.letter,
-      title: p.title,
-      balloonColor: p.balloonColor,
-      balloonLabel: p.balloonLabel,
-      timeLimitMs: p.timeLimitMs,
-      memoryLimitMb: p.memoryLimitMb,
-      statementVersion: p.statementVersion,
-      hasStatementPdf: Boolean(p.statementPath),
-      hasStatementText: Boolean(statementAvail[idx]),
-      samples: p.samples,
-    })),
+    problems: problems.map((p, idx) => {
+      const stats = canSeeSolveCounts && solveStatsByProblemId ? solveStatsByProblemId[p.id] : null;
+      return {
+        id: p.id,
+        letter: p.letter,
+        title: p.title,
+        balloonColor: p.balloonColor,
+        balloonLabel: p.balloonLabel,
+        timeLimitMs: p.timeLimitMs,
+        memoryLimitMb: p.memoryLimitMb,
+        statementVersion: p.statementVersion,
+        hasStatementPdf: Boolean(p.statementPath),
+        hasStatementText: Boolean(statementAvail[idx]),
+        samples: p.samples,
+        ...(stats
+          ? {
+              solvedCount: stats.solvedCount,
+              attemptedCount: stats.attemptedCount,
+            }
+          : {}),
+      };
+    }),
     problemVerdicts,
+    balloonStatuses: visibleBalloonStatuses,
     submissions,
   });
 }

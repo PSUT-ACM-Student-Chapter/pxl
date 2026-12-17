@@ -13,7 +13,8 @@ import {
   hasIcpcPermission,
   hasProblemStatement,
 } from "@/lib/icpc";
-import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { getEffectiveContestState, computeCachedContestScoreboard } from "@/lib/icpc-control-plane";
+import { computeProblemSolveStats, type ProblemSolveStats } from "@/lib/icpc-hub-problems";
 import { vapidPublicKey } from "@/lib/web-push";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
@@ -73,6 +74,7 @@ export default async function IcpcContestHubPage({
   const effectiveStaff = isStaff && !hasTeamCookie;
   const contestStarted = effective.statementsOpen;
   const statementsOpen = effectiveStaff || (contestStarted && Boolean(activeTeam));
+  const canSeeSolveCounts = effectiveStaff || rolePolicy.contestantAccess.allowScoreboard;
 
   const problems = statementsOpen
     ? await db
@@ -93,10 +95,21 @@ export default async function IcpcContestHubPage({
         .orderBy(asc(icpcProblems.letter))
     : [];
 
-  const statementAvail =
+  const [statementAvail, solveStatsByProblemId] = await Promise.all([
     problems.length > 0
-      ? await Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
-      : [];
+      ? Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
+      : Promise.resolve([] as boolean[]),
+    contestStarted && canSeeSolveCounts && contest.domjudgeContestId && problems.length > 0
+      ? computeCachedContestScoreboard(contest, effective, {
+          publicOnly: !effectiveStaff,
+          actorTeamId: activeTeam?.id ?? null,
+        })
+          .then((board): Record<string, ProblemSolveStats> | null =>
+            board.domjudgeConnected ? computeProblemSolveStats(board.rows, problems) : null,
+          )
+          .catch(() => null)
+      : Promise.resolve(null as Record<string, ProblemSolveStats> | null),
+  ]);
   const initialUpsolving = {
     active: effective.upsolvingActive,
     codeforcesUrl: effective.upsolvingPolicy.codeforcesUrl,
@@ -111,53 +124,55 @@ export default async function IcpcContestHubPage({
   );
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-4">
-        <div className="space-y-1">
+    <div className="space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/30 pb-3">
+        <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-pixel text-base text-title sm:text-lg truncate">{contest.title}</h1>
             <span
-              className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${HUB_STATUS_STYLE[effective.status] ?? "border-line/50 bg-surface"}`}
+              className={`border px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase ${HUB_STATUS_STYLE[effective.status] ?? "border-line/50 bg-surface"}`}
             >
               {effective.status}
             </span>
             {effective.isEffectivelyFrozen && (
-              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-console">
-                ❄ SCOREBOARD FROZEN
+              <span className="border border-sky-500/70 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:text-sky-200">
+                ❄ FROZEN
               </span>
             )}
             {initialUpsolving.active && (
-              <span className="border border-emerald-600 bg-emerald-500/15 px-2 py-0.5 font-mono text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                🎓 UPSOLVING OPEN
+              <span className="border border-emerald-600 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                🎓 UPSOLVING
               </span>
             )}
           </div>
-          <h1 className="font-pixel text-lg text-title sm:text-xl">{contest.title}</h1>
-          <p className="font-term text-base text-ink/70">
+          <p className="font-mono text-xs text-ink/65">
             {dateTimeFmt.format(contest.startsAt)} → {dateTimeFmt.format(contest.endsAt)}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {activeTeam ? (
-            <>
-              <div className="flex items-center gap-2 border-2 border-acm bg-acm/10 px-3 py-1 font-term text-sm">
-                <span>
-                  Team: <strong>{activeTeam.name}</strong>
-                  {activeTeam.lab ? ` · ${activeTeam.lab}` : ""}
-                  {activeTeam.seat ? ` / ${activeTeam.seat}` : ""}
-                </span>
-                {hasTeamCookie && (
-                  <form action={teamLogoutAction.bind(null, `/c/${contest.shortCode}`)}>
-                    <button type="submit" className="font-mono text-xs underline text-ink/70 hover:text-ink">
-                      SIGN OUT
-                    </button>
-                  </form>
-                )}
-              </div>
-              <Link href={`/icpc/${contest.slug}/seat-map`} className="btn btn-ghost text-xs">
-                🗺 FIND MY SEAT
+            <div className="flex flex-wrap items-center gap-2 border-2 border-acm/80 bg-acm/10 px-2.5 py-1 font-term text-sm">
+              <span>
+                <strong>{activeTeam.name}</strong>
+                {activeTeam.lab ? ` · ${activeTeam.lab}` : ""}
+                {activeTeam.seat ? ` / ${activeTeam.seat}` : ""}
+              </span>
+              <Link
+                href={`/icpc/${contest.slug}/seat-map`}
+                className="font-mono text-[11px] font-bold text-acm-dark underline hover:text-title"
+                title="Open Lab Seat Map"
+              >
+                🗺 Seat
               </Link>
-            </>
+              {hasTeamCookie && (
+                <form action={teamLogoutAction.bind(null, `/c/${contest.shortCode}`)}>
+                  <button type="submit" className="font-mono text-[11px] underline text-ink/70 hover:text-ink">
+                    Sign out
+                  </button>
+                </form>
+              )}
+            </div>
           ) : (
             <Link href={`/c/${contest.shortCode}`} className="btn btn-primary text-xs">
               TEAM LOGIN
@@ -180,33 +195,33 @@ export default async function IcpcContestHubPage({
           )}
           {canJudge && (
             <Link href={`/icpc/${contest.slug}/judge`} className="btn btn-ghost text-xs">
-              JUDGE CONSOLE
+              JUDGE
             </Link>
           )}
           {canManage && (
             <Link href={`/icpc/${contest.slug}/admin`} className="btn btn-ghost text-xs">
-              ADMIN STUDIO
+              STUDIO
             </Link>
           )}
         </div>
-      </div>
+      </header>
 
-      {/* Focused 1-click Contest IDE Entry for strict_ide teams */}
+      {/* Compact 1-click Contest IDE Entry for strict_ide teams */}
       {showStrictIdeHero && (
-        <section className="flex flex-wrap items-center justify-between gap-4 border-2 border-line bg-panel px-5 py-4 shadow-hard">
-          <div className="space-y-1">
-            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-acm-dark">
-              STRICT CONTEST IDE · ALL-IN-ONE WORKSPACE
-            </p>
-            <p className="font-term text-base text-ink/85">
-              Read statements, test samples, submit solutions, and message judges directly inside PXL IDE.
+        <section className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5 shadow-hard">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
+            <span className="border border-acm/70 bg-acm/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-acm-dark shrink-0">
+              STRICT PXL IDE
+            </span>
+            <p className="font-term text-sm text-ink/85">
+              Submit solutions and test samples directly inside PXL IDE.
             </p>
           </div>
           <a
             href={ideLaunchHref}
             target="_blank"
             rel="noreferrer"
-            className="border-2 border-line bg-acm px-5 py-2.5 font-mono text-sm font-bold uppercase text-white shadow-[3px_3px_0_0_var(--color-shadow)] hover:brightness-110 shrink-0"
+            className="border-2 border-line bg-acm px-4 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110 shrink-0"
           >
             ENTER CONTEST IDE ▶
           </a>
@@ -214,7 +229,7 @@ export default async function IcpcContestHubPage({
       )}
 
       {effectiveStaff && !contestStarted && (
-        <div className="border-2 border-amber bg-amber/15 px-4 py-2.5 font-term text-base text-ink">
+        <div className="border-2 border-amber bg-amber/15 px-4 py-2 font-term text-sm text-ink">
           <span className="mr-2 font-mono text-xs font-bold uppercase text-amber">STAFF PREVIEW</span>
           Contest status is <strong className="uppercase">{effective.status}</strong> — problem statements and samples are hidden from teams until the contest is running.
         </div>
@@ -231,23 +246,24 @@ export default async function IcpcContestHubPage({
               : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
           </p>
         </div>
-      ) : (() => {
-        const hub = (
-          <ContestHubClient
-            slug={contest.slug}
-            idePolicy={contest.idePolicy}
-            contestStatus={effective.status}
-            initialFrozen={effective.isEffectivelyFrozen}
-            initialAnnouncements={contest.announcements ?? []}
-            initialUpsolving={initialUpsolving}
-            isStaff={effectiveStaff}
-            canSubmit={Boolean(activeTeam)}
-            blockPostAcSubmissions={contest.blockPostAcSubmissions}
-            contestantAccess={rolePolicy.contestantAccess}
-            contestantAlertsEnabled={rolePolicy.notifications.contest_announcements.includes("contestant")}
-            pushPublicKey={vapidPublicKey()}
-            isSignedInUser={Boolean(user)}
-            problems={problems.map((p, idx) => ({
+      ) : (
+        <ContestHubClient
+          slug={contest.slug}
+          idePolicy={contest.idePolicy}
+          contestStatus={effective.status}
+          initialFrozen={effective.isEffectivelyFrozen}
+          initialAnnouncements={contest.announcements ?? []}
+          initialUpsolving={initialUpsolving}
+          isStaff={effectiveStaff}
+          canSubmit={Boolean(activeTeam)}
+          blockPostAcSubmissions={contest.blockPostAcSubmissions}
+          contestantAccess={rolePolicy.contestantAccess}
+          contestantAlertsEnabled={rolePolicy.notifications.contest_announcements.includes("contestant")}
+          pushPublicKey={vapidPublicKey()}
+          isSignedInUser={Boolean(user)}
+          problems={problems.map((p, idx) => {
+            const stats = canSeeSolveCounts && solveStatsByProblemId ? solveStatsByProblemId[p.id] : null;
+            return {
               id: p.id,
               letter: p.letter,
               title: p.title,
@@ -259,11 +275,16 @@ export default async function IcpcContestHubPage({
               samples: p.samples,
               hasStatementPdf: Boolean(p.statementPath),
               hasStatementText: Boolean(statementAvail[idx]),
-            }))}
-          />
-        );
-        return hub;
-      })()}
+              ...(stats
+                ? {
+                    solvedCount: stats.solvedCount,
+                    attemptedCount: stats.attemptedCount,
+                  }
+                : {}),
+            };
+          })}
+        />
+      )}
     </div>
   );
 }

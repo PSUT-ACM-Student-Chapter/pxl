@@ -14,6 +14,7 @@ import {
   problemVerdictMap,
   requestIcpcCodePrint,
   saveIcpcSession,
+  sortIdeProblems,
   submitIcpcSolution,
   type IcpcClarificationItem,
   type IcpcContestState,
@@ -140,6 +141,7 @@ export function IcpcCockpit({
   const [state, setState] = useState<IcpcContestState | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [selectedProblemId, setSelectedProblemId] = useState<string | null>(null);
+  const [probSort, setProbSort] = useState<"letter" | "solves_desc">("letter");
   const [drawer, setDrawer] = useState<DrawerTab | null>(null);
   const [problemPaneOpen, setProblemPaneOpen] = useState(false);
   const [problemPaneTab, setProblemPaneTab] = useState<ProblemPaneTab>("statement");
@@ -685,9 +687,18 @@ export function IcpcCockpit({
     };
   }, []);
 
+  const allowScoreboard = !state || state.actor.isStaff || state.contest.allowScoreboard !== false;
+  const allowClarifications = !state || state.actor.isStaff || state.contest.allowClarifications !== false;
+  const effectiveDrawer: DrawerTab | null =
+    drawer === "scoreboard" && !allowScoreboard
+      ? null
+      : drawer === "clarifications" && !allowClarifications
+        ? null
+        : drawer;
+
   // Background clarification polling (10s when drawer open, 20s closed, 30s hidden) without drawer churn
   useEffect(() => {
-    if (sessionExpired) return;
+    if (sessionExpired || !allowClarifications) return;
     let cancelled = false;
     let timerId: ReturnType<typeof setTimeout> | undefined;
 
@@ -726,11 +737,11 @@ export function IcpcCockpit({
       cancelled = true;
       if (timerId !== undefined) clearTimeout(timerId);
     };
-  }, [arenaOrigin, creds, sessionExpired, pushEvents]);
+  }, [arenaOrigin, creds, sessionExpired, allowClarifications, pushEvents]);
 
   // Load & refresh Scoreboard when its drawer tab is open (with seq guard so transient errors never wipe data)
   useEffect(() => {
-    if (drawer !== "scoreboard" || sessionExpired) return;
+    if (effectiveDrawer !== "scoreboard" || sessionExpired || !allowScoreboard) return;
     let cancelled = false;
     const load = () => {
       const seq = ++drawerSeqRef.current;
@@ -753,7 +764,7 @@ export function IcpcCockpit({
       clearTimeout(t);
       clearInterval(id);
     };
-  }, [drawer, arenaOrigin, creds, sessionExpired]);
+  }, [effectiveDrawer, arenaOrigin, creds, sessionExpired, allowScoreboard]);
 
   const syncFoldersRef = useRef(onSyncProblemFolders);
   useEffect(() => {
@@ -1172,6 +1183,11 @@ export function IcpcCockpit({
     }
   };
 
+  const canShowSolveCounts =
+    allowScoreboard && state.problems.some((p) => typeof p.solvedCount === "number");
+  const orderedProblems = sortIdeProblems(state.problems, probSort, canShowSolveCounts);
+  const isFrozenCounts = Boolean(state.contest.isFrozen && !state.actor.isStaff && canShowSolveCounts);
+
   return (
     <div className="border-b-2 border-line bg-panel text-ink">
       {/* Row 1: Contest Clock, Team Status & Clearly Labeled Tool Rail */}
@@ -1255,30 +1271,32 @@ export function IcpcCockpit({
               <span className="text-rose-300" aria-label="Sample check failed">✗</span>
             )}
           </button>
+          {allowClarifications && (
+            <button
+              type="button"
+              aria-pressed={effectiveDrawer === "clarifications"}
+              onClick={() => {
+                setUnreadClars(0);
+                setDrawer((prev) => (prev === "clarifications" ? null : "clarifications"));
+              }}
+              className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
+                effectiveDrawer === "clarifications"
+                  ? "border-paper bg-paper text-console"
+                  : unreadClars > 0
+                    ? "border-amber-300 bg-amber-500/35 text-amber-100 animate-pulse"
+                    : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
+              }`}
+            >
+              <span aria-hidden="true">💬</span>
+              <span>{unreadClars > 0 ? `Clarifications (${unreadClars}!)` : "Clarifications"}</span>
+            </button>
+          )}
           <button
             type="button"
-            aria-pressed={drawer === "clarifications"}
-            onClick={() => {
-              setUnreadClars(0);
-              setDrawer((prev) => (prev === "clarifications" ? null : "clarifications"));
-            }}
-            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
-              drawer === "clarifications"
-                ? "border-paper bg-paper text-console"
-                : unreadClars > 0
-                  ? "border-amber-300 bg-amber-500/35 text-amber-100 animate-pulse"
-                  : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
-            }`}
-          >
-            <span aria-hidden="true">💬</span>
-            <span>{unreadClars > 0 ? `Clarifications (${unreadClars}!)` : "Clarifications"}</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={drawer === "submissions"}
+            aria-pressed={effectiveDrawer === "submissions"}
             onClick={() => setDrawer((prev) => (prev === "submissions" ? null : "submissions"))}
             className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
-              drawer === "submissions"
+              effectiveDrawer === "submissions"
                 ? "border-paper bg-paper text-console"
                 : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
             }`}
@@ -1286,19 +1304,21 @@ export function IcpcCockpit({
             <span aria-hidden="true">📄</span>
             <span>Submissions ({state.submissions.length})</span>
           </button>
-          <button
-            type="button"
-            aria-pressed={drawer === "scoreboard"}
-            onClick={() => setDrawer((prev) => (prev === "scoreboard" ? null : "scoreboard"))}
-            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
-              drawer === "scoreboard"
-                ? "border-paper bg-paper text-console"
-                : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
-            }`}
-          >
-            <span aria-hidden="true">{state.contest.isFrozen ? "❄" : "🏆"}</span>
-            <span>Scoreboard</span>
-          </button>
+          {allowScoreboard && (
+            <button
+              type="button"
+              aria-pressed={effectiveDrawer === "scoreboard"}
+              onClick={() => setDrawer((prev) => (prev === "scoreboard" ? null : "scoreboard"))}
+              className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
+                effectiveDrawer === "scoreboard"
+                  ? "border-paper bg-paper text-console"
+                  : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
+              }`}
+            >
+              <span aria-hidden="true">{state.contest.isFrozen ? "❄" : "🏆"}</span>
+              <span>Scoreboard</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={!canPrintNow || printing || printCooldownRemSec > 0}
@@ -1397,9 +1417,33 @@ export function IcpcCockpit({
       {/* Row 2: Problem Selector Pills + Active Problem Summary + Prominent Submit CTA */}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line/40 bg-panel px-3 py-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          {state.problems.length > 0 && (
+          {orderedProblems.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Contest problems">
-              {state.problems.map((p) => {
+              {canShowSolveCounts && (
+                <button
+                  type="button"
+                  onClick={() => setProbSort((s) => (s === "letter" ? "solves_desc" : "letter"))}
+                  title={
+                    probSort === "solves_desc"
+                      ? isFrozenCounts
+                        ? "Sorted by pre-freeze solves (descending) — click to sort A–Z"
+                        : "Sorted by most solved — click to sort A–Z"
+                      : isFrozenCounts
+                        ? "Sort problems by pre-freeze solves (descending)"
+                        : "Sort problems by most solved"
+                  }
+                  aria-pressed={probSort === "solves_desc"}
+                  className={`inline-flex h-8 items-center gap-1 border px-2 font-mono text-[11px] font-bold transition-colors ${
+                    probSort === "solves_desc"
+                      ? "border-acm bg-acm/15 text-acm-dark"
+                      : "border-line/40 bg-surface text-ink/70 hover:border-line"
+                  }`}
+                >
+                  <span>{probSort === "solves_desc" ? "↓ Solves" : "A–Z"}</span>
+                  {isFrozenCounts && <span aria-label="Frozen">❄</span>}
+                </button>
+              )}
+              {orderedProblems.map((p) => {
                 const v = verdicts.get(p.id);
                 const isActive = activeProblem?.id === p.id;
                 const statusRing =
@@ -1410,13 +1454,17 @@ export function IcpcCockpit({
                       : v === "ATTEMPTED"
                         ? "border-rose-500/80 bg-rose-500/20 text-rose-700 dark:text-rose-200"
                         : "border-line/40 bg-surface text-ink";
+                const solveSuffix =
+                  canShowSolveCounts && typeof p.solvedCount === "number"
+                    ? ` · ${p.solvedCount} solved${isFrozenCounts ? " (frozen)" : ""}`
+                    : "";
                 return (
                   <button
                     key={p.id}
                     type="button"
                     aria-pressed={isActive}
                     onClick={() => selectProblem(p)}
-                    title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}`}
+                    title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}${solveSuffix}`}
                     className={`inline-flex h-8 items-center gap-1.5 border-2 px-2.5 font-mono text-xs font-bold transition-colors ${statusRing} ${
                       isActive ? "ring-2 ring-acm ring-offset-1 ring-offset-panel" : "opacity-90 hover:opacity-100"
                     }`}
@@ -1426,6 +1474,12 @@ export function IcpcCockpit({
                       style={{ backgroundColor: p.balloonColor }}
                     />
                     <span>{p.letter}</span>
+                    {canShowSolveCounts && typeof p.solvedCount === "number" && (
+                      <span className="text-[10px] font-semibold opacity-75 tabular-nums">
+                        {p.solvedCount}
+                        {isFrozenCounts ? "❄" : ""}
+                      </span>
+                    )}
                     {v === "AC" && <span aria-label="Accepted">✓</span>}
                     {v === "PENDING" && <span aria-label="Pending">{state.contest.isFrozen ? "?" : "…"}</span>}
                   </button>
@@ -1440,6 +1494,9 @@ export function IcpcCockpit({
                 {activeProblem.letter}. {activeProblem.title}
               </strong>{" "}
               · {(activeProblem.timeLimitMs / 1000).toFixed(1)}s · {activeProblem.memoryLimitMb} MB
+              {canShowSolveCounts && typeof activeProblem.solvedCount === "number"
+                ? ` · 👤 ×${activeProblem.solvedCount}${isFrozenCounts ? "❄" : ""}`
+                : ""}
             </span>
           )}
         </div>
@@ -1585,9 +1642,10 @@ export function IcpcCockpit({
           {toasts.map((t) => {
             const dur = toastDurationMs(t);
             const isClar = t.kind === "clar";
+            const canOpenClarToast = isClar && allowClarifications;
             const openClarsFromToast = () => {
               setUnreadClars(0);
-              setDrawer("clarifications");
+              if (allowClarifications) setDrawer("clarifications");
               dismissToast(t.id);
             };
             const badgeCls =
@@ -1602,10 +1660,10 @@ export function IcpcCockpit({
               <div
                 key={t.id}
                 role={t.kind === "ac" ? "status" : "alert"}
-                tabIndex={isClar ? 0 : undefined}
-                onClick={isClar ? openClarsFromToast : undefined}
+                tabIndex={canOpenClarToast ? 0 : undefined}
+                onClick={canOpenClarToast ? openClarsFromToast : undefined}
                 onKeyDown={
-                  isClar
+                  canOpenClarToast
                     ? (e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
@@ -1622,9 +1680,11 @@ export function IcpcCockpit({
                 className={`icpc-toast-in pointer-events-auto relative overflow-hidden border-2 border-l-[6px] bg-console px-3.5 py-3 text-paper shadow-hard ${
                   t.kind === "ac"
                     ? "border-phosphor"
-                    : isClar
+                    : canOpenClarToast
                       ? "border-amber cursor-pointer hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-amber"
-                      : "border-signal"
+                      : isClar
+                        ? "border-amber"
+                        : "border-signal"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -1653,9 +1713,9 @@ export function IcpcCockpit({
                   </button>
                 </div>
                 <p className="mt-1.5 font-mono text-xs text-paper/90 leading-snug">{t.body}</p>
-                {isClar && (
+                {canOpenClarToast && (
                   <p className="mt-1.5 font-mono text-[10px] font-semibold text-amber">
-                    {drawer === "clarifications"
+                    {effectiveDrawer === "clarifications"
                       ? "Stays until dismissed"
                       : "Click to open clarifications · stays until dismissed"}
                   </p>
@@ -1820,9 +1880,9 @@ export function IcpcCockpit({
 
       {/* Problem & Samples Reader: Left Split Pane (portaled into workspace flex row so it NEVER hides contest buttons or I/O) or Centered Modal */}
       {problemPaneOpen && (() => {
-        const activeIdx = activeProblem ? state.problems.findIndex((p) => p.id === activeProblem.id) : -1;
-        const prevProb = activeIdx > 0 ? state.problems[activeIdx - 1] : null;
-        const nextProb = activeIdx >= 0 && activeIdx < state.problems.length - 1 ? state.problems[activeIdx + 1] : null;
+        const activeIdx = activeProblem ? orderedProblems.findIndex((p) => p.id === activeProblem.id) : -1;
+        const prevProb = activeIdx > 0 ? orderedProblems[activeIdx - 1] : null;
+        const nextProb = activeIdx >= 0 && activeIdx < orderedProblems.length - 1 ? orderedProblems[activeIdx + 1] : null;
         const useSideSplit = stmtDock === "side" && Boolean(problemPaneHost);
 
         const panelContent = (
@@ -2303,10 +2363,10 @@ export function IcpcCockpit({
       })()}
 
       {/* Collapsible Contest Utility Drawer (submissions, clarifications, scoreboard — sits cleanly below the persistent toolbar) */}
-      {drawer && (
+      {effectiveDrawer && (
         <div className="max-h-[46vh] overflow-y-auto border-t-2 border-line bg-panel p-3 text-sm">
           {/* SUBMISSIONS HISTORY */}
-          {drawer === "submissions" && (
+          {effectiveDrawer === "submissions" && (
             <div className="space-y-2">
               <p className="font-mono text-xs font-bold">Recent Team Submissions ({state.submissions.length})</p>
               {state.submissions.length === 0 ? (
@@ -2402,7 +2462,7 @@ export function IcpcCockpit({
           )}
 
           {/* CLARIFICATIONS DRAWER */}
-          {drawer === "clarifications" && (
+          {effectiveDrawer === "clarifications" && allowClarifications && (
             <div className="space-y-3">
               {drawerError && <p className="font-mono text-[11px] text-signal">{drawerError}</p>}
               {canClarifyNow ? (
@@ -2505,7 +2565,7 @@ export function IcpcCockpit({
           )}
 
           {/* SCOREBOARD DRAWER */}
-          {drawer === "scoreboard" && (() => {
+          {effectiveDrawer === "scoreboard" && allowScoreboard && (() => {
             const isBoardFrozen = Boolean(scoreboard?.isFrozen || state.contest.isFrozen);
             return (
               <div

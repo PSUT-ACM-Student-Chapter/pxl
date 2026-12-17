@@ -27,6 +27,17 @@ import {
 
 import { judgeVerdictBadgeClass } from "@/lib/icpc-judge-alerts";
 import {
+  countProblemClarBroadcasts,
+  effectiveProblemSort,
+  filterAndSortHubProblems,
+  parseProblemLayout,
+  parseProblemSort,
+  type ProblemBalloonStatus,
+  type ProblemFilterMode,
+  type ProblemLayoutMode,
+  type ProblemSortMode,
+} from "@/lib/icpc-hub-problems";
+import {
   renderStatementLatexToHtml,
   type IcpcProblemStatement,
 } from "@/lib/icpc-statement";
@@ -142,6 +153,8 @@ type HubProblem = {
   samples?: HubSample[];
   hasStatementPdf: boolean;
   hasStatementText?: boolean;
+  solvedCount?: number | null;
+  attemptedCount?: number | null;
 };
 
 type ScoreboardRow = {
@@ -165,6 +178,151 @@ type ScoreboardRow = {
 type ClarRow = HubClarification;
 
 const HUB_SOUND_KEY = "pxl-arena:icpc-sound";
+const HUB_PROB_LAYOUT_KEY = "pxl-arena:icpc-prob-layout";
+const HUB_PROB_SORT_KEY = "pxl-arena:icpc-prob-sort";
+
+const BALLOON_STATUS_META: Record<
+  ProblemBalloonStatus,
+  { label: string; cls: string; title: string }
+> = {
+  unclaimed: {
+    label: "🎈 Queued",
+    cls: "border-amber-500/70 bg-amber-500/15 text-amber-900 dark:text-amber-200",
+    title: "Your balloon is in the runner queue",
+  },
+  claimed: {
+    label: "🎈 On the way",
+    cls: "border-sky-500/70 bg-sky-500/15 text-sky-900 dark:text-sky-200",
+    title: "A balloon runner has claimed your balloon and is heading to your desk",
+  },
+  delivered: {
+    label: "🎈 Delivered",
+    cls: "border-emerald-500/60 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200",
+    title: "Balloon delivered to your desk",
+  },
+};
+
+function ProblemActionButtons({
+  problem,
+  slug,
+  canSubmit,
+  liveStatus,
+  upsolvingActive,
+  idePolicy,
+  isStaff,
+  isActiveReader,
+  compact,
+  onOpenSubmit,
+  onOpenReader,
+}: {
+  problem: HubProblem;
+  slug: string;
+  canSubmit: boolean;
+  liveStatus: string;
+  upsolvingActive: boolean;
+  idePolicy: "strict_ide" | "open_ide";
+  isStaff: boolean;
+  isActiveReader: boolean;
+  compact: boolean;
+  onOpenSubmit: (problemId: string) => void;
+  onOpenReader: (problem: HubProblem) => void;
+}) {
+  const baseBtn = compact
+    ? "inline-flex items-center justify-center border-2 px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wide whitespace-nowrap transition-colors"
+    : "inline-flex items-center justify-center border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wide whitespace-nowrap transition-colors";
+  const primaryBtn = `${baseBtn} border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110`;
+  const ghostBtn = `${baseBtn} border-line/60 bg-surface text-ink hover:border-line hover:bg-panel`;
+  const canOpenReader = Boolean(problem.hasStatementText || problem.sampleCount > 0);
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+      {canSubmit && (liveStatus === "running" || upsolvingActive) && (
+        idePolicy === "open_ide" || upsolvingActive || isStaff ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSubmit(problem.id);
+            }}
+            className={primaryBtn}
+          >
+            SUBMIT
+          </button>
+        ) : (
+          <a
+            href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}`}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className={primaryBtn}
+          >
+            {compact ? "IDE ↗" : "SUBMIT IN IDE ↗"}
+          </a>
+        )
+      )}
+      {canOpenReader && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenReader(problem);
+          }}
+          className={isActiveReader ? primaryBtn : ghostBtn}
+        >
+          {problem.hasStatementText ? "READ" : "SAMPLES"}
+        </button>
+      )}
+      {problem.hasStatementPdf && (
+        <a
+          href={`/api/icpc/${encodeURIComponent(slug)}/problems/${problem.id}/statement`}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className={ghostBtn}
+        >
+          PDF ↗
+        </a>
+      )}
+    </div>
+  );
+}
+
+function SolveCountBadge({
+  problem,
+  canSeeSolveCounts,
+  isFrozenCounts,
+  size = "md",
+}: {
+  problem: HubProblem;
+  canSeeSolveCounts: boolean;
+  isFrozenCounts: boolean;
+  size?: "sm" | "md";
+}) {
+  if (!canSeeSolveCounts || typeof problem.solvedCount !== "number") return null;
+  const countTitle = isFrozenCounts
+    ? `${problem.solvedCount} team${problem.solvedCount === 1 ? "" : "s"} solved before scoreboard freeze (blind-hour solves hidden)`
+    : `${problem.solvedCount} team${problem.solvedCount === 1 ? "" : "s"} solved${
+        typeof problem.attemptedCount === "number" && problem.attemptedCount > 0
+          ? ` · ${problem.attemptedCount} attempted`
+          : ""
+      }`;
+  return (
+    <span
+      title={countTitle}
+      className={`inline-flex items-center justify-center gap-1 border font-mono font-bold tabular-nums shrink-0 ${
+        size === "sm" ? "px-1.5 py-0.5 text-[10px]" : "min-w-[4.5rem] px-2 py-1 text-xs"
+      } ${
+        isFrozenCounts
+          ? "border-sky-500/60 bg-sky-500/15 text-sky-900 dark:text-sky-200"
+          : "border-line/45 bg-surface text-ink/85"
+      }`}
+    >
+      <span aria-hidden="true">👤</span>
+      <span>×{problem.solvedCount}</span>
+      {isFrozenCounts && <span aria-label="Frozen count">❄</span>}
+    </span>
+  );
+}
 
 export function ContestHubClient({
   slug,
@@ -201,13 +359,20 @@ export function ContestHubClient({
   const [liveFrozen, setLiveFrozen] = useState(initialFrozen);
   const [liveAnnouncements, setLiveAnnouncements] = useState<IcpcAnnouncement[]>(initialAnnouncements);
   const [liveUpsolving, setLiveUpsolving] = useState(initialUpsolving);
+  const [liveAllowScoreboard, setLiveAllowScoreboard] = useState(contestantAccess.allowScoreboard);
+  const [liveAllowClarifications, setLiveAllowClarifications] = useState(contestantAccess.allowClarifications);
   const [problems, setProblems] = useState<HubProblem[]>(initialProblems);
   const [tab, setTab] = useState<"problems" | "submissions" | "scoreboard" | "clarifications" | "submit">("problems");
+  const [probLayout, setProbLayout] = useState<ProblemLayoutMode>("vertical");
+  const [probSort, setProbSort] = useState<ProblemSortMode>("letter");
+  const [probFilter, setProbFilter] = useState<ProblemFilterMode>("all");
+  const [probSearch, setProbSearch] = useState("");
   const [readerProb, setReaderProb] = useState<HubProblem | null>(null);
   const [readerData, setReaderData] = useState<IcpcProblemStatement | null>(null);
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
   const readerSeqRef = useRef(0);
+  const readerContainerRef = useRef<HTMLDivElement | null>(null);
   const [board, setBoard] = useState<{
     isFrozen: boolean;
     problems: Array<{ id: string; letter: string }>;
@@ -222,6 +387,7 @@ export function ContestHubClient({
   // Live submissions, synced contest clock & verdict/clarification alerts (SSR-safe defaults)
   const [submissions, setSubmissions] = useState<HubSubmission[]>([]);
   const [problemVerdicts, setProblemVerdicts] = useState<Record<string, "AC" | "PENDING" | "ATTEMPTED">>({});
+  const [balloonStatuses, setBalloonStatuses] = useState<Record<string, ProblemBalloonStatus>>({});
   const [blockPostAc, setBlockPostAc] = useState(initialBlockPostAc);
   const [canViewSubDetails, setCanViewSubDetails] = useState(isStaff);
   const [confirmResubmit, setConfirmResubmit] = useState(false);
@@ -252,13 +418,24 @@ export function ContestHubClient({
     balloonByLetterRef.current = new Map(problems.map((p) => [p.letter, p.balloonColor]));
   }, [problems]);
 
+  const [isLgViewport, setIsLgViewport] = useState(true);
+
   useEffect(() => {
     const timers = toastTimersRef.current;
+    const mq = typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 1024px)")
+      : null;
+    const onMqChange = (e: MediaQueryListEvent) => setIsLgViewport(e.matches);
+    mq?.addEventListener("change", onMqChange);
+
     const t = setTimeout(() => {
+      if (mq) setIsLgViewport(mq.matches);
       try {
         const pref = localStorage.getItem(HUB_SOUND_KEY) !== "0";
         soundEnabledRef.current = pref;
         setSoundEnabled(pref);
+        setProbLayout(parseProblemLayout(localStorage.getItem(HUB_PROB_LAYOUT_KEY)));
+        setProbSort(parseProblemSort(localStorage.getItem(HUB_PROB_SORT_KEY)));
       } catch {
         // ignore storage errors
       }
@@ -268,6 +445,7 @@ export function ContestHubClient({
     }, 0);
     return () => {
       clearTimeout(t);
+      mq?.removeEventListener("change", onMqChange);
       confettiCleanupRef.current?.();
       confettiCleanupRef.current = null;
       visualFlashCleanupRef.current?.();
@@ -277,6 +455,83 @@ export function ContestHubClient({
       for (const id of timers.values()) clearTimeout(id);
       timers.clear();
     };
+  }, []);
+
+  const setLayoutPreference = useCallback((next: ProblemLayoutMode) => {
+    setProbLayout(next);
+    try {
+      localStorage.setItem(HUB_PROB_LAYOUT_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const setSortPreference = useCallback((next: ProblemSortMode) => {
+    setProbSort(next);
+    try {
+      localStorage.setItem(HUB_PROB_SORT_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const [readerScrollNonce, setReaderScrollNonce] = useState(0);
+
+  useEffect(() => {
+    if (readerScrollNonce === 0) return;
+    const t = setTimeout(() => {
+      readerContainerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 40);
+    return () => clearTimeout(t);
+  }, [readerScrollNonce]);
+
+  const closeProblemReader = useCallback(() => {
+    readerSeqRef.current++;
+    setReaderProb(null);
+    setReaderData(null);
+    setReaderError(null);
+    setReaderLoading(false);
+  }, []);
+
+  const openProblemReader = useCallback(
+    async (p: HubProblem, opts?: { scrollIntoView?: boolean }) => {
+      const reqSeq = ++readerSeqRef.current;
+      setReaderProb(p);
+      setReaderData(null);
+      setReaderError(null);
+      if (opts?.scrollIntoView) {
+        setReaderScrollNonce((n) => n + 1);
+      }
+      if (!p.hasStatementText) {
+        setReaderLoading(false);
+        return;
+      }
+      setReaderLoading(true);
+      try {
+        const res = await fetch(
+          `/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement?format=json`,
+        );
+        const data = (await res.json().catch(() => null)) as
+          | { ok: true; statement: IcpcProblemStatement }
+          | { ok: false; error?: string }
+          | null;
+        if (reqSeq !== readerSeqRef.current) return;
+        if (res.ok && data?.ok) setReaderData(data.statement);
+        else setReaderError((data && !data.ok && data.error) || "Could not load statement.");
+      } catch {
+        if (reqSeq !== readerSeqRef.current) return;
+        setReaderError("Network error loading statement.");
+      } finally {
+        if (reqSeq === readerSeqRef.current) setReaderLoading(false);
+      }
+    },
+    [slug],
+  );
+
+  const jumpToClarificationsForProblem = useCallback((problemId: string) => {
+    setClarProbId(problemId);
+    setUnreadClars(0);
+    setTab("clarifications");
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -397,6 +652,8 @@ export function ContestHubClient({
             startsAt?: string;
             endsAt?: string;
             blockPostAcSubmissions?: boolean;
+            allowScoreboard?: boolean;
+            allowClarifications?: boolean;
             upsolving?: {
               active?: boolean;
               codeforcesUrl?: string | null;
@@ -414,11 +671,14 @@ export function ContestHubClient({
             samples?: HubSample[];
             hasStatementPdf?: boolean;
             hasStatementText?: boolean;
+            solvedCount?: number | null;
+            attemptedCount?: number | null;
           }>;
           actor?: {
             canViewSubmissionDetails?: boolean;
           };
           problemVerdicts?: Record<string, string>;
+          balloonStatuses?: Record<string, ProblemBalloonStatus>;
           submissions?: HubSubmission[];
         };
         if (cancelled || seq !== pollSeqRef.current || !d?.ok) return;
@@ -426,10 +686,15 @@ export function ContestHubClient({
         if (d.contest?.status) setLiveStatus(d.contest.status);
         if (typeof d.contest?.isFrozen === "boolean") setLiveFrozen(d.contest.isFrozen);
         if (typeof d.contest?.blockPostAcSubmissions === "boolean") setBlockPostAc(d.contest.blockPostAcSubmissions);
+        if (typeof d.contest?.allowScoreboard === "boolean") setLiveAllowScoreboard(d.contest.allowScoreboard);
+        if (typeof d.contest?.allowClarifications === "boolean") setLiveAllowClarifications(d.contest.allowClarifications);
         if (typeof d.actor?.canViewSubmissionDetails === "boolean") {
           setCanViewSubDetails(d.actor.canViewSubmissionDetails);
         }
         if (Array.isArray(d.contest?.announcements)) setLiveAnnouncements(d.contest.announcements);
+        if (d.balloonStatuses && typeof d.balloonStatuses === "object") {
+          setBalloonStatuses(d.balloonStatuses);
+        }
         if (d.problemVerdicts && Array.isArray(d.problems)) {
           setProblemVerdicts(d.problemVerdicts as Record<string, "AC" | "PENDING" | "ATTEMPTED">);
           const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
@@ -453,6 +718,8 @@ export function ContestHubClient({
             samples: Array.isArray(p.samples) ? p.samples : [],
             hasStatementPdf: Boolean(p.hasStatementPdf),
             hasStatementText: Boolean(p.hasStatementText),
+            ...(typeof p.solvedCount === "number" ? { solvedCount: p.solvedCount } : {}),
+            ...(typeof p.attemptedCount === "number" ? { attemptedCount: p.attemptedCount } : {}),
           }));
           setProblems((prev) =>
             prev.length === nextProblems.length &&
@@ -463,7 +730,9 @@ export function ContestHubClient({
                 x.sampleCount === nextProblems[i].sampleCount &&
                 (x.samples?.length ?? 0) === (nextProblems[i].samples?.length ?? 0) &&
                 x.hasStatementPdf === nextProblems[i].hasStatementPdf &&
-                x.hasStatementText === nextProblems[i].hasStatementText,
+                x.hasStatementText === nextProblems[i].hasStatementText &&
+                x.solvedCount === nextProblems[i].solvedCount &&
+                x.attemptedCount === nextProblems[i].attemptedCount,
             )
               ? prev
               : nextProblems,
@@ -600,7 +869,7 @@ export function ContestHubClient({
 
   // Background poll /clarifications so teams on the Hub never miss judge broadcasts or replies
   useEffect(() => {
-    if (!isStaff && !contestantAccess.allowClarifications) return;
+    if (!isStaff && !liveAllowClarifications) return;
     seenClarIdsRef.current = null;
     let cancelled = false;
     let authStopped = false;
@@ -661,10 +930,10 @@ export function ContestHubClient({
       clearTimeout(resetUnread);
       if (timerId !== undefined) clearTimeout(timerId);
     };
-  }, [slug, pushAlertEvents, isStaff, contestantAccess.allowClarifications]);
+  }, [slug, pushAlertEvents, isStaff, liveAllowClarifications]);
 
   useEffect(() => {
-    if (tab !== "scoreboard" || (!isStaff && !contestantAccess.allowScoreboard)) return;
+    if (tab !== "scoreboard" || (!isStaff && !liveAllowScoreboard)) return;
     let cancelled = false;
     const load = () => {
       const seq = ++tabPollSeqRef.current;
@@ -691,7 +960,7 @@ export function ContestHubClient({
       clearTimeout(t);
       clearInterval(id);
     };
-  }, [tab, slug, isStaff, contestantAccess.allowScoreboard]);
+  }, [tab, slug, isStaff, liveAllowScoreboard]);
 
   async function handleAskClar() {
     if (!clarText.trim() || clarSending) return;
@@ -840,8 +1109,92 @@ export function ContestHubClient({
   }
 
   const clarThreads = useMemo(() => groupTeamClarifications(clars), [clars]);
+  const canSeeSolveCounts = isStaff || liveAllowScoreboard;
+  const canUseClarifications = isStaff || liveAllowClarifications;
+  const hasAnySolveStats = useMemo(
+    () => canSeeSolveCounts && problems.some((p) => typeof p.solvedCount === "number"),
+    [canSeeSolveCounts, problems],
+  );
+  const isFrozenCounts = liveFrozen && !isStaff;
+  const canShowSubmitTab =
+    canSubmit &&
+    (liveStatus === "running" || liveUpsolving.active) &&
+    (idePolicy === "open_ide" || liveUpsolving.active || isStaff);
+  const effectiveTab =
+    tab === "scoreboard" && !canSeeSolveCounts
+      ? "problems"
+      : tab === "clarifications" && !canUseClarifications
+        ? "problems"
+        : tab === "submit" && !canShowSubmitTab
+          ? "problems"
+          : tab;
+  const effectiveLayout: ProblemLayoutMode =
+    probLayout === "split" && !isLgViewport ? "vertical" : probLayout;
+  const activeProbSort = useMemo(
+    () => effectiveProblemSort(probSort, hasAnySolveStats),
+    [probSort, hasAnySolveStats],
+  );
+  const clarBroadcastCounts = useMemo(
+    () => (canUseClarifications ? countProblemClarBroadcasts(clars) : {}),
+    [canUseClarifications, clars],
+  );
+  const problemCounts = useMemo(() => {
+    let solved = 0;
+    let attempted = 0;
+    for (const p of problems) {
+      const v = problemVerdicts[p.id];
+      if (v === "AC") solved += 1;
+      else if (v === "ATTEMPTED" || v === "PENDING") attempted += 1;
+    }
+    return {
+      total: problems.length,
+      solved,
+      attempted,
+      unsolved: problems.length - solved,
+    };
+  }, [problems, problemVerdicts]);
+  const effectiveFilter: ProblemFilterMode =
+    (probFilter === "attempted" && problemCounts.attempted === 0) ||
+    (probFilter === "solved" && problemCounts.solved === 0)
+      ? "all"
+      : probFilter;
+  const visibleProblems = useMemo(
+    () =>
+      filterAndSortHubProblems(problems, {
+        verdicts: problemVerdicts,
+        filter: effectiveFilter,
+        sort: activeProbSort,
+        allowSolveCounts: hasAnySolveStats,
+        query: probSearch,
+      }),
+    [problems, problemVerdicts, effectiveFilter, activeProbSort, hasAnySolveStats, probSearch],
+  );
+  const activeReaderProb = useMemo(
+    () => (readerProb ? problems.find((p) => p.id === readerProb.id) ?? readerProb : null),
+    [readerProb, problems],
+  );
+  const readerBroadcasts = useMemo(() => {
+    if (!canUseClarifications || !activeReaderProb) return [];
+    const target = activeReaderProb.letter.toUpperCase();
+    return clars.filter(
+      (c) => c.fromJudge && c.isBroadcast && c.problemLetter?.toUpperCase() === target,
+    );
+  }, [canUseClarifications, activeReaderProb, clars]);
   const liveContestStarted = liveStatus === "running" || liveStatus === "ended" || liveStatus === "archived";
   const liveStatementsOpen = isStaff || liveContestStarted;
+
+  // Auto-open the first visible problem when Split View is active (including after reload from localStorage).
+  const firstSplitProblem =
+    liveStatementsOpen && effectiveTab === "problems" && effectiveLayout === "split" && !activeReaderProb
+      ? (visibleProblems[0] ?? null)
+      : null;
+  useEffect(() => {
+    if (!firstSplitProblem) return;
+    const t = setTimeout(() => {
+      void openProblemReader(firstSplitProblem);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [firstSplitProblem, openProblemReader]);
 
   if (!liveStatementsOpen) {
     return (
@@ -896,8 +1249,272 @@ export function ContestHubClient({
     );
   }
 
+  const activeReaderBalloonStatus =
+    activeReaderProb && problemVerdicts[activeReaderProb.id] === "AC"
+      ? balloonStatuses[activeReaderProb.id]
+      : undefined;
+
+  const readerPanel = activeReaderProb ? (
+    <div
+      ref={readerContainerRef}
+      className="border-2 border-line bg-panel p-5 sm:p-6 space-y-4 shadow-hard"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <span
+            className="flex h-9 w-9 shrink-0 items-center justify-center border-2 border-line font-pixel text-xs text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]"
+            style={{ backgroundColor: activeReaderProb.balloonColor }}
+          >
+            {activeReaderProb.letter}
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-pixel text-sm text-title truncate">{activeReaderProb.title}</h3>
+              <SolveCountBadge
+                problem={activeReaderProb}
+                canSeeSolveCounts={canSeeSolveCounts}
+                isFrozenCounts={isFrozenCounts}
+                size="sm"
+              />
+              {activeReaderBalloonStatus && (
+                <span
+                  title={BALLOON_STATUS_META[activeReaderBalloonStatus].title}
+                  className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold ${BALLOON_STATUS_META[activeReaderBalloonStatus].cls}`}
+                >
+                  {BALLOON_STATUS_META[activeReaderBalloonStatus].label}
+                </span>
+              )}
+            </div>
+            <p className="font-mono text-xs text-ink/70">
+              Time: {(activeReaderProb.timeLimitMs / 1000).toFixed(2)}s · Memory: {activeReaderProb.memoryLimitMb} MB · Balloon: {activeReaderProb.balloonLabel}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canSubmit && (liveStatus === "running" || liveUpsolving.active) && (
+            idePolicy === "open_ide" || liveUpsolving.active || isStaff ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSubProbId(activeReaderProb.id);
+                  setConfirmResubmit(false);
+                  setTab("submit");
+                }}
+                className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110"
+              >
+                SUBMIT
+              </button>
+            ) : (
+              <a
+                href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110"
+              >
+                SUBMIT IN IDE ↗
+              </a>
+            )
+          )}
+          {canUseClarifications && canSubmit && liveStatus === "running" && (
+            <button
+              type="button"
+              onClick={() => jumpToClarificationsForProblem(activeReaderProb.id)}
+              className="inline-flex items-center border-2 border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line hover:bg-panel"
+              title={`Ask judges a question about Problem ${activeReaderProb.letter}`}
+            >
+              ❓ ASK CLAR
+            </button>
+          )}
+          {activeReaderProb.hasStatementPdf && (
+            <a
+              href={`/api/icpc/${encodeURIComponent(slug)}/problems/${activeReaderProb.id}/statement`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center border-2 border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line hover:bg-panel"
+            >
+              OPEN PDF ↗
+            </a>
+          )}
+          {effectiveLayout !== "split" && (
+            <button
+              type="button"
+              onClick={closeProblemReader}
+              className="inline-flex items-center border-2 border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line hover:bg-panel"
+            >
+              CLOSE ✕
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Problem-specific Judge Broadcast Clarifications */}
+      {readerBroadcasts.length > 0 && (
+        <div className="space-y-1.5 border-2 border-amber bg-amber/10 p-3">
+          <p className="font-mono text-[11px] font-bold uppercase text-title">
+            📢 Judge Clarifications for Problem {activeReaderProb.letter}
+          </p>
+          {readerBroadcasts.map((c) => (
+            <p key={c.id} className="font-term text-sm text-ink whitespace-pre-wrap">
+              <span className="mr-1.5 font-mono text-[11px] text-ink/60">[{c.contestTime}]</span>
+              {c.text}
+            </p>
+          ))}
+        </div>
+      )}
+
+      {readerLoading ? (
+        <p className="font-mono text-xs text-ink/70">Loading problem statement…</p>
+      ) : readerError ? (
+        <p className="font-mono text-xs text-signal">{readerError}</p>
+      ) : !activeReaderProb.hasStatementText ? (
+        <div className="border-2 border-dashed border-line/50 bg-surface p-4 font-term text-base text-ink/80 space-y-2">
+          <p>
+            {activeReaderProb.hasStatementPdf
+              ? "This problem uses a PDF statement only."
+              : "No statement has been uploaded for this problem yet."}
+          </p>
+          {activeReaderProb.hasStatementPdf && (
+            <a
+              href={`/api/icpc/${encodeURIComponent(slug)}/problems/${activeReaderProb.id}/statement`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110"
+            >
+              OPEN STATEMENT PDF ↗
+            </a>
+          )}
+        </div>
+      ) : readerData ? (
+        readerData.format === "html" && readerData.html ? (
+          <div
+            className="space-y-3 font-sans text-sm leading-relaxed"
+            dangerouslySetInnerHTML={{ __html: readerData.html }}
+          />
+        ) : (
+          <div className="space-y-4 font-sans text-sm leading-relaxed">
+            {readerData.legend && (
+              <div
+                className="space-y-2"
+                dangerouslySetInnerHTML={{
+                  __html: renderStatementLatexToHtml(readerData.legend, readerData.images),
+                }}
+              />
+            )}
+            {readerData.input && (
+              <div className="space-y-1">
+                <h4 className="font-pixel text-xs text-title uppercase">Input</h4>
+                <div
+                  className="space-y-2"
+                  dangerouslySetInnerHTML={{
+                    __html: renderStatementLatexToHtml(readerData.input, readerData.images),
+                  }}
+                />
+              </div>
+            )}
+            {readerData.output && (
+              <div className="space-y-1">
+                <h4 className="font-pixel text-xs text-title uppercase">Output</h4>
+                <div
+                  className="space-y-2"
+                  dangerouslySetInnerHTML={{
+                    __html: renderStatementLatexToHtml(readerData.output, readerData.images),
+                  }}
+                />
+              </div>
+            )}
+            {readerData.interaction && (
+              <div className="space-y-1">
+                <h4 className="font-pixel text-xs text-title uppercase">Interaction</h4>
+                <div
+                  className="space-y-2"
+                  dangerouslySetInnerHTML={{
+                    __html: renderStatementLatexToHtml(readerData.interaction, readerData.images),
+                  }}
+                />
+              </div>
+            )}
+            {readerData.scoring && (
+              <div className="space-y-1">
+                <h4 className="font-pixel text-xs text-title uppercase">Scoring</h4>
+                <div
+                  className="space-y-2"
+                  dangerouslySetInnerHTML={{
+                    __html: renderStatementLatexToHtml(readerData.scoring, readerData.images),
+                  }}
+                />
+              </div>
+            )}
+            {readerData.notes && (
+              <div className="space-y-1">
+                <h4 className="font-pixel text-xs text-title uppercase">Note</h4>
+                <div
+                  className="space-y-2"
+                  dangerouslySetInnerHTML={{
+                    __html: renderStatementLatexToHtml(readerData.notes, readerData.images),
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )
+      ) : null}
+
+      {activeReaderProb.samples && activeReaderProb.samples.length > 0 && (
+        <div className="space-y-3 border-t-2 border-line/30 pt-4">
+          <h4 className="font-pixel text-xs text-title uppercase">
+            Sample Testcases ({activeReaderProb.samples.length})
+          </h4>
+          <div className="space-y-3">
+            {activeReaderProb.samples.map((sample, idx) => (
+              <div key={sample.name || idx} className="grid gap-3 md:grid-cols-2">
+                <div className="border-2 border-line/40 bg-surface">
+                  <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
+                    <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
+                      Sample Input {idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(sample.input);
+                      }}
+                      className="font-mono text-[10px] font-bold text-acm-dark hover:underline"
+                    >
+                      COPY
+                    </button>
+                  </div>
+                  <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
+                    {sample.input || "(empty)"}
+                  </pre>
+                </div>
+                <div className="border-2 border-line/40 bg-surface">
+                  <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
+                    <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
+                      Sample Output {idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(sample.output);
+                      }}
+                      className="font-mono text-[10px] font-bold text-acm-dark hover:underline"
+                    >
+                      COPY
+                    </button>
+                  </div>
+                  <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
+                    {sample.output || "(empty)"}
+                  </pre>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  ) : null;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Live Pinned Announcements */}
       {liveAnnouncements.length > 0 && (
         <div className="space-y-2">
@@ -930,9 +1547,10 @@ export function ContestHubClient({
           {toasts.map((t) => {
             const dur = hubToastDurationMs(t);
             const isClar = t.kind === "clar";
+            const canOpenClarToast = isClar && canUseClarifications;
             const openClarsFromToast = () => {
               setUnreadClars(0);
-              setTab("clarifications");
+              if (canUseClarifications) setTab("clarifications");
               dismissToast(t.id);
             };
             const badgeCls =
@@ -947,10 +1565,10 @@ export function ContestHubClient({
               <div
                 key={t.id}
                 role={t.kind === "ac" ? "status" : "alert"}
-                tabIndex={isClar ? 0 : undefined}
-                onClick={isClar ? openClarsFromToast : undefined}
+                tabIndex={canOpenClarToast ? 0 : undefined}
+                onClick={canOpenClarToast ? openClarsFromToast : undefined}
                 onKeyDown={
-                  isClar
+                  canOpenClarToast
                     ? (e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
@@ -967,9 +1585,11 @@ export function ContestHubClient({
                 className={`icpc-toast-in pointer-events-auto relative overflow-hidden border-2 border-l-[6px] bg-console px-3.5 py-3 text-paper shadow-hard ${
                   t.kind === "ac"
                     ? "border-phosphor"
-                    : isClar
+                    : canOpenClarToast
                       ? "border-amber cursor-pointer hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-amber"
-                      : "border-signal"
+                      : isClar
+                        ? "border-amber"
+                        : "border-signal"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -998,9 +1618,9 @@ export function ContestHubClient({
                   </button>
                 </div>
                 <p className="mt-1.5 font-mono text-xs text-paper/90 leading-snug">{t.body}</p>
-                {isClar && (
+                {canOpenClarToast && (
                   <p className="mt-1.5 font-mono text-[10px] font-semibold text-amber">
-                    {tab === "clarifications"
+                    {effectiveTab === "clarifications"
                       ? "Stays until dismissed"
                       : "Click to open clarifications · stays until dismissed"}
                   </p>
@@ -1079,21 +1699,19 @@ export function ContestHubClient({
       )}
 
       {/* Tabs + Synced Clock & Alert Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/40 pb-2">
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b-2 border-line/40 pb-2">
+        <div className="flex flex-wrap gap-1.5">
           {(
             [
               ["problems", `Problems (${problems.length})`],
               ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
-              ...(isStaff || contestantAccess.allowScoreboard
+              ...(canSeeSolveCounts
                 ? ([["scoreboard", liveFrozen ? "Scoreboard (Frozen)" : "Scoreboard"]] as const)
                 : []),
-              ...(isStaff || contestantAccess.allowClarifications
+              ...(canUseClarifications
                 ? ([["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : `Clarifications (${clarThreads.length})`]] as const)
                 : []),
-              ...(canSubmit &&
-              (liveStatus === "running" || liveUpsolving.active) &&
-              (idePolicy === "open_ide" || liveUpsolving.active || isStaff)
+              ...(canShowSubmitTab
                 ? ([["submit", liveUpsolving.active ? "Submit Code (Upsolving)" : "Submit Code"]] as const)
                 : []),
             ] as const
@@ -1105,12 +1723,12 @@ export function ContestHubClient({
                 if (id === "clarifications") setUnreadClars(0);
                 setTab(id);
               }}
-              className={`border-2 px-4 py-2 font-term text-base font-semibold ${
-                tab === id
+              className={`border-2 px-3.5 py-1.5 font-term text-sm sm:text-base font-semibold ${
+                effectiveTab === id
                   ? "border-line bg-acm text-white shadow-hard"
                   : id === "clarifications" && unreadClars > 0
                     ? "border-amber bg-amber/20 text-ink animate-pulse"
-                    : "border-line/40 bg-panel"
+                    : "border-line/40 bg-panel hover:border-line"
               }`}
             >
               {label}
@@ -1128,8 +1746,8 @@ export function ContestHubClient({
               onEnded={() => {
                 setLiveStatus("ended");
                 kickStatePollRef.current?.(0);
-                if (tab === "submit" && !liveUpsolving.active) {
-                  setTab(isStaff || contestantAccess.allowScoreboard ? "scoreboard" : "problems");
+                if (effectiveTab === "submit" && !liveUpsolving.active) {
+                  setTab(canSeeSolveCounts ? "scoreboard" : "problems");
                 }
               }}
             />
@@ -1182,7 +1800,7 @@ export function ContestHubClient({
         </div>
       </div>
 
-      {tab === "submissions" && (
+      {effectiveTab === "submissions" && (
         <div className="border-2 border-line bg-panel p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-pixel text-sm text-title">MY SUBMISSIONS</h2>
@@ -1279,345 +1897,530 @@ export function ContestHubClient({
         </div>
       )}
 
-      {tab === "problems" && (
+      {effectiveTab === "problems" && (
         problems.length === 0 ? (
           <div className="border-2 border-line bg-panel p-8 text-center font-term text-base text-ink/70">
             No problems have been published for this contest yet.
           </div>
         ) : (
-          <div className="space-y-4">
-            <div className="grid gap-4 md:grid-cols-2">
-              {problems.map((p) => {
-                const status = problemVerdicts[p.id];
-                const cardCls =
-                  status === "AC"
-                    ? "border-emerald-500/80 bg-emerald-500/10"
-                    : status === "PENDING"
-                      ? "border-violet-500/80 bg-violet-500/10"
-                      : status === "ATTEMPTED"
-                        ? "border-rose-500/70 bg-rose-500/10"
-                        : "border-line bg-panel";
-                return (
-                  <div key={p.id} className={`border-2 p-5 flex items-center justify-between gap-4 transition-colors ${cardCls}`}>
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span
-                        className={`relative flex h-10 w-10 shrink-0 items-center justify-center border-2 font-pixel text-sm text-white ${
-                          status === "AC"
-                            ? "border-emerald-600 ring-2 ring-emerald-500/50"
-                            : status === "PENDING"
-                              ? "border-violet-500 ring-2 ring-violet-500/50"
-                              : status === "ATTEMPTED"
-                                ? "border-rose-500 ring-2 ring-rose-500/40"
-                                : "border-line"
-                        }`}
-                        style={{ backgroundColor: p.balloonColor }}
-                      >
-                        {p.letter}
-                        {status === "AC" && (
-                          <span
-                            aria-label="Accepted"
-                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-emerald-600 font-mono text-[10px] font-bold text-white"
-                          >
-                            ✓
-                          </span>
-                        )}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="font-pixel text-sm text-title truncate">{p.title}</h2>
-                          {status === "AC" && (
-                            <span className="border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-200">
-                              ✓ ACCEPTED
-                            </span>
-                          )}
-                          {status === "PENDING" && (
-                            <span className="border border-violet-500/70 bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-800 dark:text-violet-200">
-                              ⟳ JUDGING
-                            </span>
-                          )}
-                          {status === "ATTEMPTED" && (
-                            <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:text-rose-200">
-                              ✕ ATTEMPTED
-                            </span>
-                          )}
-                        </div>
-                        <p className="font-term text-sm text-ink/70">
-                          {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.sampleCount} sample(s)
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-                      {canSubmit && (liveStatus === "running" || liveUpsolving.active) && (
-                        idePolicy === "open_ide" || liveUpsolving.active || isStaff ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSubProbId(p.id);
-                              setConfirmResubmit(false);
-                              setTab("submit");
-                            }}
-                            className="btn btn-primary text-xs whitespace-nowrap"
-                          >
-                            SUBMIT
-                          </button>
-                        ) : (
-                          <a
-                            href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="btn btn-primary text-xs whitespace-nowrap"
-                          >
-                            SUBMIT IN IDE ↗
-                          </a>
-                        )
-                      )}
-                      {p.hasStatementText && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const reqSeq = ++readerSeqRef.current;
-                            setReaderProb(p);
-                            setReaderData(null);
-                            setReaderError(null);
-                            setReaderLoading(true);
-                            try {
-                              const res = await fetch(
-                                `/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement?format=json`,
-                              );
-                              const data = (await res.json().catch(() => null)) as
-                                | { ok: true; statement: IcpcProblemStatement }
-                                | { ok: false; error?: string }
-                                | null;
-                              if (reqSeq !== readerSeqRef.current) return;
-                              if (res.ok && data?.ok) setReaderData(data.statement);
-                              else setReaderError((data && !data.ok && data.error) || "Could not load statement.");
-                            } catch {
-                              if (reqSeq !== readerSeqRef.current) return;
-                              setReaderError("Network error loading statement.");
-                            } finally {
-                              if (reqSeq === readerSeqRef.current) setReaderLoading(false);
-                            }
-                          }}
-                          className="btn btn-ghost text-xs whitespace-nowrap"
-                        >
-                          READ
-                        </button>
-                      )}
-                      {p.hasStatementPdf && (
-                        <a
-                          href={`/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="btn btn-ghost text-xs whitespace-nowrap"
-                        >
-                          PDF ↗
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {readerProb && (
-              <div className="border-2 border-line bg-panel p-6 space-y-4 shadow-hard">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-3">
-                  <div className="flex items-center gap-3">
+          <div className="space-y-3.5">
+              {/* Problems Toolbar: Progress, Filters, Sort, and Layout Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-2 border-line/40 bg-panel px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                      problemCounts.solved > 0
+                        ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                        : "border-line/40 bg-surface text-ink/80"
+                    }`}
+                  >
+                    Solved {problemCounts.solved}/{problemCounts.total}
+                  </span>
+                  {isFrozenCounts && hasAnySolveStats && (
                     <span
-                      className="flex h-8 w-8 items-center justify-center border-2 border-line font-pixel text-xs text-white"
-                      style={{ backgroundColor: readerProb.balloonColor }}
+                      title="Scoreboard is frozen — solve counts exclude blind-hour solves and sort strictly by pre-freeze standings."
+                      className="border border-sky-500/70 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:text-sky-200"
                     >
-                      {readerProb.letter}
+                      ❄ Frozen counts
                     </span>
-                    <div>
-                      <h3 className="font-pixel text-sm text-title">{readerProb.title}</h3>
-                      <p className="font-mono text-xs text-ink/70">
-                        Time: {(readerProb.timeLimitMs / 1000).toFixed(2)}s · Memory: {readerProb.memoryLimitMb} MB
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {canSubmit && (liveStatus === "running" || liveUpsolving.active) && (
-                      idePolicy === "open_ide" || liveUpsolving.active || isStaff ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSubProbId(readerProb.id);
-                            setConfirmResubmit(false);
-                            setTab("submit");
-                          }}
-                          className="btn btn-primary text-xs"
-                        >
-                          SUBMIT
-                        </button>
-                      ) : (
-                        <a
-                          href={`/api/ide/launch?icpc=${encodeURIComponent(slug)}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="btn btn-primary text-xs"
-                        >
-                          SUBMIT IN IDE ↗
-                        </a>
-                      )
-                    )}
-                    {readerProb.hasStatementPdf && (
-                      <a
-                        href={`/api/icpc/${encodeURIComponent(slug)}/problems/${readerProb.id}/statement`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-ghost text-xs"
-                      >
-                        OPEN PDF ↗
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setReaderProb(null)}
-                      className="btn btn-ghost text-xs"
+                  )}
+                  {liveFrozen && isStaff && hasAnySolveStats && (
+                    <span
+                      title="Staff preview shows live (unfrozen) solve counts while contestants see frozen counts."
+                      className="border border-amber-500/70 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:text-amber-200"
                     >
-                      CLOSE ✕
-                    </button>
+                      Live counts (staff)
+                    </span>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1 pl-1" role="group" aria-label="Filter problems">
+                    {(
+                      [
+                        ["all", `All (${problemCounts.total})`],
+                        ["unsolved", `Unsolved (${problemCounts.unsolved})`],
+                        ...(problemCounts.attempted > 0
+                          ? ([["attempted", `Attempted (${problemCounts.attempted})`]] as const)
+                          : []),
+                        ...(problemCounts.solved > 0
+                          ? ([["solved", `Solved (${problemCounts.solved})`]] as const)
+                          : []),
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={effectiveFilter === id}
+                        onClick={() => setProbFilter(id)}
+                        className={`border px-2 py-0.5 font-mono text-[11px] font-bold transition-colors ${
+                          effectiveFilter === id
+                            ? "border-line bg-acm text-white"
+                            : "border-line/35 bg-surface text-ink/80 hover:border-line hover:text-ink"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                {readerLoading ? (
-                  <p className="font-mono text-xs text-ink/70">Loading problem statement…</p>
-                ) : readerError ? (
-                  <p className="font-mono text-xs text-signal">{readerError}</p>
-                ) : readerData ? (
-                  readerData.format === "html" && readerData.html ? (
-                    <div
-                      className="space-y-3 font-sans text-sm leading-relaxed"
-                      dangerouslySetInnerHTML={{ __html: readerData.html }}
+                <div className="flex flex-wrap items-center gap-2">
+                  {problems.length >= 8 && (
+                    <input
+                      type="search"
+                      value={probSearch}
+                      onChange={(e) => setProbSearch(e.target.value)}
+                      placeholder="Filter A, title…"
+                      aria-label="Filter problems by letter or title"
+                      className="w-36 border-2 border-line/50 bg-surface px-2 py-1 font-mono text-xs text-ink outline-none focus:border-acm"
                     />
-                  ) : (
-                    <div className="space-y-4 font-sans text-sm leading-relaxed">
-                      {readerData.legend && (
-                        <div
-                          className="space-y-2"
-                          dangerouslySetInnerHTML={{
-                            __html: renderStatementLatexToHtml(readerData.legend, readerData.images),
-                          }}
-                        />
-                      )}
-                      {readerData.input && (
-                        <div className="space-y-1">
-                          <h4 className="font-pixel text-xs text-title uppercase">Input</h4>
-                          <div
-                            className="space-y-2"
-                            dangerouslySetInnerHTML={{
-                              __html: renderStatementLatexToHtml(readerData.input, readerData.images),
-                            }}
-                          />
-                        </div>
-                      )}
-                      {readerData.output && (
-                        <div className="space-y-1">
-                          <h4 className="font-pixel text-xs text-title uppercase">Output</h4>
-                          <div
-                            className="space-y-2"
-                            dangerouslySetInnerHTML={{
-                              __html: renderStatementLatexToHtml(readerData.output, readerData.images),
-                            }}
-                          />
-                        </div>
-                      )}
-                      {readerData.interaction && (
-                        <div className="space-y-1">
-                          <h4 className="font-pixel text-xs text-title uppercase">Interaction</h4>
-                          <div
-                            className="space-y-2"
-                            dangerouslySetInnerHTML={{
-                              __html: renderStatementLatexToHtml(readerData.interaction, readerData.images),
-                            }}
-                          />
-                        </div>
-                      )}
-                      {readerData.scoring && (
-                        <div className="space-y-1">
-                          <h4 className="font-pixel text-xs text-title uppercase">Scoring</h4>
-                          <div
-                            className="space-y-2"
-                            dangerouslySetInnerHTML={{
-                              __html: renderStatementLatexToHtml(readerData.scoring, readerData.images),
-                            }}
-                          />
-                        </div>
-                      )}
-                      {readerData.notes && (
-                        <div className="space-y-1">
-                          <h4 className="font-pixel text-xs text-title uppercase">Note</h4>
-                          <div
-                            className="space-y-2"
-                            dangerouslySetInnerHTML={{
-                              __html: renderStatementLatexToHtml(readerData.notes, readerData.images),
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )
-                ) : null}
+                  )}
 
-                {readerProb.samples && readerProb.samples.length > 0 && (
-                  <div className="space-y-3 border-t-2 border-line/30 pt-4">
-                    <h4 className="font-pixel text-xs text-title uppercase">
-                      Sample Testcases ({readerProb.samples.length})
-                    </h4>
-                    <div className="space-y-3">
-                      {readerProb.samples.map((sample, idx) => (
-                        <div key={sample.name || idx} className="grid gap-3 md:grid-cols-2">
-                          <div className="border-2 border-line/40 bg-surface">
-                            <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
-                              <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
-                                Sample Input {idx + 1}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void navigator.clipboard?.writeText(sample.input);
-                                }}
-                                className="font-mono text-[10px] font-bold text-acm-dark hover:underline"
-                              >
-                                COPY
-                              </button>
+                  <label className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-ink/70">
+                    <span className="uppercase">Sort</span>
+                    <select
+                      aria-label="Sort problems"
+                      value={activeProbSort}
+                      onChange={(e) => setSortPreference(parseProblemSort(e.target.value))}
+                      className="border-2 border-line/60 bg-surface px-2 py-1 font-mono text-xs font-bold text-ink outline-none focus:border-acm"
+                    >
+                      <option value="letter">Letter (A–Z)</option>
+                      {hasAnySolveStats && (
+                        <>
+                          <option value="solves_desc">
+                            {isFrozenCounts ? "Most Solved (Frozen ↓)" : "Most Solved (↓)"}
+                          </option>
+                          <option value="solves_asc">
+                            {isFrozenCounts ? "Least Solved (Frozen ↑)" : "Least Solved (↑)"}
+                          </option>
+                        </>
+                      )}
+                      <option value="unsolved_first">Unsolved First</option>
+                    </select>
+                  </label>
+
+                  <div
+                    className="inline-flex border-2 border-line bg-surface"
+                    role="group"
+                    aria-label="Problem list layout"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={effectiveLayout === "vertical"}
+                      onClick={() => setLayoutPreference("vertical")}
+                      title="Vertical list view"
+                      className={`px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
+                        effectiveLayout === "vertical" ? "bg-acm text-white" : "text-ink/80 hover:bg-panel"
+                      }`}
+                    >
+                      ☰ List
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={effectiveLayout === "cards"}
+                      onClick={() => setLayoutPreference("cards")}
+                      title="Horizontal card grid view"
+                      className={`border-l-2 border-line px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
+                        effectiveLayout === "cards" ? "bg-acm text-white" : "text-ink/80 hover:bg-panel"
+                      }`}
+                    >
+                      ⊞ Cards
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={effectiveLayout === "split"}
+                      onClick={() => {
+                        setLayoutPreference("split");
+                        if (!activeReaderProb && visibleProblems[0]) {
+                          void openProblemReader(visibleProblems[0]);
+                        }
+                      }}
+                      title="Split view: vertical list + side-by-side statement reader"
+                      className={`hidden lg:inline-flex border-l-2 border-line px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
+                        effectiveLayout === "split" ? "bg-acm text-white" : "text-ink/80 hover:bg-panel"
+                      }`}
+                    >
+                      ◫ Split
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {visibleProblems.length === 0 ? (
+                <div className="border-2 border-line/50 bg-panel p-6 text-center space-y-2">
+                  <p className="font-term text-base text-ink/75">No problems match the current filter.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProbFilter("all");
+                      setProbSearch("");
+                    }}
+                    className="btn btn-ghost text-xs"
+                  >
+                    RESET FILTERS
+                  </button>
+                </div>
+              ) : effectiveLayout === "split" ? (
+                <div className="grid gap-4 lg:grid-cols-[340px_minmax(0,1fr)] items-start">
+                  {/* Left compact sticky vertical rail */}
+                  <div className="border-2 border-line bg-panel divide-y divide-line/25 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
+                    {visibleProblems.map((p) => {
+                      const status = problemVerdicts[p.id];
+                      const isSelected = activeReaderProb?.id === p.id;
+                      const clarCount = canUseClarifications
+                        ? (clarBroadcastCounts[p.letter.toUpperCase()] ?? 0)
+                        : 0;
+                      const rowTone = isSelected
+                        ? "bg-acm/15 border-l-4 border-l-acm"
+                        : status === "AC"
+                          ? "border-l-4 border-l-transparent bg-emerald-500/10 hover:bg-emerald-500/15"
+                          : status === "PENDING"
+                            ? "border-l-4 border-l-transparent bg-violet-500/10 hover:bg-violet-500/15"
+                            : status === "ATTEMPTED"
+                              ? "border-l-4 border-l-transparent bg-rose-500/10 hover:bg-rose-500/15"
+                              : "border-l-4 border-l-transparent hover:bg-surface";
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => void openProblemReader(p)}
+                          className={`w-full px-3 py-2.5 text-left flex items-center justify-between gap-2.5 transition-colors ${rowTone}`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className={`relative flex h-8 w-8 shrink-0 items-center justify-center border-2 font-pixel text-xs text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] ${
+                                status === "AC"
+                                  ? "border-emerald-600"
+                                  : status === "PENDING"
+                                    ? "border-violet-500"
+                                    : status === "ATTEMPTED"
+                                      ? "border-rose-500"
+                                      : "border-line"
+                              }`}
+                              style={{ backgroundColor: p.balloonColor }}
+                            >
+                              {p.letter}
+                              {status === "AC" && (
+                                <span
+                                  aria-label="Accepted"
+                                  className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-white bg-emerald-600 font-mono text-[9px] font-bold text-white"
+                                >
+                                  ✓
+                                </span>
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="font-term text-base font-bold text-title truncate leading-tight">
+                                {p.title}
+                              </p>
+                              <p className="font-mono text-[10px] text-ink/65">
+                                {(p.timeLimitMs / 1000).toFixed(1)}s · {p.memoryLimitMb} MB
+                                {clarCount > 0 ? ` · 📢 ${clarCount}` : ""}
+                              </p>
                             </div>
-                            <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
-                              {sample.input || "(empty)"}
-                            </pre>
                           </div>
-                          <div className="border-2 border-line/40 bg-surface">
-                            <div className="flex items-center justify-between border-b border-line/30 px-2.5 py-1">
-                              <span className="font-mono text-[11px] font-bold uppercase text-ink/70">
-                                Sample Output {idx + 1}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void navigator.clipboard?.writeText(sample.output);
-                                }}
-                                className="font-mono text-[10px] font-bold text-acm-dark hover:underline"
+                          <SolveCountBadge
+                            problem={p}
+                            canSeeSolveCounts={canSeeSolveCounts}
+                            isFrozenCounts={isFrozenCounts}
+                            size="sm"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right side-by-side statement reader */}
+                  <div>
+                    {readerPanel ?? (
+                      <div className="border-2 border-line/50 bg-panel p-8 text-center font-term text-base text-ink/70">
+                        Select a problem from the list on the left to read its statement and samples.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : effectiveLayout === "vertical" ? (
+                /* Vertical List View (Default) */
+                <div className="border-2 border-line bg-panel divide-y-2 divide-line/20">
+                  {visibleProblems.map((p) => {
+                    const status = problemVerdicts[p.id];
+                    const bStatus = status === "AC" ? balloonStatuses[p.id] : undefined;
+                    const clarCount = canUseClarifications
+                      ? (clarBroadcastCounts[p.letter.toUpperCase()] ?? 0)
+                      : 0;
+                    const canOpenReader = Boolean(p.hasStatementText || p.sampleCount > 0);
+                    const rowCls =
+                      status === "AC"
+                        ? "bg-emerald-500/10 hover:bg-emerald-500/15"
+                        : status === "PENDING"
+                          ? "bg-violet-500/10 hover:bg-violet-500/15"
+                          : status === "ATTEMPTED"
+                            ? "bg-rose-500/10 hover:bg-rose-500/15"
+                            : "bg-panel hover:bg-surface/70";
+                    return (
+                      <div
+                        key={p.id}
+                        className={`px-4 py-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between transition-colors ${rowCls}`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (canOpenReader) void openProblemReader(p, { scrollIntoView: true });
+                            }}
+                            disabled={!canOpenReader}
+                            className={`relative flex h-9 w-9 shrink-0 items-center justify-center border-2 font-pixel text-xs text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] ${
+                              status === "AC"
+                                ? "border-emerald-600 ring-2 ring-emerald-500/40"
+                                : status === "PENDING"
+                                  ? "border-violet-500 ring-2 ring-violet-500/40"
+                                  : status === "ATTEMPTED"
+                                    ? "border-rose-500 ring-2 ring-rose-500/35"
+                                    : "border-line"
+                            } ${canOpenReader ? "cursor-pointer hover:brightness-110" : "cursor-default"}`}
+                            style={{ backgroundColor: p.balloonColor }}
+                            title={`Problem ${p.letter} · ${p.balloonLabel} balloon`}
+                          >
+                            {p.letter}
+                            {status === "AC" && (
+                              <span
+                                aria-label="Accepted"
+                                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-emerald-600 font-mono text-[10px] font-bold text-white"
                               >
-                                COPY
-                              </button>
+                                ✓
+                              </span>
+                            )}
+                          </button>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {canOpenReader ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void openProblemReader(p, { scrollIntoView: true })}
+                                  className="text-left font-pixel text-xs sm:text-sm text-title hover:text-acm hover:underline truncate"
+                                >
+                                  {p.title}
+                                </button>
+                              ) : (
+                                <h2 className="font-pixel text-xs sm:text-sm text-title truncate">{p.title}</h2>
+                              )}
+                              {status === "AC" && (
+                                <span className="border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-200">
+                                  ✓ AC
+                                </span>
+                              )}
+                              {status === "PENDING" && (
+                                <span className="border border-violet-500/70 bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-800 dark:text-violet-200">
+                                  ⟳ JUDGING
+                                </span>
+                              )}
+                              {status === "ATTEMPTED" && (
+                                <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:text-rose-200">
+                                  ✕ ATTEMPTED
+                                </span>
+                              )}
+                              {bStatus && (
+                                <span
+                                  title={BALLOON_STATUS_META[bStatus].title}
+                                  className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold ${BALLOON_STATUS_META[bStatus].cls}`}
+                                >
+                                  {BALLOON_STATUS_META[bStatus].label}
+                                </span>
+                              )}
+                              {clarCount > 0 && canUseClarifications && (
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToClarificationsForProblem(p.id)}
+                                  title={`${clarCount} judge broadcast clarification${clarCount === 1 ? "" : "s"} for Problem ${p.letter}`}
+                                  className="border border-amber-500/80 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-500/25"
+                                >
+                                  📢 {clarCount}
+                                </button>
+                              )}
                             </div>
-                            <pre className="max-h-60 overflow-auto p-2.5 font-mono text-xs text-ink whitespace-pre-wrap break-words">
-                              {sample.output || "(empty)"}
-                            </pre>
+                            <p className="font-mono text-[11px] text-ink/65">
+                              {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.sampleCount} sample
+                              {p.sampleCount === 1 ? "" : "s"}
+                            </p>
                           </div>
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+
+                        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                          <SolveCountBadge
+                            problem={p}
+                            canSeeSolveCounts={canSeeSolveCounts}
+                            isFrozenCounts={isFrozenCounts}
+                            size="md"
+                          />
+                          <ProblemActionButtons
+                            problem={p}
+                            slug={slug}
+                            canSubmit={canSubmit}
+                            liveStatus={liveStatus}
+                            upsolvingActive={liveUpsolving.active}
+                            idePolicy={idePolicy}
+                            isStaff={isStaff}
+                            isActiveReader={activeReaderProb?.id === p.id}
+                            compact
+                            onOpenSubmit={(problemId) => {
+                              setSubProbId(problemId);
+                              setConfirmResubmit(false);
+                              setTab("submit");
+                            }}
+                            onOpenReader={(prob) => void openProblemReader(prob, { scrollIntoView: true })}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                /* Horizontal Cards Grid View */
+                <div className="grid gap-3.5 md:grid-cols-2">
+                  {visibleProblems.map((p) => {
+                    const status = problemVerdicts[p.id];
+                    const bStatus = status === "AC" ? balloonStatuses[p.id] : undefined;
+                    const clarCount = canUseClarifications
+                      ? (clarBroadcastCounts[p.letter.toUpperCase()] ?? 0)
+                      : 0;
+                    const canOpenReader = Boolean(p.hasStatementText || p.sampleCount > 0);
+                    const cardCls =
+                      status === "AC"
+                        ? "border-emerald-500/80 bg-emerald-500/10"
+                        : status === "PENDING"
+                          ? "border-violet-500/80 bg-violet-500/10"
+                          : status === "ATTEMPTED"
+                            ? "border-rose-500/70 bg-rose-500/10"
+                            : "border-line bg-panel";
+                    return (
+                      <div
+                        key={p.id}
+                        className={`border-2 p-4 flex flex-col justify-between gap-3 transition-colors ${cardCls}`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (canOpenReader) void openProblemReader(p, { scrollIntoView: true });
+                              }}
+                              disabled={!canOpenReader}
+                              title={`Problem ${p.letter} · ${p.balloonLabel} balloon`}
+                              className={`relative flex h-10 w-10 shrink-0 items-center justify-center border-2 font-pixel text-sm text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] ${
+                                status === "AC"
+                                  ? "border-emerald-600 ring-2 ring-emerald-500/50"
+                                  : status === "PENDING"
+                                    ? "border-violet-500 ring-2 ring-violet-500/50"
+                                    : status === "ATTEMPTED"
+                                      ? "border-rose-500 ring-2 ring-rose-500/40"
+                                      : "border-line"
+                              } ${canOpenReader ? "cursor-pointer hover:brightness-110" : "cursor-default"}`}
+                              style={{ backgroundColor: p.balloonColor }}
+                            >
+                              {p.letter}
+                              {status === "AC" && (
+                                <span
+                                  aria-label="Accepted"
+                                  className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-emerald-600 font-mono text-[10px] font-bold text-white"
+                                >
+                                  ✓
+                                </span>
+                              )}
+                            </button>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {canOpenReader ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void openProblemReader(p, { scrollIntoView: true })}
+                                    className="text-left font-pixel text-sm text-title hover:text-acm hover:underline truncate"
+                                  >
+                                    {p.title}
+                                  </button>
+                                ) : (
+                                  <h2 className="font-pixel text-sm text-title truncate">{p.title}</h2>
+                                )}
+                                {status === "AC" && (
+                                  <span className="border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-200">
+                                    ✓ AC
+                                  </span>
+                                )}
+                                {status === "PENDING" && (
+                                  <span className="border border-violet-500/70 bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-800 dark:text-violet-200">
+                                    ⟳ JUDGING
+                                  </span>
+                                )}
+                                {status === "ATTEMPTED" && (
+                                  <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:text-rose-200">
+                                    ✕ ATTEMPTED
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-mono text-xs text-ink/70">
+                                {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.sampleCount} sample
+                                {p.sampleCount === 1 ? "" : "s"}
+                              </p>
+                            </div>
+                          </div>
+                          <SolveCountBadge
+                            problem={p}
+                            canSeeSolveCounts={canSeeSolveCounts}
+                            isFrozenCounts={isFrozenCounts}
+                            size="sm"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/20 pt-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {bStatus && (
+                              <span
+                                title={BALLOON_STATUS_META[bStatus].title}
+                                className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold ${BALLOON_STATUS_META[bStatus].cls}`}
+                              >
+                                {BALLOON_STATUS_META[bStatus].label}
+                              </span>
+                            )}
+                            {clarCount > 0 && canUseClarifications && (
+                              <button
+                                type="button"
+                                onClick={() => jumpToClarificationsForProblem(p.id)}
+                                className="border border-amber-500/80 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-500/25"
+                              >
+                                📢 {clarCount} clar{clarCount === 1 ? "" : "s"}
+                              </button>
+                            )}
+                          </div>
+                          <ProblemActionButtons
+                            problem={p}
+                            slug={slug}
+                            canSubmit={canSubmit}
+                            liveStatus={liveStatus}
+                            upsolvingActive={liveUpsolving.active}
+                            idePolicy={idePolicy}
+                            isStaff={isStaff}
+                            isActiveReader={activeReaderProb?.id === p.id}
+                            compact={false}
+                            onOpenSubmit={(problemId) => {
+                              setSubProbId(problemId);
+                              setConfirmResubmit(false);
+                              setTab("submit");
+                            }}
+                            onOpenReader={(prob) => void openProblemReader(prob, { scrollIntoView: true })}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Statement Reader below list/cards (in Split view it lives in the right column) */}
+              {effectiveLayout !== "split" && readerPanel}
           </div>
         )
       )}
 
-      {tab === "scoreboard" && (() => {
+      {effectiveTab === "scoreboard" && canSeeSolveCounts && (() => {
         const isBoardFrozen = Boolean(board?.isFrozen || liveFrozen);
         return (
           <IcpcScoreboardTable
@@ -1631,7 +2434,7 @@ export function ContestHubClient({
         );
       })()}
 
-      {tab === "clarifications" && (
+      {effectiveTab === "clarifications" && canUseClarifications && (
         <div className="border-2 border-line bg-panel p-5 space-y-4">
           {clarError && <p className="font-mono text-xs text-signal">{clarError}</p>}
           {canSubmit && liveStatus === "running" && (
@@ -1730,10 +2533,8 @@ export function ContestHubClient({
         </div>
       )}
 
-      {tab === "submit" &&
-        canSubmit &&
-        (liveStatus === "running" || liveUpsolving.active) &&
-        (idePolicy === "open_ide" || liveUpsolving.active || isStaff) &&
+      {effectiveTab === "submit" &&
+        canShowSubmitTab &&
         (() => {
         const activeProb = problems.find((p) => p.id === effectiveSubProbId) ?? problems[0] ?? null;
         const lineCount = subCode ? subCode.split(/\r?\n/).length : 0;
