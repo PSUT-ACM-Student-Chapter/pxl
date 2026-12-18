@@ -12,6 +12,7 @@ import {
   mergeFormedTeamsIntoResponses,
   type FormedTeamInput,
 } from "./form-teams-projection";
+import { normalizeStudentId } from "./icpc-rules";
 import { sanitizeReplyToEmail } from "./notify-rules";
 
 // Pure logic for form attendance confirmation:
@@ -52,11 +53,18 @@ export function attendanceStatusBadge(
 /** Attendance links stay valid for 60 days so students can revisit and change their answer before/during an event. */
 export const ATTENDANCE_TOKEN_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 
+/** Student-ID lookup tokens stay valid for 30 minutes and never carry email/name PII. */
+export const STUDENT_ID_ATTENDANCE_TOKEN_TTL_MS = 30 * 60 * 1000;
+
+export type AttendanceTokenMode = "full" | "student_id";
+
 export type AttendanceTokenPayload = {
   formId: string;
   responseId: string;
   email: string;
   name: string | null;
+  mode?: AttendanceTokenMode;
+  studentId?: string | null;
 };
 
 type EncodedAttendanceToken = {
@@ -64,22 +72,35 @@ type EncodedAttendanceToken = {
   r: string;
   e: string;
   n?: string;
+  m?: "s";
+  s?: string;
   x: number;
 };
 
 /** Create a signed URL-safe token encoding `(formId, responseId, email, optional name, expiry)`. */
 export function makeAttendanceToken(
-  input: { formId: string; responseId: string; email: string; name?: string | null },
+  input: {
+    formId: string;
+    responseId: string;
+    email: string;
+    name?: string | null;
+    mode?: AttendanceTokenMode;
+    studentId?: string | null;
+  },
   nowMs = Date.now(),
 ): string {
-  const cleanEmail = input.email.trim().toLowerCase();
-  const cleanName = input.name?.trim().slice(0, 80) || undefined;
+  const isStudentIdMode = input.mode === "student_id";
+  const cleanEmail = isStudentIdMode ? "" : input.email.trim().toLowerCase();
+  const cleanName = isStudentIdMode ? undefined : input.name?.trim().slice(0, 80) || undefined;
+  const cleanSid = isStudentIdMode ? input.studentId?.trim() || undefined : undefined;
+  const ttlMs = isStudentIdMode ? STUDENT_ID_ATTENDANCE_TOKEN_TTL_MS : ATTENDANCE_TOKEN_TTL_MS;
   const payload: EncodedAttendanceToken = {
     f: input.formId,
     r: input.responseId,
     e: cleanEmail,
     ...(cleanName ? { n: cleanName } : {}),
-    x: Math.floor((nowMs + ATTENDANCE_TOKEN_TTL_MS) / 1000),
+    ...(isStudentIdMode ? { m: "s", ...(cleanSid ? { s: cleanSid } : {}) } : {}),
+    x: Math.floor((nowMs + ttlMs) / 1000),
   };
   const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = hmac(`form-att:v1:${body}`);
@@ -103,14 +124,25 @@ export function verifyAttendanceToken(token: string, nowMs = Date.now()): Attend
       !parsed.f ||
       typeof parsed.r !== "string" ||
       !parsed.r ||
-      typeof parsed.e !== "string" ||
-      !parsed.e ||
       typeof parsed.x !== "number" ||
       !Number.isFinite(parsed.x)
     ) {
       return null;
     }
     if (parsed.x * 1000 <= nowMs) return null;
+    if (parsed.m === "s") {
+      if (typeof parsed.s !== "string" || !parsed.s.trim()) return null;
+      return {
+        formId: parsed.f,
+        responseId: parsed.r,
+        email: "",
+        name: null,
+        mode: "student_id",
+        studentId: parsed.s.trim(),
+      };
+    }
+    if (parsed.m !== undefined) return null;
+    if (typeof parsed.e !== "string" || !parsed.e) return null;
     return {
       formId: parsed.f,
       responseId: parsed.r,
@@ -126,6 +158,26 @@ export function verifyAttendanceToken(token: string, nowMs = Date.now()): Attend
 export function attendanceActionUrl(slug: string, token: string, choice?: AttendanceDecision): string {
   const base = `/forms/${encodeURIComponent(slug)}/attendance?token=${encodeURIComponent(token)}`;
   return choice ? `${base}&choice=${choice}` : base;
+}
+
+/** Build the public shareable self-service attendance URL for a form (no personal token). */
+export function attendanceShareUrl(slug: string): string {
+  return `/forms/${encodeURIComponent(slug)}/attendance`;
+}
+
+/**
+ * Guardrail for unverified Student-ID lookup mode:
+ * - Confirming attendance is always allowed.
+ * - On team registrations, "Only I can't attend" (member scope) is allowed.
+ * - Cancelling a whole team or solo registration requires Arena sign-in or the personal email link.
+ */
+export function canStudentIdModeSubmit(
+  decision: AttendanceDecision,
+  isTeam: boolean,
+  declineScope: AttendanceDeclineScope | null,
+): boolean {
+  if (decision === "confirmed") return true;
+  return isTeam && declineScope === "member";
 }
 
 export type AttendanceRecipientSource = "form" | "account" | "student_id" | "team";
@@ -566,4 +618,165 @@ export function computeAttendanceStats(
     }
   }
   return stats;
+}
+
+function findCanonicalEntry<T extends RawAttendanceResponseRow>(
+  schema: FormSchema,
+  entries: ReadonlyArray<CanonicalAttendanceEntry<T>>,
+  criteria: {
+    studentId?: string | null;
+    user?: { id: string; email: string; banned?: boolean } | null;
+  },
+  precomputed?: PrecomputedAttendanceSchema,
+): CanonicalAttendanceEntry<T> | null {
+  const sid = normalizeStudentId(criteria.studentId);
+  const validUser = criteria.user && !criteria.user.banned ? criteria.user : null;
+  const matchedEmail = validUser?.email.trim().toLowerCase() || null;
+  if (!sid && !validUser && !matchedEmail) return null;
+
+  const { emailQIds, sidQIds } = precomputed ?? precomputeAttendanceSchema(schema);
+  let fallbackMatch: CanonicalAttendanceEntry<T> | null = null;
+
+  for (const entry of entries) {
+    const inp = entry.input;
+    let matched = false;
+
+    // 1. Linked Arena user match
+    if (validUser && !inp.isTestAccount && inp.userId === validUser.id) {
+      matched = true;
+    }
+
+    // 2. Locked team members match (userId, studentId, or email)
+    if (!matched && inp.lockedTeamMembers) {
+      for (const m of inp.lockedTeamMembers) {
+        if (validUser && m.userId && m.userId === validUser.id) {
+          matched = true;
+          break;
+        }
+        if (sid && normalizeStudentId(m.studentId) === sid) {
+          matched = true;
+          break;
+        }
+        const mEmail = m.email?.trim().toLowerCase();
+        if (
+          mEmail &&
+          ((sid && extractStudentIdFromEmail(mEmail) === sid) || (matchedEmail && mEmail === matchedEmail))
+        ) {
+          matched = true;
+          break;
+        }
+      }
+    }
+
+    // 3. Explicit Student ID fields in form answers
+    if (!matched && sid) {
+      for (const ansSid of extractEntryStudentIds(schema, inp.answers, sidQIds)) {
+        if (normalizeStudentId(ansSid) === sid) {
+          matched = true;
+          break;
+        }
+      }
+    }
+
+    // 4. Emails in form answers or respondent/account emails (embedded PSUT ID or matched user's email)
+    if (!matched) {
+      const extraEmails = inp.isTestAccount ? [inp.respondentEmail] : [inp.userEmail, inp.respondentEmail];
+      for (const email of extractEntryEmails(schema, inp.answers, extraEmails, emailQIds)) {
+        const lower = email.trim().toLowerCase();
+        if ((sid && extractStudentIdFromEmail(lower) === sid) || (matchedEmail && lower === matchedEmail)) {
+          matched = true;
+          break;
+        }
+      }
+    }
+
+    if (matched) {
+      if (entry.lockedTeamName) return entry;
+      if (!fallbackMatch) fallbackMatch = entry;
+    }
+  }
+
+  return fallbackMatch;
+}
+
+/**
+ * Find the canonical attendance entry (team or solo) that a Student ID belongs to.
+ * Matches form Student ID fields, `@std.psut.edu.jo` emails, locked team members, and an optional
+ * matched Arena user account. Prefers locked-team entries when multiple responses exist.
+ */
+export function findCanonicalEntryForStudentId<T extends RawAttendanceResponseRow>(
+  schema: FormSchema,
+  entries: ReadonlyArray<CanonicalAttendanceEntry<T>>,
+  rawStudentId: string,
+  matchedUser?: AttendanceLookupUser | null,
+  precomputed?: PrecomputedAttendanceSchema,
+): CanonicalAttendanceEntry<T> | null {
+  const sid = normalizeStudentId(rawStudentId);
+  if (!sid) return null;
+  return findCanonicalEntry(schema, entries, { studentId: sid, user: matchedUser }, precomputed);
+}
+
+/**
+ * Find the canonical attendance entry (team or solo) for a logged-in Arena user.
+ * Matches by userId, email (account/respondent/form/locked team), or Student ID in one pass,
+ * always preferring committee-formed locked teams over earlier solo rows.
+ */
+export function findCanonicalEntryForUser<T extends RawAttendanceResponseRow>(
+  schema: FormSchema,
+  entries: ReadonlyArray<CanonicalAttendanceEntry<T>>,
+  user: { id: string; email: string; studentId?: string | null },
+  precomputed?: PrecomputedAttendanceSchema,
+): CanonicalAttendanceEntry<T> | null {
+  const lowerEmail = user.email.trim().toLowerCase();
+  const sid = normalizeStudentId(user.studentId) ?? extractStudentIdFromEmail(lowerEmail);
+  return findCanonicalEntry(
+    schema,
+    entries,
+    { studentId: sid, user: { id: user.id, email: lowerEmail, banned: false } },
+    precomputed,
+  );
+}
+
+function extractActorStudentId(actor: {
+  email?: string | null;
+  name?: string | null;
+  studentId?: string | null;
+}): string | null {
+  const direct = normalizeStudentId(actor.studentId);
+  if (direct) return direct;
+  const fromEmail = extractStudentIdFromEmail(actor.email);
+  if (fromEmail) return fromEmail;
+  const labelMatch = actor.name?.match(/^Student ID\s+(\d{7,10})$/i);
+  return labelMatch ? labelMatch[1] : null;
+}
+
+/**
+ * Determine whether two attendance actors represent the same student across full-token (email/login)
+ * and `student_id` modes so a student can always clear their own "Only I can't attend" flag.
+ */
+export function isSameAttendanceActor(
+  previous: { email: string | null; name: string | null },
+  current: { email: string | null; name: string | null; studentId?: string | null },
+): boolean {
+  const prevEmail = previous.email?.trim().toLowerCase() || null;
+  const currEmail = current.email?.trim().toLowerCase() || null;
+  if (prevEmail && currEmail && prevEmail === currEmail) return true;
+
+  const prevName = previous.name?.trim() || null;
+  const currName = current.name?.trim() || null;
+  if (prevName && currName && prevName === currName) return true;
+
+  const prevSid = extractActorStudentId(previous);
+  const currSid = extractActorStudentId(current);
+  return Boolean(prevSid && currSid && prevSid === currSid);
+}
+
+/**
+ * Privacy-safe display label for unauthenticated Student-ID lookups:
+ * shows the team name when present, never another student's full name or email.
+ */
+export function formatStudentIdRegistrationLabel(teamName: string | null, isTeam: boolean): string {
+  const cleanTeam = teamName?.trim();
+  if (cleanTeam) return cleanTeam;
+  return isTeam ? "Registered Team" : "Individual Registration";
 }

@@ -52,6 +52,7 @@ import {
 } from "./form-schema";
 import { detectFormTeamFieldMap } from "./form-teams-projection";
 import { formTrashCutoff } from "./form-trash";
+import { getKv, setKv } from "./kv";
 import { notifyMany } from "./notify";
 import { policyForUser } from "./policy";
 
@@ -1139,6 +1140,10 @@ export async function resolveUsersForFormAttendance(keys: {
     const missingSids = keys.studentIds.filter((s) => !foundSids.has(s));
     if (missingSids.length > 0) {
       const missingSet = new Set(missingSids);
+      const legacyEmailPred =
+        missingSids.length <= 5
+          ? or(...missingSids.map((s) => sql`${users.email} like ${`%${s}%@std.psut.edu.jo`}`))
+          : sql`${users.email} like '%@std.psut.edu.jo'`;
       const legacyCandidates = await db
         .select({
           id: users.id,
@@ -1148,7 +1153,7 @@ export async function resolveUsersForFormAttendance(keys: {
           banned: users.banned,
         })
         .from(users)
-        .where(and(isNull(users.testExpiresAt), isNull(users.studentId), sql`${users.email} like '%@std.psut.edu.jo'`));
+        .where(and(isNull(users.testExpiresAt), isNull(users.studentId), legacyEmailPred));
 
       const seenIds = new Set(matched.map((u) => u.id));
       for (const u of legacyCandidates) {
@@ -1166,20 +1171,51 @@ export async function resolveUsersForFormAttendance(keys: {
 }
 
 /**
+ * Lean projection of form responses for attendance lookup/confirmation (omits CF/Discord/analytics columns).
+ */
+export async function listFormResponsesForAttendance(formId: string) {
+  return db
+    .select({
+      id: formResponses.id,
+      userId: formResponses.userId,
+      respondentName: formResponses.respondentName,
+      respondentEmail: formResponses.respondentEmail,
+      userName: users.name,
+      userEmail: users.email,
+      userTestExpiresAt: users.testExpiresAt,
+      answers: formResponses.answers,
+      partySize: formResponses.partySize,
+      attendanceStatus: formResponses.attendanceStatus,
+      attendanceDeclineScope: formResponses.attendanceDeclineScope,
+      attendanceSentAt: formResponses.attendanceSentAt,
+      attendanceSentCount: formResponses.attendanceSentCount,
+      attendanceUpdatedAt: formResponses.attendanceUpdatedAt,
+      attendanceActorEmail: formResponses.attendanceActorEmail,
+      attendanceActorName: formResponses.attendanceActorName,
+      attendanceNote: formResponses.attendanceNote,
+    })
+    .from(formResponses)
+    .leftJoin(users, eq(users.id, formResponses.userId))
+    .where(eq(formResponses.formId, formId))
+    .orderBy(desc(formResponses.submittedAt));
+}
+
+/**
  * Find the official committee-formed locked team for a response (matching by `userId`,
- * or falling back to `respondentEmail` / embedded student ID for guest responses).
+ * `respondentEmail`, or `studentId` for guest / Student-ID-mode responses).
  */
 export async function findLockedTeamForResponse(
   formId: string,
   userId: string | null,
   respondentEmail: string | null,
+  studentId?: string | null,
 ) {
   if (userId) {
     const assigned = await getUserAssignedFormTeam(formId, userId);
     if (assigned) return assigned;
   }
   const cleanEmail = respondentEmail?.trim().toLowerCase() || null;
-  const sid = cleanEmail ? extractStudentIdFromEmail(cleanEmail) : null;
+  const sid = studentId?.trim() || (cleanEmail ? extractStudentIdFromEmail(cleanEmail) : null);
   if (!cleanEmail && !sid) return null;
 
   const teamsList = await listFormTeams(formId);
@@ -1188,7 +1224,7 @@ export async function findLockedTeamForResponse(
       t.membersSnapshot.some(
         (m) =>
           (cleanEmail && m.email?.trim().toLowerCase() === cleanEmail) ||
-          (sid && m.studentId?.trim() === sid),
+          (sid && (m.studentId?.trim() === sid || extractStudentIdFromEmail(m.email) === sid)),
       ),
     ) ?? null
   );
@@ -1204,22 +1240,26 @@ export async function resolveLockedTeamSiblingResponseIds(
   responseId: string,
   userId: string | null,
   respondentEmail?: string | null,
+  studentId?: string | null,
+  preResolvedTeamId?: string | null,
 ): Promise<string[]> {
   const targetIds = new Set<string>([responseId]);
 
-  let teamId: string | null = null;
-  if (userId) {
-    const [membership] = await db
-      .select({ teamId: formTeamMembers.teamId })
-      .from(formTeamMembers)
-      .where(and(eq(formTeamMembers.formId, formId), eq(formTeamMembers.userId, userId)))
-      .limit(1);
-    teamId = membership?.teamId ?? null;
-  }
+  let teamId: string | null = preResolvedTeamId ?? null;
+  if (!teamId && preResolvedTeamId === undefined) {
+    if (userId) {
+      const [membership] = await db
+        .select({ teamId: formTeamMembers.teamId })
+        .from(formTeamMembers)
+        .where(and(eq(formTeamMembers.formId, formId), eq(formTeamMembers.userId, userId)))
+        .limit(1);
+      teamId = membership?.teamId ?? null;
+    }
 
-  if (!teamId && respondentEmail) {
-    const locked = await findLockedTeamForResponse(formId, null, respondentEmail);
-    teamId = locked?.id ?? null;
+    if (!teamId && (respondentEmail || studentId)) {
+      const locked = await findLockedTeamForResponse(formId, null, respondentEmail ?? null, studentId);
+      teamId = locked?.id ?? null;
+    }
   }
 
   if (teamId) {
@@ -1264,6 +1304,20 @@ export async function getFormResponseForAttendance(formId: string, responseId: s
     .where(and(eq(formResponses.formId, formId), eq(formResponses.id, responseId)))
     .limit(1);
   return row ?? null;
+}
+
+function formAttendanceShareKey(formId: string): string {
+  return `form-att-share:${formId}`;
+}
+
+/** Whether the public shareable self-service attendance link (`/forms/[slug]/attendance`) is enabled for this form. */
+export async function isFormAttendanceShareEnabled(formId: string): Promise<boolean> {
+  return (await getKv(formAttendanceShareKey(formId))) === "1";
+}
+
+/** Enable or disable the public shareable self-service attendance link for a form. */
+export async function setFormAttendanceShareEnabled(formId: string, enabled: boolean): Promise<void> {
+  await setKv(formAttendanceShareKey(formId), enabled ? "1" : "0");
 }
 
 

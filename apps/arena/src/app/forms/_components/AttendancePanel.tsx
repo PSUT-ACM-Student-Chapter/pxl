@@ -7,6 +7,7 @@ import { ConfirmModal } from "@/components/ConfirmButton";
 import { Pagination } from "@/components/Pagination";
 import { renderAttendanceEmailTemplate } from "@/lib/email-templates";
 import {
+  attendanceShareUrl,
   attendanceStatusBadge,
   computeAttendanceStats,
   type AttendanceDeclineScope,
@@ -19,7 +20,12 @@ import {
   sanitizeSocialLinks,
 } from "@/lib/notify-rules";
 import { paginate } from "@/lib/pagination";
-import { adminSetResponseAttendanceAction, sendFormAttendanceEmailsAction } from "../actions";
+import {
+  adminSetResponseAttendanceAction,
+  sendFormAttendanceEmailsAction,
+  setFormAttendanceShareEnabledAction,
+} from "../actions";
+import { CopyShareButton } from "./CopyShareButton";
 
 export type SerializedAttendanceRow = {
   responseId: string;
@@ -45,6 +51,7 @@ export type AttendanceWorkspaceData = {
   untrackedLockedTeamsCount?: number;
   formTitle: string;
   formSlug: string;
+  shareLinkEnabled: boolean;
   eventWhen: string | null;
   eventLocation: string | null;
   emailFrom: string;
@@ -96,6 +103,36 @@ export function AttendancePanel({
   const [pageSize, setPageSize] = useState(25);
   const [sendPending, startSendTransition] = useTransition();
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const [shareOverride, setShareOverride] = useState<{ base: boolean; value: boolean } | null>(null);
+  const shareEnabled =
+    shareOverride && shareOverride.base === data.shareLinkEnabled ? shareOverride.value : data.shareLinkEnabled;
+  const [sharePending, startShareTransition] = useTransition();
+  const [shareFeedback, setShareFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const sharePath = attendanceShareUrl(data.formSlug);
+
+  function handleToggleShare(nextEnabled: boolean) {
+    if (data.readOnly || sharePending) return;
+    setShareFeedback(null);
+    startShareTransition(async () => {
+      try {
+        const res = await setFormAttendanceShareEnabledAction({ formId, enabled: nextEnabled });
+        if (!res.ok) {
+          setShareFeedback({ kind: "error", text: res.error });
+          return;
+        }
+        setShareOverride({ base: data.shareLinkEnabled, value: res.enabled });
+        setShareFeedback({
+          kind: "ok",
+          text: res.enabled
+            ? "Shareable attendance link is now ON — students can confirm using one link."
+            : "Shareable attendance link is now OFF — only personal email links will work.",
+        });
+        router.refresh();
+      } catch {
+        setShareFeedback({ kind: "error", text: "Network error while updating shareable link setting." });
+      }
+    });
+  }
 
   useEffect(() => {
     if (!showPreview || customMessage === previewMessage) return;
@@ -479,6 +516,82 @@ export function AttendancePanel({
             </p>
           </button>
         ))}
+      </div>
+
+      {/* Shareable Attendance Link Panel */}
+      <div className="space-y-3 border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-pixel text-[9px] uppercase text-title">🔗 SHAREABLE ATTENDANCE LINK</h2>
+              <span
+                className={`px-2 py-0.5 font-pixel text-[7px] uppercase ${
+                  shareEnabled ? "bg-phosphor text-console" : "bg-beige text-console/80"
+                }`}
+              >
+                {shareEnabled ? "ON" : "OFF"}
+              </span>
+            </div>
+            <p className="text-xs text-ink/75">
+              One link you can share in WhatsApp, Discord, or a QR code. Signed-in Arena users auto-detect their
+              {hasTeamStructure ? " team" : " registration"}; guests can enter their Student ID to confirm (cancelling a
+              whole {hasTeamStructure ? "team" : "registration"} still requires sign-in or the personal email link).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-pressed={shareEnabled}
+              disabled={data.readOnly || sharePending}
+              onClick={() => handleToggleShare(!shareEnabled)}
+              className={`min-h-8 cursor-pointer border-2 px-3 py-1.5 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber disabled:cursor-not-allowed disabled:opacity-50 ${
+                shareEnabled
+                  ? "border-control/60 bg-panel text-title hover:border-line"
+                  : "border-line bg-phosphor text-console hover:brightness-95"
+              }`}
+            >
+              {sharePending ? "SAVING…" : shareEnabled ? "TURN OFF" : "ENABLE SHAREABLE LINK"}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/15 pt-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <code className="break-all border border-control/40 bg-panel px-2.5 py-1 text-xs text-title">
+              {sharePath}
+            </code>
+            {!shareEnabled && (
+              <span className="text-[11px] font-medium text-amber-900 dark:text-amber">
+                Turn ON above before sharing
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <CopyShareButton
+              path={sharePath}
+              label="COPY ATTENDANCE LINK"
+              className={shareEnabled ? "btn !px-3 !py-1.5 !text-[8px]" : "chip text-xs"}
+            />
+            {shareEnabled && (
+              <Link href={sharePath} target="_blank" rel="noreferrer" className="chip text-xs">
+                OPEN ↗
+              </Link>
+            )}
+          </div>
+        </div>
+
+        {shareFeedback && (
+          <div
+            role={shareFeedback.kind === "error" ? "alert" : "status"}
+            className={`border-2 px-3 py-2 text-xs font-medium ${
+              shareFeedback.kind === "ok"
+                ? "border-phosphor bg-phosphor/15 text-ink"
+                : "border-signal bg-signal/10 text-signal"
+            }`}
+          >
+            {shareFeedback.text}
+          </div>
+        )}
       </div>
 
       {/* Send Confirmation Emails Panel */}

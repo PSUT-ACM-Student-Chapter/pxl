@@ -2,12 +2,17 @@
 
 import Link from "next/link";
 import { useState, useTransition } from "react";
-import type { AttendanceDecision, AttendanceDeclineScope, AttendanceStatus } from "@/lib/form-attendance";
+import type {
+  AttendanceDecision,
+  AttendanceDeclineScope,
+  AttendanceStatus,
+  AttendanceTokenMode,
+} from "@/lib/form-attendance";
 import { submitAttendanceConfirmationAction } from "../../actions";
 
 type Props = {
   token: string;
-  viewerEmail: string;
+  viewerEmail: string | null;
   formSlug: string;
   formTitle: string;
   teamName: string | null;
@@ -20,6 +25,9 @@ type Props = {
   initialActorName: string | null;
   initialNote: string | null;
   replyToEmail: string | null;
+  mode?: AttendanceTokenMode;
+  loginUrl?: string;
+  hideActorDetails?: boolean;
 };
 
 export function AttendanceConfirmClient({
@@ -37,7 +45,11 @@ export function AttendanceConfirmClient({
   initialActorName,
   initialNote,
   replyToEmail,
+  mode = "full",
+  loginUrl,
+  hideActorDetails = false,
 }: Props) {
+  const isStudentIdMode = mode === "student_id";
   const [status, setStatus] = useState<AttendanceStatus | null>(initialStatus);
   const [declineScope, setDeclineScope] = useState<AttendanceDeclineScope | null>(initialDeclineScope);
   const [updatedLabel, setUpdatedLabel] = useState<string | null>(initialUpdatedLabel);
@@ -46,7 +58,7 @@ export function AttendanceConfirmClient({
   const [savedNote, setSavedNote] = useState<string>(initialNote ?? "");
   const [note, setNote] = useState<string>(initialNote ?? "");
   const [selectedChoice, setSelectedChoice] = useState<AttendanceDecision>(
-    initialChoice ?? (initialStatus === "declined" ? "declined" : "confirmed"),
+    initialChoice ?? (!isStudentIdMode && initialStatus === "declined" ? "declined" : "confirmed"),
   );
   // On team registrations, always require an explicit tap on "Only I can't attend" vs "Whole team won't attend"
   const [selectedDeclineScope, setSelectedDeclineScope] = useState<AttendanceDeclineScope | null>(null);
@@ -60,17 +72,24 @@ export function AttendanceConfirmClient({
   const [pending, startTransition] = useTransition();
 
   const hasSavedState = status === "confirmed" || status === "declined" || declineScope === "member";
-  const isViewerActor = Boolean(actorEmail && actorEmail.toLowerCase() === viewerEmail.toLowerCase());
-  const whoLabel = actorName
-    ? actorEmail && !actorName.includes(actorEmail)
-      ? `${actorName} (${actorEmail})`
-      : actorName
-    : actorEmail;
+  const isViewerActor = Boolean(
+    viewerEmail && actorEmail && actorEmail.toLowerCase() === viewerEmail.toLowerCase(),
+  );
+  const whoLabel = hideActorDetails
+    ? null
+    : actorName
+      ? actorEmail && !actorName.includes(actorEmail)
+        ? `${actorName} (${actorEmail})`
+        : actorName
+      : actorEmail;
 
+  const soloDeclineBlocked = isStudentIdMode && !isTeam && selectedChoice === "declined";
   const needsDeclineScope = isTeam && selectedChoice === "declined" && selectedDeclineScope === null;
+  const teamDeclineBlocked = isStudentIdMode && isTeam && selectedChoice === "declined" && selectedDeclineScope === "team";
+  const submitBlocked = needsDeclineScope || soloDeclineBlocked || teamDeclineBlocked;
 
   function submitDecision() {
-    if (needsDeclineScope) return;
+    if (submitBlocked) return;
     setFeedback(null);
     const scopeToSend: AttendanceDeclineScope | null =
       selectedChoice === "declined" && isTeam ? selectedDeclineScope : null;
@@ -239,10 +258,10 @@ export function AttendanceConfirmClient({
                 setSelectedDeclineScope(null);
               }}
               aria-pressed={selectedChoice === "confirmed"}
-              className={`cursor-pointer border-2 p-3.5 text-left transition-all ${
+              className={`cursor-pointer border-2 p-3.5 text-left transition-all focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
                 selectedChoice === "confirmed"
                   ? "border-line bg-phosphor/25 shadow-[3px_3px_0_0_var(--color-shadow)]"
-                  : "border-line/35 bg-panel hover:border-line"
+                  : "border-control/50 bg-panel hover:border-line"
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -263,10 +282,10 @@ export function AttendanceConfirmClient({
               disabled={pending}
               onClick={() => setSelectedChoice("declined")}
               aria-pressed={selectedChoice === "declined"}
-              className={`cursor-pointer border-2 p-3.5 text-left transition-all ${
+              className={`cursor-pointer border-2 p-3.5 text-left transition-all focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
                 selectedChoice === "declined"
                   ? "border-signal bg-signal/10 shadow-[3px_3px_0_0_var(--color-shadow)]"
-                  : "border-line/35 bg-panel hover:border-signal/60"
+                  : "border-control/50 bg-panel hover:border-signal/60"
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -301,10 +320,10 @@ export function AttendanceConfirmClient({
                   disabled={pending}
                   onClick={() => setSelectedDeclineScope("member")}
                   aria-pressed={selectedDeclineScope === "member"}
-                  className={`cursor-pointer border-2 p-3 text-left transition-all ${
+                  className={`cursor-pointer border-2 p-3 text-left transition-all focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
                     selectedDeclineScope === "member"
                       ? "border-amber bg-amber/20 shadow-[2px_2px_0_0_var(--color-shadow)]"
-                      : "border-line/30 bg-surface hover:border-amber"
+                      : "border-control/50 bg-surface hover:border-amber"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -318,75 +337,118 @@ export function AttendanceConfirmClient({
                   </p>
                 </button>
 
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => setSelectedDeclineScope("team")}
-                  aria-pressed={selectedDeclineScope === "team"}
-                  className={`cursor-pointer border-2 p-3 text-left transition-all ${
-                    selectedDeclineScope === "team"
-                      ? "border-signal bg-signal/15 shadow-[2px_2px_0_0_var(--color-shadow)]"
-                      : "border-line/30 bg-surface hover:border-signal/60"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-pixel text-[8px] text-signal">👥 WHOLE TEAM WON&apos;T ATTEND</span>
-                    {selectedDeclineScope === "team" && (
-                      <span className="bg-signal px-1.5 py-0.5 font-pixel text-[7px] text-white">SELECTED</span>
+                {isStudentIdMode ? (
+                  <div className="border-2 border-control/50 bg-surface/60 p-3 text-left">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-pixel text-[8px] text-ink/70">🔒 WHOLE TEAM WON&apos;T ATTEND</span>
+                    </div>
+                    <p className="mt-1 text-xs text-ink/75">
+                      {loginUrl
+                        ? "To prevent accidental cancellations, cancelling a whole team requires signing in or using your personal email link."
+                        : "To prevent accidental cancellations, please open the personal link from your attendance email or contact the organizers to cancel the whole team."}
+                    </p>
+                    {loginUrl && (
+                      <Link href={loginUrl} className="mt-2 inline-block text-xs font-semibold text-acm-dark underline">
+                        Sign in with Arena →
+                      </Link>
                     )}
                   </div>
-                  <p className="mt-1 text-xs text-ink/75">
-                    None of us can make it — cancel attendance for the entire team.
-                  </p>
-                </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => setSelectedDeclineScope("team")}
+                    aria-pressed={selectedDeclineScope === "team"}
+                    className={`cursor-pointer border-2 p-3 text-left transition-all focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                      selectedDeclineScope === "team"
+                        ? "border-signal bg-signal/15 shadow-[2px_2px_0_0_var(--color-shadow)]"
+                        : "border-control/50 bg-surface hover:border-signal/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-pixel text-[8px] text-signal">👥 WHOLE TEAM WON&apos;T ATTEND</span>
+                      {selectedDeclineScope === "team" && (
+                        <span className="bg-signal px-1.5 py-0.5 font-pixel text-[7px] text-white">SELECTED</span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-ink/75">
+                      None of us can make it — cancel attendance for the entire team.
+                    </p>
+                  </button>
+                )}
               </div>
             </div>
           )}
 
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold text-title">Optional note for organizers</span>
-            <textarea
-              rows={2}
-              maxLength={300}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              disabled={pending}
-              placeholder={
-                selectedChoice === "confirmed"
-                  ? "e.g. Bringing our own laptop, arriving 10 mins early..."
-                  : selectedDeclineScope === "member"
-                    ? "e.g. I have an exam conflict, but my teammates are still planning to come..."
-                    : "e.g. Exam conflict, schedule clash..."
-              }
-              className="field text-xs"
-            />
-          </label>
+          {/* Solo Decline Guardrail in Student ID Mode */}
+          {soloDeclineBlocked && (
+            <div className="space-y-2 border-2 border-amber bg-amber/15 p-3.5 text-xs text-ink">
+              <p className="font-semibold text-title">
+                {loginUrl
+                  ? "Sign in or use your personal email link to cancel"
+                  : "Use your personal email link to cancel"}
+              </p>
+              <p className="text-ink/85">
+                {loginUrl
+                  ? "To prevent someone else from cancelling your spot using your Student ID, cancelling attendance requires signing in to Arena or opening the link from your attendance email."
+                  : "To prevent someone else from cancelling your spot using your Student ID, please open the personal link from your attendance email or contact the organizers."}
+              </p>
+              {loginUrl && (
+                <Link href={loginUrl} className="btn inline-block !px-3 !py-1.5 !text-[8px]">
+                  SIGN IN TO CANCEL ▶
+                </Link>
+              )}
+            </div>
+          )}
+
+          {!soloDeclineBlocked && (
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-title">Optional note for organizers</span>
+              <textarea
+                rows={2}
+                maxLength={300}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                disabled={pending}
+                placeholder={
+                  selectedChoice === "confirmed"
+                    ? "e.g. Bringing our own laptop, arriving 10 mins early..."
+                    : selectedDeclineScope === "member"
+                      ? "e.g. I have an exam conflict, but my teammates are still planning to come..."
+                      : "e.g. Exam conflict, schedule clash..."
+                }
+                className="field text-xs"
+              />
+            </label>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              disabled={pending || needsDeclineScope}
-              onClick={submitDecision}
-              className={`cursor-pointer border-2 border-line px-4 py-2 font-pixel text-[9px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
-                selectedChoice === "confirmed"
-                  ? "bg-phosphor text-console hover:brightness-95"
-                  : selectedDeclineScope === "member"
-                    ? "bg-amber text-console hover:brightness-95"
-                    : "bg-signal text-white hover:brightness-95"
-              }`}
-            >
-              {pending
-                ? "SAVING…"
-                : selectedChoice === "confirmed"
-                  ? `✓ CONFIRM ${isTeam ? "TEAM " : ""}ATTENDANCE`
-                  : needsDeclineScope
-                    ? "SELECT WHO CAN'T ATTEND ABOVE"
+            {!soloDeclineBlocked && (
+              <button
+                type="button"
+                disabled={pending || submitBlocked}
+                onClick={submitDecision}
+                className={`cursor-pointer border-2 border-line px-4 py-2 font-pixel text-[9px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber disabled:cursor-not-allowed disabled:opacity-50 ${
+                  selectedChoice === "confirmed"
+                    ? "bg-phosphor text-console hover:brightness-95"
                     : selectedDeclineScope === "member"
-                      ? "⚠ CONFIRM: ONLY I CAN'T ATTEND"
-                      : isTeam
-                        ? "✕ CONFIRM: WHOLE TEAM WON'T ATTEND"
-                        : "✕ CONFIRM I CAN'T ATTEND"}
-            </button>
+                      ? "bg-amber text-console hover:brightness-95"
+                      : "bg-signal text-white hover:brightness-95"
+                }`}
+              >
+                {pending
+                  ? "SAVING…"
+                  : selectedChoice === "confirmed"
+                    ? `✓ CONFIRM ${isTeam ? "TEAM " : ""}ATTENDANCE`
+                    : needsDeclineScope
+                      ? "SELECT WHO CAN'T ATTEND ABOVE"
+                      : selectedDeclineScope === "member"
+                        ? "⚠ CONFIRM: ONLY I CAN'T ATTEND"
+                        : isTeam
+                          ? "✕ CONFIRM: WHOLE TEAM WON'T ATTEND"
+                          : "✕ CONFIRM I CAN'T ATTEND"}
+              </button>
+            )}
             {hasSavedState && (
               <button
                 type="button"
@@ -397,7 +459,7 @@ export function AttendanceConfirmClient({
                 }}
                 className="chip text-xs"
               >
-                CANCEL
+                CLOSE
               </button>
             )}
           </div>
