@@ -1,5 +1,5 @@
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
-import { db, icpcBalloons, icpcSubmissionReviews, icpcTeams } from "@/db";
+import { eq } from "drizzle-orm";
+import { db, icpcTeams } from "@/db";
 import {
   getIcpcContestBySlug,
   getIcpcContestProblemsCached,
@@ -7,7 +7,12 @@ import {
   hasProblemStatement,
 } from "@/lib/icpc";
 import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
-import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
+import {
+  computeCachedContestScoreboard,
+  getCachedContestBalloonsByTeam,
+  getCachedContestReviewsBySub,
+  getEffectiveContestState,
+} from "@/lib/icpc-control-plane";
 import { getContestLockdown } from "@/lib/contest-lockdown";
 import {
   type ProblemBalloonStatus,
@@ -84,7 +89,7 @@ export async function GET(
     actor.isStaff || contestStarted ? await getIcpcContestProblemsCached(contest.id) : [];
 
   let solveStatsDegraded = false;
-  const [statementAvail, solveStatsByProblemId, balloonRows] = await Promise.all([
+  const [statementAvail, solveStatsByProblemId, balloonsByTeam] = await Promise.all([
     problems.length > 0
       ? Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
       : Promise.resolve([] as boolean[]),
@@ -102,36 +107,15 @@ export async function GET(
           })
       : Promise.resolve(null as Record<string, ProblemSolveStats> | null),
     contestStarted && actor.teamId
-      ? db
-          .select({
-            problemId: icpcBalloons.problemId,
-            status: icpcBalloons.status,
-          })
-          .from(icpcBalloons)
-          .where(
-            and(
-              eq(icpcBalloons.contestId, contest.id),
-              eq(icpcBalloons.teamId, actor.teamId),
-              isNotNull(icpcBalloons.problemId),
-            ),
-          )
-          .catch(() => [])
-      : Promise.resolve([] as Array<{ problemId: string | null; status: ProblemBalloonStatus }>),
+      ? getCachedContestBalloonsByTeam(contest.id).catch(
+          () => new Map<string, Readonly<Record<string, ProblemBalloonStatus>>>(),
+        )
+      : Promise.resolve(new Map<string, Readonly<Record<string, ProblemBalloonStatus>>>()),
   ]);
 
-  const balloonStatuses: Record<string, ProblemBalloonStatus> = {};
-  const balloonRank: Record<ProblemBalloonStatus, number> = {
-    delivered: 1,
-    unclaimed: 2,
-    claimed: 3,
-  };
-  for (const row of balloonRows) {
-    if (!row.problemId) continue;
-    const prev = balloonStatuses[row.problemId];
-    if (!prev || balloonRank[row.status] > balloonRank[prev]) {
-      balloonStatuses[row.problemId] = row.status;
-    }
-  }
+  const balloonStatuses: Readonly<Record<string, ProblemBalloonStatus>> = actor.teamId
+    ? (balloonsByTeam.get(actor.teamId) ?? {})
+    : {};
 
   const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
 
@@ -153,33 +137,16 @@ export async function GET(
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
     try {
-      const [allSubs, allJudgements] = await Promise.all([
+      const [allSubs, allJudgements, manualBySub] = await Promise.all([
         dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
         dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
+        contest.judgingMode === "auto_manual"
+          ? getCachedContestReviewsBySub(contest.id)
+          : Promise.resolve(new Map<string, IcpcManualVerdict>()),
       ]);
       djVerdictsLoaded = true;
       const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
       const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId) ?? [];
-
-      const teamSubIds = teamSubs.map((s) => s.id);
-      const manualRows =
-        contest.judgingMode === "auto_manual" && teamSubIds.length > 0
-          ? await db
-              .select({
-                domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
-                verdict: icpcSubmissionReviews.verdict,
-              })
-              .from(icpcSubmissionReviews)
-              .where(
-                and(
-                  eq(icpcSubmissionReviews.contestId, contest.id),
-                  inArray(icpcSubmissionReviews.domjudgeSubmissionId, teamSubIds),
-                ),
-              )
-          : [];
-      const manualBySub = new Map<string, IcpcManualVerdict>(
-        manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]),
-      );
 
       // Aggregate per-problem verdicts across ALL team submissions before slicing display list to 50.
       for (const s of teamSubs) {

@@ -3,17 +3,24 @@ import { and, eq } from "drizzle-orm";
 import {
   db,
   featureUserOverrides,
-  icpcProblems,
   icpcSubmissionReviews,
   icpcTeams,
   users,
   type icpcContests,
 } from "@/db";
 import type { User } from "./auth";
-import { hasIcpcPermission, readProblemTestcasePreviews } from "./icpc";
-import { DomjudgeApiError, getDomjudgeClient, isCurrentJudgement } from "./icpc-client";
+import { getIcpcContestProblemsCached, hasIcpcPermission, readProblemTestcasePreviews } from "./icpc";
+import {
+  DomjudgeApiError,
+  getDomjudgeClient,
+  isCurrentJudgement,
+  type ClicsJudgement,
+  type ClicsSubmission,
+  type DomjudgeClient,
+} from "./icpc-client";
 import type { IcpcApiActor } from "./icpc-ide-auth";
 import type { ExtractedTestcasePreview } from "./icpc-package";
+import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import {
   canViewerOpenOwnSubmissionDetails,
   decodeCompileOutput,
@@ -26,6 +33,34 @@ import { ARENA_FEATURES, getPolicySnapshot, policyForUser } from "./policy";
 import { evaluatePolicy } from "./policy-engine";
 
 const MAX_SOURCE_CHARS = 128 * 1024;
+const SUB_DETAILS_OVERRIDE_TTL_MS = 20_000;
+const SUB_META_TTL_MS = 10 * 60_000;
+const FINALIZED_JUDGEMENT_TTL_MS = 15_000;
+
+const subDetailsOverrideCache = getGlobalTtlCache<"allow" | "deny" | null>(
+  "icpc:sub-details-override",
+  2_000,
+);
+const subMetaCache = getGlobalTtlCache<ClicsSubmission>("icpc:sub-meta", 2_000);
+type CachedSubmissionSourceFiles = Awaited<ReturnType<DomjudgeClient["getSubmissionSourceCode"]>>;
+const subSourceCache = getGlobalByteLruCache<CachedSubmissionSourceFiles>("icpc:sub-source", {
+  maxBytes: 24 * 1024 * 1024,
+  maxEntries: 2_000,
+});
+type CachedFinalJudgement = {
+  latest: ClicsJudgement;
+  runs: Array<{
+    id: string;
+    ordinal: number;
+    verdict: string;
+    runTimeMs: number | null;
+    memoryKb: number | null;
+  }>;
+};
+const subFinalJudgementCache = getGlobalTtlCache<CachedFinalJudgement>(
+  "icpc:sub-final-judgement",
+  1_500,
+);
 
 type ContestForSubmission = Pick<
   typeof icpcContests.$inferSelect,
@@ -44,7 +79,7 @@ async function resolvePolicyUser(
 
 /**
  * Fast Policy Engine evaluation for `icpc_submission_details` on hot polling paths (`/state`).
- * Uses the cached policy snapshot first to avoid 4 uncached DB queries per poll in the common case.
+ * Uses the cached policy snapshot + short per-user override cache to avoid DB hits per poll.
  */
 async function isSubmissionDetailsFeatureVisible(
   actor: Pick<IcpcApiActor, "userId">,
@@ -66,20 +101,28 @@ async function isSubmissionDetailsFeatureVisible(
   const hasSchedule = Boolean(row?.startsAt || row?.endsAt);
 
   // Common steady-state fast path: global enabled/disabled without audience/schedule filters.
-  // Only needs a single indexed PK lookup on feature_user_overrides.
+  // Cached 20s per user so hot `/state` polls don't query `feature_user_overrides` every few seconds.
   if ((mode === "enabled" || mode === "disabled") && !hasAudienceFilter && !hasSchedule) {
-    const [override] = await db
-      .select({ effect: featureUserOverrides.effect })
-      .from(featureUserOverrides)
-      .where(
-        and(
-          eq(featureUserOverrides.userId, actor.userId),
-          eq(featureUserOverrides.featureKey, "icpc_submission_details"),
-        ),
-      )
-      .limit(1);
-    if (override?.effect === "deny") return false;
-    if (override?.effect === "allow") return true;
+    const uid = actor.userId;
+    const effect = await subDetailsOverrideCache.getOrLoad(
+      `${uid}:g${getIcpcCacheGen()}`,
+      SUB_DETAILS_OVERRIDE_TTL_MS,
+      async () => {
+        const [override] = await db
+          .select({ effect: featureUserOverrides.effect })
+          .from(featureUserOverrides)
+          .where(
+            and(
+              eq(featureUserOverrides.userId, uid),
+              eq(featureUserOverrides.featureKey, "icpc_submission_details"),
+            ),
+          )
+          .limit(1);
+        return override?.effect === "allow" || override?.effect === "deny" ? override.effect : null;
+      },
+    );
+    if (effect === "deny") return false;
+    if (effect === "allow") return true;
     return mode === "enabled";
   }
 
@@ -133,9 +176,12 @@ export async function loadIcpcSubmissionDetail(
     return { ok: false, status: 503, error: "DOMjudge is not connected for this contest." };
   }
 
-  let subMeta = null;
+  const subCacheKey = `${djContestId}:${contest.id}:${cleanSubId}`;
+  let subMeta: ClicsSubmission | null = null;
   try {
-    subMeta = await dj.getSubmission(djContestId, cleanSubId);
+    subMeta = await subMetaCache.getOrLoad(subCacheKey, SUB_META_TTL_MS, () =>
+      dj.getSubmission(djContestId, cleanSubId),
+    );
   } catch (err) {
     if (err instanceof RangeError || (err instanceof DomjudgeApiError && err.status === 400)) {
       return { ok: false, status: 400, error: "Invalid submission ID." };
@@ -181,22 +227,20 @@ export async function loadIcpcSubmissionDetail(
         ? resolvePolicyUser(actor, opts?.user)
         : Promise.resolve(null);
 
-    const [rawFiles, judgements, probRows, teamRows, reviewRows, staffUser] = await Promise.all([
-      dj.getSubmissionSourceCode(djContestId, cleanSubId),
-      dj.listJudgementsForSubmission(djContestId, cleanSubId),
-      db
-        .select({
-          id: icpcProblems.id,
-          letter: icpcProblems.letter,
-          title: icpcProblems.title,
-          timeLimitMs: icpcProblems.timeLimitMs,
-          memoryLimitMb: icpcProblems.memoryLimitMb,
-          statementVersion: icpcProblems.statementVersion,
-          samples: icpcProblems.samples,
-        })
-        .from(icpcProblems)
-        .where(and(eq(icpcProblems.contestId, contest.id), eq(icpcProblems.domjudgeProblemId, subMeta.problem_id)))
-        .limit(1),
+    const finalJudgKey = `${djContestId}:${contest.id}:${cleanSubId}:g${getIcpcCacheGen()}`;
+    const cachedFinalJudg = subFinalJudgementCache.get(finalJudgKey);
+
+    const [rawFiles, judgements, contestProblems, teamRows, reviewRows, staffUser] = await Promise.all([
+      subSourceCache.getOrLoad(
+        subCacheKey,
+        () => dj.getSubmissionSourceCode(djContestId, cleanSubId),
+        (arr) => arr.reduce((sum, f) => sum + Buffer.byteLength(f.source ?? "", "utf8") + 128, 64),
+        (arr) => arr.length > 0,
+      ),
+      cachedFinalJudg
+        ? Promise.resolve([cachedFinalJudg.latest])
+        : dj.listJudgementsForSubmission(djContestId, cleanSubId),
+      getIcpcContestProblemsCached(contest.id),
       db
         .select({
           id: icpcTeams.id,
@@ -252,7 +296,7 @@ export async function loadIcpcSubmissionDetail(
       .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
     const latest = validJudgements[0] ?? judgements[0] ?? null;
 
-    const prob = probRows[0] ?? null;
+    const prob = contestProblems.find((p) => p.domjudgeProblemId === subMeta.problem_id) ?? null;
     const team = teamRows[0] ?? null;
     const rev = reviewRows[0] ?? null;
 
@@ -291,8 +335,14 @@ export async function loadIcpcSubmissionDetail(
       runTimeMs: number | null;
       memoryKb: number | null;
     }> = [];
-    if (latest) {
-      const rawRuns = await dj.listRunsForJudgement(djContestId, latest.id).catch(() => []);
+    if (cachedFinalJudg) {
+      runs = cachedFinalJudg.runs;
+    } else if (latest) {
+      let runsOk = true;
+      const rawRuns = await dj.listRunsForJudgement(djContestId, latest.id).catch(() => {
+        runsOk = false;
+        return [];
+      });
       runs = rawRuns
         .filter((r) => r.judgement_id === latest.id)
         .sort((a, b) => a.ordinal - b.ordinal)
@@ -303,6 +353,15 @@ export async function loadIcpcSubmissionDetail(
           runTimeMs: r.run_time != null ? Math.round(r.run_time * 1000) : null,
           memoryKb: normalizeDomjudgeMemoryKb(r.memory ?? r.max_memory),
         }));
+      const isFinalized =
+        runsOk &&
+        isCurrentJudgement(latest) &&
+        Boolean(latest.judgement_type_id) &&
+        latest.judgement_type_id !== "PENDING" &&
+        Boolean(latest.end_time);
+      if (isFinalized) {
+        subFinalJudgementCache.set(finalJudgKey, { latest, runs }, FINALIZED_JUDGEMENT_TTL_MS);
+      }
     }
 
     const runMemoryValues = runs.map((r) => r.memoryKb).filter((m): m is number => m != null);

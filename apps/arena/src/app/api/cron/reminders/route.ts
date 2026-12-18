@@ -1,6 +1,7 @@
 import { safeEqual } from "@/lib/crypto";
 import { checkRoundReminders } from "@/lib/discord";
 import { syncClosedFormsArenaTeams } from "@/lib/form-auto-teams-server";
+import { isIcpcContestPriorityActive } from "@/lib/icpc";
 import { syncDueIcpcContests } from "@/lib/ide-contest";
 import { policyForUser } from "@/lib/policy";
 import { todoReminders } from "@/lib/todo";
@@ -16,6 +17,12 @@ export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   const auth = request.headers.get("authorization") ?? "";
   if (!secret || !safeEqual(auth, `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
+
+  // Contest Priority Mode: keep ICPC lifecycle ticking while deferring non-contest DB queries.
+  if (await isIcpcContestPriorityActive().catch(() => false)) {
+    await syncDueIcpcContests().catch((e) => console.error("[cron] icpc lifecycle failed", e));
+    return Response.json({ ok: true, deferred: "icpc_contest_priority" });
+  }
 
   const [checked] = await Promise.all([
     checkRoundReminders(),

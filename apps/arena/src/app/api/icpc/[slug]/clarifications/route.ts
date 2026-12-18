@@ -123,13 +123,18 @@ export async function POST(
     return reply({ ok: false, error: "Your team is not synced with DOMjudge yet. Ask a judge/admin." }, 409);
   }
   if (!actor.isStaff && actor.teamId) {
-    const [teamRow] = await db
-      .select({ isDisqualified: icpcTeams.isDisqualified })
-      .from(icpcTeams)
-      .where(and(eq(icpcTeams.id, actor.teamId), eq(icpcTeams.contestId, contest.id)))
-      .limit(1);
-    if (teamRow?.isDisqualified) {
+    if (actor.isDisqualified) {
       return reply({ ok: false, error: "Your team has been disqualified from this contest." }, 403);
+    }
+    if (actor.isDisqualified === undefined) {
+      const [teamRow] = await db
+        .select({ isDisqualified: icpcTeams.isDisqualified })
+        .from(icpcTeams)
+        .where(and(eq(icpcTeams.id, actor.teamId), eq(icpcTeams.contestId, contest.id)))
+        .limit(1);
+      if (teamRow?.isDisqualified) {
+        return reply({ ok: false, error: "Your team has been disqualified from this contest." }, 403);
+      }
     }
   }
 
