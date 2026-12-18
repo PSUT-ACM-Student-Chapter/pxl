@@ -126,7 +126,7 @@ export type SharedCfRound = {
   contestId: number;
   contestName: string;
   at: Date;
-  participants: { name: string; cfHandle: string | null; rank: number; delta: number }[];
+  participants: { userId: string; name: string; cfHandle: string | null; rank: number; delta: number }[];
   bestRank: number;
   netDelta: number;
 };
@@ -333,6 +333,7 @@ export type PureSolveRow = {
   tags: string[];
   solvedAt: Date;
   help?: boolean | null;
+  wrong?: number | null;
 };
 
 export type PureTryRow = {
@@ -375,6 +376,27 @@ export function classifyMomentum(recent4w: number, prev4w: number): TeamMomentum
 function shortWeekLabel(weekStartKey: string): string {
   // weekStartKey is YYYY-MM-DD (Amman); format compactly as MM/DD
   return weekStartKey.slice(5).replace("-", "/");
+}
+
+/** Maps SQL-grouped weekly buckets (0..numWeeks-1) into an ordered WeeklyVelocityPoint array. */
+export function mapWeeklyVelocityBuckets(
+  rows: { bucket: number; uniqueSolves: number; totalSolves: number }[],
+  startKey: string,
+  numWeeks = 8,
+): WeeklyVelocityPoint[] {
+  const byBucket = new Map(rows.map((r) => [r.bucket, r]));
+  const points: WeeklyVelocityPoint[] = [];
+  for (let w = 0; w < numWeeks; w++) {
+    const wkStart = addDaysKey(startKey, w * 7);
+    const row = byBucket.get(w);
+    points.push({
+      weekKey: wkStart,
+      label: shortWeekLabel(wkStart),
+      uniqueSolves: row?.uniqueSolves ?? 0,
+      totalSolves: row?.totalSolves ?? 0,
+    });
+  }
+  return points;
 }
 
 /** Builds `numWeeks` trailing 7-day Amman buckets ending today (oldest -> newest). */
@@ -479,7 +501,7 @@ export function buildSharedCfRounds(
     {
       contestName: string;
       at: Date;
-      byUser: Map<string, { name: string; cfHandle: string | null; rank: number; delta: number }>;
+      byUser: Map<string, { userId: string; name: string; cfHandle: string | null; rank: number; delta: number }>;
     }
   >();
 
@@ -496,6 +518,7 @@ export function buildSharedCfRounds(
       existing.at = rc.ratingUpdateTime;
     }
     existing.byUser.set(rc.userId, {
+      userId: rc.userId,
       name: member.name,
       cfHandle: member.cfHandle,
       rank: rc.rank,
@@ -794,8 +817,8 @@ export function computeSingleTeamAnalysis(input: {
       if (s.problemRating >= targetRating) stretchSolves += 1;
     }
 
-    const wrong = tryMap.get(`${s.userId}:${s.problemKey}`);
-    if (wrong !== undefined) {
+    const wrong = s.wrong ?? tryMap.get(`${s.userId}:${s.problemKey}`);
+    if (wrong !== undefined && wrong !== null) {
       wrongSum += wrong;
       wrongMeasuredCount += 1;
       if (wrong >= 3) struggledSolves += 1;
@@ -1139,7 +1162,7 @@ export async function getSingleTeamAnalysis(
         )
       : inArray(solves.userId, userIds);
 
-  const [solveRows, ratingRows, tryRows, icpcRows] = await Promise.all([
+  const [solveRows, ratingRows, icpcRows] = await Promise.all([
     userIds.length > 0
       ? db
           .select({
@@ -1149,8 +1172,13 @@ export async function getSingleTeamAnalysis(
             tags: solves.tags,
             solvedAt: solves.solvedAt,
             help: solves.help,
+            wrong: problemTries.wrong,
           })
           .from(solves)
+          .leftJoin(
+            problemTries,
+            and(eq(problemTries.userId, solves.userId), eq(problemTries.problemKey, solves.problemKey)),
+          )
           .where(solveCond)
           .orderBy(desc(solves.solvedAt))
           .limit(MAX_SINGLE_TEAM_SOLVES)
@@ -1174,17 +1202,6 @@ export async function getSingleTeamAnalysis(
     userIds.length > 0
       ? db
           .select({
-            userId: problemTries.userId,
-            problemKey: problemTries.problemKey,
-            wrong: problemTries.wrong,
-          })
-          .from(problemTries)
-          .where(inArray(problemTries.userId, userIds))
-          .limit(MAX_SINGLE_TEAM_SOLVES)
-      : Promise.resolve([]),
-    userIds.length > 0
-      ? db
-          .select({
             contestSlug: icpcContests.slug,
             contestTitle: icpcContests.title,
             status: icpcContests.status,
@@ -1199,9 +1216,10 @@ export async function getSingleTeamAnalysis(
           .where(
             and(
               inArray(icpcTeamMembers.userId, userIds),
-              inArray(icpcContests.status, ["draft", "scheduled", "running", "ended"]),
+              inArray(icpcContests.status, ["scheduled", "running", "ended"]),
             ),
           )
+          .orderBy(desc(icpcContests.startsAt))
           .limit(100)
       : Promise.resolve([]),
   ]);
@@ -1256,7 +1274,6 @@ export async function getSingleTeamAnalysis(
     members,
     solves: solveRows,
     ratingChanges: ratingRows,
-    tries: tryRows,
     icpcRegistrations,
     windowDays,
     now,
@@ -1340,6 +1357,7 @@ export async function getTeamsManagerDataset(opts: {
   contestLabel?: string;
   query?: string;
   issue?: TeamIssueKey | "";
+  includeAnalysisDetails?: boolean;
   now: Date;
   limit?: number;
 }): Promise<{
@@ -1352,6 +1370,7 @@ export async function getTeamsManagerDataset(opts: {
   const contestLabel = opts.contestLabel?.trim() ?? "";
   const query = opts.query?.trim() ?? "";
   const issue = opts.issue ?? "";
+  const includeAnalysisDetails = opts.includeAnalysisDetails ?? false;
   const now = opts.now;
   const limit = Math.min(Math.max(opts.limit ?? 500, 1), 2000);
 
@@ -1512,9 +1531,13 @@ export async function getTeamsManagerDataset(opts: {
   ]);
 
   const distinctUserIds = [...new Set(memberRows.map((m) => m.userId))];
-  const cutoff56Iso = new Date(now.getTime() - 56 * 86_400_000).toISOString();
+  const todayKey = dayKey(now);
+  const start56Key = addDaysKey(todayKey, -55);
+  const cutoff56Iso = new Date(now.getTime() - 57 * 86_400_000).toISOString();
 
-  const [userSolveAggs, userDeltaAggs, clubVelocityRows, icpcSyncRows, userTagRows] = await Promise.all([
+  const weekBucketExpr = sql<number>`floor(((${solves.solvedAt} AT TIME ZONE 'Asia/Amman')::date - ${start56Key}::date) / 7)::int`;
+
+  const [userSolveAggs, userDeltaAggs, clubVelocityBucketRows, icpcSyncRows, teamTagAggRows] = await Promise.all([
     distinctUserIds.length > 0
       ? db
           .select({
@@ -1543,20 +1566,26 @@ export async function getTeamsManagerDataset(opts: {
           )
           .groupBy(ratingChanges.userId)
       : Promise.resolve([]),
-    distinctUserIds.length > 0
+    includeAnalysisDetails && distinctUserIds.length > 0
       ? db
           .select({
-            problemKey: solves.problemKey,
-            solvedAt: solves.solvedAt,
+            bucket: weekBucketExpr,
+            uniqueSolves: sql<number>`count(distinct ${solves.problemKey})::int`,
+            totalSolves: sql<number>`count(*)::int`,
           })
           .from(solves)
-          .where(and(inArray(solves.userId, distinctUserIds), sql`${solves.solvedAt} >= ${cutoff56Iso}::timestamptz`))
-          .orderBy(desc(solves.solvedAt))
-          .limit(12000)
+          .where(
+            and(
+              inArray(solves.userId, distinctUserIds),
+              sql`${solves.solvedAt} >= ${cutoff56Iso}::timestamptz`,
+              sql`${weekBucketExpr} between 0 and 7`,
+            ),
+          )
+          .groupBy(weekBucketExpr)
       : Promise.resolve([]),
-    distinctUserIds.length > 0
+    includeAnalysisDetails && distinctUserIds.length > 0
       ? db
-          .select({
+          .selectDistinct({
             userId: icpcTeamMembers.userId,
             contestTitle: icpcContests.title,
           })
@@ -1566,25 +1595,32 @@ export async function getTeamsManagerDataset(opts: {
           .where(
             and(
               inArray(icpcTeamMembers.userId, distinctUserIds),
-              inArray(icpcContests.status, ["draft", "scheduled", "running"]),
+              inArray(icpcContests.status, ["scheduled", "running"]),
             ),
           )
           .limit(2000)
       : Promise.resolve([]),
-    distinctUserIds.length > 0
+    includeAnalysisDetails && teamIds.length > 0
       ? db
           .select({
-            userId: solves.userId,
-            tags: solves.tags,
+            teamId: teamMembers.teamId,
+            tag: sql<string>`lower(btrim(t.tag))`,
+            cnt: sql<number>`count(distinct ${solves.problemKey})::int`,
           })
-          .from(solves)
-          .where(and(inArray(solves.userId, distinctUserIds), sql`${solves.solvedAt} >= ${cutoff30Iso}::timestamptz`))
-          .orderBy(desc(solves.solvedAt))
-          .limit(8000)
+          .from(teamMembers)
+          .innerJoin(
+            solves,
+            and(eq(solves.userId, teamMembers.userId), sql`${solves.solvedAt} >= ${cutoff30Iso}::timestamptz`),
+          )
+          .innerJoin(sql`unnest(${solves.tags}) as t(tag)`, sql`true`)
+          .where(and(inArray(teamMembers.teamId, teamIds), sql`btrim(t.tag) <> ''`))
+          .groupBy(teamMembers.teamId, sql`lower(btrim(t.tag))`)
       : Promise.resolve([]),
   ]);
 
-  const clubVelocity = buildWeeklyVelocity(clubVelocityRows, now, 8).weeks;
+  const clubVelocity: WeeklyVelocityPoint[] = includeAnalysisDetails
+    ? mapWeeklyVelocityBuckets(clubVelocityBucketRows, start56Key, 8)
+    : [];
 
   const icpcContestsByUser = new Map<string, Set<string>>();
   for (const r of icpcSyncRows) {
@@ -1594,17 +1630,22 @@ export async function getTeamsManagerDataset(opts: {
     icpcContestsByUser.set(r.userId, set);
   }
 
-  const tagCountsByUser = new Map<string, Map<string, number>>();
-  for (const r of userTagRows) {
-    let map = tagCountsByUser.get(r.userId);
-    if (!map) {
-      map = new Map<string, number>();
-      tagCountsByUser.set(r.userId, map);
+  const topTagsByTeam = new Map<string, string[]>();
+  if (teamTagAggRows.length > 0) {
+    const grouped = new Map<string, { tag: string; cnt: number }[]>();
+    for (const r of teamTagAggRows) {
+      const arr = grouped.get(r.teamId) ?? [];
+      arr.push({ tag: r.tag, cnt: r.cnt });
+      grouped.set(r.teamId, arr);
     }
-    for (const rawTag of r.tags) {
-      const tag = rawTag.trim().toLowerCase();
-      if (!tag) continue;
-      map.set(tag, (map.get(tag) ?? 0) + 1);
+    for (const [tid, list] of grouped.entries()) {
+      topTagsByTeam.set(
+        tid,
+        list
+          .sort((a, b) => b.cnt - a.cnt || a.tag.localeCompare(b.tag))
+          .slice(0, 3)
+          .map((x) => x.tag),
+      );
     }
   }
 
@@ -1677,7 +1718,6 @@ export async function getTeamsManagerDataset(opts: {
     let deltaSum = 0;
     let hasDelta = false;
     let hasConflictMember = false;
-    const teamTagCounts = new Map<string, number>();
     const teamIcpcSet = new Set<string>();
 
     for (const m of members) {
@@ -1705,18 +1745,9 @@ export async function getTeamsManagerDataset(opts: {
       if (uIcpc) {
         for (const title of uIcpc) teamIcpcSet.add(title);
       }
-      const uTags = tagCountsByUser.get(m.userId);
-      if (uTags) {
-        for (const [tag, cnt] of uTags.entries()) {
-          teamTagCounts.set(tag, (teamTagCounts.get(tag) ?? 0) + cnt);
-        }
-      }
     }
 
-    const topTags = [...teamTagCounts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 3)
-      .map(([tag]) => tag);
+    const topTags = topTagsByTeam.get(t.id) ?? [];
     const icpcContestTitles = [...teamIcpcSet].sort((a, b) => a.localeCompare(b));
 
     const isFull = members.length >= t.maxSize;

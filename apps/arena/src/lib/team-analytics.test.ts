@@ -9,6 +9,7 @@ import {
   computeReadinessScore,
   computeSingleTeamAnalysis,
   detectMultiTeamConflicts,
+  mapWeeklyVelocityBuckets,
   ratingBalanceLabel,
   ratingTierLabel,
   type ManagerTeamRow,
@@ -553,5 +554,126 @@ describe("team-analytics v2 (velocity, quality, shared rounds, heatmap)", () => 
       ]),
     );
     assert.equal(soloRound.length, 0);
+  });
+
+  it("includes 35-85d solves in velocity/heatmap while excluding them from 30d quality/solves, and handles fallbacks", () => {
+    const res = computeSingleTeamAnalysis({
+      now,
+      windowDays: 30,
+      coaching: null,
+      members: [
+        {
+          userId: "u1",
+          name: "Rated",
+          cfHandle: "rated",
+          role: "captain",
+          isExternal: false,
+          cfRating: 1400,
+          cfMaxRating: 1450,
+          batch: 2023,
+        },
+        {
+          userId: "u2",
+          name: "Unrated",
+          cfHandle: "unrated",
+          role: "member",
+          isExternal: false,
+          cfRating: null,
+          cfMaxRating: null,
+          batch: 2024,
+        },
+      ],
+      solves: [
+        // 45 days ago: outside 30d solves/quality, inside 8w velocity & 90d heatmap
+        {
+          userId: "u1",
+          problemKey: "1500A",
+          problemRating: 1600,
+          tags: ["dp"],
+          solvedAt: new Date("2026-11-03T10:00:00Z"),
+          help: null,
+        },
+        // 5 days ago by unrated member: falls back to team avgRating (1400), help=null counts as solo, no tries row
+        {
+          userId: "u2",
+          problemKey: "1500B",
+          problemRating: 1500,
+          tags: ["math"],
+          solvedAt: new Date("2026-12-13T10:00:00Z"),
+          help: null,
+        },
+      ],
+      tries: [],
+      ratingChanges: [],
+    });
+
+    assert.equal(res.solves.uniqueProblems, 1);
+    assert.equal(res.quality.stretchSolves, 1);
+    assert.equal(res.quality.stretchRatePct, 100);
+    assert.equal(res.quality.soloSolves, 1);
+    assert.equal(res.quality.avgWrongBeforeAc, null);
+    assert.equal(res.heatmap.activeDays90d, 2);
+    assert.equal(res.velocity.prev4w, 1);
+    assert.equal(res.velocity.recent4w, 1);
+
+    const emptyVel = buildWeeklyVelocity([], now, 8);
+    assert.equal(emptyVel.momentum, "Inactive");
+    const emptyHm = buildActivityHeatmap([], now, 91);
+    assert.equal(emptyHm.activeDays90d, 0);
+    assert.equal(emptyHm.currentStreakDays, 0);
+
+    // SQL weekly bucket mapper fills missing weeks with 0 and preserves exact uniqueSolves
+    const mapped = mapWeeklyVelocityBuckets(
+      [
+        { bucket: 0, uniqueSolves: 5, totalSolves: 7 },
+        { bucket: 7, uniqueSolves: 9, totalSolves: 12 },
+      ],
+      "2026-10-24",
+      8,
+    );
+    assert.equal(mapped.length, 8);
+    assert.equal(mapped[0]?.uniqueSolves, 5);
+    assert.equal(mapped[3]?.uniqueSolves, 0);
+    assert.equal(mapped[7]?.uniqueSolves, 9);
+
+    // Exact wrong=3 threshold via joined solve.wrong counts as struggled; wrong=2 does not
+    const thresholdRes = computeSingleTeamAnalysis({
+      now,
+      windowDays: 30,
+      coaching: null,
+      members: [
+        {
+          userId: "u1",
+          name: "A",
+          cfHandle: "a",
+          role: "captain",
+          isExternal: false,
+          cfRating: 1400,
+          cfMaxRating: 1400,
+          batch: 2023,
+        },
+      ],
+      solves: [
+        {
+          userId: "u1",
+          problemKey: "1A",
+          problemRating: 1400,
+          tags: [],
+          solvedAt: new Date("2026-12-17T10:00:00Z"),
+          wrong: 3,
+        },
+        {
+          userId: "u1",
+          problemKey: "1B",
+          problemRating: 1400,
+          tags: [],
+          solvedAt: new Date("2026-12-16T10:00:00Z"),
+          wrong: 2,
+        },
+      ],
+      ratingChanges: [],
+    });
+    assert.equal(thresholdRes.quality.struggledSolves, 1);
+    assert.equal(thresholdRes.quality.avgWrongBeforeAc, 2.5);
   });
 });

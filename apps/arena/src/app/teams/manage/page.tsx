@@ -62,6 +62,7 @@ export default async function TeamsManagePage({
     contestLabel: contestLabel || undefined,
     query: query || undefined,
     issue,
+    includeAnalysisDetails: tab === "analysis",
     now,
   });
 
