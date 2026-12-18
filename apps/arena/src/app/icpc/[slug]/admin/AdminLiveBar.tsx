@@ -35,6 +35,7 @@ export type AdminLiveTelemetry = {
 
 type CanaryResponse = {
   ok: boolean;
+  mode?: "quick" | "integration";
   overall: "pass" | "warn" | "fail";
   checkedAt: string;
   steps: Array<{
@@ -123,7 +124,8 @@ export function AdminLiveBar({
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [canary, setCanary] = useState<CanaryResponse | null>(null);
-  const [canaryRunning, setCanaryRunning] = useState(false);
+  const [canaryRunningMode, setCanaryRunningMode] = useState<"quick" | "integration" | null>(null);
+  const canaryRunning = canaryRunningMode !== null;
 
   const initializedRef = useRef(false);
   const seenCriticalRef = useRef<Set<string>>(new Set());
@@ -148,17 +150,20 @@ export function AdminLiveBar({
     }
   }
 
-  async function runCanarySmokeTest() {
-    setCanaryRunning(true);
+  async function runCanarySmokeTest(mode: "quick" | "integration" = "integration") {
+    setCanaryRunningMode(mode);
     try {
       const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/health/canary`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
         cache: "no-store",
       });
       const data = (await res.json().catch(() => null)) as Partial<CanaryResponse> | null;
       if (!res.ok || !data || !Array.isArray(data.steps) || !data.overall) {
         setCanary({
           ok: false,
+          mode,
           overall: "fail",
           checkedAt: new Date().toISOString(),
           steps: [
@@ -177,6 +182,7 @@ export function AdminLiveBar({
     } catch {
       setCanary({
         ok: false,
+        mode,
         overall: "fail",
         checkedAt: new Date().toISOString(),
         steps: [
@@ -190,7 +196,7 @@ export function AdminLiveBar({
         ],
       });
     } finally {
-      setCanaryRunning(false);
+      setCanaryRunningMode(null);
     }
   }
 
@@ -567,9 +573,9 @@ export function AdminLiveBar({
             onClick={() => {
               setShowHealth(true);
               if (!healthReport && !healthLoading) void fetchSystemHealth();
-              void runCanarySmokeTest();
+              void runCanarySmokeTest("integration");
             }}
-            title="Run 1-click contest readiness smoke test (DB, Disk, DOMjudge API, Judgehosts, Contest Sync, Piston)"
+            title="Run full contest-day integration test: DB/roster, disk, DOMjudge API & languages, judgehosts, scoreboard, live Piston C++/Python run, hidden-jury DOMjudge submission → verdict, and deploy-freeze safeguards"
             className={`border px-2.5 py-0.5 text-[11px] font-bold transition-colors disabled:opacity-50 ${
               canary?.overall === "pass"
                 ? "border-emerald-700 bg-emerald-700 text-white"
@@ -580,11 +586,13 @@ export function AdminLiveBar({
                     : "border-sky-800 bg-sky-700 text-white hover:brightness-110"
             }`}
           >
-            {canaryRunning
-              ? "🧪 TESTING…"
-              : canary
-                ? `🧪 CANARY: ${canary.overall.toUpperCase()}`
-                : "🧪 CANARY CHECK"}
+            {canaryRunningMode === "integration"
+              ? "🧪 RUNNING E2E…"
+              : canaryRunningMode === "quick"
+                ? "⚡ CHECKING…"
+                : canary
+                  ? `🧪 ${canary.mode === "integration" ? "E2E" : "CANARY"}: ${canary.overall.toUpperCase()}`
+                  : "🧪 INTEGRATION TEST"}
           </button>
           <button
             type="button"
@@ -709,13 +717,31 @@ export function AdminLiveBar({
               <button
                 type="button"
                 disabled={canaryRunning}
-                onClick={() => void runCanarySmokeTest()}
+                onClick={() => void runCanarySmokeTest("quick")}
+                className="btn btn-ghost px-2 py-1 text-[11px]"
+              >
+                {canaryRunningMode === "quick" ? "⚡ CHECKING…" : "⚡ QUICK CHECK"}
+              </button>
+              <button
+                type="button"
+                disabled={canaryRunning}
+                onClick={() => void runCanarySmokeTest("integration")}
                 className="btn btn-primary px-2.5 py-1 text-[11px]"
               >
-                {canaryRunning ? "RUNNING CANARY…" : "🧪 RUN CANARY SMOKE TEST"}
+                {canaryRunningMode === "integration" ? "🧪 RUNNING INTEGRATION TEST…" : "🧪 FULL INTEGRATION TEST"}
               </button>
             </div>
           </div>
+
+          {canaryRunningMode === "integration" && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="border border-sky-600/50 bg-sky-500/10 px-3 py-2 text-[11px] text-ink"
+            >
+              ⏳ Running live end-to-end integration test: compiling &amp; executing C++/Python on Piston and submitting a hidden-jury probe to DOMjudge judgehosts (never touches scoreboard, balloons, or judge queue)…
+            </p>
+          )}
 
           {healthError && <p className="text-rose-800 dark:text-rose-200">{healthError}</p>}
 
@@ -802,7 +828,7 @@ export function AdminLiveBar({
             <div className="space-y-1.5 border-t border-line/30 pt-3">
               <div className="flex items-center justify-between">
                 <p className="font-bold text-title">
-                  CANARY SMOKE TEST:{" "}
+                  {canary.mode === "integration" ? "FULL INTEGRATION TEST" : "QUICK CANARY CHECK"}:{" "}
                   <span
                     className={
                       canary.overall === "pass"

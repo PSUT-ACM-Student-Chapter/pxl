@@ -173,6 +173,7 @@ export type ClicsLanguage = {
   extensions?: string[];
   entry_point_required?: boolean;
   time_factor?: number;
+  allow_submit?: boolean;
 };
 
 export type TimeLimitImpactEntry = {
@@ -923,9 +924,14 @@ export class DomjudgeClient {
     return this.cache.getOrLoad(`c:${contestId}:judgements`, ttlMs, () => this.listJudgements(contestId));
   }
 
-  async listJudgementsForSubmission(contestId: string, submissionId: string): Promise<ClicsJudgement[]> {
+  async listJudgementsForSubmission(
+    contestId: string,
+    submissionId: string,
+    timeoutMs?: number,
+  ): Promise<ClicsJudgement[]> {
     return this.request<ClicsJudgement[]>(
       `/contests/${encodeSegment(contestId)}/judgements?submission_id=${encodeURIComponent(submissionId)}`,
+      timeoutMs !== undefined ? { timeoutMs } : undefined,
     );
   }
 
@@ -1097,4 +1103,46 @@ export function getDomjudgeClient(): DomjudgeClient | null {
     globalForDomjudge.__pxlDomjudgeClient = current;
   }
   return current.client;
+}
+
+export const JURY_VERIFY_TEAM_NAME = "PXL Jury Verification";
+
+/**
+ * Resolve or create a hidden System/Jury verification team in DOMjudge so model-solution
+ * verification and integration canary probes never appear on public scoreboards or trigger balloons.
+ */
+export async function resolveOrCreateJuryTeamId(
+  dj: DomjudgeClient,
+  djContestId: string,
+): Promise<string> {
+  const [teams, groups] = await Promise.all([
+    dj.listTeams(djContestId),
+    dj.listGroups(djContestId),
+  ]);
+  const hiddenGroupIds = new Set(groups.filter((g) => g.hidden).map((g) => g.id));
+  const existing = teams.find(
+    (t) =>
+      (t.id === "pxl-jury-verify" ||
+        t.name === JURY_VERIFY_TEAM_NAME ||
+        t.display_name === JURY_VERIFY_TEAM_NAME ||
+        /^(domjudge|jury|system)$/i.test(t.name.trim())) &&
+      (t.group_ids ?? []).some((gid) => hiddenGroupIds.has(gid)),
+  );
+  if (existing) return existing.id;
+
+  const hiddenGroup =
+    groups.find((g) => g.hidden && /system|jury|observer/i.test(g.name)) ??
+    groups.find((g) => g.hidden);
+  if (!hiddenGroup) {
+    throw new Error(
+      "No hidden System/Jury group found in DOMjudge. Refusing to create a visible verification team on the public scoreboard.",
+    );
+  }
+  const created = await dj.upsertTeam(djContestId, {
+    id: "pxl-jury-verify",
+    name: JURY_VERIFY_TEAM_NAME,
+    display_name: JURY_VERIFY_TEAM_NAME,
+    group_ids: [hiddenGroup.id],
+  });
+  return created.id;
 }

@@ -1,4 +1,4 @@
-import { and, count, eq, gt, inArray, isNotNull } from "drizzle-orm";
+import { and, count, eq, gt, inArray } from "drizzle-orm";
 import {
   db,
   icpcBalloons,
@@ -43,7 +43,7 @@ export async function GET(
   const onlineCutoffMs = nowMs - 3 * 60_000;
   const lockoutCutoff = new Date(nowMs - 30 * 60_000);
 
-  const [balloonGroups, claimsRows, seenTeamRows, printRows, lockoutRows, pendingJudgeRequests] = await Promise.all([
+  const [balloonGroups, claimsRows, teamRows, printRows, lockoutRows, pendingJudgeRequests] = await Promise.all([
     db
       .select({ status: icpcBalloons.status, n: count() })
       .from(icpcBalloons)
@@ -54,9 +54,13 @@ export async function GET(
       .from(icpcClarificationClaims)
       .where(eq(icpcClarificationClaims.contestId, contest.id)),
     db
-      .select({ id: icpcTeams.id, lastSeenAt: icpcTeams.lastSeenAt })
+      .select({
+        id: icpcTeams.id,
+        lastSeenAt: icpcTeams.lastSeenAt,
+        domjudgeTeamId: icpcTeams.domjudgeTeamId,
+      })
       .from(icpcTeams)
-      .where(and(eq(icpcTeams.contestId, contest.id), isNotNull(icpcTeams.lastSeenAt))),
+      .where(eq(icpcTeams.contestId, contest.id)),
     db
       .select({ n: count() })
       .from(icpcPrintJobs)
@@ -81,10 +85,16 @@ export async function GET(
 
   const countByStatus = new Map(balloonGroups.map((g) => [g.status, Number(g.n)]));
   const claimedClarIds = new Set(claimsRows.map((c) => c.clarificationId));
+  const seenTeamRows = teamRows.filter((r) => r.lastSeenAt !== null);
   const seenTeamIds = seenTeamRows.map((r) => r.id);
   const teamsOnlineCount = seenTeamRows.filter(
     (r) => r.lastSeenAt !== null && r.lastSeenAt.getTime() > onlineCutoffMs,
   ).length;
+  const contestantDjTeamIds = new Set(
+    teamRows
+      .map((r) => r.domjudgeTeamId?.trim())
+      .filter((id): id is string => Boolean(id)),
+  );
   const pendingPrintJobs = Number(printRows[0]?.n ?? 0);
   const lockoutAttemptsRecent = Number(lockoutRows[0]?.n ?? 0);
 
@@ -137,7 +147,8 @@ export async function GET(
 
     if (subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
       const latest = latestJudgementsBySubmission(judgRes.value);
-      const counts = countPendingSubmissions(subsRes.value, latest, nowMs);
+      const contestantSubs = subsRes.value.filter((s) => contestantDjTeamIds.has(s.team_id));
+      const counts = countPendingSubmissions(contestantSubs, latest, nowMs);
       pendingSubmissions = counts.pendingSubmissions;
       oldestPendingSec = counts.oldestPendingSec;
     } else if (contest.status === "running") {

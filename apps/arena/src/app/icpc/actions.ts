@@ -50,6 +50,7 @@ import {
   formatDomjudgeTeamLocation,
   getDomjudgeClient,
   latestJudgementsBySubmission,
+  resolveOrCreateJuryTeamId,
   type TimeLimitImpactReport,
 } from "@/lib/icpc-client";
 import {
@@ -1510,8 +1511,6 @@ const MODEL_LANG_MAP: Record<"cpp" | "java" | "python", { domjudgeLang: string; 
   python: { domjudgeLang: "python3", ext: "py" },
 };
 
-const JURY_VERIFY_TEAM_NAME = "PXL Jury Verification";
-
 function modelSolutionFilename(name: string, language: "cpp" | "java" | "python", sourceCode: string): string {
   const ext = MODEL_LANG_MAP[language]?.ext ?? "cpp";
   if (language === "java") {
@@ -1521,41 +1520,6 @@ function modelSolutionFilename(name: string, language: "cpp" | "java" | "python"
   }
   const baseName = name.replace(/^.+[/\\]/, "").replace(/[^a-zA-Z0-9._-]+/g, "_") || "solution";
   return baseName.endsWith(`.${ext}`) ? baseName : `${baseName}.${ext}`;
-}
-
-async function resolveOrCreateJuryTeamId(
-  dj: NonNullable<ReturnType<typeof getDomjudgeClient>>,
-  djContestId: string,
-): Promise<string> {
-  const [teams, groups] = await Promise.all([
-    dj.listTeams(djContestId),
-    dj.listGroups(djContestId),
-  ]);
-  const hiddenGroupIds = new Set(groups.filter((g) => g.hidden).map((g) => g.id));
-  const existing = teams.find(
-    (t) =>
-      (t.name === JURY_VERIFY_TEAM_NAME ||
-        t.display_name === JURY_VERIFY_TEAM_NAME ||
-        /^(domjudge|jury|system)$/i.test(t.name.trim())) &&
-      (t.group_ids ?? []).some((gid) => hiddenGroupIds.has(gid)),
-  );
-  if (existing) return existing.id;
-
-  const hiddenGroup =
-    groups.find((g) => g.hidden && /system|jury|observer/i.test(g.name)) ??
-    groups.find((g) => g.hidden);
-  if (!hiddenGroup) {
-    throw new Error(
-      "No hidden System/Jury group found in DOMjudge. Refusing to create a visible verification team on the public scoreboard.",
-    );
-  }
-  const created = await dj.upsertTeam(djContestId, {
-    id: "pxl-jury-verify",
-    name: JURY_VERIFY_TEAM_NAME,
-    display_name: JURY_VERIFY_TEAM_NAME,
-    group_ids: [hiddenGroup.id],
-  });
-  return created.id;
 }
 
 type ModelSolutionRunItem = {
