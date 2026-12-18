@@ -5,7 +5,7 @@ import Link from "next/link";
 import { DomjudgeOpsAlertsBanner } from "@/components/DomjudgeOpsAlertsBanner";
 import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { PushToggle } from "@/components/PushToggle";
-import { toggleContestLockdownAction } from "../../actions";
+import { toggleContestLockdownAction, toggleProdDeployPauseAction } from "../../actions";
 import { decideJudgeRequestAction } from "./role-actions";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import type { IcpcHealthReport } from "@/lib/icpc-health";
@@ -35,6 +35,7 @@ export type AdminLiveTelemetry = {
 
 type CanaryResponse = {
   ok: boolean;
+  mode?: "quick" | "integration";
   overall: "pass" | "warn" | "fail";
   checkedAt: string;
   steps: Array<{
@@ -59,6 +60,8 @@ export function AdminLiveBar({
   pushPublicKey,
   initialContestLockdown = false,
   canGlobalManage = false,
+  initialProdDeployPaused = false,
+  canPauseProdDeploys = false,
   onTelemetry,
   onJudgeRequestDecided,
 }: {
@@ -73,6 +76,8 @@ export function AdminLiveBar({
   pushPublicKey: string | null;
   initialContestLockdown?: boolean;
   canGlobalManage?: boolean;
+  initialProdDeployPaused?: boolean;
+  canPauseProdDeploys?: boolean;
   onTelemetry?: (next: AdminLiveTelemetry) => void;
   onJudgeRequestDecided?: (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => void;
 }) {
@@ -93,22 +98,34 @@ export function AdminLiveBar({
   const [lockdownSaving, setLockdownSaving] = useState(false);
   const [confirmLockdown, setConfirmLockdown] = useState(false);
   const [lockdownError, setLockdownError] = useState<string | null>(null);
+  const [deployPaused, setDeployPaused] = useState(initialProdDeployPaused);
+  const [deploySaving, setDeploySaving] = useState(false);
+  const [confirmDeployPause, setConfirmDeployPause] = useState(false);
+  const [deployError, setDeployError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!confirmLockdown) return;
+    const t = setTimeout(() => setDeployPaused(initialProdDeployPaused), 0);
+    return () => clearTimeout(t);
+  }, [initialProdDeployPaused]);
+
+  useEffect(() => {
+    if (!confirmLockdown && !confirmDeployPause) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !lockdownSaving) setConfirmLockdown(false);
+      if (e.key !== "Escape") return;
+      if (confirmLockdown && !lockdownSaving) setConfirmLockdown(false);
+      if (confirmDeployPause && !deploySaving) setConfirmDeployPause(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmLockdown, lockdownSaving]);
+  }, [confirmLockdown, lockdownSaving, confirmDeployPause, deploySaving]);
   const [showPush, setShowPush] = useState(false);
   const [showHealth, setShowHealth] = useState(false);
   const [healthReport, setHealthReport] = useState<IcpcHealthReport | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [canary, setCanary] = useState<CanaryResponse | null>(null);
-  const [canaryRunning, setCanaryRunning] = useState(false);
+  const [canaryRunningMode, setCanaryRunningMode] = useState<"quick" | "integration" | null>(null);
+  const canaryRunning = canaryRunningMode !== null;
 
   const initializedRef = useRef(false);
   const seenCriticalRef = useRef<Set<string>>(new Set());
@@ -133,17 +150,20 @@ export function AdminLiveBar({
     }
   }
 
-  async function runCanarySmokeTest() {
-    setCanaryRunning(true);
+  async function runCanarySmokeTest(mode: "quick" | "integration" = "integration") {
+    setCanaryRunningMode(mode);
     try {
       const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/health/canary`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
         cache: "no-store",
       });
       const data = (await res.json().catch(() => null)) as Partial<CanaryResponse> | null;
       if (!res.ok || !data || !Array.isArray(data.steps) || !data.overall) {
         setCanary({
           ok: false,
+          mode,
           overall: "fail",
           checkedAt: new Date().toISOString(),
           steps: [
@@ -162,6 +182,7 @@ export function AdminLiveBar({
     } catch {
       setCanary({
         ok: false,
+        mode,
         overall: "fail",
         checkedAt: new Date().toISOString(),
         steps: [
@@ -175,7 +196,7 @@ export function AdminLiveBar({
         ],
       });
     } finally {
-      setCanaryRunning(false);
+      setCanaryRunningMode(null);
     }
   }
 
@@ -473,6 +494,106 @@ export function AdminLiveBar({
               {lockdownError}
             </span>
           )}
+          {canPauseProdDeploys &&
+            (confirmDeployPause ? (
+              <div className="inline-flex flex-wrap items-center gap-1 border-2 border-amber-600 bg-amber-500/15 px-2 py-0.5 text-[11px]">
+                <span className="font-bold text-ink">
+                  {deployPaused ? "Resume daily prod deploys?" : "Pause daily prod deploys?"}
+                </span>
+                <button
+                  type="button"
+                  disabled={deploySaving}
+                  onClick={async () => {
+                    setDeploySaving(true);
+                    setDeployError(null);
+                    try {
+                      const res = await toggleProdDeployPauseAction(slug, !deployPaused);
+                      if (res.ok && res.data) {
+                        setDeployPaused(res.data.paused);
+                        setConfirmDeployPause(false);
+                      } else if (!res.ok) {
+                        setDeployError(res.error);
+                      }
+                    } catch {
+                      setDeployError("Network error updating prod auto-deploy pause.");
+                    } finally {
+                      setDeploySaving(false);
+                    }
+                  }}
+                  className="border border-line bg-sky-700 px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {deploySaving ? "SAVING…" : "CONFIRM"}
+                </button>
+                <button
+                  type="button"
+                  disabled={deploySaving}
+                  onClick={() => setConfirmDeployPause(false)}
+                  className="border border-line/40 bg-surface px-1.5 py-0.5 text-ink/80 hover:border-line"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={deploySaving}
+                onClick={() => {
+                  setDeployError(null);
+                  setConfirmDeployPause(true);
+                }}
+                title="Pause or resume scheduled daily 15:00 Amman production auto-deploys (arena-prod.yml) during contests"
+                className={`border px-2.5 py-0.5 font-bold transition-colors disabled:opacity-50 ${
+                  deployPaused
+                    ? "border-amber-600 bg-amber-400 text-slate-950"
+                    : "border-line/40 bg-surface text-ink/80 hover:border-line"
+                }`}
+              >
+                {deployPaused ? "⏸ DEPLOYS: PAUSED" : "▶ DEPLOYS: AUTO"}
+              </button>
+            ))}
+          {deployError && (
+            <span
+              role="alert"
+              className="inline-flex items-center gap-1.5 border border-signal bg-signal/15 px-2 py-0.5 text-[11px] font-bold text-rose-800 dark:text-rose-200"
+            >
+              <span>{deployError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss deploy pause error"
+                onClick={() => setDeployError(null)}
+                className="underline"
+              >
+                ×
+              </button>
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={canaryRunning}
+            onClick={() => {
+              setShowHealth(true);
+              if (!healthReport && !healthLoading) void fetchSystemHealth();
+              void runCanarySmokeTest("integration");
+            }}
+            title="Run full contest-day integration test: DB/roster, disk, DOMjudge API & languages, judgehosts, scoreboard, live Piston C++/Python run, hidden-jury DOMjudge submission → verdict, and deploy-freeze safeguards"
+            className={`border px-2.5 py-0.5 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+              canary?.overall === "pass"
+                ? "border-emerald-700 bg-emerald-700 text-white"
+                : canary?.overall === "warn"
+                  ? "border-amber-600 bg-amber-400 text-slate-950"
+                  : canary?.overall === "fail"
+                    ? "border-line bg-signal text-white"
+                    : "border-sky-800 bg-sky-700 text-white hover:brightness-110"
+            }`}
+          >
+            {canaryRunningMode === "integration"
+              ? "🧪 RUNNING E2E…"
+              : canaryRunningMode === "quick"
+                ? "⚡ CHECKING…"
+                : canary
+                  ? `🧪 ${canary.mode === "integration" ? "E2E" : "CANARY"}: ${canary.overall.toUpperCase()}`
+                  : "🧪 INTEGRATION TEST"}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -501,7 +622,7 @@ export function AdminLiveBar({
           className={`flex items-center justify-between gap-2 border-2 px-3 py-1.5 font-mono text-xs ${
             judgeDecisionFlash.ok
               ? "border-emerald-600/60 bg-emerald-500/10 text-ink"
-              : "border-signal bg-signal/10 text-signal"
+              : "border-signal bg-signal/10 text-rose-800 dark:text-rose-200"
           }`}
         >
           <span>{judgeDecisionFlash.text}</span>
@@ -534,7 +655,7 @@ export function AdminLiveBar({
               className={`flex items-center justify-between gap-2 border px-2.5 py-1 font-mono text-xs ${
                 judgeDecisionFlash.ok
                   ? "border-emerald-600/60 bg-emerald-500/10 text-ink"
-                  : "border-signal bg-signal/10 text-signal"
+                  : "border-signal bg-signal/10 text-rose-800 dark:text-rose-200"
               }`}
             >
               <span>{judgeDecisionFlash.text}</span>
@@ -574,10 +695,10 @@ export function AdminLiveBar({
                 <span
                   className={`border px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                     healthReport.status === "ok"
-                      ? "border-emerald-600 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
                       : healthReport.status === "degraded"
                         ? "border-amber bg-amber/20 text-ink"
-                        : "border-signal bg-signal/15 text-signal"
+                        : "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
                   }`}
                 >
                   {healthReport.status}
@@ -596,15 +717,33 @@ export function AdminLiveBar({
               <button
                 type="button"
                 disabled={canaryRunning}
-                onClick={() => void runCanarySmokeTest()}
+                onClick={() => void runCanarySmokeTest("quick")}
+                className="btn btn-ghost px-2 py-1 text-[11px]"
+              >
+                {canaryRunningMode === "quick" ? "⚡ CHECKING…" : "⚡ QUICK CHECK"}
+              </button>
+              <button
+                type="button"
+                disabled={canaryRunning}
+                onClick={() => void runCanarySmokeTest("integration")}
                 className="btn btn-primary px-2.5 py-1 text-[11px]"
               >
-                {canaryRunning ? "RUNNING CANARY…" : "🧪 RUN CANARY SMOKE TEST"}
+                {canaryRunningMode === "integration" ? "🧪 RUNNING INTEGRATION TEST…" : "🧪 FULL INTEGRATION TEST"}
               </button>
             </div>
           </div>
 
-          {healthError && <p className="text-signal">{healthError}</p>}
+          {canaryRunningMode === "integration" && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="border border-sky-600/50 bg-sky-500/10 px-3 py-2 text-[11px] text-ink"
+            >
+              ⏳ Running live end-to-end integration test: compiling &amp; executing C++/Python on Piston and submitting a hidden-jury probe to DOMjudge judgehosts (never touches scoreboard, balloons, or judge queue)…
+            </p>
+          )}
+
+          {healthError && <p className="text-rose-800 dark:text-rose-200">{healthError}</p>}
 
           {healthReport && (
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -670,8 +809,8 @@ export function AdminLiveBar({
                     key={h.hostname}
                     className={`inline-flex items-center gap-1.5 border px-2 py-0.5 text-[11px] ${
                       h.online
-                        ? "border-emerald-600/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                        : "border-signal/60 bg-signal/10 text-signal"
+                        ? "border-emerald-600/50 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                        : "border-signal/60 bg-signal/10 text-rose-800 dark:text-rose-200"
                     }`}
                   >
                     <span className={`inline-block h-2 w-2 rounded-full ${h.online ? "bg-emerald-500" : "bg-signal"}`} />
@@ -689,14 +828,14 @@ export function AdminLiveBar({
             <div className="space-y-1.5 border-t border-line/30 pt-3">
               <div className="flex items-center justify-between">
                 <p className="font-bold text-title">
-                  CANARY SMOKE TEST:{" "}
+                  {canary.mode === "integration" ? "FULL INTEGRATION TEST" : "QUICK CANARY CHECK"}:{" "}
                   <span
                     className={
                       canary.overall === "pass"
-                        ? "text-emerald-600 dark:text-emerald-400"
+                        ? "text-emerald-700 dark:text-emerald-300"
                         : canary.overall === "warn"
-                          ? "text-amber-600 dark:text-amber-400"
-                          : "text-signal"
+                          ? "text-amber-800 dark:text-amber-300"
+                          : "text-rose-800 dark:text-rose-200"
                     }
                   >
                     {canary.overall.toUpperCase()}

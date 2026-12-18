@@ -226,6 +226,8 @@ export function AdminContestStudio({
   canManageJudgePolicy = false,
   pushPublicKey = null,
   initialContestLockdown = false,
+  initialProdDeployPaused = false,
+  canPauseProdDeploys = false,
 }: {
   initialTab?: StudioTab;
   hasExplicitTab?: boolean;
@@ -267,6 +269,8 @@ export function AdminContestStudio({
   canManageJudgePolicy?: boolean;
   pushPublicKey?: string | null;
   initialContestLockdown?: boolean;
+  initialProdDeployPaused?: boolean;
+  canPauseProdDeploys?: boolean;
 }) {
   const [studioMode, setStudioMode] = useState<"control" | "setup">(
     !hasExplicitTab && (contest.status === "running" || contest.status === "scheduled") ? "control" : "setup",
@@ -1457,6 +1461,8 @@ export function AdminContestStudio({
         pushPublicKey={pushPublicKey}
         initialContestLockdown={initialContestLockdown}
         canGlobalManage={canGlobalManage}
+        initialProdDeployPaused={initialProdDeployPaused}
+        canPauseProdDeploys={canPauseProdDeploys}
         onTelemetry={setLiveTelemetry}
         onJudgeRequestDecided={handleJudgeRequestDecided}
       />

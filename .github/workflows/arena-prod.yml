@@ -47,18 +47,37 @@ jobs:
       PAUSED: ${{ vars.ARENA_PROD_PAUSED }}
     steps:
       - name: Check release freeze
-        if: github.event_name == 'schedule' && env.PAUSED == 'true'
-        run: echo "::notice::ARENA_PROD_PAUSED is true — skipping scheduled prod release."
+        id: freeze
+        if: github.event_name == 'schedule'
+        run: |
+          if [ "$PAUSED" = "true" ]; then
+            echo "::notice::ARENA_PROD_PAUSED repository variable is true — skipping scheduled prod release."
+            echo "paused=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if PROD_HEALTH="$(curl --fail --retry 2 --retry-delay 3 --max-time 10 -sS "https://arena.psutacm.com/api/health" 2>/dev/null)"; then
+            PROD_PAUSED="$(printf '%s' "$PROD_HEALTH" | jq -r '.prodDeployPaused // false' 2>/dev/null || echo invalid)"
+            if [ "$PROD_PAUSED" = "true" ]; then
+              echo "::notice::Prod auto-deploys are paused in PXL Arena Admin Panel — skipping scheduled prod release."
+              echo "paused=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            elif [ "$PROD_PAUSED" = "invalid" ]; then
+              echo "::warning::Could not parse prodDeployPaused from https://arena.psutacm.com/api/health — proceeding with scheduled check."
+            fi
+          else
+            echo "::warning::Could not reach https://arena.psutacm.com/api/health to check Admin Panel deploy pause — proceeding (set ARENA_PROD_PAUSED=true repo variable to hard-freeze)."
+          fi
+          echo "paused=false" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
-        if: github.event_name != 'schedule' || env.PAUSED != 'true'
+        if: steps.freeze.outputs.paused != 'true'
         with:
           ref: main
           fetch-depth: 0
 
       - name: Resolve target commit and check for apps/arena changes
         id: diff
-        if: github.event_name != 'schedule' || env.PAUSED != 'true'
+        if: steps.freeze.outputs.paused != 'true'
         run: |
           set -euo pipefail
           FORCE="${{ inputs.force }}"
