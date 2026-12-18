@@ -23,11 +23,9 @@ const ISSUE_LABELS: Record<string, { label: string; cls: string }> = {
 function InlineContestLabelEditor({
   teamId,
   currentLabel,
-  contestLabels,
 }: {
   teamId: string;
   currentLabel: string | null;
-  contestLabels: string[];
 }) {
   const [open, setOpen] = useState(false);
   const [state, action, pending] = useActionState(managerSetContestLabelAction, undefined);
@@ -59,7 +57,7 @@ function InlineContestLabelEditor({
         name="contestLabel"
         defaultValue={currentLabel ?? ""}
         list="manager-contest-labels"
-        maxLength={60}
+        maxLength={48}
         placeholder="e.g. ICPC 2026 (blank clears)"
         className="field !w-44 !py-1 text-xs"
       />
@@ -152,7 +150,7 @@ export function ManagerRostersClient({
                     value={bulkLabel}
                     onChange={(e) => setBulkLabel(e.target.value)}
                     list="manager-contest-labels"
-                    maxLength={60}
+                    maxLength={48}
                     placeholder="Contest label (empty clears)"
                     className="field !w-48 !py-1 text-xs"
                   />
@@ -298,7 +296,6 @@ export function ManagerRostersClient({
                         <InlineContestLabelEditor
                           teamId={team.id}
                           currentLabel={team.contestLabel}
-                          contestLabels={contestLabels}
                         />
                         <form action={setTeamArchivedAction}>
                           <input type="hidden" name="teamId" value={team.id} />

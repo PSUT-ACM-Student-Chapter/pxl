@@ -828,9 +828,9 @@ export async function setTeamArchived(
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function normalizeContestLabel(raw: string | null | undefined): { ok: true; value: string | null } | { ok: false; error: string } {
-  const trimmed = (raw ?? "").trim();
+  const trimmed = (raw ?? "").trim().replace(/\s+/g, " ");
   if (!trimmed) return { ok: true, value: null };
-  if (trimmed.length > 60) return { ok: false, error: "Contest label must be 60 characters or fewer." };
+  if (trimmed.length > 48) return { ok: false, error: "Contest label must be 48 characters or fewer." };
   return { ok: true, value: trimmed };
 }
 

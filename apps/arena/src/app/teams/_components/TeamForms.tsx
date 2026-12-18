@@ -43,13 +43,13 @@ export function CreateTeamForm() {
         </div>
         <div>
           <label htmlFor="team-contest" className={LABEL_CLS}>
-            Contest / Label
+            Contest / Label (optional)
           </label>
           <input
             id="team-contest"
             name="contestLabel"
             maxLength={48}
-            placeholder="e.g. PCPC 2026, Practice"
+            placeholder="Optional — e.g. PCPC 2026, Practice"
             className={`mt-1.5 ${INPUT_CLS}`}
           />
         </div>
@@ -293,9 +293,16 @@ export function EditTeamForm({
         </div>
         <div>
           <label htmlFor="edit-contest" className={LABEL_CLS}>
-            Contest / Label
+            Contest / Label (optional)
           </label>
-          <input id="edit-contest" name="contestLabel" defaultValue={team.contestLabel ?? ""} maxLength={48} className={`mt-1.5 ${INPUT_CLS}`} />
+          <input
+            id="edit-contest"
+            name="contestLabel"
+            defaultValue={team.contestLabel ?? ""}
+            maxLength={48}
+            placeholder="Optional — e.g. PCPC 2026, Practice"
+            className={`mt-1.5 ${INPUT_CLS}`}
+          />
         </div>
       </div>
       <div className="grid items-end gap-3 sm:grid-cols-2">
