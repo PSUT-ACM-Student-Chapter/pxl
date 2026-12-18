@@ -7,6 +7,7 @@ import { isIcpcContestPriorityActive, verifyTeamSessionToken } from "@/lib/icpc"
 import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
 import { LIMITS } from "@/lib/ide";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
+import { getIdeContestFairnessGuard } from "@/lib/ide-contest-fairness";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
 import { runBody, timedRun } from "@/lib/ide-runner";
 import { dayKey } from "@/lib/scoring";
@@ -38,11 +39,15 @@ const CONTEST_GLOBAL_RUNS_PER_HOUR = Math.max(
 
 const ACTIVE_CONTESTANT_TTL_MS = 5_000;
 const CONTEST_WARMUP_GRACE_MS = 15 * 60_000;
-const activeContestantCache = getGlobalTtlCache<boolean>("icpc:public-run-contestant", 2_000);
+const activeContestantTeamCache = getGlobalTtlCache<boolean>("icpc:public-run-contestant", 2_000);
+const activeContestantUserCache = getGlobalTtlCache<{ contestId: string; teamId: string } | null>(
+  "icpc:public-run-contestant-user",
+  2_000,
+);
 
 async function isActiveRunningTeam(contestId: string, teamId: string): Promise<boolean> {
   const key = `team:${contestId}:${teamId}:g${getIcpcCacheGen()}`;
-  return activeContestantCache.getOrLoad(key, ACTIVE_CONTESTANT_TTL_MS, async () => {
+  return activeContestantTeamCache.getOrLoad(key, ACTIVE_CONTESTANT_TTL_MS, async () => {
     const now = new Date();
     const warmupCutoff = new Date(now.getTime() + CONTEST_WARMUP_GRACE_MS);
     const [row] = await db
@@ -66,13 +71,15 @@ async function isActiveRunningTeam(contestId: string, teamId: string): Promise<b
   });
 }
 
-async function isActiveRunningUser(userId: string): Promise<boolean> {
+async function resolveActiveRunningUserTeam(
+  userId: string,
+): Promise<{ contestId: string; teamId: string } | null> {
   const key = `user:${userId}:g${getIcpcCacheGen()}`;
-  return activeContestantCache.getOrLoad(key, ACTIVE_CONTESTANT_TTL_MS, async () => {
+  return activeContestantUserCache.getOrLoad(key, ACTIVE_CONTESTANT_TTL_MS, async () => {
     const now = new Date();
     const warmupCutoff = new Date(now.getTime() + CONTEST_WARMUP_GRACE_MS);
     const [row] = await db
-      .select({ id: icpcTeams.id })
+      .select({ teamId: icpcTeams.id, contestId: icpcTeams.contestId })
       .from(icpcTeamMembers)
       .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
       .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
@@ -88,7 +95,7 @@ async function isActiveRunningUser(userId: string): Promise<boolean> {
         ),
       )
       .limit(1);
-    return Boolean(row);
+    return row ? { contestId: row.contestId, teamId: row.teamId } : null;
   });
 }
 
@@ -100,8 +107,16 @@ export function OPTIONS(request: Request) {
 
 export async function POST(request: Request) {
   const origin = request.headers.get("origin");
-  const headers = ideCorsHeaders(origin, "POST, OPTIONS");
-  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers });
+  const baseCors = ideCorsHeaders(origin, "POST, OPTIONS");
+  const headers: Record<string, string> =
+    "Access-Control-Allow-Origin" in baseCors
+      ? { ...baseCors, "Access-Control-Expose-Headers": "Retry-After" }
+      : baseCors;
+  const reply = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+    Response.json(data, {
+      status,
+      headers: extraHeaders ? { ...headers, ...extraHeaders } : headers,
+    });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
   const parsed = body.safeParse(await request.json().catch(() => null));
@@ -129,9 +144,28 @@ export async function POST(request: Request) {
     }
   } else if (bearer) {
     const ideUser = await verifyIdeToken(bearer).catch(() => null);
-    if (ideUser?.id && (await isActiveRunningUser(ideUser.id).catch(() => false))) {
-      visitor = hmac(`icpc-user-run:${today}:${ideUser.id}`);
+    const activeTeam = ideUser?.id
+      ? await resolveActiveRunningUserTeam(ideUser.id).catch(() => null)
+      : null;
+    if (activeTeam) {
+      visitor = hmac(`icpc-team-run:${today}:${activeTeam.contestId}:${activeTeam.teamId}`);
       authenticatedContestant = true;
+    }
+  }
+
+  // Enforce per-team 1-in-flight / 2s cooldown / 3x-TLE backoff only on authenticated contest teams,
+  // never on unauthenticated shared-NAT IP buckets (which already use tighter Contest Priority hourly caps).
+  const fairness = authenticatedContestant ? getIdeContestFairnessGuard() : null;
+
+  // Short-circuit in-flight overlaps, 2s cooldowns, and TLE/OOM backoffs before hitting Postgres.
+  if (fairness) {
+    const blocked = fairness.check(visitor);
+    if (blocked) {
+      return reply(
+        { ok: false, error: blocked.message, retryAfterSec: blocked.retryAfterSec },
+        429,
+        { "Retry-After": String(blocked.retryAfterSec) },
+      );
     }
   }
 
@@ -157,6 +191,7 @@ export async function POST(request: Request) {
       ? CONTEST_PRIORITY_GLOBAL_CAP
       : GLOBAL_PUBLIC_RUNS_PER_HOUR;
   if (mine >= netCap) {
+    const retryAfterSec = 60;
     return reply(
       {
         ok: false,
@@ -165,35 +200,64 @@ export async function POST(request: Request) {
           : priorityActive
             ? "An ICPC contest is live right now — public runner capacity is temporarily reduced. Try again in a bit."
             : "Too many runs from this network in the last hour. Try again in a bit.",
+        retryAfterSec,
       },
       429,
+      { "Retry-After": String(retryAfterSec) },
     );
   }
   if (total >= globalCap) {
+    const retryAfterSec = 60;
     return reply(
       {
         ok: false,
         error: priorityActive
           ? "An ICPC contest is live right now — public runner is prioritizing contest traffic. Try again soon."
           : "The public runner is at capacity right now. Try again in a bit.",
+        retryAfterSec,
       },
       429,
+      { "Retry-After": String(retryAfterSec) },
     );
   }
 
-  const { language, code, inputs } = parsed.data;
-  // Recorded before it runs, so a burst of parallel requests counts toward the limit straight away.
-  const [run] = await db.insert(publicRuns).values({ visitor, language, ok: false, ms: 0 }).returning({ id: publicRuns.id });
-  const { result, ok, ms } = await timedRun(language, code, inputs);
-  // Defer telemetry update + occasional 30-day pruning so the IDE gets its output immediately.
-  const finish = async () => {
-    await db.update(publicRuns).set({ ok, ms }).where(eq(publicRuns.id, run.id)).catch(() => {});
-    if (randomInt(50) === 0) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
-  };
-  try {
-    after(finish);
-  } catch {
-    void finish();
+  let fairnessToken: symbol | null = null;
+  if (fairness) {
+    const acquired = fairness.acquire(visitor);
+    if (!acquired.ok) {
+      return reply(
+        { ok: false, error: acquired.message, retryAfterSec: acquired.retryAfterSec },
+        429,
+        { "Retry-After": String(acquired.retryAfterSec) },
+      );
+    }
+    fairnessToken = acquired.token;
   }
-  return reply(result);
+
+  const { language, code, inputs } = parsed.data;
+  let runResult: Awaited<ReturnType<typeof timedRun>>["result"] | undefined;
+  try {
+    // Recorded before it runs, so a burst of parallel requests counts toward the limit straight away.
+    const [run] = await db.insert(publicRuns).values({ visitor, language, ok: false, ms: 0 }).returning({ id: publicRuns.id });
+    const { result, ok, ms } = await timedRun(language, code, inputs);
+    runResult = result;
+    // Defer telemetry update + occasional 30-day pruning so the IDE gets its output immediately.
+    const finish = async () => {
+      await db.update(publicRuns).set({ ok, ms }).where(eq(publicRuns.id, run.id)).catch(() => {});
+      if (randomInt(50) === 0) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
+    };
+    try {
+      after(finish);
+    } catch {
+      void finish();
+    }
+    return reply(result);
+  } finally {
+    if (fairness && fairnessToken !== null) {
+      fairness.release(visitor, fairnessToken, {
+        applyCooldown: runResult !== undefined,
+        result: runResult,
+      });
+    }
+  }
 }

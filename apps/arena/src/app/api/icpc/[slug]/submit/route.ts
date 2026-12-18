@@ -1,13 +1,14 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcProblems, icpcSubmissionReviews, icpcTeams } from "@/db";
-import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
+import { db, icpcTeams } from "@/db";
+import { getIcpcContestBySlug, getIcpcContestProblemsCached, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
-import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { getCachedContestReviewsBySub, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { resolveEffectiveVerdict } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewSubmissionReview } from "@/lib/icpc-staff-notify";
+import { getIcpcSubmitDedupGuard, hashSubmissionPayload } from "@/lib/icpc-submit-dedup";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -27,6 +28,7 @@ const SubmitSchema = z.object({
   language: z.enum(["cpp", "java", "python"]),
   code: z.string().min(1).max(128_000),
   filename: z.string().max(120).optional(),
+  allowDuplicate: z.boolean().optional(),
 });
 
 export function OPTIONS(request: Request) {
@@ -83,8 +85,20 @@ export async function POST(
   if (!actor.domjudgeTeamId) {
     return reply({ ok: false, error: "No DOMjudge team is linked to your session. Sync teams in Admin Studio first." }, 409);
   }
-  let teamMeta: { isDisqualified: boolean; name: string; lab: string | null; seat: string | null } | null = null;
-  if (actor.teamId) {
+
+  if (!actor.isStaff && actor.isDisqualified) {
+    return reply({ ok: false, error: "Your team has been disqualified from submitting in this contest." }, 403);
+  }
+  let teamMeta: { isDisqualified: boolean; name: string; lab: string | null; seat: string | null } | null =
+    actor.teamId && actor.isDisqualified !== undefined
+      ? {
+          isDisqualified: actor.isDisqualified,
+          name: actor.teamName ?? "Team",
+          lab: actor.lab,
+          seat: actor.seat,
+        }
+      : null;
+  if (actor.teamId && !teamMeta) {
     const [teamRow] = await db
       .select({
         isDisqualified: icpcTeams.isDisqualified,
@@ -109,9 +123,9 @@ export async function POST(
   // Reserve cooldown slot synchronously BEFORE any await to prevent double-submit TOCTOU races.
   const cooldownSec = Math.max(0, Math.min(300, contest.submissionCooldownSec ?? 10));
   const cooldownMs = cooldownSec * 1000;
-  const cooldownKey = `${contest.id}:${actor.teamId ?? actor.userId}`;
+  const actorKey = `${contest.id}:${actor.teamId ?? actor.userId}`;
   const now = Date.now();
-  const prev = lastSubmitByTeam.get(cooldownKey) ?? 0;
+  const prev = lastSubmitByTeam.get(actorKey) ?? 0;
   if (cooldownMs > 0 && now - prev < cooldownMs) {
     const retryAfterSec = Math.ceil((cooldownMs - (now - prev)) / 1000);
     return reply(
@@ -121,8 +135,8 @@ export async function POST(
     );
   }
   if (cooldownMs > 0) {
-    lastSubmitByTeam.delete(cooldownKey);
-    lastSubmitByTeam.set(cooldownKey, now);
+    lastSubmitByTeam.delete(actorKey);
+    lastSubmitByTeam.set(actorKey, now);
     while (lastSubmitByTeam.size > 2000) {
       const oldest = lastSubmitByTeam.keys().next().value;
       if (oldest === undefined) break;
@@ -131,77 +145,86 @@ export async function POST(
   }
 
   const rollbackCooldown = () => {
-    if (cooldownMs > 0 && lastSubmitByTeam.get(cooldownKey) === now) {
-      if (prev > 0) lastSubmitByTeam.set(cooldownKey, prev);
-      else lastSubmitByTeam.delete(cooldownKey);
+    if (cooldownMs > 0 && lastSubmitByTeam.get(actorKey) === now) {
+      if (prev > 0) lastSubmitByTeam.set(actorKey, prev);
+      else lastSubmitByTeam.delete(actorKey);
     }
   };
 
-  const [problem] = await db
-    .select()
-    .from(icpcProblems)
-    .where(and(eq(icpcProblems.id, parsed.data.problemId), eq(icpcProblems.contestId, contest.id)))
-    .limit(1);
-  if (!problem || !problem.domjudgeProblemId) {
-    rollbackCooldown();
-    return reply({ ok: false, error: "Problem is not linked to DOMjudge yet." }, 404);
-  }
-
-  const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) {
-    rollbackCooldown();
-    return reply({ ok: false, error: "Judge backend is not connected." }, 503);
-  }
-
-  if (contest.blockPostAcSubmissions && !actor.isStaff && !upsolvingActive) {
-    try {
-      const allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
-      const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId) ?? [];
-      const teamProbSubIds = teamSubs
-        .filter((s) => s.problem_id === problem.domjudgeProblemId)
-        .map((s) => s.id);
-      let alreadyAc = false;
-      if (teamProbSubIds.length > 0) {
-        if (contest.judgingMode === "auto_manual") {
-          const acRows = await db
-            .select({ id: icpcSubmissionReviews.id })
-            .from(icpcSubmissionReviews)
-            .where(
-              and(
-                eq(icpcSubmissionReviews.contestId, contest.id),
-                eq(icpcSubmissionReviews.verdict, "AC"),
-                inArray(icpcSubmissionReviews.domjudgeSubmissionId, teamProbSubIds),
-              ),
-            )
-            .limit(1);
-          alreadyAc = acRows.length > 0;
-        } else {
-          const allJudgements = await dj.listJudgementsCached(contest.domjudgeContestId, 3_000);
-          const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
-          alreadyAc = teamProbSubIds.some(
-            (subId) => resolveEffectiveVerdict("auto", latestJudgementBySub.get(subId)?.verdict, null) === "AC",
-          );
-        }
-      }
-      if (alreadyAc) {
-        rollbackCooldown();
-        return reply(
-          {
-            ok: false,
-            error: `Problem ${problem.letter} is already Accepted — re-submissions after Accepted are disabled for this contest.`,
-          },
-          409,
-        );
-      }
-    } catch {
-      // If DOMjudge list momentarily fails, don't block submission with a false positive.
-    }
-  }
-
+  // Reserve synchronous duplicate in-flight lock BEFORE any await so concurrent double-clicks
+  // with identical code are deduplicated even when submissionCooldownSec === 0.
   const langInfo = LANG_MAP[parsed.data.language];
-  const safeFilename = normalizeSubmitFilename(parsed.data.filename, langInfo.ext);
+  const dupGuard = getIcpcSubmitDedupGuard();
+  const dupKey = `${actorKey}:${parsed.data.problemId}`;
+  const codeHash = hashSubmissionPayload(langInfo.domjudgeLang, parsed.data.code);
+  let dupLockToken: symbol | null = null;
+  if (!actor.isStaff && !parsed.data.allowDuplicate) {
+    const acquired = dupGuard.tryAcquire(dupKey, codeHash);
+    if (!acquired.ok) {
+      rollbackCooldown();
+      return reply(
+        {
+          ok: false,
+          code: "DUPLICATE_SUBMISSION",
+          error: `Identical ${parsed.data.language.toUpperCase()} code was already submitted for this problem. Edit your solution before submitting again.`,
+        },
+        409,
+      );
+    }
+    dupLockToken = acquired.token;
+  }
 
   try {
+    const contestProblems = await getIcpcContestProblemsCached(contest.id);
+    const problem = contestProblems.find((p) => p.id === parsed.data.problemId) ?? null;
+    if (!problem || !problem.domjudgeProblemId) {
+      rollbackCooldown();
+      return reply({ ok: false, error: "Problem is not linked to DOMjudge yet." }, 404);
+    }
+
+    const dj = getDomjudgeClient();
+    if (!dj || !contest.domjudgeContestId) {
+      rollbackCooldown();
+      return reply({ ok: false, error: "Judge backend is not connected." }, 503);
+    }
+
+    if (contest.blockPostAcSubmissions && !actor.isStaff && !upsolvingActive) {
+      try {
+        const allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
+        const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId) ?? [];
+        const teamProbSubIds = teamSubs
+          .filter((s) => s.problem_id === problem.domjudgeProblemId)
+          .map((s) => s.id);
+        let alreadyAc = false;
+        if (teamProbSubIds.length > 0) {
+          if (contest.judgingMode === "auto_manual") {
+            const reviewsBySub = await getCachedContestReviewsBySub(contest.id);
+            alreadyAc = teamProbSubIds.some((subId) => reviewsBySub.get(subId) === "AC");
+          } else {
+            const allJudgements = await dj.listJudgementsCached(contest.domjudgeContestId, 3_000);
+            const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
+            alreadyAc = teamProbSubIds.some(
+              (subId) => resolveEffectiveVerdict("auto", latestJudgementBySub.get(subId)?.verdict, null) === "AC",
+            );
+          }
+        }
+        if (alreadyAc) {
+          rollbackCooldown();
+          return reply(
+            {
+              ok: false,
+              error: `Problem ${problem.letter} is already Accepted — re-submissions after Accepted are disabled for this contest.`,
+            },
+            409,
+          );
+        }
+      } catch {
+        // If DOMjudge list momentarily fails, don't block submission with a false positive.
+      }
+    }
+
+    const safeFilename = normalizeSubmitFilename(parsed.data.filename, langInfo.ext);
+
     const sub = await dj.submitSolution(contest.domjudgeContestId, {
       problemId: problem.domjudgeProblemId,
       languageId: langInfo.domjudgeLang,
@@ -210,8 +233,12 @@ export async function POST(
       teamId: actor.domjudgeTeamId,
     });
 
-    // `dj.submitSolution` already soft-expires only `submissions` without breaking singleflight
-    // coalescing or nuking judgements/clarifications/scoreboard caches under burst load.
+    if (!actor.isStaff) {
+      dupGuard.recordAccepted(dupKey, codeHash);
+    }
+
+    // `dj.submitSolution` already soft-expires `submissions` with a 1.5s burst floor without
+    // breaking singleflight coalescing or nuking judgements/clarifications/scoreboard caches.
 
     if (contest.judgingMode === "auto_manual") {
       void notifyIcpcJudgesNewSubmissionReview({
@@ -254,5 +281,9 @@ export async function POST(
       },
       502,
     );
+  } finally {
+    if (dupLockToken) {
+      dupGuard.release(dupKey, codeHash, dupLockToken);
+    }
   }
 }

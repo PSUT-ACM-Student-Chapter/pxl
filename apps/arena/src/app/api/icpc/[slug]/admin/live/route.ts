@@ -14,7 +14,11 @@ import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-clie
 import { listRealJudgehosts } from "@/lib/icpc-health";
 import { countPendingSubmissions, evaluateDomjudgeOpsAlerts } from "@/lib/icpc-ops-alerts";
 import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
+import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
 import { notifyIcpcStaffDomjudgeAlert } from "@/lib/icpc-staff-notify";
+
+const ADMIN_LIVE_TTL_MS = 2_500;
+const adminLiveCache = getGlobalTtlCache<Record<string, unknown>>("icpc:admin-live", 100);
 
 export async function GET(
   _request: Request,
@@ -35,151 +39,152 @@ export async function GET(
     return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
-  if (contest.status === "running") {
-    await syncBalloonsFromDomjudge(contest.id).catch(() => {});
-  }
+  const cacheKey = `${contest.id}:g${getIcpcCacheGen()}`;
+  const payload = await adminLiveCache.getOrLoad(cacheKey, ADMIN_LIVE_TTL_MS, async () => {
+    if (contest.status === "running") {
+      await syncBalloonsFromDomjudge(contest.id).catch(() => {});
+    }
 
-  const nowMs = Date.now();
-  const onlineCutoffMs = nowMs - 3 * 60_000;
-  const lockoutCutoff = new Date(nowMs - 30 * 60_000);
+    const nowMs = Date.now();
+    const onlineCutoffMs = nowMs - 3 * 60_000;
+    const lockoutCutoff = new Date(nowMs - 30 * 60_000);
 
-  const [balloonGroups, claimsRows, teamRows, printRows, lockoutRows, pendingJudgeRequests] = await Promise.all([
-    db
-      .select({ status: icpcBalloons.status, n: count() })
-      .from(icpcBalloons)
-      .where(eq(icpcBalloons.contestId, contest.id))
-      .groupBy(icpcBalloons.status),
-    db
-      .select({ clarificationId: icpcClarificationClaims.clarificationId })
-      .from(icpcClarificationClaims)
-      .where(eq(icpcClarificationClaims.contestId, contest.id)),
-    db
-      .select({
-        id: icpcTeams.id,
-        lastSeenAt: icpcTeams.lastSeenAt,
-        domjudgeTeamId: icpcTeams.domjudgeTeamId,
-      })
-      .from(icpcTeams)
-      .where(eq(icpcTeams.contestId, contest.id)),
-    db
-      .select({ n: count() })
-      .from(icpcPrintJobs)
-      .where(
-        and(
-          eq(icpcPrintJobs.contestId, contest.id),
-          inArray(icpcPrintJobs.status, ["queued", "printing"]),
+    const [balloonGroups, claimsRows, teamRows, printRows, lockoutRows, pendingJudgeRequests] = await Promise.all([
+      db
+        .select({ status: icpcBalloons.status, n: count() })
+        .from(icpcBalloons)
+        .where(eq(icpcBalloons.contestId, contest.id))
+        .groupBy(icpcBalloons.status),
+      db
+        .select({ clarificationId: icpcClarificationClaims.clarificationId })
+        .from(icpcClarificationClaims)
+        .where(eq(icpcClarificationClaims.contestId, contest.id)),
+      db
+        .select({
+          id: icpcTeams.id,
+          lastSeenAt: icpcTeams.lastSeenAt,
+          domjudgeTeamId: icpcTeams.domjudgeTeamId,
+        })
+        .from(icpcTeams)
+        .where(eq(icpcTeams.contestId, contest.id)),
+      db
+        .select({ n: count() })
+        .from(icpcPrintJobs)
+        .where(
+          and(
+            eq(icpcPrintJobs.contestId, contest.id),
+            inArray(icpcPrintJobs.status, ["queued", "printing"]),
+          ),
         ),
-      ),
-    db
-      .select({ n: count() })
-      .from(icpcJudgeAuditLog)
-      .where(
-        and(
-          eq(icpcJudgeAuditLog.contestId, contest.id),
-          eq(icpcJudgeAuditLog.action, "contest_lockout_attempt"),
-          gt(icpcJudgeAuditLog.createdAt, lockoutCutoff),
+      db
+        .select({ n: count() })
+        .from(icpcJudgeAuditLog)
+        .where(
+          and(
+            eq(icpcJudgeAuditLog.contestId, contest.id),
+            eq(icpcJudgeAuditLog.action, "contest_lockout_attempt"),
+            gt(icpcJudgeAuditLog.createdAt, lockoutCutoff),
+          ),
         ),
-      ),
-    listPendingJudgeRequests(contest.id),
-  ]);
-
-  const countByStatus = new Map(balloonGroups.map((g) => [g.status, Number(g.n)]));
-  const claimedClarIds = new Set(claimsRows.map((c) => c.clarificationId));
-  const seenTeamRows = teamRows.filter((r) => r.lastSeenAt !== null);
-  const seenTeamIds = seenTeamRows.map((r) => r.id);
-  const teamsOnlineCount = seenTeamRows.filter(
-    (r) => r.lastSeenAt !== null && r.lastSeenAt.getTime() > onlineCutoffMs,
-  ).length;
-  const contestantDjTeamIds = new Set(
-    teamRows
-      .map((r) => r.domjudgeTeamId?.trim())
-      .filter((id): id is string => Boolean(id)),
-  );
-  const pendingPrintJobs = Number(printRows[0]?.n ?? 0);
-  const lockoutAttemptsRecent = Number(lockoutRows[0]?.n ?? 0);
-
-  let unansweredClars = 0;
-  let unclaimedClars = 0;
-  let activeJudgehosts = 0;
-  let totalJudgehosts = 0;
-  let pendingSubmissions = 0;
-  let oldestPendingSec = 0;
-  let domjudgeOk = false;
-  let clarsOk = false;
-  let hostsOk = false;
-  let telemetryError = false;
-
-  const dj = getDomjudgeClient();
-  const djContestId = contest.domjudgeContestId?.trim() || null;
-
-  if (dj && djContestId) {
-    const [hostsRes, clarsRes, subsRes, judgRes] = await Promise.allSettled([
-      dj.getJudgehostsCached(3_000, 2_500),
-      dj.listClarificationsCached(djContestId, 3_000),
-      contest.status === "running" ? dj.listSubmissionsCached(djContestId, 3_000) : Promise.resolve([]),
-      contest.status === "running" ? dj.listJudgementsCached(djContestId, 3_000) : Promise.resolve([]),
+      listPendingJudgeRequests(contest.id),
     ]);
 
-    if (hostsRes.status === "fulfilled") {
-      domjudgeOk = true;
-      hostsOk = true;
-      const real = listRealJudgehosts(hostsRes.value, nowMs / 1000);
-      activeJudgehosts = real.filter((h) => h.online).length;
-      totalJudgehosts = real.length;
-    } else {
-      telemetryError = true;
-    }
+    const countByStatus = new Map(balloonGroups.map((g) => [g.status, Number(g.n)]));
+    const claimedClarIds = new Set(claimsRows.map((c) => c.clarificationId));
+    const seenTeamRows = teamRows.filter((r) => r.lastSeenAt !== null);
+    const seenTeamIds = seenTeamRows.map((r) => r.id);
+    const teamsOnlineCount = seenTeamRows.filter(
+      (r) => r.lastSeenAt !== null && r.lastSeenAt.getTime() > onlineCutoffMs,
+    ).length;
+    const contestantDjTeamIds = new Set(
+      teamRows
+        .map((r) => r.domjudgeTeamId?.trim())
+        .filter((id): id is string => Boolean(id)),
+    );
+    const pendingPrintJobs = Number(printRows[0]?.n ?? 0);
+    const lockoutAttemptsRecent = Number(lockoutRows[0]?.n ?? 0);
 
-    if (clarsRes.status === "fulfilled") {
-      domjudgeOk = true;
-      clarsOk = true;
-      const all = clarsRes.value;
-      const repliedTo = new Set(all.filter((c) => c.from_team_id === null && c.reply_to_id).map((c) => c.reply_to_id!));
-      for (const c of all) {
-        if (c.from_team_id && !c.answered && !repliedTo.has(c.id)) {
-          unansweredClars++;
-          if (!claimedClarIds.has(c.id)) unclaimedClars++;
-        }
+    let unansweredClars = 0;
+    let unclaimedClars = 0;
+    let activeJudgehosts = 0;
+    let totalJudgehosts = 0;
+    let pendingSubmissions = 0;
+    let oldestPendingSec = 0;
+    let domjudgeOk = false;
+    let clarsOk = false;
+    let hostsOk = false;
+    let telemetryError = false;
+
+    const dj = getDomjudgeClient();
+    const djContestId = contest.domjudgeContestId?.trim() || null;
+
+    if (dj && djContestId) {
+      const [hostsRes, clarsRes, subsRes, judgRes] = await Promise.allSettled([
+        dj.getJudgehostsCached(3_000, 2_500),
+        dj.listClarificationsCached(djContestId, 3_000),
+        contest.status === "running" ? dj.listSubmissionsCached(djContestId, 3_000) : Promise.resolve([]),
+        contest.status === "running" ? dj.listJudgementsCached(djContestId, 3_000) : Promise.resolve([]),
+      ]);
+
+      if (hostsRes.status === "fulfilled") {
+        domjudgeOk = true;
+        hostsOk = true;
+        const real = listRealJudgehosts(hostsRes.value, nowMs / 1000);
+        activeJudgehosts = real.filter((h) => h.online).length;
+        totalJudgehosts = real.length;
+      } else {
+        telemetryError = true;
       }
-    } else {
-      telemetryError = true;
+
+      if (clarsRes.status === "fulfilled") {
+        domjudgeOk = true;
+        clarsOk = true;
+        const all = clarsRes.value;
+        const repliedTo = new Set(all.filter((c) => c.from_team_id === null && c.reply_to_id).map((c) => c.reply_to_id!));
+        for (const c of all) {
+          if (c.from_team_id && !c.answered && !repliedTo.has(c.id)) {
+            unansweredClars++;
+            if (!claimedClarIds.has(c.id)) unclaimedClars++;
+          }
+        }
+      } else {
+        telemetryError = true;
+      }
+
+      if (subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
+        const latest = latestJudgementsBySubmission(judgRes.value);
+        const contestantSubs = subsRes.value.filter((s) => contestantDjTeamIds.has(s.team_id));
+        const counts = countPendingSubmissions(contestantSubs, latest, nowMs);
+        pendingSubmissions = counts.pendingSubmissions;
+        oldestPendingSec = counts.oldestPendingSec;
+      } else if (contest.status === "running") {
+        telemetryError = true;
+      }
     }
 
-    if (subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
-      const latest = latestJudgementsBySubmission(judgRes.value);
-      const contestantSubs = subsRes.value.filter((s) => contestantDjTeamIds.has(s.team_id));
-      const counts = countPendingSubmissions(contestantSubs, latest, nowMs);
-      pendingSubmissions = counts.pendingSubmissions;
-      oldestPendingSec = counts.oldestPendingSec;
-    } else if (contest.status === "running") {
-      telemetryError = true;
-    }
-  }
-
-  const evalRes = evaluateDomjudgeOpsAlerts({
-    configured: Boolean(dj),
-    ok: domjudgeOk,
-    hostsOk,
-    activeJudgehosts,
-    totalJudgehosts,
-    pendingSubmissions,
-    oldestPendingSec,
-    contestStatus: contest.status,
-    telemetryError,
-    domjudgeContestLinked: Boolean(djContestId),
-  });
-
-  if (evalRes.alerts.some((a) => a.severity === "critical")) {
-    void notifyIcpcStaffDomjudgeAlert({
-      contestId: contest.id,
-      slug: contest.slug,
-      contestTitle: contest.title,
-      alerts: evalRes.alerts,
+    const evalRes = evaluateDomjudgeOpsAlerts({
+      configured: Boolean(dj),
+      ok: domjudgeOk,
+      hostsOk,
+      activeJudgehosts,
+      totalJudgehosts,
+      pendingSubmissions,
+      oldestPendingSec,
+      contestStatus: contest.status,
+      telemetryError,
+      domjudgeContestLinked: Boolean(djContestId),
     });
-  }
 
-  return Response.json(
-    {
+    if (evalRes.alerts.some((a) => a.severity === "critical")) {
+      void notifyIcpcStaffDomjudgeAlert({
+        contestId: contest.id,
+        slug: contest.slug,
+        contestTitle: contest.title,
+        alerts: evalRes.alerts,
+      });
+    }
+
+    return {
       ok: true,
       serverNowMs: nowMs,
       contest: {
@@ -211,7 +216,11 @@ export async function GET(
         pressure: evalRes.pressure,
         alerts: evalRes.alerts,
       },
-    },
+    };
+  });
+
+  return Response.json(
+    { ...payload, serverNowMs: Date.now() },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
