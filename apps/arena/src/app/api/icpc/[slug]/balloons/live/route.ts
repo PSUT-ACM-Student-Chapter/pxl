@@ -6,6 +6,16 @@ import {
 } from "@/lib/icpc";
 import { getBalloonQueuePageData, syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
 import { prepareRunnerInviteForViewer } from "@/lib/icpc-runner-invite";
+import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
+
+type SharedBalloonLiveSnapshot = {
+  heldForFreeze: boolean;
+  data: Awaited<ReturnType<typeof getBalloonQueuePageData>>;
+  rawRunnerInviteConfig: Awaited<ReturnType<typeof getCachedRunnerInviteConfig>>;
+};
+
+const BALLOON_LIVE_TTL_MS = 2_500;
+const balloonLiveCache = getGlobalTtlCache<SharedBalloonLiveSnapshot>("icpc:balloons-live", 100);
 
 export async function GET(
   _request: Request,
@@ -30,15 +40,27 @@ export async function GET(
     return Response.json({ ok: false, error: "Forbidden." }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
-  const syncRes = await syncBalloonsFromDomjudge(contest.id).catch(() => ({ added: 0, heldForFreeze: false }));
-  const [data, rawRunnerInviteConfig] = await Promise.all([
-    getBalloonQueuePageData(contest.id),
-    getCachedRunnerInviteConfig(contest.id),
-  ]);
+  const cacheKey = `${contest.id}:g${getIcpcCacheGen()}`;
+  const snapshot = await balloonLiveCache.getOrLoad(cacheKey, BALLOON_LIVE_TTL_MS, async () => {
+    const syncRes = await syncBalloonsFromDomjudge(contest.id, { skipLiveCache: true }).catch(() => ({
+      added: 0,
+      heldForFreeze: false,
+    }));
+    const [data, rawRunnerInviteConfig] = await Promise.all([
+      getBalloonQueuePageData(contest.id),
+      getCachedRunnerInviteConfig(contest.id),
+    ]);
+    return {
+      heldForFreeze: Boolean(syncRes.heldForFreeze),
+      data,
+      rawRunnerInviteConfig,
+    };
+  });
+
   const serverNowMs = Date.now();
   const { runnerInvite, runnerShareRef } = prepareRunnerInviteForViewer(
     contest.id,
-    rawRunnerInviteConfig,
+    snapshot.rawRunnerInviteConfig,
     user.id,
     { canManage: canManageQr, canRun },
     serverNowMs,
@@ -48,10 +70,10 @@ export async function GET(
     {
       ok: true,
       serverNowMs,
-      heldForFreeze: Boolean(syncRes.heldForFreeze),
-      balloons: data.balloons,
-      pendingPrintCount: data.pendingPrintCount,
-      pendingPrintsByLab: data.pendingPrintsByLab,
+      heldForFreeze: snapshot.heldForFreeze,
+      balloons: snapshot.data.balloons,
+      pendingPrintCount: snapshot.data.pendingPrintCount,
+      pendingPrintsByLab: snapshot.data.pendingPrintsByLab,
       runnerInvite,
       runnerShareRef,
     },

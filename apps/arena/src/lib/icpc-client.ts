@@ -410,7 +410,7 @@ export function evaluateModelSolutions(
  * preventing stale in-flight responses from poisoning the cache after a mutation.
  */
 export class IcpcFanoutCache {
-  private readonly entries = new Map<string, { value: unknown; expiresAt: number }>();
+  private readonly entries = new Map<string, { value: unknown; cachedAt: number; expiresAt: number }>();
   private readonly inflight = new Map<
     string,
     { promise: Promise<unknown>; invalidated: boolean; cappedTtlMs: number | null }
@@ -461,7 +461,7 @@ export class IcpcFanoutCache {
           if (effectiveTtl > 0) {
             const nowMs = this.now();
             this.evictIfNeeded(nowMs);
-            this.entries.set(key, { value, expiresAt: nowMs + effectiveTtl });
+            this.entries.set(key, { value, cachedAt: nowMs, expiresAt: nowMs + effectiveTtl });
           }
         }
         return value;
@@ -493,11 +493,19 @@ export class IcpcFanoutCache {
    * Soft-expire cached entries on high-frequency contestant writes (e.g. submit, clarification)
    * WITHOUT breaking in-flight singleflight coalescing. Any already-running upstream fetch stays
    * coalesced for concurrent callers and gets a short capped TTL (default 500ms) so burst writes
-   * never trigger overlapping parallel DOMjudge scans.
+   * never trigger overlapping parallel DOMjudge scans. When `minAgeMs > 0`, recently fetched
+   * entries are clamped to expire at `cachedAt + minAgeMs` rather than deleted immediately,
+   * preventing submission-burst stampedes on DOMjudge PHP-FPM.
    */
-  softExpirePrefix(prefix: string, inflightCapTtlMs = 500): void {
-    for (const key of this.entries.keys()) {
-      if (key.startsWith(prefix)) this.entries.delete(key);
+  softExpirePrefix(prefix: string, inflightCapTtlMs = 500, minAgeMs = 0): void {
+    const nowMs = this.now();
+    for (const [key, entry] of this.entries) {
+      if (!key.startsWith(prefix)) continue;
+      if (minAgeMs > 0 && nowMs - entry.cachedAt < minAgeMs) {
+        entry.expiresAt = Math.min(entry.expiresAt, entry.cachedAt + minAgeMs);
+      } else {
+        this.entries.delete(key);
+      }
     }
     for (const [key, token] of this.inflight) {
       if (key.startsWith(prefix)) {
@@ -886,7 +894,9 @@ export class DomjudgeClient {
       `/contests/${encodeSegment(contestId)}/submissions`,
       { method: "POST", body: form },
     );
-    this.cache.softExpirePrefix(`c:${contestId}:submissions`);
+    // Keep a 1.5s coalescing floor so burst submissions don't stampede DOMjudge GET /submissions.
+    // The submitting team receives its new PENDING submission directly from POST /submit.
+    this.cache.softExpirePrefix(`c:${contestId}:submissions`, 1_500, 1_500);
     return res;
   }
 

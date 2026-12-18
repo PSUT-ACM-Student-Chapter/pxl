@@ -1,7 +1,8 @@
 import "server-only";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import {
   db,
+  icpcBalloons,
   icpcJudgeAuditLog,
   icpcProblems,
   icpcSubmissionReviews,
@@ -25,9 +26,10 @@ import {
   type ComputedScoreboardRow,
   type IcpcContestStatus,
   type IcpcJudgingMode,
+  type IcpcManualVerdict,
 } from "./icpc-rules";
-import { computeProblemSolveStats, type ProblemSolveStats } from "./icpc-hub-problems";
-import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { computeProblemSolveStats, type ProblemBalloonStatus, type ProblemSolveStats } from "./icpc-hub-problems";
+import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey, type IcpcUpsolvingPolicy } from "./icpc-upsolving";
 import { getKv } from "./kv";
 
@@ -67,8 +69,87 @@ type CachedContestPolicies = {
   upsolvingPolicy: IcpcUpsolvingPolicy;
 };
 
-const CONTEST_POLICIES_TTL_MS = 3_000;
+const CONTEST_POLICIES_TTL_MS = 15_000;
 const contestPoliciesCache = getGlobalTtlCache<CachedContestPolicies>("icpc:contest-policies", 200);
+
+const CONTEST_BALLOONS_TTL_MS = 3_500;
+const contestBalloonsByTeamCache = getGlobalTtlCache<
+  ReadonlyMap<string, Readonly<Record<string, ProblemBalloonStatus>>>
+>("icpc:contest-balloons-by-team", 100);
+
+const CONTEST_REVIEWS_TTL_MS = 3_000;
+const contestReviewsBySubCache = getGlobalTtlCache<ReadonlyMap<string, IcpcManualVerdict>>(
+  "icpc:contest-reviews-by-sub",
+  100,
+);
+
+const BALLOON_STATUS_RANK: Record<ProblemBalloonStatus, number> = {
+  delivered: 1,
+  unclaimed: 2,
+  claimed: 3,
+};
+
+/**
+ * Contest-wide singleflight cache of balloon statuses indexed by `teamId -> problemId -> status`.
+ * Replaces N per-team Postgres queries on `/api/icpc/[slug]/state` with 1 query every 3.5s.
+ */
+export async function getCachedContestBalloonsByTeam(
+  contestId: string,
+): Promise<ReadonlyMap<string, Readonly<Record<string, ProblemBalloonStatus>>>> {
+  const key = `${contestId}:g${getIcpcCacheGen()}`;
+  return contestBalloonsByTeamCache.getOrLoad(key, CONTEST_BALLOONS_TTL_MS, async () => {
+    const rows = await db
+      .select({
+        teamId: icpcBalloons.teamId,
+        problemId: icpcBalloons.problemId,
+        status: icpcBalloons.status,
+      })
+      .from(icpcBalloons)
+      .where(
+        and(
+          eq(icpcBalloons.contestId, contestId),
+          isNotNull(icpcBalloons.teamId),
+          isNotNull(icpcBalloons.problemId),
+        ),
+      );
+    const byTeam = new Map<string, Record<string, ProblemBalloonStatus>>();
+    for (const row of rows) {
+      if (!row.teamId || !row.problemId) continue;
+      let map = byTeam.get(row.teamId);
+      if (!map) {
+        map = {};
+        byTeam.set(row.teamId, map);
+      }
+      const prev = map[row.problemId];
+      if (!prev || BALLOON_STATUS_RANK[row.status] > BALLOON_STATUS_RANK[prev]) {
+        map[row.problemId] = row.status;
+      }
+    }
+    return byTeam;
+  });
+}
+
+/**
+ * Contest-wide singleflight cache of manual judge verdicts (`domjudgeSubmissionId -> verdict`).
+ * Replaces per-team `icpc_submission_reviews` queries on `/state` and scoreboard builds.
+ */
+export async function getCachedContestReviewsBySub(
+  contestId: string,
+): Promise<ReadonlyMap<string, IcpcManualVerdict>> {
+  const key = `${contestId}:g${getIcpcCacheGen()}`;
+  return contestReviewsBySubCache.getOrLoad(key, CONTEST_REVIEWS_TTL_MS, async () => {
+    const rows = await db
+      .select({
+        domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+        verdict: icpcSubmissionReviews.verdict,
+      })
+      .from(icpcSubmissionReviews)
+      .where(eq(icpcSubmissionReviews.contestId, contestId));
+    return new Map<string, IcpcManualVerdict>(
+      rows.map((r) => [r.domjudgeSubmissionId, r.verdict as IcpcManualVerdict]),
+    );
+  });
+}
 
 /**
  * Single source of truth for a contest's effective runtime state across
@@ -154,10 +235,19 @@ export function invalidateContestScoreboardCache(contestId: string): void {
   const prefix = `${contestId}:`;
   scoreboardCache.deletePrefix(prefix);
   contestPoliciesCache.deletePrefix(prefix);
+  contestBalloonsByTeamCache.deletePrefix(prefix);
+  contestReviewsBySubCache.deletePrefix(prefix);
 }
 
 export function invalidateContestDomjudgeCaches(domjudgeContestId: string | null | undefined): void {
   if (!domjudgeContestId) return;
+  const prefix = `${domjudgeContestId}:`;
+  getGlobalTtlCache("icpc:sub-final-judgement", 1_500).deletePrefix(prefix);
+  getGlobalTtlCache("icpc:sub-meta", 2_000).deletePrefix(prefix);
+  getGlobalByteLruCache("icpc:sub-source", {
+    maxBytes: 24 * 1024 * 1024,
+    maxEntries: 2_000,
+  }).deletePrefix(prefix);
   const dj = getDomjudgeClient();
   if (!dj) return;
   dj.invalidateContestCache(domjudgeContestId);
@@ -199,17 +289,10 @@ async function loadRawScoreboardInputs(contest: Pick<ContestControlSlice, "id" |
   const judgingMode: IcpcJudgingMode = contest.judgingMode;
 
   if (judgingMode === "auto_manual") {
-    const [allSubs, manualRows] = await Promise.all([
+    const [allSubs, verdicts] = await Promise.all([
       dj.listSubmissionsCached(djId, 3_000),
-      db
-        .select({
-          domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
-          verdict: icpcSubmissionReviews.verdict,
-        })
-        .from(icpcSubmissionReviews)
-        .where(eq(icpcSubmissionReviews.contestId, contest.id)),
+      getCachedContestReviewsBySub(contest.id),
     ]);
-    const verdicts = new Map<string, string>(manualRows.map((r) => [r.domjudgeSubmissionId, r.verdict]));
     return {
       problems,
       teams,

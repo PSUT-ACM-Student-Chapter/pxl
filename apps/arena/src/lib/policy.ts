@@ -4,6 +4,7 @@ import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { db, featurePolicies, featureUserOverrides, roles, userRoles, users } from "@/db";
 import { currentUser, requireUser, type User } from "./auth";
+import { getGlobalTtlCache } from "./icpc-runtime-cache";
 import { bustTag, cached } from "./cache";
 import {
   ADMIN_SECTION_CAPABILITY,
@@ -93,6 +94,8 @@ export async function getPolicySnapshot(): Promise<PolicySnapshot> {
 
 export function invalidatePolicyCache() {
   bustTag(POLICY_TAG);
+  getGlobalTtlCache("icpc:sub-details-override", 2_000).clear();
+  getGlobalTtlCache("icpc:actor-user", 2_000).clear();
 }
 
 async function userPolicyFacts(userId: string) {

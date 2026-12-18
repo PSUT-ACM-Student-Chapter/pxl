@@ -64,9 +64,14 @@ const balloonQueueCache = getGlobalTtlCache<BalloonQueuePageData>("icpc:balloon-
 
 export function invalidateBalloonQueueCache(
   contestId: string,
-  opts?: { resetSyncFingerprint?: boolean },
+  opts?: { resetSyncFingerprint?: boolean; skipLiveCache?: boolean },
 ): void {
-  balloonQueueCache.deletePrefix(`${contestId}:`);
+  const prefix = `${contestId}:`;
+  balloonQueueCache.deletePrefix(prefix);
+  if (!opts?.skipLiveCache) {
+    getGlobalTtlCache("icpc:balloons-live", 100).deletePrefix(prefix);
+  }
+  getGlobalTtlCache("icpc:contest-balloons-by-team", 100).deletePrefix(prefix);
   if (opts?.resetSyncFingerprint) {
     lastAcSyncFingerprint.delete(contestId);
   }
@@ -79,7 +84,7 @@ export function invalidateBalloonQueueCache(
  */
 export async function syncBalloonsFromDomjudge(
   contestId: string,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; skipLiveCache?: boolean },
 ): Promise<{ added: number; heldForFreeze?: boolean }> {
   const now = Date.now();
   if (!opts?.force && now - (lastSyncAt.get(contestId) ?? 0) < SYNC_COOLDOWN_MS) {
@@ -93,7 +98,7 @@ export async function syncBalloonsFromDomjudge(
     if (afterExisting) return afterExisting;
   }
 
-  const task = runBalloonSync(contestId, Boolean(opts?.force))
+  const task = runBalloonSync(contestId, Boolean(opts?.force), Boolean(opts?.skipLiveCache))
     .then((res) => {
       lastSyncAt.set(contestId, Date.now());
       lastHeldForFreeze.set(contestId, Boolean(res.heldForFreeze));
@@ -112,6 +117,7 @@ export async function syncBalloonsFromDomjudge(
 async function runBalloonSync(
   contestId: string,
   force = false,
+  skipLiveCache = false,
 ): Promise<{ added: number; heldForFreeze?: boolean }> {
   const [contest] = await db
     .select({
@@ -292,7 +298,7 @@ async function runBalloonSync(
   }
 
   if (added > 0) {
-    invalidateBalloonQueueCache(contestId);
+    invalidateBalloonQueueCache(contestId, { skipLiveCache });
     void notifyIcpcRunnersNewBalloons({
       contestId: contest.id,
       slug: contest.slug,

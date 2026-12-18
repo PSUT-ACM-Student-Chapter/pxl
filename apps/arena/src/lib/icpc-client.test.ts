@@ -549,6 +549,48 @@ describe("high-concurrency fanout cache, WeakMap indexing, and GET retries", () 
     assert.equal(upstreamCalls, 2);
   });
 
+  it("softExpirePrefix with minAgeMs clamps fresh entries instead of deleting immediately on bursts", async () => {
+    let clock = 5_000;
+    const cache = new IcpcFanoutCache({ now: () => clock });
+    let upstreamCalls = 0;
+
+    const first = await cache.getOrLoad("c:9:submissions", 3_000, async () => {
+      upstreamCalls++;
+      return "burst-1";
+    });
+    assert.equal(first, "burst-1");
+    assert.equal(upstreamCalls, 1);
+
+    // Burst write 400ms later: entry is younger than 1500ms minAgeMs, so it stays cached until cachedAt + 1500ms
+    clock += 400;
+    cache.softExpirePrefix("c:9:submissions", 1_500, 1_500);
+    const duringFloor = await cache.getOrLoad("c:9:submissions", 3_000, async () => {
+      upstreamCalls++;
+      return "burst-2";
+    });
+    assert.equal(duringFloor, "burst-1");
+    assert.equal(upstreamCalls, 1);
+
+    // After crossing cachedAt + 1500ms, the clamped entry expires and refreshes (earlier than base 3000ms TTL)
+    clock += 1_200;
+    const afterFloor = await cache.getOrLoad("c:9:submissions", 3_000, async () => {
+      upstreamCalls++;
+      return "burst-2";
+    });
+    assert.equal(afterFloor, "burst-2");
+    assert.equal(upstreamCalls, 2);
+
+    // When entry age is already >= minAgeMs, softExpirePrefix deletes it immediately
+    clock += 1_600;
+    cache.softExpirePrefix("c:9:submissions", 1_500, 1_500);
+    const immediateRefresh = await cache.getOrLoad("c:9:submissions", 3_000, async () => {
+      upstreamCalls++;
+      return "burst-3";
+    });
+    assert.equal(immediateRefresh, "burst-3");
+    assert.equal(upstreamCalls, 3);
+  });
+
   it("groupSubmissionsByTeam groups chronologically and memoizes by array reference", () => {
     const subs = [
       { id: "s2", team_id: "t1", problem_id: "p1", language_id: "cpp", time: "2026-12-17T10:05:00Z", contest_time: "0:05:00" },

@@ -13,6 +13,7 @@ export type IcpcApiActor = {
   domjudgeTeamId: string | null;
   lab: string | null;
   seat: string | null;
+  isDisqualified?: boolean;
   isStaff: boolean;
   userId: string | null;
   isLabJudgeSeat?: boolean;
@@ -25,6 +26,7 @@ type CachedTeamRow = {
   domjudgeTeamId: string | null;
   lab: string | null;
   seat: string | null;
+  isDisqualified: boolean;
 };
 
 type CachedUserContext = {
@@ -34,9 +36,10 @@ type CachedUserContext = {
   domjudgeTeamId: string | null;
   lab: string | null;
   seat: string | null;
+  isDisqualified: boolean;
 };
 
-const ACTOR_CACHE_TTL_MS = 3_000;
+const ACTOR_CACHE_TTL_MS = 15_000;
 const teamActorCache = getGlobalTtlCache<CachedTeamRow | null>("icpc:actor-team", 2_000);
 const userActorCache = getGlobalTtlCache<CachedUserContext | null>("icpc:actor-user", 2_000);
 
@@ -59,6 +62,7 @@ async function loadTeamActor(
         domjudgeTeamId: icpcTeams.domjudgeTeamId,
         lab: icpcTeams.lab,
         seat: icpcTeams.seat,
+        isDisqualified: icpcTeams.isDisqualified,
       })
       .from(icpcTeams)
       .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contestId)))
@@ -72,6 +76,7 @@ async function loadTeamActor(
     domjudgeTeamId: team.domjudgeTeamId,
     lab: team.lab,
     seat: team.seat,
+    isDisqualified: team.isDisqualified,
     isStaff: false,
     userId: null,
     authSource,
@@ -94,6 +99,7 @@ async function resolveUserActor(
           domjudgeTeamId: icpcTeams.domjudgeTeamId,
           lab: icpcTeams.lab,
           seat: icpcTeams.seat,
+          isDisqualified: icpcTeams.isDisqualified,
         })
         .from(icpcTeamMembers)
         .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
@@ -111,6 +117,7 @@ async function resolveUserActor(
       domjudgeTeamId: m?.domjudgeTeamId ?? null,
       lab: m?.lab ?? null,
       seat: m?.seat ?? null,
+      isDisqualified: m?.isDisqualified ?? false,
     };
   });
 
