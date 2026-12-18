@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, count, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { after } from "next/server";
 import { z } from "zod";
 import {
@@ -90,9 +91,13 @@ import {
   attendanceActionUrl,
   buildAttendanceUserMaps,
   buildCanonicalAttendanceEntries,
+  canStudentIdModeSubmit,
   collectAttendanceLookupKeys,
+  findCanonicalEntryForStudentId,
+  formatStudentIdRegistrationLabel,
   isAttendanceDecision,
   isAttendanceDeclineScope,
+  isSameAttendanceActor,
   makeAttendanceToken,
   precomputeAttendanceSchema,
   resolveResponseAttendanceTargets,
@@ -101,6 +106,7 @@ import {
   type AttendanceDeclineScope,
   type AttendanceStatus,
 } from "@/lib/form-attendance";
+import { serverNow } from "@/lib/clock";
 import {
   checkSubmissionCapacity,
   detectCapacityTransition,
@@ -108,22 +114,46 @@ import {
 } from "@/lib/form-capacity";
 import { detectFormTeamFieldMap } from "@/lib/form-teams-projection";
 import {
+  findLockedTeamForResponse,
   getCurrentSemesterTracksByUser,
+  isFormAttendanceShareEnabled,
   listFormResponses,
+  listFormResponsesForAttendance,
   listFormTeams,
   notifyFormCapacityTransition,
   requireFormManager,
   resolveLockedTeamSiblingResponseIds,
   resolveUsersForFormAttendance,
+  setFormAttendanceShareEnabled,
   syncFormResponsePartySizes,
   uniqueFormSlug,
 } from "@/lib/forms";
+import { getTrustedClientIp } from "@/lib/icpc-judge-invite-core";
+import { normalizeStudentId } from "@/lib/icpc-rules";
+import { createWorkspaceRateLimiter } from "@/lib/ide-workspace";
 import { tryLock, unlock } from "@/lib/kv";
 import { getNotifyConfig, notifyMany, recordEmailStatus, resolveAudienceIds } from "@/lib/notify";
 import { guardFeatureWrite } from "@/lib/policy";
 import { upsertReminderRule } from "@/lib/reminders";
 import { recordTestReaction } from "@/lib/test-accounts";
 import { ammanDateTime } from "@/lib/track-input";
+
+const checkAttendanceLookupRateLimit = createWorkspaceRateLimiter(4_000);
+const attendanceMissBlockedUntil = new Map<string, number>();
+
+function recordAttendanceMissCooldown(key: string, untilMs: number, nowMs: number) {
+  attendanceMissBlockedUntil.set(key, untilMs);
+  if (attendanceMissBlockedUntil.size > 4_000) {
+    for (const [k, exp] of attendanceMissBlockedUntil) {
+      if (exp <= nowMs) attendanceMissBlockedUntil.delete(k);
+      if (attendanceMissBlockedUntil.size <= 4_000) break;
+    }
+    if (attendanceMissBlockedUntil.size > 4_000) {
+      const oldest = attendanceMissBlockedUntil.keys().next().value;
+      if (oldest !== undefined) attendanceMissBlockedUntil.delete(oldest);
+    }
+  }
+}
 
 const uuid = z.string().uuid();
 const categoryValues = Object.keys(FORM_CATEGORIES) as [FormCategory, ...FormCategory[]];
@@ -3763,7 +3793,7 @@ export type SubmitAttendanceResult =
       status: AttendanceStatus;
       declineScope: AttendanceDeclineScope | null;
       updatedLabel: string;
-      actorEmail: string;
+      actorEmail: string | null;
       actorName: string | null;
       note: string | null;
     }
@@ -3773,6 +3803,9 @@ export type SubmitAttendanceResult =
  * Public token-authenticated action invoked from `/forms/[slug]/attendance`.
  * Never mutates on GET (safe against email link scanners); allows confirming, declining
  * (either individual member or whole team), or changing anytime.
+ * In `student_id` mode (shareable link lookup without login), enforces Option 1 guardrails:
+ * confirming and team "Only I can't attend" are allowed, while full cancellation requires
+ * Arena sign-in or the personal email link.
  */
 export async function submitAttendanceConfirmationAction(input: {
   token: string;
@@ -3786,9 +3819,35 @@ export async function submitAttendanceConfirmationAction(input: {
   if (!isAttendanceDecision(input?.decision)) {
     return { ok: false, error: "Invalid attendance choice." };
   }
-  const verified = verifyAttendanceToken(input.token);
+  const nowMs = await serverNow();
+  const verified = verifyAttendanceToken(input.token, nowMs);
   if (!verified) {
     return { ok: false, error: "This attendance link is invalid or has expired." };
+  }
+
+  const isStudentIdMode = verified.mode === "student_id";
+  if (isStudentIdMode) {
+    const reqHeaders = await headers();
+    const ip = getTrustedClientIp(reqHeaders);
+    const submitIpLimit = checkAttendanceLookupRateLimit(`att-submit:ip:${ip}`, 30, 60_000, nowMs);
+    if (!submitIpLimit.allowed) {
+      return {
+        ok: false,
+        error: `Too many confirmation updates. Please wait ${submitIpLimit.retryAfterSeconds}s and try again.`,
+      };
+    }
+    const submitRespLimit = checkAttendanceLookupRateLimit(
+      `att-submit:resp:${verified.responseId}:${verified.studentId ?? ""}`,
+      8,
+      60_000,
+      nowMs,
+    );
+    if (!submitRespLimit.allowed) {
+      return {
+        ok: false,
+        error: `Too many updates for this registration. Please wait ${submitRespLimit.retryAfterSeconds}s and try again.`,
+      };
+    }
   }
 
   const [formRow] = await db
@@ -3798,6 +3857,13 @@ export async function submitAttendanceConfirmationAction(input: {
     .limit(1);
   if (!formRow) {
     return { ok: false, error: "This form is no longer available." };
+  }
+
+  if (isStudentIdMode && !(await isFormAttendanceShareEnabled(formRow.id))) {
+    return {
+      ok: false,
+      error: "Self-service attendance confirmation is currently closed for this form. Please use your personal email link.",
+    };
   }
 
   const [existing] = await db
@@ -3810,6 +3876,8 @@ export async function submitAttendanceConfirmationAction(input: {
       attendanceStatus: formResponses.attendanceStatus,
       attendanceDeclineScope: formResponses.attendanceDeclineScope,
       attendanceActorEmail: formResponses.attendanceActorEmail,
+      attendanceActorName: formResponses.attendanceActorName,
+      attendanceNote: formResponses.attendanceNote,
     })
     .from(formResponses)
     .where(and(eq(formResponses.id, verified.responseId), eq(formResponses.formId, formRow.id)))
@@ -3819,31 +3887,57 @@ export async function submitAttendanceConfirmationAction(input: {
   }
 
   const cleanNote = typeof input.note === "string" ? input.note.trim().slice(0, 300) || null : null;
-  const now = new Date();
-  const targetIds = await resolveLockedTeamSiblingResponseIds(
-    formRow.id,
-    existing.id,
-    existing.userId,
-    existing.respondentEmail ?? verified.email,
-  );
+  const now = new Date(nowMs);
+  const lookupEmail = existing.respondentEmail ?? (verified.email || null);
+  const lockedTeam = await findLockedTeamForResponse(formRow.id, existing.userId, lookupEmail, verified.studentId);
+  const targetIds = lockedTeam
+    ? await resolveLockedTeamSiblingResponseIds(
+        formRow.id,
+        existing.id,
+        existing.userId,
+        lookupEmail,
+        verified.studentId,
+        lockedTeam.id,
+      )
+    : [existing.id];
 
   const teamFieldMap = detectFormTeamFieldMap(formRow.schema);
   const rawTeamName = teamFieldMap.teamNameFieldId ? existing.answers[teamFieldMap.teamNameFieldId] : undefined;
   const hasTeamName = typeof rawTeamName === "string" && rawTeamName.trim().length > 0;
-  const isTeam = existing.partySize > 1 || targetIds.length > 1 || hasTeamName;
+  const isTeam =
+    existing.partySize > 1 ||
+    targetIds.length > 1 ||
+    hasTeamName ||
+    Boolean(lockedTeam && (lockedTeam.membersSnapshot.length > 1 || lockedTeam.name.trim().length > 0));
 
   const requestedScope = isTeam && isAttendanceDeclineScope(input.declineScope) ? input.declineScope : null;
+
+  if (isStudentIdMode && !canStudentIdModeSubmit(input.decision, isTeam, requestedScope)) {
+    return {
+      ok: false,
+      error: isTeam
+        ? "To cancel attendance for the whole team, please sign in to Arena or use your personal email link."
+        : "To cancel your attendance, please sign in to Arena or use your personal email link.",
+    };
+  }
+
+  const actorEmail = isStudentIdMode ? null : verified.email;
+  const actorName = isStudentIdMode ? `Student ID ${verified.studentId}` : verified.name;
+  const noteToSave = isStudentIdMode && cleanNote === null ? existing.attendanceNote : cleanNote;
+
   let nextStatus: AttendanceStatus;
   let nextDeclineScope: AttendanceDeclineScope | null;
 
   if (input.decision === "confirmed") {
     nextStatus = "confirmed";
     // Preserve an existing individual member's absence when a *different* teammate confirms the team.
+    const sameActorAsPrevious = isSameAttendanceActor(
+      { email: existing.attendanceActorEmail, name: existing.attendanceActorName },
+      { email: actorEmail, name: actorName, studentId: verified.studentId },
+    );
+    const hasPreviousActor = Boolean(existing.attendanceActorEmail || existing.attendanceActorName);
     const anotherTeammateMarkedOut =
-      isTeam &&
-      existing.attendanceDeclineScope === "member" &&
-      Boolean(existing.attendanceActorEmail) &&
-      existing.attendanceActorEmail?.toLowerCase() !== verified.email.toLowerCase();
+      isTeam && existing.attendanceDeclineScope === "member" && hasPreviousActor && !sameActorAsPrevious;
     nextDeclineScope = anotherTeammateMarkedOut ? "member" : null;
   } else if (requestedScope === "member") {
     // Only this student can't attend — keep the team confirmed (if already confirmed) or pending so teammates can still attend.
@@ -3860,9 +3954,9 @@ export async function submitAttendanceConfirmationAction(input: {
       attendanceStatus: nextStatus,
       attendanceDeclineScope: nextDeclineScope,
       attendanceUpdatedAt: now,
-      attendanceActorEmail: verified.email,
-      attendanceActorName: verified.name,
-      attendanceNote: cleanNote,
+      attendanceActorEmail: actorEmail,
+      attendanceActorName: actorName,
+      attendanceNote: noteToSave,
     })
     .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, targetIds)));
 
@@ -3874,10 +3968,201 @@ export async function submitAttendanceConfirmationAction(input: {
     status: nextStatus,
     declineScope: nextDeclineScope,
     updatedLabel: dateTimeFmt.format(now),
-    actorEmail: verified.email,
-    actorName: verified.name,
-    note: cleanNote,
+    actorEmail,
+    actorName,
+    note: isStudentIdMode ? cleanNote : noteToSave,
   };
+}
+
+export type LookupAttendanceByStudentIdResult =
+  | {
+      ok: true;
+      token: string;
+      studentId: string;
+      registrationLabel: string;
+      teamName: string | null;
+      partySize: number;
+      isTeam: boolean;
+      status: AttendanceStatus | null;
+      declineScope: AttendanceDeclineScope | null;
+      updatedLabel: string | null;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Rate-limited self-service Student ID lookup for the shareable `/forms/[slug]/attendance` page.
+ * Returns a short-lived `student_id`-scoped token and minimal non-PII registration details
+ * (team name/size and current status — never emails, full names, or other teammates' notes).
+ */
+export async function lookupAttendanceByStudentIdAction(input: {
+  formSlug: string;
+  studentId: string;
+}): Promise<LookupAttendanceByStudentIdResult> {
+  const slug = typeof input?.formSlug === "string" ? input.formSlug.trim() : "";
+  if (!slug || !isValidSlug(slug)) {
+    return { ok: false, error: "Invalid form link." };
+  }
+
+  const cleanSid = normalizeStudentId(input?.studentId);
+  if (!cleanSid) {
+    return { ok: false, error: "Enter a valid 7–10 digit Student ID (for example, 20241012)." };
+  }
+
+  const [reqHeaders, nowMs] = await Promise.all([headers(), serverNow()]);
+  const ip = getTrustedClientIp(reqHeaders);
+  const missKey = `att-lookup:miss:${ip}:${slug}`;
+
+  // Reject immediately before any DB query if this IP already exhausted its miss budget for this form.
+  const missBlockedUntil = attendanceMissBlockedUntil.get(missKey);
+  if (missBlockedUntil !== undefined) {
+    if (missBlockedUntil > nowMs) {
+      const waitSec = Math.max(1, Math.ceil((missBlockedUntil - nowMs) / 1000));
+      return {
+        ok: false,
+        error: `Too many unsuccessful Student ID lookups. Please wait ${waitSec}s and try again.`,
+      };
+    }
+    attendanceMissBlockedUntil.delete(missKey);
+  }
+
+  // Campus-NAT friendly ceilings for valid lookups, paired with the tighter miss budget above/below.
+  const globalLimit = checkAttendanceLookupRateLimit(`att-lookup:global:${ip}`, 120, 60_000, nowMs);
+  if (!globalLimit.allowed) {
+    return {
+      ok: false,
+      error: `Too many lookup attempts. Please wait ${globalLimit.retryAfterSeconds}s and try again.`,
+    };
+  }
+  const perFormLimit = checkAttendanceLookupRateLimit(`att-lookup:${ip}:${slug}`, 60, 60_000, nowMs);
+  if (!perFormLimit.allowed) {
+    return {
+      ok: false,
+      error: `Too many lookup attempts for this form. Please wait ${perFormLimit.retryAfterSeconds}s and try again.`,
+    };
+  }
+
+  const [formRow] = await db
+    .select({ id: forms.id, slug: forms.slug, schema: forms.schema })
+    .from(forms)
+    .where(and(eq(forms.slug, slug), isNull(forms.deletedAt)))
+    .limit(1);
+  if (!formRow) {
+    return { ok: false, error: "This form is no longer available." };
+  }
+
+  if (!(await isFormAttendanceShareEnabled(formRow.id))) {
+    return {
+      ok: false,
+      error: "Self-service attendance confirmation is not enabled for this form. Please use your personal email link.",
+    };
+  }
+
+  const [responses, formedTeams] = await Promise.all([
+    listFormResponsesForAttendance(formRow.id),
+    listFormTeams(formRow.id),
+  ]);
+  const { entries } = buildCanonicalAttendanceEntries(formRow.schema, responses, formedTeams);
+  const precomputed = precomputeAttendanceSchema(formRow.schema);
+
+  let matched = findCanonicalEntryForStudentId(formRow.schema, entries, cleanSid, undefined, precomputed);
+  if (!matched) {
+    const matchedUsers = await resolveUsersForFormAttendance({
+      emails: [],
+      studentIds: [cleanSid],
+      userIds: [],
+    });
+    const userMaps = buildAttendanceUserMaps(matchedUsers);
+    const matchedUser = userMaps.byStudentId.get(cleanSid);
+    if (matchedUser && !matchedUser.banned) {
+      matched = findCanonicalEntryForStudentId(formRow.schema, entries, cleanSid, matchedUser, precomputed);
+    }
+  }
+
+  if (!matched) {
+    const missLimit = checkAttendanceLookupRateLimit(missKey, 15, 60_000, nowMs);
+    if (!missLimit.allowed) {
+      recordAttendanceMissCooldown(missKey, nowMs + missLimit.retryAfterSeconds * 1000, nowMs);
+      return {
+        ok: false,
+        error: `Too many unsuccessful Student ID lookups. Please wait ${missLimit.retryAfterSeconds}s and try again.`,
+      };
+    }
+    return {
+      ok: false,
+      error: "We couldn't find a registration matching that Student ID. Double-check the number, or sign in with your Arena account.",
+    };
+  }
+
+  const teamName = matched.input.teamName?.trim() || null;
+  const partySize = Math.max(1, matched.input.partySize ?? 1);
+  const isTeam = partySize > 1 || Boolean(teamName);
+  const token = makeAttendanceToken(
+    {
+      formId: formRow.id,
+      responseId: matched.leadRow.id,
+      email: "",
+      mode: "student_id",
+      studentId: cleanSid,
+    },
+    nowMs,
+  );
+
+  return {
+    ok: true,
+    token,
+    studentId: cleanSid,
+    registrationLabel: formatStudentIdRegistrationLabel(teamName, isTeam),
+    teamName,
+    partySize,
+    isTeam,
+    status: matched.leadRow.attendanceStatus,
+    declineScope: matched.leadRow.attendanceDeclineScope ?? null,
+    updatedLabel: matched.leadRow.attendanceUpdatedAt ? dateTimeFmt.format(matched.leadRow.attendanceUpdatedAt) : null,
+  };
+}
+
+/** Enable or disable the public shareable `/forms/[slug]/attendance` link for a form. */
+export async function setFormAttendanceShareEnabledAction(input: {
+  formId: string;
+  enabled: boolean;
+}): Promise<{ ok: true; enabled: boolean } | { ok: false; error: string }> {
+  const actor = await requireFormManager();
+  const idParsed = uuid.safeParse(input?.formId);
+  if (!idParsed.success) {
+    return { ok: false, error: "Invalid form ID." };
+  }
+  const gate = await guardFeatureWrite("forms");
+  if (!gate.ok) return { ok: false, error: gate.error };
+
+  const enabled = Boolean(input?.enabled);
+
+  if (isTestUser(actor)) {
+    await recordTestReaction(
+      actor,
+      "admin",
+      "form.attendance.share",
+      `[TEST MODE] Simulated ${enabled ? "enabling" : "disabling"} shareable attendance link`,
+      { formId: idParsed.data, enabled },
+    );
+    return {
+      ok: false,
+      error: "[TEST MODE] Ephemeral test accounts cannot change shareable attendance link settings.",
+    };
+  }
+
+  const [formRow] = await db
+    .select({ id: forms.id, slug: forms.slug })
+    .from(forms)
+    .where(and(eq(forms.id, idParsed.data), isNull(forms.deletedAt)))
+    .limit(1);
+  if (!formRow) return { ok: false, error: "Form not found or is in Trash." };
+
+  await setFormAttendanceShareEnabled(formRow.id, enabled);
+  await logAdmin(actor, "form.attendance.share", formRow.slug, enabled ? "enabled" : "disabled");
+  revalidatePath(`/forms/${formRow.slug}/responses`);
+  revalidatePath(`/forms/${formRow.slug}/attendance`);
+
+  return { ok: true, enabled };
 }
 
 /** Allow form managers to manually set or reset a response's attendance status (e.g. walk-in or verbal confirmation). */
