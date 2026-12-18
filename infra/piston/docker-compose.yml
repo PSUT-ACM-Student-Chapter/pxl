@@ -16,7 +16,8 @@ services:
     restart: unless-stopped
     privileged: true
     cgroup: private
-    cpus: "2.0"
+    # Cap Piston at 1.0 CPU so IDE sample-run bursts cannot starve DOMjudge judgehosts or Arena on a 4-core VPS.
+    cpus: "1.0"
     mem_limit: 2g
     pids_limit: 256
     tmpfs:

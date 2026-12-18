@@ -18,12 +18,12 @@ services:
     image: mariadb:11.4
     restart: unless-stopped
     cpus: "1.0"
-    mem_limit: 1g
+    mem_limit: 2g
     command:
       - --max-connections=300
       - --max-allowed-packet=512M
       - --innodb-log-file-size=256M
-      - --innodb-buffer-pool-size=512M
+      - --innodb-buffer-pool-size=1G
     environment:
       - MARIADB_ROOT_PASSWORD=${DOMJUDGE_DB_ROOT_PASSWORD}
       - MARIADB_USER=domjudge
@@ -46,7 +46,7 @@ services:
       domjudge-db:
         condition: service_healthy
     cpus: "1.5"
-    mem_limit: 1536m
+    mem_limit: 2g
     environment:
       - CONTAINER_TIMEZONE=Asia/Amman
       - MYSQL_HOST=domjudge-db
@@ -98,9 +98,9 @@ services:
       domserver:
         condition: service_healthy
     hostname: pxl-judgehost-1
-    # Pin CPU & memory so 2 parallel judgehosts never starve Arena, Postgres, or Piston.
-    cpus: "1.5"
-    mem_limit: 1536m
+    # Cap each judgehost to 1.0 CPU (2.0 total + 1.0 Piston = 3.0 max) so Arena, Postgres, and DOMserver always keep >=1 core on a 4-core VPS.
+    cpus: "1.0"
+    mem_limit: 2g
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
     environment:
@@ -127,8 +127,8 @@ services:
       domserver:
         condition: service_healthy
     hostname: pxl-judgehost-2
-    cpus: "1.5"
-    mem_limit: 1536m
+    cpus: "1.0"
+    mem_limit: 2g
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
     environment:
