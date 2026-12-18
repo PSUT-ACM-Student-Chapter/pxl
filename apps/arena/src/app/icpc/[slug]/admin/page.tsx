@@ -30,6 +30,7 @@ import type { StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
 import { getContestLockdown } from "@/lib/contest-lockdown";
 import { getPolicySnapshot, policyForUser } from "@/lib/policy";
+import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { vapidPublicKey } from "@/lib/web-push";
 import { suggestFormImportMapping, type FormImportFieldHint } from "@/lib/icpc-rules";
 import { AdminContestStudio } from "./AdminContestStudio";
@@ -270,6 +271,7 @@ export default async function IcpcAdminStudioPage({
     pastJudgeContestRows,
     auditLog,
     contestLockdown,
+    prodDeployPause,
     effective,
     roleCountsRows,
   ] =
@@ -318,6 +320,7 @@ export default async function IcpcAdminStudioPage({
           })(),
       listContestAuditLog(contest.id, 50).catch(() => []),
       getContestLockdown().catch(() => false),
+      user.isAdmin ? getProdDeployPauseState().catch(() => null) : Promise.resolve(null),
       getEffectiveContestState(contest),
       icpcPolicyRoles.length > 0
         ? db
@@ -488,6 +491,8 @@ export default async function IcpcAdminStudioPage({
       canOpenDomjudge={!isTestUser(user) && policy.can("judge.access") && Boolean(resolveDomjudgeUrl())}
       canManageJudgePolicy={policy.can("policy.manage")}
       pushPublicKey={vapidPublicKey()}
+      initialProdDeployPaused={Boolean(prodDeployPause?.paused)}
+      canPauseProdDeploys={Boolean(user.isAdmin && !isTestUser(user))}
     />
   );
 }

@@ -51,6 +51,7 @@ import { getTrack, membersByHandles } from "@/lib/tracks";
 import { emailReplyTo, sendEmail } from "@/lib/email";
 import { getNotifyConfig, notifyUser, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
 import { requireCapability } from "@/lib/policy";
+import { setProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import {
   ACTIVE_NOTIFY_CATEGORY_KEYS,
   isNotifyCategory,
@@ -545,6 +546,35 @@ export async function setSeasonStart(_prev: AdminState, form: FormData): Promise
   await logAdmin(admin, "season.set", raw);
   revalidatePath("/", "layout");
   return { ok: `Season now starts ${raw}.` };
+}
+
+export async function setProdDeployPaused(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const paused = String(form.get("paused") ?? "") === "1";
+  const reason = String(form.get("reason") ?? "").trim() || null;
+  const sim = await testIntercept(
+    admin,
+    "admin",
+    paused ? "deploy.pause" : "deploy.resume",
+    paused ? `Pause Arena prod auto-deploys${reason ? ` (${reason})` : ""}` : "Resume Arena prod auto-deploys",
+    { paused, reason },
+  );
+  if (sim) return sim;
+  const actorLabel = admin.cfHandle || admin.email;
+  const saved = await setProdDeployPauseState({ paused, updatedBy: actorLabel, reason });
+  await logAdmin(
+    admin,
+    paused ? "deploy.pause" : "deploy.resume",
+    "arena-prod",
+    saved.reason ?? (paused ? "Scheduled prod auto-deploys paused" : "Scheduled prod auto-deploys resumed"),
+  );
+  revalidatePath("/admin");
+  revalidatePath("/icpc", "layout");
+  return {
+    ok: paused
+      ? "Scheduled Arena prod auto-deploys are now PAUSED (manual GitHub workflow runs still work)."
+      : "Scheduled Arena prod auto-deploys are RESUMED (daily 15:00 Amman promotion active).",
+  };
 }
 
 export async function syncNow(): Promise<AdminState> {

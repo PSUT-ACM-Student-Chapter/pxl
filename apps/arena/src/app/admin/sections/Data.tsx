@@ -1,15 +1,33 @@
 import { Window } from "@/components/Window";
 import { lastSyncedLabel, seasonStart } from "@/lib/boards";
+import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { dayKey } from "@/lib/scoring";
-import { SeasonForm, SyncForm } from "../forms";
+import { ProdDeployPauseForm, SeasonForm, SyncForm } from "../forms";
 
 const REPO = "https://github.com/PSUT-ACM-Student-Chapter/pxl-arena";
 
-/** Codeforces sync, the season start, backups and exports (the members CSV: admins only, it has emails). */
+/** Codeforces sync, the season start, backups, deploy freeze and exports (admins only for CSV & deploy freeze). */
 export async function Data({ admin }: { admin: boolean }) {
-  const [synced, season] = await Promise.all([lastSyncedLabel(), seasonStart()]);
+  const [synced, season, prodDeployPause] = await Promise.all([
+    lastSyncedLabel(),
+    seasonStart(),
+    admin ? getProdDeployPauseState() : Promise.resolve(null),
+  ]);
   return (
     <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
+      {admin && prodDeployPause && (
+        <Window title="PROD_DEPLOY.LOCK" className="md:col-span-2">
+          <p className="mb-3 text-sm">
+            Pause the daily scheduled 15:00 Amman production auto-deploy (<code>arena-prod.yml</code>) during live ICPC contests or exams so the server never restarts mid-event. Manual GitHub Actions runs still work when needed.
+          </p>
+          <ProdDeployPauseForm
+            paused={prodDeployPause.paused}
+            updatedAt={prodDeployPause.updatedAt}
+            updatedBy={prodDeployPause.updatedBy}
+            reason={prodDeployPause.reason}
+          />
+        </Window>
+      )}
       <Window title="SYNC.EXE">
         <p className="mb-1 font-term text-xl">&gt; {synced}</p>
         <p className="mb-3 text-sm">

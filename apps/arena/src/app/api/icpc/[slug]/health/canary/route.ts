@@ -59,8 +59,9 @@ export async function POST(
   const steps: CanaryStep[] = [];
   const storageRoot = icpcStorageRoot();
   const dj = getDomjudgeClient();
+  const pistonUrl = process.env.IDE_RUNNER_URL?.trim() || process.env.PISTON_URL?.trim();
 
-  const [dbCheck, diskCheck, djPingCheck, djHostsCheck] = await Promise.all([
+  const [dbCheck, diskCheck, djPingCheck, djHostsCheck, pistonCheck] = await Promise.all([
     timed(async () => {
       const [[pRow], [tRow]] = await Promise.all([
         db.select({ n: count() }).from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)),
@@ -82,6 +83,27 @@ export async function POST(
     dj
       ? timed(() => dj.getJudgehosts(3_000))
       : Promise.resolve({ value: undefined, error: "Not configured", ms: 0 }),
+    pistonUrl
+      ? timed(async () => {
+          const res = await fetch(`${pistonUrl.replace(/\/+$/, "")}/api/v2/runtimes`, {
+            signal: AbortSignal.timeout(3_000),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const raw = (await res.json()) as unknown;
+          const list = Array.isArray(raw) ? raw : [];
+          const hasLang = (name: string) =>
+            list.some((r) => {
+              if (!r || typeof r !== "object") return false;
+              const rec = r as { language?: unknown; aliases?: unknown };
+              return (
+                rec.language === name ||
+                (Array.isArray(rec.aliases) && rec.aliases.includes(name))
+              );
+            });
+          const missing = (["c++", "java", "python"] as const).filter((lang) => !hasLang(lang));
+          return { total: list.length, missing };
+        })
+      : Promise.resolve(null),
   ]);
 
   // 1. Postgres DB
@@ -232,25 +254,32 @@ export async function POST(
   }
 
   // 6. Optional Piston / IDE Runner Check
-  const pistonUrl = process.env.PISTON_URL?.trim();
-  if (pistonUrl) {
-    const pistonCheck = await timed(async () => {
-      const res = await fetch(`${pistonUrl.replace(/\/+$/, "")}/api/v2/runtimes`, {
-        signal: AbortSignal.timeout(3_000),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const runtimes = (await res.json()) as unknown[];
-      return Array.isArray(runtimes) ? runtimes.length : 0;
-    });
+  if (pistonCheck) {
+    const pistonStatus: CanaryStepStatus =
+      pistonCheck.value === undefined
+        ? "warn"
+        : pistonCheck.value.missing.length === 0
+          ? "pass"
+          : "warn";
     steps.push({
       id: "piston",
       label: "PXL IDE Runner (Piston)",
-      status: pistonCheck.value !== undefined ? "pass" : "warn",
+      status: pistonStatus,
       latencyMs: pistonCheck.ms,
       detail:
-        pistonCheck.value !== undefined
-          ? `Reachable (${pistonCheck.value} runtimes available).`
-          : `Unreachable: ${pistonCheck.error ?? "timeout"}`,
+        pistonCheck.value === undefined
+          ? `Unreachable: ${pistonCheck.error ?? "timeout"}`
+          : pistonCheck.value.missing.length === 0
+            ? `Reachable (${pistonCheck.value.total} runtimes · C++, Java, Python ready).`
+            : `Reachable (${pistonCheck.value.total} runtimes) — missing: ${pistonCheck.value.missing.join(", ")} (run Prepare Runner in /admin → System → IDE).`,
+    });
+  } else {
+    steps.push({
+      id: "piston",
+      label: "PXL IDE Runner (Piston)",
+      status: "warn",
+      latencyMs: 0,
+      detail: "IDE_RUNNER_URL is not configured.",
     });
   }
 

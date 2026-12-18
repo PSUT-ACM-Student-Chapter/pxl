@@ -20,7 +20,9 @@ import {
   users,
 } from "@/db";
 import type { IcpcBalloonRules } from "@/db/schema";
-import { requireUser } from "@/lib/auth";
+import { logAdmin } from "@/lib/admin";
+import { isTestUser, requireUser } from "@/lib/auth";
+import { setProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { extractStudentIdFromEmail } from "@/lib/form-schema";
 import { buildIcpcDraftsWithFormedTeams } from "@/lib/form-teams-projection";
 import { listFormTeams } from "@/lib/forms";
@@ -2587,5 +2589,36 @@ export async function toggleContestLockdownAction(
       ? "Contest Lockdown ENABLED — non-contest website features & cats are now disabled."
       : "Contest Lockdown DISABLED — all website features & cats restored.",
     data: { enabled },
+  };
+}
+
+export async function toggleProdDeployPauseAction(
+  slug: string,
+  paused: boolean,
+): Promise<ActionResult<{ paused: boolean }>> {
+  const user = await requireUser();
+  if (!user.isAdmin || isTestUser(user)) {
+    return { ok: false, error: "Site admin permission required to pause production auto-deploys." };
+  }
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+
+  const actorLabel = user.cfHandle || user.email;
+  const reason = paused ? `ICPC contest freeze (${contest.title})` : null;
+  await setProdDeployPauseState({ paused, updatedBy: actorLabel, reason });
+  await logAdmin(
+    user,
+    paused ? "deploy.pause" : "deploy.resume",
+    "arena-prod",
+    reason ?? `Resumed from ICPC contest (${contest.slug})`,
+  );
+  revalidatePath("/admin");
+  revalidatePath("/icpc", "layout");
+  return {
+    ok: true,
+    message: paused
+      ? "Scheduled Arena prod auto-deploys are PAUSED (manual GitHub workflow runs still work)."
+      : "Scheduled Arena prod auto-deploys are RESUMED.",
+    data: { paused },
   };
 }

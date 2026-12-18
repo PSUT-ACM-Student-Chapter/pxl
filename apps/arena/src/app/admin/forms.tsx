@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -59,6 +59,7 @@ import {
   sendDiscordTest,
   setAnnouncement,
   setDiscordGuild,
+  setProdDeployPaused,
   setupDiscordChannels,
   setSeasonStart,
   syncNow,
@@ -1016,6 +1017,130 @@ export function ContestFilterForm({ current }: { current: ContestFilterConfig })
           </button>
         )}
       </div>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+const ammanDateTimeFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Amman",
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+/** Site-admin toggle to pause or resume daily scheduled Arena prod auto-deploys (contest freeze). */
+export function ProdDeployPauseForm({
+  paused,
+  updatedAt,
+  updatedBy,
+  reason,
+}: {
+  paused: boolean;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  reason: string | null;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [draftReason, setDraftReason] = useState(reason ?? "");
+  const [state, action, isPending] = useActionState(
+    async (prev: AdminState, form: FormData) => {
+      const res = await setProdDeployPaused(prev, form);
+      setConfirming(false);
+      if (res?.ok) setDraftReason("");
+      return res;
+    },
+    undefined,
+  );
+
+  useEffect(() => {
+    if (!confirming) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !isPending) setConfirming(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirming, isPending]);
+
+  const nextPaused = !paused;
+  const formattedUpdatedAt = updatedAt ? ammanDateTimeFmt.format(new Date(updatedAt)) : null;
+
+  return (
+    <form action={action} className="space-y-3">
+      <input type="hidden" name="paused" value={nextPaused ? "1" : "0"} />
+      <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+        <span
+          className={`inline-flex items-center gap-1.5 border-2 px-2.5 py-1 font-bold uppercase ${
+            paused
+              ? "border-amber-600 bg-amber-400 text-slate-950"
+              : "border-emerald-700 bg-emerald-700 text-white"
+          }`}
+        >
+          <span>{paused ? "⏸ PAUSED (CONTEST FREEZE)" : "▶ ACTIVE (DAILY 15:00 AMMAN)"}</span>
+        </span>
+        {formattedUpdatedAt && (
+          <span className="text-ink/70">
+            Updated {formattedUpdatedAt} Amman
+            {updatedBy ? ` by ${updatedBy}` : ""}
+          </span>
+        )}
+      </div>
+
+      {paused && reason && (
+        <p className="border-l-4 border-amber-500 bg-amber-500/10 px-2.5 py-1.5 font-mono text-xs text-ink">
+          Reason: <strong>{reason}</strong>
+        </p>
+      )}
+
+      {!paused && (
+        <Field
+          label="Freeze reason (optional)"
+          htmlFor="prod-deploy-pause-reason"
+          hint="Shown in the admin panel and activity log (never exposed publicly)."
+        >
+          <input
+            id="prod-deploy-pause-reason"
+            name="reason"
+            type="text"
+            maxLength={120}
+            disabled={isPending}
+            value={draftReason}
+            onChange={(e) => setDraftReason(e.target.value)}
+            placeholder="ICPC Contest Freeze"
+            className="field max-w-md font-mono text-xs"
+          />
+        </Field>
+      )}
+
+      {confirming ? (
+        <div className="flex flex-wrap items-center gap-2 border-2 border-amber-600 bg-amber-500/15 px-3 py-2 font-mono text-xs">
+          <span className="font-bold text-ink">
+            {nextPaused
+              ? "Pause scheduled daily prod auto-deploys?"
+              : "Resume scheduled daily 15:00 Amman prod auto-deploys?"}
+          </span>
+          <SubmitButton className={nextPaused ? "btn btn-primary" : "btn"}>
+            {nextPaused ? "CONFIRM PAUSE" : "CONFIRM RESUME"}
+          </SubmitButton>
+          <button
+            type="button"
+            disabled={isPending}
+            onClick={() => setConfirming(false)}
+            className="btn btn-ghost text-xs disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={isPending}
+          onClick={() => setConfirming(true)}
+          className={paused ? "btn btn-primary" : "btn btn-ghost"}
+        >
+          {paused ? "▶ RESUME AUTO-DEPLOYS" : "⏸ PAUSE PROD AUTO-DEPLOYS"}
+        </button>
+      )}
+
       <FormResult state={state} />
     </form>
   );

@@ -7,6 +7,7 @@ import { pct } from "@/lib/analytics-math";
 import { lastSyncedLabel } from "@/lib/boards";
 import { serverNow } from "@/lib/clock";
 import { currentSemester, headsOf } from "@/lib/semesters";
+import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { trackOverview } from "@/lib/tracks";
 import { AdminLinkCard } from "./LinksClient";
 import { LogList } from "./Log";
@@ -27,7 +28,7 @@ export async function Overview({
   isSuper: boolean;
 }) {
   const semester = await currentSemester();
-  const [s, synced, log, heads, trackList, now, allLinks] = await Promise.all([
+  const [s, synced, log, heads, trackList, now, allLinks, prodDeployPause] = await Promise.all([
     overviewStats(),
     lastSyncedLabel(),
     recentAdminLog({ limit: 8 }),
@@ -35,6 +36,7 @@ export async function Overview({
     trackOverview(semester.id),
     serverNow(),
     getAdminLinks(),
+    isSuper ? getProdDeployPauseState() : Promise.resolve(null),
   ]);
   const pinnedLinks = filterAdminLinksForViewer(allLinks, isSuper).filter((l) => l.pinned);
   const untrained = trackList.filter((t) => t.trainers.length === 0).map((t) => t.name);
@@ -85,6 +87,10 @@ export async function Overview({
 
   // Things an admin may want to act on.
   const attention = [
+    prodDeployPause?.paused && {
+      text: `Production auto-deploys are PAUSED${prodDeployPause.reason ? ` (${prodDeployPause.reason})` : ""} — remember to resume after the contest`,
+      href: "/admin?section=system",
+    },
     newFeedback > 0 && { text: `${newFeedback} new help report${newFeedback === 1 ? "" : "s"} (ideas and bugs)`, href: "/admin?section=feedback&status=new" },
     s.allowlistExpired > 0 && { text: `${s.allowlistExpired} allowlist entr${s.allowlistExpired === 1 ? "y has" : "ies have"} expired`, href: "/admin?section=people&tab=access" },
     s.unlinked > 0 && { text: `${s.unlinked} member${s.unlinked === 1 ? " hasn't" : "s haven't"} linked a Codeforces handle`, href: "/admin?section=people&tab=members&status=unlinked" },
