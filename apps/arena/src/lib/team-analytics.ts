@@ -1,6 +1,10 @@
 import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  icpcContests,
+  icpcTeamMembers,
+  icpcTeams,
+  problemTries,
   ratingChanges,
   solves,
   teamCoachAssignments,
@@ -13,7 +17,7 @@ import {
   users,
 } from "@/db/schema";
 import { extractStudentIdFromEmail } from "@/lib/form-schema";
-import { dayKey } from "@/lib/scoring";
+import { addDaysKey, currentStreak, dayKey, longestStreak } from "@/lib/scoring";
 import { escapeLike, sortTeamMembers } from "@/lib/team-rules";
 
 // ---------------------------------------------------------------------------
@@ -91,6 +95,65 @@ export type TeamCoachingSnapshot = {
   activeIdeRooms: number;
 };
 
+export type WeeklyVelocityPoint = {
+  weekKey: string;
+  label: string;
+  uniqueSolves: number;
+  totalSolves: number;
+};
+
+export type TeamMomentum = "Rising" | "Steady" | "Cooling" | "Inactive";
+
+export type TeamVelocityStats = {
+  weeks: WeeklyVelocityPoint[];
+  momentum: TeamMomentum;
+  recent4w: number;
+  prev4w: number;
+};
+
+export type TeamQualityStats = {
+  stretchSolves: number;
+  stretchRatedTotal: number;
+  stretchRatePct: number | null;
+  soloSolves: number;
+  hintSolves: number;
+  soloRatePct: number | null;
+  avgWrongBeforeAc: number | null;
+  struggledSolves: number;
+};
+
+export type SharedCfRound = {
+  contestId: number;
+  contestName: string;
+  at: Date;
+  participants: { name: string; cfHandle: string | null; rank: number; delta: number }[];
+  bestRank: number;
+  netDelta: number;
+};
+
+export type IcpcTeamRegistration = {
+  contestSlug: string;
+  contestTitle: string;
+  status: string;
+  startsAt: Date;
+  icpcTeamName: string;
+  matchedMembers: number;
+};
+
+export type HeatmapDay = {
+  dayKey: string;
+  count: number;
+  level: 0 | 1 | 2 | 3;
+};
+
+export type TeamHeatmapStats = {
+  days: HeatmapDay[];
+  activeDays90d: number;
+  avgActiveDaysPerWeek: number;
+  currentStreakDays: number;
+  longestStreak90d: number;
+};
+
 export type SingleTeamAnalysis = {
   windowDays: 30 | 90 | 0;
   strength: {
@@ -122,6 +185,13 @@ export type SingleTeamAnalysis = {
     topTags: TopicStat[];
     weakCoreTopics: { tag: string; uniqueSolves: number }[];
   };
+  velocity: TeamVelocityStats;
+  quality: TeamQualityStats;
+  contests: {
+    sharedCfRounds: SharedCfRound[];
+    icpcRegistrations: IcpcTeamRegistration[];
+  };
+  heatmap: TeamHeatmapStats;
   members: MemberAnalysisRow[];
   coaching: TeamCoachingSnapshot | null;
 };
@@ -166,6 +236,8 @@ export type ManagerTeamRow = {
   openTasks: number;
   overdueTasks: number;
   doneTasks: number;
+  topTags: string[];
+  icpcContestTitles: string[];
   issues: TeamIssueKey[];
   readinessScore: number;
 };
@@ -198,6 +270,8 @@ export type ManagerAnalyticsSummary = {
   unlinkedDiscordMembers: number;
   avgTeamRating: number | null;
   totalUniqueSolves30d: number;
+  icpcSyncedTeams: number;
+  weeklyVelocity: WeeklyVelocityPoint[];
   issueCounts: Record<TeamIssueKey, number>;
   conflicts: MultiTeamConflict[];
   byContestLabel: CountSlice[];
@@ -258,6 +332,13 @@ export type PureSolveRow = {
   problemRating: number | null;
   tags: string[];
   solvedAt: Date;
+  help?: boolean | null;
+};
+
+export type PureTryRow = {
+  userId: string;
+  problemKey: string;
+  wrong: number;
 };
 
 export type PureRatingChangeRow = {
@@ -265,6 +346,9 @@ export type PureRatingChangeRow = {
   oldRating: number;
   newRating: number;
   ratingUpdateTime: Date;
+  contestId?: number;
+  contestName?: string;
+  rank?: number;
 };
 
 export type PureTeamMemberInput = {
@@ -278,15 +362,187 @@ export type PureTeamMemberInput = {
   batch: number | null;
 };
 
+export function classifyMomentum(recent4w: number, prev4w: number): TeamMomentum {
+  if (recent4w === 0 && prev4w === 0) return "Inactive";
+  if (recent4w === 0) return "Cooling";
+  if (prev4w === 0) return "Rising";
+  const ratio = recent4w / prev4w;
+  if (ratio >= 1.2) return "Rising";
+  if (ratio <= 0.75) return "Cooling";
+  return "Steady";
+}
+
+function shortWeekLabel(weekStartKey: string): string {
+  // weekStartKey is YYYY-MM-DD (Amman); format compactly as MM/DD
+  return weekStartKey.slice(5).replace("-", "/");
+}
+
+/** Builds `numWeeks` trailing 7-day Amman buckets ending today (oldest -> newest). */
+export function buildWeeklyVelocity(
+  solveRows: { problemKey: string; solvedAt: Date }[],
+  now: Date,
+  numWeeks = 8,
+): TeamVelocityStats {
+  const today = dayKey(now);
+  // Bucket i (0 = oldest, numWeeks - 1 = current trailing 7 days)
+  const totalDays = numWeeks * 7;
+  const startKey = addDaysKey(today, -(totalDays - 1));
+
+  const dayToBucket = new Map<string, number>();
+  const weekStartKeys: string[] = [];
+  for (let w = 0; w < numWeeks; w++) {
+    const wkStart = addDaysKey(startKey, w * 7);
+    weekStartKeys.push(wkStart);
+    for (let d = 0; d < 7; d++) {
+      dayToBucket.set(addDaysKey(wkStart, d), w);
+    }
+  }
+
+  const uniqueSets = Array.from({ length: numWeeks }, () => new Set<string>());
+  const totals = Array.from({ length: numWeeks }, () => 0);
+
+  for (const s of solveRows) {
+    const idx = dayToBucket.get(dayKey(s.solvedAt));
+    if (idx === undefined) continue;
+    uniqueSets[idx].add(s.problemKey);
+    totals[idx] += 1;
+  }
+
+  const weeks: WeeklyVelocityPoint[] = weekStartKeys.map((wk, i) => ({
+    weekKey: wk,
+    label: shortWeekLabel(wk),
+    uniqueSolves: uniqueSets[i].size,
+    totalSolves: totals[i],
+  }));
+
+  const half = Math.floor(numWeeks / 2);
+  const prev4w = weeks.slice(0, half).reduce((sum, w) => sum + w.uniqueSolves, 0);
+  const recent4w = weeks.slice(half).reduce((sum, w) => sum + w.uniqueSolves, 0);
+
+  return {
+    weeks,
+    momentum: classifyMomentum(recent4w, prev4w),
+    recent4w,
+    prev4w,
+  };
+}
+
+/** Builds a 91-day (13w x 7d) trailing Amman activity heatmap + consistency streak metrics. */
+export function buildActivityHeatmap(
+  solveRows: { problemKey: string; solvedAt: Date }[],
+  now: Date,
+  numDays = 91,
+): TeamHeatmapStats {
+  const today = dayKey(now);
+  const startKey = addDaysKey(today, -(numDays - 1));
+  const dayProblems = new Map<string, Set<string>>();
+
+  for (const s of solveRows) {
+    const dk = dayKey(s.solvedAt);
+    if (dk < startKey || dk > today) continue;
+    const set = dayProblems.get(dk) ?? new Set<string>();
+    set.add(s.problemKey);
+    dayProblems.set(dk, set);
+  }
+
+  const days: HeatmapDay[] = [];
+  const activeDayKeys: string[] = [];
+  for (let i = 0; i < numDays; i++) {
+    const dk = addDaysKey(startKey, i);
+    const count = dayProblems.get(dk)?.size ?? 0;
+    if (count > 0) activeDayKeys.push(dk);
+    const level: 0 | 1 | 2 | 3 = count === 0 ? 0 : count <= 2 ? 1 : count <= 5 ? 2 : 3;
+    days.push({ dayKey: dk, count, level });
+  }
+
+  const activeDays90d = activeDayKeys.length;
+  const weeksCount = numDays / 7;
+  const avgActiveDaysPerWeek = Math.round((activeDays90d / weeksCount) * 10) / 10;
+
+  return {
+    days,
+    activeDays90d,
+    avgActiveDaysPerWeek,
+    currentStreakDays: currentStreak(activeDayKeys, now),
+    longestStreak90d: longestStreak(activeDayKeys),
+  };
+}
+
+/** Finds Codeforces rounds where 2+ teammates participated together. */
+export function buildSharedCfRounds(
+  changes: PureRatingChangeRow[],
+  memberById: Map<string, PureTeamMemberInput>,
+  limit = 8,
+): SharedCfRound[] {
+  const byContest = new Map<
+    number,
+    {
+      contestName: string;
+      at: Date;
+      byUser: Map<string, { name: string; cfHandle: string | null; rank: number; delta: number }>;
+    }
+  >();
+
+  for (const rc of changes) {
+    if (rc.contestId === undefined || rc.rank === undefined) continue;
+    const member = memberById.get(rc.userId);
+    if (!member) continue;
+    const existing = byContest.get(rc.contestId) ?? {
+      contestName: rc.contestName || `CF Round #${rc.contestId}`,
+      at: rc.ratingUpdateTime,
+      byUser: new Map(),
+    };
+    if (rc.ratingUpdateTime.getTime() > existing.at.getTime()) {
+      existing.at = rc.ratingUpdateTime;
+    }
+    existing.byUser.set(rc.userId, {
+      name: member.name,
+      cfHandle: member.cfHandle,
+      rank: rc.rank,
+      delta: rc.newRating - rc.oldRating,
+    });
+    byContest.set(rc.contestId, existing);
+  }
+
+  const rounds: SharedCfRound[] = [];
+  for (const [contestId, data] of byContest.entries()) {
+    if (data.byUser.size < 2) continue;
+    const participants = [...data.byUser.values()].sort((a, b) => a.rank - b.rank);
+    const bestRank = participants[0].rank;
+    const netDelta = participants.reduce((sum, p) => sum + p.delta, 0);
+    rounds.push({
+      contestId,
+      contestName: data.contestName,
+      at: data.at,
+      participants,
+      bestRank,
+      netDelta,
+    });
+  }
+
+  return rounds.sort((a, b) => b.at.getTime() - a.at.getTime()).slice(0, limit);
+}
+
 export function computeSingleTeamAnalysis(input: {
   members: PureTeamMemberInput[];
   solves: PureSolveRow[];
   ratingChanges: PureRatingChangeRow[];
+  tries?: PureTryRow[];
+  icpcRegistrations?: IcpcTeamRegistration[];
   windowDays: 30 | 90 | 0;
   now: Date;
   coaching: TeamCoachingSnapshot | null;
 }): SingleTeamAnalysis {
-  const { members, solves: allSolves, ratingChanges: changes, windowDays, now, coaching } = input;
+  const {
+    members,
+    solves: allSolves,
+    ratingChanges: changes,
+    tries = [],
+    icpcRegistrations = [],
+    windowDays,
+    now,
+    coaching,
+  } = input;
 
   const cutoffMs = windowDays > 0 ? now.getTime() - windowDays * 86_400_000 : 0;
   const cutoff30Ms = now.getTime() - 30 * 86_400_000;
@@ -513,6 +769,56 @@ export function computeSingleTeamAnalysis(input: {
     };
   });
 
+  // Stretch solves, solo vs hint ratio, and wrong-tries struggle metrics
+  const tryMap = new Map<string, number>();
+  for (const t of tries) {
+    tryMap.set(`${t.userId}:${t.problemKey}`, t.wrong);
+  }
+
+  let stretchSolves = 0;
+  let stretchRatedTotal = 0;
+  let soloSolves = 0;
+  let hintSolves = 0;
+  let wrongSum = 0;
+  let wrongMeasuredCount = 0;
+  let struggledSolves = 0;
+
+  for (const s of windowSolves) {
+    if (s.help === true) hintSolves += 1;
+    else soloSolves += 1;
+
+    const member = memberById.get(s.userId);
+    const targetRating = member?.cfRating ?? avgRating;
+    if (s.problemRating !== null && targetRating !== null) {
+      stretchRatedTotal += 1;
+      if (s.problemRating >= targetRating) stretchSolves += 1;
+    }
+
+    const wrong = tryMap.get(`${s.userId}:${s.problemKey}`);
+    if (wrong !== undefined) {
+      wrongSum += wrong;
+      wrongMeasuredCount += 1;
+      if (wrong >= 3) struggledSolves += 1;
+    }
+  }
+
+  const totalQualitySolves = soloSolves + hintSolves;
+  const quality: TeamQualityStats = {
+    stretchSolves,
+    stretchRatedTotal,
+    stretchRatePct: stretchRatedTotal > 0 ? Math.round((stretchSolves / stretchRatedTotal) * 100) : null,
+    soloSolves,
+    hintSolves,
+    soloRatePct: totalQualitySolves > 0 ? Math.round((soloSolves / totalQualitySolves) * 100) : null,
+    avgWrongBeforeAc:
+      wrongMeasuredCount > 0 ? Math.round((wrongSum / wrongMeasuredCount) * 10) / 10 : null,
+    struggledSolves,
+  };
+
+  const velocity = buildWeeklyVelocity(allSolves, now, 8);
+  const heatmap = buildActivityHeatmap(allSolves, now, 91);
+  const sharedCfRounds = buildSharedCfRounds(changes, memberById, 8);
+
   return {
     windowDays,
     strength: {
@@ -544,6 +850,13 @@ export function computeSingleTeamAnalysis(input: {
       topTags,
       weakCoreTopics,
     },
+    velocity,
+    quality,
+    contests: {
+      sharedCfRounds,
+      icpcRegistrations,
+    },
+    heatmap,
     members: memberRows,
     coaching,
   };
@@ -627,6 +940,7 @@ export function detectMultiTeamConflicts(memberships: ActiveMembershipRef[]): Mu
 export function computeManagerSummary(
   rows: ManagerTeamRow[],
   conflicts: MultiTeamConflict[],
+  weeklyVelocity: WeeklyVelocityPoint[] = [],
 ): ManagerAnalyticsSummary {
   const issueCounts: Record<TeamIssueKey, number> = {
     incomplete: 0,
@@ -645,6 +959,7 @@ export function computeManagerSummary(
   let totalSlotsFilled = 0;
   let externalMembers = 0;
   let totalUniqueSolves30d = 0;
+  let icpcSyncedTeams = 0;
   let ratingSum = 0;
   let ratedTeamCount = 0;
   let publicCount = 0;
@@ -678,6 +993,7 @@ export function computeManagerSummary(
 
     totalSlotsFilled += t.members.length;
     totalUniqueSolves30d += t.uniqueSolves30d;
+    if (t.icpcContestTitles.length > 0) icpcSyncedTeams += 1;
 
     if (t.avgRating !== null) {
       ratingSum += t.avgRating;
@@ -742,6 +1058,8 @@ export function computeManagerSummary(
     unlinkedDiscordMembers: unlinkedDiscordUsers.size,
     avgTeamRating: ratedTeamCount > 0 ? Math.round(ratingSum / ratedTeamCount) : null,
     totalUniqueSolves30d,
+    icpcSyncedTeams,
+    weeklyVelocity,
     issueCounts,
     conflicts: relevantConflicts,
     byContestLabel: [...labelMap.entries()]
@@ -781,7 +1099,9 @@ export async function getSingleTeamAnalysis(
 ): Promise<SingleTeamAnalysis> {
   const windowDays = opts.windowDays ?? 30;
   const { includeCoaching, now, preloadedCoaches, preloadedActiveIdeRooms } = opts;
-  const cutoff90 = new Date(now.getTime() - 90 * 86_400_000);
+  const cutoff180 = new Date(now.getTime() - 180 * 86_400_000);
+  // Always fetch at least 91 days of solves so the 8-week velocity chart & 90-day heatmap are populated even on the 30d tab.
+  const solveFetchDays = windowDays === 0 ? 0 : Math.max(windowDays, 91);
 
   const [memberRows, externalRows, coachingSnapshot] = await Promise.all([
     db
@@ -812,14 +1132,14 @@ export async function getSingleTeamAnalysis(
 
   const userIds = memberRows.map((m) => m.userId);
   const solveCond =
-    windowDays > 0
+    solveFetchDays > 0
       ? and(
           inArray(solves.userId, userIds),
-          gte(solves.solvedAt, new Date(now.getTime() - windowDays * 86_400_000)),
+          gte(solves.solvedAt, new Date(now.getTime() - solveFetchDays * 86_400_000)),
         )
       : inArray(solves.userId, userIds);
 
-  const [solveRows, ratingRows] = await Promise.all([
+  const [solveRows, ratingRows, tryRows, icpcRows] = await Promise.all([
     userIds.length > 0
       ? db
           .select({
@@ -828,6 +1148,7 @@ export async function getSingleTeamAnalysis(
             problemRating: solves.problemRating,
             tags: solves.tags,
             solvedAt: solves.solvedAt,
+            help: solves.help,
           })
           .from(solves)
           .where(solveCond)
@@ -841,11 +1162,72 @@ export async function getSingleTeamAnalysis(
             oldRating: ratingChanges.oldRating,
             newRating: ratingChanges.newRating,
             ratingUpdateTime: ratingChanges.at,
+            contestId: ratingChanges.contestId,
+            contestName: ratingChanges.contestName,
+            rank: ratingChanges.rank,
           })
           .from(ratingChanges)
-          .where(and(inArray(ratingChanges.userId, userIds), gte(ratingChanges.at, cutoff90)))
+          .where(and(inArray(ratingChanges.userId, userIds), gte(ratingChanges.at, cutoff180)))
+          .orderBy(desc(ratingChanges.at))
+          .limit(500)
+      : Promise.resolve([]),
+    userIds.length > 0
+      ? db
+          .select({
+            userId: problemTries.userId,
+            problemKey: problemTries.problemKey,
+            wrong: problemTries.wrong,
+          })
+          .from(problemTries)
+          .where(inArray(problemTries.userId, userIds))
+          .limit(MAX_SINGLE_TEAM_SOLVES)
+      : Promise.resolve([]),
+    userIds.length > 0
+      ? db
+          .select({
+            contestSlug: icpcContests.slug,
+            contestTitle: icpcContests.title,
+            status: icpcContests.status,
+            startsAt: icpcContests.startsAt,
+            icpcTeamId: icpcTeams.id,
+            icpcTeamName: icpcTeams.name,
+            userId: icpcTeamMembers.userId,
+          })
+          .from(icpcTeamMembers)
+          .innerJoin(icpcTeams, eq(icpcTeams.id, icpcTeamMembers.teamId))
+          .innerJoin(icpcContests, eq(icpcContests.id, icpcTeams.contestId))
+          .where(
+            and(
+              inArray(icpcTeamMembers.userId, userIds),
+              inArray(icpcContests.status, ["draft", "scheduled", "running", "ended"]),
+            ),
+          )
+          .limit(100)
       : Promise.resolve([]),
   ]);
+
+  // Group ICPC rows by contest+icpcTeamId
+  const icpcMap = new Map<string, IcpcTeamRegistration & { memberIds: Set<string> }>();
+  for (const r of icpcRows) {
+    if (!r.userId) continue;
+    const key = `${r.contestSlug}:${r.icpcTeamId}`;
+    const entry = icpcMap.get(key) ?? {
+      contestSlug: r.contestSlug,
+      contestTitle: r.contestTitle,
+      status: r.status,
+      startsAt: r.startsAt,
+      icpcTeamName: r.icpcTeamName,
+      matchedMembers: 0,
+      memberIds: new Set<string>(),
+    };
+    entry.memberIds.add(r.userId);
+    entry.matchedMembers = entry.memberIds.size;
+    icpcMap.set(key, entry);
+  }
+  const icpcRegistrations: IcpcTeamRegistration[] = [...icpcMap.values()]
+    .map(({ memberIds: _ignored, ...rest }) => rest)
+    .sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime())
+    .slice(0, 6);
 
   const members: PureTeamMemberInput[] = sortTeamMembers([
     ...memberRows.map((m) => ({
@@ -874,6 +1256,8 @@ export async function getSingleTeamAnalysis(
     members,
     solves: solveRows,
     ratingChanges: ratingRows,
+    tries: tryRows,
+    icpcRegistrations,
     windowDays,
     now,
     coaching: coachingSnapshot,
@@ -1128,7 +1512,9 @@ export async function getTeamsManagerDataset(opts: {
   ]);
 
   const distinctUserIds = [...new Set(memberRows.map((m) => m.userId))];
-  const [userSolveAggs, userDeltaAggs] = await Promise.all([
+  const cutoff56Iso = new Date(now.getTime() - 56 * 86_400_000).toISOString();
+
+  const [userSolveAggs, userDeltaAggs, clubVelocityRows, icpcSyncRows, userTagRows] = await Promise.all([
     distinctUserIds.length > 0
       ? db
           .select({
@@ -1157,7 +1543,70 @@ export async function getTeamsManagerDataset(opts: {
           )
           .groupBy(ratingChanges.userId)
       : Promise.resolve([]),
+    distinctUserIds.length > 0
+      ? db
+          .select({
+            problemKey: solves.problemKey,
+            solvedAt: solves.solvedAt,
+          })
+          .from(solves)
+          .where(and(inArray(solves.userId, distinctUserIds), sql`${solves.solvedAt} >= ${cutoff56Iso}::timestamptz`))
+          .orderBy(desc(solves.solvedAt))
+          .limit(12000)
+      : Promise.resolve([]),
+    distinctUserIds.length > 0
+      ? db
+          .select({
+            userId: icpcTeamMembers.userId,
+            contestTitle: icpcContests.title,
+          })
+          .from(icpcTeamMembers)
+          .innerJoin(icpcTeams, eq(icpcTeams.id, icpcTeamMembers.teamId))
+          .innerJoin(icpcContests, eq(icpcContests.id, icpcTeams.contestId))
+          .where(
+            and(
+              inArray(icpcTeamMembers.userId, distinctUserIds),
+              inArray(icpcContests.status, ["draft", "scheduled", "running"]),
+            ),
+          )
+          .limit(2000)
+      : Promise.resolve([]),
+    distinctUserIds.length > 0
+      ? db
+          .select({
+            userId: solves.userId,
+            tags: solves.tags,
+          })
+          .from(solves)
+          .where(and(inArray(solves.userId, distinctUserIds), sql`${solves.solvedAt} >= ${cutoff30Iso}::timestamptz`))
+          .orderBy(desc(solves.solvedAt))
+          .limit(8000)
+      : Promise.resolve([]),
   ]);
+
+  const clubVelocity = buildWeeklyVelocity(clubVelocityRows, now, 8).weeks;
+
+  const icpcContestsByUser = new Map<string, Set<string>>();
+  for (const r of icpcSyncRows) {
+    if (!r.userId) continue;
+    const set = icpcContestsByUser.get(r.userId) ?? new Set<string>();
+    set.add(r.contestTitle);
+    icpcContestsByUser.set(r.userId, set);
+  }
+
+  const tagCountsByUser = new Map<string, Map<string, number>>();
+  for (const r of userTagRows) {
+    let map = tagCountsByUser.get(r.userId);
+    if (!map) {
+      map = new Map<string, number>();
+      tagCountsByUser.set(r.userId, map);
+    }
+    for (const rawTag of r.tags) {
+      const tag = rawTag.trim().toLowerCase();
+      if (!tag) continue;
+      map.set(tag, (map.get(tag) ?? 0) + 1);
+    }
+  }
 
   const membersByTeam = new Map<string, ManagerTeamMember[]>();
   for (const m of memberRows) {
@@ -1228,6 +1677,8 @@ export async function getTeamsManagerDataset(opts: {
     let deltaSum = 0;
     let hasDelta = false;
     let hasConflictMember = false;
+    const teamTagCounts = new Map<string, number>();
+    const teamIcpcSet = new Set<string>();
 
     for (const m of members) {
       if (!m.userId || m.isExternal) continue;
@@ -1250,7 +1701,23 @@ export async function getTeamsManagerDataset(opts: {
         deltaSum += d;
         hasDelta = true;
       }
+      const uIcpc = icpcContestsByUser.get(m.userId);
+      if (uIcpc) {
+        for (const title of uIcpc) teamIcpcSet.add(title);
+      }
+      const uTags = tagCountsByUser.get(m.userId);
+      if (uTags) {
+        for (const [tag, cnt] of uTags.entries()) {
+          teamTagCounts.set(tag, (teamTagCounts.get(tag) ?? 0) + cnt);
+        }
+      }
     }
+
+    const topTags = [...teamTagCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 3)
+      .map(([tag]) => tag);
+    const icpcContestTitles = [...teamIcpcSet].sort((a, b) => a.localeCompare(b));
 
     const isFull = members.length >= t.maxSize;
     const missingCf = members.some((m) => !m.isExternal && !m.cfHandle);
@@ -1306,13 +1773,15 @@ export async function getTeamsManagerDataset(opts: {
       openTasks: task?.openCount ?? 0,
       overdueTasks,
       doneTasks: task?.doneCount ?? 0,
+      topTags,
+      icpcContestTitles,
       issues,
       readinessScore,
     };
   });
 
   // Compute summary BEFORE applying the single-issue filter so issue chips always show full counts
-  const summary = computeManagerSummary(enriched, allConflicts);
+  const summary = computeManagerSummary(enriched, allConflicts, clubVelocity);
   const filteredTeams = issue ? enriched.filter((t) => t.issues.includes(issue)) : enriched;
 
   return {

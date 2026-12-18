@@ -96,6 +96,8 @@ export default async function TeamsManagePage({
           openTasks: t.openTasks,
           overdueTasks: t.overdueTasks,
           doneTasks: t.doneTasks,
+          topTags: t.topTags,
+          icpcContestTitles: t.icpcContestTitles,
           issues: t.issues,
           readinessScore: t.readinessScore,
         }))

@@ -31,6 +31,8 @@ export type SerializedManagerAnalysisRow = {
   openTasks: number;
   overdueTasks: number;
   doneTasks: number;
+  topTags: string[];
+  icpcContestTitles: string[];
   issues: TeamIssueKey[];
   readinessScore: number;
 };
@@ -73,6 +75,7 @@ export function ManagerAnalysisView({
 }) {
   const [sortBy, setSortBy] = useState<SortKey>("avgRating");
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
+  const [compareIds, setCompareIds] = useState<string[]>([]);
 
   const sortedTeams = useMemo(() => {
     const dir = sortDir === "desc" ? -1 : 1;
@@ -101,6 +104,30 @@ export function ManagerAnalysisView({
       }
     });
   }, [teams, sortBy, sortDir]);
+
+  const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
+  const comparedTeams = useMemo(
+    () => compareIds.map((id) => teamById.get(id)).filter((t): t is SerializedManagerAnalysisRow => Boolean(t)),
+    [compareIds, teamById],
+  );
+  const compareIdSet = useMemo(() => new Set(comparedTeams.map((t) => t.id)), [comparedTeams]);
+  const maxClubWeekSolves = useMemo(
+    () => Math.max(...summary.weeklyVelocity.map((w) => w.uniqueSolves), 1),
+    [summary.weeklyVelocity],
+  );
+
+  function addCompareTeam(id: string) {
+    if (!id || compareIdSet.has(id) || comparedTeams.length >= 4) return;
+    setCompareIds((prev) => [...prev.filter((x) => teamById.has(x)), id].slice(0, 4));
+  }
+
+  function removeCompareTeam(id: string) {
+    setCompareIds((prev) => prev.filter((x) => x !== id));
+  }
+
+  function compareTopThree() {
+    setCompareIds(sortedTeams.slice(0, 3).map((t) => t.id));
+  }
 
   function toggleSort(key: SortKey) {
     if (sortBy === key) {
@@ -185,10 +212,221 @@ export function ManagerAnalysisView({
           <p className="font-pixel text-[8px] text-ink/70">30D TEAM SOLVES</p>
           <p className="mt-1 font-pixel text-lg text-title">{summary.totalUniqueSolves30d}</p>
           <p className="mt-1 text-xs text-ink/70">
-            sum of unique solves · {summary.issueCounts.inactive_14d} inactive (14d)
+            {summary.icpcSyncedTeams} ICPC-synced · {summary.issueCounts.inactive_14d} inactive (14d)
           </p>
         </div>
       </div>
+
+      {/* Club-Wide Weekly Solve Velocity */}
+      {summary.weeklyVelocity.length > 0 && (
+        <Window title="CLUB TEAM SOLVE VELOCITY (LAST 8 WEEKS)">
+          <div className="grid h-36 grid-cols-8 items-end gap-2 border-b-2 border-line/30 pb-2 pt-4">
+            {summary.weeklyVelocity.map((w) => {
+              const pct =
+                w.uniqueSolves > 0 ? Math.max(10, Math.round((w.uniqueSolves / maxClubWeekSolves) * 100)) : 3;
+              return (
+                <div key={w.weekKey} className="flex h-full flex-col items-center justify-end gap-1">
+                  <span className="font-mono text-[10px] font-semibold text-title">
+                    {w.uniqueSolves}
+                  </span>
+                  <div
+                    title={`Week of ${w.weekKey}: ${w.uniqueSolves} unique problems (${w.totalSolves} total solves)`}
+                    className={`w-full border border-line ${w.uniqueSolves > 0 ? "bg-acm" : "bg-panel"}`}
+                    style={{ height: `${pct}%` }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-1.5 grid grid-cols-8 gap-2 text-center font-mono text-[9px] text-ink/70">
+            {summary.weeklyVelocity.map((w) => (
+              <span key={w.weekKey}>{w.label}</span>
+            ))}
+          </div>
+        </Window>
+      )}
+
+      {/* Side-by-Side Team Comparison */}
+      {teams.length >= 2 && (
+        <Window title="SIDE-BY-SIDE TEAM COMPARISON (PICK 2–4 TEAMS)">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Add team to side-by-side comparison"
+              value=""
+              onChange={(e) => addCompareTeam(e.target.value)}
+              disabled={comparedTeams.length >= 4}
+              className="field !w-auto max-w-full text-xs font-mono"
+            >
+              <option value="">
+                {comparedTeams.length >= 4 ? "Max 4 teams selected" : "+ Add team to compare..."}
+              </option>
+              {sortedTeams
+                .filter((t) => !compareIdSet.has(t.id))
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} {t.avgRating !== null ? `(${t.avgRating})` : ""}
+                  </option>
+                ))}
+            </select>
+            <button type="button" onClick={compareTopThree} className="btn !px-3 !py-1.5 !text-[9px]">
+              COMPARE TOP 3
+            </button>
+            {comparedTeams.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setCompareIds([])}
+                className="chip !px-2.5 !py-1 !text-[10px]"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          {comparedTeams.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {comparedTeams.map((t) => (
+                <span
+                  key={t.id}
+                  className="inline-flex items-center gap-1.5 border-2 border-line bg-panel px-2 py-0.5 text-xs font-semibold text-title"
+                >
+                  {t.name}
+                  <button
+                    type="button"
+                    onClick={() => removeCompareTeam(t.id)}
+                    aria-label={`Remove ${t.name} from comparison`}
+                    className="cursor-pointer font-mono text-signal hover:underline"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {comparedTeams.length >= 2 ? (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b-2 border-line font-pixel text-[8px] text-title">
+                    <th className="py-2 pr-3">METRIC</th>
+                    {comparedTeams.map((t) => (
+                      <th key={t.id} className="py-2 pr-3">
+                        <Link href={`/teams/${t.slug}?tab=analysis`} className="hover:underline">
+                          {t.name}
+                        </Link>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line/15 font-mono">
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">Slots</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3">
+                        {t.memberCount}/{t.maxSize}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">Contest Label</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3 font-sans">
+                        {t.contestLabel ?? "—"}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">ICPC Sync</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3 font-sans">
+                        {t.icpcContestTitles.length > 0 ? t.icpcContestTitles.join(", ") : "—"}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">Avg Rating (Spread)</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3 font-semibold text-title">
+                        {t.avgRating ?? "—"}
+                        {t.ratingSpread !== null ? ` (spread ${t.ratingSpread})` : ""}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">Combined Rating</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3">
+                        {t.combinedRating ?? "—"}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">30d Rating Δ</td>
+                    {comparedTeams.map((t) => (
+                      <td
+                        key={t.id}
+                        className={`py-1.5 pr-3 font-semibold ${
+                          t.ratingDelta30d === null
+                            ? "text-ink/50"
+                            : t.ratingDelta30d > 0
+                              ? "text-acm-dark"
+                              : t.ratingDelta30d < 0
+                                ? "text-signal"
+                                : "text-ink/70"
+                        }`}
+                      >
+                        {formatRatingDelta(t.ratingDelta30d)}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">30d Unique Solves</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3 font-semibold text-title">
+                        {t.uniqueSolves30d} ({t.solves30d} tot)
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">Hardest 30d</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3">
+                        {t.hardest30d ?? "—"}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">Top Topics (30d)</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3">
+                        {t.topTags.length > 0 ? t.topTags.join(", ") : "—"}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-sans font-semibold text-ink/80">Readiness</td>
+                    {comparedTeams.map((t) => (
+                      <td key={t.id} className="py-1.5 pr-3">
+                        <span
+                          className={`inline-block border border-line px-1.5 py-0.5 font-pixel text-[8px] ${readinessBadgeClass(
+                            t.readinessScore,
+                          )}`}
+                        >
+                          {t.readinessScore}%
+                        </span>
+                      </td>
+                    ))}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="mt-2 font-term text-base text-ink/75">
+              &gt; Select at least 2 teams (or click COMPARE TOP 3) to compare ratings, velocity, topics, and readiness side-by-side.
+            </p>
+          )}
+        </Window>
+      )}
 
       {/* Readiness Health Checks */}
       <Window title="READINESS HEALTH CHECKS (CLICK TO FILTER ROSTERS)">
@@ -474,6 +712,14 @@ export function ManagerAnalysisView({
                         {t.contestLabel && (
                           <span className="border border-line bg-amber px-1 py-px font-pixel text-[7px] text-console">
                             {t.contestLabel}
+                          </span>
+                        )}
+                        {t.icpcContestTitles.length > 0 && (
+                          <span
+                            title={`Synced in: ${t.icpcContestTitles.join(", ")}`}
+                            className="border border-line bg-phosphor px-1 py-px font-pixel text-[7px] text-console"
+                          >
+                            ICPC
                           </span>
                         )}
                       </div>
