@@ -37,10 +37,18 @@ import {
   type ProblemLayoutMode,
   type ProblemSortMode,
 } from "@/lib/icpc-hub-problems";
+import { checkIcpcSubmissionSanity, type IcpcSubmitLang } from "@/lib/icpc-presubmit-check";
 import {
   renderStatementLatexToHtml,
   type IcpcProblemStatement,
 } from "@/lib/icpc-statement";
+import {
+  createTabSyncChannel,
+  readLocalStatement,
+  readSessionSnapshot,
+  writeLocalStatement,
+  writeSessionSnapshot,
+} from "@/lib/icpc-tab-sync";
 
 function ContestCountdown({
   contestStatus,
@@ -153,6 +161,7 @@ type HubProblem = {
   samples?: HubSample[];
   hasStatementPdf: boolean;
   hasStatementText?: boolean;
+  statementVersion?: number;
   solvedCount?: number | null;
   attemptedCount?: number | null;
 };
@@ -405,7 +414,7 @@ export function ContestHubClient({
     clarsTabOpenRef.current = tab === "clarifications";
   }, [tab]);
   const pollSeqRef = useRef(0);
-  const kickStatePollRef = useRef<((delayMs?: number) => void) | null>(null);
+  const kickStatePollRef = useRef<((delayMs?: number, force?: boolean) => void) | null>(null);
   const hasPendingRef = useRef(false);
   const contestEndedRef = useRef(contestStatus === "ended" || contestStatus === "archived");
   const confettiCleanupRef = useRef<(() => void) | null>(null);
@@ -489,31 +498,50 @@ export function ContestHubClient({
     setReaderLoading(false);
   }, []);
 
+  const canUseLocalStatementCache = !isStaff && liveStatus !== "draft" && liveStatus !== "scheduled";
+
   const openProblemReader = useCallback(
     async (p: HubProblem, opts?: { scrollIntoView?: boolean }) => {
       const reqSeq = ++readerSeqRef.current;
       setReaderProb(p);
-      setReaderData(null);
       setReaderError(null);
       if (opts?.scrollIntoView) {
         setReaderScrollNonce((n) => n + 1);
       }
       if (!p.hasStatementText) {
+        setReaderData(null);
         setReaderLoading(false);
         return;
       }
+      const stmtVersion = typeof p.statementVersion === "number" ? p.statementVersion : null;
+      if (canUseLocalStatementCache && stmtVersion !== null) {
+        const cached = readLocalStatement<IcpcProblemStatement>(slug, p.id, stmtVersion);
+        if (cached) {
+          setReaderData(cached);
+          setReaderLoading(false);
+          return;
+        }
+      }
+      setReaderData(null);
       setReaderLoading(true);
       try {
+        const versionQs = stmtVersion !== null ? `&v=${stmtVersion}` : "";
         const res = await fetch(
-          `/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement?format=json`,
+          `/api/icpc/${encodeURIComponent(slug)}/problems/${p.id}/statement?format=json${versionQs}`,
         );
         const data = (await res.json().catch(() => null)) as
           | { ok: true; statement: IcpcProblemStatement }
           | { ok: false; error?: string }
           | null;
         if (reqSeq !== readerSeqRef.current) return;
-        if (res.ok && data?.ok) setReaderData(data.statement);
-        else setReaderError((data && !data.ok && data.error) || "Could not load statement.");
+        if (res.ok && data?.ok) {
+          if (canUseLocalStatementCache && stmtVersion !== null) {
+            writeLocalStatement(slug, p.id, stmtVersion, data.statement);
+          }
+          setReaderData(data.statement);
+        } else {
+          setReaderError((data && !data.ok && data.error) || "Could not load statement.");
+        }
       } catch {
         if (reqSeq !== readerSeqRef.current) return;
         setReaderError("Network error loading statement.");
@@ -521,7 +549,7 @@ export function ContestHubClient({
         if (reqSeq === readerSeqRef.current) setReaderLoading(false);
       }
     },
-    [slug],
+    [slug, canUseLocalStatementCache],
   );
 
   const jumpToClarificationsForProblem = useCallback((problemId: string) => {
@@ -619,30 +647,111 @@ export function ContestHubClient({
     language?: string;
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [netState, setNetState] = useState<"online" | "reconnecting" | "offline">("online");
+  const [lastSubmittedByProb, setLastSubmittedByProb] = useState<
+    Record<string, { code: string; lang: IcpcSubmitLang }>
+  >({});
+  const [confirmPreSubmitKey, setConfirmPreSubmitKey] = useState<string | null>(null);
+  const currentPreSubmitKey = `${effectiveSubProbId}\x00${subLang}\x00${subCode}`;
+  const confirmPreSubmit = confirmPreSubmitKey !== null && confirmPreSubmitKey === currentPreSubmitKey;
+  const preSubmitWarnings = useMemo(() => {
+    if (!subCode.trim()) return [];
+    const lastSub = effectiveSubProbId ? lastSubmittedByProb[effectiveSubProbId] : undefined;
+    return checkIcpcSubmissionSanity({
+      language: subLang,
+      code: subCode,
+      lastSubmittedCode: lastSub?.code ?? null,
+      lastSubmittedLang: lastSub?.lang ?? null,
+    }).filter((i) => i.severity === "warn");
+  }, [effectiveSubProbId, lastSubmittedByProb, subLang, subCode]);
   const [scoreboardError, setScoreboardError] = useState<string | null>(null);
   const [clarError, setClarError] = useState<string | null>(null);
   const tabPollSeqRef = useRef(0);
 
   const hasPending = submissions.some((s) => isHubPendingVerdict(s.verdict));
 
-  // Background poll /state with monotonic sequence guard, auth stop, and hidden-tab background cadence
+  // Track browser online/offline transitions so campus Wi-Fi blips show a calm status pill
+  // and immediately re-sync state on reconnect without wiping problems or verdicts.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const initTimer = setTimeout(() => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setNetState("offline");
+      }
+    }, 0);
+    const onOffline = () => setNetState("offline");
+    const onOnline = () => {
+      setNetState("reconnecting");
+      kickStatePollRef.current?.(150, true);
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      clearTimeout(initTimer);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
+
+  // Background poll /state with ETag/304, adaptive 3s/11s cadence, and BroadcastChannel tab sync
   useEffect(() => {
     knownVerdictsRef.current = null;
     knownSolvedRef.current.clear();
     let cancelled = false;
     let authStopped = false;
     let timerId: ReturnType<typeof setTimeout> | undefined;
+    let lastEtag: string | null = null;
+    let lastSharedAt = 0;
+    const stateSync = createTabSyncChannel<{ etag: string | null; at: number; serverNowMs?: number }>(
+      `pxl:icpc:hub-state:${slug}`,
+    );
+    const unsubStateSync = stateSync.subscribe((msg) => {
+      if (cancelled || !msg) return;
+      if (msg.etag && msg.etag === lastEtag) {
+        lastSharedAt = msg.at || Date.now();
+        if (typeof msg.serverNowMs === "number") {
+          clockOffsetRef.current = msg.serverNowMs - Date.now();
+        }
+        setNetState("online");
+      }
+    });
 
-    const loadState = async () => {
+    const loadState = async (force = false) => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setNetState("offline");
+        return;
+      }
+      if (!force && Date.now() - lastSharedAt < 3_000 && !hasPendingRef.current) return;
       const seq = ++pollSeqRef.current;
       try {
-        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/state`);
+        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/state`, {
+          headers: lastEtag ? { "If-None-Match": lastEtag } : undefined,
+        });
         if (cancelled || seq !== pollSeqRef.current) return;
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           authStopped = true;
           return;
         }
-        if (!res.ok) return;
+        if (res.status === 304) {
+          const nowHeader = Number(res.headers.get("x-server-now-ms"));
+          if (Number.isFinite(nowHeader) && nowHeader > 0) {
+            clockOffsetRef.current = nowHeader - Date.now();
+          }
+          setNetState("online");
+          stateSync.publish({
+            etag: lastEtag,
+            at: Date.now(),
+            serverNowMs: Number.isFinite(nowHeader) && nowHeader > 0 ? nowHeader : undefined,
+          });
+          return;
+        }
+        if (!res.ok) {
+          setNetState("reconnecting");
+          return;
+        }
+        const nextEtag = res.headers.get("etag");
+        if (nextEtag) lastEtag = nextEtag;
+        setNetState("online");
         const d = (await res.json()) as {
           ok?: boolean;
           degraded?: boolean;
@@ -674,6 +783,7 @@ export function ContestHubClient({
             samples?: HubSample[];
             hasStatementPdf?: boolean;
             hasStatementText?: boolean;
+            statementVersion?: number;
             solvedCount?: number | null;
             attemptedCount?: number | null;
           }>;
@@ -715,10 +825,13 @@ export function ContestHubClient({
             const prevStatsById = preserveSolveStats
               ? new Map(prev.map((x) => [x.id, { solvedCount: x.solvedCount, attemptedCount: x.attemptedCount }]))
               : null;
+            const prevVersionById = new Map(prev.map((x) => [x.id, x.statementVersion]));
             const nextProblems: HubProblem[] = d.problems!.map((p) => {
               const prevStats = prevStatsById?.get(p.id);
               const solvedCount = typeof p.solvedCount === "number" ? p.solvedCount : prevStats?.solvedCount;
               const attemptedCount = typeof p.attemptedCount === "number" ? p.attemptedCount : prevStats?.attemptedCount;
+              const statementVersion =
+                typeof p.statementVersion === "number" ? p.statementVersion : prevVersionById.get(p.id);
               return {
                 id: p.id,
                 letter: p.letter,
@@ -731,6 +844,7 @@ export function ContestHubClient({
                 samples: Array.isArray(p.samples) ? p.samples : [],
                 hasStatementPdf: Boolean(p.hasStatementPdf),
                 hasStatementText: Boolean(p.hasStatementText),
+                ...(typeof statementVersion === "number" ? { statementVersion } : {}),
                 ...(typeof solvedCount === "number" ? { solvedCount } : {}),
                 ...(typeof attemptedCount === "number" ? { attemptedCount } : {}),
               };
@@ -744,6 +858,7 @@ export function ContestHubClient({
                   (x.samples?.length ?? 0) === (nextProblems[i].samples?.length ?? 0) &&
                   x.hasStatementPdf === nextProblems[i].hasStatementPdf &&
                   x.hasStatementText === nextProblems[i].hasStatementText &&
+                  x.statementVersion === nextProblems[i].statementVersion &&
                   x.solvedCount === nextProblems[i].solvedCount &&
                   x.attemptedCount === nextProblems[i].attemptedCount,
               )
@@ -838,8 +953,13 @@ export function ContestHubClient({
               : { startsAtMs: sMs, endsAtMs: eMs },
           );
         }
+        if (!isDegraded && nextEtag) {
+          stateSync.publish({ etag: nextEtag, at: Date.now(), serverNowMs: d.serverNowMs });
+        }
       } catch {
-        // ignore transient network errors
+        if (!cancelled) {
+          setNetState(typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "reconnecting");
+        }
       }
     };
 
@@ -847,65 +967,78 @@ export function ContestHubClient({
     let loopGen = 0;
     const jitterDelay = (baseMs: number) =>
       baseMs <= 0 ? 0 : Math.round(baseMs * (0.85 + Math.random() * 0.3));
-    const schedule = (delayMs: number, gen: number) => {
+    const schedule = (delayMs: number, gen: number, force = false) => {
       if (cancelled || authStopped || gen !== loopGen) return;
       if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
-        await loadState();
+        await loadState(force);
         if (cancelled || authStopped || gen !== loopGen) return;
         if (contestEndedRef.current && !hasPendingRef.current) return;
+        // Adaptive cadence: fast 3s poll only while a verdict is PENDING; calm 11s poll when idle.
         const nextDelay = document.hidden
           ? (hasPendingRef.current ? 10_000 : 25_000)
-          : (hasPendingRef.current ? 4_000 : 10_000);
-        schedule(jitterDelay(nextDelay), gen);
+          : (hasPendingRef.current ? 3_000 : 11_000);
+        schedule(jitterDelay(nextDelay), gen, false);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled && !authStopped) {
-        schedule(Math.round(Math.random() * 400), ++loopGen);
+        schedule(Math.round(Math.random() * 400), ++loopGen, false);
       }
     };
 
-    kickStatePollRef.current = (delayMs = 1_500) => {
+    kickStatePollRef.current = (delayMs = 1_500, force = true) => {
       if (!cancelled && !authStopped) {
-        schedule(delayMs, ++loopGen);
+        schedule(delayMs, ++loopGen, force);
       }
     };
 
-    schedule(0, ++loopGen);
+    schedule(0, ++loopGen, true);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
       kickStatePollRef.current = null;
       loopGen++;
       seqRef.current++;
+      unsubStateSync();
+      stateSync.close();
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };
   }, [slug, pushAlertEvents]);
 
-  // Background poll /clarifications so teams on the Hub never miss judge broadcasts or replies
+  // Background poll /clarifications with ETag/304 so teams never miss judge broadcasts or replies
   useEffect(() => {
     if (!isStaff && !liveAllowClarifications) return;
     seenClarIdsRef.current = null;
     let cancelled = false;
     let authStopped = false;
     let timerId: ReturnType<typeof setTimeout> | undefined;
+    let lastClarEtag: string | null = null;
     const resetUnread = setTimeout(() => setUnreadClars(0), 0);
 
     const loadClars = async () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       try {
-        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/clarifications`);
+        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/clarifications`, {
+          headers: lastClarEtag ? { "If-None-Match": lastClarEtag } : undefined,
+        });
         if (cancelled) return;
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           authStopped = true;
+          return;
+        }
+        if (res.status === 304) {
+          if (clarsTabOpenRef.current) setClarError(null);
           return;
         }
         if (!res.ok) {
           if (clarsTabOpenRef.current) setClarError("Could not refresh clarifications. Retrying…");
           return;
         }
+        const nextEtag = res.headers.get("etag");
+        if (nextEtag) lastClarEtag = nextEtag;
         const d = (await res.json()) as {
           ok?: boolean;
           degraded?: boolean;
@@ -961,16 +1094,36 @@ export function ContestHubClient({
   useEffect(() => {
     if (tab !== "scoreboard" || (!isStaff && !liveAllowScoreboard)) return;
     let cancelled = false;
+    let lastSbEtag: string | null = null;
+    const sbCacheKey = `pxl:icpc:hub-sb:${slug}:${isStaff ? "staff" : "pub"}`;
+
     const load = () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const seq = ++tabPollSeqRef.current;
-      void fetch(`/api/icpc/${encodeURIComponent(slug)}/scoreboard`)
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then((d) => {
-          if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
+      void fetch(`/api/icpc/${encodeURIComponent(slug)}/scoreboard`, {
+        headers: lastSbEtag ? { "If-None-Match": lastSbEtag } : undefined,
+      })
+        .then(async (r) => {
+          if (r.status === 304) return { notModified: true as const, nextEtag: r.headers.get("etag") };
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const nextEtag = r.headers.get("etag");
+          const d = await r.json();
+          return { notModified: false as const, nextEtag, d };
+        })
+        .then((result) => {
+          if (cancelled || seq !== tabPollSeqRef.current) return;
+          if (result.nextEtag) lastSbEtag = result.nextEtag;
+          if (result.notModified) {
+            setScoreboardError(null);
+            return;
+          }
+          const d = result.d;
+          if (d?.ok) {
             if (d.degraded) {
               setScoreboardError("Judge backend temporarily busy — showing last standings…");
             } else {
               setBoard(d);
+              writeSessionSnapshot(sbCacheKey, d);
               setScoreboardError(null);
             }
           }
@@ -981,7 +1134,13 @@ export function ContestHubClient({
           }
         });
     };
-    const t = setTimeout(load, 0);
+    const t = setTimeout(() => {
+      const cachedBoard = readSessionSnapshot<NonNullable<typeof board>>(sbCacheKey, 60_000);
+      if (cachedBoard && !cancelled) {
+        setBoard((prev) => prev ?? cachedBoard);
+      }
+      load();
+    }, 0);
     const id = setInterval(() => {
       if (!document.hidden) load();
     }, 10_000 + Math.round(Math.random() * 2_000));
@@ -1091,19 +1250,24 @@ export function ContestHubClient({
     if (subFileInputRef.current) subFileInputRef.current.value = "";
   }
 
-  async function handleOpenIdeSubmit() {
+  async function handleOpenIdeSubmit(opts?: { allowDuplicate?: boolean }) {
     if (!effectiveSubProbId || !subCode.trim() || submitting) return;
+    const submittedCode = subCode;
+    const submittedLang = subLang;
+    const submittedProbId = effectiveSubProbId;
     setSubmitting(true);
+    setConfirmPreSubmitKey(null);
     setSubBanner(null);
     try {
       const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          problemId: effectiveSubProbId,
-          language: subLang,
-          code: subCode,
+          problemId: submittedProbId,
+          language: submittedLang,
+          code: submittedCode,
           ...(subFileName ? { filename: subFileName } : {}),
+          ...(opts?.allowDuplicate ? { allowDuplicate: true } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: "Invalid response." }))) as {
@@ -1112,9 +1276,13 @@ export function ContestHubClient({
         submission?: { id: string; problemLetter: string; language: string };
       };
       if (data.ok) {
+        setLastSubmittedByProb((prev) => ({
+          ...prev,
+          [submittedProbId]: { code: submittedCode, lang: submittedLang },
+        }));
         clearSubmissionFile();
         const probLetter =
-          data.submission?.problemLetter ?? problems.find((p) => p.id === effectiveSubProbId)?.letter ?? "?";
+          data.submission?.problemLetter ?? problems.find((p) => p.id === submittedProbId)?.letter ?? "?";
         if (knownVerdictsRef.current && data.submission?.id) {
           knownVerdictsRef.current.set(data.submission.id, "PENDING");
         }
@@ -1124,15 +1292,15 @@ export function ContestHubClient({
           tone: "pending",
           submissionId: data.submission?.id,
           problemLetter: probLetter,
-          language: subLang.toUpperCase(),
-          text: `Submitted Problem ${probLetter} (${subLang.toUpperCase()}) — judging…`,
+          language: submittedLang.toUpperCase(),
+          text: `Submitted Problem ${probLetter} (${submittedLang.toUpperCase()}) — judging…`,
         });
-        kickStatePollRef.current?.(1_500);
+        kickStatePollRef.current?.(1_500, true);
       } else {
         setSubBanner({ ok: false, tone: "error", text: data.error ?? "Submission failed." });
       }
     } catch {
-      setSubBanner({ ok: false, tone: "error", text: "Network error." });
+      setSubBanner({ ok: false, tone: "error", text: "Network error — check your connection and try again." });
     } finally {
       setSubmitting(false);
     }
@@ -1690,6 +1858,28 @@ export function ContestHubClient({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Offline / Reconnecting Resilience Banner */}
+      {netState !== "online" && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-500/80 bg-amber-500/15 px-4 py-2 font-mono text-xs font-bold text-amber-950 dark:text-amber-200"
+        >
+          <span>
+            {netState === "offline"
+              ? "📡 Offline — waiting to reconnect… your loaded problems and verdicts stay visible."
+              : "📡 Reconnecting to contest server… your loaded problems and verdicts are preserved."}
+          </span>
+          <button
+            type="button"
+            onClick={() => kickStatePollRef.current?.(0, true)}
+            className="border border-amber-600/60 bg-surface px-2 py-0.5 text-[11px] font-bold text-ink hover:bg-amber-500/20"
+          >
+            RETRY NOW
+          </button>
         </div>
       )}
 
@@ -2869,6 +3059,23 @@ export function ContestHubClient({
               </div>
             )}
 
+            {/* 0ms Pre-Submit Sanity Guard (language mismatch, Java package, duplicate code) */}
+            {preSubmitWarnings.length > 0 && (
+              <div
+                role="status"
+                className="border-2 border-amber-500/80 bg-amber-500/10 px-4 py-2.5 space-y-1 text-ink"
+              >
+                <p className="font-mono text-xs font-bold text-amber-900 dark:text-amber-200">
+                  ⚠ PRE-SUBMIT CHECK ({preSubmitWarnings.length} warning{preSubmitWarnings.length === 1 ? "" : "s"})
+                </p>
+                <ul className="list-disc pl-4 font-term text-sm space-y-0.5">
+                  {preSubmitWarnings.map((issue) => (
+                    <li key={issue.code}>{issue.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {/* Live Submit / Verdict Banner */}
             {subBanner && (
               <div
@@ -2887,7 +3094,7 @@ export function ContestHubClient({
               </div>
             )}
 
-            {/* Submit Bar (locked when blockPostAc is on, or 2-step confirmation when problem is already AC) */}
+            {/* Submit Bar (locked when blockPostAc is on, or 2-step confirmation when already AC / pre-submit warning) */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
               <p className="font-mono text-xs text-ink/70">
                 {activeProb
@@ -2924,11 +3131,41 @@ export function ContestHubClient({
                     }
                     onClick={() => {
                       setConfirmResubmit(false);
-                      void handleOpenIdeSubmit();
+                      if (preSubmitWarnings.length > 0 && !confirmPreSubmit) {
+                        setConfirmPreSubmitKey(currentPreSubmitKey);
+                        return;
+                      }
+                      void handleOpenIdeSubmit({ allowDuplicate: true });
                     }}
                     className="btn btn-primary text-xs"
                   >
                     {submitting ? "SUBMITTING…" : `YES, SUBMIT ${activeProb.letter} ANYWAY`}
+                  </button>
+                </div>
+              ) : confirmPreSubmit ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs font-bold text-amber-900 dark:text-amber-200">
+                    Submit despite pre-submit warning?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmPreSubmitKey(null)}
+                    className="btn btn-ghost text-xs"
+                  >
+                    CANCEL
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      submitting ||
+                      !effectiveSubProbId ||
+                      !subCode.trim() ||
+                      (subMode === "upload" && !subFileName)
+                    }
+                    onClick={() => void handleOpenIdeSubmit({ allowDuplicate: true })}
+                    className="btn btn-primary text-xs"
+                  >
+                    {submitting ? "SUBMITTING…" : "SUBMIT ANYWAY"}
                   </button>
                 </div>
               ) : (
@@ -2943,6 +3180,10 @@ export function ContestHubClient({
                   onClick={() => {
                     if (activeProb && problemVerdicts[activeProb.id] === "AC") {
                       setConfirmResubmit(true);
+                      return;
+                    }
+                    if (preSubmitWarnings.length > 0) {
+                      setConfirmPreSubmitKey(currentPreSubmitKey);
                       return;
                     }
                     void handleOpenIdeSubmit();

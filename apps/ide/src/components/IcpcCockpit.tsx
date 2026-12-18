@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  clearCachedIcpcState,
   extractIcpcProblemLetterFromFolder,
   fetchIcpcClarifications,
   fetchIcpcScoreboard,
@@ -11,9 +12,14 @@ import {
   fetchIcpcStatementJson,
   formatCountdownMs,
   groupIcpcClarifications,
+  icpcLastSubCacheKey,
+  loadCachedIcpcState,
+  loadCachedIcpcStatement,
   postIcpcClarification,
   problemVerdictMap,
   requestIcpcCodePrint,
+  saveCachedIcpcState,
+  saveCachedIcpcStatement,
   saveIcpcSession,
   sortIdeProblems,
   submitIcpcSolution,
@@ -22,6 +28,11 @@ import {
   type IcpcScoreboardData,
   type IcpcSessionCreds,
 } from "@/lib/icpc-cockpit";
+import {
+  checkPreSubmitSanity,
+  computeCodeFingerprint,
+  type PreSubmitCheckResult,
+} from "@/lib/icpc-presubmit-check";
 import { loadIcpcDraft, saveIcpcDraft, type IcpcSavedDraft } from "@/lib/icpc-drafts";
 import {
   computeSampleCheckKey,
@@ -141,6 +152,8 @@ export function IcpcCockpit({
   onLockdownChange?: (locked: boolean) => void;
   onDisconnect: () => void;
 }) {
+  const credsKey = `${creds.slug}\x00${creds.token}`;
+  const [prevCredsKey, setPrevCredsKey] = useState(credsKey);
   const [state, setState] = useState<IcpcContestState | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [selectedProblemId, setSelectedProblemId] = useState<string | null>(null);
@@ -154,7 +167,21 @@ export function IcpcCockpit({
   const clockOffsetRef = useRef(0);
   const [nowMs, setNowMs] = useState(0);
 
-  // Monotonic poll sequences & alert baselines (transient empty polls never wipe history)
+  if (prevCredsKey !== credsKey) {
+    setPrevCredsKey(credsKey);
+    setState(null);
+    setNowMs(0);
+    setSessionExpired(false);
+  }
+
+  // Monotonic poll sequences, ETag cursors & alert baselines (transient empty polls never wipe history)
+  const stateRef = useRef<IcpcContestState | null>(null);
+  const stateEtagRef = useRef<string | null>(null);
+  const scoreboardEtagRef = useRef<string | null>(null);
+  const scoreboardRef = useRef<IcpcScoreboardData | null>(null);
+  const clarificationsEtagRef = useRef<string | null>(null);
+  const clarificationsLoadedRef = useRef(false);
+  const lastSubmittedByProblemRef = useRef<Map<string, { codeHash: string; language: Language }>>(new Map());
   const pollSeqRef = useRef(0);
   const drawerSeqRef = useRef(0);
   const knownVerdictsRef = useRef<Map<string, string> | null>(null);
@@ -165,6 +192,7 @@ export function IcpcCockpit({
   const titleFlashCleanupRef = useRef<(() => void) | null>(null);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const hasPendingRef = useRef(false);
+  const hasFastPendingRef = useRef(false);
   const contestEndedRef = useRef(false);
   const clarsOpenRef = useRef(false);
   useEffect(() => {
@@ -388,16 +416,22 @@ export function IcpcCockpit({
     [problemPaneWidth],
   );
 
-  // Submit & pre-submit sample gate state
+  // Submit, 0ms pre-submit sanity guard & sample gate state
   const submitInFlightRef = useRef(false);
   const latestSampleKeyRef = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [testingSamples, setTestingSamples] = useState(false);
   const [sampleCheck, setSampleCheck] = useState<{ key: string; summary: SampleCheckSummary } | null>(null);
+  const [preSubmitWarning, setPreSubmitWarning] = useState<{
+    key: string;
+    problemLetter: string;
+    check: PreSubmitCheckResult;
+  } | null>(null);
   const [sampleGatePaused, setSampleGatePaused] = useState<{
     key: string;
     problemLetter: string;
     summary: SampleCheckSummary;
+    allowDuplicate?: boolean;
   } | null>(null);
   const [confirmResubmit, setConfirmResubmit] = useState(false);
   const [cooldownUntilMs, setCooldownUntilMs] = useState(0);
@@ -408,6 +442,10 @@ export function IcpcCockpit({
     problemLetter?: string;
     language?: string;
   } | null>(null);
+  const submitBannerRef = useRef(submitBanner);
+  useEffect(() => {
+    submitBannerRef.current = submitBanner;
+  }, [submitBanner]);
 
   // PC² Code Printing state & Per-Problem Local Draft Auto-Save state
   const [printing, setPrinting] = useState(false);
@@ -435,22 +473,74 @@ export function IcpcCockpit({
     currentFileFolderRef.current = currentFileFolder ?? null;
   }, [currentFileFolder]);
 
+  // Reset per-session refs/cursors and hydrate hashed last-submitted map from token-scoped sessionStorage when creds change.
+  useEffect(() => {
+    stateRef.current = null;
+    knownVerdictsRef.current = null;
+    knownSolvedRef.current.clear();
+    seenClarIdsRef.current = null;
+    stateEtagRef.current = null;
+    scoreboardEtagRef.current = null;
+    scoreboardRef.current = null;
+    clarificationsEtagRef.current = null;
+    clarificationsLoadedRef.current = false;
+    const map = new Map<string, { codeHash: string; language: Language }>();
+    try {
+      const raw = sessionStorage.getItem(icpcLastSubCacheKey(creds.slug, creds.token));
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, { codeHash?: unknown; language?: unknown }>;
+        if (parsed && typeof parsed === "object") {
+          for (const [pid, entry] of Object.entries(parsed)) {
+            if (
+              entry &&
+              typeof entry.codeHash === "string" &&
+              (entry.language === "cpp" || entry.language === "java" || entry.language === "python")
+            ) {
+              map.set(pid, { codeHash: entry.codeHash, language: entry.language });
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    lastSubmittedByProblemRef.current = map;
+  }, [creds.slug, creds.token]);
+
   // Keep selectedProblemId in sync when contestant switches editor tabs inside `icpc/<slug>/<letter>/`.
   const prevSyncedFolderRef = useRef<string | null>(null);
 
   const pollState = useCallback(async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const seq = ++pollSeqRef.current;
-    const res = await fetchIcpcState(arenaOrigin, creds);
+    // Only send If-None-Match when we already hold live state in memory (first fetch always revalidates cleanly).
+    const requestEtag = stateRef.current ? stateEtagRef.current : null;
+    const res = await fetchIcpcState(arenaOrigin, creds, requestEtag);
     if (seq !== pollSeqRef.current) return;
-    if (res.status === "unauthorized") {
-      saveIcpcSession(null);
-      setSessionExpired(true);
+    if (!res.ok) {
+      if (res.status === "unauthorized") {
+        saveIcpcSession(null);
+        clearCachedIcpcState(creds.slug, undefined, creds.token);
+        lastSubmittedByProblemRef.current.clear();
+        setSessionExpired(true);
+      }
       return;
     }
-    if (res.status !== "ok") return;
     setSessionExpired(false);
-    const next = res.state;
+    if (res.notModified) {
+      stateEtagRef.current = res.etag;
+      if (res.serverNowMs !== null) {
+        clockOffsetRef.current = res.serverNowMs - Date.now();
+      }
+      return;
+    }
+
+    stateEtagRef.current = res.etag;
+    const next = res.data;
     const isDegraded = Boolean(next.degraded);
+    if (!isDegraded) {
+      saveCachedIcpcState(creds.slug, next, undefined, creds.token);
+    }
 
     const letterByProbId = new Map(next.problems.map((p) => [p.id, p.letter]));
 
@@ -495,39 +585,53 @@ export function IcpcCockpit({
     }
 
     // Keep the live submit banner in sync with the tracked submission's verdict.
-    let bannerStillPending = false;
+    let bannerStillFastPending = false;
+    let bannerStillAnyPending = false;
     if (!isDegraded) {
-      setSubmitBanner((prev) => {
-        if (!prev?.submissionId) return prev;
-        const matched = next.submissions.find((s) => s.id === prev.submissionId);
+      const curBanner = submitBannerRef.current;
+      if (curBanner?.submissionId) {
+        const matched = next.submissions.find((s) => s.id === curBanner.submissionId);
         if (!matched) {
-          if (prev.tone === "pending") bannerStillPending = true;
-          return prev;
+          if (curBanner.tone === "pending") {
+            bannerStillFastPending = true;
+            bannerStillAnyPending = true;
+          }
+        } else {
+          const v = matched.verdict.toUpperCase();
+          const label = `Problem ${curBanner.problemLetter ?? matched.problemLetter} (${curBanner.language ?? matched.language.toUpperCase()})`;
+          const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
+          if (v === "AWAITING_REVIEW") {
+            bannerStillAnyPending = true;
+            const text = `${label} — auto-tests done, awaiting judge review…`;
+            if (curBanner.text !== text || curBanner.tone !== "pending") {
+              setSubmitBanner((prev) =>
+                prev?.submissionId === curBanner.submissionId ? { ...prev, tone: "pending", text } : prev,
+              );
+            }
+          } else if (isPendingVerdict(v)) {
+            bannerStillFastPending = true;
+            bannerStillAnyPending = true;
+          } else {
+            const isAc = v === "AC";
+            const text = isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`;
+            setSubmitBanner((prev) =>
+              prev?.submissionId === curBanner.submissionId
+                ? { ...prev, tone: isAc ? "ac" : "wrong", text }
+                : prev,
+            );
+          }
         }
-        const v = matched.verdict.toUpperCase();
-        const label = `Problem ${prev.problemLetter ?? matched.problemLetter} (${prev.language ?? matched.language.toUpperCase()})`;
-        const rt = matched.maxRunTimeMs !== null ? ` · ${matched.maxRunTimeMs}ms` : "";
-        if (v === "AWAITING_REVIEW") {
-          bannerStillPending = true;
-          const text = `${label} — auto-tests done, awaiting judge review…`;
-          return prev.text === text && prev.tone === "pending" ? prev : { ...prev, tone: "pending", text };
-        }
-        if (isPendingVerdict(v)) {
-          bannerStillPending = true;
-          return prev;
-        }
-        const isAc = v === "AC";
-        const text = isAc ? `${label} — ACCEPTED${rt}` : `${label} — ${v}${rt}`;
-        return {
-          ...prev,
-          tone: isAc ? "ac" : "wrong",
-          text,
-        };
-      });
+      }
     }
 
     if (!isDegraded) {
-      hasPendingRef.current = bannerStillPending || next.submissions.some((s) => isPendingVerdict(s.verdict));
+      const anyActiveFastPending = next.submissions.some((s) => {
+        const v = s.verdict.toUpperCase();
+        return v === "PENDING" || v === "QUEUED" || v === "RUNNING";
+      });
+      hasFastPendingRef.current = bannerStillFastPending || anyActiveFastPending;
+      hasPendingRef.current =
+        bannerStillAnyPending || next.submissions.some((s) => isPendingVerdict(s.verdict));
     }
     contestEndedRef.current = next.contest.status === "ended" || next.contest.status === "archived";
 
@@ -538,30 +642,37 @@ export function IcpcCockpit({
 
     setState((prev) => {
       const preserveSolveStats = isDegraded || Boolean(next.solveStatsDegraded);
-      if ((!isDegraded && !preserveSolveStats) || !prev) return next;
-      const prevById = new Map(prev.problems.map((p) => [p.id, p]));
-      return {
-        ...next,
-        problems: next.problems.map((p) => {
-          const old = prevById.get(p.id);
-          if (!old) return p;
-          return {
-            ...p,
-            solvedCount: typeof p.solvedCount === "number" ? p.solvedCount : old.solvedCount,
-            attemptedCount: typeof p.attemptedCount === "number" ? p.attemptedCount : old.attemptedCount,
-          };
-        }),
-        ...(isDegraded
-          ? {
-              problemVerdicts: prev.problemVerdicts,
-              submissions: prev.submissions,
-            }
-          : {}),
-      };
+      let resolved: IcpcContestState;
+      if ((!isDegraded && !preserveSolveStats) || !prev) {
+        resolved = next;
+      } else {
+        const prevById = new Map(prev.problems.map((p) => [p.id, p]));
+        resolved = {
+          ...next,
+          problems: next.problems.map((p) => {
+            const old = prevById.get(p.id);
+            if (!old) return p;
+            return {
+              ...p,
+              solvedCount: typeof p.solvedCount === "number" ? p.solvedCount : old.solvedCount,
+              attemptedCount: typeof p.attemptedCount === "number" ? p.attemptedCount : old.attemptedCount,
+            };
+          }),
+          ...(isDegraded
+            ? {
+                problemVerdicts: prev.problemVerdicts,
+                submissions: prev.submissions,
+              }
+            : {}),
+        };
+      }
+      stateRef.current = resolved;
+      return resolved;
     });
     const localNow = Date.now();
-    clockOffsetRef.current = next.serverNowMs - localNow;
-    setNowMs(next.serverNowMs);
+    const effectiveServerNow = res.serverNowMs ?? next.serverNowMs;
+    clockOffsetRef.current = effectiveServerNow - localNow;
+    setNowMs(effectiveServerNow);
     const wantedLetter = creds.initialProblemLetter;
     const initKey = wantedLetter ? `${creds.slug}:${wantedLetter}` : null;
     const initialMatch =
@@ -601,7 +712,9 @@ export function IcpcCockpit({
 
   const kickPollRef = useRef<((delayMs?: number) => void) | null>(null);
 
-  // Adaptive recursive-timeout polling with ±20% jitter so 150+ lab PCs desynchronize cleanly.
+  // Instant sessionStorage hydration (for accidental F5 reload) + adaptive recursive-timeout polling:
+  // 3s (±350ms jitter) ONLY while a team has a PENDING submission, relaxed to 10-12s when idle,
+  // slowed when tab is hidden, and immediately re-kicked on tab visibility or network reconnect.
   useEffect(() => {
     if (sessionExpired) return;
     const seqRef = pollSeqRef;
@@ -609,20 +722,49 @@ export function IcpcCockpit({
     let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
 
-    const jitterDelay = (baseMs: number) =>
-      baseMs <= 0 ? 0 : Math.round(baseMs * (0.85 + Math.random() * 0.3));
+    const nextAdaptiveDelay = (): number => {
+      if (document.hidden) {
+        const base = hasFastPendingRef.current ? 12_000 : 25_000;
+        return Math.round(base * (0.85 + Math.random() * 0.3));
+      }
+      if (hasFastPendingRef.current) {
+        // 3s with tiny jitter (±350ms)
+        return 3_000 + Math.round((Math.random() * 2 - 1) * 350);
+      }
+      // 10–12s with jitter when idle
+      return 11_000 + Math.round((Math.random() * 2 - 1) * 1_000);
+    };
 
     const schedule = (delayMs: number, gen: number) => {
       if (cancelled || gen !== loopGen) return;
       if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
+        if (!stateRef.current) {
+          const cached = loadCachedIcpcState(creds.slug, undefined, creds.token);
+          if (cached && !cancelled) {
+            stateRef.current = cached;
+            setState(cached);
+            // Keep nowMs at 0 until the live /state response establishes clockOffsetRef so skewed lab clocks never flash "ENDED".
+            onRestrictionsChange?.(
+              cached.contest.status === "running" && !cached.actor.isStaff
+                ? (cached.contest.ideRestrictions ?? null)
+                : null,
+            );
+            onLockdownChange?.(Boolean(cached.contest.contestLockdown));
+            setSelectedProblemId((prev) => {
+              if (prev && cached.problems.some((p) => p.id === prev)) return prev;
+              const wanted = creds.initialProblemLetter;
+              const matched = wanted
+                ? cached.problems.find((p) => p.letter.toUpperCase() === wanted)
+                : null;
+              return matched?.id ?? cached.problems[0]?.id ?? null;
+            });
+          }
+        }
         await pollState();
         if (cancelled || gen !== loopGen) return;
         if (contestEndedRef.current && !hasPendingRef.current) return;
-        const nextDelay = document.hidden
-          ? (hasPendingRef.current ? 10_000 : 20_000)
-          : (hasPendingRef.current ? 3_000 : 8_000);
-        schedule(jitterDelay(nextDelay), gen);
+        schedule(nextAdaptiveDelay(), gen);
       }, delayMs);
     };
 
@@ -636,8 +778,15 @@ export function IcpcCockpit({
       }
     };
 
+    const onOnline = () => {
+      if (!cancelled) {
+        schedule(Math.round(Math.random() * 400), ++loopGen);
+      }
+    };
+
     schedule(0, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
+    window.addEventListener("online", onOnline);
     return () => {
       cancelled = true;
       loopGen++;
@@ -645,8 +794,9 @@ export function IcpcCockpit({
       kickPollRef.current = null;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
+      window.removeEventListener("online", onOnline);
     };
-  }, [pollState, sessionExpired]);
+  }, [pollState, sessionExpired, creds.slug, creds.token, creds.initialProblemLetter, onRestrictionsChange, onLockdownChange]);
 
   // 1s countdown ticker (pauses when tab is hidden; reads clockOffsetRef without recreating interval)
   useEffect(() => {
@@ -700,6 +850,12 @@ export function IcpcCockpit({
   const activeProbVersion = activeProblem?.statementVersion ?? 0;
   const activeProbHasPdf = Boolean(activeProblem?.hasStatementPdf);
   const activeProbHasText = Boolean(activeProblem?.hasStatementText);
+  const canUseLocalStatementCache = Boolean(
+    state &&
+      !state.actor.isStaff &&
+      state.contest.status !== "draft" &&
+      state.contest.status !== "scheduled",
+  );
 
   const effectiveStmtFormat: StatementFormat =
     stmtFormatPref === "pdf" && activeProbHasPdf
@@ -710,7 +866,7 @@ export function IcpcCockpit({
           ? "reader"
           : "pdf";
 
-  // Load structured statement JSON when Statement viewer is open in reader mode
+  // Load structured statement JSON when Statement viewer is open in reader mode (bounded localStorage cache first).
   useEffect(() => {
     if (!problemPaneOpen || problemPaneTab !== "statement" || effectiveStmtFormat !== "reader") return;
     if (!activeProbId || !activeProbHasText) {
@@ -727,6 +883,16 @@ export function IcpcCockpit({
 
     let cancelled = false;
     const t = setTimeout(() => {
+      if (canUseLocalStatementCache) {
+        const cached = loadCachedIcpcStatement(creds.slug, activeProbId, activeProbVersion);
+        if (cached) {
+          loadedJsonKeyRef.current = key;
+          setStmtJson(cached);
+          setStmtJsonLoading(false);
+          return;
+        }
+      }
+
       loadedJsonKeyRef.current = "";
       setStmtJson(null);
       setStmtJsonLoading(true);
@@ -734,6 +900,9 @@ export function IcpcCockpit({
       void fetchIcpcStatementJson(arenaOrigin, creds, activeProbId, activeProbVersion)
         .then((data) => {
           if (cancelled) return;
+          if (data && canUseLocalStatementCache) {
+            saveCachedIcpcStatement(creds.slug, activeProbId, activeProbVersion, data);
+          }
           loadedJsonKeyRef.current = data ? key : "";
           setStmtJson(data);
         })
@@ -746,7 +915,7 @@ export function IcpcCockpit({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [problemPaneOpen, problemPaneTab, effectiveStmtFormat, activeProbId, activeProbVersion, activeProbHasText, arenaOrigin, creds]);
+  }, [problemPaneOpen, problemPaneTab, effectiveStmtFormat, activeProbId, activeProbVersion, activeProbHasText, canUseLocalStatementCache, arenaOrigin, creds]);
 
   // Load PDF statement blob when Statement viewer is open in PDF mode (or when switching to PDF)
   useEffect(() => {
@@ -814,7 +983,7 @@ export function IcpcCockpit({
         ? null
         : drawer;
 
-  // Background clarification polling (10s when drawer open, 20s closed, 30s hidden) without drawer churn
+  // Background clarification polling (10s when drawer open, 20s closed, 30s hidden) with ETag/304 support
   useEffect(() => {
     if (sessionExpired || !allowClarifications) return;
     let cancelled = false;
@@ -823,26 +992,40 @@ export function IcpcCockpit({
     const schedule = (delayMs: number) => {
       if (cancelled) return;
       timerId = setTimeout(async () => {
-        const res = await fetchIcpcClarifications(arenaOrigin, creds);
-        if (cancelled) return;
-        if (res.ok && !res.degraded) {
-          const rows = res.data;
-          setClarifications(rows);
-          if (clarsOpenRef.current) setDrawerError(null);
-          if (seenClarIdsRef.current === null) {
-            seenClarIdsRef.current = new Set(rows.map((r) => r.id));
-          } else {
-            const newEvents = detectNewJudgeClarifications(seenClarIdsRef.current, rows);
-            for (const r of rows) seenClarIdsRef.current.add(r.id);
-            if (newEvents.length > 0) {
-              pushEvents(newEvents);
-              if (!clarsOpenRef.current) {
-                setUnreadClars((n) => n + newEvents.length);
-              }
+        if (typeof navigator === "undefined" || navigator.onLine !== false) {
+          const reqEtag = clarificationsLoadedRef.current ? clarificationsEtagRef.current : null;
+          const res = await fetchIcpcClarifications(arenaOrigin, creds, reqEtag);
+          if (cancelled) return;
+          if (res.ok) {
+            clarificationsEtagRef.current = res.etag;
+            if (res.serverNowMs !== null) {
+              clockOffsetRef.current = res.serverNowMs - Date.now();
             }
+            if (res.notModified) {
+              if (clarsOpenRef.current) setDrawerError(null);
+            } else if (!res.degraded) {
+              clarificationsLoadedRef.current = true;
+              const rows = res.data;
+              setClarifications(rows);
+              if (clarsOpenRef.current) setDrawerError(null);
+              if (seenClarIdsRef.current === null) {
+                seenClarIdsRef.current = new Set(rows.map((r) => r.id));
+              } else {
+                const newEvents = detectNewJudgeClarifications(seenClarIdsRef.current, rows);
+                for (const r of rows) seenClarIdsRef.current.add(r.id);
+                if (newEvents.length > 0) {
+                  pushEvents(newEvents);
+                  if (!clarsOpenRef.current) {
+                    setUnreadClars((n) => n + newEvents.length);
+                  }
+                }
+              }
+            } else if (clarsOpenRef.current) {
+              setDrawerError("Could not refresh clarifications. Retrying…");
+            }
+          } else if (clarsOpenRef.current) {
+            setDrawerError("Could not refresh clarifications. Retrying…");
           }
-        } else if (clarsOpenRef.current) {
-          setDrawerError("Could not refresh clarifications. Retrying…");
         }
         if (contestEndedRef.current) return;
         const baseDelay = document.hidden ? 30_000 : clarsOpenRef.current ? 10_000 : 20_000;
@@ -857,17 +1040,30 @@ export function IcpcCockpit({
     };
   }, [arenaOrigin, creds, sessionExpired, allowClarifications, pushEvents]);
 
-  // Load & refresh Scoreboard when its drawer tab is open (with seq guard so transient errors never wipe data)
+  // Load & refresh Scoreboard when its drawer tab is open (ETag/304 + seq guard so transient errors never wipe data)
   useEffect(() => {
     if (effectiveDrawer !== "scoreboard" || sessionExpired || !allowScoreboard) return;
     let cancelled = false;
     const load = () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const seq = ++drawerSeqRef.current;
-      void fetchIcpcScoreboard(arenaOrigin, creds).then((res) => {
+      const reqEtag = scoreboardRef.current ? scoreboardEtagRef.current : null;
+      void fetchIcpcScoreboard(arenaOrigin, creds, reqEtag).then((res) => {
         if (cancelled || seq !== drawerSeqRef.current) return;
-        if (res.ok && !res.data.degraded) {
-          setScoreboard(res.data);
-          setDrawerError(null);
+        if (res.ok) {
+          scoreboardEtagRef.current = res.etag;
+          if (res.serverNowMs !== null) {
+            clockOffsetRef.current = res.serverNowMs - Date.now();
+          }
+          if (res.notModified) {
+            setDrawerError(null);
+          } else if (!res.data.degraded) {
+            scoreboardRef.current = res.data;
+            setScoreboard(res.data);
+            setDrawerError(null);
+          } else {
+            setDrawerError("Could not refresh scoreboard. Retrying…");
+          }
         } else {
           setDrawerError("Could not refresh scoreboard. Retrying…");
         }
@@ -1133,12 +1329,23 @@ export function IcpcCockpit({
   const activeSampleSummary =
     sampleCheck && currentSampleKey && sampleCheck.key === currentSampleKey ? sampleCheck.summary : null;
 
+  const currentPreSubmitKey =
+    activeProblem && currentLanguage && currentCode !== null
+      ? `${activeProblem.id}\x00${currentLanguage}\x00${currentCode}`
+      : null;
+
+  const activePreSubmitWarning =
+    preSubmitWarning && currentPreSubmitKey && preSubmitWarning.key === currentPreSubmitKey
+      ? preSubmitWarning
+      : null;
+
   const activeSampleGatePaused =
     sampleGatePaused && currentSampleKey && sampleGatePaused.key === currentSampleKey ? sampleGatePaused : null;
 
   const selectProblem = (prob: { id: string; letter: string }) => {
     setSelectedProblemId(prob.id);
     setConfirmResubmit(false);
+    setPreSubmitWarning(null);
     setSampleGatePaused(null);
     onOpenProblemFolder?.(creds.slug, prob.letter);
   };
@@ -1176,7 +1383,11 @@ export function IcpcCockpit({
     }
   }
 
-  async function handleSubmit(opts?: { skipSampleGate?: boolean }) {
+  async function handleSubmit(opts?: {
+    skipSampleGate?: boolean;
+    skipPreSubmitGuard?: boolean;
+    allowDuplicate?: boolean;
+  }) {
     if (
       submitInFlightRef.current ||
       !canSubmitNow ||
@@ -1190,10 +1401,35 @@ export function IcpcCockpit({
     ) {
       return;
     }
-    if (!currentCode.trim()) {
-      setSubmitBanner({ tone: "error", text: "Editor is empty — write your solution before submitting." });
+
+    // 0ms pre-submit sanity guard: hard-blocks empty code; soft-warns on language mismatch,
+    // Java DOMjudge pitfalls, or byte-for-byte duplicate submission with a 1-click "Submit anyway" override.
+    const lastSubmitted = lastSubmittedByProblemRef.current.get(activeProblem.id) ?? null;
+    const preCheck = checkPreSubmitSanity({
+      language: currentLanguage,
+      code: currentCode,
+      lastSubmittedCodeHash: lastSubmitted?.codeHash ?? null,
+      lastSubmittedLanguage: lastSubmitted?.language ?? null,
+    });
+    if (preCheck.blocked) {
+      setPreSubmitWarning(null);
+      setSubmitBanner({
+        tone: "error",
+        text: preCheck.issues[0]?.detail ?? "Editor is empty — write your solution before submitting.",
+      });
       return;
     }
+    if (!opts?.skipPreSubmitGuard && preCheck.issues.length > 0 && currentPreSubmitKey) {
+      setSubmitBanner(null);
+      setPreSubmitWarning({
+        key: currentPreSubmitKey,
+        problemLetter: activeProblem.letter,
+        check: preCheck,
+      });
+      return;
+    }
+    const allowDuplicate = Boolean(opts?.allowDuplicate || (opts?.skipPreSubmitGuard && preCheck.isDuplicate));
+    setPreSubmitWarning(null);
 
     submitInFlightRef.current = true;
     try {
@@ -1223,6 +1459,7 @@ export function IcpcCockpit({
                 key: keyAtStart,
                 problemLetter: activeProblem.letter,
                 summary,
+                allowDuplicate,
               });
             }
             setProblemPaneOpen(true);
@@ -1241,14 +1478,26 @@ export function IcpcCockpit({
           language: currentLanguage,
           code: currentCode,
           filename: currentFileName ?? undefined,
+          ...(allowDuplicate ? { allowDuplicate: true } : {}),
         });
         if (res.ok) {
+          lastSubmittedByProblemRef.current.set(activeProblem.id, {
+            codeHash: computeCodeFingerprint(currentCode),
+            language: currentLanguage,
+          });
+          try {
+            const obj = Object.fromEntries(lastSubmittedByProblemRef.current.entries());
+            sessionStorage.setItem(icpcLastSubCacheKey(creds.slug, creds.token), JSON.stringify(obj));
+          } catch {
+            // ignore storage errors
+          }
           const cd = res.cooldownSec ?? state?.contest.submissionCooldownSec ?? 0;
           if (cd > 0) setCooldownUntilMs(Date.now() + clockOffsetRef.current + cd * 1000);
           if (knownVerdictsRef.current && res.submission?.id) {
             knownVerdictsRef.current.set(res.submission.id, "PENDING");
           }
           hasPendingRef.current = true;
+          hasFastPendingRef.current = true;
           setSubmitBanner({
             tone: "pending",
             submissionId: res.submission?.id,
@@ -1290,8 +1539,12 @@ export function IcpcCockpit({
       });
       if (res.ok) {
         setClarText("");
-        const updated = await fetchIcpcClarifications(arenaOrigin, creds);
-        if (updated.ok) setClarifications(updated.data);
+        const updated = await fetchIcpcClarifications(arenaOrigin, creds, null);
+        if (updated.ok && !updated.notModified) {
+          clarificationsEtagRef.current = updated.etag;
+          clarificationsLoadedRef.current = true;
+          setClarifications(updated.data);
+        }
       } else {
         setClarError(res.error ?? "Could not send clarification.");
       }
@@ -1313,6 +1566,10 @@ export function IcpcCockpit({
     allowScoreboard && state.problems.some((p) => typeof p.solvedCount === "number");
   const orderedProblems = sortIdeProblems(state.problems, probSort, canShowSolveCounts);
   const isFrozenCounts = Boolean(state.contest.isFrozen && !state.actor.isStaff && canShowSolveCounts);
+  const sampleGateMismatchOnly = activeSampleGatePaused ? isOutputMismatchOnly(activeSampleGatePaused.summary) : false;
+  const sampleGateAnyMismatch = activeSampleGatePaused ? hasOutputMismatch(activeSampleGatePaused.summary) : false;
+  const sampleGateIsRunnerErr = activeSampleGatePaused ? activeSampleGatePaused.summary.status === "error" : false;
+  const sampleGateWarmTone = sampleGateMismatchOnly || sampleGateIsRunnerErr;
 
   return (
     <div className="border-b-2 border-line bg-panel text-ink">
@@ -1558,6 +1815,8 @@ export function IcpcCockpit({
                   type="button"
                   onClick={() => {
                     setConfirmCockpitAction(null);
+                    clearCachedIcpcState(creds.slug, undefined, creds.token);
+                    lastSubmittedByProblemRef.current.clear();
                     onDisconnect();
                   }}
                   className="bg-rose-500 px-1.5 py-0.5 font-bold text-white hover:bg-rose-400"
@@ -1937,6 +2196,49 @@ export function IcpcCockpit({
         </div>
       )}
 
+      {/* 0ms Pre-Submit Sanity Guard Warning Banner (soft-guard with 1-click Submit anyway override) */}
+      {activePreSubmitWarning && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2.5 border-b-2 border-amber bg-amber/20 px-3 py-2 font-mono text-xs text-ink"
+        >
+          <div className="min-w-48 flex-1 space-y-0.5">
+            {activePreSubmitWarning.check.issues.map((issue) => (
+              <p key={issue.kind} className="leading-snug">
+                <strong className="text-ink">⚠ {issue.title}:</strong>{" "}
+                <span className="text-ink/85">{issue.detail}</span>
+              </p>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPreSubmitWarning(null)}
+              className="border border-line/50 bg-surface px-2.5 py-1 font-bold hover:border-line"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
+              onClick={() =>
+                void handleSubmit({
+                  skipPreSubmitGuard: true,
+                  allowDuplicate: activePreSubmitWarning.check.isDuplicate,
+                })
+              }
+              className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
+            >
+              {submitting
+                ? "Submitting…"
+                : cooldownRemSec > 0
+                  ? `Wait ${cooldownRemSec}s`
+                  : "Submit anyway"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Submit Verdict Banner */}
       {submitBanner && (
         <div
@@ -1956,99 +2258,110 @@ export function IcpcCockpit({
       )}
 
       {/* Pre-Submit Sample Gate Paused Banner (soft-gate with explicit Submit Anyway override) */}
-      {activeSampleGatePaused && (() => {
-        const mismatchOnly = isOutputMismatchOnly(activeSampleGatePaused.summary);
-        const anyMismatch = hasOutputMismatch(activeSampleGatePaused.summary);
-        const isRunnerErr = activeSampleGatePaused.summary.status === "error";
-        const useWarmTone = mismatchOnly || isRunnerErr;
-        return (
-          <div
-            role="alert"
-            className={`flex flex-wrap items-center justify-between gap-2.5 border-b-2 px-3 py-2.5 font-mono text-xs text-ink ${
-              useWarmTone ? "border-amber bg-amber/15" : "border-signal bg-signal/15"
-            }`}
-          >
-            <div className="min-w-48 flex-1 space-y-0.5">
-              <p className={`font-bold ${useWarmTone ? "text-ink" : "text-signal"}`}>
-                {activeSampleGatePaused.summary.compileError
-                  ? `⚠ Compilation failed on Problem ${activeSampleGatePaused.problemLetter} — submission paused.`
-                  : isRunnerErr
-                    ? `⚠ Sample runner error on Problem ${activeSampleGatePaused.problemLetter}: ${activeSampleGatePaused.summary.errorMessage ?? "runner unavailable"} — submission paused.`
-                    : mismatchOnly
-                      ? `⚠ Sample output doesn't match on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} matched).`
-                      : `⚠ Sample check failed on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} passed) — submission paused to save you a +20 min penalty.`}
+      {activeSampleGatePaused && (
+        <div
+          role="alert"
+          className={`flex flex-wrap items-center justify-between gap-2.5 border-b-2 px-3 py-2.5 font-mono text-xs text-ink ${
+            sampleGateWarmTone ? "border-amber bg-amber/15" : "border-signal bg-signal/15"
+          }`}
+        >
+          <div className="min-w-48 flex-1 space-y-0.5">
+            <p className={`font-bold ${sampleGateWarmTone ? "text-ink" : "text-signal"}`}>
+              {activeSampleGatePaused.summary.compileError
+                ? `⚠ Compilation failed on Problem ${activeSampleGatePaused.problemLetter} — submission paused.`
+                : sampleGateIsRunnerErr
+                  ? `⚠ Sample runner error on Problem ${activeSampleGatePaused.problemLetter}: ${activeSampleGatePaused.summary.errorMessage ?? "runner unavailable"} — submission paused.`
+                  : sampleGateMismatchOnly
+                    ? `⚠ Sample output doesn't match on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} matched).`
+                    : `⚠ Sample check failed on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} passed) — submission paused to save you a +20 min penalty.`}
+            </p>
+            {sampleGateMismatchOnly ? (
+              <p className="text-[11px] leading-snug text-ink/85">
+                Does this question have <strong>multiple valid answers</strong> (custom checker / any valid order)? Would you like to submit anyway?
               </p>
-              {mismatchOnly ? (
-                <p className="text-[11px] leading-snug text-ink/85">
-                  Does this question have <strong>multiple valid answers</strong> (custom checker / any valid order)? Would you like to submit anyway?
-                </p>
-              ) : anyMismatch ? (
-                <p className="text-[11px] leading-snug text-ink/80">
-                  Some samples differed in output while another had a runtime/time error — check Samples before submitting anyway.
-                </p>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {mismatchOnly && (
-                <button
-                  type="button"
-                  disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
-                  onClick={() => void handleSubmit({ skipSampleGate: true })}
-                  className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
-                >
-                  {submitting
-                    ? "Submitting…"
-                    : cooldownRemSec > 0
-                      ? `Wait ${cooldownRemSec}s`
-                      : `Yes, Submit ${activeSampleGatePaused.problemLetter} Anyway`}
-                </button>
-              )}
-              {!(problemPaneOpen && problemPaneTab === "samples") && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProblemPaneOpen(true);
-                    setProblemPaneTab("samples");
-                  }}
-                  className="border-2 border-line bg-surface px-2.5 py-1 font-bold text-ink hover:border-acm"
-                >
-                  View Samples
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={!canSubmitNow || blockedByAc || testingSamples || submitting || cooldownRemSec > 0}
-                onClick={() => void handleSubmit()}
-                className="border-2 border-line bg-phosphor px-2.5 py-1 font-bold text-navy hover:brightness-105 disabled:opacity-50"
-              >
-                {testingSamples ? "⟳ Testing…" : "⟳ Re-test & Submit"}
-              </button>
-              {!mismatchOnly && (
-                <button
-                  type="button"
-                  disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
-                  onClick={() => void handleSubmit({ skipSampleGate: true })}
-                  title="Use this for special-judge / multiple-answer problems or if the IDE runner is unavailable"
-                  className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
-                >
-                  {submitting
-                    ? "Submitting…"
-                    : cooldownRemSec > 0
-                      ? `Wait ${cooldownRemSec}s`
-                      : `Submit ${activeSampleGatePaused.problemLetter} Anyway`}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setSampleGatePaused(null)}
-                className="underline text-ink/70 hover:text-ink"
-              >
-                dismiss
-              </button>
-            </div>
+            ) : sampleGateAnyMismatch ? (
+              <p className="text-[11px] leading-snug text-ink/80">
+                Some samples differed in output while another had a runtime/time error — check Samples before submitting anyway.
+              </p>
+            ) : null}
           </div>
-        );
-      })()}
+          <div className="flex flex-wrap items-center gap-2">
+            {sampleGateMismatchOnly && (
+              <button
+                type="button"
+                disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
+                onClick={() =>
+                  void handleSubmit({
+                    skipSampleGate: true,
+                    skipPreSubmitGuard: true,
+                    allowDuplicate: activeSampleGatePaused.allowDuplicate,
+                  })
+                }
+                className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
+              >
+                {submitting
+                  ? "Submitting…"
+                  : cooldownRemSec > 0
+                    ? `Wait ${cooldownRemSec}s`
+                    : `Yes, Submit ${activeSampleGatePaused.problemLetter} Anyway`}
+              </button>
+            )}
+            {!(problemPaneOpen && problemPaneTab === "samples") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProblemPaneOpen(true);
+                  setProblemPaneTab("samples");
+                }}
+                className="border-2 border-line bg-surface px-2.5 py-1 font-bold text-ink hover:border-acm"
+              >
+                View Samples
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!canSubmitNow || blockedByAc || testingSamples || submitting || cooldownRemSec > 0}
+              onClick={() =>
+                void handleSubmit({
+                  skipPreSubmitGuard: true,
+                  allowDuplicate: activeSampleGatePaused.allowDuplicate,
+                })
+              }
+              className="border-2 border-line bg-phosphor px-2.5 py-1 font-bold text-navy hover:brightness-105 disabled:opacity-50"
+            >
+              {testingSamples ? "⟳ Testing…" : "⟳ Re-test & Submit"}
+            </button>
+            {!sampleGateMismatchOnly && (
+              <button
+                type="button"
+                disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
+                onClick={() =>
+                  void handleSubmit({
+                    skipSampleGate: true,
+                    skipPreSubmitGuard: true,
+                    allowDuplicate: activeSampleGatePaused.allowDuplicate,
+                  })
+                }
+                title="Use this for special-judge / multiple-answer problems or if the IDE runner is unavailable"
+                className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
+              >
+                {submitting
+                  ? "Submitting…"
+                  : cooldownRemSec > 0
+                    ? `Wait ${cooldownRemSec}s`
+                    : `Submit ${activeSampleGatePaused.problemLetter} Anyway`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSampleGatePaused(null)}
+              className="underline text-ink/70 hover:text-ink"
+            >
+              dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Problem & Samples Reader: Left Split Pane (portaled into workspace flex row so it NEVER hides contest buttons or I/O) or Centered Modal */}
       {problemPaneOpen && (() => {

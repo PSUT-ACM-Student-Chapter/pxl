@@ -98,9 +98,26 @@ export type IcpcContestState = {
 };
 
 export type IcpcStateFetchResult =
-  | { status: "ok"; state: IcpcContestState }
-  | { status: "unauthorized" }
-  | { status: "error" };
+  | { ok: true; notModified: true; etag: string | null; serverNowMs: number | null }
+  | { ok: true; notModified: false; etag: string | null; serverNowMs: number | null; data: IcpcContestState }
+  | { ok: false; status: "unauthorized" | "error" };
+
+export type IcpcClarificationsFetchResult =
+  | { ok: true; notModified: true; etag: string | null; serverNowMs: number | null }
+  | {
+      ok: true;
+      notModified: false;
+      etag: string | null;
+      serverNowMs: number | null;
+      data: IcpcClarificationItem[];
+      degraded?: boolean;
+    }
+  | { ok: false };
+
+export type IcpcScoreboardFetchResult =
+  | { ok: true; notModified: true; etag: string | null; serverNowMs: number | null }
+  | { ok: true; notModified: false; etag: string | null; serverNowMs: number | null; data: IcpcScoreboardData }
+  | { ok: false };
 
 export type IcpcClarificationItem = {
   id: string;
@@ -213,27 +230,271 @@ export function formatCountdownMs(ms: number): string {
   return [h, m, s].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
-function authHeaders(token: string, json = false): HeadersInit {
+function authHeaders(token: string, json = false, etag?: string | null): HeadersInit {
   return {
     Authorization: `Bearer ${token}`,
     ...(json ? { "Content-Type": "application/json" } : {}),
+    ...(etag ? { "If-None-Match": etag } : {}),
   };
+}
+
+function parseServerNowMs(res: Response): number | null {
+  const raw = res.headers.get("X-Server-Now-Ms");
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function readEtag(res: Response, fallback?: string | null): string | null {
+  return res.headers.get("ETag") ?? fallback ?? null;
+}
+
+export const ICPC_STATE_CACHE_PREFIX = "pxl:icpc:state:";
+export const ICPC_STMT_CACHE_PREFIX = "pxl:icpc:stmt:";
+export const MAX_CACHED_STATEMENTS = 20;
+export const MAX_CACHED_STATEMENT_CHARS = 256 * 1024;
+
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
+
+function getSessionStorage(storage?: StorageLike | null): StorageLike | null {
+  if (storage !== undefined) return storage;
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function getLocalStorage(storage?: StorageLike | null): StorageLike | null {
+  if (storage !== undefined) return storage;
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Non-secret 8-char hex tag of the team session token so shared lab PCs isolate cached state per team. */
+export function icpcTokenScope(token?: string | null): string {
+  if (!token) return "anon";
+  let h = 0x811c9dc5;
+  for (let i = 0; i < token.length; i++) {
+    h ^= token.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+export function icpcStateCacheKey(slug: string, token?: string | null): string {
+  const base = `${ICPC_STATE_CACHE_PREFIX}${slug.trim().toLowerCase()}`;
+  return token ? `${base}:${icpcTokenScope(token)}` : base;
+}
+
+export function icpcLastSubCacheKey(slug: string, token?: string | null): string {
+  return `pxl:icpc:lastsub:${slug.trim().toLowerCase()}:${icpcTokenScope(token)}`;
+}
+
+export function loadCachedIcpcState(
+  slug: string,
+  storage?: StorageLike | null,
+  token?: string | null,
+): IcpcContestState | null {
+  const store = getSessionStorage(storage);
+  if (!store || !slug.trim()) return null;
+  try {
+    const raw = store.getItem(icpcStateCacheKey(slug, token));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<IcpcContestState> | null;
+    if (
+      parsed &&
+      parsed.ok === true &&
+      parsed.contest &&
+      typeof parsed.contest.slug === "string" &&
+      Array.isArray(parsed.problems) &&
+      Array.isArray(parsed.submissions)
+    ) {
+      return parsed as IcpcContestState;
+    }
+  } catch {
+    // ignore malformed or inaccessible storage
+  }
+  return null;
+}
+
+export function saveCachedIcpcState(
+  slug: string,
+  state: IcpcContestState,
+  storage?: StorageLike | null,
+  token?: string | null,
+): boolean {
+  const store = getSessionStorage(storage);
+  if (!store || !slug.trim() || state.degraded) return false;
+  try {
+    store.setItem(icpcStateCacheKey(slug, token), JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearCachedIcpcState(slug: string, storage?: StorageLike | null, token?: string | null): void {
+  const store = getSessionStorage(storage);
+  if (!store || !slug.trim()) return;
+  try {
+    store.removeItem(icpcStateCacheKey(slug, token));
+    store.removeItem(icpcLastSubCacheKey(slug, token));
+  } catch {
+    // ignore
+  }
+}
+
+export function icpcStatementCacheKey(slug: string, problemId: string, statementVersion: number): string {
+  return `${ICPC_STMT_CACHE_PREFIX}${slug.trim().toLowerCase()}:${problemId.trim()}:v${statementVersion}`;
+}
+
+type CachedStatementRecord = {
+  cachedAtMs: number;
+  statement: IcpcProblemStatement;
+};
+
+export function loadCachedIcpcStatement(
+  slug: string,
+  problemId: string,
+  statementVersion: number,
+  storage?: StorageLike | null,
+): IcpcProblemStatement | null {
+  const store = getLocalStorage(storage);
+  if (!store || !slug.trim() || !problemId.trim()) return null;
+  try {
+    const raw = store.getItem(icpcStatementCacheKey(slug, problemId, statementVersion));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedStatementRecord> | null;
+    if (parsed && parsed.statement && typeof parsed.statement === "object") {
+      return parsed.statement;
+    }
+  } catch {
+    // ignore malformed or inaccessible storage
+  }
+  return null;
+}
+
+function listCachedStatementKeys(store: StorageLike): Array<{ key: string; cachedAtMs: number }> {
+  const entries: Array<{ key: string; cachedAtMs: number }> = [];
+  for (let i = 0; i < store.length; i++) {
+    const key = store.key(i);
+    if (!key || !key.startsWith(ICPC_STMT_CACHE_PREFIX)) continue;
+    let cachedAtMs = 0;
+    try {
+      const raw = store.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { cachedAtMs?: unknown } | null;
+        if (typeof parsed?.cachedAtMs === "number" && Number.isFinite(parsed.cachedAtMs)) {
+          cachedAtMs = parsed.cachedAtMs;
+        }
+      }
+    } catch {
+      cachedAtMs = 0;
+    }
+    entries.push({ key, cachedAtMs });
+  }
+  entries.sort((a, b) => a.cachedAtMs - b.cachedAtMs);
+  return entries;
+}
+
+export function saveCachedIcpcStatement(
+  slug: string,
+  problemId: string,
+  statementVersion: number,
+  statement: IcpcProblemStatement,
+  nowMs = Date.now(),
+  storage?: StorageLike | null,
+): boolean {
+  const store = getLocalStorage(storage);
+  if (!store || !slug.trim() || !problemId.trim()) return false;
+  const targetKey = icpcStatementCacheKey(slug, problemId, statementVersion);
+  const problemPrefix = `${ICPC_STMT_CACHE_PREFIX}${slug.trim().toLowerCase()}:${problemId.trim()}:v`;
+  const serialized = JSON.stringify({ cachedAtMs: nowMs, statement } satisfies CachedStatementRecord);
+  if (serialized.length > MAX_CACHED_STATEMENT_CHARS) return false;
+
+  try {
+    // Evict older statement versions for this same problem first.
+    const existing = listCachedStatementKeys(store);
+    const remaining: Array<{ key: string; cachedAtMs: number }> = [];
+    for (const entry of existing) {
+      if (entry.key !== targetKey && entry.key.startsWith(problemPrefix)) {
+        store.removeItem(entry.key);
+      } else if (entry.key !== targetKey) {
+        remaining.push(entry);
+      }
+    }
+    // Enforce bounded cache size by evicting oldest cached statements.
+    while (remaining.length >= MAX_CACHED_STATEMENTS) {
+      const oldest = remaining.shift();
+      if (oldest) store.removeItem(oldest.key);
+    }
+    try {
+      store.setItem(targetKey, serialized);
+      return true;
+    } catch {
+      // On QuotaExceededError, evict half of remaining cached statements and retry once.
+      const toDrop = Math.max(1, Math.ceil(remaining.length / 2));
+      for (let i = 0; i < toDrop && remaining.length > 0; i++) {
+        const oldest = remaining.shift();
+        if (oldest) store.removeItem(oldest.key);
+      }
+      store.setItem(targetKey, serialized);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+}
+
+export function buildIcpcStatementUrl(
+  arenaOrigin: string,
+  slug: string,
+  problemId: string,
+  statementVersion: number,
+  format?: "json" | "pdf",
+): string {
+  const base = `${arenaOrigin}/api/icpc/${encodeURIComponent(slug)}/problems/${encodeURIComponent(problemId)}/statement`;
+  const v = encodeURIComponent(String(statementVersion));
+  return format === "json" ? `${base}?format=json&v=${v}` : `${base}?v=${v}`;
 }
 
 export async function fetchIcpcState(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
+  etag?: string | null,
 ): Promise<IcpcStateFetchResult> {
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/state`, {
-      headers: authHeaders(creds.token),
+      headers: authHeaders(creds.token, false, etag),
     });
-    if (res.status === 401 || res.status === 403) return { status: "unauthorized" };
-    if (!res.ok) return { status: "error" };
+    if (res.status === 401 || res.status === 403) return { ok: false, status: "unauthorized" };
+    if (res.status === 304) {
+      return {
+        ok: true,
+        notModified: true,
+        etag: readEtag(res, etag),
+        serverNowMs: parseServerNowMs(res),
+      };
+    }
+    if (!res.ok) return { ok: false, status: "error" };
     const data = (await res.json()) as IcpcContestState;
-    return data.ok ? { status: "ok", state: data } : { status: "error" };
+    return data.ok
+      ? {
+          ok: true,
+          notModified: false,
+          etag: readEtag(res),
+          serverNowMs: parseServerNowMs(res) ?? data.serverNowMs,
+          data,
+        }
+      : { ok: false, status: "error" };
   } catch {
-    return { status: "error" };
+    return { ok: false, status: "error" };
   }
 }
 
@@ -244,10 +505,9 @@ export async function fetchIcpcStatementBlobUrl(
   version: number,
 ): Promise<string | null> {
   try {
-    const res = await fetch(
-      `${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/problems/${encodeURIComponent(problemId)}/statement?v=${version}`,
-      { headers: authHeaders(creds.token) },
-    );
+    const res = await fetch(buildIcpcStatementUrl(arenaOrigin, creds.slug, problemId, version, "pdf"), {
+      headers: authHeaders(creds.token),
+    });
     if (!res.ok) return null;
     const blob = await res.blob();
     return URL.createObjectURL(blob);
@@ -263,10 +523,9 @@ export async function fetchIcpcStatementJson(
   version: number,
 ): Promise<IcpcProblemStatement | null> {
   try {
-    const res = await fetch(
-      `${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/problems/${encodeURIComponent(problemId)}/statement?format=json&v=${version}`,
-      { headers: authHeaders(creds.token) },
-    );
+    const res = await fetch(buildIcpcStatementUrl(arenaOrigin, creds.slug, problemId, version, "json"), {
+      headers: authHeaders(creds.token),
+    });
     if (!res.ok) return null;
     const data = (await res.json()) as { ok?: boolean; statement?: IcpcProblemStatement };
     return data.ok && data.statement ? data.statement : null;
@@ -278,7 +537,13 @@ export async function fetchIcpcStatementJson(
 export async function submitIcpcSolution(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
-  payload: { problemId: string; language: "cpp" | "java" | "python"; code: string; filename?: string },
+  payload: {
+    problemId: string;
+    language: "cpp" | "java" | "python";
+    code: string;
+    filename?: string;
+    allowDuplicate?: boolean;
+  },
 ): Promise<
   | { ok: true; submission: IcpcSubmissionInfo; cooldownSec?: number }
   | { ok: false; error: string; retryAfterSec?: number }
@@ -301,11 +566,20 @@ export async function submitIcpcSolution(
 export async function fetchIcpcClarifications(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
-): Promise<{ ok: true; data: IcpcClarificationItem[]; degraded?: boolean } | { ok: false }> {
+  etag?: string | null,
+): Promise<IcpcClarificationsFetchResult> {
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/clarifications`, {
-      headers: authHeaders(creds.token),
+      headers: authHeaders(creds.token, false, etag),
     });
+    if (res.status === 304) {
+      return {
+        ok: true,
+        notModified: true,
+        etag: readEtag(res, etag),
+        serverNowMs: parseServerNowMs(res),
+      };
+    }
     if (!res.ok) return { ok: false };
     const data = (await res.json()) as {
       ok: boolean;
@@ -313,7 +587,14 @@ export async function fetchIcpcClarifications(
       clarifications?: IcpcClarificationItem[];
     };
     return data.ok
-      ? { ok: true, data: data.clarifications ?? [], degraded: Boolean(data.degraded) }
+      ? {
+          ok: true,
+          notModified: false,
+          etag: readEtag(res),
+          serverNowMs: parseServerNowMs(res),
+          data: data.clarifications ?? [],
+          degraded: Boolean(data.degraded),
+        }
       : { ok: false };
   } catch {
     return { ok: false };
@@ -343,14 +624,31 @@ export async function postIcpcClarification(
 export async function fetchIcpcScoreboard(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
-): Promise<{ ok: true; data: IcpcScoreboardData } | { ok: false }> {
+  etag?: string | null,
+): Promise<IcpcScoreboardFetchResult> {
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/scoreboard`, {
-      headers: authHeaders(creds.token),
+      headers: authHeaders(creds.token, false, etag),
     });
+    if (res.status === 304) {
+      return {
+        ok: true,
+        notModified: true,
+        etag: readEtag(res, etag),
+        serverNowMs: parseServerNowMs(res),
+      };
+    }
     if (!res.ok) return { ok: false };
     const data = (await res.json()) as IcpcScoreboardData;
-    return data.ok ? { ok: true, data } : { ok: false };
+    return data.ok
+      ? {
+          ok: true,
+          notModified: false,
+          etag: readEtag(res),
+          serverNowMs: parseServerNowMs(res),
+          data,
+        }
+      : { ok: false };
   } catch {
     return { ok: false };
   }

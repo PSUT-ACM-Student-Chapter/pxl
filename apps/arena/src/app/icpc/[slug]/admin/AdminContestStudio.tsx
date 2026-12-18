@@ -276,6 +276,11 @@ export function AdminContestStudio({
     !hasExplicitTab && (contest.status === "running" || contest.status === "scheduled") ? "control" : "setup",
   );
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
+  const [prodDeployPaused, setProdDeployPaused] = useState(initialProdDeployPaused);
+  useEffect(() => {
+    const t = setTimeout(() => setProdDeployPaused(initialProdDeployPaused), 0);
+    return () => clearTimeout(t);
+  }, [initialProdDeployPaused]);
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
   const [runnerShareRef, setRunnerShareRef] = useState<string | null>(initialRunnerShareRef);
@@ -1451,6 +1456,7 @@ export function AdminContestStudio({
 
       <AdminLiveBar
         slug={contest.slug}
+        contestStatus={contest.status}
         initialBalloonUnclaimed={balloonSummary.unclaimed}
         initialActiveJudgehosts={domjudge.activeJudgehosts}
         initialTotalJudgehosts={domjudge.totalJudgehosts}
@@ -1461,10 +1467,11 @@ export function AdminContestStudio({
         pushPublicKey={pushPublicKey}
         initialContestLockdown={initialContestLockdown}
         canGlobalManage={canGlobalManage}
-        initialProdDeployPaused={initialProdDeployPaused}
+        initialProdDeployPaused={prodDeployPaused}
         canPauseProdDeploys={canPauseProdDeploys}
         onTelemetry={setLiveTelemetry}
         onJudgeRequestDecided={handleJudgeRequestDecided}
+        onProdDeployPausedChange={setProdDeployPaused}
       />
 
       {/* Resource & Judgehost Pressure Alert Banner */}
@@ -2059,33 +2066,58 @@ export function AdminContestStudio({
 
                 {/* Inline Confirmation Banner for Status Changes */}
                 {pendingStatusChange && activeConfirm && (
-                  <div className={`flex flex-wrap items-center justify-between gap-3 border-2 p-3.5 ${activeConfirm.tone}`}>
-                    <div className="space-y-0.5">
-                      <p className="font-mono text-xs font-bold uppercase text-ink">{activeConfirm.title}</p>
-                      <p className="font-term text-sm text-ink/85">{activeConfirm.body}</p>
+                  <div className={`space-y-3 border-2 p-3.5 ${activeConfirm.tone}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <p className="font-mono text-xs font-bold uppercase text-ink">{activeConfirm.title}</p>
+                        <p className="font-term text-sm text-ink/85">{activeConfirm.body}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => setPendingStatusChange(null)}
+                          className="btn btn-ghost text-xs"
+                        >
+                          CANCEL
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => {
+                            const target = pendingStatusChange.target;
+                            setPendingStatusChange(null);
+                            runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: target }));
+                          }}
+                          className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${STATUS_BTN_ACTIVE[pendingStatusChange.target]}`}
+                        >
+                          {pending ? "UPDATING…" : `CONFIRM ${pendingStatusChange.target.toUpperCase()}`}
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={pending}
-                        onClick={() => setPendingStatusChange(null)}
-                        className="btn btn-ghost text-xs"
+                    {pendingStatusChange.target === "running" && !prodDeployPaused && (
+                      <div
+                        role="alert"
+                        className="border-2 border-amber-600 bg-amber-500/20 px-3 py-2 font-mono text-xs text-amber-950 dark:border-amber-400/80 dark:bg-amber-500/15 dark:text-amber-100"
                       >
-                        CANCEL
-                      </button>
-                      <button
-                        type="button"
-                        disabled={pending}
-                        onClick={() => {
-                          const target = pendingStatusChange.target;
-                          setPendingStatusChange(null);
-                          runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: target }));
-                        }}
-                        className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${STATUS_BTN_ACTIVE[pendingStatusChange.target]}`}
-                      >
-                        {pending ? "UPDATING…" : `CONFIRM ${pendingStatusChange.target.toUpperCase()}`}
-                      </button>
-                    </div>
+                        <p className="font-bold uppercase">
+                          ⚠ PRODUCTION AUTO-DEPLOYS ARE STILL ON (15:00 AMMAN)
+                        </p>
+                        <p className="mt-0.5 font-term text-sm text-amber-950/90 dark:text-amber-100/90">
+                          {canPauseProdDeploys ? (
+                            <>
+                              Daily scheduled 15:00 Amman production auto-deploys are still enabled. Pause deploys using{" "}
+                              <strong>▶ DEPLOYS: AUTO</strong> in the top bar before kickoff to prevent mid-contest restarts.
+                            </>
+                          ) : (
+                            <>
+                              Daily scheduled 15:00 Amman production auto-deploys are still enabled. Ask a site admin to pause
+                              auto-deploys before kickoff to prevent mid-contest restarts.
+                            </>
+                          )}
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2110,6 +2142,26 @@ export function AdminContestStudio({
                           Review these items before switching to <strong>RUNNING</strong> so teams don&apos;t hit broken judging or missing problems:
                         </p>
                       </div>
+                      {!prodDeployPaused && (
+                        <div className="border-2 border-amber-600 bg-amber-500/20 px-3 py-2 font-mono text-xs text-amber-950 dark:border-amber-400/80 dark:bg-amber-500/15 dark:text-amber-100">
+                          <p className="font-bold uppercase">
+                            ⚠ PRODUCTION AUTO-DEPLOYS ARE STILL ON (15:00 AMMAN)
+                          </p>
+                          <p className="mt-0.5 font-term text-sm text-amber-950/90 dark:text-amber-100/90">
+                            {canPauseProdDeploys ? (
+                              <>
+                                Daily scheduled 15:00 Amman production auto-deploys are still enabled. Pause deploys using{" "}
+                                <strong>▶ DEPLOYS: AUTO</strong> in the top bar before kickoff to prevent mid-contest restarts.
+                              </>
+                            ) : (
+                              <>
+                                Daily scheduled 15:00 Amman production auto-deploys are still enabled. Ask a site admin to pause
+                                auto-deploys before kickoff to prevent mid-contest restarts.
+                              </>
+                            )}
+                          </p>
+                        </div>
+                      )}
                       <ul className="space-y-2">
                         {[...flowReport.launchBlockers, ...flowReport.launchWarnings].map((item) => (
                           <li
