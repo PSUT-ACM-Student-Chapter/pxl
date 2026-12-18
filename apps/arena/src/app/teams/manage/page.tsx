@@ -62,6 +62,7 @@ export default async function TeamsManagePage({
     contestLabel: contestLabel || undefined,
     query: query || undefined,
     issue,
+    includeAnalysisDetails: tab === "analysis",
     now,
   });
 
@@ -96,6 +97,8 @@ export default async function TeamsManagePage({
           openTasks: t.openTasks,
           overdueTasks: t.overdueTasks,
           doneTasks: t.doneTasks,
+          topTags: t.topTags,
+          icpcContestTitles: t.icpcContestTitles,
           issues: t.issues,
           readinessScore: t.readinessScore,
         }))
