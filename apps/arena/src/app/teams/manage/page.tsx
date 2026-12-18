@@ -66,12 +66,40 @@ export default async function TeamsManagePage({
   });
 
   const writable = gate.access === "full";
-  const serializedTeams: SerializedManagerTeamRow[] = teams.map((t) => ({
-    ...t,
-    archivedAt: t.archivedAt ? t.archivedAt.toISOString() : null,
-    createdAt: t.createdAt.toISOString(),
-    lastSolveAt: t.lastSolveAt ? t.lastSolveAt.toISOString() : null,
-  }));
+  const serializedTeams: SerializedManagerTeamRow[] =
+    tab === "rosters"
+      ? teams.map((t) => ({
+          ...t,
+          archivedAt: t.archivedAt ? t.archivedAt.toISOString() : null,
+          createdAt: t.createdAt.toISOString(),
+          lastSolveAt: t.lastSolveAt ? t.lastSolveAt.toISOString() : null,
+        }))
+      : [];
+
+  const analysisTeams =
+    tab === "analysis"
+      ? teams.map((t) => ({
+          id: t.id,
+          name: t.name,
+          slug: t.slug,
+          contestLabel: t.contestLabel,
+          maxSize: t.maxSize,
+          memberCount: t.members.length,
+          coaches: t.coaches,
+          avgRating: t.avgRating,
+          combinedRating: t.combinedRating,
+          ratingSpread: t.ratingSpread,
+          ratingDelta30d: t.ratingDelta30d,
+          solves30d: t.solves30d,
+          uniqueSolves30d: t.uniqueSolves30d,
+          hardest30d: t.hardest30d,
+          openTasks: t.openTasks,
+          overdueTasks: t.overdueTasks,
+          doneTasks: t.doneTasks,
+          issues: t.issues,
+          readinessScore: t.readinessScore,
+        }))
+      : [];
 
   const buildQs = (overrides: Record<string, string | undefined>) => {
     const p = new URLSearchParams();
@@ -92,6 +120,7 @@ export default async function TeamsManagePage({
   const baseFilterQs = buildQs({ tab: undefined, issue: undefined });
   const exportQs = new URLSearchParams({
     status,
+    ...(contestLabel ? { label: contestLabel } : {}),
     ...(query ? { q: query } : {}),
   }).toString();
 
@@ -167,8 +196,9 @@ export default async function TeamsManagePage({
           {issue && <input type="hidden" name="issue" value={issue} />}
           <select
             name="status"
+            aria-label="Filter teams by status"
             defaultValue={status}
-            className="field !w-auto text-xs font-mono font-semibold"
+            className="field !w-auto max-w-full text-xs font-mono font-semibold"
           >
             <option value="active">Active only</option>
             <option value="archived">Archived only</option>
@@ -176,8 +206,9 @@ export default async function TeamsManagePage({
           </select>
           <select
             name="label"
+            aria-label="Filter teams by contest label"
             defaultValue={contestLabel}
-            className="field !w-auto text-xs font-mono font-semibold"
+            className="field !w-auto max-w-full text-xs font-mono font-semibold"
           >
             <option value="">All contest labels</option>
             <option value="__none__">No contest label</option>
@@ -190,6 +221,7 @@ export default async function TeamsManagePage({
           <input
             type="search"
             name="q"
+            aria-label="Search teams by name, contest label, or Codeforces team"
             defaultValue={query}
             placeholder="Search team name, contest label, or CF team..."
             className="field min-w-48 flex-1 text-sm"
@@ -239,7 +271,7 @@ export default async function TeamsManagePage({
 
       {tab === "analysis" ? (
         <ManagerAnalysisView
-          teams={serializedTeams}
+          teams={analysisTeams}
           summary={summary}
           baseFilterQs={baseFilterQs}
         />

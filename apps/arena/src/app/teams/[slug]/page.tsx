@@ -81,6 +81,8 @@ export default async function TeamDetailPage({
           windowDays,
           includeCoaching: canSeeCoachingStats,
           now: new Date(nowMs),
+          preloadedCoaches: assignedCoaches.map((c) => ({ id: c.coachId, name: c.name, cfHandle: c.cfHandle })),
+          preloadedActiveIdeRooms: team.ideRooms.length,
         })
       : null;
 
@@ -167,7 +169,7 @@ export default async function TeamDetailPage({
       />
 
       {tab === "analysis" && analysis ? (
-        <TeamAnalysisPanel slug={team.slug} analysis={analysis} />
+        <TeamAnalysisPanel slug={team.slug} analysis={analysis} canOpenCoaching={canOpenCoaching} />
       ) : (
         <>
           {/* Roster */}

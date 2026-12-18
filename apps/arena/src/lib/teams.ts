@@ -17,6 +17,7 @@ import {
   slugifyTeamName,
   sortTeamMembers,
   TEAM_MAX_ACTIVE_ROOMS,
+  TEAM_MAX_CONTEST_LABEL,
   type TeamExportRow,
   type TeamRole,
   type TeamVisibility,
@@ -583,15 +584,22 @@ export async function getTeamByJoinCode(rawCode: string) {
 /** Manager view & CSV export dataset (includes private/archived teams & full member details). */
 export async function listTeamsForManager(opts?: {
   status?: "active" | "archived" | "all";
+  contestLabel?: string;
   query?: string;
   limit?: number;
 }): Promise<TeamExportRow[]> {
   const status = opts?.status ?? "active";
+  const contestLabel = opts?.contestLabel?.trim();
   const q = opts?.query?.trim();
   const limit = Math.min(Math.max(opts?.limit ?? 500, 1), 2000);
   const conds = [];
   if (status === "active") conds.push(isNull(teams.archivedAt));
   if (status === "archived") conds.push(isNotNull(teams.archivedAt));
+  if (contestLabel === "__none__") {
+    conds.push(or(isNull(teams.contestLabel), eq(teams.contestLabel, ""))!);
+  } else if (contestLabel) {
+    conds.push(eq(teams.contestLabel, contestLabel));
+  }
   if (q) {
     const pattern = `%${escapeLike(q)}%`;
     conds.push(or(ilike(teams.name, pattern), ilike(teams.contestLabel, pattern), ilike(teams.cfTeamName, pattern))!);
@@ -825,17 +833,24 @@ export async function setTeamArchived(
   return { ok: archived ? "Team archived." : "Team restored.", slug: check.team.slug };
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function normalizeContestLabel(raw: string | null | undefined): { ok: true; value: string | null } | { ok: false; error: string } {
   const trimmed = (raw ?? "").trim().replace(/\s+/g, " ");
   if (!trimmed) return { ok: true, value: null };
-  if (trimmed.length > 48) return { ok: false, error: "Contest label must be 48 characters or fewer." };
+  if (trimmed.length > TEAM_MAX_CONTEST_LABEL) {
+    return { ok: false, error: `Contest label must be ${TEAM_MAX_CONTEST_LABEL} characters or fewer.` };
+  }
   return { ok: true, value: trimmed };
 }
 
-function sanitizeTeamIds(rawIds: string[]): string[] {
-  return [...new Set(rawIds.map((id) => id.trim()).filter((id) => UUID_RE.test(id)))].slice(0, 200);
+const MAX_BULK_TEAMS = 500;
+
+function parseBulkTeamIds(rawIds: string[]): { ok: true; ids: string[] } | { ok: false; error: string } {
+  const ids = [...new Set(rawIds.map((id) => id.trim()).filter((id) => isUuid(id)))];
+  if (ids.length === 0) return { ok: false, error: "Select at least one team first." };
+  if (ids.length > MAX_BULK_TEAMS) {
+    return { ok: false, error: `Select at most ${MAX_BULK_TEAMS} teams per bulk action.` };
+  }
+  return { ok: true, ids };
 }
 
 /** Manager-only inline update of a team's contest label. */
@@ -845,7 +860,7 @@ export async function setTeamContestLabel(
   rawLabel: string | null | undefined,
 ): Promise<TeamActionResult<{ slug: string }>> {
   if (!(await canManageTeams(user))) return { error: "Only team managers can edit contest labels here." };
-  if (!UUID_RE.test(teamId)) return { error: "Invalid team ID." };
+  if (!isUuid(teamId)) return { error: "Invalid team ID." };
   const parsed = normalizeContestLabel(rawLabel);
   if (!parsed.ok) return { error: parsed.error };
 
@@ -869,13 +884,13 @@ export async function bulkSetTeamsArchived(
   archived: boolean,
 ): Promise<TeamActionResult<{ count: number; slugs: string[] }>> {
   if (!(await canManageTeams(user))) return { error: "Only team managers can run bulk actions." };
-  const ids = sanitizeTeamIds(rawIds);
-  if (ids.length === 0) return { error: "Select at least one team first." };
+  const parsedIds = parseBulkTeamIds(rawIds);
+  if (!parsedIds.ok) return { error: parsedIds.error };
 
   const updated = await db
     .update(teams)
     .set({ archivedAt: archived ? new Date() : null, updatedAt: new Date() })
-    .where(inArray(teams.id, ids))
+    .where(inArray(teams.id, parsedIds.ids))
     .returning({ slug: teams.slug });
 
   return {
@@ -892,15 +907,15 @@ export async function bulkSetTeamsContestLabel(
   rawLabel: string | null | undefined,
 ): Promise<TeamActionResult<{ count: number; slugs: string[] }>> {
   if (!(await canManageTeams(user))) return { error: "Only team managers can run bulk actions." };
-  const ids = sanitizeTeamIds(rawIds);
-  if (ids.length === 0) return { error: "Select at least one team first." };
+  const parsedIds = parseBulkTeamIds(rawIds);
+  if (!parsedIds.ok) return { error: parsedIds.error };
   const parsed = normalizeContestLabel(rawLabel);
   if (!parsed.ok) return { error: parsed.error };
 
   const updated = await db
     .update(teams)
     .set({ contestLabel: parsed.value, updatedAt: new Date() })
-    .where(inArray(teams.id, ids))
+    .where(inArray(teams.id, parsedIds.ids))
     .returning({ slug: teams.slug });
 
   return {

@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useState } from "react";
+import { useState, useTransition } from "react";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import {
   managerBulkArchiveAction,
   managerBulkContestLabelAction,
   managerSetContestLabelAction,
-  setTeamArchivedAction,
+  managerSetTeamArchivedAction,
+  type ActionState,
 } from "../../actions";
 import type { SerializedManagerTeamRow } from "./ManagerAnalysisView";
 
@@ -23,18 +25,24 @@ const ISSUE_LABELS: Record<string, { label: string; cls: string }> = {
 function InlineContestLabelEditor({
   teamId,
   currentLabel,
+  onFeedback,
 }: {
   teamId: string;
   currentLabel: string | null;
+  onFeedback: (state: ActionState) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [state, action, pending] = useActionState(managerSetContestLabelAction, undefined);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
 
   if (!open) {
     return (
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setError(null);
+          setOpen(true);
+        }}
         className="chip !px-2 !py-0.5 !text-[10px]"
         title="Edit contest label"
       >
@@ -45,9 +53,17 @@ function InlineContestLabelEditor({
 
   return (
     <form
-      action={async (fd) => {
-        await action(fd);
-        setOpen(false);
+      action={(fd) => {
+        startTransition(async () => {
+          const res = await managerSetContestLabelAction(undefined, fd);
+          if (res?.error) {
+            setError(res.error);
+          } else {
+            setError(null);
+            setOpen(false);
+            onFeedback(res);
+          }
+        });
       }}
       className="flex flex-wrap items-center gap-1.5"
     >
@@ -55,6 +71,7 @@ function InlineContestLabelEditor({
       <input
         type="text"
         name="contestLabel"
+        aria-label="Edit team contest label"
         defaultValue={currentLabel ?? ""}
         list="manager-contest-labels"
         maxLength={48}
@@ -64,10 +81,60 @@ function InlineContestLabelEditor({
       <button type="submit" disabled={pending} className="btn !px-2.5 !py-1 !text-[9px]">
         {pending ? "..." : "SAVE"}
       </button>
-      <button type="button" onClick={() => setOpen(false)} className="chip !px-2 !py-0.5 !text-[10px]">
+      <button
+        type="button"
+        onClick={() => {
+          setError(null);
+          setOpen(false);
+        }}
+        className="chip !px-2 !py-0.5 !text-[10px]"
+      >
         Cancel
       </button>
-      {state?.error && <span className="text-xs font-semibold text-signal">{state.error}</span>}
+      {error && <span className="text-xs font-semibold text-signal">{error}</span>}
+    </form>
+  );
+}
+
+function RowArchiveControl({
+  teamId,
+  teamName,
+  archived,
+  onFeedback,
+}: {
+  teamId: string;
+  teamName: string;
+  archived: boolean;
+  onFeedback: (state: ActionState) => void;
+}) {
+  const [pending, startTransition] = useTransition();
+
+  return (
+    <form
+      action={(fd) => {
+        startTransition(async () => {
+          const res = await managerSetTeamArchivedAction(undefined, fd);
+          onFeedback(res);
+        });
+      }}
+    >
+      <input type="hidden" name="teamId" value={teamId} />
+      <input type="hidden" name="archived" value={archived ? "false" : "true"} />
+      {archived ? (
+        <button type="submit" disabled={pending} className="chip !px-2 !py-0.5 !text-[10px]">
+          {pending ? "..." : "Restore"}
+        </button>
+      ) : (
+        <ConfirmButton
+          title="ARCHIVE TEAM"
+          message={`Archive "${teamName}"? It will stop accepting new members and IDE rooms until restored.`}
+          confirmLabel="ARCHIVE TEAM"
+          danger
+          className="chip chip-danger !px-2 !py-0.5 !text-[10px]"
+        >
+          {pending ? "..." : "Archive"}
+        </ConfirmButton>
+      )}
     </form>
   );
 }
@@ -83,11 +150,12 @@ export function ManagerRostersClient({
 }) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkLabel, setBulkLabel] = useState("");
-  const [archiveState, archiveAction, archivePending] = useActionState(managerBulkArchiveAction, undefined);
-  const [labelState, labelAction, labelPending] = useActionState(managerBulkContestLabelAction, undefined);
+  const [feedback, setFeedback] = useState<ActionState>(undefined);
+  const [bulkPending, startBulkTransition] = useTransition();
 
   const visibleIdSet = new Set(teams.map((t) => t.id));
   const activeSelected = selectedIds.filter((id) => visibleIdSet.has(id));
+  const activeSelectedSet = new Set(activeSelected);
   const allSelected = teams.length > 0 && activeSelected.length === teams.length;
 
   function toggleOne(id: string) {
@@ -102,8 +170,8 @@ export function ManagerRostersClient({
     }
   }
 
-  const feedback = labelState?.error ?? archiveState?.error ?? labelState?.ok ?? archiveState?.ok;
-  const isError = Boolean(labelState?.error ?? archiveState?.error);
+  const feedbackText = feedback?.error ?? feedback?.ok;
+  const isError = Boolean(feedback?.error);
 
   return (
     <div className="space-y-4">
@@ -135,9 +203,12 @@ export function ManagerRostersClient({
               <div className="flex flex-wrap items-center gap-2">
                 {/* Bulk contest label */}
                 <form
-                  action={async (fd) => {
-                    await labelAction(fd);
-                    setSelectedIds([]);
+                  action={(fd) => {
+                    startBulkTransition(async () => {
+                      const res = await managerBulkContestLabelAction(undefined, fd);
+                      setFeedback(res);
+                      if (res?.ok) setSelectedIds([]);
+                    });
                   }}
                   className="flex flex-wrap items-center gap-1.5"
                 >
@@ -147,6 +218,7 @@ export function ManagerRostersClient({
                   <input
                     type="text"
                     name="contestLabel"
+                    aria-label="Bulk contest label for selected teams"
                     value={bulkLabel}
                     onChange={(e) => setBulkLabel(e.target.value)}
                     list="manager-contest-labels"
@@ -156,46 +228,54 @@ export function ManagerRostersClient({
                   />
                   <button
                     type="submit"
-                    disabled={labelPending}
+                    disabled={bulkPending}
                     className="btn !px-3 !py-1.5 !text-[9px]"
                   >
-                    {labelPending ? "..." : bulkLabel.trim() ? "SET LABEL" : "CLEAR LABEL"}
+                    {bulkPending ? "..." : bulkLabel.trim() ? "SET LABEL" : "CLEAR LABEL"}
                   </button>
                 </form>
 
-                {/* Bulk archive */}
+                {/* Bulk archive (with confirmation) */}
                 <form
-                  action={async (fd) => {
-                    await archiveAction(fd);
-                    setSelectedIds([]);
+                  action={(fd) => {
+                    startBulkTransition(async () => {
+                      const res = await managerBulkArchiveAction(undefined, fd);
+                      setFeedback(res);
+                      if (res?.ok) setSelectedIds([]);
+                    });
                   }}
                 >
                   {activeSelected.map((id) => (
                     <input key={id} type="hidden" name="teamId" value={id} />
                   ))}
                   <input type="hidden" name="archived" value="true" />
-                  <button
-                    type="submit"
-                    disabled={archivePending}
-                    className="chip !border-signal !text-signal"
+                  <ConfirmButton
+                    title="BULK ARCHIVE TEAMS"
+                    message={`Archive ${activeSelected.length} selected team${activeSelected.length === 1 ? "" : "s"}? They will stop accepting new members and IDE rooms until restored.`}
+                    confirmLabel={`ARCHIVE ${activeSelected.length}`}
+                    danger
+                    className="chip chip-danger"
                   >
-                    Archive ({activeSelected.length})
-                  </button>
+                    {bulkPending ? "..." : `Archive (${activeSelected.length})`}
+                  </ConfirmButton>
                 </form>
 
                 {/* Bulk restore */}
                 <form
-                  action={async (fd) => {
-                    await archiveAction(fd);
-                    setSelectedIds([]);
+                  action={(fd) => {
+                    startBulkTransition(async () => {
+                      const res = await managerBulkArchiveAction(undefined, fd);
+                      setFeedback(res);
+                      if (res?.ok) setSelectedIds([]);
+                    });
                   }}
                 >
                   {activeSelected.map((id) => (
                     <input key={id} type="hidden" name="teamId" value={id} />
                   ))}
                   <input type="hidden" name="archived" value="false" />
-                  <button type="submit" disabled={archivePending} className="chip">
-                    Restore ({activeSelected.length})
+                  <button type="submit" disabled={bulkPending} className="chip">
+                    {bulkPending ? "..." : `Restore (${activeSelected.length})`}
                   </button>
                 </form>
 
@@ -210,9 +290,9 @@ export function ManagerRostersClient({
             )}
           </div>
 
-          {feedback && (
+          {feedbackText && (
             <p className={`mt-2 text-xs font-semibold ${isError ? "text-signal" : "text-acm-dark"}`}>
-              {feedback}
+              {feedbackText}
             </p>
           )}
         </div>
@@ -223,7 +303,7 @@ export function ManagerRostersClient({
       ) : (
         <div className="space-y-4">
           {teams.map((team) => {
-            const isSelected = activeSelected.includes(team.id);
+            const isSelected = activeSelectedSet.has(team.id);
             return (
               <div
                 key={team.id}
@@ -296,14 +376,14 @@ export function ManagerRostersClient({
                         <InlineContestLabelEditor
                           teamId={team.id}
                           currentLabel={team.contestLabel}
+                          onFeedback={setFeedback}
                         />
-                        <form action={setTeamArchivedAction}>
-                          <input type="hidden" name="teamId" value={team.id} />
-                          <input type="hidden" name="archived" value={team.archivedAt ? "false" : "true"} />
-                          <button type="submit" className="chip !px-2 !py-0.5 !text-[10px]">
-                            {team.archivedAt ? "Restore" : "Archive"}
-                          </button>
-                        </form>
+                        <RowArchiveControl
+                          teamId={team.id}
+                          teamName={team.name}
+                          archived={Boolean(team.archivedAt)}
+                          onFeedback={setFeedback}
+                        />
                       </>
                     )}
                   </div>

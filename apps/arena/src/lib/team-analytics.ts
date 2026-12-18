@@ -14,6 +14,7 @@ import {
 } from "@/db/schema";
 import { extractStudentIdFromEmail } from "@/lib/form-schema";
 import { dayKey } from "@/lib/scoring";
+import { escapeLike, sortTeamMembers } from "@/lib/team-rules";
 
 // ---------------------------------------------------------------------------
 // Constants & Shared Types
@@ -165,7 +166,6 @@ export type ManagerTeamRow = {
   openTasks: number;
   overdueTasks: number;
   doneTasks: number;
-  activeIdeRooms: number;
   issues: TeamIssueKey[];
   readinessScore: number;
 };
@@ -687,9 +687,12 @@ export function computeManagerSummary(
     if (t.visibility === "private") privateCount += 1;
     else publicCount += 1;
 
-    if (t.coaches.length > 0) coachedCount += 1;
-    else uncoachedCount += 1;
-    if (t.overdueTasks > 0) overdueTeamCount += 1;
+    if (t.coaches.length > 0) {
+      coachedCount += 1;
+      if (t.overdueTasks > 0) overdueTeamCount += 1;
+    } else {
+      uncoachedCount += 1;
+    }
 
     for (const issue of t.issues) {
       issueCounts[issue] += 1;
@@ -763,16 +766,7 @@ export function computeManagerSummary(
 // Database Loaders
 // ---------------------------------------------------------------------------
 
-function escapeLike(s: string): string {
-  return s.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
-}
-
-function sortMembers<T extends { role: "captain" | "member"; name: string }>(list: T[]): T[] {
-  return [...list].sort((a, b) => {
-    if (a.role !== b.role) return a.role === "captain" ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-}
+const MAX_SINGLE_TEAM_SOLVES = 5000;
 
 /** Loads complete Per-Team Analysis for `/teams/[slug]`. */
 export async function getSingleTeamAnalysis(
@@ -781,13 +775,15 @@ export async function getSingleTeamAnalysis(
     windowDays?: 30 | 90 | 0;
     includeCoaching: boolean;
     now: Date;
+    preloadedCoaches?: { id: string; name: string; cfHandle: string | null }[];
+    preloadedActiveIdeRooms?: number;
   },
 ): Promise<SingleTeamAnalysis> {
   const windowDays = opts.windowDays ?? 30;
-  const { includeCoaching, now } = opts;
+  const { includeCoaching, now, preloadedCoaches, preloadedActiveIdeRooms } = opts;
   const cutoff90 = new Date(now.getTime() - 90 * 86_400_000);
 
-  const [memberRows, externalRows] = await Promise.all([
+  const [memberRows, externalRows, coachingSnapshot] = await Promise.all([
     db
       .select({
         userId: teamMembers.userId,
@@ -809,6 +805,9 @@ export async function getSingleTeamAnalysis(
       })
       .from(teamExternalMembers)
       .where(eq(teamExternalMembers.teamId, teamId)),
+    includeCoaching
+      ? loadTeamCoachingSnapshot(teamId, now, preloadedCoaches, preloadedActiveIdeRooms)
+      : Promise.resolve(null),
   ]);
 
   const userIds = memberRows.map((m) => m.userId);
@@ -820,7 +819,7 @@ export async function getSingleTeamAnalysis(
         )
       : inArray(solves.userId, userIds);
 
-  const [solveRows, ratingRows, coachingSnapshot] = await Promise.all([
+  const [solveRows, ratingRows] = await Promise.all([
     userIds.length > 0
       ? db
           .select({
@@ -832,6 +831,8 @@ export async function getSingleTeamAnalysis(
           })
           .from(solves)
           .where(solveCond)
+          .orderBy(desc(solves.solvedAt))
+          .limit(MAX_SINGLE_TEAM_SOLVES)
       : Promise.resolve([]),
     userIds.length > 0
       ? db
@@ -844,10 +845,9 @@ export async function getSingleTeamAnalysis(
           .from(ratingChanges)
           .where(and(inArray(ratingChanges.userId, userIds), gte(ratingChanges.at, cutoff90)))
       : Promise.resolve([]),
-    includeCoaching ? loadTeamCoachingSnapshot(teamId, now) : Promise.resolve(null),
   ]);
 
-  const members: PureTeamMemberInput[] = sortMembers([
+  const members: PureTeamMemberInput[] = sortTeamMembers([
     ...memberRows.map((m) => ({
       userId: m.userId,
       name: m.name,
@@ -880,17 +880,24 @@ export async function getSingleTeamAnalysis(
   });
 }
 
-async function loadTeamCoachingSnapshot(teamId: string, now: Date): Promise<TeamCoachingSnapshot> {
-  const [coachRows, assignmentRows, goalRows, roomRows] = await Promise.all([
-    db
-      .select({
-        id: users.id,
-        name: users.name,
-        cfHandle: users.cfHandle,
-      })
-      .from(teamCoaches)
-      .innerJoin(users, eq(users.id, teamCoaches.coachId))
-      .where(and(eq(teamCoaches.teamId, teamId), isNull(teamCoaches.endedAt))),
+async function loadTeamCoachingSnapshot(
+  teamId: string,
+  now: Date,
+  preloadedCoaches?: { id: string; name: string; cfHandle: string | null }[],
+  preloadedActiveIdeRooms?: number,
+): Promise<TeamCoachingSnapshot> {
+  const [coachRows, assignmentRows, goalRows, activeIdeRooms] = await Promise.all([
+    preloadedCoaches !== undefined
+      ? Promise.resolve(preloadedCoaches)
+      : db
+          .select({
+            id: users.id,
+            name: users.name,
+            cfHandle: users.cfHandle,
+          })
+          .from(teamCoaches)
+          .innerJoin(users, eq(users.id, teamCoaches.coachId))
+          .where(and(eq(teamCoaches.teamId, teamId), isNull(teamCoaches.endedAt))),
     db
       .select({
         id: teamCoachAssignments.id,
@@ -906,10 +913,13 @@ async function loadTeamCoachingSnapshot(teamId: string, now: Date): Promise<Team
       })
       .from(teamCoachGoals)
       .where(and(eq(teamCoachGoals.teamId, teamId), isNull(teamCoachGoals.deletedAt))),
-    db
-      .select({ id: teamIdeRooms.id })
-      .from(teamIdeRooms)
-      .where(and(eq(teamIdeRooms.teamId, teamId), isNull(teamIdeRooms.archivedAt))),
+    preloadedActiveIdeRooms !== undefined
+      ? Promise.resolve(preloadedActiveIdeRooms)
+      : db
+          .select({ id: teamIdeRooms.id })
+          .from(teamIdeRooms)
+          .where(and(eq(teamIdeRooms.teamId, teamId), isNull(teamIdeRooms.archivedAt)))
+          .then((r) => r.length),
   ]);
 
   let doneTasks = 0;
@@ -936,7 +946,7 @@ async function loadTeamCoachingSnapshot(teamId: string, now: Date): Promise<Team
     completionPct: totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : null,
     doneGoals,
     totalGoals: goalRows.length,
-    activeIdeRooms: roomRows.length,
+    activeIdeRooms,
   };
 }
 
@@ -974,6 +984,15 @@ export async function getTeamsManagerDataset(opts: {
     conds.push(or(ilike(teams.name, pattern), ilike(teams.contestLabel, pattern), ilike(teams.cfTeamName, pattern))!);
   }
 
+  // Only fetch memberships for users who belong to 2+ active teams (avoids scanning single-team members).
+  const multiTeamUserSubq = db
+    .select({ userId: teamMembers.userId })
+    .from(teamMembers)
+    .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+    .where(isNull(teams.archivedAt))
+    .groupBy(teamMembers.userId)
+    .having(sql`count(distinct ${teamMembers.teamId}) > 1`);
+
   const [teamRows, labelRows, activeMembershipRows] = await Promise.all([
     db
       .select({
@@ -992,7 +1011,7 @@ export async function getTeamsManagerDataset(opts: {
       .orderBy(sql`${teams.archivedAt} is not null`, desc(teams.createdAt))
       .limit(limit),
     db
-      .selectDistinct({ contestLabel: teams.contestLabel })
+      .selectDistinct({ contestLabel: sql<string>`btrim(${teams.contestLabel})` })
       .from(teams)
       .where(and(isNotNull(teams.contestLabel), sql`btrim(${teams.contestLabel}) <> ''`)),
     db
@@ -1009,19 +1028,27 @@ export async function getTeamsManagerDataset(opts: {
       .from(teamMembers)
       .innerJoin(teams, eq(teams.id, teamMembers.teamId))
       .innerJoin(users, eq(users.id, teamMembers.userId))
-      .where(isNull(teams.archivedAt)),
+      .where(and(isNull(teams.archivedAt), inArray(teamMembers.userId, multiTeamUserSubq)))
+      .limit(2000),
   ]);
 
-  const contestLabels = labelRows
-    .map((r) => r.contestLabel?.trim() ?? "")
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b));
+  const contestLabels = [...new Set(labelRows.map((r) => r.contestLabel?.trim() ?? "").filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b),
+  );
 
   const allConflicts = detectMultiTeamConflicts(activeMembershipRows);
   const conflictUserIds = new Set(allConflicts.map((c) => c.userId));
-  const sameContestConflictUserIds = new Set(
-    allConflicts.filter((c) => c.sameContestConflict).map((c) => c.userId),
-  );
+  const sameContestConflictTeamIds = new Set<string>();
+  for (const c of allConflicts) {
+    if (!c.sameContestConflict) continue;
+    const conflictLabelsLower = new Set(c.conflictingLabels.map((l) => l.toLowerCase()));
+    for (const t of c.teams) {
+      const norm = t.contestLabel?.trim().toLowerCase();
+      if (norm && conflictLabelsLower.has(norm)) {
+        sameContestConflictTeamIds.add(t.id);
+      }
+    }
+  }
 
   if (teamRows.length === 0) {
     return {
@@ -1037,7 +1064,7 @@ export async function getTeamsManagerDataset(opts: {
   const cutoff30Iso = new Date(now.getTime() - 30 * 86_400_000).toISOString();
   const nowIso = now.toISOString();
 
-  const [memberRows, externalRows, coachRows, taskRows, roomRows, uniqueSolveRows] = await Promise.all([
+  const [memberRows, externalRows, coachRows, taskRows, uniqueSolveRows] = await Promise.all([
     db
       .select({
         teamId: teamMembers.teamId,
@@ -1086,14 +1113,6 @@ export async function getTeamsManagerDataset(opts: {
       .from(teamCoachAssignments)
       .where(and(inArray(teamCoachAssignments.teamId, teamIds), isNull(teamCoachAssignments.removedAt)))
       .groupBy(teamCoachAssignments.teamId),
-    db
-      .select({
-        teamId: teamIdeRooms.teamId,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(teamIdeRooms)
-      .where(and(inArray(teamIdeRooms.teamId, teamIds), isNull(teamIdeRooms.archivedAt)))
-      .groupBy(teamIdeRooms.teamId),
     db
       .select({
         teamId: teamMembers.teamId,
@@ -1183,16 +1202,14 @@ export async function getTeamsManagerDataset(opts: {
   }
 
   const tasksByTeam = new Map(taskRows.map((r) => [r.teamId, r]));
-  const roomsByTeam = new Map(roomRows.map((r) => [r.teamId, r.count]));
   const uniqueSolvesByTeam = new Map(uniqueSolveRows.map((r) => [r.teamId, r.uniqueSolves30d]));
   const solveAggByUser = new Map(userSolveAggs.map((r) => [r.userId, r]));
   const deltaByUser = new Map(userDeltaAggs.map((r) => [r.userId, r.delta30d]));
 
   const enriched: ManagerTeamRow[] = teamRows.map((t) => {
-    const members = sortMembers(membersByTeam.get(t.id) ?? []);
+    const members = sortTeamMembers(membersByTeam.get(t.id) ?? []);
     const coaches = coachesByTeam.get(t.id) ?? [];
     const task = tasksByTeam.get(t.id);
-    const activeIdeRooms = roomsByTeam.get(t.id) ?? 0;
     const uniqueSolves30d = uniqueSolvesByTeam.get(t.id) ?? 0;
 
     const ratings = members
@@ -1211,12 +1228,10 @@ export async function getTeamsManagerDataset(opts: {
     let deltaSum = 0;
     let hasDelta = false;
     let hasConflictMember = false;
-    let hasSameContestConflict = false;
 
     for (const m of members) {
       if (!m.userId || m.isExternal) continue;
       if (conflictUserIds.has(m.userId)) hasConflictMember = true;
-      if (sameContestConflictUserIds.has(m.userId)) hasSameContestConflict = true;
 
       const sAgg = solveAggByUser.get(m.userId);
       if (sAgg) {
@@ -1262,7 +1277,7 @@ export async function getTeamsManagerDataset(opts: {
       hasCoach: coaches.length > 0,
       overdueCoaching,
       inactive14d,
-      multiTeamConflict: !t.archivedAt && hasSameContestConflict,
+      multiTeamConflict: !t.archivedAt && sameContestConflictTeamIds.has(t.id),
     });
 
     return {
@@ -1291,7 +1306,6 @@ export async function getTeamsManagerDataset(opts: {
       openTasks: task?.openCount ?? 0,
       overdueTasks,
       doneTasks: task?.doneCount ?? 0,
-      activeIdeRooms,
       issues,
       readinessScore,
     };

@@ -66,6 +66,11 @@ export function escapeLike(raw: string): string {
   return raw.replace(/[\\%_]/g, "\\$&");
 }
 
+export function formatRatingDelta(delta: number | null): string {
+  if (delta === null) return "—";
+  return delta > 0 ? `+${delta}` : String(delta);
+}
+
 /** Parse and validate team creation / edit fields. */
 export function parseTeamInput(raw: {
   name?: string | null;

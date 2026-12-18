@@ -3,14 +3,9 @@ import { DonutChart } from "@/components/AnalyticsVisuals";
 import { dayMonthFmt } from "@/components/format";
 import { Window } from "@/components/Window";
 import type { SingleTeamAnalysis } from "@/lib/team-analytics";
+import { formatRatingDelta } from "@/lib/team-rules";
 
 const BUCKET_COLORS = ["#16a34a", "#0891b2", "#2563eb", "#7c3aed", "#64748b"];
-
-function formatDelta(d: number | null): string {
-  if (d === null) return "—";
-  if (d > 0) return `+${d}`;
-  return String(d);
-}
 
 function balanceTone(label: SingleTeamAnalysis["strength"]["balanceLabel"]): string {
   if (label === "Balanced") return "bg-phosphor text-console";
@@ -22,9 +17,11 @@ function balanceTone(label: SingleTeamAnalysis["strength"]["balanceLabel"]): str
 export function TeamAnalysisPanel({
   slug,
   analysis,
+  canOpenCoaching,
 }: {
   slug: string;
   analysis: SingleTeamAnalysis;
+  canOpenCoaching: boolean;
 }) {
   const windowLabel =
     analysis.windowDays === 0 ? "All time" : `Last ${analysis.windowDays} days`;
@@ -113,10 +110,10 @@ export function TeamAnalysisPanel({
                     : "text-title"
             }`}
           >
-            {formatDelta(analysis.strength.ratingDelta30d)}
+            {formatRatingDelta(analysis.strength.ratingDelta30d)}
           </p>
           <p className="mt-1 text-xs text-ink/70">
-            30d net Δ · 90d net Δ: {formatDelta(analysis.strength.ratingDelta90d)}
+            30d net Δ · 90d net Δ: {formatRatingDelta(analysis.strength.ratingDelta90d)}
           </p>
         </div>
 
@@ -135,7 +132,7 @@ export function TeamAnalysisPanel({
       {analysis.coaching && (
         <Window title="COACHING & PRACTICE READINESS">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="grid flex-1 gap-3 sm:grid-cols-4">
+            <div className="grid min-w-0 flex-1 grid-cols-2 gap-3 lg:grid-cols-4">
               <div className="border-2 border-line bg-panel/60 p-3">
                 <p className="font-pixel text-[7px] text-ink/70">ASSIGNED COACHES</p>
                 <p className="mt-1 text-sm font-semibold text-title">
@@ -173,9 +170,11 @@ export function TeamAnalysisPanel({
                 <p className="text-[11px] text-ink/70">shared workspaces</p>
               </div>
             </div>
-            <Link href={`/coach/teams/${slug}`} className="btn !px-3.5 !py-2 !text-[10px]">
-              OPEN COACHING ▶
-            </Link>
+            {canOpenCoaching && (
+              <Link href={`/coach/teams/${slug}`} className="btn !px-3.5 !py-2 !text-[10px]">
+                OPEN COACHING ▶
+              </Link>
+            )}
           </div>
         </Window>
       )}
@@ -249,7 +248,7 @@ export function TeamAnalysisPanel({
                 <span
                   key={w.tag}
                   className={`border border-line px-2 py-0.5 font-mono text-[11px] ${
-                    w.uniqueSolves === 0 ? "bg-amber/40 text-title" : "bg-panel text-ink"
+                    w.uniqueSolves === 0 ? "bg-amber text-console" : "bg-panel text-ink"
                   }`}
                 >
                   {w.tag}: <strong>{w.uniqueSolves}</strong>
@@ -325,7 +324,7 @@ export function TeamAnalysisPanel({
                             : "text-ink/70"
                     }`}
                   >
-                    {formatDelta(m.ratingDelta30d)}
+                    {formatRatingDelta(m.ratingDelta30d)}
                   </td>
                   <td className="py-2 pr-3 font-mono font-semibold text-title">{m.solvesInWindow}</td>
                   <td className="py-2 pr-3 font-mono whitespace-nowrap">

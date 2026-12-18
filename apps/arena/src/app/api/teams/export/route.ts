@@ -21,8 +21,9 @@ export async function GET(request: Request) {
   const statusParam = url.searchParams.get("status");
   const status = statusParam === "archived" || statusParam === "all" ? statusParam : "active";
   const query = url.searchParams.get("q")?.trim() || undefined;
+  const contestLabel = url.searchParams.get("label")?.trim() || undefined;
 
-  const rows = await listTeamsForManager({ status, query });
+  const rows = await listTeamsForManager({ status, contestLabel, query });
   const csv = format === "members" ? buildTeamsCsvByMember(rows) : buildTeamsCsvByTeam(rows);
   const stamp = new Date().toISOString().slice(0, 10);
   const filename = `pxl-arena-teams-${format}-${status}-${stamp}.csv`;

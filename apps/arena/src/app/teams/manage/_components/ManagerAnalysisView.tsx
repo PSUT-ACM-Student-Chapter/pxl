@@ -5,11 +5,34 @@ import { useMemo, useState } from "react";
 import { DonutChart } from "@/components/AnalyticsVisuals";
 import { Window } from "@/components/Window";
 import type { ManagerAnalyticsSummary, ManagerTeamRow, TeamIssueKey } from "@/lib/team-analytics";
+import { formatRatingDelta } from "@/lib/team-rules";
 
 export type SerializedManagerTeamRow = Omit<ManagerTeamRow, "archivedAt" | "createdAt" | "lastSolveAt"> & {
   archivedAt: string | null;
   createdAt: string;
   lastSolveAt: string | null;
+};
+
+export type SerializedManagerAnalysisRow = {
+  id: string;
+  name: string;
+  slug: string;
+  contestLabel: string | null;
+  maxSize: number;
+  memberCount: number;
+  coaches: { id: string; name: string; cfHandle: string | null }[];
+  avgRating: number | null;
+  combinedRating: number | null;
+  ratingSpread: number | null;
+  ratingDelta30d: number | null;
+  solves30d: number;
+  uniqueSolves30d: number;
+  hardest30d: number | null;
+  openTasks: number;
+  overdueTasks: number;
+  doneTasks: number;
+  issues: TeamIssueKey[];
+  readinessScore: number;
 };
 
 type SortKey =
@@ -39,18 +62,12 @@ function readinessBadgeClass(score: number): string {
   return "bg-signal text-white";
 }
 
-function formatDelta(d: number | null): string {
-  if (d === null) return "—";
-  if (d > 0) return `+${d}`;
-  return String(d);
-}
-
 export function ManagerAnalysisView({
   teams,
   summary,
   baseFilterQs,
 }: {
-  teams: SerializedManagerTeamRow[];
+  teams: SerializedManagerAnalysisRow[];
   summary: ManagerAnalyticsSummary;
   baseFilterQs: string;
 }) {
@@ -109,11 +126,16 @@ export function ManagerAnalysisView({
     color: ["#7c3aed", "#2563eb", "#0891b2", "#16a34a", "#64748b"][i] ?? PALETTE[i % PALETTE.length],
   }));
 
-  const contestSlices = summary.byContestLabel.slice(0, 7).map((s, i) => ({
-    label: s.label,
-    value: s.count,
-    color: PALETTE[i % PALETTE.length],
-  }));
+  const topContestLabels = summary.byContestLabel.slice(0, 7);
+  const otherContestCount = summary.byContestLabel.slice(7).reduce((sum, s) => sum + s.count, 0);
+  const contestSlices = [
+    ...topContestLabels.map((s, i) => ({
+      label: s.label,
+      value: s.count,
+      color: PALETTE[i % PALETTE.length],
+    })),
+    ...(otherContestCount > 0 ? [{ label: "Other", value: otherContestCount, color: "#64748b" }] : []),
+  ];
 
   const coachingSlices = [
     { label: "Coached (on track)", value: Math.max(0, summary.byCoaching.coached - summary.byCoaching.overdue), color: "#16a34a" },
@@ -206,7 +228,7 @@ export function ManagerAnalysisView({
         title={`MULTI-TEAM & DUPLICATE MEMBER DETECTOR (${summary.conflicts.length})`}
         barProps={
           summary.conflicts.some((c) => c.sameContestConflict)
-            ? { className: "bg-signal text-white" }
+            ? { className: "bg-signal !text-white" }
             : undefined
         }
       >
@@ -311,61 +333,63 @@ export function ManagerAnalysisView({
       </div>
 
       {/* Top Batches & Visibility */}
-      {(summary.byBatch.length > 0 || summary.bySize.length > 0) && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Window title="MEMBERS BY BATCH">
-            {summary.byBatch.length === 0 ? (
-              <p className="font-term text-base text-ink/70">No batch data available.</p>
-            ) : (
+      {(summary.byBatch.length > 0 || summary.bySize.length > 0) && (() => {
+        const maxBatch = Math.max(...summary.byBatch.map((x) => x.count), 1);
+        const maxSize = Math.max(...summary.bySize.map((x) => x.count), 1);
+        return (
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Window title="MEMBERS BY BATCH">
+              {summary.byBatch.length === 0 ? (
+                <p className="font-term text-base text-ink/70">No batch data available.</p>
+              ) : (
+                <div className="space-y-2">
+                  {summary.byBatch.map((b) => {
+                    const pct = Math.round((b.count / maxBatch) * 100);
+                    return (
+                      <div key={b.label} className="space-y-0.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-mono font-medium text-title">{b.label}</span>
+                          <span className="font-mono text-ink/80">{b.count} slots</span>
+                        </div>
+                        <div className="h-2.5 w-full border border-line/40 bg-panel">
+                          <div className="h-full bg-acm" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Window>
+
+            <Window title="TEAM SIZES & VISIBILITY">
+              <div className="mb-3 flex flex-wrap gap-2 text-xs">
+                <span className="border-2 border-line bg-sky px-2 py-0.5 font-pixel text-[8px] text-ink">
+                  PUBLIC: {summary.byVisibility.public}
+                </span>
+                <span className="border-2 border-line bg-console px-2 py-0.5 font-pixel text-[8px] text-paper">
+                  PRIVATE: {summary.byVisibility.private}
+                </span>
+              </div>
               <div className="space-y-2">
-                {summary.byBatch.map((b) => {
-                  const max = Math.max(...summary.byBatch.map((x) => x.count), 1);
-                  const pct = Math.round((b.count / max) * 100);
+                {summary.bySize.map((s) => {
+                  const pct = Math.round((s.count / maxSize) * 100);
                   return (
-                    <div key={b.label} className="space-y-0.5">
+                    <div key={s.label} className="space-y-0.5">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-mono font-medium text-title">{b.label}</span>
-                        <span className="font-mono text-ink/80">{b.count} slots</span>
+                        <span className="font-mono font-medium text-title">{s.label}</span>
+                        <span className="font-mono text-ink/80">{s.count} teams</span>
                       </div>
                       <div className="h-2.5 w-full border border-line/40 bg-panel">
-                        <div className="h-full bg-acm" style={{ width: `${pct}%` }} />
+                        <div className="h-full bg-amber" style={{ width: `${pct}%` }} />
                       </div>
                     </div>
                   );
                 })}
               </div>
-            )}
-          </Window>
-
-          <Window title="TEAM SIZES & VISIBILITY">
-            <div className="mb-3 flex flex-wrap gap-2 text-xs">
-              <span className="border-2 border-line bg-sky px-2 py-0.5 font-pixel text-[8px] text-ink">
-                PUBLIC: {summary.byVisibility.public}
-              </span>
-              <span className="border-2 border-line bg-console px-2 py-0.5 font-pixel text-[8px] text-paper">
-                PRIVATE: {summary.byVisibility.private}
-              </span>
-            </div>
-            <div className="space-y-2">
-              {summary.bySize.map((s) => {
-                const max = Math.max(...summary.bySize.map((x) => x.count), 1);
-                const pct = Math.round((s.count / max) * 100);
-                return (
-                  <div key={s.label} className="space-y-0.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-mono font-medium text-title">{s.label}</span>
-                      <span className="font-mono text-ink/80">{s.count} teams</span>
-                    </div>
-                    <div className="h-2.5 w-full border border-line/40 bg-panel">
-                      <div className="h-full bg-amber" style={{ width: `${pct}%` }} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </Window>
-        </div>
-      )}
+            </Window>
+          </div>
+        );
+      })()}
 
       {/* Sortable Team Power & Activity Leaderboard */}
       <Window title={`TEAM POWER & ACTIVITY LEADERBOARD (${sortedTeams.length})`}>
@@ -376,39 +400,60 @@ export function ManagerAnalysisView({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b-2 border-line font-pixel text-[8px] text-title">
-                  <th className="py-2 pr-3">
+                  <th
+                    className="py-2 pr-3"
+                    aria-sort={sortBy === "name" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                  >
                     <button type="button" onClick={() => toggleSort("name")} className="cursor-pointer hover:underline">
                       TEAM{sortArrow("name")}
                     </button>
                   </th>
                   <th className="py-2 pr-3">SLOTS</th>
-                  <th className="py-2 pr-3">
+                  <th
+                    className="py-2 pr-3"
+                    aria-sort={sortBy === "avgRating" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                  >
                     <button type="button" onClick={() => toggleSort("avgRating")} className="cursor-pointer hover:underline">
                       AVG / SPREAD{sortArrow("avgRating")}
                     </button>
                   </th>
-                  <th className="py-2 pr-3">
+                  <th
+                    className="py-2 pr-3"
+                    aria-sort={sortBy === "combinedRating" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                  >
                     <button type="button" onClick={() => toggleSort("combinedRating")} className="cursor-pointer hover:underline">
                       COMBINED{sortArrow("combinedRating")}
                     </button>
                   </th>
-                  <th className="py-2 pr-3">
+                  <th
+                    className="py-2 pr-3"
+                    aria-sort={sortBy === "ratingDelta30d" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                  >
                     <button type="button" onClick={() => toggleSort("ratingDelta30d")} className="cursor-pointer hover:underline">
                       30D Δ{sortArrow("ratingDelta30d")}
                     </button>
                   </th>
-                  <th className="py-2 pr-3">
+                  <th
+                    className="py-2 pr-3"
+                    aria-sort={sortBy === "uniqueSolves30d" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                  >
                     <button type="button" onClick={() => toggleSort("uniqueSolves30d")} className="cursor-pointer hover:underline">
                       30D SOLVES{sortArrow("uniqueSolves30d")}
                     </button>
                   </th>
-                  <th className="py-2 pr-3">
+                  <th
+                    className="py-2 pr-3"
+                    aria-sort={sortBy === "hardest30d" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                  >
                     <button type="button" onClick={() => toggleSort("hardest30d")} className="cursor-pointer hover:underline">
                       HARDEST{sortArrow("hardest30d")}
                     </button>
                   </th>
                   <th className="py-2 pr-3">COACHING</th>
-                  <th className="py-2">
+                  <th
+                    className="py-2"
+                    aria-sort={sortBy === "readiness" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                  >
                     <button type="button" onClick={() => toggleSort("readiness")} className="cursor-pointer hover:underline">
                       READINESS{sortArrow("readiness")}
                     </button>
@@ -437,21 +482,29 @@ export function ManagerAnalysisView({
                           {t.issues.slice(0, 3).map((iss) => (
                             <span
                               key={iss}
-                              className={`border border-line/60 px-1 py-px font-pixel text-[6px] ${ISSUE_META[iss].tone}`}
+                              className={`border border-line/60 px-1 py-px font-pixel text-[7px] ${ISSUE_META[iss].tone}`}
                             >
                               {ISSUE_META[iss].label.toUpperCase()}
                             </span>
                           ))}
+                          {t.issues.length > 3 && (
+                            <span
+                              title={t.issues.slice(3).map((iss) => ISSUE_META[iss].label).join(", ")}
+                              className="border border-line/60 bg-panel px-1 py-px font-pixel text-[7px] text-ink"
+                            >
+                              +{t.issues.length - 3}
+                            </span>
+                          )}
                         </div>
                       )}
                     </td>
                     <td className="py-2.5 pr-3 font-mono whitespace-nowrap">
-                      {t.members.length}/{t.maxSize}
+                      {t.memberCount}/{t.maxSize}
                     </td>
                     <td className="py-2.5 pr-3 font-mono whitespace-nowrap">
                       <span className="font-semibold text-title">{t.avgRating ?? "—"}</span>
                       {t.ratingSpread !== null && (
-                        <span className="ml-1 text-ink/65">(±{Math.round(t.ratingSpread / 2)})</span>
+                        <span className="ml-1 text-ink/65">(spread {t.ratingSpread})</span>
                       )}
                     </td>
                     <td className="py-2.5 pr-3 font-mono">{t.combinedRating ?? "—"}</td>
@@ -466,7 +519,7 @@ export function ManagerAnalysisView({
                               : "text-ink/70"
                       }`}
                     >
-                      {formatDelta(t.ratingDelta30d)}
+                      {formatRatingDelta(t.ratingDelta30d)}
                     </td>
                     <td className="py-2.5 pr-3 font-mono whitespace-nowrap">
                       <span className="font-semibold text-title">{t.uniqueSolves30d}</span>

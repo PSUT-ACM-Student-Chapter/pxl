@@ -219,6 +219,21 @@ export async function managerSetContestLabelAction(
   return { ok: res.ok };
 }
 
+export async function managerSetTeamArchivedAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const gate = await guardFeatureWrite("teams");
+  if (!gate.ok) return { error: gate.error };
+  const user = await requireUser();
+  const teamId = String(formData.get("teamId") ?? "");
+  const archived = String(formData.get("archived") ?? "") === "true";
+  const res = await setTeamArchived(user, teamId, archived);
+  if ("error" in res) return { error: res.error };
+  revalidateTeamPaths(res.slug);
+  return { ok: res.ok };
+}
+
 export async function managerBulkArchiveAction(
   _prev: ActionState,
   formData: FormData,
@@ -232,7 +247,7 @@ export async function managerBulkArchiveAction(
   if ("error" in res) return { error: res.error };
   revalidatePath("/teams");
   revalidatePath("/teams/manage");
-  for (const slug of res.slugs) revalidatePath(`/teams/${slug}`);
+  revalidatePath("/teams/[slug]", "page");
   return { ok: res.ok };
 }
 
@@ -249,7 +264,7 @@ export async function managerBulkContestLabelAction(
   if ("error" in res) return { error: res.error };
   revalidatePath("/teams");
   revalidatePath("/teams/manage");
-  for (const slug of res.slugs) revalidatePath(`/teams/${slug}`);
+  revalidatePath("/teams/[slug]", "page");
   return { ok: res.ok };
 }
 

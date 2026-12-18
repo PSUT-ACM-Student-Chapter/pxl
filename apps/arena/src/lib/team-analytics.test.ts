@@ -290,11 +290,10 @@ describe("detectMultiTeamConflicts & computeManagerSummary", () => {
       hardest30d: 1700,
       lastSolveAt: new Date("2026-12-02T00:00:00Z"),
       openTasks: 0,
-      overdueTasks: 0,
+      overdueTasks: 2,
       doneTasks: 0,
-      activeIdeRooms: 1,
-      issues: ["incomplete", "missing_cf", "no_coach", "inactive_14d"],
-      readinessScore: 30,
+      issues: ["incomplete", "missing_cf", "no_coach", "overdue_coaching", "inactive_14d"],
+      readinessScore: 20,
     };
 
     const summary = computeManagerSummary([row], []);
@@ -306,6 +305,90 @@ describe("detectMultiTeamConflicts & computeManagerSummary", () => {
     assert.equal(summary.crossBatchTeams, 1);
     assert.equal(summary.issueCounts.incomplete, 1);
     assert.equal(summary.issueCounts.no_coach, 1);
+    assert.equal(summary.issueCounts.overdue_coaching, 1);
+    assert.equal(summary.byCoaching.coached, 0);
+    assert.equal(summary.byCoaching.uncoached, 1);
+    assert.equal(summary.byCoaching.overdue, 0);
     assert.equal(summary.byContestLabel[0]?.label, "ICPC 2026");
+  });
+
+  it("handles empty teams, all-time window (0), unrated problems, blank-label conflicts, and conflict scoping", () => {
+    const now = new Date("2026-12-18T12:00:00Z");
+
+    // Empty team / 0 solves
+    const empty = computeSingleTeamAnalysis({
+      members: [],
+      solves: [],
+      ratingChanges: [],
+      windowDays: 30,
+      now,
+      coaching: null,
+    });
+    assert.equal(empty.strength.avgRating, null);
+    assert.equal(empty.strength.balanceLabel, "Unrated");
+    assert.equal(empty.solves.uniqueProblems, 0);
+    assert.equal(empty.solves.overlapRatePct, 0);
+
+    // windowDays: 0 includes old solves + handles unrated problems
+    const allTime = computeSingleTeamAnalysis({
+      members: [
+        {
+          userId: "u1",
+          name: "Solo",
+          cfHandle: "solo",
+          role: "captain",
+          isExternal: false,
+          cfRating: null,
+          cfMaxRating: null,
+          batch: null,
+        },
+      ],
+      solves: [
+        {
+          userId: "u1",
+          problemKey: "100A",
+          problemRating: null,
+          tags: [],
+          solvedAt: new Date("2024-01-01T00:00:00Z"),
+        },
+      ],
+      ratingChanges: [],
+      windowDays: 0,
+      now,
+      coaching: null,
+    });
+    assert.equal(allTime.solves.uniqueProblems, 1);
+    assert.equal(allTime.solves.avgProblemRating, null);
+    assert.equal(allTime.solves.difficultyBuckets[4]?.count, 1);
+
+    // Blank / null labels must NOT trigger sameContestConflict
+    const blankConflicts = detectMultiTeamConflicts([
+      {
+        userId: "u9",
+        name: "Unlabelled",
+        cfHandle: null,
+        studentId: null,
+        teamId: "t10",
+        teamSlug: "t10",
+        teamName: "Team 10",
+        contestLabel: null,
+      },
+      {
+        userId: "u9",
+        name: "Unlabelled",
+        cfHandle: null,
+        studentId: null,
+        teamId: "t11",
+        teamSlug: "t11",
+        teamName: "Team 11",
+        contestLabel: "   ",
+      },
+    ]);
+    assert.equal(blankConflicts.length, 1);
+    assert.equal(blankConflicts[0]?.sameContestConflict, false);
+
+    // Summary scopes conflicts strictly to visible rows
+    const scoped = computeManagerSummary([], blankConflicts);
+    assert.equal(scoped.conflicts.length, 0);
   });
 });
