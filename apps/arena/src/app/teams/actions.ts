@@ -6,6 +6,8 @@ import { requireUser } from "@/lib/auth";
 import { guardFeatureWrite } from "@/lib/policy";
 import {
   archiveTeamIdeRoom,
+  bulkSetTeamsArchived,
+  bulkSetTeamsContestLabel,
   cancelTeamInvite,
   createTeam,
   createTeamIdeRoom,
@@ -16,6 +18,7 @@ import {
   removeTeamMember,
   respondToTeamInvite,
   setTeamArchived,
+  setTeamContestLabel,
   setTeamJoinCode,
   transferCaptaincy,
   updateTeam,
@@ -200,3 +203,53 @@ export async function archiveIdeRoomAction(formData: FormData): Promise<void> {
   const res = await archiveTeamIdeRoom(user, teamId, ideRoomId);
   revalidateTeamPaths("slug" in res ? res.slug : undefined);
 }
+
+export async function managerSetContestLabelAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const gate = await guardFeatureWrite("teams");
+  if (!gate.ok) return { error: gate.error };
+  const user = await requireUser();
+  const teamId = String(formData.get("teamId") ?? "");
+  const contestLabel = String(formData.get("contestLabel") ?? "");
+  const res = await setTeamContestLabel(user, teamId, contestLabel);
+  if ("error" in res) return { error: res.error };
+  revalidateTeamPaths(res.slug);
+  return { ok: res.ok };
+}
+
+export async function managerBulkArchiveAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const gate = await guardFeatureWrite("teams");
+  if (!gate.ok) return { error: gate.error };
+  const user = await requireUser();
+  const teamIds = formData.getAll("teamId").map(String);
+  const archived = String(formData.get("archived") ?? "") === "true";
+  const res = await bulkSetTeamsArchived(user, teamIds, archived);
+  if ("error" in res) return { error: res.error };
+  revalidatePath("/teams");
+  revalidatePath("/teams/manage");
+  for (const slug of res.slugs) revalidatePath(`/teams/${slug}`);
+  return { ok: res.ok };
+}
+
+export async function managerBulkContestLabelAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const gate = await guardFeatureWrite("teams");
+  if (!gate.ok) return { error: gate.error };
+  const user = await requireUser();
+  const teamIds = formData.getAll("teamId").map(String);
+  const contestLabel = String(formData.get("contestLabel") ?? "");
+  const res = await bulkSetTeamsContestLabel(user, teamIds, contestLabel);
+  if ("error" in res) return { error: res.error };
+  revalidatePath("/teams");
+  revalidatePath("/teams/manage");
+  for (const slug of res.slugs) revalidatePath(`/teams/${slug}`);
+  return { ok: res.ok };
+}
+

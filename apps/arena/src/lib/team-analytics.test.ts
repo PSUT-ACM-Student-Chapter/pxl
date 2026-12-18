@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  computeManagerSummary,
+  computeReadinessScore,
+  computeSingleTeamAnalysis,
+  detectMultiTeamConflicts,
+  ratingBalanceLabel,
+  ratingTierLabel,
+  type ManagerTeamRow,
+} from "./team-analytics";
+
+describe("team-analytics pure helpers", () => {
+  it("classifies rating balance spread accurately", () => {
+    assert.equal(ratingBalanceLabel(null, 1), "Unrated");
+    assert.equal(ratingBalanceLabel(150, 1), "Unrated");
+    assert.equal(ratingBalanceLabel(180, 3), "Balanced");
+    assert.equal(ratingBalanceLabel(350, 3), "Moderate gap");
+    assert.equal(ratingBalanceLabel(600, 3), "Wide gap");
+  });
+
+  it("maps average rating to tiers", () => {
+    assert.equal(ratingTierLabel(null), "Unrated");
+    assert.equal(ratingTierLabel(1150), "< 1200");
+    assert.equal(ratingTierLabel(1450), "1200–1599");
+    assert.equal(ratingTierLabel(1750), "1600–1899");
+    assert.equal(ratingTierLabel(2050), "1900+");
+  });
+
+  it("computes readiness score with floor at 0", () => {
+    assert.equal(
+      computeReadinessScore({
+        isFull: true,
+        missingCf: false,
+        hasExternal: false,
+        hasCoach: true,
+        overdueCoaching: false,
+        inactive14d: false,
+        multiTeamConflict: false,
+      }),
+      100,
+    );
+    assert.equal(
+      computeReadinessScore({
+        isFull: false,
+        missingCf: true,
+        hasExternal: true,
+        hasCoach: false,
+        overdueCoaching: true,
+        inactive14d: true,
+        multiTeamConflict: true,
+      }),
+      0,
+    );
+  });
+});
+
+describe("computeSingleTeamAnalysis", () => {
+  const now = new Date("2026-12-18T12:00:00Z");
+
+  it("aggregates team strength, unique/overlap solves, topics, specialists, and deltas", () => {
+    const res = computeSingleTeamAnalysis({
+      now,
+      windowDays: 30,
+      coaching: {
+        coaches: [{ id: "c1", name: "Coach Ali", cfHandle: "ali" }],
+        openTasks: 2,
+        overdueTasks: 1,
+        doneTasks: 3,
+        totalTasks: 6,
+        completionPct: 50,
+        doneGoals: 1,
+        totalGoals: 2,
+        activeIdeRooms: 1,
+      },
+      members: [
+        {
+          userId: "u1",
+          name: "Alice",
+          cfHandle: "alice_cf",
+          role: "captain",
+          isExternal: false,
+          cfRating: 1650,
+          cfMaxRating: 1700,
+          batch: 2023,
+        },
+        {
+          userId: "u2",
+          name: "Bob",
+          cfHandle: "bob_cf",
+          role: "member",
+          isExternal: false,
+          cfRating: 1450,
+          cfMaxRating: 1500,
+          batch: 2024,
+        },
+        {
+          userId: null,
+          name: "Charlie",
+          cfHandle: null,
+          role: "member",
+          isExternal: true,
+          cfRating: null,
+          cfMaxRating: null,
+          batch: null,
+        },
+      ],
+      solves: [
+        // Both Alice and Bob solved 1000A (overlap!)
+        {
+          userId: "u1",
+          problemKey: "1000A",
+          problemRating: 1500,
+          tags: ["dp", "greedy"],
+          solvedAt: new Date("2026-12-10T10:00:00Z"),
+        },
+        {
+          userId: "u2",
+          problemKey: "1000A",
+          problemRating: 1500,
+          tags: ["dp", "greedy"],
+          solvedAt: new Date("2026-12-11T10:00:00Z"),
+        },
+        // Alice solved 1000B (harder, dp + graphs)
+        {
+          userId: "u1",
+          problemKey: "1000B",
+          problemRating: 1900,
+          tags: ["dp", "graphs"],
+          solvedAt: new Date("2026-12-15T10:00:00Z"),
+        },
+        // Outside 30d window — should be excluded
+        {
+          userId: "u1",
+          problemKey: "900Z",
+          problemRating: 2100,
+          tags: ["math"],
+          solvedAt: new Date("2026-10-01T10:00:00Z"),
+        },
+      ],
+      ratingChanges: [
+        {
+          userId: "u1",
+          oldRating: 1600,
+          newRating: 1650,
+          ratingUpdateTime: new Date("2026-12-05T10:00:00Z"),
+        },
+        {
+          userId: "u2",
+          oldRating: 1470,
+          newRating: 1450,
+          ratingUpdateTime: new Date("2026-11-01T10:00:00Z"), // in 90d, outside 30d
+        },
+      ],
+    });
+
+    assert.equal(res.strength.avgRating, 1550);
+    assert.equal(res.strength.ratingSpread, 200);
+    assert.equal(res.strength.balanceLabel, "Balanced");
+    assert.equal(res.strength.externalCount, 1);
+    assert.equal(res.strength.ratingDelta30d, 50);
+    assert.equal(res.strength.ratingDelta90d, 30);
+
+    assert.equal(res.solves.totalSolves, 3);
+    assert.equal(res.solves.uniqueProblems, 2);
+    assert.equal(res.solves.overlapProblems, 1);
+    assert.equal(res.solves.overlapRatePct, 50);
+    assert.equal(res.solves.hardestSolveRating, 1900);
+    assert.equal(res.solves.avgProblemRating, 1700);
+
+    // Top tag should be dp with 2 unique solves, specialist Alice (2 solves)
+    assert.equal(res.topics.topTags[0]?.tag, "dp");
+    assert.equal(res.topics.topTags[0]?.uniqueSolves, 2);
+    assert.equal(res.topics.topTags[0]?.specialistName, "Alice");
+    assert.equal(res.topics.topTags[0]?.specialistCount, 2);
+
+    // Weak core topics should have 0 solves (e.g., binary search / bitmasks)
+    assert.equal(res.topics.weakCoreTopics[0]?.uniqueSolves, 0);
+
+    // Per-member stats
+    const alice = res.members.find((m) => m.userId === "u1")!;
+    assert.equal(alice.solvesInWindow, 2);
+    assert.equal(alice.hardestRating, 1900);
+    assert.equal(alice.ratingDelta30d, 50);
+    const charlie = res.members.find((m) => m.isExternal)!;
+    assert.equal(charlie.solvesInWindow, 0);
+  });
+});
+
+describe("detectMultiTeamConflicts & computeManagerSummary", () => {
+  it("flags same-contest conflicts ahead of cross-contest multi-team members", () => {
+    const conflicts = detectMultiTeamConflicts([
+      {
+        userId: "u1",
+        name: "Same Contest Student",
+        cfHandle: "sc1",
+        studentId: "20230001",
+        teamId: "t1",
+        teamSlug: "alpha",
+        teamName: "Alpha",
+        contestLabel: "ICPC 2026",
+      },
+      {
+        userId: "u1",
+        name: "Same Contest Student",
+        cfHandle: "sc1",
+        studentId: "20230001",
+        teamId: "t2",
+        teamSlug: "beta",
+        teamName: "Beta",
+        contestLabel: "icpc 2026",
+      },
+      {
+        userId: "u2",
+        name: "Cross Contest Student",
+        cfHandle: "cc1",
+        studentId: "20230002",
+        teamId: "t1",
+        teamSlug: "alpha",
+        teamName: "Alpha",
+        contestLabel: "ICPC 2026",
+      },
+      {
+        userId: "u2",
+        name: "Cross Contest Student",
+        cfHandle: "cc1",
+        studentId: "20230002",
+        teamId: "t3",
+        teamSlug: "gamma",
+        teamName: "Gamma",
+        contestLabel: "JCPC 2026",
+      },
+    ]);
+
+    assert.equal(conflicts.length, 2);
+    assert.equal(conflicts[0]?.userId, "u1");
+    assert.equal(conflicts[0]?.sameContestConflict, true);
+    assert.deepEqual(conflicts[0]?.conflictingLabels, ["ICPC 2026"]);
+    assert.equal(conflicts[1]?.userId, "u2");
+    assert.equal(conflicts[1]?.sameContestConflict, false);
+  });
+
+  it("summarizes club-wide team distributions and issue counts", () => {
+    const row: ManagerTeamRow = {
+      id: "t1",
+      name: "Alpha",
+      slug: "alpha",
+      contestLabel: "ICPC 2026",
+      cfTeamName: null,
+      visibility: "public",
+      archivedAt: null,
+      maxSize: 3,
+      createdAt: new Date("2026-12-01T00:00:00Z"),
+      members: [
+        {
+          userId: "u1",
+          role: "captain",
+          name: "Alice",
+          email: "20230001@std.psut.edu.jo",
+          cfHandle: "alice",
+          cfRating: 1600,
+          cfMaxRating: 1650,
+          batch: 2023,
+          studentId: "20230001",
+          discordLinked: true,
+        },
+        {
+          userId: "u2",
+          role: "member",
+          name: "Bob",
+          email: "20240002@std.psut.edu.jo",
+          cfHandle: null,
+          cfRating: null,
+          cfMaxRating: null,
+          batch: 2024,
+          studentId: "20240002",
+          discordLinked: false,
+        },
+      ],
+      coaches: [],
+      avgRating: 1600,
+      maxRating: 1600,
+      minRating: 1600,
+      combinedRating: 1600,
+      ratingSpread: null,
+      ratingDelta30d: 25,
+      solves14d: 0,
+      solves30d: 5,
+      uniqueSolves30d: 4,
+      hardest30d: 1700,
+      lastSolveAt: new Date("2026-12-02T00:00:00Z"),
+      openTasks: 0,
+      overdueTasks: 0,
+      doneTasks: 0,
+      activeIdeRooms: 1,
+      issues: ["incomplete", "missing_cf", "no_coach", "inactive_14d"],
+      readinessScore: 30,
+    };
+
+    const summary = computeManagerSummary([row], []);
+    assert.equal(summary.totalTeams, 1);
+    assert.equal(summary.incompleteTeams, 1);
+    assert.equal(summary.uniqueArenaMembers, 2);
+    assert.equal(summary.unlinkedCfMembers, 1);
+    assert.equal(summary.unlinkedDiscordMembers, 1);
+    assert.equal(summary.crossBatchTeams, 1);
+    assert.equal(summary.issueCounts.incomplete, 1);
+    assert.equal(summary.issueCounts.no_coach, 1);
+    assert.equal(summary.byContestLabel[0]?.label, "ICPC 2026");
+  });
+});

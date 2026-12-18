@@ -3,10 +3,13 @@ import { notFound } from "next/navigation";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { fullDateFmt } from "@/components/format";
+import { Tabs } from "@/components/Tabs";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
+import { serverNow } from "@/lib/clock";
 import { checkFeature } from "@/lib/policy";
+import { getSingleTeamAnalysis } from "@/lib/team-analytics";
 import { canManageTeamCoaching, listCoachesForTeam } from "@/lib/team-coaching";
 import {
   getTeamDetail,
@@ -21,6 +24,7 @@ import {
   setJoinCodeAction,
   setTeamArchivedAction,
 } from "../actions";
+import { TeamAnalysisPanel } from "../_components/TeamAnalysisPanel";
 import {
   CopyJoinLinkButton,
   CopyTextButton,
@@ -33,22 +37,30 @@ import {
 
 export default async function TeamDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ tab?: string; window?: string }>;
 }) {
   const gate = await checkFeature("teams");
   if (!gate.visible) return <FeatureUnavailable title="Teams" decision={gate} />;
 
-  const { slug } = await params;
+  const [{ slug }, sp] = await Promise.all([params, searchParams]);
+  const tab = sp.tab === "analysis" ? "analysis" : "overview";
+  const windowDays: 30 | 90 | 0 = sp.window === "90" ? 90 : sp.window === "all" ? 0 : 30;
+
   const user = await currentUser();
   const team = await getTeamDetail(slug, user);
   if (!team) notFound();
 
-  const [origin, inviteCandidates, assignedCoaches, isTeamCoachingManager] = await Promise.all([
+  const [origin, inviteCandidates, assignedCoaches, isTeamCoachingManager, nowMs] = await Promise.all([
     team.canSeePrivate && team.joinCode ? baseUrl() : Promise.resolve(""),
-    team.canManage && !team.archivedAt && (gate.access === "full") ? listActiveMembersForInvite(team.id) : Promise.resolve([]),
+    tab === "overview" && team.canManage && !team.archivedAt && gate.access === "full"
+      ? listActiveMembersForInvite(team.id)
+      : Promise.resolve([]),
     listCoachesForTeam(team.id),
     canManageTeamCoaching(user),
+    tab === "analysis" ? serverNow() : Promise.resolve(0),
   ]);
 
   const joinUrl = team.joinCode ? `${origin}/teams/join/${team.joinCode}` : "";
@@ -56,11 +68,21 @@ export default async function TeamDetailPage({
   const isFull = totalMembers >= team.maxSize;
   const isAssignedCoach = Boolean(user && assignedCoaches.some((c) => c.coachId === user.id));
   const canOpenCoaching = Boolean(team.viewerRole || isAssignedCoach || isTeamCoachingManager);
+  const canSeeCoachingStats = Boolean(canOpenCoaching || team.isManager);
   const canCreateRoom = Boolean(
     (team.viewerRole || team.isManager || isAssignedCoach || isTeamCoachingManager) &&
       !team.archivedAt &&
       gate.access === "full",
   );
+
+  const analysis =
+    tab === "analysis"
+      ? await getSingleTeamAnalysis(team.id, {
+          windowDays,
+          includeCoaching: canSeeCoachingStats,
+          now: new Date(nowMs),
+        })
+      : null;
 
   return (
     <div className="space-y-6">
@@ -125,8 +147,31 @@ export default async function TeamDetailPage({
 
       {!(gate.access === "full") && <FeatureReadOnlyBanner title="Teams" decision={gate} />}
 
-      {/* Roster */}
-      <Window title={`TEAM ROSTER (${totalMembers}/${team.maxSize})`}>
+      <Tabs
+        label="Team sections"
+        tabs={[
+          {
+            href: `/teams/${team.slug}`,
+            icon: "👥",
+            label: "Roster & Rooms",
+            count: totalMembers,
+            current: tab === "overview",
+          },
+          {
+            href: `/teams/${team.slug}?tab=analysis`,
+            icon: "📈",
+            label: "Team Analysis",
+            current: tab === "analysis",
+          },
+        ]}
+      />
+
+      {tab === "analysis" && analysis ? (
+        <TeamAnalysisPanel slug={team.slug} analysis={analysis} />
+      ) : (
+        <>
+          {/* Roster */}
+          <Window title={`TEAM ROSTER (${totalMembers}/${team.maxSize})`}>
         {team.canSeePrivate && (
           <p className="mb-3 font-term text-base text-ink/80">
             Student IDs are automatically extracted from each member&apos;s PSUT email. Private roster details are visible only to team members and managers.
@@ -542,6 +587,8 @@ export default async function TeamDetailPage({
             </form>
           </div>
         </Window>
+      )}
+        </>
       )}
     </div>
   );
