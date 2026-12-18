@@ -31,6 +31,7 @@ import {
 import {
   formAcceptingState,
   getFormBySlug,
+  isFormAttendanceShareEnabled,
   listFormEngagements,
   listFormNudgeContext,
   listFormResponses,
@@ -75,21 +76,31 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     ? (nudgesPolicy.message || formsPolicy.message || "Form connection nudges are currently in read-only mode by policy.")
     : null;
 
-  const [responses, engagements, teamSeekers, nudgeCtx, formedTeams, notifyCfg, syncedTeamsCount, nowMs] =
-    await Promise.all([
-      listFormResponses(form.id),
-      listFormEngagements(form.id),
-      form.schema.teamFinder?.enabled
-        ? listTeamSeekers(form.id, { includeTeammateContacts: true, schema: form.schema })
-        : Promise.resolve([]),
-      nudgesVisible
-        ? listFormNudgeContext(form.id)
-        : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),
-      listFormTeams(form.id),
-      getNotifyConfig(),
-      teamsPolicy.visible ? countSyncedArenaTeamsForForm(form.id) : Promise.resolve(0),
-      serverNow(),
-    ]);
+  const [
+    responses,
+    engagements,
+    teamSeekers,
+    nudgeCtx,
+    formedTeams,
+    notifyCfg,
+    syncedTeamsCount,
+    shareLinkEnabled,
+    nowMs,
+  ] = await Promise.all([
+    listFormResponses(form.id),
+    listFormEngagements(form.id),
+    form.schema.teamFinder?.enabled
+      ? listTeamSeekers(form.id, { includeTeammateContacts: true, schema: form.schema })
+      : Promise.resolve([]),
+    nudgesVisible
+      ? listFormNudgeContext(form.id)
+      : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),
+    listFormTeams(form.id),
+    getNotifyConfig(),
+    teamsPolicy.visible ? countSyncedArenaTeamsForForm(form.id) : Promise.resolve(0),
+    isFormAttendanceShareEnabled(form.id),
+    serverNow(),
+  ]);
   const now = new Date(nowMs);
   const accepting = formAcceptingState(form, { responseCount, userCount }, now);
   const cat = FORM_CATEGORIES[form.category];
@@ -395,6 +406,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     untrackedLockedTeamsCount,
     formTitle: form.title,
     formSlug: form.slug,
+    shareLinkEnabled,
     eventWhen: eventSchedule?.when ?? null,
     eventLocation: eventSchedule?.location ?? eventSchedule?.modeLabel ?? null,
     emailFrom: emailFrom(),

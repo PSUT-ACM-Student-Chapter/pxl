@@ -39,8 +39,11 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 
 ### `arena-prod` & `arena-dev`
 * `DATABASE_URL` — `postgres://arena_prod:<pass>@<postgres-host>:5432/arena_prod` (use `arena_dev` on `arena-dev`)
-* `DATABASE_POOL_MAX` — `15`
+* `DATABASE_POOL_MAX` — `25` on `arena-prod` (code default is `20`; keep `5` on `arena-dev`)
+* `NODE_OPTIONS` — `--max-old-space-size=2048` on `arena-prod` (recommended for 100+ concurrent ICPC users)
 * `IDE_RUNNER_URL` — `http://pxl-piston:2000`
+* `IDE_CONTEST_TEAM_RUNS_PER_HOUR` — optional per-team hourly IDE sample-run quota during live ICPC contests (default `90`)
+* `IDE_CONTEST_GLOBAL_RUNS_PER_HOUR` — optional global hourly IDE sample-run cap during live ICPC contests (default `3600`; set `2400` on a 4-core VPS with `piston` capped at `1.0` CPU)
 * `APP_SECRET` — keep separate secrets for `arena-prod` and `arena-dev` (32+ random characters)
 * `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev-arena.psutacm.com` on `arena-dev`)
 * `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com`

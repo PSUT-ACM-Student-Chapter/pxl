@@ -9,6 +9,7 @@ import {
   makeAttendanceToken,
   resolveResponseAttendanceTargets,
   verifyAttendanceToken,
+  type RawAttendanceResponseRow,
 } from "./form-attendance";
 import type { FormSchema } from "./form-schema";
 
@@ -215,5 +216,291 @@ test("resolveResponseAttendanceTargets attaches userId for Arena accounts and at
   assert.equal(
     attendanceActionUrl("spring-cpc", "tok123", "confirmed"),
     "/forms/spring-cpc/attendance?token=tok123&choice=confirmed",
+  );
+});
+
+test("student_id attendance tokens strip PII, enforce 30-min TTL, and validate guardrails", async () => {
+  const {
+    STUDENT_ID_ATTENDANCE_TOKEN_TTL_MS,
+    attendanceShareUrl,
+    canStudentIdModeSubmit,
+    formatStudentIdRegistrationLabel,
+  } = await import("./form-attendance");
+
+  const now = 1_750_000_000_000;
+  const tok = makeAttendanceToken(
+    {
+      formId: "form-1",
+      responseId: "resp-1",
+      email: "secret20241012@std.psut.edu.jo",
+      name: "Secret Name",
+      mode: "student_id",
+      studentId: "20241012",
+    },
+    now,
+  );
+
+  // Base64 payload must not leak email or name
+  const decodedBody = Buffer.from(tok.split(".")[0], "base64url").toString("utf8");
+  assert.ok(!decodedBody.includes("secret20241012"));
+  assert.ok(!decodedBody.includes("Secret Name"));
+
+  const verified = verifyAttendanceToken(tok, now + 1000);
+  assert.deepEqual(verified, {
+    formId: "form-1",
+    responseId: "resp-1",
+    email: "",
+    name: null,
+    mode: "student_id",
+    studentId: "20241012",
+  });
+
+  // Expires after 30 minutes
+  assert.equal(verifyAttendanceToken(tok, now + STUDENT_ID_ATTENDANCE_TOKEN_TTL_MS + 2000), null);
+
+  // Guardrails: confirm & team member-only decline allowed; full cancellations blocked
+  assert.equal(canStudentIdModeSubmit("confirmed", true, null), true);
+  assert.equal(canStudentIdModeSubmit("confirmed", false, null), true);
+  assert.equal(canStudentIdModeSubmit("declined", true, "member"), true);
+  assert.equal(canStudentIdModeSubmit("declined", true, "team"), false);
+  assert.equal(canStudentIdModeSubmit("declined", true, null), false);
+  assert.equal(canStudentIdModeSubmit("declined", false, null), false);
+  assert.equal(canStudentIdModeSubmit("declined", false, "member"), false);
+
+  // Shareable URL & privacy-safe labels
+  assert.equal(attendanceShareUrl("spring-cpc"), "/forms/spring-cpc/attendance");
+  assert.equal(formatStudentIdRegistrationLabel("ByteMe", true), "ByteMe");
+  assert.equal(formatStudentIdRegistrationLabel(null, true), "Registered Team");
+  assert.equal(formatStudentIdRegistrationLabel(null, false), "Individual Registration");
+});
+
+test("findCanonicalEntryForStudentId and findCanonicalEntryForUser match across answers, emails, locked teams, and user lookup", async () => {
+  const {
+    buildCanonicalAttendanceEntries,
+    findCanonicalEntryForStudentId,
+    findCanonicalEntryForUser,
+  } = await import("./form-attendance");
+
+  const baseRow = {
+    userId: null,
+    respondentName: null,
+    respondentEmail: null,
+    userName: null,
+    userEmail: null,
+    partySize: 1,
+    attendanceStatus: null,
+    attendanceDeclineScope: null,
+    attendanceSentAt: null,
+    attendanceSentCount: 0,
+    attendanceUpdatedAt: null,
+    attendanceActorEmail: null,
+    attendanceActorName: null,
+    attendanceNote: null,
+  };
+
+  const responses: RawAttendanceResponseRow[] = [
+    {
+      ...baseRow,
+      id: "r-solo",
+      userId: "u-solo",
+      userName: "Solo Student",
+      userEmail: "solo@gmail.com",
+      answers: { q_m1_email: "solo@gmail.com", q_m1_sid: "20245555" },
+    },
+    {
+      ...baseRow,
+      id: "r-team",
+      userId: "u-lead",
+      userName: "Lead",
+      userEmail: "lea20241001@std.psut.edu.jo",
+      partySize: 3,
+      answers: {
+        q_tname: "ByteMe",
+        q_m1_email: "lea20241001@std.psut.edu.jo",
+        q_m1_sid: "20241001",
+        q_m2_sid: "20241002",
+        q_m3_email: "mat20241003@std.psut.edu.jo",
+      },
+    },
+  ];
+
+  const { entries } = buildCanonicalAttendanceEntries(TEAM_SCHEMA, responses, []);
+
+  // Match teammate by explicit Student ID field
+  assert.equal(findCanonicalEntryForStudentId(TEAM_SCHEMA, entries, "20241002")?.leadRow.id, "r-team");
+  // Match teammate by embedded PSUT email Student ID
+  assert.equal(findCanonicalEntryForStudentId(TEAM_SCHEMA, entries, "20241003")?.leadRow.id, "r-team");
+  // Match by whitespace-padded input
+  assert.equal(findCanonicalEntryForStudentId(TEAM_SCHEMA, entries, " 2024 5555 ")?.leadRow.id, "r-solo");
+  // Reject invalid ID
+  assert.equal(findCanonicalEntryForStudentId(TEAM_SCHEMA, entries, "abc"), null);
+  // Match via resolved Arena user (even when email is non-PSUT and form didn't list that ID)
+  assert.equal(
+    findCanonicalEntryForStudentId(TEAM_SCHEMA, entries, "20249000", {
+      id: "u-solo",
+      name: "Solo",
+      email: "solo@gmail.com",
+      studentId: "20249000",
+      banned: false,
+    })?.leadRow.id,
+    "r-solo",
+  );
+  // Skip banned resolved user
+  assert.equal(
+    findCanonicalEntryForStudentId(TEAM_SCHEMA, entries, "20249000", {
+      id: "u-solo",
+      name: "Solo",
+      email: "solo@gmail.com",
+      studentId: "20249000",
+      banned: true,
+    }),
+    null,
+  );
+
+  // Logged-in user lookup by email, userId, or studentId
+  assert.equal(
+    findCanonicalEntryForUser(TEAM_SCHEMA, entries, {
+      id: "u-other",
+      email: "mat20241003@std.psut.edu.jo",
+      studentId: null,
+    })?.leadRow.id,
+    "r-team",
+  );
+  assert.equal(
+    findCanonicalEntryForUser(TEAM_SCHEMA, entries, {
+      id: "u-other2",
+      email: "other@gmail.com",
+      studentId: "20241002",
+    })?.leadRow.id,
+    "r-team",
+  );
+});
+
+test("isSameAttendanceActor matches across email/login and student_id modes, locked teams take priority, and malformed tokens are rejected", async () => {
+  const {
+    buildCanonicalAttendanceEntries,
+    findCanonicalEntryForStudentId,
+    findCanonicalEntryForUser,
+    isSameAttendanceActor,
+  } = await import("./form-attendance");
+
+  // Cross-mode actor matching: Student ID -> PSUT email & vice versa
+  assert.equal(
+    isSameAttendanceActor(
+      { email: null, name: "Student ID 20241001" },
+      { email: "lea20241001@std.psut.edu.jo", name: "Lead" },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameAttendanceActor(
+      { email: "lea20241001@std.psut.edu.jo", name: "Lead" },
+      { email: null, name: "Student ID 20241001", studentId: "20241001" },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameAttendanceActor(
+      { email: null, name: "Student ID 20241001" },
+      { email: "mat20241002@std.psut.edu.jo", name: "Mate" },
+    ),
+    false,
+  );
+
+  // Malformed student_id tokens (missing studentId or unknown mode) must be rejected
+  const missingSidToken = makeAttendanceToken({
+    formId: "form-1",
+    responseId: "resp-1",
+    email: "",
+    mode: "student_id",
+    studentId: "",
+  });
+  assert.equal(verifyAttendanceToken(missingSidToken), null);
+
+  // Locked-team entry takes priority over an earlier solo row, and test accounts are skipped for userId/userEmail matching
+  const baseRow = {
+    userId: null,
+    respondentName: null,
+    respondentEmail: null,
+    userName: null,
+    userEmail: null,
+    partySize: 1,
+    attendanceStatus: null,
+    attendanceDeclineScope: null,
+    attendanceSentAt: null,
+    attendanceSentCount: 0,
+    attendanceUpdatedAt: null,
+    attendanceActorEmail: null,
+    attendanceActorName: null,
+    attendanceNote: null,
+  };
+  const { entries } = buildCanonicalAttendanceEntries(
+    TEAM_SCHEMA,
+    [
+      {
+        ...baseRow,
+        id: "r-test",
+        userId: "u-test",
+        userEmail: "tes20247777@std.psut.edu.jo",
+        userTestExpiresAt: new Date(Date.now() + 60_000),
+        answers: {},
+      },
+      {
+        ...baseRow,
+        id: "r-solo-first",
+        userId: "u-1",
+        userEmail: "one20241111@std.psut.edu.jo",
+        answers: { q_m1_sid: "20241111" },
+      },
+      {
+        ...baseRow,
+        id: "r-locked-lead",
+        userId: "u-2",
+        userEmail: "two20242222@std.psut.edu.jo",
+        answers: { q_m1_sid: "20242222" },
+      },
+    ],
+    [
+      {
+        id: "team-1",
+        name: "Locked Squad",
+        createdAt: new Date(0),
+        membersSnapshot: [
+          {
+            userId: "u-2",
+            name: "Two",
+            email: "two20242222@std.psut.edu.jo",
+            studentId: "20242222",
+            handle: null,
+            rating: null,
+            batch: null,
+            tracks: [],
+          },
+          {
+            userId: "u-3",
+            name: "Three",
+            email: "thr20241111@std.psut.edu.jo",
+            studentId: "20241111",
+            handle: null,
+            rating: null,
+            batch: null,
+            tracks: [],
+          },
+        ],
+      },
+    ],
+  );
+
+  // Test account response must not match via userEmail/userId
+  assert.equal(findCanonicalEntryForStudentId(TEAM_SCHEMA, entries, "20247777"), null);
+  // Locked team must win over the earlier solo row (both by Student ID and by signed-in userId/email + studentId)
+  assert.equal(findCanonicalEntryForStudentId(TEAM_SCHEMA, entries, "20241111")?.leadRow.id, "r-locked-lead");
+  assert.equal(
+    findCanonicalEntryForUser(TEAM_SCHEMA, entries, {
+      id: "u-1",
+      email: "one20241111@std.psut.edu.jo",
+      studentId: "20241111",
+    })?.leadRow.id,
+    "r-locked-lead",
   );
 });
