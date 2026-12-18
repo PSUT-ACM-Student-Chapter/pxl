@@ -19,6 +19,7 @@ import {
   type ProblemSolveStats,
 } from "@/lib/icpc-hub-problems";
 import { resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
@@ -201,11 +202,10 @@ export async function GET(
 
   const canViewSubmissionDetails = await canActorViewSubmissionDetails(contest, actor);
 
-  return reply({
+  const bodyWithoutNow = {
     ok: true,
     degraded,
     solveStatsDegraded,
-    serverNowMs: effective.nowMs,
     contest: {
       id: contest.id,
       slug: contest.slug,
@@ -265,5 +265,15 @@ export async function GET(
     problemVerdicts,
     balloonStatuses: visibleBalloonStatuses,
     submissions,
+  };
+
+  const fullPayload = { ...bodyWithoutNow, serverNowMs: effective.nowMs };
+  if (degraded || solveStatsDegraded) {
+    return reply(fullPayload);
+  }
+  return jsonWithEtag(request, fullPayload, {
+    cors,
+    hashPayload: bodyWithoutNow,
+    serverNowMs: effective.nowMs,
   });
 }

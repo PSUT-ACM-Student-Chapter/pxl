@@ -1,13 +1,50 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildIcpcStatementUrl,
+  clearCachedIcpcState,
   extractIcpcProblemLetterFromFolder,
+  fetchIcpcClarifications,
+  fetchIcpcScoreboard,
+  fetchIcpcState,
   formatCountdownMs,
   groupIcpcClarifications,
+  icpcStateCacheKey,
+  icpcStatementCacheKey,
+  loadCachedIcpcState,
+  loadCachedIcpcStatement,
+  MAX_CACHED_STATEMENTS,
   parseIcpcHash,
   problemVerdictMap,
+  saveCachedIcpcState,
+  saveCachedIcpcStatement,
   sortIdeProblems,
+  type IcpcContestState,
 } from "./icpc-cockpit";
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(k: string) {
+      return map.has(k) ? map.get(k)! : null;
+    },
+    key(idx: number) {
+      return Array.from(map.keys())[idx] ?? null;
+    },
+    removeItem(k: string) {
+      map.delete(k);
+    },
+    setItem(k: string, v: string) {
+      map.set(k, v);
+    },
+  };
+}
 
 describe("parseIcpcHash", () => {
   it("extracts icpc slug, token, and sanitized optional icpc-problem from combined Arena hash", () => {
@@ -114,5 +151,113 @@ describe("sortIdeProblems", () => {
       sortIdeProblems(list, "solves_desc", false).map((p) => p.letter),
       ["A", "B", "C", "D"],
     );
+  });
+});
+
+describe("ICPC local caches and versioned statement URLs", () => {
+  it("includes ?v=<statementVersion> on both PDF and JSON statement URLs", () => {
+    assert.equal(
+      buildIcpcStatementUrl("https://arena.example", "psut-2026", "prob-a", 3, "pdf"),
+      "https://arena.example/api/icpc/psut-2026/problems/prob-a/statement?v=3",
+    );
+    assert.equal(
+      buildIcpcStatementUrl("https://arena.example", "psut-2026", "prob-a", 3, "json"),
+      "https://arena.example/api/icpc/psut-2026/problems/prob-a/statement?format=json&v=3",
+    );
+  });
+
+  it("caches and loads non-degraded /state snapshots in sessionStorage", () => {
+    const store = createMemoryStorage();
+    const state: IcpcContestState = {
+      ok: true,
+      serverNowMs: 1_700_000_000_000,
+      contest: {
+        id: "c1",
+        slug: "psut-2026",
+        shortCode: "PSUT",
+        title: "PSUT 2026",
+        status: "running",
+        isFrozen: false,
+        idePolicy: "open_ide",
+        startsAt: "2026-05-01T10:00:00Z",
+        endsAt: "2026-05-01T15:00:00Z",
+      },
+      actor: { teamId: "t1", teamName: "Team 1", lab: null, seat: null, isStaff: false },
+      problems: [],
+      submissions: [],
+    };
+    assert.equal(icpcStateCacheKey("PSUT-2026"), "pxl:icpc:state:psut-2026");
+    assert.notEqual(icpcStateCacheKey("psut-2026", "tok-team-a"), icpcStateCacheKey("psut-2026", "tok-team-b"));
+    assert.equal(saveCachedIcpcState("psut-2026", state, store, "tok-team-a"), true);
+    assert.deepEqual(loadCachedIcpcState("psut-2026", store, "tok-team-a"), state);
+    assert.equal(loadCachedIcpcState("psut-2026", store, "tok-team-b"), null);
+    assert.equal(saveCachedIcpcState("psut-2026", { ...state, degraded: true }, store, "tok-team-a"), false);
+    clearCachedIcpcState("psut-2026", store, "tok-team-a");
+    assert.equal(loadCachedIcpcState("psut-2026", store, "tok-team-a"), null);
+  });
+
+  it("bounds localStorage statement cache and evicts older versions of the same problem", () => {
+    const store = createMemoryStorage();
+    assert.equal(icpcStatementCacheKey("psut-2026", "pA", 2), "pxl:icpc:stmt:psut-2026:pA:v2");
+
+    saveCachedIcpcStatement("psut-2026", "pA", 1, { format: "latex", legend: "old" }, 100, store);
+    saveCachedIcpcStatement("psut-2026", "pA", 2, { format: "latex", legend: "new" }, 200, store);
+    assert.equal(loadCachedIcpcStatement("psut-2026", "pA", 1, store), null);
+    assert.deepEqual(loadCachedIcpcStatement("psut-2026", "pA", 2, store), { format: "latex", legend: "new" });
+
+    for (let i = 0; i < MAX_CACHED_STATEMENTS + 5; i++) {
+      saveCachedIcpcStatement("psut-2026", `p${i}`, 1, { format: "latex", legend: `body ${i}` }, 1000 + i, store);
+    }
+    assert.ok(store.length <= MAX_CACHED_STATEMENTS);
+    assert.equal(loadCachedIcpcStatement("psut-2026", "p0", 1, store), null);
+    assert.deepEqual(loadCachedIcpcStatement("psut-2026", `p${MAX_CACHED_STATEMENTS + 4}`, 1, store), {
+      format: "latex",
+      legend: `body ${MAX_CACHED_STATEMENTS + 4}`,
+    });
+  });
+
+  it("handles HTTP 304 Not Modified with ETag and X-Server-Now-Ms without parsing JSON", async () => {
+    const origFetch = globalThis.fetch;
+    let lastIfNoneMatch: string | null = null;
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      lastIfNoneMatch = headers.get("If-None-Match");
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: 'W/"abc-2"',
+          "X-Server-Now-Ms": "1760000123456",
+        },
+      });
+    }) as typeof fetch;
+    try {
+      const creds = { slug: "psut-2026", token: "tok" };
+      const st = await fetchIcpcState("https://arena.example", creds, 'W/"abc-1"');
+      assert.equal(lastIfNoneMatch, 'W/"abc-1"');
+      assert.deepEqual(st, {
+        ok: true,
+        notModified: true,
+        etag: 'W/"abc-2"',
+        serverNowMs: 1760000123456,
+      });
+
+      const sb = await fetchIcpcScoreboard("https://arena.example", creds, 'W/"sb-1"');
+      assert.deepEqual(sb, {
+        ok: true,
+        notModified: true,
+        etag: 'W/"abc-2"',
+        serverNowMs: 1760000123456,
+      });
+
+      const cl = await fetchIcpcClarifications("https://arena.example", creds, 'W/"cl-1"');
+      assert.deepEqual(cl, {
+        ok: true,
+        notModified: true,
+        etag: 'W/"abc-2"',
+        serverNowMs: 1760000123456,
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

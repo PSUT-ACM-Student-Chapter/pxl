@@ -275,6 +275,7 @@ export default async function IcpcContestHubPage({
               samples: p.samples,
               hasStatementPdf: Boolean(p.statementPath),
               hasStatementText: Boolean(statementAvail[idx]),
+              statementVersion: p.statementVersion,
               ...(stats
                 ? {
                     solvedCount: stats.solvedCount,

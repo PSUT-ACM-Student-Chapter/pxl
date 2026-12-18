@@ -6,6 +6,7 @@ import type { IcpcAnnouncement } from "@/db/schema";
 import { summarizeTeamAttendance, type AttendanceTeamInput } from "@/lib/icpc-admin-attendance";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import type { StudioTab } from "@/lib/icpc-studio-flow";
+import { ContestAnalyticsPanel } from "../_components/ContestAnalyticsPanel";
 import type { AdminLiveTelemetry } from "./AdminLiveBar";
 
 function ControlRoomClock({
@@ -550,7 +551,14 @@ export function AdminControlRoom({
         )}
       </section>
 
-      {/* 4. Pinned Announcements + Quick Ops Launchpad */}
+      {/* 4. Collapsible Live Contest Analytics (zero polling until expanded) */}
+      <ContestAnalyticsPanel
+        slug={contest.slug}
+        contestStatus={contest.status}
+        defaultExpanded={false}
+      />
+
+      {/* 5. Pinned Announcements + Quick Ops Launchpad */}
       <div className="grid gap-4 lg:grid-cols-12">
         <section className="lg:col-span-7 border-2 border-line bg-panel p-5 shadow-pixel space-y-3">
           <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-title">
