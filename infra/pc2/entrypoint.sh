@@ -28,6 +28,18 @@ server=${PC2_SERVER_HOST}:${PC2_SERVER_PORT}
 EOF
 }
 
+install_ini_override() {
+  local override="$1"
+  local target="$2"
+  local label="$3"
+  if [[ -f "$override" && -s "$override" ]]; then
+    echo "[${label}] Using config override from ${override}"
+    tr -d '\r' < "$override" > "$target"
+    return 0
+  fi
+  return 1
+}
+
 case "$ROLE" in
   server)
     if [[ -z "${PC2_CONTEST_PASSWORD:-}" ]]; then
@@ -35,7 +47,7 @@ case "$ROLE" in
       exit 1
     fi
 
-    if [[ ! -f /data/pc2v9.ini ]]; then
+    if ! install_ini_override /pc2-files/config/server.pc2v9.ini /data/pc2v9.ini pc2-server; then
       cat > /data/pc2v9.ini <<EOF
 [client]
 server=${PC2_SERVER_HOST}:${PC2_SERVER_PORT}
@@ -79,7 +91,8 @@ EOF
       exit 1
     fi
 
-    cat > /opt/wti/pc2v9.ini <<EOF
+    if ! install_ini_override /pc2-files/config/wti.pc2v9.ini /opt/wti/pc2v9.ini pc2-wti; then
+      cat > /opt/wti/pc2v9.ini <<EOF
 [client]
 server=${PC2_SERVER_HOST}:${PC2_SERVER_PORT}
 
@@ -89,6 +102,7 @@ wtiwsName=/websocket
 wtiscoreboardaccount=${WTI_SCOREBOARD_ACCOUNT:-scoreboard2}
 wtiscoreboardpassword=${WTI_SCOREBOARD_PASSWORD:-scoreboard2}
 EOF
+    fi
 
     cat > /opt/wti/WebContent/WTI-UI/assets/appconfig.json <<EOF
 {
@@ -115,6 +129,7 @@ EOF
       echo "[pc2-admin] WARNING: Standard VNC auth truncates VNC_PASSWORD to 8 characters; ensure Coolify HTTP Basic Auth is enabled." >&2
     fi
 
+    mkdir -p /home/pc2/files/config
     write_client_ini /home/pc2/pc2v9.ini
     wait_for_server "$PC2_SERVER_HOST" "$PC2_SERVER_PORT"
 
