@@ -30,6 +30,7 @@ services:
       - PC2_RMI_HOST=pc2-server
     volumes:
       - pc2-data:/data
+      - pc2-files:/pc2-files:ro
     expose:
       - "50002"
     healthcheck:
@@ -60,6 +61,8 @@ services:
       - WTI_SCOREBOARD_ACCOUNT=${WTI_SCOREBOARD_ACCOUNT:-scoreboard2}
       - WTI_SCOREBOARD_PASSWORD=${WTI_SCOREBOARD_PASSWORD:-scoreboard2}
       - PC2_WTI_HEAP=${PC2_WTI_HEAP:-512M}
+    volumes:
+      - pc2-files:/pc2-files:ro
     expose:
       - "8080"
     healthcheck:

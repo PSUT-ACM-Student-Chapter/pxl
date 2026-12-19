@@ -108,7 +108,14 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
       {tab === "domjudge" ? (
         <DomjudgeTab canManagePolicy={canManagePolicy} err={err} />
       ) : tab === "pc2" ? (
-        <Pc2Tab />
+        <Pc2Tab
+          canManage={canManage || canManagePolicy}
+          contests={
+            canManage || canManagePolicy
+              ? allContests.map((c) => ({ slug: c.slug, title: c.title, status: c.status }))
+              : []
+          }
+        />
       ) : tab === "seat-maps" ? (
         <SeatMapsTab templates={seatMapTemplates} />
       ) : contests.length === 0 ? (

@@ -1,34 +1,19 @@
 import { Window } from "@/components/Window";
+import { resolvePc2Url } from "@/lib/pc2-config";
+import { Pc2ConfigHelper } from "./Pc2ConfigHelper";
+import { Pc2ExportHelper, type Pc2ContestOption } from "./Pc2ExportHelper";
+import { Pc2LaunchpadStatus, type Pc2EndpointCard } from "./Pc2LaunchpadStatus";
 
-function resolvePc2Url(raw: string | undefined): string | null {
-  const trimmed = raw?.trim() ?? "";
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
-    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal && process.env.NODE_ENV !== "production")) {
-      return null;
-    }
-    const cleanPath = parsed.pathname.replace(/\/+$/, "");
-    return cleanPath ? `${parsed.origin}${cleanPath}` : parsed.origin;
-  } catch {
-    return null;
-  }
-}
-
-type Pc2Endpoint = {
-  key: string;
-  title: string;
-  description: string;
-  envName: string;
-  exampleUrl: string;
-  cta: string;
-  url: string | null;
-};
-
-/** Standalone PC² backup stack launchpad (WTI, Admin noVNC, Files) — direct domain links only, no Arena integration. */
-export function Pc2Tab() {
-  const endpoints: Pc2Endpoint[] = [
+/** Standalone PC² backup stack launchpad, live status badges, pc2v9.ini editor, and accounts/CDP export helpers. */
+export function Pc2Tab({
+  contests = [],
+  canManage = false,
+}: {
+  contests?: Pc2ContestOption[];
+  canManage?: boolean;
+}) {
+  const filesUrl = resolvePc2Url(process.env.PC2_FILES_URL);
+  const endpoints: Pc2EndpointCard[] = [
     {
       key: "wti",
       title: "WEB TEAM INTERFACE (WTI)",
@@ -50,50 +35,51 @@ export function Pc2Tab() {
     {
       key: "files",
       title: "FILES MANAGER",
-      description: "Drag-and-drop uploads for problem packages and test data mounted at /home/pc2/files.",
+      description: "Drag-and-drop uploads for problem packages, test data, and live config/*.pc2v9.ini overrides (/home/pc2/files).",
       envName: "PC2_FILES_URL",
       exampleUrl: "https://pc2-files.psutacm.com",
       cta: "OPEN PC² FILES ▶",
-      url: resolvePc2Url(process.env.PC2_FILES_URL),
+      url: filesUrl,
     },
   ];
 
   return (
     <div className="space-y-6">
       <Window title="PC² BACKUP LAUNCHPAD">
-        <p className="mb-4 text-sm text-ink/80">
-          Standalone <strong>PC²</strong> backup stack (no Arena SSO or database integration). Uses its own Traefik Basic Auth, VNC, and PC²
-          contest credentials.
-        </p>
+        <Pc2LaunchpadStatus endpoints={endpoints} />
+      </Window>
 
-        <div className="space-y-3">
-          {endpoints.map((ep) => (
-            <div
-              key={ep.key}
-              className="flex flex-wrap items-center justify-between gap-4 border-[3px] border-line bg-surface p-3"
-            >
-              <div className="min-w-56 flex-1 space-y-1">
-                <p className="font-pixel text-[9px] tracking-wider text-title">{ep.title}</p>
-                <p className="text-sm text-ink/80">{ep.description}</p>
-                {ep.url ? (
-                  <p className="font-term text-lg text-acm-dark">&gt; target: {ep.url}</p>
-                ) : (
-                  <p className="font-term text-lg text-signal">
-                    &gt; not configured yet: set <code className="font-mono text-xs">{ep.envName}={ep.exampleUrl}</code> in Coolify.
-                  </p>
-                )}
-              </div>
+      <Window title="ACCOUNTS & CONTEST PACKAGE (CDP) EXPORT">
+        <Pc2ExportHelper contests={contests} canManage={canManage} filesUrl={filesUrl} />
+      </Window>
 
-              {ep.url ? (
-                <a href={ep.url} target="_blank" rel="noopener noreferrer" className="btn">
-                  {ep.cta}
-                </a>
-              ) : (
-                <span className="border-[3px] border-line bg-panel px-3 py-2 font-pixel text-[9px] text-ink/50">UNCONFIGURED</span>
-              )}
-            </div>
-          ))}
-        </div>
+      <Window title="PC² CONFIG (pc2v9.ini) EDITOR">
+        <Pc2ConfigHelper filesUrl={filesUrl} />
+      </Window>
+
+      <Window title="QUICK SETUP & TROUBLESHOOTING">
+        <ul className="list-disc space-y-2 pl-5 text-sm text-ink/85">
+          <li>
+            <strong>Live <code className="font-mono text-xs">pc2v9.ini</code> overrides:</strong> upload or edit{" "}
+            <code className="font-mono text-xs">config/wti.pc2v9.ini</code> or{" "}
+            <code className="font-mono text-xs">config/server.pc2v9.ini</code> in <strong>PC² Files</strong>, then restart the service in Coolify.
+            Delete the file to fall back to Coolify env vars.
+          </li>
+          <li>
+            <strong>WTI 503 / scoreboard login failed:</strong> PC² logins use{" "}
+            <code className="font-mono text-xs">&lt;type&gt;&lt;Account Id&gt;</code> (not Display Name).{" "}
+            <code className="font-mono text-xs">scoreboard2</code> requires <strong>Account Id 2</strong> in PC² Admin (or set{" "}
+            <code className="font-mono text-xs">WTI_SCOREBOARD_ACCOUNT=scoreboard1</code> for Account Id 1).
+          </li>
+          <li>
+            <strong>Admin noVNC password:</strong> standard VNC auth truncates <code className="font-mono text-xs">VNC_PASSWORD</code> to the
+            first <strong>8 characters</strong>.
+          </li>
+          <li>
+            <strong>Healthy containers returning 503:</strong> in Coolify, run <strong>Servers → Proxy → Restart Proxy</strong> if{" "}
+            <code className="font-mono text-xs">coolify-proxy</code> lost its Docker socket connection.
+          </li>
+        </ul>
       </Window>
     </div>
   );
