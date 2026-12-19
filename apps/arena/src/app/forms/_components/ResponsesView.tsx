@@ -59,6 +59,7 @@ export type ResponseDashboardStats = {
   statusTone: "open" | "closed" | "draft" | "warn";
   maxResponses: number | null;
   maxUsers?: number | null;
+  capacityCounts?: { responseCount: number; userCount: number };
   deadlineLabel: string | null;
   last24hCount: number;
   latestLabel: string | null;
@@ -127,8 +128,9 @@ export function ResponsesView({
   formStatus,
   slug,
   schema,
-  responses,
-  analytics,
+  responses: allResponses,
+  analytics: activeAnalytics,
+  allAnalytics,
   engagements = [],
   teamSeekers = [],
   attendanceData,
@@ -143,6 +145,7 @@ export function ResponsesView({
   schema: FormSchema;
   responses: SerializedResponse[];
   analytics: FormRegistrationAnalytics;
+  allAnalytics?: FormRegistrationAnalytics;
   engagements?: SerializedEngagement[];
   teamSeekers?: TeamSeeker[];
   attendanceData?: AttendanceWorkspaceData;
@@ -152,6 +155,7 @@ export function ResponsesView({
   const [tab, setTab] = useState<"summary" | "table" | "individual" | "attendance" | "activity" | "nudge">("summary");
   const [attendanceInitScope, setAttendanceInitScope] = useState<"not_sent" | "pending" | "all" | "selected" | undefined>(undefined);
   const [nudgeFocusUserId, setNudgeFocusUserId] = useState<string | null>(null);
+  const [includeDeclined, setIncludeDeclined] = useState(false);
   const [query, setQuery] = useState("");
   const [partyFilter, setPartyFilter] = useState<PartyFilter>("all");
   const [indIdx, setIndIdx] = useState(0);
@@ -159,6 +163,19 @@ export function ResponsesView({
   const [tablePageSize, setTablePageSize] = useState(25);
   const [sheetsCopied, setSheetsCopied] = useState(false);
   const [summaryCopied, setSummaryCopied] = useState(false);
+
+  const declinedCount = useMemo(
+    () => allResponses.filter((r) => r.attendanceStatus === "declined").length,
+    [allResponses],
+  );
+  const responses = useMemo(
+    () =>
+      includeDeclined || declinedCount === 0
+        ? allResponses
+        : allResponses.filter((r) => r.attendanceStatus !== "declined"),
+    [allResponses, includeDeclined, declinedCount],
+  );
+  const analytics = includeDeclined && allAnalytics ? allAnalytics : activeAnalytics;
   const [velocityMetric, setVelocityMetric] = useState<"users" | "responses">(
     analytics.hasTeamStructure ? "users" : "responses",
   );
@@ -277,14 +294,38 @@ export function ResponsesView({
   const safeIndIdx = Math.min(indIdx, Math.max(0, filtered.length - 1));
   const currentInd = filtered[safeIndIdx];
 
+  const capCountsDeclined = Boolean(!schema.reopenOnDecline && declinedCount > 0 && !includeDeclined);
+  const capResponseCount = stats.capacityCounts?.responseCount ?? responses.length;
+  const capUserCount = stats.capacityCounts?.userCount ?? analytics.totalUsers;
+
   const capacityPct =
     stats.maxResponses != null && stats.maxResponses > 0
-      ? Math.min(100, Math.round((responses.length / stats.maxResponses) * 100))
+      ? Math.min(100, Math.round((capResponseCount / stats.maxResponses) * 100))
       : null;
   const userCapacityPct =
     stats.maxUsers != null && stats.maxUsers > 0
-      ? Math.min(100, Math.round((analytics.totalUsers / stats.maxUsers) * 100))
+      ? Math.min(100, Math.round((capUserCount / stats.maxUsers) * 100))
       : null;
+
+  function toggleIncludeDeclined(next: boolean) {
+    setIncludeDeclined(next);
+    setTablePage(1);
+    setIndIdx(0);
+    if (!next) {
+      const declinedIds = new Set(allResponses.filter((r) => r.attendanceStatus === "declined").map((r) => r.id));
+      if (declinedIds.size > 0) {
+        setSelectedIds((prev) => {
+          let changed = false;
+          const kept = new Set<string>();
+          for (const id of prev) {
+            if (declinedIds.has(id)) changed = true;
+            else kept.add(id);
+          }
+          return changed ? kept : prev;
+        });
+      }
+    }
+  }
 
   const maxVelocityVal = Math.max(
     1,
@@ -386,6 +427,9 @@ export function ResponsesView({
         accountName: r.accountName,
         accountEmail: r.accountEmail,
         answers: r.answers,
+        attendanceStatus: r.attendanceStatus ?? null,
+        attendanceDeclineScope: r.attendanceDeclineScope ?? null,
+        attendanceNote: r.attendanceNote ?? null,
       })),
       "\t",
     );
@@ -394,7 +438,7 @@ export function ResponsesView({
       setSheetsCopied(true);
       setTimeout(() => setSheetsCopied(false), 4000);
     } catch {
-      window.location.href = `/forms/${slug}/export?format=tsv`;
+      window.location.href = `/forms/${slug}/export?format=tsv${includeDeclined ? "&includeDeclined=1" : ""}`;
     }
   }
 
@@ -453,7 +497,9 @@ export function ResponsesView({
                       style={{ width: `${userCapacityPct}%` }}
                     />
                   </div>
-                  <p className="text-[11px] text-ink/65">{userCapacityPct}% of participant cap</p>
+                  <p className="text-[11px] text-ink/65">
+                    {userCapacityPct}% of participant cap{capCountsDeclined ? " · cap counts declined" : ""}
+                  </p>
                 </div>
               )}
               {capacityPct != null && (
@@ -475,11 +521,39 @@ export function ResponsesView({
               </div>
               <p className="text-xs text-ink/70">
                 {userCapacityPct != null ? `${userCapacityPct}% of participant cap` : `${capacityPct}% of capacity`}
+                {capCountsDeclined ? " · cap counts declined" : ""}
               </p>
             </div>
           ) : (
             <p className="mt-1.5 text-xs text-ink/75">
               {analytics.signedInCount} signed-in · {analytics.publicCount} public
+            </p>
+          )}
+          {declinedCount > 0 && (
+            <p className="mt-1.5 text-[11px] text-ink/80">
+              {includeDeclined ? (
+                <span>
+                  Including <strong>{declinedCount}</strong> declined ·{" "}
+                  <button
+                    type="button"
+                    onClick={() => toggleIncludeDeclined(false)}
+                    className="font-semibold text-acm-dark underline decoration-1 underline-offset-2 hover:opacity-80"
+                  >
+                    exclude
+                  </button>
+                </span>
+              ) : (
+                <span>
+                  <strong>{declinedCount}</strong> declined excluded ·{" "}
+                  <button
+                    type="button"
+                    onClick={() => toggleIncludeDeclined(true)}
+                    className="font-semibold text-acm-dark underline decoration-1 underline-offset-2 hover:opacity-80"
+                  >
+                    include
+                  </button>
+                </span>
+              )}
             </p>
           )}
         </div>
@@ -777,8 +851,28 @@ export function ResponsesView({
 
       {/* Manage, Import & Export Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
-        <div className="text-xs text-ink/80">
-          <strong className="font-pixel text-[8px] text-title">MANAGE &amp; EXPORT:</strong> Add entries, bulk import CSV/Sheets, or export results.
+        <div className="flex flex-wrap items-center gap-3 text-xs text-ink/80">
+          <span>
+            <strong className="font-pixel text-[8px] text-title">MANAGE &amp; EXPORT:</strong> Add entries, bulk import CSV/Sheets, or export results.
+          </span>
+          {declinedCount > 0 && (
+            <label
+              className={`inline-flex cursor-pointer select-none items-center gap-2 border-2 px-2.5 py-1 text-xs font-medium transition-colors ${
+                includeDeclined
+                  ? "border-acm bg-acm/15 text-title"
+                  : "border-line/40 bg-surface text-ink hover:border-acm"
+              }`}
+              title="By default, entries that declined attendance are excluded from counts, analytics, and exports."
+            >
+              <input
+                type="checkbox"
+                checked={includeDeclined}
+                onChange={(e) => toggleIncludeDeclined(e.target.checked)}
+                className="h-3.5 w-3.5 cursor-pointer accent-[var(--color-acm)]"
+              />
+              <span>Include declined ({declinedCount})</span>
+            </label>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -803,12 +897,31 @@ export function ResponsesView({
           >
             {summaryCopied ? "✔ SUMMARY COPIED" : "📊 COPY SUMMARY"}
           </button>
-          <a href={`/forms/${slug}/export?format=csv`} className="chip text-xs">
-            ↓ CSV
-          </a>
-          <a href={`/forms/${slug}/export?format=tsv`} className="chip text-xs">
-            ↓ TSV
-          </a>
+          {responses.length === 0 ? (
+            <>
+              <button type="button" disabled className="chip text-xs">
+                ↓ CSV
+              </button>
+              <button type="button" disabled className="chip text-xs">
+                ↓ TSV
+              </button>
+            </>
+          ) : (
+            <>
+              <a
+                href={`/forms/${slug}/export?format=csv${includeDeclined ? "&includeDeclined=1" : ""}`}
+                className="chip text-xs"
+              >
+                ↓ CSV
+              </a>
+              <a
+                href={`/forms/${slug}/export?format=tsv${includeDeclined ? "&includeDeclined=1" : ""}`}
+                className="chip text-xs"
+              >
+                ↓ TSV
+              </a>
+            </>
+          )}
           <button
             type="button"
             onClick={copyForSheets}
@@ -851,7 +964,7 @@ export function ResponsesView({
         </div>
       )}
 
-      {responses.length === 0 ? (
+      {allResponses.length === 0 ? (
         <div className="space-y-5">
           {nudgeData.visible && (
             <div className="flex flex-wrap border-2 border-line bg-surface w-fit">
@@ -1165,6 +1278,21 @@ export function ResponsesView({
           {/* SUMMARY VIEW */}
           {tab === "summary" && (
             <div className="space-y-4">
+              {responses.length === 0 && declinedCount > 0 && !includeDeclined && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-dashed border-line/40 bg-panel px-4 py-3 text-xs text-ink">
+                  <span>
+                    All <strong>{declinedCount}</strong> response{declinedCount === 1 ? "" : "s"} declined attendance and{" "}
+                    {declinedCount === 1 ? "is" : "are"} hidden from active summaries and exports.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleIncludeDeclined(true)}
+                    className="chip text-xs"
+                  >
+                    INCLUDE DECLINED ({declinedCount})
+                  </button>
+                </div>
+              )}
               {questionSummaries.map(({ question: q, summary }) => {
                 const answerRate =
                   responses.length > 0 ? Math.round((summary.total / responses.length) * 100) : 0;
@@ -1401,9 +1529,24 @@ export function ResponsesView({
 
                 <div className="overflow-x-auto border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
                   {filtered.length === 0 ? (
-                    <p className="p-6 text-center text-sm text-ink/70">
-                      No responses match the current filter{query ? ` ("${query}")` : ""}.
-                    </p>
+                    responses.length === 0 && declinedCount > 0 && !includeDeclined ? (
+                      <div className="flex flex-col items-center gap-3 p-6 text-center text-sm text-ink/80">
+                        <p>
+                          All <strong>{declinedCount}</strong> response{declinedCount === 1 ? "" : "s"} declined attendance.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => toggleIncludeDeclined(true)}
+                          className="chip text-xs"
+                        >
+                          INCLUDE DECLINED ({declinedCount})
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="p-6 text-center text-sm text-ink/70">
+                        No responses match the current filter{query ? ` ("${query}")` : ""}.
+                      </p>
+                    )
                   ) : (
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
@@ -1452,9 +1595,11 @@ export function ResponsesView({
                               className={
                                 isSelected
                                   ? "bg-acm/12 hover:bg-acm/18"
-                                  : hasConflict
-                                    ? "bg-signal/10 hover:bg-signal/15"
-                                    : "hover:bg-sky/20"
+                                  : r.attendanceStatus === "declined"
+                                    ? "bg-signal/5 opacity-75 hover:bg-signal/10"
+                                    : hasConflict
+                                      ? "bg-signal/10 hover:bg-signal/15"
+                                      : "hover:bg-sky/20"
                               }
                             >
                               <td className="px-1 py-1 text-center">
@@ -1523,11 +1668,26 @@ export function ResponsesView({
                               </td>
                               {analytics.hasTeamStructure && (
                                 <td className="whitespace-nowrap px-3 py-2">
-                                  <span
-                                    className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${sizeBadgeClass(size)}`}
-                                  >
-                                    {size === 1 ? "SOLO" : `TEAM ×${size}`}
-                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <span
+                                      className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${sizeBadgeClass(size)}`}
+                                      title={
+                                        enrich?.memberOut
+                                          ? `1 member out — dropped from ${enrich.registeredPartySize} to ${size}`
+                                          : undefined
+                                      }
+                                    >
+                                      {size === 1 ? "SOLO" : `TEAM ×${size}`}
+                                    </span>
+                                    {enrich?.memberOut && (
+                                      <span
+                                        className="text-[10px] text-ink/60"
+                                        title={`Registered with ${enrich.registeredPartySize} members (1 member out)`}
+                                      >
+                                        /{enrich.registeredPartySize}
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                               )}
                               {showAttendanceCol && (
@@ -1581,14 +1741,30 @@ export function ResponsesView({
           {tab === "individual" && (
             <div className="space-y-3">
               {filtered.length === 0 || !currentInd ? (
-                <p className="border-2 border-dashed border-ink/30 bg-surface p-6 text-center text-sm text-ink/70">
-                  No responses match the current filter{query ? ` ("${query}")` : ""}.
-                </p>
+                responses.length === 0 && declinedCount > 0 && !includeDeclined ? (
+                  <div className="flex flex-col items-center gap-3 border-2 border-dashed border-ink/30 bg-surface p-6 text-center text-sm text-ink/80">
+                    <p>
+                      All <strong>{declinedCount}</strong> response{declinedCount === 1 ? "" : "s"} declined attendance.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => toggleIncludeDeclined(true)}
+                      className="chip text-xs"
+                    >
+                      INCLUDE DECLINED ({declinedCount})
+                    </button>
+                  </div>
+                ) : (
+                  <p className="border-2 border-dashed border-ink/30 bg-surface p-6 text-center text-sm text-ink/70">
+                    No responses match the current filter{query ? ` ("${query}")` : ""}.
+                  </p>
+                )
               ) : (
                 (() => {
                   const enrich = analytics.byResponseId[currentInd.id];
                   const size = enrich?.partySize ?? 1;
                   const conflicts = enrich?.conflictReasons ?? [];
+                  const attBadge = currentInd.attendanceStatus ? attendanceStatusBadge(currentInd.attendanceStatus) : null;
                   return (
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-panel px-4 py-2.5 text-xs">
@@ -1674,13 +1850,29 @@ export function ResponsesView({
                             {analytics.hasTeamStructure && (
                               <span
                                 className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${sizeBadgeClass(size)}`}
+                                title={
+                                  enrich?.memberOut
+                                    ? `1 member out — dropped from ${enrich.registeredPartySize} to ${size}`
+                                    : undefined
+                                }
                               >
                                 {size === 1 ? "SOLO" : `TEAM OF ${size}`}
+                                {enrich?.memberOut ? ` /${enrich.registeredPartySize}` : ""}
                               </span>
                             )}
                             {currentInd.lockedTeam && (
                               <span className="bg-navy px-2 py-0.5 font-pixel text-[8px] text-paper">
                                 🔒 OFFICIAL LOCKED TEAM
+                              </span>
+                            )}
+                            {attBadge && (
+                              <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${attBadge.cls}`}>
+                                {attBadge.label}
+                              </span>
+                            )}
+                            {currentInd.attendanceDeclineScope === "member" && (
+                              <span className="bg-amber px-2 py-0.5 font-pixel text-[8px] uppercase text-console">
+                                ⚠ 1 MEMBER OUT
                               </span>
                             )}
                             <span className="text-sm font-semibold text-title">

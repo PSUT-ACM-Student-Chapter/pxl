@@ -187,12 +187,76 @@ export async function syncFormResponsePartySizes(
   }
 }
 
+const activeResponseCountExpr = sql<number>`count(*) filter (where ${formResponses.attendanceStatus} is distinct from 'declined')::int`;
+const activeUserCountExpr = sql<number>`coalesce(sum(case
+  when ${formResponses.attendanceStatus} = 'declined' then 0
+  when ${formResponses.attendanceDeclineScope} = 'member' then greatest(1, ${formResponses.partySize} - 1)
+  else ${formResponses.partySize}
+end), 0)::int`;
+const declinedResponseCountExpr = sql<number>`count(*) filter (where ${formResponses.attendanceStatus} = 'declined')::int`;
+const rawResponseCountExpr = sql<number>`count(*)::int`;
+const rawUserCountExpr = sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`;
+
+function selectCapacityCounts(
+  reopenOnDecline: boolean | null | undefined,
+  active: FormCapacityCounts,
+  raw: FormCapacityCounts,
+): FormCapacityCounts {
+  return reopenOnDecline ? active : raw;
+}
+
+/**
+ * Count locked teams assembled from solo responses (`party_size = 1`) where a teammate marked
+ * themselves out (`attendance_decline_scope = 'member'`). Per-row `greatest(1, party_size - 1)`
+ * cannot drop solo rows below 1, so we subtract 1 per affected locked team at the form level.
+ * Uses `count(distinct user_id) >= 2 and bool_and(party_size = 1)` so `allowMultiple` duplicates
+ * or mixed-size teams (already decremented per-row) are never double-subtracted.
+ */
+function lockedTeamMemberOutCountSql(formIdExpr: ReturnType<typeof sql> | typeof forms.id | string) {
+  return sql<number>`coalesce((
+    select count(*)::int from (
+      select ${formTeamMembers.teamId}
+      from ${formTeamMembers}
+      inner join ${formResponses} fr
+        on fr.form_id = ${formTeamMembers.formId}
+       and fr.user_id = ${formTeamMembers.userId}
+      where ${formTeamMembers.formId} = ${formIdExpr}
+        and fr.attendance_status is distinct from 'declined'
+        and fr.attendance_decline_scope = 'member'
+      group by ${formTeamMembers.teamId}
+      having count(distinct ${formTeamMembers.userId}) >= 2
+         and bool_and(fr.party_size = 1)
+    ) locked_member_out
+  ), 0)`;
+}
+
+/** Query the response & participant counts that govern capacity for a form, respecting `reopenOnDecline`. */
+export async function queryFormCapacityCounts(
+  executor: Pick<typeof db, "select">,
+  formId: string,
+  reopenOnDecline: boolean,
+): Promise<FormCapacityCounts> {
+  const [agg] = await executor
+    .select({
+      responseCount: reopenOnDecline ? activeResponseCountExpr : rawResponseCountExpr,
+      userCount: reopenOnDecline
+        ? sql<number>`greatest(0, ${activeUserCountExpr} - ${lockedTeamMemberOutCountSql(formId)})::int`
+        : rawUserCountExpr,
+    })
+    .from(formResponses)
+    .where(eq(formResponses.formId, formId));
+  return { responseCount: agg?.responseCount ?? 0, userCount: agg?.userCount ?? 0 };
+}
+
 function formResponseStatsSubquery() {
   return db
     .select({
       formId: formResponses.formId,
-      responseCount: sql<number>`count(*)::int`.as("response_count"),
-      userCount: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`.as("user_count"),
+      responseCount: activeResponseCountExpr.as("response_count"),
+      userCount: sql<number>`greatest(0, ${activeUserCountExpr} - ${lockedTeamMemberOutCountSql(sql`${formResponses.formId}`)})::int`.as("user_count"),
+      totalResponseCount: rawResponseCountExpr.as("total_response_count"),
+      totalUserCount: rawUserCountExpr.as("total_user_count"),
+      declinedCount: declinedResponseCountExpr.as("declined_count"),
     })
     .from(formResponses)
     .groupBy(formResponses.formId)
@@ -222,6 +286,9 @@ export async function listPublicForms(userId?: string | null) {
       updatedAt: forms.updatedAt,
       responseCount: sql<number>`coalesce(${stats.responseCount}, 0)::int`,
       userCount: sql<number>`coalesce(${stats.userCount}, 0)::int`,
+      totalResponseCount: sql<number>`coalesce(${stats.totalResponseCount}, 0)::int`,
+      totalUserCount: sql<number>`coalesce(${stats.totalUserCount}, 0)::int`,
+      declinedCount: sql<number>`coalesce(${stats.declinedCount}, 0)::int`,
     })
     .from(forms)
     .leftJoin(stats, eq(stats.formId, forms.id))
@@ -237,13 +304,21 @@ export async function listPublicForms(userId?: string | null) {
     submittedIds = new Set(mine.map((m) => m.formId));
   }
 
-  return rows.map((r) => ({ ...r, submittedByMe: submittedIds.has(r.id) }));
+  return rows.map((r) => ({
+    ...r,
+    capacityCounts: selectCapacityCounts(
+      r.schema?.reopenOnDecline,
+      { responseCount: r.responseCount, userCount: r.userCount },
+      { responseCount: r.totalResponseCount, userCount: r.totalUserCount },
+    ),
+    submittedByMe: submittedIds.has(r.id),
+  }));
 }
 
 /** Full list of all active forms (drafts, open, closed, unlisted) for form managers. */
 export async function listManagedForms() {
   const stats = formResponseStatsSubquery();
-  return db
+  const rows = await db
     .select({
       id: forms.id,
       slug: forms.slug,
@@ -262,14 +337,27 @@ export async function listManagedForms() {
       updatedAt: forms.updatedAt,
       creatorName: users.name,
       creatorHandle: users.cfHandle,
+      reopenOnDecline: sql<boolean>`coalesce((${forms.schema}->>'reopenOnDecline')::boolean, false)`,
       responseCount: sql<number>`coalesce(${stats.responseCount}, 0)::int`,
       userCount: sql<number>`coalesce(${stats.userCount}, 0)::int`,
+      totalResponseCount: sql<number>`coalesce(${stats.totalResponseCount}, 0)::int`,
+      totalUserCount: sql<number>`coalesce(${stats.totalUserCount}, 0)::int`,
+      declinedCount: sql<number>`coalesce(${stats.declinedCount}, 0)::int`,
     })
     .from(forms)
     .leftJoin(users, eq(users.id, forms.createdBy))
     .leftJoin(stats, eq(stats.formId, forms.id))
     .where(isNull(forms.deletedAt))
     .orderBy(desc(forms.updatedAt));
+
+  return rows.map((r) => ({
+    ...r,
+    capacityCounts: selectCapacityCounts(
+      r.reopenOnDecline,
+      { responseCount: r.responseCount, userCount: r.userCount },
+      { responseCount: r.totalResponseCount, userCount: r.totalUserCount },
+    ),
+  }));
 }
 
 /** Soft-deleted forms currently in Trash (restorable until auto-purged after 1 year). */
@@ -329,12 +417,23 @@ export async function getFormBySlug(slug: string) {
   if (!form) return null;
   const [agg] = await db
     .select({
-      n: count(),
-      u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+      responseCount: activeResponseCountExpr,
+      userCount: sql<number>`greatest(0, ${activeUserCountExpr} - ${lockedTeamMemberOutCountSql(form.id)})::int`,
+      totalResponseCount: rawResponseCountExpr,
+      totalUserCount: rawUserCountExpr,
+      declinedCount: declinedResponseCountExpr,
     })
     .from(formResponses)
     .where(eq(formResponses.formId, form.id));
-  return { form, responseCount: agg?.n ?? 0, userCount: agg?.u ?? 0 };
+  const responseCount = agg?.responseCount ?? 0;
+  const userCount = agg?.userCount ?? 0;
+  const totalResponseCount = agg?.totalResponseCount ?? 0;
+  const totalUserCount = agg?.totalUserCount ?? 0;
+  const declinedCount = agg?.declinedCount ?? 0;
+  const capacityCounts: FormCapacityCounts = form.schema?.reopenOnDecline
+    ? { responseCount, userCount }
+    : { responseCount: totalResponseCount, userCount: totalUserCount };
+  return { form, responseCount, userCount, totalResponseCount, totalUserCount, declinedCount, capacityCounts };
 }
 
 export async function getUserLatestResponse(formId: string, userId: string) {
@@ -719,7 +818,7 @@ export async function listTeamSeekers(
       })
       .from(formResponses)
       .leftJoin(users, eq(users.id, formResponses.userId))
-      .where(eq(formResponses.formId, formId))
+      .where(and(eq(formResponses.formId, formId), sql`${formResponses.attendanceStatus} is distinct from 'declined'`))
       .orderBy(desc(formResponses.submittedAt)),
     db
       .select({ userId: formTeamMembers.userId })
@@ -993,6 +1092,7 @@ export async function activeFormBanner(
       bannerNote: sql<string | null>`${forms.schema}->>'bannerNote'`,
       eventDetails: sql<FormEventDetails | null>`${forms.schema}->'eventDetails'`,
       teamFinder: sql<FormSchema["teamFinder"] | null>`${forms.schema}->'teamFinder'`,
+      reopenOnDecline: sql<boolean>`coalesce((${forms.schema}->>'reopenOnDecline')::boolean, false)`,
       updatedAt: forms.updatedAt,
     })
     .from(forms)
@@ -1022,12 +1122,17 @@ export async function activeFormBanner(
       : eq(formResponses.userId, viewer.id)
     : null;
 
+  const needsActiveCounts = eligible.some((f) => f.reopenOnDecline);
   const [counts, userSubs, userTeamAssignments] = await Promise.all([
     db
       .select({
         formId: formResponses.formId,
-        n: count(),
-        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
+        activeN: needsActiveCounts ? activeResponseCountExpr : sql<number>`0`,
+        activeU: needsActiveCounts
+          ? sql<number>`greatest(0, ${activeUserCountExpr} - ${lockedTeamMemberOutCountSql(sql`${formResponses.formId}`)})::int`
+          : sql<number>`0`,
+        rawN: rawResponseCountExpr,
+        rawU: rawUserCountExpr,
       })
       .from(formResponses)
       .where(inArray(formResponses.formId, eligibleIds))
@@ -1046,7 +1151,15 @@ export async function activeFormBanner(
       : Promise.resolve([]),
   ]);
 
-  const countMap = new Map(counts.map((c) => [c.formId, { responseCount: c.n, userCount: c.u }]));
+  const countMap = new Map(
+    counts.map((c) => [
+      c.formId,
+      {
+        active: { responseCount: c.activeN, userCount: c.activeU },
+        raw: { responseCount: c.rawN, userCount: c.rawU },
+      },
+    ]),
+  );
   const submittedSet = new Set([
     ...userSubs.map((s) => s.formId),
     ...userTeamAssignments.map((a) => a.formId),
@@ -1054,7 +1167,10 @@ export async function activeFormBanner(
 
   const candidates = eligible.filter((f) => {
     if (submittedSet.has(f.id)) return false;
-    const agg = countMap.get(f.id) ?? { responseCount: 0, userCount: 0 };
+    const entry = countMap.get(f.id);
+    const agg = entry
+      ? selectCapacityCounts(f.reopenOnDecline, entry.active, entry.raw)
+      : { responseCount: 0, userCount: 0 };
     const state = evaluateFormAcceptingState(
       {
         status: "open",

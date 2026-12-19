@@ -1582,6 +1582,34 @@ export function FormBuilder({
                       </div>
                     </div>
                   )}
+
+                  {(maxResponses.trim() !== "" || maxUsers.trim() !== "") && (
+                    <div className="space-y-2 border-2 border-line/25 bg-panel/60 p-3">
+                      <p className="font-pixel text-[8px] text-title">WHEN ATTENDANCE IS DECLINED</p>
+                      <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(schema.reopenOnDecline)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setSchema((prev) => ({ ...prev, reopenOnDecline: checked }));
+                            markDirty();
+                          }}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-acm"
+                        />
+                        <span>
+                          <strong>Free up spots &amp; reopen form when attendance is declined</strong> — declined
+                          respondents or teams (and individual teammates who mark themselves out) release their capacity
+                          spots. If the form was full and is still open before its deadline, it automatically reopens and
+                          notifies organizers.
+                          <span className="mt-0.5 block text-[11px] text-ink/65">
+                            Declined entries are always excluded from active counts, exports, and team sync regardless of
+                            this setting.
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  )}
                 </div>
               </div>
 

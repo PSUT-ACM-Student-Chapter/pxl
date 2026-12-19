@@ -247,6 +247,8 @@ export type FormSchema = {
   bannerNote?: string;
   /** Optional contest Team Finder ("searching for team" board & suggestions). */
   teamFinder?: FormTeamFinderConfig;
+  /** Free capacity spots (and reopen a full form) when a team or member declines attendance. */
+  reopenOnDecline?: boolean;
   sections: FormSection[];
 };
 
@@ -381,6 +383,7 @@ export const formSchemaValidator: z.ZodType<FormSchema> = z
     showBanner: z.boolean().optional(),
     bannerNote: z.string().trim().max(160).optional(),
     teamFinder: teamFinderSchema.optional(),
+    reopenOnDecline: z.boolean().optional(),
     sections: z.array(sectionSchema).min(1, "A form needs at least one section.").max(25),
   })
   .superRefine((s, ctx) => {

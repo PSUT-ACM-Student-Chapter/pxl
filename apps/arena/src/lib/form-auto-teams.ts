@@ -338,6 +338,45 @@ export function extractArenaTeamDraftsFromForm(opts: {
 }
 
 /**
+ * Filter out attendance-declined responses and any committee-formed teams whose members'
+ * latest response on this form is `declined`. Expects `responses` ordered oldest-first
+ * (`asc(submittedAt)`) so newer rows win on `allowMultiple` forms.
+ */
+export function filterActiveForArenaTeamSync<
+  R extends {
+    userId: string | null;
+    userEmail?: string | null;
+    respondentEmail?: string | null;
+    attendanceStatus: string | null;
+  },
+  T extends {
+    membersSnapshot: ReadonlyArray<{ userId?: string | null; email?: string | null }>;
+  },
+>(responses: readonly R[], formedTeams: readonly T[]): { activeResponses: R[]; activeFormedTeams: T[] } {
+  const latestStatusByUserId = new Map<string, string | null>();
+  const latestStatusByEmail = new Map<string, string | null>();
+  const activeResponses = responses.filter((r) => {
+    if (r.userId) latestStatusByUserId.set(r.userId, r.attendanceStatus);
+    const email = (r.userEmail ?? r.respondentEmail)?.trim().toLowerCase();
+    if (email) latestStatusByEmail.set(email, r.attendanceStatus);
+    return r.attendanceStatus !== "declined";
+  });
+
+  const activeFormedTeams = formedTeams.filter((t) => {
+    const hasDeclinedMember = t.membersSnapshot.some((m) => {
+      if (m.userId && latestStatusByUserId.has(m.userId)) {
+        return latestStatusByUserId.get(m.userId) === "declined";
+      }
+      const email = m.email?.trim().toLowerCase();
+      return Boolean(email && latestStatusByEmail.get(email) === "declined");
+    });
+    return !hasDeclinedMember;
+  });
+
+  return { activeResponses, activeFormedTeams };
+}
+
+/**
  * Resolve extracted team members against known Arena users (by userId, email,
  * PSUT student ID, or Codeforces handle). Unmatched teammates become external
  * roster entries so non-Arena teammates are still preserved on the team.

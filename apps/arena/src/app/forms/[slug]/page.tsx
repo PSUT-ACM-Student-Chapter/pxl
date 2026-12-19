@@ -58,7 +58,7 @@ export default async function FormViewPage({
   const [found, user] = await Promise.all([getFormBySlug(slug), currentUser()]);
   if (!found) notFound();
 
-  const { form, responseCount, userCount } = found;
+  const { form, responseCount, userCount, declinedCount, capacityCounts } = found;
   const isManager = await canManageForms(user);
 
   // Draft forms are hidden from non-managers.
@@ -67,7 +67,7 @@ export default async function FormViewPage({
   }
 
   const now = new Date(await serverNow());
-  const counts = { responseCount, userCount };
+  const counts = capacityCounts;
   const state = formAcceptingState(form, counts, now);
   const nudgesFeature = await checkFeature("form_nudges");
   const [userResponses, receivedNudges, assignedTeam] = user
@@ -99,7 +99,10 @@ export default async function FormViewPage({
       ? existingResponse.answers[TEAM_FINDER_STATUS_KEY]
       : deriveTeamFinderStatusFromMode(existingResponse.answers.q_mode)
     : null;
-  const userLookingForTeam = !assignedTeam && (existingTfStatus === "solo" || existingTfStatus === "need_1");
+  const userLookingForTeam =
+    !assignedTeam &&
+    existingResponse?.attendanceStatus !== "declined" &&
+    (existingTfStatus === "solo" || existingTfStatus === "need_1");
   const canViewTeamFinder = Boolean(form.schema.teamFinder?.enabled && (isManager || userLookingForTeam));
   const viewerStudentId = user ? (user.studentId ?? extractStudentIdFromEmail(user.email)) : null;
   const willRenderRunner = Boolean(
@@ -146,6 +149,9 @@ export default async function FormViewPage({
                   {userCount} participant{userCount === 1 ? "" : "s"}
                   {form.maxUsers != null ? ` / ${form.maxUsers}` : ""}
                 </>
+              )}
+              {declinedCount > 0 && !form.schema.reopenOnDecline && (form.maxResponses != null || form.maxUsers != null) && (
+                <> · {declinedCount} declined (held in cap)</>
               )}
             </span>
           </div>

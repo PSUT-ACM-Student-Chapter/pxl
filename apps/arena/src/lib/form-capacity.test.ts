@@ -284,4 +284,30 @@ describe("capacity transitions and notices", () => {
     assert.equal(usersOnly.badgeLabel, "1 of 60 participant spots left");
     assert.equal(usersOnly.nudgeSpotsLeft, 1);
   });
+
+  it("builds attendance_decline and attendance_restore capacity transition notices", () => {
+    const reopen = buildCapacityTransitionNotice({
+      transition: "reopened",
+      trigger: "attendance_decline",
+      formTitle: "Spring Contest",
+      maxResponses: 30,
+      maxUsers: 90,
+      afterCounts: { responseCount: 29, userCount: 87 },
+    });
+    assert.equal(reopen.title, "Form Reopened: Spring Contest");
+    assert.match(reopen.body, /A team or participant declined attendance/);
+
+    const refull = buildCapacityTransitionNotice({
+      transition: "became_full",
+      trigger: "attendance_restore",
+      formTitle: "Spring Contest",
+      maxResponses: 30,
+      maxUsers: 90,
+      afterCounts: { responseCount: 30, userCount: 90 },
+      fullBy: "responses",
+    });
+    assert.equal(refull.title, "Form Full: Spring Contest");
+    assert.match(refull.body, /A previously declined entry was restored/);
+  });
 });
+

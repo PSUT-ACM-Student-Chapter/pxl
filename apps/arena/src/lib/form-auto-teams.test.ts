@@ -314,4 +314,35 @@ describe("adversarial edge cases", () => {
     assert.equal(roster.externalMembers[0].name, "External Member");
     assert.equal(roster.externalMembers[1].name, "handle_ok");
   });
+
+  it("filters declined responses and locked teams using latest status on allowMultiple forms", async () => {
+    const { filterActiveForArenaTeamSync } = await import("./form-auto-teams");
+    const responses = [
+      // Older declined response for u1, followed by newer confirmed response (allowMultiple)
+      { id: "r1", userId: "u1", userEmail: "u1@std.psut.edu.jo", respondentEmail: null, attendanceStatus: "declined" },
+      { id: "r2", userId: "u1", userEmail: "u1@std.psut.edu.jo", respondentEmail: null, attendanceStatus: "confirmed" },
+      // u2 declined (latest)
+      { id: "r3", userId: "u2", userEmail: "u2@std.psut.edu.jo", respondentEmail: null, attendanceStatus: "declined" },
+      // email-only respondent declined
+      { id: "r4", userId: null, userEmail: null, respondentEmail: "Guest@STD.PSUT.EDU.JO", attendanceStatus: "declined" },
+      // active response
+      { id: "r5", userId: "u3", userEmail: "u3@std.psut.edu.jo", respondentEmail: null, attendanceStatus: null },
+    ];
+    const formedTeams = [
+      { id: "t-keep-multi", membersSnapshot: [{ userId: "u1", email: "u1@std.psut.edu.jo" }, { userId: "u3", email: "u3@std.psut.edu.jo" }] },
+      { id: "t-drop-user", membersSnapshot: [{ userId: "u2", email: "u2@std.psut.edu.jo" }, { userId: "u3", email: "u3@std.psut.edu.jo" }] },
+      { id: "t-drop-email", membersSnapshot: [{ userId: null, email: "guest@std.psut.edu.jo" }, { userId: "u3", email: "u3@std.psut.edu.jo" }] },
+    ];
+
+    const { activeResponses, activeFormedTeams } = filterActiveForArenaTeamSync(responses, formedTeams);
+    assert.deepEqual(
+      activeResponses.map((r) => r.id),
+      ["r2", "r5"],
+    );
+    assert.deepEqual(
+      activeFormedTeams.map((t) => t.id),
+      ["t-keep-multi"],
+    );
+  });
 });
+

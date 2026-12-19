@@ -953,8 +953,17 @@ export function AttendancePanel({
                       <div className="font-semibold text-title">{row.displayLabel}</div>
                       <div className="mt-1 flex flex-wrap gap-1">
                         {row.isTeam && (
-                          <span className="bg-acm/15 px-1.5 py-0.5 font-pixel text-[7px] text-title">
-                            TEAM OF {row.partySize}
+                          <span
+                            className="bg-acm/15 px-1.5 py-0.5 font-pixel text-[7px] text-title"
+                            title={
+                              row.attendanceDeclineScope === "member" && row.partySize > 1
+                                ? `1 member out — ${Math.max(1, row.partySize - 1)} of ${row.partySize} attending`
+                                : undefined
+                            }
+                          >
+                            {row.attendanceDeclineScope === "member" && row.partySize > 1
+                              ? `TEAM OF ${Math.max(1, row.partySize - 1)}/${row.partySize}`
+                              : `TEAM OF ${row.partySize}`}
                           </span>
                         )}
                         {row.lockedTeamName && (

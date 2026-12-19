@@ -347,3 +347,66 @@ test("computes Arena account tenure, batch distribution, and activity/readiness 
   assert.equal(analytics.readiness.discordLinkedCount, 2);
   assert.equal(analytics.readiness.active30dCount, 2);
 });
+
+test("drops team member count by 1 when attendanceDeclineScope is member", () => {
+  const contest = FORM_TEMPLATES.find((t) => t.id === "contest")!.schema;
+  const analytics = computeFormAnalytics(
+    contest,
+    [
+      makeResponse("r-trio-out", {
+        attendanceStatus: "confirmed",
+        attendanceDeclineScope: "member",
+        answers: {
+          q_name: "Alice",
+          q_sid: "20240001",
+          q_mode: "Team (2–3 members)",
+          q_tname: "ByteForce",
+          q_m2_name: "Bob",
+          q_m2_sid: "20240002",
+          q_m3_name: "Charlie",
+          q_m3_sid: "20240003",
+        },
+      }),
+      makeResponse("r-pair-out", {
+        attendanceStatus: "pending",
+        attendanceDeclineScope: "member",
+        answers: {
+          q_name: "Dana",
+          q_sid: "20240004",
+          q_mode: "Team (2–3 members)",
+          q_tname: "TwoBits",
+          q_m2_name: "Eli",
+          q_m2_sid: "20240005",
+        },
+      }),
+      makeResponse("r-trio-full", {
+        attendanceStatus: "confirmed",
+        attendanceDeclineScope: null,
+        answers: {
+          q_name: "Farah",
+          q_sid: "20240006",
+          q_mode: "Team (2–3 members)",
+          q_tname: "TriCore",
+          q_m2_name: "Ghaith",
+          q_m2_sid: "20240007",
+          q_m3_name: "Hala",
+          q_m3_sid: "20240008",
+        },
+      }),
+    ],
+    { category: "contest" },
+  );
+
+  // Trio with 1 out -> 2, Pair with 1 out -> 1, Full trio -> 3 => total 6 users
+  assert.equal(analytics.totalResponses, 3);
+  assert.equal(analytics.totalUsers, 6);
+  assert.equal(analytics.byResponseId["r-trio-out"].partySize, 2);
+  assert.equal(analytics.byResponseId["r-trio-out"].registeredPartySize, 3);
+  assert.equal(analytics.byResponseId["r-trio-out"].memberOut, true);
+  assert.equal(analytics.byResponseId["r-pair-out"].partySize, 1);
+  assert.equal(analytics.byResponseId["r-pair-out"].registeredPartySize, 2);
+  assert.equal(analytics.byResponseId["r-pair-out"].memberOut, true);
+  assert.equal(analytics.byResponseId["r-trio-full"].partySize, 3);
+  assert.equal(analytics.byResponseId["r-trio-full"].memberOut, false);
+});
+
