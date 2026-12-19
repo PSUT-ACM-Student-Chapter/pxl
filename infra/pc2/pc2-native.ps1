@@ -79,7 +79,7 @@ function Get-TailscaleIp {
   $tsExe = Resolve-TailscaleExe
   if (-not $tsExe) {
     if (Get-Command winget -ErrorAction SilentlyContinue) {
-      Write-Host "[pc2-native] Tailscale not found — installing via winget..."
+      Write-Host "[pc2-native] Tailscale not found - installing via winget..."
       & winget install --id Tailscale.Tailscale -e --accept-source-agreements --accept-package-agreements
       $tsExe = Resolve-TailscaleExe
     }
