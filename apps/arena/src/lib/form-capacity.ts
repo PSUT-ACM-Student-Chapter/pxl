@@ -202,7 +202,13 @@ export function remainingCapacityInfo(
 }
 
 export type CapacityTransition = "became_full" | "reopened";
-export type CapacityTransitionTrigger = "submission" | "edit" | "delete_own" | "delete_manager";
+export type CapacityTransitionTrigger =
+  | "submission"
+  | "edit"
+  | "delete_own"
+  | "delete_manager"
+  | "attendance_decline"
+  | "attendance_restore";
 
 export function detectCapacityTransition(
   before: AcceptingState,
@@ -233,9 +239,13 @@ export function buildCapacityTransitionNotice(input: {
         : fullBy === "users"
           ? "its participant limit"
           : "its response limit";
+    const prefix =
+      trigger === "attendance_restore"
+        ? `A previously declined entry was restored on "${formTitle}", reaching ${capDesc}`
+        : `"${formTitle}" reached ${capDesc}`;
     return {
       title: `Form Full: ${formTitle}`,
-      body: `"${formTitle}" reached ${capDesc} (${userPart}, ${respPart}) and is now closed to new submissions.`,
+      body: `${prefix} (${userPart}, ${respPart}) and is now closed to new submissions.`,
     };
   }
 
@@ -244,7 +254,9 @@ export function buildCapacityTransitionNotice(input: {
       ? "A student deleted their response"
       : trigger === "delete_manager"
         ? "A response was removed"
-        : "A response was edited with fewer participants";
+        : trigger === "attendance_decline"
+          ? "A team or participant declined attendance"
+          : "A response was edited with fewer participants";
 
   return {
     title: `Form Reopened: ${formTitle}`,

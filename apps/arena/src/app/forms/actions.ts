@@ -93,6 +93,7 @@ import {
   buildCanonicalAttendanceEntries,
   canStudentIdModeSubmit,
   collectAttendanceLookupKeys,
+  effectiveAttendancePartySize,
   findCanonicalEntryForStudentId,
   formatStudentIdRegistrationLabel,
   isAttendanceDecision,
@@ -121,6 +122,7 @@ import {
   listFormResponsesForAttendance,
   listFormTeams,
   notifyFormCapacityTransition,
+  queryFormCapacityCounts,
   requireFormManager,
   resolveLockedTeamSiblingResponseIds,
   resolveUsersForFormAttendance,
@@ -588,14 +590,8 @@ export async function deleteResponseAction(formData: FormData) {
       .limit(1);
     if (!formRow) return null;
 
-    const [beforeAgg] = await tx
-      .select({
-        n: count(),
-        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
-      })
-      .from(formResponses)
-      .where(eq(formResponses.formId, target.formId));
-    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const reopenOnDecline = Boolean(formRow.schema?.reopenOnDecline);
+    const beforeCounts = await queryFormCapacityCounts(tx, target.formId, reopenOnDecline);
     const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
 
     const linkedTeams = await tx
@@ -612,10 +608,7 @@ export async function deleteResponseAction(formData: FormData) {
       .returning({ id: formResponses.id, respondentEmail: formResponses.respondentEmail, partySize: formResponses.partySize });
     if (!row) return null;
 
-    const afterCounts = {
-      responseCount: Math.max(0, beforeCounts.responseCount - 1),
-      userCount: Math.max(0, beforeCounts.userCount - (row.partySize || 1)),
-    };
+    const afterCounts = await queryFormCapacityCounts(tx, target.formId, reopenOnDecline);
     const afterState = evaluateFormAcceptingState(formRow, afterCounts);
     const transition = formRow.deletedAt ? null : detectCapacityTransition(beforeState, afterState);
 
@@ -1002,14 +995,7 @@ export async function adminAddFormResponseAction(
       return { ok: false as const, error: "Enter at least one answer or respondent detail before saving." };
     }
 
-    const [beforeAgg] = await tx
-      .select({
-        n: count(),
-        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
-      })
-      .from(formResponses)
-      .where(eq(formResponses.formId, formRow.id));
-    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const beforeCounts = await queryFormCapacityCounts(tx, formRow.id, Boolean(formRow.schema?.reopenOnDecline));
     const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
 
     // Auto-link to an existing non-banned Arena account if email or PSUT student ID matches.
@@ -1175,14 +1161,7 @@ export async function adminBulkImportFormResponsesAction(
       .limit(1);
     if (!formRow) return { ok: false as const, error: "Form not found or is in Trash." };
 
-    const [beforeAgg] = await tx
-      .select({
-        n: count(),
-        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
-      })
-      .from(formResponses)
-      .where(eq(formResponses.formId, formRow.id));
-    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const beforeCounts = await queryFormCapacityCounts(tx, formRow.id, Boolean(formRow.schema?.reopenOnDecline));
     const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
 
     const prepared: Array<{
@@ -1456,6 +1435,7 @@ export async function adminBulkDeleteResponsesAction(input: {
         maxResponses: forms.maxResponses,
         maxUsers: forms.maxUsers,
         allowUserCapOverflow: forms.allowUserCapOverflow,
+        schema: forms.schema,
         createdBy: forms.createdBy,
       })
       .from(forms)
@@ -1463,14 +1443,9 @@ export async function adminBulkDeleteResponsesAction(input: {
       .limit(1);
     if (!formRow) return { ok: false as const, error: "Form not found or is in Trash." };
 
-    const [beforeAgg, lockedMembers, targetRows] = await Promise.all([
-      tx
-        .select({
-          n: count(),
-          u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
-        })
-        .from(formResponses)
-        .where(eq(formResponses.formId, formRow.id)),
+    const reopenOnDecline = Boolean(formRow.schema?.reopenOnDecline);
+    const [beforeCounts, lockedMembers, targetRows] = await Promise.all([
+      queryFormCapacityCounts(tx, formRow.id, reopenOnDecline),
       tx
         .select({ userId: formTeamMembers.userId })
         .from(formTeamMembers)
@@ -1495,12 +1470,11 @@ export async function adminBulkDeleteResponsesAction(input: {
         form: formRow,
         deleted: 0,
         transition: null,
-        afterCounts: { responseCount: beforeAgg[0]?.n ?? 0, userCount: beforeAgg[0]?.u ?? 0 },
+        afterCounts: beforeCounts,
         affectedContests: [] as string[],
       };
     }
 
-    const beforeCounts = { responseCount: beforeAgg[0]?.n ?? 0, userCount: beforeAgg[0]?.u ?? 0 };
     const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
 
     const linkedTeams = await tx
@@ -1517,11 +1491,7 @@ export async function adminBulkDeleteResponsesAction(input: {
       .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, scopedIds)))
       .returning({ id: formResponses.id, partySize: formResponses.partySize });
 
-    const removedUsers = deletedRows.reduce((sum, r) => sum + (r.partySize || 1), 0);
-    const afterCounts = {
-      responseCount: Math.max(0, beforeCounts.responseCount - deletedRows.length),
-      userCount: Math.max(0, beforeCounts.userCount - removedUsers),
-    };
+    const afterCounts = await queryFormCapacityCounts(tx, formRow.id, reopenOnDecline);
     const afterState = evaluateFormAcceptingState(formRow, afterCounts);
     const transition = detectCapacityTransition(beforeState, afterState);
 
@@ -1736,14 +1706,8 @@ export async function deleteOwnResponseAction(formData: FormData) {
       .limit(1);
     if (assignedLock) return null;
 
-    const [beforeAgg] = await tx
-      .select({
-        n: count(),
-        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
-      })
-      .from(formResponses)
-      .where(eq(formResponses.formId, target.formId));
-    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const reopenOnDecline = Boolean(formRow.schema?.reopenOnDecline);
+    const beforeCounts = await queryFormCapacityCounts(tx, target.formId, reopenOnDecline);
     const beforeState = evaluateFormAcceptingState(formRow, beforeCounts);
 
     const linkedTeams = await tx
@@ -1761,10 +1725,7 @@ export async function deleteOwnResponseAction(formData: FormData) {
       .returning({ id: formResponses.id, partySize: formResponses.partySize });
     if (!deletedRow) return null;
 
-    const afterCounts = {
-      responseCount: Math.max(0, beforeCounts.responseCount - 1),
-      userCount: Math.max(0, beforeCounts.userCount - (deletedRow.partySize || 1)),
-    };
+    const afterCounts = await queryFormCapacityCounts(tx, target.formId, reopenOnDecline);
     const afterState = evaluateFormAcceptingState(formRow, afterCounts);
     const transition = detectCapacityTransition(beforeState, afterState);
 
@@ -2181,10 +2142,20 @@ export async function submitFormResponseAction(
       }
     }
 
-    let ownedForEdit: { id: string; partySize: number } | null = null;
+    let ownedForEdit: {
+      id: string;
+      partySize: number;
+      attendanceStatus: AttendanceStatus | null;
+      attendanceDeclineScope: AttendanceDeclineScope | null;
+    } | null = null;
     if (isEdit && editingResponseId && user) {
       const [owned] = await tx
-        .select({ id: formResponses.id, partySize: formResponses.partySize })
+        .select({
+          id: formResponses.id,
+          partySize: formResponses.partySize,
+          attendanceStatus: formResponses.attendanceStatus,
+          attendanceDeclineScope: formResponses.attendanceDeclineScope,
+        })
         .from(formResponses)
         .where(
           and(
@@ -2220,20 +2191,23 @@ export async function submitFormResponseAction(
       return { ok: false as const, error: "This form is no longer available." };
     }
 
-    const [beforeAgg] = await tx
-      .select({
-        n: count(),
-        u: sql<number>`coalesce(sum(${formResponses.partySize}), 0)::int`,
-      })
-      .from(formResponses)
-      .where(eq(formResponses.formId, form.id));
-    const beforeCounts = { responseCount: beforeAgg?.n ?? 0, userCount: beforeAgg?.u ?? 0 };
+    const reopenOnDecline = Boolean(freshForm.schema?.reopenOnDecline);
+    const beforeCounts = await queryFormCapacityCounts(tx, form.id, reopenOnDecline);
     const beforeState = evaluateFormAcceptingState(freshForm, beforeCounts);
 
+    const effectiveIncomingPartySize =
+      reopenOnDecline && ownedForEdit
+        ? effectiveAttendancePartySize(incomingPartySize, ownedForEdit.attendanceStatus, ownedForEdit.attendanceDeclineScope)
+        : incomingPartySize;
+    const effectiveOldPartySize =
+      reopenOnDecline && ownedForEdit
+        ? effectiveAttendancePartySize(ownedForEdit.partySize, ownedForEdit.attendanceStatus, ownedForEdit.attendanceDeclineScope)
+        : (ownedForEdit?.partySize ?? 0);
+
     const capCheck = checkSubmissionCapacity(freshForm, beforeCounts, {
-      incomingPartySize,
+      incomingPartySize: effectiveIncomingPartySize,
       isEdit: Boolean(ownedForEdit),
-      oldPartySize: ownedForEdit?.partySize ?? 0,
+      oldPartySize: effectiveOldPartySize,
       isLockedFirstSubmit,
     });
     if (!capCheck.ok) {
@@ -2280,16 +2254,11 @@ export async function submitFormResponseAction(
       }
     }
 
-    let afterCounts = beforeCounts;
     if (ownedForEdit) {
       await tx
         .update(formResponses)
         .set({ answers: validated.answers, partySize: incomingPartySize, submittedAt: new Date() })
         .where(eq(formResponses.id, ownedForEdit.id));
-      afterCounts = {
-        responseCount: beforeCounts.responseCount,
-        userCount: Math.max(0, beforeCounts.userCount - (ownedForEdit.partySize || 1) + incomingPartySize),
-      };
     } else {
       if (user && !form.allowMultiple) {
         const [existing] = await tx
@@ -2311,12 +2280,9 @@ export async function submitFormResponseAction(
         answers: validated.answers,
         partySize: incomingPartySize,
       });
-      afterCounts = {
-        responseCount: beforeCounts.responseCount + 1,
-        userCount: beforeCounts.userCount + incomingPartySize,
-      };
     }
 
+    const afterCounts = await queryFormCapacityCounts(tx, form.id, reopenOnDecline);
     const afterState = evaluateFormAcceptingState(freshForm, afterCounts);
     const transition = detectCapacityTransition(beforeState, afterState);
 
@@ -3851,7 +3817,18 @@ export async function submitAttendanceConfirmationAction(input: {
   }
 
   const [formRow] = await db
-    .select({ id: forms.id, slug: forms.slug, schema: forms.schema })
+    .select({
+      id: forms.id,
+      slug: forms.slug,
+      title: forms.title,
+      status: forms.status,
+      closesAt: forms.closesAt,
+      maxResponses: forms.maxResponses,
+      maxUsers: forms.maxUsers,
+      allowUserCapOverflow: forms.allowUserCapOverflow,
+      schema: forms.schema,
+      createdBy: forms.createdBy,
+    })
     .from(forms)
     .where(and(eq(forms.id, verified.formId), isNull(forms.deletedAt)))
     .limit(1);
@@ -3923,43 +3900,66 @@ export async function submitAttendanceConfirmationAction(input: {
 
   const actorEmail = isStudentIdMode ? null : verified.email;
   const actorName = isStudentIdMode ? `Student ID ${verified.studentId}` : verified.name;
-  const noteToSave = isStudentIdMode && cleanNote === null ? existing.attendanceNote : cleanNote;
 
-  let nextStatus: AttendanceStatus;
-  let nextDeclineScope: AttendanceDeclineScope | null;
+  const { nextStatus, nextDeclineScope, noteToSave } = await runAttendanceUpdateWithCapacity({
+    formRow,
+    now,
+    runUpdate: async (tx) => {
+      const [fresh] = await tx
+        .select({
+          attendanceStatus: formResponses.attendanceStatus,
+          attendanceDeclineScope: formResponses.attendanceDeclineScope,
+          attendanceActorEmail: formResponses.attendanceActorEmail,
+          attendanceActorName: formResponses.attendanceActorName,
+          attendanceNote: formResponses.attendanceNote,
+        })
+        .from(formResponses)
+        .where(and(eq(formResponses.id, existing.id), eq(formResponses.formId, formRow.id)))
+        .limit(1);
+      const cur = fresh ?? existing;
+      const savedNote = isStudentIdMode && cleanNote === null ? cur.attendanceNote : cleanNote;
 
-  if (input.decision === "confirmed") {
-    nextStatus = "confirmed";
-    // Preserve an existing individual member's absence when a *different* teammate confirms the team.
-    const sameActorAsPrevious = isSameAttendanceActor(
-      { email: existing.attendanceActorEmail, name: existing.attendanceActorName },
-      { email: actorEmail, name: actorName, studentId: verified.studentId },
-    );
-    const hasPreviousActor = Boolean(existing.attendanceActorEmail || existing.attendanceActorName);
-    const anotherTeammateMarkedOut =
-      isTeam && existing.attendanceDeclineScope === "member" && hasPreviousActor && !sameActorAsPrevious;
-    nextDeclineScope = anotherTeammateMarkedOut ? "member" : null;
-  } else if (requestedScope === "member") {
-    // Only this student can't attend — keep the team confirmed (if already confirmed) or pending so teammates can still attend.
-    nextStatus = existing.attendanceStatus === "confirmed" ? "confirmed" : "pending";
-    nextDeclineScope = "member";
-  } else {
-    nextStatus = "declined";
-    nextDeclineScope = isTeam ? (requestedScope ?? "team") : null;
-  }
+      let computedStatus: AttendanceStatus;
+      let computedDeclineScope: AttendanceDeclineScope | null;
 
-  await db
-    .update(formResponses)
-    .set({
-      attendanceStatus: nextStatus,
-      attendanceDeclineScope: nextDeclineScope,
-      attendanceUpdatedAt: now,
-      attendanceActorEmail: actorEmail,
-      attendanceActorName: actorName,
-      attendanceNote: noteToSave,
-    })
-    .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, targetIds)));
+      if (input.decision === "confirmed") {
+        computedStatus = "confirmed";
+        // Preserve an existing individual member's absence when a *different* teammate confirms the team.
+        const sameActorAsPrevious = isSameAttendanceActor(
+          { email: cur.attendanceActorEmail, name: cur.attendanceActorName },
+          { email: actorEmail, name: actorName, studentId: verified.studentId },
+        );
+        const hasPreviousActor = Boolean(cur.attendanceActorEmail || cur.attendanceActorName);
+        const anotherTeammateMarkedOut =
+          isTeam && cur.attendanceDeclineScope === "member" && hasPreviousActor && !sameActorAsPrevious;
+        computedDeclineScope = anotherTeammateMarkedOut ? "member" : null;
+      } else if (requestedScope === "member") {
+        // Only this student can't attend — keep the team confirmed (if already confirmed) or pending so teammates can still attend.
+        computedStatus = cur.attendanceStatus === "confirmed" ? "confirmed" : "pending";
+        computedDeclineScope = "member";
+      } else {
+        computedStatus = "declined";
+        computedDeclineScope = isTeam ? (requestedScope ?? "team") : null;
+      }
 
+      await tx
+        .update(formResponses)
+        .set({
+          attendanceStatus: computedStatus,
+          attendanceDeclineScope: computedDeclineScope,
+          attendanceUpdatedAt: now,
+          attendanceActorEmail: actorEmail,
+          attendanceActorName: actorName,
+          attendanceNote: savedNote,
+        })
+        .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, targetIds)));
+
+      return { nextStatus: computedStatus, nextDeclineScope: computedDeclineScope, noteToSave: savedNote };
+    },
+  });
+
+  revalidatePath("/forms");
+  revalidatePath(`/forms/${formRow.slug}`);
   revalidatePath(`/forms/${formRow.slug}/responses`);
   revalidatePath(`/forms/${formRow.slug}/attendance`);
 
@@ -4201,7 +4201,18 @@ export async function adminSetResponseAttendanceAction(input: {
   }
 
   const [formRow] = await db
-    .select({ id: forms.id, slug: forms.slug })
+    .select({
+      id: forms.id,
+      slug: forms.slug,
+      title: forms.title,
+      status: forms.status,
+      closesAt: forms.closesAt,
+      maxResponses: forms.maxResponses,
+      maxUsers: forms.maxUsers,
+      allowUserCapOverflow: forms.allowUserCapOverflow,
+      schema: forms.schema,
+      createdBy: forms.createdBy,
+    })
     .from(forms)
     .where(and(eq(forms.id, formParsed.data), isNull(forms.deletedAt)))
     .limit(1);
@@ -4227,28 +4238,36 @@ export async function adminSetResponseAttendanceAction(input: {
   const now = new Date();
   const cleanNote = typeof input.note === "string" ? input.note.trim().slice(0, 300) || null : undefined;
 
-  await db
-    .update(formResponses)
-    .set(
-      status === null
-        ? {
-            attendanceStatus: null,
-            attendanceDeclineScope: null,
-            attendanceUpdatedAt: null,
-            attendanceActorEmail: null,
-            attendanceActorName: null,
-            attendanceNote: null,
-          }
-        : {
-            attendanceStatus: status,
-            attendanceDeclineScope: null,
-            attendanceUpdatedAt: now,
-            attendanceActorEmail: actor.email,
-            attendanceActorName: `${actor.name} (Organizer)`,
-            ...(cleanNote !== undefined ? { attendanceNote: cleanNote } : {}),
-          },
-    )
-    .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, targetIds)));
+  const updateSet =
+    status === null
+      ? {
+          attendanceStatus: null,
+          attendanceDeclineScope: null,
+          attendanceUpdatedAt: null,
+          attendanceActorEmail: null,
+          attendanceActorName: null,
+          attendanceNote: null,
+        }
+      : {
+          attendanceStatus: status,
+          attendanceDeclineScope: null,
+          attendanceUpdatedAt: now,
+          attendanceActorEmail: actor.email,
+          attendanceActorName: `${actor.name} (Organizer)`,
+          ...(cleanNote !== undefined ? { attendanceNote: cleanNote } : {}),
+        };
+
+  await runAttendanceUpdateWithCapacity({
+    formRow,
+    now,
+    actorId: actor.id,
+    runUpdate: async (tx) => {
+      await tx
+        .update(formResponses)
+        .set(updateSet)
+        .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, targetIds)));
+    },
+  });
 
   await logAdmin(
     actor,
@@ -4256,7 +4275,72 @@ export async function adminSetResponseAttendanceAction(input: {
     formRow.slug,
     `response=${respParsed.data} status=${status ?? "reset"}`,
   );
+  revalidatePath("/forms");
+  revalidatePath(`/forms/${formRow.slug}`);
   revalidatePath(`/forms/${formRow.slug}/responses`);
   return { ok: true };
+}
+
+async function runAttendanceUpdateWithCapacity<T>(input: {
+  formRow: {
+    id: string;
+    slug: string;
+    title: string;
+    status: FormStatus;
+    closesAt: Date | null;
+    maxResponses: number | null;
+    maxUsers: number | null;
+    allowUserCapOverflow: boolean;
+    schema: FormSchema;
+    createdBy: string | null;
+  };
+  now: Date;
+  actorId?: string | null;
+  runUpdate: (executor: Pick<typeof db, "select" | "update">) => Promise<T>;
+}): Promise<T> {
+  const { formRow, now, actorId, runUpdate } = input;
+  const trackCapacity = Boolean(
+    formRow.schema?.reopenOnDecline && (formRow.maxResponses != null || formRow.maxUsers != null),
+  );
+
+  const { result, capacityTransition } = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${formRow.id}))`);
+    const beforeCounts = trackCapacity ? await queryFormCapacityCounts(tx, formRow.id, true) : null;
+    const beforeState = beforeCounts ? evaluateFormAcceptingState(formRow, beforeCounts, now) : null;
+    const updateResult = await runUpdate(tx);
+    if (!trackCapacity || !beforeState) {
+      return { result: updateResult, capacityTransition: null };
+    }
+    const afterCounts = await queryFormCapacityCounts(tx, formRow.id, true);
+    const afterState = evaluateFormAcceptingState(formRow, afterCounts, now);
+    const transition = detectCapacityTransition(beforeState, afterState);
+    if (!transition) {
+      return { result: updateResult, capacityTransition: null };
+    }
+    return {
+      result: updateResult,
+      capacityTransition: {
+        transition,
+        afterCounts,
+        fullBy: !afterState.open && afterState.reason === "full" ? afterState.fullBy : undefined,
+      },
+    };
+  });
+
+  if (capacityTransition) {
+    const notice = capacityTransition;
+    after(async () => {
+      await notifyFormCapacityTransition({
+        transition: notice.transition,
+        trigger: notice.transition === "reopened" ? "attendance_decline" : "attendance_restore",
+        form: formRow,
+        afterCounts: notice.afterCounts,
+        fullBy: notice.fullBy,
+        actorId,
+      });
+    });
+  }
+
+  return result;
 }
 

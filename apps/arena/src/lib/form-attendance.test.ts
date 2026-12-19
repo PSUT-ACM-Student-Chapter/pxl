@@ -504,3 +504,37 @@ test("isSameAttendanceActor matches across email/login and student_id modes, loc
     "r-locked-lead",
   );
 });
+
+test("effectiveAttendancePartySize and computeAttendanceStats drop member count on 1-member-out", async () => {
+  const { effectiveAttendancePartySize, isResponseDeclined } = await import("./form-attendance");
+
+  assert.equal(isResponseDeclined({ attendanceStatus: "declined" }), true);
+  assert.equal(isResponseDeclined({ attendanceStatus: "confirmed" }), false);
+  assert.equal(isResponseDeclined({ attendanceStatus: null }), false);
+
+  assert.equal(effectiveAttendancePartySize(3, "confirmed", null), 3);
+  assert.equal(effectiveAttendancePartySize(3, "confirmed", "member"), 2);
+  assert.equal(effectiveAttendancePartySize(2, "pending", "member"), 1);
+  assert.equal(effectiveAttendancePartySize(1, "pending", "member"), 1);
+  assert.equal(effectiveAttendancePartySize(3, "declined", "team"), 0);
+
+  const stats = computeAttendanceStats([
+    { attendanceStatus: "confirmed", attendanceDeclineScope: "member", partySize: 3 },
+    { attendanceStatus: "pending", attendanceDeclineScope: "member", partySize: 2 },
+    { attendanceStatus: "declined", attendanceDeclineScope: "team", partySize: 3 },
+    { attendanceStatus: "confirmed", attendanceDeclineScope: null, partySize: 2 },
+  ]);
+  assert.deepEqual(stats, {
+    total: 4,
+    confirmed: 2,
+    declined: 1,
+    pending: 1,
+    notSent: 0,
+    totalUsers: 10,
+    confirmedUsers: 4, // (3 - 1) + 2
+    declinedUsers: 5, // 3 whole-team + 1 from confirmed trio + 1 from pending pair
+    pendingUsers: 1, // (2 - 1)
+    notSentUsers: 0,
+  });
+});
+

@@ -64,7 +64,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   const found = await getFormBySlug(slug);
   if (!found) notFound();
 
-  const { form, responseCount, userCount } = found;
+  const { form, capacityCounts } = found;
   const [formsPolicy, nudgesPolicy, teamsPolicy] = await Promise.all([
     checkFeature("forms"),
     checkFeature("form_nudges"),
@@ -102,11 +102,12 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     serverNow(),
   ]);
   const now = new Date(nowMs);
-  const accepting = formAcceptingState(form, { responseCount, userCount }, now);
+  const accepting = formAcceptingState(form, capacityCounts, now);
   const cat = FORM_CATEGORIES[form.category];
 
   const dayAgo = nowMs - DAY_MS;
-  const last24hCount = responses.filter((r) => r.submittedAt.getTime() >= dayAgo).length;
+  const activeRawResponses = responses.filter((r) => r.attendanceStatus !== "declined");
+  const last24hCount = activeRawResponses.filter((r) => r.submittedAt.getTime() >= dayAgo).length;
 
   const statusMeta = accepting.open
     ? { label: "Accepting responses", tone: "open" as const }
@@ -195,10 +196,19 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     }),
   );
 
-  const analytics = computeFormAnalytics(form.schema, mergedResponses, {
+  const activeMergedResponses = mergedResponses.filter((r) => r.attendanceStatus !== "declined");
+  const hasDeclined = activeMergedResponses.length !== mergedResponses.length;
+
+  const analytics = computeFormAnalytics(form.schema, activeMergedResponses, {
     category: form.category,
     nowMs,
   });
+  const allAnalytics = hasDeclined
+    ? computeFormAnalytics(form.schema, mergedResponses, {
+        category: form.category,
+        nowMs,
+      })
+    : analytics;
 
   // Map users already locked into an official committee-formed team
   const assignedTeamByUserId = new Map<string, string>();
@@ -218,12 +228,12 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   const daysSince = (d: Date | null | undefined) =>
     d ? Math.max(0, Math.floor((nowMs - d.getTime()) / DAY_MS)) : null;
 
-  // Build deduplicated signed-in respondent candidates (newest response wins if allowMultiple is on)
+  // Build deduplicated signed-in respondent candidates (newest response wins if allowMultiple is on; declined excluded)
   const seenRespondents = new Set<string>();
   const respondentCandidates: NudgeCandidate[] = [];
   let publicResponseCount = 0;
 
-  for (const r of responses) {
+  for (const r of activeRawResponses) {
     if (!r.userId) {
       publicResponseCount++;
       continue;
@@ -357,12 +367,12 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   );
 
   const attendanceInputs = canonicalAttendanceEntries.map((e) => {
-    const enrich = analytics.byResponseId[e.leadRow.id];
+    const enrich = allAnalytics.byResponseId[e.leadRow.id];
     return {
       ...e,
       input: {
         ...e.input,
-        partySize: e.lockedTeamName ? e.input.partySize : (enrich?.partySize ?? e.input.partySize),
+        partySize: e.lockedTeamName ? e.input.partySize : (enrich?.registeredPartySize ?? e.input.partySize),
         teamName: e.input.teamName ?? enrich?.teamName ?? null,
       },
     };
@@ -493,6 +503,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
         schema={form.schema}
         responses={mergedResponses}
         analytics={analytics}
+        allAnalytics={allAnalytics}
         engagements={serializedEngagements}
         teamSeekers={teamSeekers}
         attendanceData={attendanceData}
@@ -501,6 +512,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
           statusTone: statusMeta.tone,
           maxResponses: form.maxResponses,
           maxUsers: form.maxUsers,
+          capacityCounts,
           deadlineLabel: form.closesAt ? dateTimeFmt.format(form.closesAt) : null,
           last24hCount,
           latestLabel: responses[0] ? dateTimeFmt.format(responses[0].submittedAt) : null,

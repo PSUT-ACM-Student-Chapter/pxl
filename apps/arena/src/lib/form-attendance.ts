@@ -583,9 +583,34 @@ export type AttendanceStats = {
   notSentUsers: number;
 };
 
+export function isResponseDeclined(row: { attendanceStatus?: AttendanceStatus | null }): boolean {
+  return row.attendanceStatus === "declined";
+}
+
+/**
+ * Effective attending headcount for a response:
+ * - Whole-team / solo `declined` -> 0
+ * - `attendanceDeclineScope === "member"` -> drops by 1 (clamped to >= 1)
+ * - Otherwise -> full registered partySize (clamped to >= 1)
+ */
+export function effectiveAttendancePartySize(
+  partySize: number | null | undefined,
+  status?: AttendanceStatus | null,
+  declineScope?: AttendanceDeclineScope | null,
+): number {
+  const base = Math.max(1, partySize ?? 1);
+  if (status === "declined") return 0;
+  if (declineScope === "member") return Math.max(1, base - 1);
+  return base;
+}
+
 /** Compute response-level and participant-headcount attendance breakdown. */
 export function computeAttendanceStats(
-  items: ReadonlyArray<{ attendanceStatus: AttendanceStatus | null; partySize?: number }>,
+  items: ReadonlyArray<{
+    attendanceStatus: AttendanceStatus | null;
+    attendanceDeclineScope?: AttendanceDeclineScope | null;
+    partySize?: number;
+  }>,
 ): AttendanceStats {
   const stats: AttendanceStats = {
     total: 0,
@@ -600,21 +625,26 @@ export function computeAttendanceStats(
     notSentUsers: 0,
   };
   for (const item of items) {
-    const size = Math.max(1, item.partySize ?? 1);
+    const baseSize = Math.max(1, item.partySize ?? 1);
+    const activeSize = effectiveAttendancePartySize(baseSize, item.attendanceStatus, item.attendanceDeclineScope);
+    const droppedMembers = item.attendanceStatus === "declined" ? baseSize : Math.max(0, baseSize - activeSize);
     stats.total += 1;
-    stats.totalUsers += size;
+    stats.totalUsers += baseSize;
     if (item.attendanceStatus === "confirmed") {
       stats.confirmed += 1;
-      stats.confirmedUsers += size;
+      stats.confirmedUsers += activeSize;
+      stats.declinedUsers += droppedMembers;
     } else if (item.attendanceStatus === "declined") {
       stats.declined += 1;
-      stats.declinedUsers += size;
+      stats.declinedUsers += baseSize;
     } else if (item.attendanceStatus === "pending") {
       stats.pending += 1;
-      stats.pendingUsers += size;
+      stats.pendingUsers += activeSize;
+      stats.declinedUsers += droppedMembers;
     } else {
       stats.notSent += 1;
-      stats.notSentUsers += size;
+      stats.notSentUsers += activeSize;
+      stats.declinedUsers += droppedMembers;
     }
   }
   return stats;

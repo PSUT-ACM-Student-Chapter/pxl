@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-
 import { db, formResponses, forms, formTeams, teams, users } from "@/db";
 import {
   extractArenaTeamDraftsFromForm,
+  filterActiveForArenaTeamSync,
   resolveRosterMembers,
   type ArenaUserLookupRecord,
 } from "./form-auto-teams";
@@ -73,6 +74,7 @@ export async function syncFormArenaTeams(
           respondentName: formResponses.respondentName,
           respondentEmail: formResponses.respondentEmail,
           answers: formResponses.answers,
+          attendanceStatus: formResponses.attendanceStatus,
           userName: users.name,
           userEmail: users.email,
           userHandle: users.cfHandle,
@@ -99,6 +101,9 @@ export async function syncFormArenaTeams(
         .where(and(eq(teams.sourceFormId, form.id), isNotNull(teams.sourceResponseId))),
     ]);
 
+    const { activeResponses: activeResponseRows, activeFormedTeams: activeFormedTeamRows } =
+      filterActiveForArenaTeamSync(responseRows, formedTeamRows);
+
     const alreadySyncedResponseIds = new Set(
       existingSyncedRows
         .map((r) => r.sourceResponseId)
@@ -108,7 +113,7 @@ export async function syncFormArenaTeams(
     const extracted = extractArenaTeamDraftsFromForm({
       schema: form.schema,
       formTitle: form.title,
-      responses: responseRows.map((r) => ({
+      responses: activeResponseRows.map((r) => ({
         id: r.id,
         userId: r.userId,
         accountName: r.userName ?? r.respondentName,
@@ -117,7 +122,7 @@ export async function syncFormArenaTeams(
         accountStudentId: r.userStudentId,
         answers: r.answers,
       })),
-      formedTeams: formedTeamRows,
+      formedTeams: activeFormedTeamRows,
       alreadySyncedResponseIds,
     });
 

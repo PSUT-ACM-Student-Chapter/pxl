@@ -19,7 +19,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const format = new URL(request.url).searchParams.get("format") === "tsv" ? "tsv" : "csv";
+  const url = new URL(request.url);
+  const format = url.searchParams.get("format") === "tsv" ? "tsv" : "csv";
+  const includeDeclined = url.searchParams.get("includeDeclined") === "1";
   const delimiter = format === "tsv" ? "\t" : ",";
 
   const { form } = found;
@@ -29,7 +31,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
     listFormTeams(form.id),
   ]);
 
-  const exportRows = mergeFormedTeamsIntoResponses(
+  const mergedRows = mergeFormedTeamsIntoResponses(
     form.schema,
     responses.map((r) => ({
       id: r.id,
@@ -64,10 +66,19 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
     }),
   );
 
+  const exportRows = includeDeclined
+    ? mergedRows
+    : mergedRows.filter((r) => r.attendanceStatus !== "declined");
+
   const body = buildResponsesExport(questions, exportRows, delimiter);
 
   if (user) {
-    await logAdmin(user, "form.export", form.slug, `${exportRows.length} rows (${format.toUpperCase()})`);
+    await logAdmin(
+      user,
+      "form.export",
+      form.slug,
+      `${exportRows.length} rows (${format.toUpperCase()}${includeDeclined ? ", incl. declined" : ""})`,
+    );
   }
 
   const ext = format === "tsv" ? "tsv" : "csv";

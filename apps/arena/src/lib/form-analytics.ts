@@ -27,6 +27,8 @@ export type AnalyticsResponseInput = {
   userKind?: string | null;
   answers: FormAnswers;
   lockedTeam?: { memberCount: number };
+  attendanceStatus?: string | null;
+  attendanceDeclineScope?: "team" | "member" | null;
 };
 
 export type DetectedMember = {
@@ -38,6 +40,8 @@ export type DetectedMember = {
 export type ResponseEnrichment = {
   responseId: string;
   partySize: number;
+  registeredPartySize: number;
+  memberOut: boolean;
   teamName: string | null;
   members: DetectedMember[];
   conflictReasons: string[];
@@ -765,11 +769,14 @@ export function computeFormAnalytics(
       members.push({ slot: slot.slot, name: mName, studentId: mSid });
     }
 
-    // Determine party size
-    let partySize = computePartySizeForAnswers(structure, r.answers);
+    // Determine party size (drop by 1 when a single teammate marked themselves out)
+    let registeredPartySize = computePartySizeForAnswers(structure, r.answers);
     if (r.lockedTeam?.memberCount) {
-      partySize = Math.max(partySize, r.lockedTeam.memberCount);
+      registeredPartySize = Math.max(registeredPartySize, r.lockedTeam.memberCount);
     }
+    const memberOut =
+      r.attendanceDeclineScope === "member" && r.attendanceStatus !== "declined" && registeredPartySize > 1;
+    const partySize = memberOut ? Math.max(1, registeredPartySize - 1) : registeredPartySize;
 
     if (partySize > maxObservedSize) maxObservedSize = partySize;
     totalUsers += partySize;
@@ -835,6 +842,8 @@ export function computeFormAnalytics(
     byResponseId[r.id] = {
       responseId: r.id,
       partySize,
+      registeredPartySize,
+      memberOut,
       teamName,
       members,
       conflictReasons: [],

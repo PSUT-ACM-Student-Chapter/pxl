@@ -122,9 +122,8 @@ export default async function FormsPage({
           <div className="grid gap-4 sm:grid-cols-2">
             {filteredPublic.map((f) => {
               const cat = FORM_CATEGORIES[f.category];
-              const counts = { responseCount: f.responseCount, userCount: f.userCount };
-              const state = formAcceptingState(f, counts, now);
-              const capInfo = remainingCapacityInfo(f, counts);
+              const state = formAcceptingState(f, f.capacityCounts, now);
+              const capInfo = remainingCapacityInfo(f, f.capacityCounts);
               const schedule = formatEventSchedule(f.schema?.eventDetails);
               const deadline = describeDeadline(f.closesAt, now);
               return (
@@ -254,6 +253,15 @@ export default async function FormsPage({
                                 {f.userCount} participant{f.userCount === 1 ? "" : "s"}
                               </strong>
                               {f.maxUsers != null ? ` / ${f.maxUsers}` : ""}
+                            </>
+                          )}
+                          {f.declinedCount > 0 && (
+                            <>
+                              {" · "}
+                              {f.declinedCount} declined
+                              {!f.reopenOnDecline && (f.maxResponses != null || f.maxUsers != null)
+                                ? " (held in cap)"
+                                : ""}
                             </>
                           )}
                           {f.creatorHandle || f.creatorName ? ` · by ${f.creatorHandle ?? f.creatorName}` : ""}
