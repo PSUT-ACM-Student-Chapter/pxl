@@ -42,12 +42,20 @@ Standalone **PC² v9.10.0** deployment with zero Arena integration, designed to 
    *(If you close `pc2admin`, right-click the desktop to reopen `PC2 Admin`, `PC2 Judge GUI`, or `Terminal`.)*
 2. Log in to PC² Admin with the vanilla default **`administrator1`** / **`administrator1`**.
 3. **Immediately change `administrator1`'s password** (*Accounts → Edit*).
-4. **Create the WTI scoreboard account** (*Accounts → Add* → type `Scoreboard`, login `scoreboard2`, password matching `WTI_SCOREBOARD_PASSWORD`), then restart `pc2-wti` if it started before the account existed.
+4. **Create the WTI scoreboard account** (*Accounts → Add* → type `Scoreboard`, password matching `WTI_SCOREBOARD_PASSWORD`). Note that PC² login names use `<type><Account Id>` (not Display Name), so `scoreboard2` requires **Account Id `2`** (or set `WTI_SCOREBOARD_ACCOUNT=scoreboard1` for Account Id `1`). Restart `pc2-wti` once created.
 5. **Create team accounts** (*Accounts → Generate* → e.g. `team1`..`team40`) and test logging in at `https://pc2.psutacm.com`.
 6. **Configure Languages & Auto-Judging:**
    - *Languages*: verify `g++`, `gcc`, `javac`/`java`, `python3` commands.
    - *Problems*: add problems and test data.
    - *Configure → Auto-Judging*: enable Auto-Judging for `judge1` (change `judge1`'s password in both `pc2admin` and `PC2_JUDGE_PASSWORD` in Coolify, then restart `pc2-judge`).
+
+### Live `pc2v9.ini` Overrides (via `pc2-files`)
+
+Both `pc2-wti` and `pc2-server` mount the `pc2-files` volume read-only at `/pc2-files`. To customize `pc2v9.ini` without SSH or editing code:
+
+1. Open **PC² Files** (`https://pc2-files.psutacm.com/files/config/`) — or generate the file from Arena's **ICPC → PC²** tab.
+2. Upload or edit `config/wti.pc2v9.ini` (for `pc2-wti`) and/or `config/server.pc2v9.ini` (for `pc2-server`).
+3. Restart `pc2-wti` / `pc2-server` in Coolify. Delete the override file to fall back to the default env-var config.
 
 ---
 
