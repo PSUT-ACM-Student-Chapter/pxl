@@ -3901,7 +3901,7 @@ export async function submitAttendanceConfirmationAction(input: {
   const actorEmail = isStudentIdMode ? null : verified.email;
   const actorName = isStudentIdMode ? `Student ID ${verified.studentId}` : verified.name;
 
-  const { nextStatus, nextDeclineScope } = await runAttendanceUpdateWithCapacity({
+  const { nextStatus, nextDeclineScope, noteToSave } = await runAttendanceUpdateWithCapacity({
     formRow,
     now,
     runUpdate: async (tx) => {
@@ -3917,7 +3917,7 @@ export async function submitAttendanceConfirmationAction(input: {
         .where(and(eq(formResponses.id, existing.id), eq(formResponses.formId, formRow.id)))
         .limit(1);
       const cur = fresh ?? existing;
-      const noteToSave = isStudentIdMode && cleanNote === null ? cur.attendanceNote : cleanNote;
+      const savedNote = isStudentIdMode && cleanNote === null ? cur.attendanceNote : cleanNote;
 
       let computedStatus: AttendanceStatus;
       let computedDeclineScope: AttendanceDeclineScope | null;
@@ -3950,11 +3950,11 @@ export async function submitAttendanceConfirmationAction(input: {
           attendanceUpdatedAt: now,
           attendanceActorEmail: actorEmail,
           attendanceActorName: actorName,
-          attendanceNote: noteToSave,
+          attendanceNote: savedNote,
         })
         .where(and(eq(formResponses.formId, formRow.id), inArray(formResponses.id, targetIds)));
 
-      return { nextStatus: computedStatus, nextDeclineScope: computedDeclineScope };
+      return { nextStatus: computedStatus, nextDeclineScope: computedDeclineScope, noteToSave: savedNote };
     },
   });
 
