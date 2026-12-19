@@ -6,6 +6,7 @@ import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { getEffectiveContestState } from "./icpc-control-plane";
 import { computeBalloonAward } from "./icpc-rules";
 import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
 import { notifyIcpcRunnersNewBalloons } from "./icpc-staff-notify";
 
 export type EnrichedBalloon = {
@@ -217,6 +218,7 @@ async function runBalloonSync(
         .select({
           id: icpcTeams.id,
           domjudgeTeamId: icpcTeams.domjudgeTeamId,
+          category: icpcTeams.category,
           isDisqualified: icpcTeams.isDisqualified,
         })
         .from(icpcTeams)
@@ -234,9 +236,11 @@ async function runBalloonSync(
     ]);
 
     const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p.id]));
-    // Exclude disqualified teams so they can never steal First Blood / First-to-Solve balloons.
+    // Exclude disqualified teams completely; keep unofficial/guest teams for regular balloons only.
     const teamByDjId = new Map(
-      teams.filter((t) => t.domjudgeTeamId && !t.isDisqualified).map((t) => [t.domjudgeTeamId!, t.id]),
+      teams
+        .filter((t) => t.domjudgeTeamId && !t.isDisqualified)
+        .map((t) => [t.domjudgeTeamId!, { id: t.id, category: t.category }]),
     );
 
     const existingAutoKeys = new Set(
@@ -249,15 +253,18 @@ async function runBalloonSync(
 
     const toInsert: Array<typeof icpcBalloons.$inferInsert> = [];
     for (const s of acSubs) {
-      const teamId = teamByDjId.get(s.team_id);
+      const team = teamByDjId.get(s.team_id);
       const problemId = probByDjId.get(s.problem_id);
-      if (!teamId || !problemId) continue;
+      if (!team || !problemId) continue;
+      const teamId = team.id;
 
       const key = `${teamId}:${problemId}`;
       if (existingAutoKeys.has(key)) continue;
 
-      const isFirstEverSolve = !hasFirstEver;
-      const isFirstSolve = !firstSolvedProblems.has(problemId);
+      // Unofficial and guest teams receive regular balloons, never First Blood or First-to-Solve bonuses.
+      const isOfficial = isEligibleForFirstSolveBonus(team.category);
+      const isFirstEverSolve = isOfficial && !hasFirstEver;
+      const isFirstSolve = isOfficial && !firstSolvedProblems.has(problemId);
       const award = computeBalloonAward(contest.balloonRules, { isFirstSolve, isFirstEverSolve });
       const parsedMs = Date.parse(s.time);
 

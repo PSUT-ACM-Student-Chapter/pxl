@@ -98,6 +98,7 @@ export async function GET(
       ? computeCachedContestScoreboard(contest, effective, {
           publicOnly: !actor.isStaff,
           actorTeamId: null,
+          scope: effective.standingsPolicy.hubDefaultScope,
         })
           .then((board): Record<string, ProblemSolveStats> | null =>
             board.domjudgeConnected ? board.solveStatsByProblemId : null,

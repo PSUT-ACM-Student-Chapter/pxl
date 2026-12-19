@@ -69,6 +69,7 @@ export type ResolverEvent =
       kind: "finalize_team";
       teamId: string;
       teamName: string;
+      category?: "official" | "unofficial" | "guest";
       finalRank: number;
     }
   | {
@@ -99,7 +100,7 @@ export type MedalTier = "gold" | "silver" | "bronze" | null;
 const PENALTY_PER_WRONG_MIN = 20;
 
 export function sortAndRankRows<
-  T extends { solved: number; penalty: number; teamName: string; rank: number },
+  T extends { solved: number; penalty: number; teamName: string; rank: number; category?: "official" | "unofficial" | "guest" },
 >(rows: readonly T[]): T[] {
   const sorted = [...rows].sort((a, b) => {
     if (b.solved !== a.solved) return b.solved - a.solved;
@@ -107,12 +108,17 @@ export function sortAndRankRows<
     return a.teamName.localeCompare(b.teamName);
   });
 
+  let officialSeen = 0;
   let lastRank = 0;
   let lastSolved = -1;
   let lastPenalty = -1;
-  return sorted.map((row, idx) => {
+  return sorted.map((row) => {
+    if (row.category && row.category !== "official") {
+      return { ...row, rank: 0 };
+    }
+    officialSeen++;
     if (row.solved !== lastSolved || row.penalty !== lastPenalty) {
-      lastRank = idx + 1;
+      lastRank = officialSeen;
       lastSolved = row.solved;
       lastPenalty = row.penalty;
     }
@@ -260,7 +266,7 @@ export function stepResolver(
     const ranked = sortAndRankRows(updatedRows);
     const newRow = ranked.find((r) => r.teamId === focusRow.teamId)!;
     const newRank = newRow.rank;
-    const rankDelta = oldRank - newRank;
+    const rankDelta = oldRank > 0 && newRank > 0 ? oldRank - newRank : 0;
 
     return {
       rows: ranked,
@@ -301,6 +307,7 @@ export function stepResolver(
           kind: "finalize_team",
           teamId: focusRow.teamId,
           teamName: focusRow.teamName,
+          category: focusRow.category,
           finalRank: focusRow.rank,
         },
     stepCount: state.stepCount + 1,
@@ -648,6 +655,7 @@ export function buildCeremonySlides(
   contestTeams: readonly CeremonyTeamLookup[] = [],
 ): CeremonySlide[] {
   const ranked = sortAndRankRows(finalRows);
+  const officialRanked = ranked.filter((r) => !r.category || r.category === "official");
   const slides: CeremonySlide[] = [];
   const rowByTeamId = new Map(ranked.map((r) => [r.teamId, r]));
   const teamLookupById = new Map(contestTeams.map((t) => [t.id, t]));
@@ -662,7 +670,7 @@ export function buildCeremonySlides(
           time: number;
           firstToSolve: boolean;
         } | null = null;
-        for (const row of ranked) {
+        for (const row of officialRanked) {
           for (const cell of row.problems) {
             if (!cell.solved || cell.time === null) continue;
             if (
@@ -695,7 +703,7 @@ export function buildCeremonySlides(
         if (!targetLetter) continue;
         const prob = problemByLetter.get(targetLetter);
         let winner: { row: ResolverRowInput; time: number | null } | null = null;
-        for (const row of ranked) {
+        for (const row of officialRanked) {
           const cell = row.problems.find((c) => c.letter.toUpperCase() === targetLetter && c.solved);
           if (!cell) continue;
           if (cell.firstToSolve) {
@@ -741,7 +749,7 @@ export function buildCeremonySlides(
           affiliation: rowMatch?.affiliation ?? teamMatch?.affiliation ?? null,
           members: rowMatch?.members ?? teamMatch?.members ?? [],
           detail: rowMatch
-            ? `Rank #${rowMatch.rank} · ${rowMatch.solved} solved · ${rowMatch.penalty} penalty`
+            ? `${rowMatch.rank > 0 ? `Rank #${rowMatch.rank}` : rowMatch.category === "guest" ? "Guest" : "Unofficial"} · ${rowMatch.solved} solved · ${rowMatch.penalty} penalty`
             : null,
           balloonColor: null,
           problemLetter: null,
@@ -752,7 +760,7 @@ export function buildCeremonySlides(
 
   if (ceremony.medals.enabled && ceremony.showMedalSlides) {
     const medalRows: Array<{ row: ResolverRowInput; tier: "gold" | "silver" | "bronze" }> = [];
-    for (const row of ranked) {
+    for (const row of officialRanked) {
       const tier = medalForRank(row.rank, ceremony.medals);
       if (tier) medalRows.push({ row, tier });
     }

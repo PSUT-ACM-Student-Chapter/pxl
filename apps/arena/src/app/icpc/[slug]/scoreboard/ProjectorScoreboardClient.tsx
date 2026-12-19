@@ -12,6 +12,12 @@ import {
   writeSessionSnapshot,
 } from "@/lib/icpc-tab-sync";
 import { detectNewScoreboardSolves, extractRecentSolves } from "@/lib/icpc-ticker";
+import {
+  formatTeamCategorySuffix,
+  isUnofficialCategory,
+  type IcpcStandingsScope,
+  type IcpcTeamCategory,
+} from "@/lib/icpc-standings-policy";
 import { useFullscreen } from "@/lib/use-fullscreen";
 import { setBlindHourApprovalSettingAction, toggleScoreboardFreezeAction } from "./actions";
 
@@ -35,6 +41,7 @@ type ScoreboardRow = {
   teamId: string;
   teamName: string;
   affiliation: string | null;
+  category?: IcpcTeamCategory;
   solved: number;
   penalty: number;
   problems: ScoreboardCell[];
@@ -52,6 +59,8 @@ type ScoreboardApiResponse = {
   requireUnfreezeApproval?: boolean;
   awaitingUnfreezeApproval?: boolean;
   isFrozen?: boolean;
+  scope?: IcpcStandingsScope;
+  hasUnofficialTeams?: boolean;
   problems?: ScoreboardProblem[];
   rows?: ScoreboardRow[];
 };
@@ -74,6 +83,7 @@ export function ProjectorScoreboardClient({
   initialStatus,
   initialFrozen,
   initialRequireUnfreezeApproval = true,
+  initialScope = "all",
   freezeMinutesBeforeEnd = 60,
   startsAt,
   endsAt,
@@ -89,6 +99,7 @@ export function ProjectorScoreboardClient({
   initialStatus: string;
   initialFrozen: boolean;
   initialRequireUnfreezeApproval?: boolean;
+  initialScope?: IcpcStandingsScope;
   freezeMinutesBeforeEnd?: number;
   startsAt: string;
   endsAt: string;
@@ -97,6 +108,8 @@ export function ProjectorScoreboardClient({
 }) {
   const [problems, setProblems] = useState<ScoreboardProblem[]>([]);
   const [rows, setRows] = useState<ScoreboardRow[]>([]);
+  const [scope, setScope] = useState<IcpcStandingsScope>(initialScope);
+  const [hasUnofficialTeams, setHasUnofficialTeams] = useState(false);
   const [status, setStatus] = useState(initialStatus);
   const [isFrozen, setIsFrozen] = useState(initialFrozen);
   const [requireApproval, setRequireApproval] = useState(initialRequireUnfreezeApproval);
@@ -135,13 +148,15 @@ export function ProjectorScoreboardClient({
     let controller: AbortController | null = null;
     let lastEtag: string | null = null;
     let lastSharedAt = 0;
-    const viewQs = isStaffViewer && !projectorKey && previewFrozen ? "?view=frozen" : "";
-    const url = `/api/icpc/${encodeURIComponent(slug)}/scoreboard${viewQs}`;
-    const scopeTag = projectorKey
+    const qsParams = new URLSearchParams();
+    if (isStaffViewer && !projectorKey && previewFrozen) qsParams.set("view", "frozen");
+    qsParams.set("scope", scope);
+    const url = `/api/icpc/${encodeURIComponent(slug)}/scoreboard?${qsParams.toString()}`;
+    const scopeTag = `${projectorKey
       ? `key-${hashClientScope(projectorKey)}`
       : isStaffViewer && !previewFrozen
         ? "staff"
-        : "pub";
+        : "pub"}:${scope}`;
     const cacheKey = `pxl:icpc:sb:${slug}:${scopeTag}`;
     const tabSync = createTabSyncChannel<{ data: ScoreboardApiResponse; etag: string | null; at: number }>(
       cacheKey,
@@ -149,6 +164,9 @@ export function ProjectorScoreboardClient({
 
     const applyScoreboardPayload = (data: ScoreboardApiResponse) => {
       if (!data.ok || !active) return;
+      if (typeof data.hasUnofficialTeams === "boolean") {
+        setHasUnofficialTeams(data.hasUnofficialTeams);
+      }
       if (!data.degraded) {
         if (data.problems) setProblems(data.problems);
         if (data.rows) {
@@ -289,11 +307,15 @@ export function ProjectorScoreboardClient({
       for (const t of timers.values()) clearTimeout(t);
       timers.clear();
     };
-  }, [slug, projectorKey, isStaffViewer, previewFrozen]);
+  }, [slug, projectorKey, isStaffViewer, previewFrozen, scope]);
 
   const tickerItems = useMemo(
     () => extractRecentSolves(rows, problems, freshKeys, 12),
     [rows, problems, freshKeys],
+  );
+  const categoryByTeamId = useMemo(
+    () => new Map(rows.map((r) => [r.teamId, r.category])),
+    [rows],
   );
 
   // 1-second synced contest clock + Blind Hour countdown
@@ -632,7 +654,9 @@ export function ProjectorScoreboardClient({
             <span>{isFrozen ? "PRE-FREEZE ACs" : "LIVE AC TICKER"}</span>
           </div>
           <div className="flex items-center gap-2.5">
-            {tickerItems.map((item) => (
+            {tickerItems.map((item) => {
+              const catSuffix = formatTeamCategorySuffix(categoryByTeamId.get(item.teamId));
+              return (
               <div
                 key={item.key}
                 className={`flex shrink-0 items-center gap-2 rounded border px-2.5 py-1 font-mono text-xs transition-all ${
@@ -648,8 +672,15 @@ export function ProjectorScoreboardClient({
                   style={{ backgroundColor: item.balloonColor }}
                 />
                 <span className="font-bold text-white">{item.letter}</span>
-                <span className="max-w-[180px] truncate font-sans font-semibold text-slate-100">
-                  {item.teamName}
+                <span className="flex max-w-[210px] min-w-0 items-baseline gap-1">
+                  <span className="min-w-0 truncate font-sans font-semibold text-slate-100">
+                    {item.teamName}
+                  </span>
+                  {catSuffix && (
+                    <span className="shrink-0 font-mono text-[10px] font-normal text-cyan-300/90">
+                      {catSuffix}
+                    </span>
+                  )}
                 </span>
                 <span className="text-[11px] opacity-80">{item.time}m</span>
                 {item.firstToSolve && (
@@ -663,7 +694,8 @@ export function ProjectorScoreboardClient({
                   </span>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -679,7 +711,24 @@ export function ProjectorScoreboardClient({
         rows={rows}
         isFrozen={isFrozen && (!isStaffViewer || Boolean(projectorKey) || previewFrozen)}
         variant="projector"
-        emptyText={revoked ? "Access revoked." : "Waiting for standings from DOMjudge…"}
+        emptyText={
+          revoked
+            ? "Access revoked."
+            : scope === "official" && hasUnofficialTeams
+              ? "No official teams on the scoreboard yet."
+              : "Waiting for standings from DOMjudge…"
+        }
+        scope={scope}
+        onScopeChange={(nextScope) => {
+          for (const t of freshTimersRef.current.values()) clearTimeout(t);
+          freshTimersRef.current.clear();
+          setFreshKeys(new Set());
+          if (nextScope === "official") {
+            setRows((prev) => prev.filter((r) => !isUnofficialCategory(r.category)));
+          }
+          setScope(nextScope);
+        }}
+        showScopeToggle={hasUnofficialTeams}
       />
 
       {showQr && !revoked && (() => {

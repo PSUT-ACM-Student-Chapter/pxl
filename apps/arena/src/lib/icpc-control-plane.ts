@@ -30,6 +30,13 @@ import {
 } from "./icpc-rules";
 import { computeProblemSolveStats, type ProblemBalloonStatus, type ProblemSolveStats } from "./icpc-hub-problems";
 import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import {
+  isUnofficialCategory,
+  parseStandingsPolicy,
+  standingsPolicyKvKey,
+  type IcpcStandingsPolicy,
+  type IcpcStandingsScope,
+} from "./icpc-standings-policy";
 import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey, type IcpcUpsolvingPolicy } from "./icpc-upsolving";
 import { getKv } from "./kv";
 
@@ -62,11 +69,13 @@ export type EffectiveContestState = {
   effectiveFreezeCutoffMs: number | null;
   upsolvingPolicy: IcpcUpsolvingPolicy;
   upsolvingActive: boolean;
+  standingsPolicy: IcpcStandingsPolicy;
 };
 
 type CachedContestPolicies = {
   blindHourPolicy: IcpcBlindHourPolicy;
   upsolvingPolicy: IcpcUpsolvingPolicy;
+  standingsPolicy: IcpcStandingsPolicy;
 };
 
 const CONTEST_POLICIES_TTL_MS = 15_000;
@@ -164,17 +173,19 @@ export async function getEffectiveContestState(
   nowMs: number = Date.now(),
 ): Promise<EffectiveContestState> {
   const policiesKey = `${contest.id}:g${getIcpcCacheGen()}`;
-  const { blindHourPolicy, upsolvingPolicy } = await contestPoliciesCache.getOrLoad(
+  const { blindHourPolicy, upsolvingPolicy, standingsPolicy } = await contestPoliciesCache.getOrLoad(
     policiesKey,
     CONTEST_POLICIES_TTL_MS,
     async () => {
-      const [rawBlindHour, rawUpsolving] = await Promise.all([
+      const [rawBlindHour, rawUpsolving, rawStandings] = await Promise.all([
         getKv(blindHourKvKey(contest.id)),
         getKv(upsolvingPolicyKvKey(contest.id)),
+        getKv(standingsPolicyKvKey(contest.id)),
       ]);
       return {
         blindHourPolicy: parseBlindHourPolicy(rawBlindHour),
         upsolvingPolicy: parseUpsolvingPolicy(rawUpsolving),
+        standingsPolicy: parseStandingsPolicy(rawStandings),
       };
     },
   );
@@ -214,6 +225,7 @@ export async function getEffectiveContestState(
     effectiveFreezeCutoffMs: blindHour.effectiveFreezeCutoffMs,
     upsolvingPolicy,
     upsolvingActive,
+    standingsPolicy,
   };
 }
 
@@ -224,7 +236,10 @@ export async function getEffectiveContestState(
 type CachedScoreboardPayload = {
   problems: Array<{ id: string; letter: string; title: string; balloonColor: string; domjudgeProblemId: string | null }>;
   rows: ComputedScoreboardRow[];
+  officialRows: ComputedScoreboardRow[];
+  hasUnofficialTeams: boolean;
   solveStatsByProblemId: Record<string, ProblemSolveStats> | null;
+  officialSolveStatsByProblemId: Record<string, ProblemSolveStats> | null;
   domjudgeConnected: boolean;
 };
 
@@ -338,10 +353,11 @@ async function loadRawScoreboardInputs(contest: Pick<ContestControlSlice, "id" |
 export async function computeCachedContestScoreboard(
   contest: ContestControlSlice,
   effective: EffectiveContestState,
-  opts: { publicOnly: boolean; actorTeamId: string | null },
+  opts: { publicOnly: boolean; actorTeamId: string | null; scope?: IcpcStandingsScope },
 ): Promise<{
   problems: Array<{ id: string; letter: string; title: string; balloonColor: string }>;
   rows: ComputedScoreboardRow[];
+  hasUnofficialTeams: boolean;
   solveStatsByProblemId: Record<string, ProblemSolveStats> | null;
   domjudgeConnected: boolean;
 }> {
@@ -349,6 +365,9 @@ export async function computeCachedContestScoreboard(
   const cacheKey = `${contest.id}:g${getIcpcCacheGen()}:${opts.publicOnly ? "pub" : "staff"}:${freezeCutoffMs ?? "none"}:${effective.endsAtMs}`;
   const base = await scoreboardCache.getOrLoad(cacheKey, SCOREBOARD_CACHE_TTL_MS, async () => {
     const inputs = await loadRawScoreboardInputs(contest);
+    const hasUnofficialTeams = inputs.teams.some(
+      (t) => (!opts.publicOnly || !t.isDisqualified) && isUnofficialCategory(t.category),
+    );
     const rows = inputs.domjudgeConnected
       ? computeContestScoreboard({
           submissions: inputs.submissions,
@@ -360,18 +379,34 @@ export async function computeCachedContestScoreboard(
           freezeCutoffMs,
           publicOnly: opts.publicOnly,
           actorTeamId: null,
+          scope: "all",
         })
       : [];
+    const officialRows = hasUnofficialTeams
+      ? rows.filter((r) => !isUnofficialCategory(r.category))
+      : rows;
     const solveStatsByProblemId = inputs.domjudgeConnected
       ? computeProblemSolveStats(rows, inputs.problems)
+      : null;
+    const officialSolveStatsByProblemId = inputs.domjudgeConnected
+      ? hasUnofficialTeams
+        ? computeProblemSolveStats(officialRows, inputs.problems)
+        : solveStatsByProblemId
       : null;
     return {
       problems: inputs.problems,
       rows,
+      officialRows,
+      hasUnofficialTeams,
       solveStatsByProblemId,
+      officialSolveStatsByProblemId,
       domjudgeConnected: inputs.domjudgeConnected,
     };
   });
+
+  const scopedRows = opts.scope === "official" ? base.officialRows : base.rows;
+  const solveStatsByProblemId =
+    opts.scope === "official" ? base.officialSolveStatsByProblemId : base.solveStatsByProblemId;
 
   return {
     problems: base.problems.map((p) => ({
@@ -381,9 +416,10 @@ export async function computeCachedContestScoreboard(
       balloonColor: p.balloonColor,
     })),
     rows: opts.actorTeamId
-      ? base.rows.map((r) => (r.teamId === opts.actorTeamId ? { ...r, isMe: true } : r))
-      : base.rows,
-    solveStatsByProblemId: base.solveStatsByProblemId,
+      ? scopedRows.map((r) => (r.teamId === opts.actorTeamId ? { ...r, isMe: true } : r))
+      : scopedRows,
+    hasUnofficialTeams: base.hasUnofficialTeams,
+    solveStatsByProblemId,
     domjudgeConnected: base.domjudgeConnected,
   };
 }

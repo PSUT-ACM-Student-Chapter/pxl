@@ -571,6 +571,7 @@ export type ManualScoreboardTeam = {
   id: string;
   name: string;
   affiliation: string | null;
+  category?: "official" | "unofficial" | "guest";
   domjudgeTeamId: string | null;
   penaltyAdjustmentMin: number;
   isDisqualified: boolean;
@@ -581,6 +582,7 @@ export type ComputedScoreboardRow = {
   teamId: string;
   teamName: string;
   affiliation: string | null;
+  category: "official" | "unofficial" | "guest";
   isMe: boolean;
   isDisqualified: boolean;
   penaltyAdjustmentMin: number;
@@ -603,6 +605,8 @@ export type ComputedScoreboardRow = {
  *   submissions at/after `freezeCutoffMs` (when `publicOnly` is true) count as `pending`.
  * - Preserves earlier unresolved `pending` count even if a later submission is judged `AC`
  *   out of order, so judges and standings never silently hide pending penalty risk.
+ * - Unofficial and guest teams never consume official ranks (they get `rank: 0`) and never
+ *   steal First-to-Solve from official teams. Pass `scope: "official"` to exclude them.
  */
 export function computeContestScoreboard(params: {
   submissions: readonly ManualScoreboardSubmission[];
@@ -615,8 +619,10 @@ export function computeContestScoreboard(params: {
   publicOnly: boolean;
   actorTeamId: string | null;
   penaltyPerWrongMin?: number;
+  scope?: "official" | "all";
 }): ComputedScoreboardRow[] {
   const penaltyPerWrong = params.penaltyPerWrongMin ?? 20;
+  const scope = params.scope ?? "all";
   const probByDjId = new Map(
     params.problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]),
   );
@@ -677,7 +683,8 @@ export function computeContestScoreboard(params: {
       cell.attempts++;
       cell.time = elapsedMin;
       cell.solvedAtMs = subMs;
-      if (!team.isDisqualified && !firstSolveByProblem.has(prob.id)) {
+      const isOfficialTeam = (team.category ?? "official") === "official";
+      if (isOfficialTeam && !team.isDisqualified && !firstSolveByProblem.has(prob.id)) {
         firstSolveByProblem.set(prob.id, { teamId: team.id, ms: subMs });
       }
     } else if (rawVerdict !== "CE") {
@@ -693,6 +700,7 @@ export function computeContestScoreboard(params: {
 
   const rawRows: ComputedScoreboardRow[] = params.teams
     .filter((t) => !params.publicOnly || !t.isDisqualified)
+    .filter((t) => scope === "all" || (t.category ?? "official") === "official")
     .map((t) => {
       const pMap = cellsByTeam.get(t.id)!;
       let solved = 0;
@@ -719,6 +727,7 @@ export function computeContestScoreboard(params: {
         teamId: t.id,
         teamName: t.name,
         affiliation: t.affiliation,
+        category: t.category ?? "official",
         isMe: Boolean(params.actorTeamId && t.id === params.actorTeamId),
         isDisqualified: t.isDisqualified,
         penaltyAdjustmentMin: t.penaltyAdjustmentMin,
@@ -735,13 +744,15 @@ export function computeContestScoreboard(params: {
     return a.teamName.localeCompare(b.teamName);
   });
 
+  let officialSeen = 0;
   let lastRank = 0;
   let lastSolved = -1;
   let lastPenalty = -1;
-  return rawRows.map((row, idx) => {
-    if (row.isDisqualified) return { ...row, rank: 0 };
+  return rawRows.map((row) => {
+    if (row.isDisqualified || row.category !== "official") return { ...row, rank: 0 };
+    officialSeen++;
     if (row.solved !== lastSolved || row.penalty !== lastPenalty) {
-      lastRank = idx + 1;
+      lastRank = officialSeen;
       lastSolved = row.solved;
       lastPenalty = row.penalty;
     }

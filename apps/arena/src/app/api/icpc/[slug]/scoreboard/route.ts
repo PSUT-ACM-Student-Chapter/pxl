@@ -4,6 +4,7 @@ import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/
 import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
+import { parseStandingsScopeParam, resolveEffectiveStandingsScope } from "@/lib/icpc-standings-policy";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -30,8 +31,8 @@ export async function GET(
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
 
-  const providedKey =
-    request.headers.get("x-projector-key") ?? new URL(request.url).searchParams.get("key");
+  const url = new URL(request.url);
+  const providedKey = request.headers.get("x-projector-key") ?? url.searchParams.get("key");
 
   let isStaff = false;
   let isVolunteerRunner = false;
@@ -70,6 +71,15 @@ export async function GET(
   }
 
   const effective = await getEffectiveContestState(contest);
+  const standingsPolicy = effective.standingsPolicy;
+  const requestedScope = parseStandingsScopeParam(url.searchParams.get("scope"));
+  const effectiveScope = resolveEffectiveStandingsScope({
+    policy: standingsPolicy,
+    requestedScope,
+    isStaff,
+    isVolunteerRunner,
+    isProjectorKey: providedKey !== null,
+  });
 
   const stableMeta = {
     status: effective.status,
@@ -79,13 +89,22 @@ export async function GET(
     freezeStartsAt: effective.freezeStartsAtMs !== null ? new Date(effective.freezeStartsAtMs).toISOString() : null,
     requireUnfreezeApproval: effective.blindHourPolicy.requireUnfreezeApproval,
     awaitingUnfreezeApproval: effective.blindHour.awaitingUnfreezeApproval,
+    scope: effectiveScope,
+    standingsPolicy,
   };
   const meta = { serverNowMs: effective.nowMs, ...stableMeta };
 
   const scoreboardVary = "Origin, Authorization, Cookie, X-Projector-Key";
 
   if (!isStaff && !effective.statementsOpen) {
-    const hashPayload = { ok: true, ...stableMeta, isFrozen: effective.isEffectivelyFrozen, problems: [], rows: [] };
+    const hashPayload = {
+      ok: true,
+      ...stableMeta,
+      isFrozen: effective.isEffectivelyFrozen,
+      hasUnofficialTeams: false,
+      problems: [],
+      rows: [],
+    };
     return jsonWithEtag(
       request,
       { ...hashPayload, serverNowMs: effective.nowMs },
@@ -93,19 +112,21 @@ export async function GET(
     );
   }
 
-  const requestedView = new URL(request.url).searchParams.get("view");
+  const requestedView = url.searchParams.get("view");
   const publicOnly = !isStaff || requestedView === "frozen";
 
   try {
     const board = await computeCachedContestScoreboard(contest, effective, {
       publicOnly,
       actorTeamId,
+      scope: effectiveScope,
     });
     const hashPayload = {
       ok: true,
       degraded: false,
       ...stableMeta,
       isFrozen: effective.isEffectivelyFrozen,
+      hasUnofficialTeams: board.hasUnofficialTeams,
       problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: board.rows,
     };
@@ -120,6 +141,7 @@ export async function GET(
       degraded: true,
       ...meta,
       isFrozen: effective.isEffectivelyFrozen,
+      hasUnofficialTeams: false,
       problems: [],
       rows: [],
     });
