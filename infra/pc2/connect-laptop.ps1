@@ -30,7 +30,8 @@ param(
 
   [string]$JudgePassword = $env:PC2_JUDGE_PASSWORD,
   [int]$Workers = 1,
-  [int]$JudgeStartId = 2
+  [int]$JudgeStartId = 2,
+  [string]$TsAuthKey = $env:TS_AUTHKEY
 )
 
 $ErrorActionPreference = "Stop"
@@ -58,12 +59,46 @@ if (-not $ServerHost) {
   exit 1
 }
 
+function Resolve-TailscaleExe {
+  $cmd = Get-Command tailscale -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  $defaultPath = Join-Path $env:ProgramFiles "Tailscale\tailscale.exe"
+  if (Test-Path $defaultPath) { return $defaultPath }
+  return $null
+}
+
 function Get-TailscaleIp {
   if ($LocalRmiHost) { return $LocalRmiHost }
-  if (Get-Command tailscale -ErrorAction SilentlyContinue) {
-    $ip = (tailscale ip -4 2>$null | Select-Object -First 1)
-    if ($ip) { return $ip.Trim() }
+
+  $tsExe = Resolve-TailscaleExe
+  if (-not $tsExe) {
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+      Write-Host "[pc2-docker] Tailscale not found — installing via winget..."
+      & winget install --id Tailscale.Tailscale -e --accept-source-agreements --accept-package-agreements
+      $tsExe = Resolve-TailscaleExe
+    }
+    if (-not $tsExe) {
+      Write-Error "Tailscale is required (or pass -LocalRmiHost <ip>). Install from https://tailscale.com/download/windows"
+      exit 1
+    }
   }
+
+  $ip = (& $tsExe ip -4 2>$null | Select-Object -First 1)
+  if (-not $ip) {
+    Write-Host "[pc2-docker] Connecting to Tailscale..."
+    if ($TsAuthKey) {
+      & $tsExe up --auth-key=$TsAuthKey
+    } else {
+      & $tsExe up
+    }
+    for ($i = 0; $i -lt 15; $i++) {
+      $ip = (& $tsExe ip -4 2>$null | Select-Object -First 1)
+      if ($ip) { break }
+      Start-Sleep -Seconds 1
+    }
+  }
+
+  if ($ip) { return $ip.Trim() }
   return $null
 }
 
