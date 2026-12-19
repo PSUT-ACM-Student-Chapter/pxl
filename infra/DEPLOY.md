@@ -234,3 +234,13 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
      * Arena mints a 60-second single-use signed handoff token at `/api/judge-auth/login` (linked from `/icpc?tab=domjudge` and `/icpc/[slug]/admin`) and sets a host-only `judge_session` cookie on `judge.psutacm.com` via `/__judge_auth/callback` — keeping `arena_session` host-only so `reviews.psutacm.com` stays strictly anonymous. Removing a role, banning, or signing out everywhere revokes DOMjudge access immediately.
 
 
+---
+
+### Vanilla PC² Backup Stack (Optional, Isolated Project)
+
+Deploy [`infra/pc2/docker-compose.yml`](pc2/docker-compose.yml) in its **own** Coolify project (`pc2-backup`) with **Connect to Predefined Network OFF** (so `pc2-judge` stays isolated from `pxl-postgres` and `pxl-piston`). Full setup, `TS_AUTHKEY` Tailscale MagicDNS access, live `pc2v9.ini` overrides via `pc2-files`, and zero-clone Windows/Linux/macOS scripts live in [`infra/pc2/README.md`](pc2/README.md).
+
+To surface the live status launchpad, `pc2v9.ini` editor, and `accounts.tsv` / CDP `.zip` exports in Arena's **ICPC → PC²** tab (`/icpc?tab=pc2`), set on `arena-prod`:
+* `PC2_WTI_URL=https://pc2.psutacm.com`
+* `PC2_ADMIN_URL=https://pc2-admin.psutacm.com`
+* `PC2_FILES_URL=https://pc2-files.psutacm.com`
