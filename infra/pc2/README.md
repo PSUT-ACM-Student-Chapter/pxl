@@ -85,7 +85,7 @@ Before contest day, test from an actual lab PC:
 
 ## 5. Connect Local Windows / Linux PCs to the VPS `pc2-server` (No IP Needed)
 
-Enable the optional [`docker-compose.tailscale.yml`](docker-compose.tailscale.yml) overlay on the VPS (just set `TS_AUTHKEY` — no subnet routes needed). `pc2-server` joins your tailnet directly as **`pc2-server`**, so every script below defaults to `pc2-server:50002` via Tailscale MagicDNS and auto-detects your local Tailscale IPv4 for RMI callbacks.
+Enable the optional [`docker-compose.tailscale.yml`](docker-compose.tailscale.yml) overlay on the VPS (just set `TS_AUTHKEY` — no subnet routes needed). `pc2-server` joins your tailnet directly as **`pc2-server`**. Each script below **automatically installs Tailscale if missing** (`winget` on Windows, official installer on Linux, Homebrew on macOS), runs `tailscale up` (pass `-TsAuthKey` / `TS_AUTHKEY` for non-interactive login), defaults to `pc2-server:50002`, and auto-detects your Tailscale IPv4 for RMI callbacks.
 
 ### Zero-Docker (Native Java 17+ — auto-downloads & extracts PC² + WTI)
 

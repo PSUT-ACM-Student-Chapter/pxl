@@ -83,15 +83,44 @@ detect_local_ip() {
     printf '%s' "$LOCAL_RMI_HOST"
     return 0
   fi
-  if command -v tailscale >/dev/null 2>&1; then
-    local ts_ip
-    ts_ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
-    if [[ -n "$ts_ip" ]]; then
-      printf '%s' "$ts_ip"
-      return 0
+
+  if ! command -v tailscale >/dev/null 2>&1; then
+    echo "[pc2-laptop] Tailscale not found — attempting to install..." >&2
+    if [[ "$(uname -s)" == "Linux" ]]; then
+      curl -fsSL https://tailscale.com/install.sh | sh >&2
+    elif [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+      brew install --cask tailscale >&2
+    else
+      echo "[pc2-laptop] ERROR: Install Tailscale (https://tailscale.com/download) or set LOCAL_RMI_HOST=<ip>." >&2
+      exit 1
     fi
   fi
-  echo "[pc2-laptop] ERROR: Could not auto-detect Tailscale IPv4. Set LOCAL_RMI_HOST=<your-laptop-vpn-or-lan-ip>." >&2
+
+  local ts_ip
+  ts_ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+  if [[ -z "$ts_ip" ]]; then
+    echo "[pc2-laptop] Connecting to Tailscale..." >&2
+    local ts_cmd=(tailscale up)
+    if [[ -n "${TS_AUTHKEY:-}" ]]; then
+      ts_cmd+=(--auth-key="$TS_AUTHKEY")
+    fi
+    if [[ "$(uname -s)" == "Linux" && "$(id -u)" -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+      sudo "${ts_cmd[@]}" >&2
+    else
+      "${ts_cmd[@]}" >&2
+    fi
+    for _ in $(seq 1 15); do
+      ts_ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+      [[ -n "$ts_ip" ]] && break
+      sleep 1
+    done
+  fi
+
+  if [[ -n "$ts_ip" ]]; then
+    printf '%s' "$ts_ip"
+    return 0
+  fi
+  echo "[pc2-laptop] ERROR: Could not obtain Tailscale IPv4. Set LOCAL_RMI_HOST=<your-laptop-vpn-or-lan-ip>." >&2
   exit 1
 }
 

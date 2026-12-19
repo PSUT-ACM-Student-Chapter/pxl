@@ -39,6 +39,7 @@ param(
   [string]$JudgePassword = $(if ($env:PC2_JUDGE_PASSWORD) { $env:PC2_JUDGE_PASSWORD } else { "" }),
 
   [string]$ContestPassword = $(if ($env:PC2_CONTEST_PASSWORD) { $env:PC2_CONTEST_PASSWORD } else { "change-me-local-contest" }),
+  [string]$TsAuthKey = $env:TS_AUTHKEY,
   [string]$InstallDir = $(if ($env:PC2_HOME) { $env:PC2_HOME } else { Join-Path $env:LOCALAPPDATA "pxl-pc2-9.10.0" })
 )
 
@@ -64,12 +65,46 @@ function Assert-Java {
   }
 }
 
+function Resolve-TailscaleExe {
+  $cmd = Get-Command tailscale -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  $defaultPath = Join-Path $env:ProgramFiles "Tailscale\tailscale.exe"
+  if (Test-Path $defaultPath) { return $defaultPath }
+  return $null
+}
+
 function Get-TailscaleIp {
   if ($LocalRmiHost) { return $LocalRmiHost }
-  if (Get-Command tailscale -ErrorAction SilentlyContinue) {
-    $ip = (tailscale ip -4 2>$null | Select-Object -First 1)
-    if ($ip) { return $ip.Trim() }
+
+  $tsExe = Resolve-TailscaleExe
+  if (-not $tsExe) {
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+      Write-Host "[pc2-native] Tailscale not found — installing via winget..."
+      & winget install --id Tailscale.Tailscale -e --accept-source-agreements --accept-package-agreements
+      $tsExe = Resolve-TailscaleExe
+    }
+    if (-not $tsExe) {
+      Write-Error "Tailscale is required (or pass -LocalRmiHost <ip>). Install from https://tailscale.com/download/windows"
+      exit 1
+    }
   }
+
+  $ip = (& $tsExe ip -4 2>$null | Select-Object -First 1)
+  if (-not $ip) {
+    Write-Host "[pc2-native] Connecting to Tailscale..."
+    if ($TsAuthKey) {
+      & $tsExe up --auth-key=$TsAuthKey
+    } else {
+      & $tsExe up
+    }
+    for ($i = 0; $i -lt 15; $i++) {
+      $ip = (& $tsExe ip -4 2>$null | Select-Object -First 1)
+      if ($ip) { break }
+      Start-Sleep -Seconds 1
+    }
+  }
+
+  if ($ip) { return $ip.Trim() }
   return $null
 }
 
