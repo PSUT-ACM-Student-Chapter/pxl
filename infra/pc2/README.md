@@ -59,19 +59,18 @@ Both `pc2-wti` and `pc2-server` mount the `pc2-files` volume read-only at `/pc2-
 
 ---
 
-## 3. Offline / Exam-Mode Lab Fallback (Local Laptop)
+## 3. Offline / Exam-Mode Lab Fallback (Local PC — No Domain Whitelisting Needed)
 
-If the university lab cuts off external internet completely, run the exact same stack on a laptop connected to the lab LAN:
+If the university lab cuts off external internet or does not whitelist `psutacm.com` domains, run the entire stack on a lab PC / laptop:
 
-```bash
-cd infra/pc2
-cp .env.example .env
-# Edit .env: set WTI_PUBLIC_URL=http://<laptop-lan-ip>:8080 and strong passwords
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
-```
+- **With Docker:**
+  - Windows (PowerShell): `.\infra\pc2\start-local.ps1` (stop: `.\infra\pc2\start-local.ps1 -Action stop`)
+  - Linux / macOS: `./infra/pc2/start-local.sh` (stop: `./infra/pc2/start-local.sh stop`)
+- **Without Docker (Java 17+ only — auto-downloads, SHA256-verifies, and extracts PC² + WTI):**
+  - Windows (PowerShell): `.\infra\pc2\pc2-native.ps1 -Mode local -ContestPassword "<strong-pass>"`
+  - Linux / macOS: `PC2_CONTEST_PASSWORD="<strong-pass>" ./infra/pc2/pc2-native.sh local`
 
-- Students open `http://<laptop-lan-ip>:8080`
-- Admin opens `http://<laptop-lan-ip>:6080`
+Students open `http://<laptop-lan-ip>:8080` in their browser (Docker mode also exposes Admin noVNC at `:6080` and Files at `:8081`).
 
 ---
 
@@ -81,3 +80,27 @@ Before contest day, test from an actual lab PC:
 - Open `https://pc2.psutacm.com`, log in as a test team, and submit a sample solution (verifies HTTPS + `wss://` WebSockets pass through the lab proxy).
 - Open `https://pc2-admin.psutacm.com` (verifies noVNC WebSockets work from the instructor PC).
 - If DNS is proxied through Cloudflare, make sure **Network → WebSockets** is enabled (default ON).
+
+---
+
+## 5. Connect Local Windows / Linux PCs to the VPS `pc2-server` (No IP Needed)
+
+Enable the optional [`docker-compose.tailscale.yml`](docker-compose.tailscale.yml) overlay on the VPS (just set `TS_AUTHKEY` — no subnet routes needed). `pc2-server` joins your tailnet directly as **`pc2-server`**, so every script below defaults to `pc2-server:50002` via Tailscale MagicDNS and auto-detects your local Tailscale IPv4 for RMI callbacks.
+
+### Zero-Docker (Native Java 17+ — auto-downloads & extracts PC² + WTI)
+
+| Goal | Windows (PowerShell) | Linux / macOS |
+| :--- | :--- | :--- |
+| **Admin / Judge GUI** | `.\infra\pc2\pc2-native.ps1 -Mode admin` | `./infra/pc2/pc2-native.sh admin` |
+| **Local WTI LAN bridge** *(students hit `http://<pc-lan-ip>:8080` → VPS server even when `pc2.psutacm.com` is blocked)* | `.\infra\pc2\pc2-native.ps1 -Mode wti -ScoreboardPassword "<pass>"` | `WTI_SCOREBOARD_PASSWORD="<pass>" ./infra/pc2/pc2-native.sh wti` |
+| **Headless auto-judge** | `.\infra\pc2\pc2-native.ps1 -Mode judge -JudgeLogin judge2 -JudgePassword "<pass>"` | `PC2_JUDGE_LOGIN=judge2 PC2_JUDGE_PASSWORD="<pass>" ./infra/pc2/pc2-native.sh judge` |
+
+### With Docker (isolated containers)
+
+| Goal | Windows (PowerShell) | Linux / macOS |
+| :--- | :--- | :--- |
+| **Local WTI LAN bridge** | `.\infra\pc2\connect-laptop.ps1 -Mode wti -ScoreboardPassword "<pass>"` | `WTI_SCOREBOARD_PASSWORD="<pass>" ./infra/pc2/connect-laptop.sh wti` |
+| **Burst auto-judge(s)** | `.\infra\pc2\connect-laptop.ps1 -Mode judge -JudgePassword "<pass>" -Workers 2` | `PC2_JUDGE_PASSWORD="<pass>" WORKERS=2 ./infra/pc2/connect-laptop.sh judge` |
+| **Stop containers** | `.\infra\pc2\connect-laptop.ps1 -Mode stop` | `./infra/pc2/connect-laptop.sh stop` |
+
+*(To override the server host manually without Tailscale, pass `-ServerHost <host>` / `PC2_SERVER_HOST=<host>` and `-LocalRmiHost <ip>` / `LOCAL_RMI_HOST=<ip>`.)*
