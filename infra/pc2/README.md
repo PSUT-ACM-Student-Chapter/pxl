@@ -83,24 +83,94 @@ Before contest day, test from an actual lab PC:
 
 ---
 
-## 5. Connect Local Windows / Linux PCs to the VPS `pc2-server` (No IP Needed)
+## 5. Copy-Paste Command Cheat Sheet (VPS + Local Windows / Linux / macOS PCs)
 
-Enable the optional [`docker-compose.tailscale.yml`](docker-compose.tailscale.yml) overlay on the VPS (just set `TS_AUTHKEY` — no subnet routes needed). `pc2-server` joins your tailnet directly as **`pc2-server`**. Each script below **automatically installs Tailscale if missing** (`winget` on Windows, official installer on Linux, Homebrew on macOS), runs `tailscale up` (pass `-TsAuthKey` / `TS_AUTHKEY` for non-interactive login), defaults to `pc2-server:50002`, and auto-detects your Tailscale IPv4 for RMI callbacks.
+### Step 0 — One-time VPS Tailscale setup (so `pc2-server` needs no IP address)
 
-### Zero-Docker (Native Java 17+ — auto-downloads & extracts PC² + WTI)
+Generate a reusable auth key in Tailscale Admin → **Settings → Keys**, then start the VPS stack with [`docker-compose.tailscale.yml`](docker-compose.tailscale.yml):
 
-| Goal | Windows (PowerShell) | Linux / macOS |
-| :--- | :--- | :--- |
-| **Admin / Judge GUI** | `.\infra\pc2\pc2-native.ps1 -Mode admin` | `./infra/pc2/pc2-native.sh admin` |
-| **Local WTI LAN bridge** *(students hit `http://<pc-lan-ip>:8080` → VPS server even when `pc2.psutacm.com` is blocked)* | `.\infra\pc2\pc2-native.ps1 -Mode wti -ScoreboardPassword "<pass>"` | `WTI_SCOREBOARD_PASSWORD="<pass>" ./infra/pc2/pc2-native.sh wti` |
-| **Headless auto-judge** | `.\infra\pc2\pc2-native.ps1 -Mode judge -JudgeLogin judge2 -JudgePassword "<pass>"` | `PC2_JUDGE_LOGIN=judge2 PC2_JUDGE_PASSWORD="<pass>" ./infra/pc2/pc2-native.sh judge` |
+```bash
+TS_AUTHKEY=tskey-auth-... \
+docker compose -f infra/pc2/docker-compose.yml -f infra/pc2/docker-compose.tailscale.yml up -d
+```
 
-### With Docker (isolated containers)
+`pc2-server` joins your tailnet directly as **`pc2-server`**. Every script below **automatically installs Tailscale if missing** (`winget` on Windows, official installer on Linux, Homebrew on macOS), runs `tailscale up` (pass `-TsAuthKey` / `TS_AUTHKEY` for non-interactive login), defaults to `pc2-server:50002`, and auto-detects your Tailscale IPv4 for RMI callbacks.
 
-| Goal | Windows (PowerShell) | Linux / macOS |
-| :--- | :--- | :--- |
-| **Local WTI LAN bridge** | `.\infra\pc2\connect-laptop.ps1 -Mode wti -ScoreboardPassword "<pass>"` | `WTI_SCOREBOARD_PASSWORD="<pass>" ./infra/pc2/connect-laptop.sh wti` |
-| **Burst auto-judge(s)** | `.\infra\pc2\connect-laptop.ps1 -Mode judge -JudgePassword "<pass>" -Workers 2` | `PC2_JUDGE_PASSWORD="<pass>" WORKERS=2 ./infra/pc2/connect-laptop.sh judge` |
-| **Stop containers** | `.\infra\pc2\connect-laptop.ps1 -Mode stop` | `./infra/pc2/connect-laptop.sh stop` |
+---
+
+### Option A — Native (Zero Docker, just Java 17+)
+
+*Auto-downloads, SHA256-verifies, and extracts PC² `9.10.0-7065` + WTI `1.1` on first run.*
+
+**Windows (PowerShell):**
+> If PowerShell blocks `.ps1` scripts on a fresh lab PC, run `Set-ExecutionPolicy -Scope Process Bypass` once in that terminal first.
+
+```powershell
+# 1. Open native PC² Admin / Judge GUI connected to VPS:
+.\infra\pc2\pc2-native.ps1 -Mode admin
+
+# 2. Turn this PC into a local WTI LAN bridge (students open http://<this-pc-lan-ip>:8080 -> VPS):
+.\infra\pc2\pc2-native.ps1 -Mode wti -ScoreboardPassword "<WTI_SCOREBOARD_PASSWORD>"
+
+# 3. Turn this PC into an extra auto-judge for the VPS (create judge2 + enable Auto-Judging in Admin):
+.\infra\pc2\pc2-native.ps1 -Mode judge -JudgeLogin judge2 -JudgePassword "<judge2-pass>"
+
+# 4. Turn this PC into a full offline standalone PC² server (no VPS/internet):
+.\infra\pc2\pc2-native.ps1 -Mode local -ContestPassword "<strong-contest-pass>"
+```
+
+**Linux / macOS:**
+
+```bash
+# 1. Native PC² Admin / Judge GUI -> VPS:
+./infra/pc2/pc2-native.sh admin
+
+# 2. Local WTI LAN bridge -> VPS:
+WTI_SCOREBOARD_PASSWORD="<WTI_SCOREBOARD_PASSWORD>" ./infra/pc2/pc2-native.sh wti
+
+# 3. Extra auto-judge -> VPS:
+PC2_JUDGE_LOGIN=judge2 PC2_JUDGE_PASSWORD="<judge2-pass>" ./infra/pc2/pc2-native.sh judge
+
+# 4. Full offline standalone PC² server:
+PC2_CONTEST_PASSWORD="<strong-contest-pass>" ./infra/pc2/pc2-native.sh local
+```
+
+---
+
+### Option B — Docker (Sandboxed containers)
+
+**Windows (PowerShell + Docker Desktop):**
+
+```powershell
+# 1. Local WTI LAN bridge -> VPS:
+.\infra\pc2\connect-laptop.ps1 -Mode wti -ScoreboardPassword "<WTI_SCOREBOARD_PASSWORD>"
+
+# 2. Turn this PC into 2 sandboxed burst auto-judges (judge2 & judge3) -> VPS:
+.\infra\pc2\connect-laptop.ps1 -Mode judge -JudgePassword "<judge-pass>" -Workers 2
+
+# Stop & remove local VPS connector containers:
+.\infra\pc2\connect-laptop.ps1 -Mode stop
+
+# 3. Full offline standalone PC² stack (WTI :8080, Admin :6080, Files :8081):
+.\infra\pc2\start-local.ps1
+.\infra\pc2\start-local.ps1 -Action stop
+```
+
+**Linux / macOS:**
+
+```bash
+# 1. Local WTI LAN bridge -> VPS:
+WTI_SCOREBOARD_PASSWORD="<WTI_SCOREBOARD_PASSWORD>" ./infra/pc2/connect-laptop.sh wti
+
+# 2. Turn this PC into 2 sandboxed burst auto-judges (judge2 & judge3) -> VPS:
+PC2_JUDGE_PASSWORD="<judge-pass>" WORKERS=2 ./infra/pc2/connect-laptop.sh judge
+
+# Stop & remove local VPS connector containers:
+./infra/pc2/connect-laptop.sh stop
+
+# 3. Full offline standalone PC² stack:
+./infra/pc2/start-local.sh
+./infra/pc2/start-local.sh stop
+```
 
 *(To override the server host manually without Tailscale, pass `-ServerHost <host>` / `PC2_SERVER_HOST=<host>` and `-LocalRmiHost <ip>` / `LOCAL_RMI_HOST=<ip>`.)*
