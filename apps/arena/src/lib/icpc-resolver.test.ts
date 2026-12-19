@@ -411,4 +411,173 @@ describe("icpc-resolver", () => {
     assert.equal(pendingCount, 0);
     assert.equal(frozen[0].solved, finalRows[0].solved);
   });
+
+  it("keeps unofficial and guest teams unranked (rank 0) and excludes them from medals, First Blood, and First-to-Solve slides", () => {
+    const problems = [{ id: "pA", letter: "A", title: "Alpha", balloonColor: "#ef4444" }];
+    const rows: ResolverRowInput[] = [
+      {
+        rank: 0,
+        teamId: "unoff",
+        teamName: "Coach Team",
+        affiliation: "PSUT",
+        category: "unofficial",
+        solved: 2,
+        penalty: 10,
+        problems: [{ letter: "A", solved: true, attempts: 1, pending: 0, time: 2, firstToSolve: false }],
+      },
+      {
+        rank: 0,
+        teamId: "guest",
+        teamName: "Visiting Uni",
+        affiliation: "GuestU",
+        category: "guest",
+        solved: 1,
+        penalty: 5,
+        problems: [{ letter: "A", solved: true, attempts: 1, pending: 0, time: 5, firstToSolve: false }],
+      },
+      {
+        rank: 1,
+        teamId: "off1",
+        teamName: "Official Champs",
+        affiliation: "PSUT",
+        category: "official",
+        solved: 1,
+        penalty: 12,
+        problems: [{ letter: "A", solved: true, attempts: 1, pending: 0, time: 12, firstToSolve: true }],
+      },
+    ];
+
+    const state = revealAllResolver(rows);
+    assert.deepEqual(
+      state.rows.map((r) => ({ id: r.teamId, rank: r.rank })),
+      [
+        { id: "unoff", rank: 0 },
+        { id: "guest", rank: 0 },
+        { id: "off1", rank: 1 },
+      ],
+    );
+
+    const slides = buildCeremonySlides(rows, problems, {
+      medals: { enabled: true, gold: 1, silver: 0, bronze: 0 },
+      showMedalSlides: true,
+      showSpecialPrizeSlides: true,
+      specialPrizes: [
+        {
+          id: "fb",
+          title: "First Blood",
+          subtitle: null,
+          kind: "first_blood",
+          problemLetter: null,
+          teamId: null,
+          winnerName: null,
+          accent: "rose",
+        },
+        {
+          id: "fts-a",
+          title: "First to Solve A",
+          subtitle: null,
+          kind: "first_to_solve",
+          problemLetter: "A",
+          teamId: null,
+          winnerName: null,
+          accent: "emerald",
+        },
+      ],
+    });
+
+    assert.equal(slides.length, 3);
+    assert.equal(slides[0].kind, "special_prize");
+    if (slides[0].kind === "special_prize") assert.equal(slides[0].winnerTeamId, "off1");
+    assert.equal(slides[1].kind, "special_prize");
+    if (slides[1].kind === "special_prize") assert.equal(slides[1].winnerTeamId, "off1");
+    assert.equal(slides[2].kind, "medal");
+    if (slides[2].kind === "medal") {
+      assert.equal(slides[2].teamId, "off1");
+      assert.equal(slides[2].rank, 1);
+      assert.equal(slides[2].tier, "gold");
+    }
+
+    assert.equal(medalForRank(0, { enabled: true, gold: 1, silver: 1, bronze: 1 }), null);
+  });
+
+  it("stepResolver keeps rank=0, rankDelta=0, and preserves category on finalize_team for unofficial/guest rows", () => {
+    const frozen: ResolverRowInput[] = [
+      {
+        rank: 1,
+        teamId: "off1",
+        teamName: "Official One",
+        affiliation: "PSUT",
+        category: "official",
+        solved: 2,
+        penalty: 30,
+        problems: [
+          { letter: "A", solved: true, attempts: 1, pending: 0, time: 10, firstToSolve: true },
+          { letter: "B", solved: true, attempts: 1, pending: 0, time: 20, firstToSolve: true },
+        ],
+      },
+      {
+        rank: 2,
+        teamId: "off2",
+        teamName: "Official Two",
+        affiliation: "PSUT",
+        category: "official",
+        solved: 1,
+        penalty: 40,
+        problems: [
+          { letter: "A", solved: true, attempts: 1, pending: 0, time: 40, firstToSolve: false },
+          { letter: "B", solved: false, attempts: 0, pending: 0, time: null, firstToSolve: false },
+        ],
+      },
+      {
+        rank: 0,
+        teamId: "g1",
+        teamName: "Guest Team",
+        affiliation: "GuestU",
+        category: "guest",
+        solved: 0,
+        penalty: 0,
+        problems: [
+          { letter: "A", solved: false, attempts: 0, pending: 1, time: null, firstToSolve: false },
+          { letter: "B", solved: false, attempts: 0, pending: 0, time: null, firstToSolve: false },
+        ],
+      },
+    ];
+    const final: ResolverRowInput[] = [
+      frozen[0],
+      frozen[1],
+      {
+        ...frozen[2],
+        solved: 1,
+        penalty: 10,
+        problems: [
+          { letter: "A", solved: true, attempts: 1, pending: 0, time: 10, firstToSolve: false },
+          { letter: "B", solved: false, attempts: 0, pending: 0, time: null, firstToSolve: false },
+        ],
+      },
+    ];
+
+    let s = createResolverState(frozen);
+    s = stepResolver(s, final); // highlight guest pending cell
+    assert.equal(s.lastEvent?.kind, "highlight");
+    s = stepResolver(s, final); // reveal AC for guest -> climbs above off2, stays rank 0, rankDelta 0
+    assert.equal(s.lastEvent?.kind, "reveal");
+    if (s.lastEvent?.kind === "reveal") {
+      assert.equal(s.lastEvent.newRank, 0);
+      assert.equal(s.lastEvent.rankDelta, 0);
+    }
+    // Official teams keep ranks 1 and 2
+    assert.equal(s.rows.find((r) => r.teamId === "off1")?.rank, 1);
+    assert.equal(s.rows.find((r) => r.teamId === "off2")?.rank, 2);
+    assert.equal(s.rows.find((r) => r.teamId === "g1")?.rank, 0);
+
+    // Step until guest finalizes (at index 1) and verify category is emitted on finalize_team
+    let finalizedGuestCategory: string | undefined;
+    for (let i = 0; i < 6 && s.phase !== "done"; i++) {
+      s = stepResolver(s, final);
+      if (s.lastEvent?.kind === "finalize_team" && s.lastEvent.teamId === "g1") {
+        finalizedGuestCategory = s.lastEvent.category;
+      }
+    }
+    assert.equal(finalizedGuestCategory, "guest");
+  });
 });

@@ -64,6 +64,7 @@ import { policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
 import { upsolvingPolicyKvKey, validateUpsolvingPolicy } from "@/lib/icpc-upsolving";
+import { standingsPolicyKvKey, validateStandingsPolicy } from "@/lib/icpc-standings-policy";
 import {
   ceremonyConfigKvKey,
   validateCeremonyConfig,
@@ -2507,6 +2508,44 @@ export async function updateIcpcUpsolvingPolicyAction(
     message: validated.policy.enabled
       ? "Post-contest upsolving mode saved (problems stay open for practice after contest end)."
       : "Post-contest upsolving settings saved (disabled).",
+  };
+}
+
+export async function updateIcpcStandingsPolicyAction(
+  slug: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const hubDefaultScope = String(formData.get("hubDefaultScope") ?? "all");
+  const hubAllowToggle =
+    formData.get("hubAllowToggle") === "on" || formData.get("hubAllowToggle") === "true";
+  const projectorDefaultScope = String(formData.get("projectorDefaultScope") ?? "all");
+  const resolverDefaultScope = String(formData.get("resolverDefaultScope") ?? "official");
+
+  const validated = validateStandingsPolicy({
+    hubDefaultScope,
+    hubAllowToggle,
+    projectorDefaultScope,
+    resolverDefaultScope,
+  });
+  if (!validated.ok) return { ok: false, error: validated.error };
+
+  await setKv(standingsPolicyKvKey(contest.id), JSON.stringify(validated.policy));
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/resolver`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  return {
+    ok: true,
+    message: "Standings & unofficial-team display policy saved.",
   };
 }
 

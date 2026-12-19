@@ -14,7 +14,7 @@ import {
   hasProblemStatement,
 } from "@/lib/icpc";
 import { getEffectiveContestState, computeCachedContestScoreboard } from "@/lib/icpc-control-plane";
-import { computeProblemSolveStats, type ProblemSolveStats } from "@/lib/icpc-hub-problems";
+import type { ProblemSolveStats } from "@/lib/icpc-hub-problems";
 import { vapidPublicKey } from "@/lib/web-push";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
@@ -103,9 +103,10 @@ export default async function IcpcContestHubPage({
       ? computeCachedContestScoreboard(contest, effective, {
           publicOnly: !effectiveStaff,
           actorTeamId: activeTeam?.id ?? null,
+          scope: effective.standingsPolicy.hubDefaultScope,
         })
           .then((board): Record<string, ProblemSolveStats> | null =>
-            board.domjudgeConnected ? computeProblemSolveStats(board.rows, problems) : null,
+            board.domjudgeConnected ? board.solveStatsByProblemId : null,
           )
           .catch(() => null)
       : Promise.resolve(null as Record<string, ProblemSolveStats> | null),
@@ -254,6 +255,7 @@ export default async function IcpcContestHubPage({
           initialFrozen={effective.isEffectivelyFrozen}
           initialAnnouncements={contest.announcements ?? []}
           initialUpsolving={initialUpsolving}
+          initialStandingsPolicy={effective.standingsPolicy}
           isStaff={effectiveStaff}
           canSubmit={Boolean(activeTeam)}
           blockPostAcSubmissions={contest.blockPostAcSubmissions}

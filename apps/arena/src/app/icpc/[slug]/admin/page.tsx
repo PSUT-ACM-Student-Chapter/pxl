@@ -389,6 +389,7 @@ export default async function IcpcAdminStudioPage({
       initialContestLockdown={contestLockdown}
       ceremonyConfig={ceremonyConfig}
       upsolvingPolicy={upsolvingPolicy}
+      standingsPolicy={effective.standingsPolicy}
       auditLog={auditLog.map(({ id, actorName, action, targetType, targetId, summary, createdAt }) => ({
         id,
         actorName,

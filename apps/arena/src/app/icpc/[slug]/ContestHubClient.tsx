@@ -7,6 +7,13 @@ import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { groupTeamClarifications } from "@/lib/icpc-clarifications";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestantAccess } from "@/lib/icpc-roles";
 import {
+  DEFAULT_STANDINGS_POLICY,
+  isUnofficialCategory,
+  type IcpcStandingsPolicy,
+  type IcpcStandingsScope,
+  type IcpcTeamCategory,
+} from "@/lib/icpc-standings-policy";
+import {
   detectHubJudgeClarifications,
   detectHubVerdictTransitions,
   flashHubDocumentTitle,
@@ -171,6 +178,7 @@ type ScoreboardRow = {
   teamId: string;
   teamName: string;
   affiliation: string | null;
+  category?: IcpcTeamCategory;
   isMe: boolean;
   solved: number;
   penalty: number;
@@ -340,6 +348,7 @@ export function ContestHubClient({
   initialFrozen = false,
   initialAnnouncements = [],
   initialUpsolving = { active: false, codeforcesUrl: null, note: null },
+  initialStandingsPolicy = DEFAULT_STANDINGS_POLICY,
   isStaff = false,
   canSubmit,
   blockPostAcSubmissions: initialBlockPostAc = false,
@@ -355,6 +364,7 @@ export function ContestHubClient({
   initialFrozen?: boolean;
   initialAnnouncements?: IcpcAnnouncement[];
   initialUpsolving?: { active: boolean; codeforcesUrl: string | null; note: string | null };
+  initialStandingsPolicy?: IcpcStandingsPolicy;
   isStaff?: boolean;
   canSubmit: boolean;
   blockPostAcSubmissions?: boolean;
@@ -368,6 +378,10 @@ export function ContestHubClient({
   const [liveFrozen, setLiveFrozen] = useState(initialFrozen);
   const [liveAnnouncements, setLiveAnnouncements] = useState<IcpcAnnouncement[]>(initialAnnouncements);
   const [liveUpsolving, setLiveUpsolving] = useState(initialUpsolving);
+  const [liveStandingsPolicy, setLiveStandingsPolicy] = useState<IcpcStandingsPolicy>(initialStandingsPolicy);
+  const [scoreboardScope, setScoreboardScope] = useState<IcpcStandingsScope>(
+    initialStandingsPolicy.hubDefaultScope,
+  );
   const [liveAllowScoreboard, setLiveAllowScoreboard] = useState(contestantAccess.allowScoreboard);
   const [liveAllowClarifications, setLiveAllowClarifications] = useState(contestantAccess.allowClarifications);
   const [problems, setProblems] = useState<HubProblem[]>(initialProblems);
@@ -384,6 +398,7 @@ export function ContestHubClient({
   const readerContainerRef = useRef<HTMLDivElement | null>(null);
   const [board, setBoard] = useState<{
     isFrozen: boolean;
+    hasUnofficialTeams?: boolean;
     problems: Array<{ id: string; letter: string }>;
     rows: ScoreboardRow[];
   } | null>(null);
@@ -1095,12 +1110,12 @@ export function ContestHubClient({
     if (tab !== "scoreboard" || (!isStaff && !liveAllowScoreboard)) return;
     let cancelled = false;
     let lastSbEtag: string | null = null;
-    const sbCacheKey = `pxl:icpc:hub-sb:${slug}:${isStaff ? "staff" : "pub"}`;
+    const sbCacheKey = `pxl:icpc:hub-sb:${slug}:${isStaff ? "staff" : "pub"}:${scoreboardScope}`;
 
     const load = () => {
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const seq = ++tabPollSeqRef.current;
-      void fetch(`/api/icpc/${encodeURIComponent(slug)}/scoreboard`, {
+      void fetch(`/api/icpc/${encodeURIComponent(slug)}/scoreboard?scope=${encodeURIComponent(scoreboardScope)}`, {
         headers: lastSbEtag ? { "If-None-Match": lastSbEtag } : undefined,
       })
         .then(async (r) => {
@@ -1119,11 +1134,19 @@ export function ContestHubClient({
           }
           const d = result.d;
           if (d?.ok) {
+            if (d.standingsPolicy) {
+              setLiveStandingsPolicy(d.standingsPolicy);
+              if (!isStaff && !d.standingsPolicy.hubAllowToggle && d.scope) {
+                setScoreboardScope(d.scope);
+              }
+            }
             if (d.degraded) {
               setScoreboardError("Judge backend temporarily busy — showing last standings…");
             } else {
               setBoard(d);
-              writeSessionSnapshot(sbCacheKey, d);
+              const resolvedScope = d.scope ?? scoreboardScope;
+              const resolvedCacheKey = `pxl:icpc:hub-sb:${slug}:${isStaff ? "staff" : "pub"}:${resolvedScope}`;
+              writeSessionSnapshot(resolvedCacheKey, d);
               setScoreboardError(null);
             }
           }
@@ -1137,7 +1160,7 @@ export function ContestHubClient({
     const t = setTimeout(() => {
       const cachedBoard = readSessionSnapshot<NonNullable<typeof board>>(sbCacheKey, 60_000);
       if (cachedBoard && !cancelled) {
-        setBoard((prev) => prev ?? cachedBoard);
+        setBoard(cachedBoard);
       }
       load();
     }, 0);
@@ -1149,7 +1172,7 @@ export function ContestHubClient({
       clearTimeout(t);
       clearInterval(id);
     };
-  }, [tab, slug, isStaff, liveAllowScoreboard]);
+  }, [tab, slug, isStaff, liveAllowScoreboard, scoreboardScope]);
 
   async function handleAskClar() {
     if (!clarText.trim() || clarSending) return;
@@ -2647,14 +2670,33 @@ export function ContestHubClient({
 
       {effectiveTab === "scoreboard" && canSeeSolveCounts && (() => {
         const isBoardFrozen = Boolean(board?.isFrozen || liveFrozen);
+        const showScopeToggle = Boolean(
+          board?.hasUnofficialTeams && (isStaff || liveStandingsPolicy.hubAllowToggle),
+        );
         return (
           <IcpcScoreboardTable
             problems={board?.problems ?? []}
             rows={board?.rows ?? []}
             isFrozen={isBoardFrozen}
             variant="hub"
-            emptyText="No scoreboard rows yet."
+            emptyText={
+              scoreboardScope === "official" && board?.hasUnofficialTeams
+                ? "No official teams on the scoreboard yet."
+                : "No scoreboard rows yet."
+            }
             errorText={scoreboardError}
+            scope={scoreboardScope}
+            onScopeChange={(nextScope) => {
+              if (nextScope === "official") {
+                setBoard((prev) =>
+                  prev
+                    ? { ...prev, rows: prev.rows.filter((r) => !isUnofficialCategory(r.category)) }
+                    : prev,
+                );
+              }
+              setScoreboardScope(nextScope);
+            }}
+            showScopeToggle={showScopeToggle}
           />
         );
       })()}

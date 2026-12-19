@@ -101,6 +101,7 @@ export async function GET(
       finalRows: withMembers(data.finalRows),
       hasFrozenPending: data.hasFrozenPending,
       ceremony,
+      standingsPolicy: effective.standingsPolicy,
       contestTeams,
     });
   } catch (err) {

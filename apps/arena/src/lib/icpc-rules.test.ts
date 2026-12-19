@@ -498,6 +498,132 @@ describe("hybrid judging mode (auto vs auto_manual)", () => {
     assert.equal(rows[0].problems[1].solved, false);
     assert.equal(rows[0].problems[1].pending, 2);
   });
+
+  it("keeps unofficial and guest teams unranked (rank 0), never steals First-to-Solve, and supports scope=official", () => {
+    const startMs = Date.parse("2026-12-11T10:00:00Z");
+    const teams = [
+      { id: "u1", name: "Alumni Unofficial", affiliation: null, category: "unofficial" as const, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "dj-u1" },
+      { id: "g1", name: "Guest Uni", affiliation: null, category: "guest" as const, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "dj-g1" },
+      { id: "o1", name: "Official One", affiliation: null, category: "official" as const, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "dj-o1" },
+      { id: "o2", name: "Official Two", affiliation: null, category: "official" as const, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "dj-o2" },
+    ];
+    const problems = [
+      { id: "pA", letter: "A", domjudgeProblemId: "dj-pA" },
+      { id: "pB", letter: "B", domjudgeProblemId: "dj-pB" },
+    ];
+    const submissions = [
+      // Unofficial solves A and B earliest
+      { id: "s1", teamDjId: "dj-u1", problemDjId: "dj-pA", timeIso: "2026-12-11T10:05:00Z" },
+      { id: "s2", teamDjId: "dj-u1", problemDjId: "dj-pB", timeIso: "2026-12-11T10:10:00Z" },
+      // Guest solves A second
+      { id: "s3", teamDjId: "dj-g1", problemDjId: "dj-pA", timeIso: "2026-12-11T10:08:00Z" },
+      // Official One solves A at 15m -> must still win First-to-Solve!
+      { id: "s4", teamDjId: "dj-o1", problemDjId: "dj-pA", timeIso: "2026-12-11T10:15:00Z" },
+      // Official Two solves A at 20m
+      { id: "s5", teamDjId: "dj-o2", problemDjId: "dj-pA", timeIso: "2026-12-11T10:20:00Z" },
+    ];
+    const verdicts = new Map<string, string>([
+      ["s1", "AC"],
+      ["s2", "AC"],
+      ["s3", "AC"],
+      ["s4", "AC"],
+      ["s5", "AC"],
+    ]);
+
+    const combined = computeContestScoreboard({
+      submissions,
+      verdicts,
+      problems,
+      teams,
+      contestStartsAtMs: startMs,
+      freezeCutoffMs: null,
+      publicOnly: true,
+      actorTeamId: null,
+      scope: "all",
+    });
+
+    // Sorted by score: u1 (2 solved), g1 (1, 8m), o1 (1, 15m), o2 (1, 20m)
+    assert.deepEqual(
+      combined.map((r) => ({ id: r.teamId, category: r.category, rank: r.rank })),
+      [
+        { id: "u1", category: "unofficial", rank: 0 },
+        { id: "g1", category: "guest", rank: 0 },
+        { id: "o1", category: "official", rank: 1 },
+        { id: "o2", category: "official", rank: 2 },
+      ],
+    );
+    // Official-only First-to-Solve: neither u1 nor g1 gets firstToSolve on A or B; o1 gets FTS on A
+    assert.equal(combined[0].problems[0].firstToSolve, false);
+    assert.equal(combined[0].problems[1].firstToSolve, false);
+    assert.equal(combined[1].problems[0].firstToSolve, false);
+    assert.equal(combined[2].problems[0].firstToSolve, true);
+    assert.equal(combined[3].problems[0].firstToSolve, false);
+
+    const officialOnly = computeContestScoreboard({
+      submissions,
+      verdicts,
+      problems,
+      teams,
+      contestStartsAtMs: startMs,
+      freezeCutoffMs: null,
+      publicOnly: true,
+      actorTeamId: null,
+      scope: "official",
+    });
+    assert.deepEqual(
+      officialOnly.map((r) => ({ id: r.teamId, rank: r.rank })),
+      [
+        { id: "o1", rank: 1 },
+        { id: "o2", rank: 2 },
+      ],
+    );
+    assert.equal(officialOnly[0].problems[0].firstToSolve, true);
+  });
+
+  it("preserves official tie-rank numbering (1, *, 1, 3) when an unofficial team is interleaved", () => {
+    const startMs = Date.parse("2026-12-11T10:00:00Z");
+    const teams = [
+      { id: "o1", name: "Alpha Official", affiliation: null, category: "official" as const, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "dj-o1" },
+      { id: "u1", name: "Beta Unofficial", affiliation: null, category: "unofficial" as const, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "dj-u1" },
+      { id: "o2", name: "Gamma Official", affiliation: null, category: "official" as const, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "dj-o2" },
+      { id: "o3", name: "Delta Official", affiliation: null, category: "official" as const, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "dj-o3" },
+    ];
+    const problems = [{ id: "pA", letter: "A", domjudgeProblemId: "dj-pA" }];
+    const submissions = [
+      { id: "s1", teamDjId: "dj-o1", problemDjId: "dj-pA", timeIso: "2026-12-11T10:10:00Z" },
+      { id: "s2", teamDjId: "dj-u1", problemDjId: "dj-pA", timeIso: "2026-12-11T10:10:00Z" },
+      { id: "s3", teamDjId: "dj-o2", problemDjId: "dj-pA", timeIso: "2026-12-11T10:10:00Z" },
+      { id: "s4", teamDjId: "dj-o3", problemDjId: "dj-pA", timeIso: "2026-12-11T10:25:00Z" },
+    ];
+    const verdicts = new Map<string, string>([
+      ["s1", "AC"],
+      ["s2", "AC"],
+      ["s3", "AC"],
+      ["s4", "AC"],
+    ]);
+
+    const rows = computeContestScoreboard({
+      submissions,
+      verdicts,
+      problems,
+      teams,
+      contestStartsAtMs: startMs,
+      freezeCutoffMs: null,
+      publicOnly: true,
+      actorTeamId: null,
+      scope: "all",
+    });
+
+    assert.deepEqual(
+      rows.map((r) => ({ id: r.teamId, rank: r.rank })),
+      [
+        { id: "o1", rank: 1 },
+        { id: "u1", rank: 0 },
+        { id: "o2", rank: 1 },
+        { id: "o3", rank: 3 },
+      ],
+    );
+  });
 });
 
 describe("contest status time sync & statement visibility", () => {

@@ -12,6 +12,11 @@ import {
   type SpecialPrizeAccent,
 } from "@/lib/icpc-ceremony";
 import {
+  formatTeamCategorySuffix,
+  isUnofficialCategory,
+  type IcpcStandingsPolicy,
+} from "@/lib/icpc-standings-policy";
+import {
   buildCeremonySlides,
   buildDemoResolverDataset,
   createResolverState,
@@ -45,6 +50,7 @@ type ResolverApiResponse = {
   finalRows?: ResolverRowInput[];
   hasFrozenPending?: boolean;
   ceremony?: IcpcCeremonyConfig;
+  standingsPolicy?: IcpcStandingsPolicy;
   contestTeams?: CeremonyTeamLookup[];
 };
 
@@ -142,9 +148,11 @@ function eventBannerText(ev: ResolverEvent | null): { tone: string; text: string
     };
   }
   if (ev.kind === "finalize_team") {
+    const rankLabel =
+      ev.finalRank > 0 ? `#${ev.finalRank}` : (formatTeamCategorySuffix(ev.category) ?? "(unofficial)");
     return {
       tone: "border-sky-400/40 bg-sky-500/10 text-sky-200",
-      text: `Locked #${ev.finalRank}: ${ev.teamName}`,
+      text: `Locked ${rankLabel}: ${ev.teamName}`,
     };
   }
   return {
@@ -381,14 +389,15 @@ export function ResolverClient({
       setContestTeams(data.contestTeams ?? []);
       if (data.ceremony) setCeremony(data.ceremony);
 
-      // Default to Official teams and strictly real blind-hour frozen submissions (never auto-simulate)
+      // Respect contest's configured resolver default scope and strictly real blind-hour frozen submissions
+      const defaultIncludeUnofficial = data.standingsPolicy?.resolverDefaultScope === "all";
       const shouldSimulate = false;
       setSimulateFreeze(shouldSimulate);
-      setIncludeUnofficial(false);
+      setIncludeUnofficial(defaultIncludeUnofficial);
       setDemoMode(false);
 
       const { frozenRows } = buildStartRows(loadedFrozen, loadedFinal, {
-        includeUnofficial: false,
+        includeUnofficial: defaultIncludeUnofficial,
         simulateFreeze: shouldSimulate,
         durationMin: dur,
         freezeMinutes: frz,
@@ -1055,7 +1064,12 @@ export function ResolverClient({
               const isFocused = idx === state.focusIndex && state.phase !== "done";
               const justClimbed =
                 lastReveal && lastReveal.teamId === row.teamId && lastReveal.rankDelta > 0;
-              const medal = row.finalized ? medalForRank(row.rank, ceremony.medals) : null;
+              const isUnofficial = isUnofficialCategory(row.category);
+              const categorySuffix = formatTeamCategorySuffix(row.category);
+              const medal =
+                row.finalized && !isUnofficial && row.rank > 0
+                  ? medalForRank(row.rank, ceremony.medals)
+                  : null;
 
               let rowCls = "transition-colors";
               if (isFocused) {
@@ -1086,7 +1100,15 @@ export function ResolverClient({
                       {medal === "gold" && <span title="Gold Medal">🥇</span>}
                       {medal === "silver" && <span title="Silver Medal">🥈</span>}
                       {medal === "bronze" && <span title="Bronze Medal">🥉</span>}
-                      <span className={`${compact ? "text-sm" : "text-base"} font-bold text-slate-200`}>{row.rank}</span>
+                      <span
+                        className={`${compact ? "text-sm" : "text-base"} font-bold ${
+                          isUnofficial || row.rank <= 0 ? "text-slate-400" : "text-slate-200"
+                        }`}
+                        title={isUnofficial ? "Out of competition (unranked)" : undefined}
+                        aria-label={isUnofficial || row.rank <= 0 ? "Out of competition (unranked)" : undefined}
+                      >
+                        {isUnofficial || row.rank <= 0 ? "*" : row.rank}
+                      </span>
                       {justClimbed && (
                         <span className="rounded bg-emerald-500/30 px-1 py-0.5 text-[10px] font-bold text-emerald-200">
                           ▲+{lastReveal.rankDelta}
@@ -1100,13 +1122,16 @@ export function ResolverClient({
                         <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-amber-400 animate-ping motion-reduce:animate-none" />
                       )}
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className={`truncate font-sans ${compact ? "text-sm" : "text-base"} font-semibold text-white`} title={row.teamName}>
+                        <div
+                          className="flex min-w-0 items-baseline gap-1.5"
+                          title={categorySuffix ? `${row.teamName} ${categorySuffix}` : row.teamName}
+                        >
+                          <span className={`min-w-0 truncate font-sans ${compact ? "text-sm" : "text-base"} font-semibold text-white`}>
                             {row.teamName}
-                          </p>
-                          {row.category && row.category !== "official" && (
-                            <span className="shrink-0 rounded border border-cyan-400/50 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-200">
-                              {row.category}
+                          </span>
+                          {categorySuffix && (
+                            <span className="shrink-0 font-mono text-xs font-normal text-cyan-300/90">
+                              {categorySuffix}
                             </span>
                           )}
                         </div>

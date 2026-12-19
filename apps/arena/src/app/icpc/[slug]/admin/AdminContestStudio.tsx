@@ -35,6 +35,7 @@ import {
   tweakIcpcProblemAction,
   updateIcpcContestSettingsAction,
   updateIcpcExportPolicyAction,
+  updateIcpcStandingsPolicyAction,
   updateIcpcUpsolvingPolicyAction,
   updateTeamAdjustmentAction,
   updateTeamSeatAction,
@@ -45,6 +46,7 @@ import {
   type IcpcExportPolicy,
 } from "@/lib/icpc-export-formats";
 import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
+import { DEFAULT_STANDINGS_POLICY, type IcpcStandingsPolicy } from "@/lib/icpc-standings-policy";
 import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
 import { evaluateStudioFlow, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestRolePolicy } from "@/lib/icpc-roles";
@@ -220,6 +222,7 @@ export function AdminContestStudio({
   baseUrl = "https://arena.psutacm.com",
   globalPolicyRoles = [],
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
+  standingsPolicy = DEFAULT_STANDINGS_POLICY,
   auditLog = [],
   canGlobalManage,
   canOpenDomjudge = false,
@@ -255,6 +258,7 @@ export function AdminContestStudio({
   baseUrl?: string;
   globalPolicyRoles?: GlobalIcpcPolicyRoleSummary[];
   upsolvingPolicy?: IcpcUpsolvingPolicy;
+  standingsPolicy?: IcpcStandingsPolicy;
   auditLog?: Array<{
     id: string;
     actorName: string;
@@ -4650,6 +4654,85 @@ export function AdminContestStudio({
                   </button>
                 </div>
               )}
+            </section>
+
+            {/* Standings & Unofficial Teams Display Policy */}
+            <section className="border-2 border-line bg-panel p-6 space-y-4">
+              <div>
+                <h2 className="font-pixel text-sm text-title">🏷️ STANDINGS &amp; UNOFFICIAL TEAMS</h2>
+                <p className="font-term text-sm text-ink/75">
+                  Configure how unofficial and guest teams appear across the Contest Hub, Hall Projector, and Closing-Ceremony Resolver. Unofficial/guest teams show <code className="font-mono">*</code> for rank and <code className="font-mono">(unofficial)</code> / <code className="font-mono">(guest)</code> next to their name, never shift official ranks or First-to-Solve, and still receive regular balloons.
+                </p>
+              </div>
+              {(() => {
+                const officialCount = teams.filter((t) => t.category === "official").length;
+                const unofficialCount = teams.filter((t) => t.category === "unofficial").length;
+                const guestCount = teams.filter((t) => t.category === "guest").length;
+                return (
+                  <p className="font-mono text-[11px] text-ink/70">
+                    Roster breakdown: <strong>{officialCount}</strong> official ·{" "}
+                    <strong>{unofficialCount}</strong> unofficial · <strong>{guestCount}</strong> guest
+                  </p>
+                );
+              })()}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const fd = new FormData(e.currentTarget);
+                  runAction(() => updateIcpcStandingsPolicyAction(contest.slug, fd));
+                }}
+                className="space-y-3 font-mono text-xs"
+              >
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-bold text-ink/80">Contest Hub Default</span>
+                    <select
+                      name="hubDefaultScope"
+                      defaultValue={standingsPolicy.hubDefaultScope}
+                      className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="all">Unofficial (All teams)</option>
+                      <option value="official">Official teams only</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-bold text-ink/80">Hall Projector Default</span>
+                    <select
+                      name="projectorDefaultScope"
+                      defaultValue={standingsPolicy.projectorDefaultScope}
+                      className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="all">Unofficial (All teams)</option>
+                      <option value="official">Official teams only</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-bold text-ink/80">Resolver Default</span>
+                    <select
+                      name="resolverDefaultScope"
+                      defaultValue={standingsPolicy.resolverDefaultScope}
+                      className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="official">Official teams only</option>
+                      <option value="all">Unofficial (All teams)</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="flex items-center gap-2 font-bold">
+                  <input
+                    type="checkbox"
+                    name="hubAllowToggle"
+                    defaultChecked={standingsPolicy.hubAllowToggle}
+                  />
+                  Allow contestants/viewers to switch between Official and Unofficial (All) standings on the Contest Hub
+                </label>
+                <p className="text-[11px] text-ink/65">
+                  Tip: You can also override the Hall Projector link directly with <code className="font-mono">?scope=official</code> or <code className="font-mono">?scope=all</code>.
+                </p>
+                <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                  SAVE STANDINGS POLICY
+                </button>
+              </form>
             </section>
 
             {/* Post-Contest Practice / Upsolving Mode */}

@@ -1,5 +1,12 @@
 "use client";
 
+import {
+  formatTeamCategorySuffix,
+  isUnofficialCategory,
+  type IcpcStandingsScope,
+  type IcpcTeamCategory,
+} from "@/lib/icpc-standings-policy";
+
 export type UnifiedScoreboardProblem = {
   id: string;
   letter: string;
@@ -20,6 +27,7 @@ export type UnifiedScoreboardRow = {
   teamId: string;
   teamName: string;
   affiliation?: string | null;
+  category?: IcpcTeamCategory;
   isMe?: boolean;
   solved: number;
   penalty: number;
@@ -121,6 +129,9 @@ export function IcpcScoreboardTable({
   variant = "hub",
   emptyText = "No scoreboard rows yet.",
   errorText = null,
+  scope = "all",
+  onScopeChange,
+  showScopeToggle = false,
 }: {
   problems: readonly UnifiedScoreboardProblem[];
   rows: readonly UnifiedScoreboardRow[];
@@ -128,6 +139,9 @@ export function IcpcScoreboardTable({
   variant?: "hub" | "projector";
   emptyText?: string;
   errorText?: string | null;
+  scope?: IcpcStandingsScope;
+  onScopeChange?: (scope: IcpcStandingsScope) => void;
+  showScopeToggle?: boolean;
 }) {
   const stage = variant === "projector";
   const compactStage = stage && problems.length >= 10;
@@ -163,6 +177,54 @@ export function IcpcScoreboardTable({
             >
               ❄ FROZEN · BLIND HOUR
             </span>
+          )}
+          {showScopeToggle && onScopeChange && (
+            <div
+              role="group"
+              aria-label="Standings filter"
+              className={`inline-flex border font-mono text-[11px] font-bold ${
+                stage
+                  ? "rounded border-slate-600 bg-slate-800/80"
+                  : "border-line/60 bg-surface"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => onScopeChange("official")}
+                aria-pressed={scope === "official"}
+                className={`px-2 py-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px] ${
+                  stage ? "rounded-l" : ""
+                } ${
+                  scope === "official"
+                    ? stage
+                      ? "bg-cyan-500/30 text-cyan-100"
+                      : "bg-acm text-white"
+                    : stage
+                      ? "text-slate-300 hover:bg-slate-700/70"
+                      : "text-ink/75 hover:bg-panel"
+                }`}
+              >
+                Official
+              </button>
+              <button
+                type="button"
+                onClick={() => onScopeChange("all")}
+                aria-pressed={scope === "all"}
+                className={`border-l px-2 py-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px] ${
+                  stage ? "rounded-r border-slate-600" : "border-line/40"
+                } ${
+                  scope === "all"
+                    ? stage
+                      ? "bg-cyan-500/30 text-cyan-100"
+                      : "bg-acm text-white"
+                    : stage
+                      ? "text-slate-300 hover:bg-slate-700/70"
+                      : "text-ink/75 hover:bg-panel"
+                }`}
+              >
+                Unofficial (All)
+              </button>
+            </div>
           )}
           {errorText && (
             <span className={`font-mono text-xs ${stage ? "text-rose-300" : "text-rose-800 dark:text-rose-200"}`}>
@@ -263,6 +325,8 @@ export function IcpcScoreboardTable({
             <tbody className={stage ? "divide-y divide-slate-800/90" : ""}>
               {rows.map((r) => {
                 const cellByLetter = new Map(r.problems.map((c) => [c.letter, c]));
+                const isUnofficial = isUnofficialCategory(r.category);
+                const categorySuffix = formatTeamCategorySuffix(r.category);
                 return (
                   <tr
                     key={r.teamId}
@@ -275,27 +339,45 @@ export function IcpcScoreboardTable({
                     <td
                       className={`text-center tabular-nums ${
                         compactStage
-                          ? "px-1.5 py-2 text-sm font-bold text-slate-300"
+                          ? `px-1.5 py-2 text-sm font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
                           : stage
-                            ? "px-3 py-3 text-base font-bold text-slate-300"
-                            : "py-2 pr-2"
+                            ? `px-3 py-3 text-base font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
+                            : `py-2 pr-2 ${isUnofficial || r.rank <= 0 ? "text-ink/55" : ""}`
                       }`}
+                      title={isUnofficial ? "Out of competition (unranked)" : undefined}
                     >
-                      {r.rank}
+                      {isUnofficial || r.rank <= 0 ? (
+                        <span aria-label="Out of competition (unranked)">*</span>
+                      ) : (
+                        r.rank
+                      )}
                     </td>
                     <td className={compactStage ? "max-w-[220px] px-2 py-2" : stage ? "px-3 py-3" : "py-2 pr-3"}>
-                      <p
-                        className={
-                          compactStage
-                            ? "truncate font-sans text-sm font-semibold text-white"
-                            : stage
-                              ? "font-sans text-base font-semibold text-white"
-                              : ""
-                        }
-                        title={r.teamName}
+                      <div
+                        className="flex min-w-0 items-baseline gap-1.5"
+                        title={categorySuffix ? `${r.teamName} ${categorySuffix}` : r.teamName}
                       >
-                        {r.teamName}
-                      </p>
+                        <span
+                          className={
+                            compactStage
+                              ? "min-w-0 truncate font-sans text-sm font-semibold text-white"
+                              : stage
+                                ? "font-sans text-base font-semibold text-white"
+                                : ""
+                          }
+                        >
+                          {r.teamName}
+                        </span>
+                        {categorySuffix && (
+                          <span
+                            className={`shrink-0 font-mono text-[11px] font-normal ${
+                              stage ? "text-cyan-300/90" : "text-ink/60"
+                            }`}
+                          >
+                            {categorySuffix}
+                          </span>
+                        )}
+                      </div>
                       {stage && r.affiliation && (
                         <p className={`font-sans text-xs text-slate-400 ${compactStage ? "truncate" : ""}`}>
                           {r.affiliation}

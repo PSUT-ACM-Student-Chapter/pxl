@@ -6,6 +6,7 @@ import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
 import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { getActiveIcpcJudgeSeat } from "@/lib/icpc-judge-invite";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
+import { parseStandingsPolicy, parseStandingsScopeParam, standingsPolicyKvKey } from "@/lib/icpc-standings-policy";
 import { getKv } from "@/lib/kv";
 import { ProjectorScoreboardClient } from "./ProjectorScoreboardClient";
 
@@ -16,10 +17,10 @@ export default async function IcpcProjectorScoreboardPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ key?: string }>;
+  searchParams: Promise<{ key?: string; scope?: string }>;
 }) {
   const { slug } = await params;
-  const { key } = await searchParams;
+  const { key, scope: rawScope } = await searchParams;
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
@@ -48,8 +49,14 @@ export default async function IcpcProjectorScoreboardPage({
     canManageFreeze = canManage;
   }
 
-  const [rawBlindHour, origin] = await Promise.all([getKv(blindHourKvKey(contest.id)), baseUrl()]);
+  const [rawBlindHour, rawStandingsPolicy, origin] = await Promise.all([
+    getKv(blindHourKvKey(contest.id)),
+    getKv(standingsPolicyKvKey(contest.id)),
+    baseUrl(),
+  ]);
   const blindHourPolicy = parseBlindHourPolicy(rawBlindHour);
+  const standingsPolicy = parseStandingsPolicy(rawStandingsPolicy);
+  const initialScope = parseStandingsScopeParam(rawScope) ?? standingsPolicy.projectorDefaultScope;
   const cleanOrigin = origin.replace(/\/+$/, "");
   const seatMapUrl = `${cleanOrigin}/icpc/${encodeURIComponent(contest.slug)}/seat-map`;
   const contestHubUrl = `${cleanOrigin}/c/${encodeURIComponent(contest.shortCode)}`;
@@ -65,6 +72,7 @@ export default async function IcpcProjectorScoreboardPage({
       initialStatus={contest.status}
       initialFrozen={contest.isFrozen}
       initialRequireUnfreezeApproval={blindHourPolicy.requireUnfreezeApproval}
+      initialScope={initialScope}
       freezeMinutesBeforeEnd={contest.freezeMinutesBeforeEnd}
       startsAt={contest.startsAt.toISOString()}
       endsAt={contest.endsAt.toISOString()}
