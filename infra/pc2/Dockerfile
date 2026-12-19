@@ -80,6 +80,7 @@ RUN apt-get update \
         xterm \
         autocutsel \
         unzip \
+        procps \
         fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && printf '<!DOCTYPE html><html><head><meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=true&resize=scale"></head><body></body></html>\n' \
