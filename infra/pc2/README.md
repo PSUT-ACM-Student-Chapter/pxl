@@ -85,14 +85,12 @@ Before contest day, test from an actual lab PC:
 
 ## 5. Copy-Paste Command Cheat Sheet (VPS + Local Windows / Linux / macOS PCs)
 
-### Step 0 — One-time VPS Tailscale setup (so `pc2-server` needs no IP address)
+### Step 0 — One-time VPS Tailscale setup (in Coolify — zero SSH needed)
 
-Generate a reusable auth key in Tailscale Admin → **Settings → Keys**, then start the VPS stack with [`docker-compose.tailscale.yml`](docker-compose.tailscale.yml):
-
-```bash
-TS_AUTHKEY=tskey-auth-... \
-docker compose -f infra/pc2/docker-compose.yml -f infra/pc2/docker-compose.tailscale.yml up -d
-```
+1. Generate a **Reusable** auth key in Tailscale Admin → **Settings → Keys** (`tskey-auth-...`).
+2. In Coolify, open your **PC² resource → Environment Variables** and add:
+   - `TS_AUTHKEY` = `tskey-auth-...`
+3. Click **Reload Compose File** (if needed) and **Redeploy**.
 
 `pc2-server` joins your tailnet directly as **`pc2-server`**. Every script below **automatically installs Tailscale if missing** (`winget` on Windows, official installer on Linux, Homebrew on macOS), runs `tailscale up` (pass `-TsAuthKey` / `TS_AUTHKEY` for non-interactive login), defaults to `pc2-server:50002`, and auto-detects your Tailscale IPv4 for RMI callbacks.
 

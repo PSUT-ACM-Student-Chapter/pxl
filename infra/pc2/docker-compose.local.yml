@@ -1,9 +1,21 @@
 # Local / lab-LAN override for exam-mode labs where external internet is blocked.
-# Run from infra/pc2/:
-#   cp .env.example .env   # set WTI_PUBLIC_URL=http://<your-laptop-lan-ip>:8080
-#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+# Disables pc2-tailscale so offline laptops need neither internet nor /dev/net/tun.
+# Run from repo root:
+#   ./infra/pc2/start-local.sh       (Linux/macOS)
+#   .\infra\pc2\start-local.ps1      (Windows PowerShell)
 
 services:
+  pc2-tailscale:
+    profiles:
+      - tailscale
+
+  pc2-server:
+    depends_on: !reset []
+    network_mode: !reset ""
+    networks:
+      - pc2-web-net
+      - pc2-judge-net
+
   pc2-wti:
     ports:
       - "8080:8080"

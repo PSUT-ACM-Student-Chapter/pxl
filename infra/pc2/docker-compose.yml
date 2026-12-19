@@ -15,11 +15,39 @@
 #   - Stop this stack in Coolify between contests to free VPS RAM.
 
 services:
+  pc2-tailscale:
+    image: tailscale/tailscale:stable
+    restart: unless-stopped
+    hostname: ${TS_HOSTNAME:-pc2-server}
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY:-}
+      - TS_HOSTNAME=${TS_HOSTNAME:-pc2-server}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=false
+    volumes:
+      - pc2-tailscale-state:/var/lib/tailscale
+    networks:
+      pc2-web-net:
+        aliases:
+          - pc2-server
+      pc2-judge-net:
+        aliases:
+          - pc2-server
+      pc2-ts-egress: {}
+
   pc2-server:
     build:
       context: .
       target: server
     restart: unless-stopped
+    depends_on:
+      - pc2-tailscale
+    network_mode: "service:pc2-tailscale"
     cap_drop:
       - ALL
     cpus: "1.0"
@@ -31,17 +59,12 @@ services:
     volumes:
       - pc2-data:/data
       - pc2-files:/pc2-files:ro
-    expose:
-      - "50002"
     healthcheck:
       test: ["CMD-SHELL", "bash -c ': < /dev/tcp/127.0.0.1/50002'"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 20s
-    networks:
-      - pc2-web-net
-      - pc2-judge-net
 
   pc2-wti:
     build:
@@ -173,6 +196,7 @@ services:
 volumes:
   pc2-data:
   pc2-files:
+  pc2-tailscale-state:
 
 networks:
   # Separate judge network so pc2-judge cannot reach pc2-admin:6080, pc2-files:8080, or pc2-wti:8080.
@@ -181,3 +205,5 @@ networks:
     internal: true
   pc2-web-net:
     internal: true
+  # Non-internal bridge so pc2-tailscale can reach the Tailscale coordination server.
+  pc2-ts-egress: {}
