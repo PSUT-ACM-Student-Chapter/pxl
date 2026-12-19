@@ -4,6 +4,9 @@
   Attaches a Windows PC to your VPS pc2-server over Tailscale/VPN/LAN as a local WTI bridge or burst auto-judge(s).
 
 .EXAMPLE
+  # Local Docker Admin GUI (http://localhost:6080) -> VPS pc2-server:
+  .\infra\pc2\connect-laptop.ps1 -Mode admin -VncPassword "pc2adm99"
+.EXAMPLE
   # Local WTI bridge on http://<lan-ip>:8080 -> VPS pc2-server (students don't need whitelisted domains):
   .\infra\pc2\connect-laptop.ps1 -Mode wti -ScoreboardPassword "your-sb-pass"
 .EXAMPLE
@@ -16,14 +19,17 @@
 
 [CmdletBinding()]
 param(
-  [ValidateSet("wti", "judge", "stop")]
-  [string]$Mode = "judge",
+  [ValidateSet("admin", "wti", "judge", "stop")]
+  [string]$Mode = "admin",
 
   [string]$ServerHost = $(if ($env:PC2_SERVER_HOST) { $env:PC2_SERVER_HOST } else { "pc2-server" }),
   [int]$ServerPort = $(if ($env:PC2_SERVER_PORT) { [int]$env:PC2_SERVER_PORT } else { 50002 }),
   [string]$LocalRmiHost = $env:LOCAL_RMI_HOST,
   [string]$LanIp = $env:LAN_IP,
   [int]$WtiPort = 8080,
+
+  [string]$VncPassword = $(if ($env:VNC_PASSWORD) { $env:VNC_PASSWORD } else { "pc2adm99" }),
+  [string]$VncResolution = $(if ($env:VNC_RESOLUTION) { $env:VNC_RESOLUTION } else { "1366x800" }),
 
   [string]$ScoreboardAccount = $(if ($env:WTI_SCOREBOARD_ACCOUNT) { $env:WTI_SCOREBOARD_ACCOUNT } else { "scoreboard2" }),
   [string]$ScoreboardPassword = $(if ($env:WTI_SCOREBOARD_PASSWORD) { $env:WTI_SCOREBOARD_PASSWORD } else { "scoreboard2" }),
@@ -138,6 +144,32 @@ $BuildContext = if (Test-Path (Join-Path $ScriptDir "Dockerfile")) {
   $ScriptDir
 } else {
   "https://github.com/PSUT-ACM-Student-Chapter/pxl.git#main:infra/pc2"
+}
+
+if ($Mode -eq "admin") {
+  $image = "pxl-pc2-admin:$Pc2Version"
+  Write-Host "[pc2-docker] Building/verifying $image from $BuildContext..."
+  docker build --target admin -t $image $BuildContext
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  docker rm -f pxl-pc2-laptop-admin 2>$null | Out-Null
+  docker run -d `
+    --name pxl-pc2-laptop-admin `
+    --restart unless-stopped `
+    --init `
+    --network host `
+    --cap-drop ALL `
+    -e PC2_SERVER_HOST=$ServerHost `
+    -e PC2_SERVER_PORT=$ServerPort `
+    -e PC2_ADMIN_RMI_HOST=$rmiIp `
+    -e VNC_PASSWORD=$VncPassword `
+    -e VNC_RESOLUTION=$VncResolution `
+    $image | Out-Null
+
+  Write-Host "[pc2-docker] Local PC^2 Admin running -> VPS ${ServerHost}:${ServerPort}"
+  Write-Host "[pc2-docker] Open in browser: http://localhost:6080  (VNC password: first 8 chars of VncPassword)"
+  Write-Host "[pc2-docker] Stop afterwards: .\infra\pc2\connect-laptop.ps1 -Mode stop"
+  exit 0
 }
 
 if ($Mode -eq "wti") {
