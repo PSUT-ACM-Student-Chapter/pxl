@@ -1581,7 +1581,7 @@ export async function getTeamsManagerDataset(opts: {
               sql`${weekBucketExpr} between 0 and 7`,
             ),
           )
-          .groupBy(weekBucketExpr)
+          .groupBy(sql`1`)
       : Promise.resolve([]),
     includeAnalysisDetails && distinctUserIds.length > 0
       ? db
