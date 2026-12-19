@@ -4,10 +4,11 @@ Standalone **PC² v9.10.0** deployment with zero Arena integration, designed to 
 
 ## Architecture
 
-- **`pc2-server`** — Headless PC² server (`--nogui`), internal RMI only (`50002`), persistent `pc2-data` volume for contest profiles and logs.
-- **`pc2-wti`** — Official PC² Web Team Interface (`8080`). Students submit code, view runs/clarifications, and see the scoreboard in a normal browser over HTTPS (`443`).
-- **`pc2-admin`** — Headless Xvfb + Fluxbox + `noVNC` (`6080`) running `pc2admin` (and `pc2judge` GUI via right-click menu), with `autocutsel` clipboard sync and `unzip`. Manage the contest from any browser over HTTPS (`443`).
-- **`pc2-files`** — Lightweight browser drag-and-drop file manager (`filebrowser/filebrowser:v2` on `8080`, protected by `PC2_ADMIN_BASIC_AUTH`) sharing the persistent `pc2-files` volume mounted at `/home/pc2/files` inside `pc2-admin`.
+- **`pc2-tailscale`** — Optional Tailscale sidecar (`tailscale/tailscale:stable`) that shares its network namespace with `pc2-server` (via `network_mode: "service:pc2-tailscale"`). When `TS_AUTHKEY` is set in Coolify, `pc2-server` joins your tailnet directly as **`pc2-server`** (MagicDNS) so local laptops can connect without IP addresses or exposing port `50002` publicly. Disabled automatically in offline local mode (`docker-compose.local.yml`).
+- **`pc2-server`** — Headless PC² server (`--nogui`), internal RMI (`50002`), persistent `pc2-data` volume for contest profiles and logs, plus read-only `/pc2-files:ro` for `config/server.pc2v9.ini` overrides.
+- **`pc2-wti`** — Official PC² Web Team Interface (`8080`). Students submit code, view runs/clarifications, and see the scoreboard in a normal browser over HTTPS (`443`). Mounts `/pc2-files:ro` for `config/wti.pc2v9.ini` overrides.
+- **`pc2-admin`** — Headless Xvfb + Fluxbox + supervised `x11vnc` + `noVNC` (`6080`) running `pc2admin` (and `pc2judge` GUI via right-click menu), with `autocutsel` clipboard sync and `unzip`. Manage the contest from any browser over HTTPS (`443`).
+- **`pc2-files`** — Lightweight browser drag-and-drop file manager (`filebrowser/filebrowser:v2` on `8080`, protected by `PC2_ADMIN_BASIC_AUTH`) sharing the persistent `pc2-files` volume mounted at `/home/pc2/files` inside `pc2-admin` (and `/pc2-files:ro` in `pc2-server` / `pc2-wti`).
 - **`pc2-judge`** — Headless auto-judge (`pc2aj`) with `gcc`, `g++`, `python3`, and OpenJDK 17 (`javac`/`java`), running as a non-root read-only container with bounded `tmpfs` (`/work` 512 MB, `/tmp` 256 MB), `cap_drop: [ALL]`, and strict CPU/RAM/PID caps on its own `pc2-judge-net`.
 
 > **Security scope:** `pc2-judge` executes student submissions inside the container without PC²'s `cgroups` `pc2sandbox.sh`. Use this backup stack for **proctored/trusted lab contests**, not untrusted public internet contests. On Coolify, also verify in the rendered compose that `pc2-judge` is not attached to a public/predefined network.
@@ -23,15 +24,18 @@ Standalone **PC² v9.10.0** deployment with zero Arena integration, designed to 
    - `WTI_PUBLIC_URL` — `https://pc2.psutacm.com` (no trailing slash).
    - `VNC_PASSWORD` — 8-character VNC password (standard VNC auth truncates passwords to 8 chars).
    - `PC2_ADMIN_BASIC_AUTH` — **required** Traefik Basic Auth hash for `pc2-admin` and `pc2-files`. Generate with `docker run --rm httpd:2.4-alpine htpasswd -nbs admin 'your-strong-password'` (`{SHA}` avoids `$` escaping issues).
+   - `TS_AUTHKEY` — optional reusable Tailscale auth key (`tskey-auth-...`) so local laptops can connect to `pc2-server` by name (`pc2-server:50002`) with no IP lookup.
+   - `TS_HOSTNAME` — optional Tailscale hostname (default `pc2-server`).
    - `WTI_SCOREBOARD_ACCOUNT` / `WTI_SCOREBOARD_PASSWORD` — optional (default `scoreboard2` / `scoreboard2`).
    - `PC2_JUDGE_LOGIN` / `PC2_JUDGE_PASSWORD` — optional (default `judge1` / `judge1`).
 4. **Assign Domains in Coolify:**
    - `pc2-wti` → `https://pc2.psutacm.com:8080`
    - `pc2-admin` → `https://pc2-admin.psutacm.com:6080`
    - `pc2-files` → `https://pc2-files.psutacm.com:8080`
-   - Leave `pc2-server` and `pc2-judge` with **no** public domain.
+   - Leave `pc2-server`, `pc2-tailscale`, and `pc2-judge` with **no** public domain.
 5. **Cloudflare note:** Use **Grey cloud (DNS-only)** `A` records pointing to your VPS IP (avoids Cloudflare's 100s WebSocket timeout), OR if using Orange cloud, exclude `pc2.psutacm.com`, `pc2-admin.psutacm.com`, and `pc2-files.psutacm.com` from any `HTTP/1.1` bot-challenge WAF rule (WebSocket upgrades always use HTTP/1.1).
-6. Click **Deploy**.
+6. **Arena ICPC → PC² tab (optional):** On `arena-prod` in Coolify, set `PC2_WTI_URL=https://pc2.psutacm.com`, `PC2_ADMIN_URL=https://pc2-admin.psutacm.com`, and `PC2_FILES_URL=https://pc2-files.psutacm.com` to enable live health badges, the in-browser `pc2v9.ini` editor, and `accounts.tsv` / CDP `.zip` exports at `/icpc?tab=pc2`.
+7. Click **Deploy**.
    *(Tip: **Stop** this Coolify resource between contests so the containers don't hold ~1–2 GB of idle RAM on the shared VPS.)*
 
 ---
