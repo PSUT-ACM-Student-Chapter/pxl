@@ -73,6 +73,18 @@ function Resolve-TailscaleExe {
   return $null
 }
 
+function Read-TailscaleIp([string]$TsExe) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $out = (& $TsExe ip -4 2>$null | Select-Object -First 1)
+    if ($LASTEXITCODE -eq 0 -and $out) { return $out.Trim() }
+    return $null
+  } finally {
+    $ErrorActionPreference = $prev
+  }
+}
+
 function Get-TailscaleIp {
   if ($LocalRmiHost) { return $LocalRmiHost }
 
@@ -89,23 +101,22 @@ function Get-TailscaleIp {
     }
   }
 
-  $ip = (& $tsExe ip -4 2>$null | Select-Object -First 1)
+  $ip = Read-TailscaleIp $tsExe
   if (-not $ip) {
-    Write-Host "[pc2-native] Connecting to Tailscale..."
+    Write-Host "[pc2-native] Connecting to Tailscale (sign in in the browser window that opens)..."
     if ($TsAuthKey) {
       & $tsExe up --auth-key=$TsAuthKey
     } else {
       & $tsExe up
     }
     for ($i = 0; $i -lt 15; $i++) {
-      $ip = (& $tsExe ip -4 2>$null | Select-Object -First 1)
+      $ip = Read-TailscaleIp $tsExe
       if ($ip) { break }
       Start-Sleep -Seconds 1
     }
   }
 
-  if ($ip) { return $ip.Trim() }
-  return $null
+  return $ip
 }
 
 function Get-LanIpv4 {
