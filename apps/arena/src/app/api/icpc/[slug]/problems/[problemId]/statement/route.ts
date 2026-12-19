@@ -51,12 +51,17 @@ export async function GET(
   const format = url.searchParams.get("format");
   const versionParam = url.searchParams.get("v");
   const isVersionPinned = versionParam === String(problem.statementVersion);
-  const cacheControl = isVersionPinned ? "private, max-age=300" : "private, no-cache";
-  const vary = "Origin, Authorization";
+  // Never allow browser HTTP caching of unreleased statements before contest kickoff (e.g. staff preview on shared PCs).
+  const cacheControl = !contestStarted
+    ? "private, no-store"
+    : isVersionPinned
+      ? "private, max-age=1800"
+      : "private, no-cache";
+  const vary = "Origin, Authorization, Cookie";
 
   if (format === "json") {
     const etag = `"icpc-json-${problem.id}-v${problem.statementVersion}"`;
-    if (request.headers.get("if-none-match") === etag) {
+    if (contestStarted && request.headers.get("if-none-match") === etag) {
       return new Response(null, {
         status: 304,
         headers: { ...cors, ETag: etag, Vary: vary, "Cache-Control": cacheControl },
@@ -84,7 +89,7 @@ export async function GET(
   }
 
   const etag = `"icpc-${problem.id}-v${problem.statementVersion}"`;
-  if (request.headers.get("if-none-match") === etag) {
+  if (contestStarted && request.headers.get("if-none-match") === etag) {
     return new Response(null, {
       status: 304,
       headers: { ...cors, ETag: etag, Vary: vary, "Cache-Control": cacheControl },

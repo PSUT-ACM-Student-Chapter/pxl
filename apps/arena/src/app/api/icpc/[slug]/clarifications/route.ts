@@ -4,6 +4,7 @@ import { db, icpcProblems, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, getIcpcContestProblemsCached, getIcpcRolePolicy, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
@@ -43,18 +44,18 @@ export async function GET(
 
   const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
   if (!actor.isStaff && !contestStarted) {
-    return reply({ ok: true, clarifications: [] });
+    return jsonWithEtag(request, { ok: true, clarifications: [] }, { cors });
   }
   if (!actor.isStaff) {
     const rolePolicy = await getIcpcRolePolicy(contest.id);
     if (!rolePolicy.contestantAccess.allowClarifications) {
-      return reply({ ok: true, clarifications: [] });
+      return jsonWithEtag(request, { ok: true, clarifications: [] }, { cors });
     }
   }
 
   const dj = getDomjudgeClient();
   if (!dj || !contest.domjudgeContestId) {
-    return reply({ ok: true, clarifications: [] });
+    return jsonWithEtag(request, { ok: true, clarifications: [] }, { cors });
   }
 
   try {
@@ -72,20 +73,24 @@ export async function GET(
             (actor.domjudgeTeamId && (c.from_team_id === actor.domjudgeTeamId || c.to_team_id === actor.domjudgeTeamId)),
         );
 
-    return reply({
-      ok: true,
-      degraded: false,
-      clarifications: visible.map((c) => ({
-        id: c.id,
-        fromJudge: c.from_team_id === null,
-        isBroadcast: c.from_team_id === null && c.to_team_id === null,
-        problemLetter: c.problem_id ? (letterByDjProb.get(c.problem_id) ?? null) : null,
-        text: c.text,
-        time: c.time,
-        contestTime: c.contest_time,
-        replyToId: c.reply_to_id,
-      })),
-    });
+    return jsonWithEtag(
+      request,
+      {
+        ok: true,
+        degraded: false,
+        clarifications: visible.map((c) => ({
+          id: c.id,
+          fromJudge: c.from_team_id === null,
+          isBroadcast: c.from_team_id === null && c.to_team_id === null,
+          problemLetter: c.problem_id ? (letterByDjProb.get(c.problem_id) ?? null) : null,
+          text: c.text,
+          time: c.time,
+          contestTime: c.contest_time,
+          replyToId: c.reply_to_id,
+        })),
+      },
+      { cors },
+    );
   } catch {
     return reply({ ok: true, degraded: true, clarifications: [] });
   }

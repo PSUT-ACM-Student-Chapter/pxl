@@ -1,6 +1,7 @@
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, getIcpcRolePolicy, hasAnyIcpcPermission } from "@/lib/icpc";
 import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
 import { extractBearerToken } from "@/lib/ide-contest";
@@ -70,8 +71,7 @@ export async function GET(
 
   const effective = await getEffectiveContestState(contest);
 
-  const meta = {
-    serverNowMs: effective.nowMs,
+  const stableMeta = {
     status: effective.status,
     startsAt: contest.startsAt.toISOString(),
     endsAt: contest.endsAt.toISOString(),
@@ -80,9 +80,17 @@ export async function GET(
     requireUnfreezeApproval: effective.blindHourPolicy.requireUnfreezeApproval,
     awaitingUnfreezeApproval: effective.blindHour.awaitingUnfreezeApproval,
   };
+  const meta = { serverNowMs: effective.nowMs, ...stableMeta };
+
+  const scoreboardVary = "Origin, Authorization, Cookie, X-Projector-Key";
 
   if (!isStaff && !effective.statementsOpen) {
-    return reply({ ok: true, ...meta, isFrozen: effective.isEffectivelyFrozen, problems: [], rows: [] });
+    const hashPayload = { ok: true, ...stableMeta, isFrozen: effective.isEffectivelyFrozen, problems: [], rows: [] };
+    return jsonWithEtag(
+      request,
+      { ...hashPayload, serverNowMs: effective.nowMs },
+      { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
+    );
   }
 
   const requestedView = new URL(request.url).searchParams.get("view");
@@ -93,14 +101,19 @@ export async function GET(
       publicOnly,
       actorTeamId,
     });
-    return reply({
+    const hashPayload = {
       ok: true,
       degraded: false,
-      ...meta,
+      ...stableMeta,
       isFrozen: effective.isEffectivelyFrozen,
       problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: board.rows,
-    });
+    };
+    return jsonWithEtag(
+      request,
+      { ...hashPayload, serverNowMs: effective.nowMs },
+      { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
+    );
   } catch {
     return reply({
       ok: true,

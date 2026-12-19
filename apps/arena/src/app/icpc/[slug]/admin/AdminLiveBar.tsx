@@ -50,6 +50,7 @@ type CanaryResponse = {
 
 export function AdminLiveBar({
   slug,
+  contestStatus,
   initialBalloonUnclaimed,
   initialActiveJudgehosts,
   initialTotalJudgehosts,
@@ -64,8 +65,10 @@ export function AdminLiveBar({
   canPauseProdDeploys = false,
   onTelemetry,
   onJudgeRequestDecided,
+  onProdDeployPausedChange,
 }: {
   slug: string;
+  contestStatus?: string;
   initialBalloonUnclaimed: number;
   initialActiveJudgehosts: number;
   initialTotalJudgehosts: number;
@@ -80,8 +83,10 @@ export function AdminLiveBar({
   canPauseProdDeploys?: boolean;
   onTelemetry?: (next: AdminLiveTelemetry) => void;
   onJudgeRequestDecided?: (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => void;
+  onProdDeployPausedChange?: (paused: boolean) => void;
 }) {
   const [live, setLive] = useState<AdminLiveTelemetry | null>(null);
+  const liveRef = useRef<AdminLiveTelemetry | null>(null);
   const [showJudgeRequests, setShowJudgeRequests] = useState(initialPendingJudgeRequests.length > 0);
   const [judgeDecisionFlash, setJudgeDecisionFlash] = useState<{ ok: boolean; text: string } | null>(null);
   const [judgeActionPending, startJudgeTransition] = useTransition();
@@ -92,6 +97,7 @@ export function AdminLiveBar({
     onTelemetryRef.current = onTelemetry;
   }, [onTelemetry]);
   useEffect(() => {
+    liveRef.current = live;
     if (live) onTelemetryRef.current?.(live);
   }, [live]);
   const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
@@ -204,6 +210,24 @@ export function AdminLiveBar({
     let cancelled = false;
     let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel(`pxl:icpc:admin-live:${slug}`);
+      } catch {
+        channel = null;
+      }
+    }
+
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
+      timerId = setTimeout(async () => {
+        if (!document.hidden) await load();
+        if (cancelled || gen !== loopGen) return;
+        schedule(8_000, gen);
+      }, delayMs);
+    };
 
     const load = async () => {
       try {
@@ -252,7 +276,8 @@ export function AdminLiveBar({
             );
           }
 
-          setLive((prev) => ({
+          const prev = liveRef.current;
+          const nextTelemetry: AdminLiveTelemetry = {
             contest: contestState,
             unansweredClars: d.clarsOk ? (d.unansweredClars ?? 0) : (prev?.unansweredClars ?? 0),
             unclaimedClars: d.clarsOk ? (d.unclaimedClars ?? 0) : (prev?.unclaimedClars ?? 0),
@@ -274,22 +299,52 @@ export function AdminLiveBar({
               pressure: dj.pressure ?? "ok",
               alerts: nextAlerts,
             },
-          }));
+          };
+
+          liveRef.current = nextTelemetry;
+          setLive(nextTelemetry);
+          try {
+            channel?.postMessage({ type: "telemetry", payload: nextTelemetry });
+          } catch {
+            // ignore channel serialization/closed errors
+          }
         }
       } catch {
         // ignore transient errors
       }
     };
 
-    const schedule = (delayMs: number, gen: number) => {
-      if (cancelled || gen !== loopGen) return;
-      if (timerId !== undefined) clearTimeout(timerId);
-      timerId = setTimeout(async () => {
-        if (!document.hidden) await load();
-        if (cancelled || gen !== loopGen) return;
-        schedule(8_000, gen);
-      }, delayMs);
-    };
+    if (channel) {
+      channel.onmessage = (event: MessageEvent) => {
+        if (cancelled) return;
+        const msg = event.data as { type?: string; payload?: AdminLiveTelemetry } | null;
+        if (
+          !msg ||
+          msg.type !== "telemetry" ||
+          !msg.payload?.contest ||
+          !msg.payload.balloonSummary ||
+          !msg.payload.domjudge
+        ) {
+          return;
+        }
+        const shared = msg.payload;
+        const sharedAlerts = Array.isArray(shared.domjudge.alerts) ? shared.domjudge.alerts : [];
+        initializedRef.current = true;
+        seenCriticalRef.current = new Set(
+          sharedAlerts.filter((a) => a.severity === "critical").map((a) => a.code),
+        );
+        const sharedJudgeReqs = Array.isArray(shared.pendingJudgeRequests) ? shared.pendingJudgeRequests : [];
+        const unseenReqs = sharedJudgeReqs.filter((r) => !seenJudgeReqIdsRef.current.has(r.id));
+        if (unseenReqs.length > 0) {
+          for (const r of unseenReqs) seenJudgeReqIdsRef.current.add(r.id);
+          setShowJudgeRequests(true);
+        }
+        liveRef.current = shared;
+        setLive(shared);
+        // Reset next poll timer with small jitter so sibling tabs don't hit /admin/live redundantly
+        schedule(8_000 + Math.floor(Math.random() * 1_500), ++loopGen);
+      };
+    }
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
@@ -306,6 +361,10 @@ export function AdminLiveBar({
       flashCleanupRef.current?.();
       flashCleanupRef.current = null;
       document.removeEventListener("visibilitychange", onVisChange);
+      if (channel) {
+        channel.onmessage = null;
+        channel.close();
+      }
     };
   }, [slug, initialActiveJudgehosts, initialTotalJudgehosts, initialPendingSubmissions]);
 
@@ -319,6 +378,7 @@ export function AdminLiveBar({
   const pressure = live?.domjudge.pressure ?? "ok";
   const alerts = live?.domjudge.alerts ?? [];
   const teamsOnline = live?.teamsOnlineCount ?? null;
+  const effectiveContestStatus = live?.contest.status ?? contestStatus;
   const domjudgeDown = live !== null && !live.domjudge.ok;
   const pendingJudgeReqs = (live ? live.pendingJudgeRequests : initialPendingJudgeRequests).filter(
     (r) => !dismissedRequestIds.includes(r.id) && !decidedJudgeRequestIds.includes(r.id),
@@ -376,6 +436,14 @@ export function AdminLiveBar({
                   ? "● HIGH LOAD"
                   : "● LIVE OPS"}
           </span>
+          {effectiveContestStatus === "running" && (
+            <span
+              title="Contest Priority Mode active — background Arena crons are deferred"
+              className="border border-emerald-700/80 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-900 dark:border-emerald-400/70 dark:bg-emerald-500/20 dark:text-emerald-200"
+            >
+              ⚡ PRIORITY MODE
+            </span>
+          )}
           {pendingJudgeReqs.length > 0 && (
             <button
               type="button"
@@ -510,6 +578,7 @@ export function AdminLiveBar({
                       const res = await toggleProdDeployPauseAction(slug, !deployPaused);
                       if (res.ok && res.data) {
                         setDeployPaused(res.data.paused);
+                        onProdDeployPausedChange?.(res.data.paused);
                         setConfirmDeployPause(false);
                       } else if (!res.ok) {
                         setDeployError(res.error);

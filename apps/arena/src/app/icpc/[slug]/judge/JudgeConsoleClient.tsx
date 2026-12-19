@@ -45,6 +45,7 @@ import {
   type SubmissionInspection,
   type TestcaseRunOutput,
 } from "./actions";
+import { ContestAnalyticsPanel } from "../_components/ContestAnalyticsPanel";
 
 const LIVE_POLL_MS = 5_000;
 const JUDGE_SOUND_KEY = "pxl:icpc:judge-sound";
@@ -424,6 +425,7 @@ export function JudgeConsoleClient({
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [showAnalytics, setShowAnalytics] = useState(false);
   const [showIdeLocks, setShowIdeLocks] = useState(false);
   const [showPushPanel, setShowPushPanel] = useState(false);
   const [showComposeModal, setShowComposeModal] = useState(false);
@@ -841,18 +843,40 @@ export function JudgeConsoleClient({
   }, [contest.slug, contest.title, isHybrid, isLabJudgePass]);
 
   useEffect(() => {
-    let ticks = 0;
-    const id = window.setInterval(() => {
-      ticks++;
-      // Poll every tick when visible, or every 3rd tick when backgrounded so judges still get alerts
-      if (document.visibilityState === "visible" || ticks % 3 === 0) {
-        void fetchLive();
+    let cancelled = false;
+    let loopGen = 0;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
+      timerId = setTimeout(async () => {
+        if (!document.hidden) await fetchLive();
+        if (cancelled || gen !== loopGen) return;
+        schedule(LIVE_POLL_MS, gen);
+      }, delayMs);
+    };
+
+    const onVisChange = () => {
+      if (!document.hidden && !cancelled) {
+        schedule(0, ++loopGen);
       }
-    }, LIVE_POLL_MS);
-    const onFocus = () => void fetchLive();
+    };
+
+    const onFocus = () => {
+      if (!document.hidden && !cancelled) {
+        schedule(0, ++loopGen);
+      }
+    };
+
+    schedule(LIVE_POLL_MS, ++loopGen);
+    document.addEventListener("visibilitychange", onVisChange);
     window.addEventListener("focus", onFocus);
     return () => {
-      window.clearInterval(id);
+      cancelled = true;
+      loopGen++;
+      if (timerId !== undefined) clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisChange);
       window.removeEventListener("focus", onFocus);
     };
   }, [fetchLive]);
@@ -1436,6 +1460,18 @@ export function JudgeConsoleClient({
           >
             + Broadcast
           </button>
+          <button
+            type="button"
+            aria-expanded={showAnalytics}
+            onClick={() => setShowAnalytics((v) => !v)}
+            className={`inline-flex items-center border-2 px-2.5 py-1.5 font-mono text-xs font-bold transition-colors ${
+              showAnalytics
+                ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                : "border-line/60 bg-surface text-ink hover:border-line"
+            }`}
+          >
+            📊 Analytics
+          </button>
           {canOpenDomjudge && (
             <a
               href="/api/judge-auth/login?next=/jury"
@@ -1741,6 +1777,16 @@ export function JudgeConsoleClient({
             ))}
           </div>
         </div>
+      )}
+
+      {showAnalytics && (
+        <ContestAnalyticsPanel
+          slug={contest.slug}
+          compact
+          defaultExpanded
+          contestStatus={contest.status}
+          onClose={() => setShowAnalytics(false)}
+        />
       )}
 
       {showPushPanel && pushPublicKey && (

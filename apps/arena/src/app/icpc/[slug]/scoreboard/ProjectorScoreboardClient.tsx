@@ -4,6 +4,13 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
 import { QrCode } from "@/components/QrCode";
+import {
+  createTabSyncChannel,
+  hashClientScope,
+  readSessionSnapshot,
+  removeSessionSnapshot,
+  writeSessionSnapshot,
+} from "@/lib/icpc-tab-sync";
 import { detectNewScoreboardSolves, extractRecentSolves } from "@/lib/icpc-ticker";
 import { useFullscreen } from "@/lib/use-fullscreen";
 import { setBlindHourApprovalSettingAction, toggleScoreboardFreezeAction } from "./actions";
@@ -126,87 +133,136 @@ export function ProjectorScoreboardClient({
     let stopped = false;
     let timerId: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | null = null;
+    let lastEtag: string | null = null;
+    let lastSharedAt = 0;
     const viewQs = isStaffViewer && !projectorKey && previewFrozen ? "?view=frozen" : "";
     const url = `/api/icpc/${encodeURIComponent(slug)}/scoreboard${viewQs}`;
+    const scopeTag = projectorKey
+      ? `key-${hashClientScope(projectorKey)}`
+      : isStaffViewer && !previewFrozen
+        ? "staff"
+        : "pub";
+    const cacheKey = `pxl:icpc:sb:${slug}:${scopeTag}`;
+    const tabSync = createTabSyncChannel<{ data: ScoreboardApiResponse; etag: string | null; at: number }>(
+      cacheKey,
+    );
+
+    const applyScoreboardPayload = (data: ScoreboardApiResponse) => {
+      if (!data.ok || !active) return;
+      if (!data.degraded) {
+        if (data.problems) setProblems(data.problems);
+        if (data.rows) {
+          const newlySolved = detectNewScoreboardSolves(knownSolvedRef.current, data.rows);
+          for (const k of newlySolved) knownSolvedRef.current.add(k);
+          if (baselineLoadedRef.current && newlySolved.length > 0) {
+            setFreshKeys((prev) => {
+              const next = new Set(prev);
+              for (const k of newlySolved) next.add(k);
+              return next;
+            });
+            for (const k of newlySolved) {
+              const existing = freshTimersRef.current.get(k);
+              if (existing !== undefined) clearTimeout(existing);
+              const expiry = setTimeout(() => {
+                freshTimersRef.current.delete(k);
+                setFreshKeys((prev) => {
+                  if (!prev.has(k)) return prev;
+                  const next = new Set(prev);
+                  next.delete(k);
+                  return next;
+                });
+              }, 25_000);
+              freshTimersRef.current.set(k, expiry);
+            }
+          }
+          baselineLoadedRef.current = true;
+          setRows(data.rows);
+        }
+      }
+      if (data.status) {
+        setStatus(data.status);
+        if (data.status === "archived") stopped = true;
+      }
+      if (typeof data.isFrozen === "boolean") {
+        if (data.isFrozen && !prevFrozenRef.current) {
+          setPreviewFrozen(true);
+        }
+        prevFrozenRef.current = data.isFrozen;
+        setIsFrozen(data.isFrozen);
+      }
+      if (typeof data.requireUnfreezeApproval === "boolean") {
+        setRequireApproval(data.requireUnfreezeApproval);
+      }
+      if (typeof data.awaitingUnfreezeApproval === "boolean") {
+        setAwaitingApproval(data.awaitingUnfreezeApproval);
+      }
+      if (typeof data.freezeMinutesBeforeEnd === "number") {
+        setFreezeMin(data.freezeMinutesBeforeEnd);
+      }
+      if (data.startsAt && data.endsAt) {
+        setWindowBounds({ startsAt: data.startsAt, endsAt: data.endsAt });
+      }
+      if (typeof data.serverNowMs === "number") {
+        setClockOffsetMs(data.serverNowMs - Date.now());
+      }
+      if (!data.degraded) {
+        setLastUpdated(new Date().toLocaleTimeString());
+      }
+    };
+
+    const cachedSnap = readSessionSnapshot<ScoreboardApiResponse>(cacheKey, 60_000);
+    if (cachedSnap) {
+      applyScoreboardPayload(cachedSnap);
+    }
+
+    const unsubSync = tabSync.subscribe((msg) => {
+      if (!active || stopped || !msg?.data) return;
+      lastSharedAt = msg.at || Date.now();
+      if (msg.etag) lastEtag = msg.etag;
+      applyScoreboardPayload(msg.data);
+    });
 
     async function load() {
       if (document.hidden || stopped) return;
+      if (Date.now() - lastSharedAt < 7_000) return;
       controller?.abort();
       controller = new AbortController();
       try {
+        const reqHeaders: Record<string, string> = {};
+        if (projectorKey) reqHeaders["X-Projector-Key"] = projectorKey;
+        if (lastEtag) reqHeaders["If-None-Match"] = lastEtag;
         const res = await fetch(url, {
           cache: "no-store",
           signal: controller.signal,
-          headers: projectorKey ? { "X-Projector-Key": projectorKey } : undefined,
+          headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
         });
         if (!active) return;
         if (res.status === 401 || res.status === 403) {
           stopped = true;
+          unsubSync();
+          tabSync.close();
+          removeSessionSnapshot(cacheKey);
           setRevoked(true);
           setRows([]);
           return;
         }
+        if (res.status === 304) {
+          const nowHeader = Number(res.headers.get("x-server-now-ms"));
+          if (Number.isFinite(nowHeader) && nowHeader > 0) {
+            setClockOffsetMs(nowHeader - Date.now());
+          }
+          setLastUpdated(new Date().toLocaleTimeString());
+          return;
+        }
         if (!res.ok) return;
+        const nextEtag = res.headers.get("etag");
+        if (nextEtag) lastEtag = nextEtag;
         const data = (await res.json()) as ScoreboardApiResponse;
         if (!data.ok || !active) return;
+        applyScoreboardPayload(data);
         if (!data.degraded) {
-          if (data.problems) setProblems(data.problems);
-          if (data.rows) {
-            const newlySolved = detectNewScoreboardSolves(knownSolvedRef.current, data.rows);
-            for (const k of newlySolved) knownSolvedRef.current.add(k);
-            if (baselineLoadedRef.current && newlySolved.length > 0) {
-              setFreshKeys((prev) => {
-                const next = new Set(prev);
-                for (const k of newlySolved) next.add(k);
-                return next;
-              });
-              for (const k of newlySolved) {
-                const existing = freshTimersRef.current.get(k);
-                if (existing !== undefined) clearTimeout(existing);
-                const expiry = setTimeout(() => {
-                  freshTimersRef.current.delete(k);
-                  setFreshKeys((prev) => {
-                    if (!prev.has(k)) return prev;
-                    const next = new Set(prev);
-                    next.delete(k);
-                    return next;
-                  });
-                }, 25_000);
-                freshTimersRef.current.set(k, expiry);
-              }
-            }
-            baselineLoadedRef.current = true;
-            setRows(data.rows);
-          }
-        }
-        if (data.status) {
-          setStatus(data.status);
-          if (data.status === "archived") stopped = true;
-        }
-        if (typeof data.isFrozen === "boolean") {
-          if (data.isFrozen && !prevFrozenRef.current) {
-            setPreviewFrozen(true);
-          }
-          prevFrozenRef.current = data.isFrozen;
-          setIsFrozen(data.isFrozen);
-        }
-        if (typeof data.requireUnfreezeApproval === "boolean") {
-          setRequireApproval(data.requireUnfreezeApproval);
-        }
-        if (typeof data.awaitingUnfreezeApproval === "boolean") {
-          setAwaitingApproval(data.awaitingUnfreezeApproval);
-        }
-        if (typeof data.freezeMinutesBeforeEnd === "number") {
-          setFreezeMin(data.freezeMinutesBeforeEnd);
-        }
-        if (data.startsAt && data.endsAt) {
-          setWindowBounds({ startsAt: data.startsAt, endsAt: data.endsAt });
-        }
-        if (typeof data.serverNowMs === "number") {
-          setClockOffsetMs(data.serverNowMs - Date.now());
-        }
-        if (!data.degraded) {
-          setLastUpdated(new Date().toLocaleTimeString());
+          writeSessionSnapshot(cacheKey, data);
+          tabSync.publish({ data, etag: nextEtag, at: Date.now() });
         }
       } catch {
         // Keep last valid standings on screen during transient hiccups
@@ -226,6 +282,8 @@ export function ProjectorScoreboardClient({
     return () => {
       active = false;
       stopped = true;
+      unsubSync();
+      tabSync.close();
       controller?.abort();
       if (timerId !== undefined) clearTimeout(timerId);
       for (const t of timers.values()) clearTimeout(t);

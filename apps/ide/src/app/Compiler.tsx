@@ -269,11 +269,57 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [netOffline, setNetOffline] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [lastLocalSavedAt, setLastLocalSavedAt] = useState<number | null>(null);
+  const lastLocalSavedAtRef = useRef<number | null>(null);
+  const showOfflinePillRef = useRef(false);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
   const [icpcRestrictions, setIcpcRestrictions] = useState<Partial<IdeContestRestrictions> | null>(null);
   const [icpcLockdown, setIcpcLockdown] = useState(false);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
+
+  useEffect(() => {
+    const visible = netOffline || reconnecting || syncStatus === "offline";
+    showOfflinePillRef.current = visible;
+    if (visible && lastLocalSavedAtRef.current !== null) {
+      setLastLocalSavedAt(lastLocalSavedAtRef.current);
+    }
+  }, [netOffline, reconnecting, syncStatus]);
+
+  const markConnectivityLost = useCallback(() => {
+    if (lastLocalSavedAtRef.current !== null) {
+      setLastLocalSavedAt(lastLocalSavedAtRef.current);
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      setNetOffline(true);
+      setReconnecting(false);
+    } else {
+      setReconnecting(true);
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (typeof navigator === "undefined" || navigator.onLine !== false) {
+          setReconnecting(false);
+        }
+      }, 12_000);
+    }
+  }, []);
+
+  const markConnectivityOk = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    setNetOffline(false);
+    setReconnecting(false);
+  }, []);
 
   const endpointsRef = useRef<ArenaEndpoints>(resolveArenaEndpoints("default", DEFAULT_RUN_URL));
   const storageKeysRef = useRef<WorkspaceStorageKeys>(storageKeysForTarget("default"));
@@ -401,6 +447,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           if (!keepalive) {
             setLastSyncedAt(now);
             setSyncStatus("synced");
+            markConnectivityOk();
           }
         };
 
@@ -471,6 +518,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   return true;
                 }
                 setSyncStatus("offline");
+                markConnectivityLost();
                 return false;
               }
               return false;
@@ -495,6 +543,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 return true;
               }
               setSyncStatus("offline");
+              markConnectivityLost();
               return false;
             }
           }
@@ -502,10 +551,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             await markSynced(res, fp, nextIndex);
             return true;
           }
-          if (!keepalive) setSyncStatus("offline");
+          if (!keepalive) {
+            setSyncStatus("offline");
+            markConnectivityLost();
+          }
           return false;
         } catch {
-          if (!keepalive) setSyncStatus("offline");
+          if (!keepalive) {
+            setSyncStatus("offline");
+            markConnectivityLost();
+          }
           return false;
         }
       };
@@ -528,7 +583,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         pushInFlightRef.current = false;
       }
     },
-    [],
+    [markConnectivityLost, markConnectivityOk],
   );
 
   // Unified pull/merge/push for initial hydration, manual Sync now (Ctrl/⌘+S), periodic poll, focus, and reconnect.
@@ -544,7 +599,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
       const cur = latestWorkspaceRef.current;
       const curFp = workspaceFingerprint(cur.files, cur.folders, cur.templates, cur.trash);
-      const hasLocalEdits = !initialHydration && lastSyncedFpRef.current !== "" && curFp !== lastSyncedFpRef.current;
+      const isInitial = initialHydration || cloudHydratedForRef.current !== arenaUser.id;
+      const hasLocalEdits = !isInitial && lastSyncedFpRef.current !== "" && curFp !== lastSyncedFpRef.current;
       const elapsed = Date.now() - lastSyncAtRef.current;
 
       if (announce) {
@@ -553,16 +609,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           return;
         }
         if (elapsed < 3_000) return;
-      } else if (!initialHydration && skipIfRecentMs > 0 && elapsed < skipIfRecentMs) {
+      } else if (!isInitial && skipIfRecentMs > 0 && elapsed < skipIfRecentMs) {
         return;
       }
 
       syncInFlightRef.current = true;
-      if (announce || initialHydration) setSyncStatus("loading");
+      if (announce || isInitial) setSyncStatus("loading");
       try {
         const baseUrl = workspaceEndpointUrl(endpointsRef.current.arenaOrigin);
         const url =
-          !initialHydration && cloudVersionRef.current !== undefined
+          !isInitial && cloudVersionRef.current !== undefined
             ? `${baseUrl}?sinceVersion=${cloudVersionRef.current}`
             : baseUrl;
         const res = await fetch(url, {
@@ -575,6 +631,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }
         if (!res.ok) {
           setSyncStatus("offline");
+          markConnectivityLost();
           if (announce) setNote({ text: "Cloud sync failed — changes are still saved locally." });
           return;
         }
@@ -595,6 +652,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             lastSyncAtRef.current = doneAt;
             setLastSyncedAt(doneAt);
             setSyncStatus("synced");
+            markConnectivityOk();
             if (announce) setNote({ text: "Workspace synced with your Arena account." });
           }
           return;
@@ -606,10 +664,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
         const latest = latestWorkspaceRef.current;
         const latestFp = workspaceFingerprint(latest.files, latest.folders, latest.templates, latest.trash);
-        const latestHasLocalEdits = !initialHydration && lastSyncedFpRef.current !== "" && latestFp !== lastSyncedFpRef.current;
+        const latestHasLocalEdits = !isInitial && lastSyncedFpRef.current !== "" && latestFp !== lastSyncedFpRef.current;
 
         // Clean pull (no local edits since last sync): adopt cloud directly so deletions on another device aren't resurrected.
-        if (!initialHydration && !latestHasLocalEdits && cloud) {
+        if (!isInitial && lastSyncedFpRef.current !== "" && !latestHasLocalEdits && cloud) {
           const cloudTrash = cloud.trash ?? [];
           const cloudFp = workspaceFingerprint(cloud.files, cloud.folders, cloud.templates, cloudTrash);
           if (cloudFp !== latestFp) {
@@ -635,6 +693,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           lastSyncAtRef.current = doneAt;
           setLastSyncedAt(doneAt);
           setSyncStatus("synced");
+          markConnectivityOk();
           if (data.legacyImported && data.legacyImported > 0) {
             setNote({
               text: `Imported ${data.legacyImported} old file${data.legacyImported === 1 ? "" : "s"} from Arena IDE into "Arena Archive".`,
@@ -693,6 +752,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           lastSyncAtRef.current = doneAt;
           setLastSyncedAt(doneAt);
           setSyncStatus("synced");
+          markConnectivityOk();
         }
 
         if (announce && pushOk && !merged.conflictCount && !(data.legacyImported && data.legacyImported > 0)) {
@@ -700,12 +760,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }
       } catch {
         setSyncStatus("offline");
+        markConnectivityLost();
         if (announce) setNote({ text: "Cloud sync offline — changes are still saved locally." });
       } finally {
         syncInFlightRef.current = false;
       }
     },
-    [arenaUser, pushCloudWorkspace],
+    [arenaUser, pushCloudWorkspace, markConnectivityLost, markConnectivityOk],
   );
 
   // Pull & merge cloud workspace once per Arena sign-in. Anonymous visitors skip this completely.
@@ -718,7 +779,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     return () => clearTimeout(timer);
   }, [ready, arenaUser, arenaToken, syncNow]);
 
-  // Periodic background sync (every 2 min when visible), plus sync on tab focus and network reconnect.
+  // Periodic background sync (every 2 min when visible), plus sync on tab focus.
+  // Network reconnect sync is handled by the global online/offline listener below.
   useEffect(() => {
     if (!ready || !arenaUser || !arenaToken) return;
     const onVisible = () => {
@@ -726,20 +788,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         void syncNow({ skipIfRecentMs: 30_000 });
       }
     };
-    const onOnline = () => {
-      void syncNow({ skipIfRecentMs: 0 });
-    };
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         void syncNow({ skipIfRecentMs: 90_000 });
       }
     }, 120_000);
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", onOnline);
     return () => {
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", onOnline);
     };
   }, [ready, arenaUser, arenaToken, syncNow]);
 
@@ -823,9 +880,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const session = activeContestRef.current;
     const token = arenaTokenRef.current || icpcTokenRef.current;
     if (!session || !token) return;
+    if (!eventQueueRef.current.length && !snapshotQueueRef.current.length) return;
+    if (!keepalive && typeof navigator !== "undefined" && navigator.onLine === false) return;
     const batch = eventQueueRef.current.splice(0, 50);
     const snapBatch = snapshotQueueRef.current.splice(0, 5);
-    if (!batch.length && !snapBatch.length && !keepalive) return;
+    if (!batch.length && !snapBatch.length) return;
     try {
       const res = await fetch(`${endpointsRef.current.arenaOrigin}/api/ide/contest/events`, {
         method: "POST",
@@ -865,6 +924,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const pollContestMode = useCallback(
     async (tokenOverride?: string | null, codeOverride?: string | null): Promise<ContestPollResult | null> => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
       const seq = ++pollSeqRef.current;
       const initialTok = tokenOverride !== undefined ? tokenOverride : (arenaTokenRef.current || icpcTokenRef.current);
       const code = codeOverride !== undefined ? codeOverride : pendingJoinCodeRef.current;
@@ -879,6 +939,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             cache: "no-store",
           });
           if (!res.ok || seq !== pollSeqRef.current) return null;
+          markConnectivityOk();
           const data = (await res.json()) as ContestPollResult;
           if (!data.ok || seq !== pollSeqRef.current) return null;
           const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
@@ -928,7 +989,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
       return run(initialTok ?? null);
     },
-    [enqueueContestEvent, flushContestEvents, resetCloudState],
+    [enqueueContestEvent, flushContestEvents, markConnectivityOk, resetCloudState],
   );
 
   // Initial mount: resolve Arena target, load workspace/templates, Arena auth token, check Contest Mode FIRST, then optional share link.
@@ -1141,22 +1202,92 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
   }, [activeContest, enqueueContestEvent, flushContestEvents, file?.name]);
 
-  // Capture periodic code snapshots (every 45s if changed) and a final snapshot on pagehide during Contest Mode.
+  // Global online/offline resilience for EVERY PXL IDE user (signed in or anonymous, inside or outside contests).
+  useEffect(() => {
+    if (!ready) return;
+    const initTimer = setTimeout(() => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setNetOffline(true);
+      }
+    }, 0);
+
+    const onOffline = () => {
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      setNetOffline(true);
+      setReconnecting(false);
+    };
+
+    const onOnline = () => {
+      setNetOffline(false);
+      setReconnecting(true);
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
+        setReconnecting(false);
+      }, 5_000);
+
+      const tasks: Promise<unknown>[] = [];
+      if (arenaUser && arenaToken) {
+        tasks.push(syncNow({ skipIfRecentMs: 0 }));
+      }
+      tasks.push(flushContestEvents());
+      tasks.push(pollContestMode());
+      void Promise.allSettled(tasks).then(() => {
+        if (typeof navigator === "undefined" || navigator.onLine !== false) {
+          if (reconnectTimerRef.current) {
+            clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+          }
+          setReconnecting(false);
+        }
+      });
+    };
+
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      clearTimeout(initTimer);
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [ready, arenaUser, arenaToken, syncNow, flushContestEvents, pollContestMode]);
+
+  // Capture periodic code snapshots (every 105s ± 15s jitter if changed) and a final snapshot on pagehide during Contest Mode.
   useEffect(() => {
     if (!activeContest) return;
-    const capture = () => {
-      if (document.visibilityState === "hidden") return;
-      enqueueContestSnapshot("periodic");
-      void flushContestEvents();
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delayMs = 105_000 + Math.round((Math.random() * 2 - 1) * 15_000);
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        if (document.visibilityState !== "hidden") {
+          enqueueContestSnapshot("periodic");
+          void flushContestEvents();
+        }
+        scheduleNext();
+      }, delayMs);
     };
+
     const onPageHide = () => {
       enqueueContestSnapshot("final");
       void flushContestEvents(true);
     };
-    const t = window.setInterval(capture, 45_000);
+
+    scheduleNext();
     window.addEventListener("pagehide", onPageHide);
     return () => {
-      window.clearInterval(t);
+      cancelled = true;
+      if (timerId !== undefined) clearTimeout(timerId);
       window.removeEventListener("pagehide", onPageHide);
     };
   }, [activeContest, enqueueContestSnapshot, flushContestEvents]);
@@ -1168,6 +1299,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       try {
         const keys = storageKeysRef.current;
         localStorage.setItem(keys.files, JSON.stringify(files));
+        const savedNow = Date.now();
+        lastLocalSavedAtRef.current = savedNow;
+        if (showOfflinePillRef.current) setLastLocalSavedAt(savedNow);
         localStorage.setItem(keys.folders, JSON.stringify(folders));
         localStorage.setItem(keys.openTabs, JSON.stringify(openTabs));
         localStorage.setItem(keys.trash, JSON.stringify(trash));
@@ -1853,6 +1987,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const run = useCallback(async (override?: unknown) => {
     if (runningRef.current || running || !file) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setNetOffline(true);
+      setNote({ text: "You're offline — reconnect to run code (your files are safely saved in this browser)." });
+      return;
+    }
+    if (netOffline) setNetOffline(false);
+
     const sampleOverride =
       override && typeof override === "object" && ("input" in override || "expected" in override)
         ? (override as { input?: string; expected?: string })
@@ -1900,16 +2041,18 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         },
         body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }] }),
       });
+      markConnectivityOk();
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
       if (data.ok) lastRunRef.current = { key: cacheKey, data };
       setResult({ language: file.language, data });
     } catch {
+      markConnectivityLost();
       setResult({ language: file.language, data: { ok: false, error: "Couldn't reach the runner. Check your connection and try again." } });
     } finally {
       runningRef.current = false;
       setRunning(false);
     }
-  }, [running, file, showExpected, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents]);
+  }, [running, file, netOffline, showExpected, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk]);
 
   const runSamples = useCallback(
     async (samples: { input: string; expected: string }[]): Promise<RunResult> => {
@@ -1918,6 +2061,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (runningRef.current) {
         return { ok: false, error: "Another run is already in progress — wait for it to finish and try again." };
       }
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setNetOffline(true);
+        const msg = "You're offline — reconnect to run code (your files are safely saved in this browser).";
+        setNote({ text: msg });
+        return { ok: false, error: msg };
+      }
+      if (netOffline) setNetOffline(false);
 
       const bounded = samples.slice(0, LIMITS.tests);
       captureIdeEvent("ide_run", { language: file.language, has_expected: true });
@@ -1959,11 +2109,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             inputs: bounded.map((s) => ({ input: s.input, expected: s.expected })),
           }),
         });
+        markConnectivityOk();
         return (await res.json().catch(() => ({
           ok: false,
           error: `The runner answered ${res.status}.`,
         }))) as RunResult;
       } catch {
+        markConnectivityLost();
         return {
           ok: false,
           error: "Couldn't reach the runner. Check your connection and try again.",
@@ -1973,7 +2125,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setRunning(false);
       }
     },
-    [file, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents],
+    [file, netOffline, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk],
   );
 
   const share = async () => {
@@ -2426,7 +2578,39 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           }}
         />
 
-        <span className="ml-auto flex items-center gap-1.5 font-term text-lg sm:gap-2">
+        <span className="ml-auto flex min-w-0 items-center gap-1.5 font-term text-lg sm:gap-2">
+          {(netOffline || reconnecting || syncStatus === "offline") && (() => {
+            const isOffline = netOffline;
+            const savedTime = lastLocalSavedAt
+              ? new Date(lastLocalSavedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+              : null;
+            return (
+              <span
+                role="status"
+                aria-live="polite"
+                title={
+                  savedTime
+                    ? `Last saved locally at ${savedTime} — your editor files are safely kept in this browser`
+                    : "Your editor files are safely saved in this browser"
+                }
+                className={`inline-flex h-8 min-w-0 max-w-36 items-center gap-1.5 border-2 px-1.5 font-mono text-[11px] font-semibold sm:max-w-none sm:px-2 ${
+                  isOffline
+                    ? "border-amber bg-amber/20 text-amber"
+                    : "border-amber/70 bg-amber/10 text-paper"
+                }`}
+              >
+                <span
+                  className={`inline-block h-2 w-2 shrink-0 rounded-full bg-amber ${!isOffline ? "motion-safe:animate-pulse" : ""}`}
+                  aria-hidden="true"
+                />
+                <span className="truncate sm:hidden">{isOffline ? "Offline · saved" : "Reconnecting…"}</span>
+                <span className="hidden truncate sm:inline">
+                  {isOffline ? "Offline · code saved locally" : "Reconnecting… code saved locally"}
+                </span>
+                {savedTime && <span className="hidden shrink-0 opacity-75 tabular-nums xl:inline">· {savedTime}</span>}
+              </span>
+            );
+          })()}
           {presenting ? (
             <>
               <span className="flex items-center border-2 border-paper/40" role="group" aria-label="Editor font size">
@@ -2452,6 +2636,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 onClick={run}
                 disabled={running || !file}
                 aria-busy={running}
+                title={
+                  activeContest || icpcSession
+                    ? "Compile & run code (Ctrl/⌘+Enter) — Sample runs only (shared contest CPU)"
+                    : "Compile & run code (Ctrl/⌘+Enter)"
+                }
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
               >
                 {running ? "⟳ RUNNING…" : "▶ RUN"}
@@ -2530,12 +2719,24 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 onClick={run}
                 disabled={running || !file}
                 aria-busy={running}
-                title="Compile & run code (Ctrl/⌘+Enter)"
+                title={
+                  activeContest || icpcSession
+                    ? "Compile & run code (Ctrl/⌘+Enter) — Sample runs only (avoid heavy brute-force loops on the shared contest runner)"
+                    : "Compile & run code (Ctrl/⌘+Enter)"
+                }
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
               >
                 <span>{running ? "⟳" : "▶"}</span>
                 <span>{running ? "RUNNING…" : "RUN"}</span>
               </button>
+              {(activeContest || icpcSession) && (
+                <span
+                  className="hidden h-7 shrink-0 items-center border border-paper/30 bg-paper/10 px-1.5 font-mono text-[10px] text-paper/80 lg:inline-flex"
+                  title="Use Run for small sample tests only — avoid heavy brute-force loops on the shared contest CPU"
+                >
+                  Sample runs only
+                </span>
+              )}
               {!ideRestrictions.disableShare && (
                 <button
                   type="button"
