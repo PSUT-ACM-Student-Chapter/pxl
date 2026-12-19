@@ -10,7 +10,7 @@ wait_for_server() {
   local port="$2"
   echo "[pc2] Waiting for ${host}:${port}..."
   for _ in $(seq 1 60); do
-    if (echo > "/dev/tcp/${host}/${port}") >/dev/null 2>&1; then
+    if (: < "/dev/tcp/${host}/${port}") >/dev/null 2>&1; then
       echo "[pc2] ${host}:${port} is reachable."
       return 0
     fi
@@ -129,7 +129,7 @@ EOF
       echo "[pc2-admin] WARNING: Standard VNC auth truncates VNC_PASSWORD to 8 characters; ensure Coolify HTTP Basic Auth is enabled." >&2
     fi
 
-    mkdir -p /home/pc2/files/config
+    mkdir -p /home/pc2/files/config || true
     write_client_ini /home/pc2/pc2v9.ini
     wait_for_server "$PC2_SERVER_HOST" "$PC2_SERVER_PORT"
 
@@ -148,7 +148,12 @@ EOF
     autocutsel -selection PRIMARY -fork
 
     (umask 077 && x11vnc -storepasswd "$VNC_PASSWORD" /tmp/vncpass >/dev/null)
-    x11vnc -display :1 -rfbauth /tmp/vncpass -listen 127.0.0.1 -rfbport 5900 -forever -shared -noxdamage &
+    (
+      while true; do
+        x11vnc -display :1 -rfbauth /tmp/vncpass -listen 127.0.0.1 -rfbport 5900 -forever -shared -noxdamage -quiet || true
+        sleep 1
+      done
+    ) &
 
     # Auto-launch pc2admin inside the virtual desktop (right-click desktop to reopen if closed)
     (
