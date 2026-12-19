@@ -20,8 +20,24 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ComposeMain  = Join-Path $ScriptDir "docker-compose.yml"
-$ComposeLocal = Join-Path $ScriptDir "docker-compose.local.yml"
+$RawBase   = "https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2"
+
+if (Test-Path (Join-Path $ScriptDir "docker-compose.yml")) {
+  $WorkDir = $ScriptDir
+} else {
+  $WorkDir = Join-Path $env:LOCALAPPDATA "pxl-pc2-docker"
+  New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+  if ($Action -eq "start") {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Write-Host "[pc2-local] Fetching PC^2 Docker files into $WorkDir..."
+    foreach ($f in @("docker-compose.yml", "docker-compose.local.yml", "Dockerfile", "entrypoint.sh", ".env.example")) {
+      Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/$f" -OutFile (Join-Path $WorkDir $f)
+    }
+  }
+}
+
+$ComposeMain  = Join-Path $WorkDir "docker-compose.yml"
+$ComposeLocal = Join-Path $WorkDir "docker-compose.local.yml"
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
   Write-Error "Docker Desktop is required. For zero-Docker offline mode, run .\infra\pc2\pc2-native.ps1 -Mode local"
@@ -29,8 +45,12 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 }
 
 if ($Action -eq "stop") {
-  docker compose -f $ComposeMain -f $ComposeLocal down
-  Write-Host "[pc2-local] Stopped local PC^2 Docker stack (contest volumes preserved)."
+  if (Test-Path $ComposeMain) {
+    docker compose -f $ComposeMain -f $ComposeLocal down
+    Write-Host "[pc2-local] Stopped local PC^2 Docker stack (contest volumes preserved)."
+  } else {
+    Write-Host "[pc2-local] No local PC^2 stack directory found at $WorkDir."
+  }
   exit 0
 }
 
@@ -50,9 +70,9 @@ function Get-LanIpv4 {
 }
 
 $hostLan = Get-LanIpv4
-$envFile = Join-Path $ScriptDir ".env"
+$envFile = Join-Path $WorkDir ".env"
 if (-not (Test-Path $envFile)) {
-  Copy-Item (Join-Path $ScriptDir ".env.example") $envFile
+  Copy-Item (Join-Path $WorkDir ".env.example") $envFile
   Write-Host "[pc2-local] Created $envFile from .env.example - change default passwords before a real contest!"
 }
 
