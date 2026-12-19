@@ -11,13 +11,32 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ACTION="${1:-start}"
+RAW_BASE="https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2"
+
+if [[ -f "${SCRIPT_DIR}/docker-compose.yml" ]]; then
+  WORK_DIR="$SCRIPT_DIR"
+else
+  WORK_DIR="${HOME}/.cache/pxl-pc2-docker"
+  mkdir -p "$WORK_DIR"
+  if [[ "$ACTION" == "start" ]]; then
+    echo "[pc2-local] Fetching PC^2 Docker files into ${WORK_DIR}..."
+    for f in docker-compose.yml docker-compose.local.yml Dockerfile entrypoint.sh .env.example; do
+      curl -fsSL "${RAW_BASE}/${f}" -o "${WORK_DIR}/${f}"
+    done
+    chmod +x "${WORK_DIR}/entrypoint.sh"
+  fi
+fi
 
 if [[ "$ACTION" == "stop" ]]; then
-  docker compose \
-    -f "${SCRIPT_DIR}/docker-compose.yml" \
-    -f "${SCRIPT_DIR}/docker-compose.local.yml" \
-    down
-  echo "[pc2-local] Stopped local PC^2 stack (contest volumes preserved)."
+  if [[ -f "${WORK_DIR}/docker-compose.yml" ]]; then
+    docker compose \
+      -f "${WORK_DIR}/docker-compose.yml" \
+      -f "${WORK_DIR}/docker-compose.local.yml" \
+      down
+    echo "[pc2-local] Stopped local PC^2 stack (contest volumes preserved)."
+  else
+    echo "[pc2-local] No local PC^2 stack found at ${WORK_DIR}."
+  fi
   exit 0
 fi
 
@@ -49,10 +68,10 @@ detect_lan_ip() {
 }
 
 LOCAL_LAN_IP="$(detect_lan_ip)"
-ENV_FILE="${SCRIPT_DIR}/.env"
+ENV_FILE="${WORK_DIR}/.env"
 
 if [[ ! -f "$ENV_FILE" ]]; then
-  cp "${SCRIPT_DIR}/.env.example" "$ENV_FILE"
+  cp "${WORK_DIR}/.env.example" "$ENV_FILE"
   echo "[pc2-local] Created ${ENV_FILE} from .env.example — change default passwords before a real contest!"
 fi
 
@@ -70,8 +89,8 @@ mv "$TMP_ENV" "$ENV_FILE"
 echo "[pc2-local] Starting offline/LAN PC^2 stack on ${LOCAL_LAN_IP}..."
 docker compose \
   --env-file "$ENV_FILE" \
-  -f "${SCRIPT_DIR}/docker-compose.yml" \
-  -f "${SCRIPT_DIR}/docker-compose.local.yml" \
+  -f "${WORK_DIR}/docker-compose.yml" \
+  -f "${WORK_DIR}/docker-compose.local.yml" \
   up -d --build
 
 cat <<EOF

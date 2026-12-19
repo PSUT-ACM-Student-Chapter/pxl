@@ -172,3 +172,44 @@ PC2_JUDGE_PASSWORD="<judge-pass>" WORKERS=2 ./infra/pc2/connect-laptop.sh judge
 ```
 
 *(To override the server host manually without Tailscale, pass `-ServerHost <host>` / `PC2_SERVER_HOST=<host>` and `-LocalRmiHost <ip>` / `LOCAL_RMI_HOST=<ip>`.)*
+
+---
+
+### Option C — Zero-Clone One-Liners (No `git`, No Repo Download)
+
+All scripts work standalone without cloning this repository.
+
+**Windows (works in BOTH Command Prompt `cmd` and PowerShell):**
+
+```bat
+:: Native (zero Docker) — Admin / Judge GUI -> VPS:
+powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/pc2-native.ps1' -OutFile $env:TEMP\pc2-native.ps1; & $env:TEMP\pc2-native.ps1 -Mode admin"
+
+:: Native (zero Docker) — Local WTI LAN bridge -> VPS:
+powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/pc2-native.ps1' -OutFile $env:TEMP\pc2-native.ps1; & $env:TEMP\pc2-native.ps1 -Mode wti -ScoreboardPassword '<pass>'"
+
+:: Native (zero Docker) — Extra auto-judge -> VPS:
+powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/pc2-native.ps1' -OutFile $env:TEMP\pc2-native.ps1; & $env:TEMP\pc2-native.ps1 -Mode judge -JudgeLogin judge2 -JudgePassword '<pass>'"
+
+:: Native (zero Docker) — Full offline standalone PC^2 on this PC:
+powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/pc2-native.ps1' -OutFile $env:TEMP\pc2-native.ps1; & $env:TEMP\pc2-native.ps1 -Mode local -ContestPassword '<pass>'"
+
+:: Docker — Burst auto-judges -> VPS (builds directly from GitHub):
+powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/connect-laptop.ps1' -OutFile $env:TEMP\connect-laptop.ps1; & $env:TEMP\connect-laptop.ps1 -Mode judge -JudgePassword '<pass>' -Workers 2"
+
+:: Docker — Full offline standalone PC^2 stack:
+powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/start-local.ps1' -OutFile $env:TEMP\start-local.ps1; & $env:TEMP\start-local.ps1"
+```
+
+**Linux / macOS:**
+
+```bash
+# Native (zero Docker) — Admin GUI -> VPS (swap admin for wti|judge|local):
+curl -fsSL https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/pc2-native.sh -o /tmp/pc2-native.sh && bash /tmp/pc2-native.sh admin
+
+# Docker — Burst auto-judges -> VPS:
+curl -fsSL https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/connect-laptop.sh -o /tmp/connect-laptop.sh && PC2_JUDGE_PASSWORD='<pass>' WORKERS=2 bash /tmp/connect-laptop.sh judge
+
+# Docker — Full offline standalone PC^2 stack:
+curl -fsSL https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/pc2/start-local.sh -o /tmp/start-local.sh && bash /tmp/start-local.sh
+```

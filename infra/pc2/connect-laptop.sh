@@ -155,6 +155,12 @@ ensure_pc2_local() {
 LOCAL_IP="$(detect_local_ip)"
 echo "[pc2-laptop] Server: ${PC2_SERVER_HOST}:${PC2_SERVER_PORT} | Local RMI callback IP: ${LOCAL_IP}"
 
+if [[ -f "${SCRIPT_DIR}/Dockerfile" ]]; then
+  BUILD_CONTEXT="$SCRIPT_DIR"
+else
+  BUILD_CONTEXT="https://github.com/PSUT-ACM-Student-Chapter/pxl.git#main:infra/pc2"
+fi
+
 case "$MODE" in
   wti)
     if ! command -v docker >/dev/null 2>&1; then
@@ -164,8 +170,8 @@ case "$MODE" in
     HOST_LAN="$(detect_lan_ip)"
     WTI_PORT="${WTI_PORT:-8080}"
     IMAGE="pxl-pc2-wti:${PC2_VERSION}"
-    echo "[pc2-laptop] Building/verifying local WTI image ${IMAGE}..."
-    docker build --target wti -t "$IMAGE" "$SCRIPT_DIR"
+    echo "[pc2-laptop] Building/verifying local WTI image ${IMAGE} from ${BUILD_CONTEXT}..."
+    docker build --target wti -t "$IMAGE" "$BUILD_CONTEXT"
     docker rm -f pxl-pc2-laptop-wti >/dev/null 2>&1 || true
     docker run -d \
       --name pxl-pc2-laptop-wti \
@@ -230,8 +236,8 @@ EOF
     fi
 
     IMAGE="pxl-pc2-judge:${PC2_VERSION}"
-    echo "[pc2-laptop] Building/verifying local judge image ${IMAGE}..."
-    docker build --target judge -t "$IMAGE" "$SCRIPT_DIR"
+    echo "[pc2-laptop] Building/verifying local judge image ${IMAGE} from ${BUILD_CONTEXT}..."
+    docker build --target judge -t "$IMAGE" "$BUILD_CONTEXT"
 
     for ((offset = 0; offset < WORKERS; offset++)); do
       id=$((JUDGE_START_ID + offset))

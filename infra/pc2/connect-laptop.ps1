@@ -123,11 +123,17 @@ if (-not $rmiIp) {
   exit 1
 }
 
+$BuildContext = if (Test-Path (Join-Path $ScriptDir "Dockerfile")) {
+  $ScriptDir
+} else {
+  "https://github.com/PSUT-ACM-Student-Chapter/pxl.git#main:infra/pc2"
+}
+
 if ($Mode -eq "wti") {
   $hostLan = Get-LanIpv4
   $image = "pxl-pc2-wti:$Pc2Version"
-  Write-Host "[pc2-docker] Building/verifying $image..."
-  docker build --target wti -t $image $ScriptDir
+  Write-Host "[pc2-docker] Building/verifying $image from $BuildContext..."
+  docker build --target wti -t $image $BuildContext
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   docker rm -f pxl-pc2-laptop-wti 2>$null | Out-Null
@@ -156,8 +162,8 @@ if (-not $JudgePassword) {
 }
 
 $judgeImage = "pxl-pc2-judge:$Pc2Version"
-Write-Host "[pc2-docker] Building/verifying $judgeImage..."
-docker build --target judge -t $judgeImage $ScriptDir
+Write-Host "[pc2-docker] Building/verifying $judgeImage from $BuildContext..."
+docker build --target judge -t $judgeImage $BuildContext
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 for ($offset = 0; $offset -lt $Workers; $offset++) {
