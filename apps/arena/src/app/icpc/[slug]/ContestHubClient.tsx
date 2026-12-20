@@ -1501,6 +1501,14 @@ export function ContestHubClient({
                 isFrozenCounts={isFrozenCounts}
                 size="sm"
               />
+              {activeReaderProb.judgingMode === "auto_manual" && (
+                <span
+                  title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                  className="border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                >
+                  MANUAL REVIEW
+                </span>
+              )}
               {activeReaderBalloonStatus && (
                 <span
                   title={BALLOON_STATUS_META[activeReaderBalloonStatus].title}
@@ -2366,6 +2374,14 @@ export function ContestHubClient({
                               </p>
                               <p className="font-mono text-[10px] text-ink/65">
                                 {(p.timeLimitMs / 1000).toFixed(1)}s · {p.memoryLimitMb} MB
+                                {p.judgingMode === "auto_manual" ? (
+                                  <span
+                                    title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                    className="ml-1 inline-block border border-amber-500/70 bg-amber-500/15 px-1 font-bold text-amber-900 dark:text-amber-200"
+                                  >
+                                    MANUAL
+                                  </span>
+                                ) : null}
                                 {clarCount > 0 ? ` · 📢 ${clarCount}` : ""}
                               </p>
                             </div>
@@ -2613,6 +2629,14 @@ export function ContestHubClient({
                                 {status === "ATTEMPTED" && (
                                   <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:text-rose-200">
                                     ✕ ATTEMPTED
+                                  </span>
+                                )}
+                                {p.judgingMode === "auto_manual" && (
+                                  <span
+                                    title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                    className="border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                                  >
+                                    MANUAL REVIEW
                                   </span>
                                 )}
                               </div>
@@ -2865,8 +2889,18 @@ export function ContestHubClient({
                     1. Problem
                   </span>
                   {activeProb && (
-                    <span className="font-term text-sm text-ink/80 truncate">
-                      <strong>Problem {activeProb.letter}:</strong> {activeProb.title}
+                    <span className="inline-flex items-center gap-1.5 font-term text-sm text-ink/80 truncate">
+                      <span className="truncate">
+                        <strong>Problem {activeProb.letter}:</strong> {activeProb.title}
+                      </span>
+                      {activeProb.judgingMode === "auto_manual" && (
+                        <span
+                          title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                          className="shrink-0 border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                        >
+                          MANUAL REVIEW
+                        </span>
+                      )}
                     </span>
                   )}
                 </div>

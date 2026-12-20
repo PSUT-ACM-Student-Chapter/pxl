@@ -304,14 +304,16 @@ async function loadRawScoreboardInputs(contest: Pick<ContestControlSlice, "id" |
 
   const djId = contest.domjudgeContestId;
   const summary = summarizeContestJudgingModes(contest.judgingMode, problems);
+  const needAuto = summary.hasAuto || contest.judgingMode === "auto";
+  const needManual = summary.hasManual || contest.judgingMode === "auto_manual";
 
   const [allSubs, allJudgements, manualReviews] = await Promise.all([
     dj.listSubmissionsCached(djId, 3_000),
-    summary.hasAuto ? dj.listJudgementsCached(djId, 3_000) : Promise.resolve([]),
-    summary.hasManual ? getCachedContestReviewsBySub(contest.id) : Promise.resolve(new Map<string, IcpcManualVerdict>()),
+    needAuto ? dj.listJudgementsCached(djId, 3_000) : Promise.resolve([]),
+    needManual ? getCachedContestReviewsBySub(contest.id) : Promise.resolve(new Map<string, IcpcManualVerdict>()),
   ]);
 
-  const latestBySub = summary.hasAuto ? latestJudgementsBySubmission(allJudgements) : new Map();
+  const latestBySub = needAuto ? latestJudgementsBySubmission(allJudgements) : new Map();
   const probByDjId = new Map(
     problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]),
   );

@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, icpcBalloons, icpcContests, icpcPrintJobs, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
+import { getIcpcContestProblemsCached } from "./icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { getEffectiveContestState } from "./icpc-control-plane";
 import { computeBalloonAward, resolveProblemJudgingMode, summarizeContestJudgingModes } from "./icpc-rules";
@@ -149,14 +150,10 @@ async function runBalloonSync(
   const dj = getDomjudgeClient();
   if (!dj) return { added: 0 };
 
-  const contestProblems = await db
-    .select({
-      domjudgeProblemId: icpcProblems.domjudgeProblemId,
-      judgingMode: icpcProblems.judgingMode,
-    })
-    .from(icpcProblems)
-    .where(eq(icpcProblems.contestId, contestId));
+  const contestProblems = await getIcpcContestProblemsCached(contestId);
   const modeSummary = summarizeContestJudgingModes(contest.judgingMode, contestProblems);
+  const needAuto = modeSummary.hasAuto || contest.judgingMode === "auto";
+  const needManual = modeSummary.hasManual || contest.judgingMode === "auto_manual";
   const probModeByDjId = new Map(
     contestProblems
       .filter((p) => p.domjudgeProblemId)
@@ -169,8 +166,8 @@ async function runBalloonSync(
   try {
     const [subsRes, judgRes, approvedRows] = await Promise.all([
       dj.listSubmissionsCached(contest.domjudgeContestId, 4_000),
-      modeSummary.hasAuto ? dj.listJudgementsCached(contest.domjudgeContestId, 4_000) : Promise.resolve([]),
-      modeSummary.hasManual
+      needAuto ? dj.listJudgementsCached(contest.domjudgeContestId, 4_000) : Promise.resolve([]),
+      needManual
         ? db
             .select({ domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId })
             .from(icpcSubmissionReviews)
@@ -196,7 +193,7 @@ async function runBalloonSync(
     return true;
   };
 
-  const latestBySub = modeSummary.hasAuto ? latestJudgementsBySubmission(allJudgements) : new Map();
+  const latestBySub = needAuto ? latestJudgementsBySubmission(allJudgements) : new Map();
   const acSubs = allSubs
     .filter((s) => {
       if (!isWithinBalloonWindow(s.time)) return false;

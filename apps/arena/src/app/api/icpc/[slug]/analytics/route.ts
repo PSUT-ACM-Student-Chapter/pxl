@@ -106,7 +106,9 @@ async function loadContestAnalytics(contest: ContestSlice): Promise<AnalyticsApi
       .where(eq(icpcTeams.contestId, contest.id))
       .orderBy(asc(icpcTeams.name)),
   ]);
-  const reviewBySubId = hasAnyManualJudgingProblem(contest.judgingMode, problemRows)
+  const needManualReviews =
+    contest.judgingMode === "auto_manual" || hasAnyManualJudgingProblem(contest.judgingMode, problemRows);
+  const reviewBySubId = needManualReviews
     ? await getCachedContestReviewsBySub(contest.id)
     : new Map<string, IcpcManualVerdict>();
 

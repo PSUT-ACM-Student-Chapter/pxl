@@ -142,13 +142,14 @@ export async function GET(
   let degraded = false;
 
   const dj = getDomjudgeClient();
-  const hasManualProblems = hasAnyManualJudgingProblem(contest.judgingMode, problems);
+  const needManualReviews =
+    contest.judgingMode === "auto_manual" || hasAnyManualJudgingProblem(contest.judgingMode, problems);
   if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
     try {
       const [allSubs, allJudgements, manualBySub] = await Promise.all([
         dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
         dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
-        hasManualProblems
+        needManualReviews
           ? getCachedContestReviewsBySub(contest.id)
           : Promise.resolve(new Map<string, IcpcManualVerdict>()),
       ]);

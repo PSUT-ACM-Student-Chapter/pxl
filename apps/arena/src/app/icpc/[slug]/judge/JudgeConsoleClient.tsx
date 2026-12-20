@@ -804,7 +804,9 @@ export function JudgeConsoleClient({
       }
 
       if (d.submissionsOk !== false && Array.isArray(d.submissions)) {
-        if (isHybrid) {
+        const nextIsHybrid =
+          isHybrid || d.submissions.some((s) => s.judgingMode === "auto_manual");
+        if (nextIsHybrid) {
           const nextAwaiting = d.submissions.filter((s) => s.verdict === "AWAITING_REVIEW");
           const addedSubs = nextAwaiting.filter((s) => !knownAwaitingRef.current.has(s.id));
           if (addedSubs.length > 0) {
@@ -1441,12 +1443,20 @@ export function JudgeConsoleClient({
       <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5 shadow-pixel">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <h1 className="font-pixel text-xs sm:text-sm text-title truncate">{contest.title}</h1>
-          <span className="border border-line/30 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-ink/80">
+          <span
+            className={`border px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${
+              judgingSummary.isMixed
+                ? "border-sky-500/70 bg-sky-500/15 text-sky-900 dark:text-sky-200"
+                : judgingSummary.allManual
+                  ? "border-amber-500/70 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                  : "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+            }`}
+          >
             {judgingSummary.isMixed
               ? `Mixed (${judgingSummary.autoCount} Auto · ${judgingSummary.manualCount} Manual)`
               : judgingSummary.allManual
-                ? "Hybrid Judging"
-                : "Auto Judging"}
+                ? "Manual Review"
+                : "Autojudge"}
           </span>
           {isLabJudgePass && (
             <span className="border border-sky-500/70 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:text-sky-200">
@@ -1988,7 +1998,7 @@ export function JudgeConsoleClient({
                         {s.judgingMode === "auto_manual" ? (
                           <span>Auto: {s.autoVerdict}</span>
                         ) : judgingSummary.isMixed ? (
-                          <span className="text-emerald-700 dark:text-emerald-300">Auto-judged</span>
+                          <span className="text-emerald-800 dark:text-emerald-200">Auto-judged</span>
                         ) : null}
                       </div>
                       {(handlerLabel || judgeNotes[s.id]) && (
@@ -2444,7 +2454,7 @@ export function JudgeConsoleClient({
                     </div>
                   ) : isHybrid ? (
                     <div className="sticky bottom-0 border-t-2 border-line bg-panel px-4 py-2.5 font-mono text-xs text-ink/70">
-                      Problem {sub.problemLetter} is set to <span className="font-bold text-emerald-700 dark:text-emerald-300">Autojudge</span> — DOMjudge verdict ({sub.verdict}) is already live.
+                      Problem {sub.problemLetter} is set to <span className="font-bold text-emerald-800 dark:text-emerald-200">Autojudge</span> — DOMjudge verdict ({sub.verdict}) is already live.
                     </div>
                   ) : null}
                 </div>

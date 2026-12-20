@@ -707,6 +707,20 @@ describe("per-problem judging mode resolution & summary", () => {
         allManual: false,
       },
     );
+    assert.deepEqual(
+      summarizeContestJudgingModes("auto", [{ judgingMode: "auto_manual" }]),
+      {
+        autoCount: 0,
+        manualCount: 1,
+        hasAuto: false,
+        hasManual: true,
+        isMixed: false,
+        allAuto: false,
+        allManual: true,
+      },
+    );
+    assert.equal(hasAnyManualJudgingProblem("auto", []), false);
+    assert.equal(hasAnyManualJudgingProblem("auto_manual", []), true);
     assert.equal(hasAnyManualJudgingProblem("auto", [{ judgingMode: null }, { judgingMode: "auto" }]), false);
     assert.equal(hasAnyManualJudgingProblem("auto", [{ judgingMode: null }, { judgingMode: "auto_manual" }]), true);
     assert.equal(hasAnyManualJudgingProblem("auto_manual", [{ judgingMode: "auto" }]), false);

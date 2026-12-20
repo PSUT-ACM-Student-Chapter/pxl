@@ -370,12 +370,15 @@ export async function loadIcpcSubmissionDetail(
       normalizeDomjudgeMemoryKb(latest?.max_memory) ??
       (runMemoryValues.length > 0 ? Math.max(...runMemoryValues) : null);
 
+    const effectiveJudgingMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
+    const includeManualReview = access.scope === "staff" || effectiveJudgingMode === "auto_manual";
+
     const payload = shapeSubmissionDetailForScope(
       {
         submissionId: cleanSubId,
         contestSlug: contest.slug,
         contestTitle: contest.title,
-        judgingMode: resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode),
+        judgingMode: effectiveJudgingMode,
         problem: {
           id: prob?.id ?? null,
           letter: prob?.letter ?? "?",
@@ -399,14 +402,15 @@ export async function loadIcpcSubmissionDetail(
         files,
         runs,
         packageTestcases,
-        manualReview: rev
-          ? {
-              verdict: rev.verdict,
-              note: rev.note,
-              reviewedByName: rev.reviewerName ?? rev.reviewedByStoredName ?? null,
-              reviewedAt: rev.reviewedAt.toISOString(),
-            }
-          : null,
+        manualReview:
+          includeManualReview && rev
+            ? {
+                verdict: rev.verdict,
+                note: rev.note,
+                reviewedByName: rev.reviewerName ?? rev.reviewedByStoredName ?? null,
+                reviewedAt: rev.reviewedAt.toISOString(),
+              }
+            : null,
       },
       access.scope,
       { canJudge },

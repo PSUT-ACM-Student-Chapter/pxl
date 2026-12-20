@@ -176,11 +176,13 @@ export async function loadIcpcExportBundle(
     try {
       // Honor Arena's per-problem judging mode (`auto_manual` uses published judge reviews; `auto` uses DOMjudge judgements)
       const modeSummary = summarizeContestJudgingModes(contest.judgingMode, problems);
+      const needManual = modeSummary.hasManual || contest.judgingMode === "auto_manual";
+      const needAuto = modeSummary.hasAuto || contest.judgingMode === "auto";
       const manualVerdicts = new Map<string, string>();
       const autoVerdicts = new Map<string, string>();
       const [djSubs] = await Promise.all([
         dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
-        modeSummary.hasManual
+        needManual
           ? db
               .select({
                 domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
@@ -192,7 +194,7 @@ export async function loadIcpcExportBundle(
                 for (const r of rows) manualVerdicts.set(r.domjudgeSubmissionId, r.verdict);
               })
           : Promise.resolve(),
-        modeSummary.hasAuto
+        needAuto
           ? dj.listJudgementsCached(contest.domjudgeContestId, 10_000).then((djJudgements) => {
               const latest = latestJudgementsBySubmission(djJudgements);
               for (const [subId, j] of latest) autoVerdicts.set(subId, j.verdict);

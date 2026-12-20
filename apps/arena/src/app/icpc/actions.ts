@@ -1174,10 +1174,6 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
       }
     }
 
-    const rawJudgingMode = formData.get("judgingMode");
-    const nextJudgingMode =
-      rawJudgingMode === "auto" || rawJudgingMode === "auto_manual" ? rawJudgingMode : problem.judgingMode;
-
     await db
       .update(icpcProblems)
       .set({
@@ -1187,7 +1183,6 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
         balloonLabel,
         timeLimitMs,
         memoryLimitMb,
-        judgingMode: nextJudgingMode,
         samples: nextSamples,
         statementVersion: nextStatementVersion,
         statementPath: nextStatementPath,
@@ -1200,6 +1195,7 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
     revalidatePath(`/icpc/${slug}/admin`);
     revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}`);
+    revalidatePath(`/icpc/${slug}/scoreboard`);
     revalidatePath(`/icpc/${slug}/balloons`);
     return { ok: true, message: `Updated Problem ${problem.letter}.` };
   } catch (err) {
