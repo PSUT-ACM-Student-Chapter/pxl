@@ -369,6 +369,7 @@ if ($failed.Count -gt 0) {
   exit 1
 }
 
+$selfCmd = if ($MyInvocation.MyCommand.Path) { "& `"$($MyInvocation.MyCommand.Path)`"" } else { ".\infra\domjudge\burst-laptop.ps1" }
 Write-Host ""
 Write-Host "[domjudge-burst] Done! $Workers burst judgehost(s) are live — check DOMjudge -> Judgehosts."
-Write-Host "  Stop & clean up when done:  .\infra\domjudge\burst-laptop.ps1 -Action stop"
+Write-Host "  Stop & clean up when done:  $selfCmd -Action stop"
