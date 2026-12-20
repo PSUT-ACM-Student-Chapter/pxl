@@ -36,7 +36,10 @@ import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { notifyIcpcStaffDomjudgeAlert } from "./icpc-staff-notify";
 
 const JUDGE_CONSOLE_TTL_MS = 2_000;
-const judgeConsoleCache = getGlobalTtlCache<JudgeConsoleData>("icpc:judge-console", 64);
+type CachedJudgeConsoleData = Omit<JudgeConsoleData, "domjudgeError"> & {
+  domjudgeErrorPair: { mgr: string; std: string } | null;
+};
+const judgeConsoleCache = getGlobalTtlCache<CachedJudgeConsoleData>("icpc:judge-console", 64);
 const globalForJudgeBurst = globalThis as typeof globalThis & {
   __pxlJudgeSoftInvalidateAt?: Map<string, number>;
 };
@@ -66,6 +69,7 @@ export function softInvalidateJudgeConsoleCache(contestId: string, floorMs = 1_5
 
 export type JudgeSubRow = {
   id: string;
+  problemId?: string | null;
   teamId: string | null;
   teamName: string;
   lab: string | null;
@@ -105,7 +109,13 @@ export type JudgeDomjudgeHealth = {
 };
 
 export type JudgeConsoleData = {
-  problems: Array<{ id: string; letter: string; title: string; judgingMode: IcpcJudgingMode }>;
+  problems: Array<{
+    id: string;
+    letter: string;
+    title: string;
+    judgingMode: IcpcJudgingMode;
+    statementVersion: number;
+  }>;
   teams: JudgeTeamOption[];
   threads: JudgeClarThread[];
   submissions: JudgeSubRow[];
@@ -121,16 +131,22 @@ export async function loadJudgeConsoleData(
   contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode">,
   opts: { canManage: boolean; notifyCritical?: boolean },
 ): Promise<JudgeConsoleData> {
-  const cacheKey = `${contest.id}:g${getIcpcCacheGen()}:${opts.canManage ? "mgr" : "std"}`;
-  return judgeConsoleCache.getOrLoad(cacheKey, JUDGE_CONSOLE_TTL_MS, () =>
-    loadJudgeConsoleDataUncached(contest, opts),
+  // Admins and judges share one unified cache entry per contest, halving Postgres + DOMjudge reads.
+  const cacheKey = `${contest.id}:g${getIcpcCacheGen()}`;
+  const cached = await judgeConsoleCache.getOrLoad(cacheKey, JUDGE_CONSOLE_TTL_MS, () =>
+    loadJudgeConsoleDataUncached(contest, { notifyCritical: opts.notifyCritical }),
   );
+  const { domjudgeErrorPair, ...rest } = cached;
+  return {
+    ...rest,
+    domjudgeError: domjudgeErrorPair ? (opts.canManage ? domjudgeErrorPair.mgr : domjudgeErrorPair.std) : null,
+  };
 }
 
 async function loadJudgeConsoleDataUncached(
   contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode">,
-  opts: { canManage: boolean; notifyCritical?: boolean },
-): Promise<JudgeConsoleData> {
+  opts: { notifyCritical?: boolean },
+): Promise<CachedJudgeConsoleData> {
   const [problems, teams, claims, balloonRows, manualReviewRows] = await Promise.all([
     db
       .select({
@@ -139,6 +155,7 @@ async function loadJudgeConsoleDataUncached(
         title: icpcProblems.title,
         domjudgeProblemId: icpcProblems.domjudgeProblemId,
         judgingMode: icpcProblems.judgingMode,
+        statementVersion: icpcProblems.statementVersion,
       })
       .from(icpcProblems)
       .where(eq(icpcProblems.contestId, contest.id))
@@ -208,7 +225,7 @@ async function loadJudgeConsoleDataUncached(
   let threads: JudgeClarThread[] = [];
   let submissions: JudgeSubRow[] = [];
   let problemHealth: ProblemHealthRow[] = analyzeProblemHealth(problems, []);
-  let domjudgeError: string | null = null;
+  let domjudgeErrorPair: { mgr: string; std: string } | null = null;
   let clarificationsOk = false;
   let submissionsOk = false;
   let domjudgeOk = false;
@@ -223,13 +240,15 @@ async function loadJudgeConsoleDataUncached(
   const djContestId = contest.domjudgeContestId?.trim() || null;
 
   if (!dj) {
-    domjudgeError = opts.canManage
-      ? "Server integration is not configured yet. Ask an infrastructure admin to configure DOMjudge."
-      : "Server integration is not configured yet. Contact a contest admin.";
+    domjudgeErrorPair = {
+      mgr: "Server integration is not configured yet. Ask an infrastructure admin to configure DOMjudge.",
+      std: "Server integration is not configured yet. Contact a contest admin.",
+    };
   } else if (!djContestId) {
-    domjudgeError = opts.canManage
-      ? "This contest is not linked to a DOMjudge contest yet. Link or create one in Admin Studio → Overview."
-      : "This contest is not linked to a DOMjudge contest yet. Ask a contest admin to link it.";
+    domjudgeErrorPair = {
+      mgr: "This contest is not linked to a DOMjudge contest yet. Link or create one in Admin Studio → Overview.",
+      std: "This contest is not linked to a DOMjudge contest yet. Ask a contest admin to link it.",
+    };
   } else {
     const nowMs = Date.now();
     let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -332,6 +351,7 @@ async function loadJudgeConsoleDataUncached(
           const verdict = resolveEffectiveVerdict(problemMode, autoVerdict, rev?.verdict ?? null);
           return {
             id: s.id,
+            problemId: prob?.id ?? null,
             teamId: team?.id ?? null,
             teamName: team?.name ?? `Team ${s.team_id}`,
             lab: team?.lab ?? null,
@@ -365,25 +385,34 @@ async function loadJudgeConsoleDataUncached(
         domjudgeContestId: djContestId,
         error: err instanceof Error ? { name: err.name, message: err.message, cause: err.cause } : String(err),
       });
-      const linkHint = opts.canManage
-        ? "Check the linked DOMjudge Contest ID in Admin Studio → Overview."
-        : "Ask a contest admin to check the DOMjudge link.";
+      const mgrHint = "Check the linked DOMjudge Contest ID in Admin Studio → Overview.";
+      const stdHint = "Ask a contest admin to check the DOMjudge link.";
       if (err instanceof RangeError) {
-        domjudgeError = `Linked contest ID "${djContestId}" is invalid. ${linkHint}`;
+        domjudgeErrorPair = {
+          mgr: `Linked contest ID "${djContestId}" is invalid. ${mgrHint}`,
+          std: `Linked contest ID "${djContestId}" is invalid. ${stdHint}`,
+        };
       } else if (err instanceof DomjudgeApiError) {
         if (err.status === 404) {
-          domjudgeError = `Contest "${djContestId}" was not found (HTTP 404). ${linkHint}`;
+          domjudgeErrorPair = {
+            mgr: `Contest "${djContestId}" was not found (HTTP 404). ${mgrHint}`,
+            std: `Contest "${djContestId}" was not found (HTTP 404). ${stdHint}`,
+          };
         } else if (err.status === 401 || err.status === 403) {
-          domjudgeError = opts.canManage
-            ? `API credentials were rejected (HTTP ${err.status}). Check DOMjudge API user permissions.`
-            : `API credentials were rejected (HTTP ${err.status}). Ask a contest admin to check DOMjudge access.`;
+          domjudgeErrorPair = {
+            mgr: `API credentials were rejected (HTTP ${err.status}). Check DOMjudge API user permissions.`,
+            std: `API credentials were rejected (HTTP ${err.status}). Ask a contest admin to check DOMjudge access.`,
+          };
         } else {
-          domjudgeError = `Upstream returned HTTP ${err.status} for contest "${djContestId}".`;
+          const msg = `Upstream returned HTTP ${err.status} for contest "${djContestId}".`;
+          domjudgeErrorPair = { mgr: msg, std: msg };
         }
       } else if (err instanceof SyntaxError) {
-        domjudgeError = "Received an unexpected non-JSON response from the judge server.";
+        const msg = "Received an unexpected non-JSON response from the judge server.";
+        domjudgeErrorPair = { mgr: msg, std: msg };
       } else {
-        domjudgeError = "Unreachable (network error or timeout). Auto-retrying…";
+        const msg = "Unreachable (network error or timeout). Auto-retrying…";
+        domjudgeErrorPair = { mgr: msg, std: msg };
       }
     }
   }
@@ -416,6 +445,7 @@ async function loadJudgeConsoleDataUncached(
       letter: p.letter,
       title: p.title,
       judgingMode: resolveProblemJudgingMode(contest.judgingMode, p.judgingMode),
+      statementVersion: p.statementVersion,
     })),
     teams: teams.map((t) => ({
       id: t.id,
@@ -440,7 +470,7 @@ async function loadJudgeConsoleDataUncached(
       alerts: evalRes.alerts,
     },
     unclaimedBalloonsCount,
-    domjudgeError,
+    domjudgeErrorPair,
     clarificationsOk,
     submissionsOk,
   };

@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { db, icpcStaff, kv, users } from "@/db";
 import { getIcpcContestBySlug, getIcpcRolePolicy } from "@/lib/icpc";
 import { loadJudgeConsoleData } from "@/lib/icpc-judge";
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
+import { matchesIfNoneMatch } from "@/lib/icpc-judge-cache";
 import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import {
   getContestJudgeInviteConfig,
@@ -115,37 +117,55 @@ export async function GET(
       : delegateSnap.judgeStaff.map((m) => ({ ...m, email: maskEmailForDelegator(m.email) }))
     : undefined;
 
-  return Response.json(
-    {
-      ok: true,
-      serverNowMs: Date.now(),
-      contest: {
-        status: contest.status,
-        isFrozen: contest.isFrozen,
-        startsAt: contest.startsAt.toISOString(),
-        endsAt: contest.endsAt.toISOString(),
-      },
-      problems: data.problems,
-      threads: data.threads,
-      submissions: data.submissions,
-      submissionHandlers: getContestSubmissionHandlers(contest.id),
-      judgeNotes: parseJudgeHandoffNotes(rawNotes),
-      problemHealth: data.problemHealth,
-      domjudgeHealth: data.domjudgeHealth,
-      unclaimedBalloonsCount: data.unclaimedBalloonsCount,
-      domjudgeError: data.domjudgeError,
-      clarificationsOk: data.clarificationsOk,
-      submissionsOk: data.submissionsOk,
-      canApproveJudges: actor.canApproveJudges,
-      canDelegateJudges: actor.canDelegateJudges,
-      pendingJudgeRequests: judgeReqData.pending,
-      activeLabPasses: actor.canDelegateJudges ? judgeReqData.activeLabPasses : undefined,
-      judgeInvite: delegateSnap ? delegateSnap.invite : undefined,
-      judgesCanDelegatePolicy: delegateSnap ? delegateSnap.judgesCanDelegatePolicy : undefined,
-      judgeStaff: judgeStaffForViewer,
+  const stablePayload = {
+    ok: true,
+    contest: {
+      status: contest.status,
+      isFrozen: contest.isFrozen,
+      startsAt: contest.startsAt.toISOString(),
+      endsAt: contest.endsAt.toISOString(),
     },
-    { headers: { "Cache-Control": "private, no-store" } },
-  );
+    problems: data.problems,
+    threads: data.threads,
+    submissions: data.submissions,
+    submissionHandlers: getContestSubmissionHandlers(contest.id),
+    judgeNotes: parseJudgeHandoffNotes(rawNotes),
+    problemHealth: data.problemHealth,
+    domjudgeHealth: data.domjudgeHealth,
+    unclaimedBalloonsCount: data.unclaimedBalloonsCount,
+    domjudgeError: data.domjudgeError,
+    clarificationsOk: data.clarificationsOk,
+    submissionsOk: data.submissionsOk,
+    canApproveJudges: actor.canApproveJudges,
+    canDelegateJudges: actor.canDelegateJudges,
+    pendingJudgeRequests: judgeReqData.pending,
+    activeLabPasses: actor.canDelegateJudges ? judgeReqData.activeLabPasses : undefined,
+    judgeInvite: delegateSnap ? delegateSnap.invite : undefined,
+    judgesCanDelegatePolicy: delegateSnap ? delegateSnap.judgesCanDelegatePolicy : undefined,
+    judgeStaff: judgeStaffForViewer,
+  };
+
+  const nowMs = Date.now();
+  const stableJson = JSON.stringify(stablePayload);
+  const etag = `W/"${createHash("sha256").update(stableJson).digest("hex").slice(0, 24)}"`;
+  const headers: Record<string, string> = {
+    "Cache-Control": "private, no-store",
+    ETag: etag,
+    "X-Server-Now": String(nowMs),
+    Vary: "Cookie",
+  };
+
+  if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+
+  return new Response(`{"serverNowMs":${nowMs},${stableJson.slice(1)}`, {
+    status: 200,
+    headers: {
+      ...headers,
+      "Content-Type": "application/json; charset=utf-8",
+    },
+  });
 }
 
 /** Lightweight presence heartbeat + optional internal judge handoff note update. */
