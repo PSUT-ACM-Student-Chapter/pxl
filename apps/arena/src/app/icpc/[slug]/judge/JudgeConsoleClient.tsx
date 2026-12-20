@@ -29,7 +29,12 @@ import {
 } from "@/lib/icpc-judge-alerts";
 import type { JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { ProblemHealthRow } from "@/lib/icpc-ops-alerts";
-import { MANUAL_VERDICTS, type IcpcJudgingMode, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import {
+  MANUAL_VERDICTS,
+  summarizeContestJudgingModes,
+  type IcpcJudgingMode,
+  type IcpcManualVerdict,
+} from "@/lib/icpc-rules";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import {
   claimClarificationAction,
@@ -366,7 +371,7 @@ export function JudgeConsoleClient({
   pushPublicKey: string | null;
   initialServerNowMs: number;
   initialDomjudgeError: string | null;
-  problems: Array<{ id: string; letter: string; title: string }>;
+  problems: Array<{ id: string; letter: string; title: string; judgingMode: IcpcJudgingMode }>;
   teams: JudgeTeamOption[];
   initialThreads: JudgeClarThread[];
   initialSubmissions: JudgeSubRow[];
@@ -377,11 +382,16 @@ export function JudgeConsoleClient({
   initialUnclaimedBalloonsCount: number;
 }) {
   const router = useRouter();
-  const isHybrid = contest.judgingMode === "auto_manual";
 
   // Live synced state
+  const [liveProblems, setLiveProblems] = useState(problems);
   const [threads, setThreads] = useState<JudgeClarThread[]>(initialThreads);
   const [submissions, setSubmissions] = useState<JudgeSubRow[]>(initialSubmissions);
+  const judgingSummary = useMemo(
+    () => summarizeContestJudgingModes(contest.judgingMode, liveProblems),
+    [contest.judgingMode, liveProblems],
+  );
+  const isHybrid = judgingSummary.hasManual || submissions.some((s) => s.judgingMode === "auto_manual");
   const [submissionHandlers, setSubmissionHandlers] = useState<SubmissionHandlersMap>(initialSubmissionHandlers);
   const [judgeNotes, setJudgeNotes] = useState<JudgeHandoffNotesMap>(initialJudgeNotes);
   const [handoffDraft, setHandoffDraft] = useState("");
@@ -719,6 +729,7 @@ export function JudgeConsoleClient({
       const d = (await res.json()) as {
         ok?: boolean;
         serverNowMs?: number;
+        problems?: Array<{ id: string; letter: string; title: string; judgingMode: IcpcJudgingMode }>;
         threads?: JudgeClarThread[];
         submissions?: JudgeSubRow[];
         submissionHandlers?: SubmissionHandlersMap;
@@ -755,6 +766,10 @@ export function JudgeConsoleClient({
 
       const alerts: Array<{ kind: string; text: string; key?: string }> = [];
 
+      if (Array.isArray(d.problems)) {
+        setLiveProblems(d.problems);
+      }
+
       if (Array.isArray(d.pendingJudgeRequests)) {
         const addedReqs = d.pendingJudgeRequests.filter((r) => !knownJudgeReqIdsRef.current.has(r.id));
         if (addedReqs.length > 0) {
@@ -789,7 +804,9 @@ export function JudgeConsoleClient({
       }
 
       if (d.submissionsOk !== false && Array.isArray(d.submissions)) {
-        if (isHybrid) {
+        const nextIsHybrid =
+          isHybrid || d.submissions.some((s) => s.judgingMode === "auto_manual");
+        if (nextIsHybrid) {
           const nextAwaiting = d.submissions.filter((s) => s.verdict === "AWAITING_REVIEW");
           const addedSubs = nextAwaiting.filter((s) => !knownAwaitingRef.current.has(s.id));
           if (addedSubs.length > 0) {
@@ -1426,8 +1443,20 @@ export function JudgeConsoleClient({
       <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5 shadow-pixel">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <h1 className="font-pixel text-xs sm:text-sm text-title truncate">{contest.title}</h1>
-          <span className="border border-line/30 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-ink/80">
-            {isHybrid ? "Hybrid Judging" : "Auto Judging"}
+          <span
+            className={`border px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${
+              judgingSummary.isMixed
+                ? "border-sky-500/70 bg-sky-500/15 text-sky-900 dark:text-sky-200"
+                : judgingSummary.allManual
+                  ? "border-amber-500/70 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                  : "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+            }`}
+          >
+            {judgingSummary.isMixed
+              ? `Mixed (${judgingSummary.autoCount} Auto · ${judgingSummary.manualCount} Manual)`
+              : judgingSummary.allManual
+                ? "Manual Review"
+                : "Autojudge"}
           </span>
           {isLabJudgePass && (
             <span className="border border-sky-500/70 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:text-sky-200">
@@ -1966,9 +1995,11 @@ export function JudgeConsoleClient({
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-ink/55">
                         <span>{desk ?? s.language}</span>
-                        {isHybrid && (
+                        {s.judgingMode === "auto_manual" ? (
                           <span>Auto: {s.autoVerdict}</span>
-                        )}
+                        ) : judgingSummary.isMixed ? (
+                          <span className="text-emerald-800 dark:text-emerald-200">Auto-judged</span>
+                        ) : null}
                       </div>
                       {(handlerLabel || judgeNotes[s.id]) && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1">
@@ -2342,8 +2373,8 @@ export function JudgeConsoleClient({
                     ) : null}
                   </div>
 
-                  {/* Sticky 3-Step Verdict Decision Footer (Hybrid Mode Only) */}
-                  {isHybrid && (
+                  {/* Sticky 3-Step Verdict Decision Footer (Manual Review Problems Only) */}
+                  {sub.judgingMode === "auto_manual" ? (
                     <div className="sticky bottom-0 border-t-2 border-line bg-panel p-3 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="font-mono text-xs">
@@ -2421,7 +2452,11 @@ export function JudgeConsoleClient({
                         </button>
                       </div>
                     </div>
-                  )}
+                  ) : isHybrid ? (
+                    <div className="sticky bottom-0 border-t-2 border-line bg-panel px-4 py-2.5 font-mono text-xs text-ink/70">
+                      Problem {sub.problemLetter} is set to <span className="font-bold text-emerald-800 dark:text-emerald-200">Autojudge</span> — DOMjudge verdict ({sub.verdict}) is already live.
+                    </div>
+                  ) : null}
                 </div>
           ) : thread ? (
                 <div className="flex flex-1 flex-col">

@@ -53,6 +53,7 @@ export async function GET(
         startsAt: contest.startsAt.toISOString(),
         endsAt: contest.endsAt.toISOString(),
       },
+      problems: data.problems,
       threads: data.threads,
       submissions: data.submissions,
       submissionHandlers: getContestSubmissionHandlers(contest.id),

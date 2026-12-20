@@ -2,9 +2,10 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, icpcBalloons, icpcContests, icpcPrintJobs, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
+import { getIcpcContestProblemsCached } from "./icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { getEffectiveContestState } from "./icpc-control-plane";
-import { computeBalloonAward } from "./icpc-rules";
+import { computeBalloonAward, resolveProblemJudgingMode, summarizeContestJudgingModes } from "./icpc-rules";
 import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
 import { notifyIcpcRunnersNewBalloons } from "./icpc-staff-notify";
@@ -149,17 +150,33 @@ async function runBalloonSync(
   const dj = getDomjudgeClient();
   if (!dj) return { added: 0 };
 
+  const contestProblems = await getIcpcContestProblemsCached(contestId);
+  const modeSummary = summarizeContestJudgingModes(contest.judgingMode, contestProblems);
+  const needAuto = modeSummary.hasAuto || contest.judgingMode === "auto";
+  const needManual = modeSummary.hasManual || contest.judgingMode === "auto_manual";
+  const probModeByDjId = new Map(
+    contestProblems
+      .filter((p) => p.domjudgeProblemId)
+      .map((p) => [p.domjudgeProblemId!, resolveProblemJudgingMode(contest.judgingMode, p.judgingMode)]),
+  );
+
   let allSubs;
   let allJudgements: Awaited<ReturnType<typeof dj.listJudgementsCached>> = [];
+  let approvedIds = new Set<string>();
   try {
-    if (contest.judgingMode === "auto_manual") {
-      allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 4_000);
-    } else {
-      [allSubs, allJudgements] = await Promise.all([
-        dj.listSubmissionsCached(contest.domjudgeContestId, 4_000),
-        dj.listJudgementsCached(contest.domjudgeContestId, 4_000),
-      ]);
-    }
+    const [subsRes, judgRes, approvedRows] = await Promise.all([
+      dj.listSubmissionsCached(contest.domjudgeContestId, 4_000),
+      needAuto ? dj.listJudgementsCached(contest.domjudgeContestId, 4_000) : Promise.resolve([]),
+      needManual
+        ? db
+            .select({ domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId })
+            .from(icpcSubmissionReviews)
+            .where(and(eq(icpcSubmissionReviews.contestId, contestId), eq(icpcSubmissionReviews.verdict, "AC")))
+        : Promise.resolve([]),
+    ]);
+    allSubs = subsRes;
+    allJudgements = judgRes;
+    approvedIds = new Set(approvedRows.map((r) => r.domjudgeSubmissionId));
   } catch {
     return { added: 0 };
   }
@@ -176,22 +193,14 @@ async function runBalloonSync(
     return true;
   };
 
-  let acSubs;
-  if (contest.judgingMode === "auto_manual") {
-    const approvedRows = await db
-      .select({ domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId })
-      .from(icpcSubmissionReviews)
-      .where(and(eq(icpcSubmissionReviews.contestId, contestId), eq(icpcSubmissionReviews.verdict, "AC")));
-    const approvedIds = new Set(approvedRows.map((r) => r.domjudgeSubmissionId));
-    acSubs = allSubs
-      .filter((s) => approvedIds.has(s.id) && isWithinBalloonWindow(s.time))
-      .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
-  } else {
-    const latestBySub = latestJudgementsBySubmission(allJudgements);
-    acSubs = allSubs
-      .filter((s) => latestBySub.get(s.id)?.verdict === "AC" && isWithinBalloonWindow(s.time))
-      .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
-  }
+  const latestBySub = needAuto ? latestJudgementsBySubmission(allJudgements) : new Map();
+  const acSubs = allSubs
+    .filter((s) => {
+      if (!isWithinBalloonWindow(s.time)) return false;
+      const mode = probModeByDjId.get(s.problem_id) ?? contest.judgingMode;
+      return mode === "auto_manual" ? approvedIds.has(s.id) : latestBySub.get(s.id)?.verdict === "AC";
+    })
+    .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
 
   if (acSubs.length === 0) return { added: 0 };
 
@@ -200,7 +209,7 @@ async function runBalloonSync(
   const acDigest = createHash("sha256")
     .update(acSubs.map((s) => s.id).join(","))
     .digest("hex");
-  const acFingerprint = `${getIcpcCacheGen()}:${contest.judgingMode}:${acSubs.length}:${acDigest}`;
+  const acFingerprint = `${getIcpcCacheGen()}:${contest.judgingMode}:${modeSummary.autoCount}:${modeSummary.manualCount}:${acSubs.length}:${acDigest}`;
   if (!force && lastAcSyncFingerprint.get(contestId) === acFingerprint) {
     return { added: 0 };
   }

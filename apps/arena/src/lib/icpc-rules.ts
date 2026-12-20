@@ -530,6 +530,72 @@ export type IcpcManualVerdict = "AC" | "WA" | "TLE" | "MLE" | "RTE" | "CE";
 
 export const MANUAL_VERDICTS: readonly IcpcManualVerdict[] = ["AC", "WA", "TLE", "MLE", "RTE", "CE"] as const;
 
+/**
+ * Resolve the effective judging mode for a single problem:
+ * explicit per-problem override wins; null/undefined inherits the contest default.
+ */
+export function resolveProblemJudgingMode(
+  contestJudgingMode: IcpcJudgingMode,
+  problemJudgingMode: IcpcJudgingMode | null | undefined,
+): IcpcJudgingMode {
+  return problemJudgingMode ?? contestJudgingMode;
+}
+
+export type ContestJudgingModeSummary = {
+  autoCount: number;
+  manualCount: number;
+  hasAuto: boolean;
+  hasManual: boolean;
+  isMixed: boolean;
+  allAuto: boolean;
+  allManual: boolean;
+};
+
+/** Summarize effective Auto vs Manual judging counts across all problems in a contest. */
+export function summarizeContestJudgingModes(
+  contestJudgingMode: IcpcJudgingMode,
+  problems: ReadonlyArray<{ judgingMode?: IcpcJudgingMode | null }>,
+): ContestJudgingModeSummary {
+  if (problems.length === 0) {
+    const isManual = contestJudgingMode === "auto_manual";
+    return {
+      autoCount: 0,
+      manualCount: 0,
+      hasAuto: !isManual,
+      hasManual: isManual,
+      isMixed: false,
+      allAuto: !isManual,
+      allManual: isManual,
+    };
+  }
+  let autoCount = 0;
+  let manualCount = 0;
+  for (const p of problems) {
+    if (resolveProblemJudgingMode(contestJudgingMode, p.judgingMode) === "auto_manual") {
+      manualCount++;
+    } else {
+      autoCount++;
+    }
+  }
+  return {
+    autoCount,
+    manualCount,
+    hasAuto: autoCount > 0,
+    hasManual: manualCount > 0,
+    isMixed: autoCount > 0 && manualCount > 0,
+    allAuto: manualCount === 0,
+    allManual: autoCount === 0,
+  };
+}
+
+/** True when at least one problem in the contest (or the contest default if empty) uses manual review. */
+export function hasAnyManualJudgingProblem(
+  contestJudgingMode: IcpcJudgingMode,
+  problems: ReadonlyArray<{ judgingMode?: IcpcJudgingMode | null }>,
+): boolean {
+  return summarizeContestJudgingModes(contestJudgingMode, problems).hasManual;
+}
+
 export function isAutoPendingVerdict(verdict: string | null | undefined): boolean {
   if (!verdict) return true;
   const v = verdict.toUpperCase();

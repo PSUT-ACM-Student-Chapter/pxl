@@ -26,7 +26,12 @@ import {
   type DomjudgePressure,
   type ProblemHealthRow,
 } from "./icpc-ops-alerts";
-import { resolveEffectiveVerdict, type IcpcManualVerdict } from "./icpc-rules";
+import {
+  resolveEffectiveVerdict,
+  resolveProblemJudgingMode,
+  type IcpcJudgingMode,
+  type IcpcManualVerdict,
+} from "./icpc-rules";
 import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { notifyIcpcStaffDomjudgeAlert } from "./icpc-staff-notify";
 
@@ -44,6 +49,7 @@ export type JudgeSubRow = {
   lab: string | null;
   seat: string | null;
   problemLetter: string;
+  judgingMode: IcpcJudgingMode;
   language: string;
   verdict: string;
   autoVerdict: string;
@@ -77,7 +83,7 @@ export type JudgeDomjudgeHealth = {
 };
 
 export type JudgeConsoleData = {
-  problems: Array<{ id: string; letter: string; title: string }>;
+  problems: Array<{ id: string; letter: string; title: string; judgingMode: IcpcJudgingMode }>;
   teams: JudgeTeamOption[];
   threads: JudgeClarThread[];
   submissions: JudgeSubRow[];
@@ -110,6 +116,7 @@ async function loadJudgeConsoleDataUncached(
         letter: icpcProblems.letter,
         title: icpcProblems.title,
         domjudgeProblemId: icpcProblems.domjudgeProblemId,
+        judgingMode: icpcProblems.judgingMode,
       })
       .from(icpcProblems)
       .where(eq(icpcProblems.contestId, contest.id))
@@ -299,7 +306,8 @@ async function loadJudgeConsoleDataUncached(
           const j = latestBySub.get(s.id);
           const autoVerdict = j?.verdict ?? "PENDING";
           const rev = reviewBySubId.get(s.id);
-          const verdict = resolveEffectiveVerdict(contest.judgingMode, autoVerdict, rev?.verdict ?? null);
+          const problemMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
+          const verdict = resolveEffectiveVerdict(problemMode, autoVerdict, rev?.verdict ?? null);
           return {
             id: s.id,
             teamId: team?.id ?? null,
@@ -307,6 +315,7 @@ async function loadJudgeConsoleDataUncached(
             lab: team?.lab ?? null,
             seat: team?.seat ?? null,
             problemLetter: prob?.letter ?? "?",
+            judgingMode: problemMode,
             language: s.language_id,
             verdict,
             autoVerdict,
@@ -380,7 +389,12 @@ async function loadJudgeConsoleDataUncached(
   }
 
   return {
-    problems: problems.map((p) => ({ id: p.id, letter: p.letter, title: p.title })),
+    problems: problems.map((p) => ({
+      id: p.id,
+      letter: p.letter,
+      title: p.title,
+      judgingMode: resolveProblemJudgingMode(contest.judgingMode, p.judgingMode),
+    })),
     teams: teams.map((t) => ({
       id: t.id,
       name: t.name,

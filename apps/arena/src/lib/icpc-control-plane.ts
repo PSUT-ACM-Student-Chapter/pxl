@@ -23,9 +23,10 @@ import {
   areIcpcStatementsOpen,
   computeContestScoreboard,
   resolveIcpcContestStatus,
+  resolveProblemJudgingMode,
+  summarizeContestJudgingModes,
   type ComputedScoreboardRow,
   type IcpcContestStatus,
-  type IcpcJudgingMode,
   type IcpcManualVerdict,
 } from "./icpc-rules";
 import { computeProblemSolveStats, type ProblemBalloonStatus, type ProblemSolveStats } from "./icpc-hub-problems";
@@ -277,6 +278,7 @@ async function loadRawScoreboardInputs(contest: Pick<ContestControlSlice, "id" |
         title: icpcProblems.title,
         balloonColor: icpcProblems.balloonColor,
         domjudgeProblemId: icpcProblems.domjudgeProblemId,
+        judgingMode: icpcProblems.judgingMode,
       })
       .from(icpcProblems)
       .where(eq(icpcProblems.contestId, contest.id))
@@ -301,36 +303,34 @@ async function loadRawScoreboardInputs(contest: Pick<ContestControlSlice, "id" |
   }
 
   const djId = contest.domjudgeContestId;
-  const judgingMode: IcpcJudgingMode = contest.judgingMode;
+  const summary = summarizeContestJudgingModes(contest.judgingMode, problems);
+  const needAuto = summary.hasAuto || contest.judgingMode === "auto";
+  const needManual = summary.hasManual || contest.judgingMode === "auto_manual";
 
-  if (judgingMode === "auto_manual") {
-    const [allSubs, verdicts] = await Promise.all([
-      dj.listSubmissionsCached(djId, 3_000),
-      getCachedContestReviewsBySub(contest.id),
-    ]);
-    return {
-      problems,
-      teams,
-      domjudgeConnected: true as const,
-      submissions: allSubs.map((s) => ({
-        id: s.id,
-        teamDjId: s.team_id,
-        problemDjId: s.problem_id,
-        timeIso: s.time,
-      })),
-      verdicts,
-    };
-  }
-
-  const [allSubs, allJudgements] = await Promise.all([
+  const [allSubs, allJudgements, manualReviews] = await Promise.all([
     dj.listSubmissionsCached(djId, 3_000),
-    dj.listJudgementsCached(djId, 3_000),
+    needAuto ? dj.listJudgementsCached(djId, 3_000) : Promise.resolve([]),
+    needManual ? getCachedContestReviewsBySub(contest.id) : Promise.resolve(new Map<string, IcpcManualVerdict>()),
   ]);
-  const latestBySub = latestJudgementsBySubmission(allJudgements);
+
+  const latestBySub = needAuto ? latestJudgementsBySubmission(allJudgements) : new Map();
+  const probByDjId = new Map(
+    problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]),
+  );
+
   const verdicts = new Map<string, string>();
-  for (const [subId, j] of latestBySub) {
-    verdicts.set(subId, j.verdict);
+  for (const s of allSubs) {
+    const prob = probByDjId.get(s.problem_id);
+    const mode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
+    if (mode === "auto_manual") {
+      const mv = manualReviews.get(s.id);
+      if (mv) verdicts.set(s.id, mv);
+    } else {
+      const j = latestBySub.get(s.id);
+      if (j?.verdict) verdicts.set(s.id, j.verdict);
+    }
   }
+
   return {
     problems,
     teams,

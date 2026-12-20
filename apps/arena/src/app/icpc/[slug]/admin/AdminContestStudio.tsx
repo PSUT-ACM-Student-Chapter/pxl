@@ -29,6 +29,8 @@ import {
   runAllModelSolutionsAction,
   runModelSolutionsAction,
   saveModelSolutionAction,
+  setAllIcpcProblemsJudgingModeAction,
+  setIcpcProblemJudgingModeAction,
   setJudgehostEnabledAction,
   setProjectorKeyAction,
   syncTeamsToDomjudgeAction,
@@ -40,6 +42,11 @@ import {
   updateTeamAdjustmentAction,
   updateTeamSeatAction,
 } from "../../actions";
+import {
+  resolveProblemJudgingMode,
+  summarizeContestJudgingModes,
+  type IcpcJudgingMode,
+} from "@/lib/icpc-rules";
 import {
   DEFAULT_ICPC_EXPORT_POLICY,
   type IcpcExportFormat,
@@ -127,6 +134,7 @@ type StudioProblem = {
   balloonLabel: string;
   timeLimitMs: number;
   memoryLimitMb: number;
+  judgingMode: IcpcJudgingMode | null;
   statementVersion: number;
   hasStatementPdf: boolean;
   samples: IcpcProblemSample[];
@@ -642,6 +650,7 @@ export function AdminContestStudio({
 
   // Problems tweak & confirmation state
   const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
+  const [pendingJudgingKey, setPendingJudgingKey] = useState<string | null>(null);
   const [confirmDeleteProblemId, setConfirmDeleteProblemId] = useState<string | null>(null);
   const [confirmDeleteTeamId, setConfirmDeleteTeamId] = useState<string | null>(null);
   const [runningModelProblemId, setRunningModelProblemId] = useState<string | null>(null);
@@ -896,6 +905,21 @@ export function AdminContestStudio({
           { ok: false, error: err instanceof Error ? err.message : "Action failed. Please try again." },
           goToSettingsOnError ? { goToSettings: true } : undefined,
         );
+      }
+    });
+  }
+
+  function runJudgingUpdate(key: string, fn: () => Promise<{ ok: boolean; message?: string; error?: string }>) {
+    setPendingJudgingKey(key);
+    start(async () => {
+      try {
+        const res = await fn();
+        notify(res);
+        if (res.ok) router.refresh();
+      } catch (err) {
+        notify({ ok: false, error: err instanceof Error ? err.message : "Could not update judging mode." });
+      } finally {
+        setPendingJudgingKey(null);
       }
     });
   }
@@ -3124,10 +3148,81 @@ export function AdminContestStudio({
             );
           })()}
 
+          {/* Per-Problem Judging Mode Bulk Bar */}
+          {problems.length > 0 && (() => {
+            const jSummary = summarizeContestJudgingModes(contest.judgingMode, problems);
+            const bulkBusy = pendingJudgingKey === "all";
+            const judgingDisabled = pendingJudgingKey !== null;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-pixel text-[11px] text-title">JUDGING MODE</span>
+                    <span
+                      className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                        jSummary.isMixed
+                          ? "border-sky-500/70 bg-sky-500/15 text-sky-900 dark:text-sky-200"
+                          : jSummary.allManual
+                            ? "border-amber-500/70 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                            : "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                      }`}
+                    >
+                      {jSummary.isMixed
+                        ? `MIXED · ${jSummary.autoCount} AUTO · ${jSummary.manualCount} MANUAL`
+                        : jSummary.allManual
+                          ? `ALL MANUAL (${jSummary.manualCount})`
+                          : `ALL AUTO (${jSummary.autoCount})`}
+                    </span>
+                  </div>
+                  <p className="font-term text-xs text-ink/70">
+                    Switch any problem below between instant Autojudge and Manual Judge Review, or set all at once.
+                  </p>
+                </div>
+                <div
+                  className="inline-flex border-2 border-line bg-surface p-0.5"
+                  role="group"
+                  aria-label="Set judging mode for all problems"
+                  aria-busy={bulkBusy}
+                >
+                  <button
+                    type="button"
+                    disabled={judgingDisabled || jSummary.allAuto}
+                    aria-pressed={jSummary.allAuto}
+                    onClick={() => runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto"))}
+                    className={`min-h-8 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
+                      jSummary.allAuto
+                        ? "cursor-default bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
+                        : "text-ink/75 hover:bg-ink/10 disabled:cursor-not-allowed disabled:opacity-50"
+                    }`}
+                  >
+                    {bulkBusy ? "SAVING…" : "ALL AUTO"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={judgingDisabled || jSummary.allManual}
+                    aria-pressed={jSummary.allManual}
+                    onClick={() => runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto_manual"))}
+                    className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
+                      jSummary.allManual
+                        ? "cursor-default bg-amber-500/25 text-amber-950 dark:text-amber-200"
+                        : "text-ink/75 hover:bg-ink/10 disabled:cursor-not-allowed disabled:opacity-50"
+                    }`}
+                  >
+                    {bulkBusy ? "SAVING…" : "ALL MANUAL"}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Problem Cards */}
           <div id="studio-problems-list" className="scroll-mt-6 space-y-4">
             {problems.map((p) => {
               const isOpen = editingProblemId === p.id;
+              const effectiveMode = resolveProblemJudgingMode(contest.judgingMode, p.judgingMode);
+              const isManual = effectiveMode === "auto_manual";
+              const probJudgingBusy = pendingJudgingKey === p.id || pendingJudgingKey === "all";
+              const judgingDisabled = pendingJudgingKey !== null;
               const solTotal = p.solutions.length;
               const solRan = p.solutions.filter((s) => s.lastVerdict !== null).length;
               const solMismatch = p.solutions.filter(
@@ -3181,6 +3276,49 @@ export function AdminContestStudio({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      <div
+                        className={`inline-flex border-2 border-line bg-surface p-0.5 ${probJudgingBusy ? "opacity-75" : ""}`}
+                        role="group"
+                        aria-label={`Judging mode for Problem ${p.letter}`}
+                        aria-busy={probJudgingBusy}
+                      >
+                        <button
+                          type="button"
+                          disabled={judgingDisabled}
+                          aria-pressed={!isManual}
+                          title="Autojudge: DOMjudge verdict goes straight to contestants and scoreboard"
+                          onClick={() => {
+                            if (isManual) {
+                              runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "auto"));
+                            }
+                          }}
+                          className={`min-h-8 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
+                            !isManual
+                              ? "cursor-default bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
+                              : "text-ink/60 hover:bg-ink/10 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                          }`}
+                        >
+                          AUTO
+                        </button>
+                        <button
+                          type="button"
+                          disabled={judgingDisabled}
+                          aria-pressed={isManual}
+                          title="Manual Review: DOMjudge runs autotests, then judges publish the final verdict"
+                          onClick={() => {
+                            if (!isManual) {
+                              runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "auto_manual"));
+                            }
+                          }}
+                          className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
+                            isManual
+                              ? "cursor-default bg-amber-500/25 text-amber-950 dark:text-amber-200"
+                              : "text-ink/60 hover:bg-ink/10 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                          }`}
+                        >
+                          MANUAL
+                        </button>
+                      </div>
                       {p.hasStatementPdf && (
                         <a
                           href={`/api/icpc/${contest.slug}/problems/${p.id}/statement`}
@@ -5440,27 +5578,122 @@ export function AdminContestStudio({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
-              <div>
-                <p className="font-term text-base font-semibold">Judging Mode</p>
-                <p className="font-term text-sm text-ink/70">
-                  {contest.judgingMode === "auto_manual"
-                    ? "Autojudge + Manual Verdict: DOMjudge runs autotests, then judges inspect code & testcase I/O to issue the final verdict."
-                    : "Autojudge: DOMjudge verdicts go straight to contestants and scoreboard."}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => {
-                  const next = contest.judgingMode === "auto_manual" ? "auto" : "auto_manual";
-                  runAction(() => updateIcpcContestSettingsAction(contest.slug, { judgingMode: next }));
-                }}
-                className={`btn text-xs ${contest.judgingMode === "auto_manual" ? "btn-primary" : "btn-ghost"}`}
-              >
-                {contest.judgingMode === "auto_manual" ? "SWITCH TO AUTOJUDGE" : "ENABLE HYBRID MANUAL REVIEW"}
-              </button>
-            </div>
+            {(() => {
+              const jSummary = summarizeContestJudgingModes(contest.judgingMode, problems);
+              const bulkBusy = pendingJudgingKey === "all";
+              const judgingDisabled = pendingJudgingKey !== null;
+              return (
+                <div className="space-y-3 border-t border-line/30 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-term text-base font-semibold">Judging Mode</p>
+                        <span
+                          className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                            jSummary.isMixed
+                              ? "border-sky-500/70 bg-sky-500/15 text-sky-900 dark:text-sky-200"
+                              : jSummary.allManual
+                                ? "border-amber-500/70 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                                : "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                          }`}
+                        >
+                          {jSummary.isMixed
+                            ? `MIXED · ${jSummary.autoCount} AUTO · ${jSummary.manualCount} MANUAL`
+                            : jSummary.allManual
+                              ? problems.length > 0
+                                ? `ALL MANUAL (${jSummary.manualCount})`
+                                : "MANUAL REVIEW"
+                              : problems.length > 0
+                                ? `ALL AUTO (${jSummary.autoCount})`
+                                : "AUTOJUDGE"}
+                        </span>
+                      </div>
+                      <p className="font-term text-sm text-ink/70">
+                        {jSummary.isMixed
+                          ? "Mixed per problem: Auto problems grade instantly on DOMjudge, while Manual problems wait for judge review."
+                          : jSummary.allManual
+                            ? "Autojudge + Manual Verdict: DOMjudge runs autotests, then judges inspect code & testcase I/O to issue the final verdict."
+                            : "Autojudge: DOMjudge verdicts go straight to contestants and scoreboard."}
+                      </p>
+                    </div>
+                    <div
+                      className="inline-flex border-2 border-line bg-surface p-0.5"
+                      role="group"
+                      aria-label="Set contest judging mode"
+                      aria-busy={bulkBusy}
+                    >
+                      <button
+                        type="button"
+                        disabled={judgingDisabled || jSummary.allAuto}
+                        aria-pressed={jSummary.allAuto}
+                        onClick={() => runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto"))}
+                        className={`min-h-8 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
+                          jSummary.allAuto
+                            ? "cursor-default bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
+                            : "text-ink/75 hover:bg-ink/10 disabled:cursor-not-allowed disabled:opacity-50"
+                        }`}
+                      >
+                        {bulkBusy ? "SAVING…" : "ALL AUTO"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={judgingDisabled || jSummary.allManual}
+                        aria-pressed={jSummary.allManual}
+                        onClick={() => runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto_manual"))}
+                        className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
+                          jSummary.allManual
+                            ? "cursor-default bg-amber-500/25 text-amber-950 dark:text-amber-200"
+                            : "text-ink/75 hover:bg-ink/10 disabled:cursor-not-allowed disabled:opacity-50"
+                        }`}
+                      >
+                        {bulkBusy ? "SAVING…" : "ALL MANUAL"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {problems.length > 0 && (
+                    <div className="space-y-1.5 border border-line/30 bg-surface/60 p-3">
+                      <p className="font-mono text-[11px] font-bold uppercase text-ink/70">
+                        Per-Problem Judging (click any problem to toggle)
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {problems.map((p) => {
+                          const eff = resolveProblemJudgingMode(contest.judgingMode, p.judgingMode);
+                          const isManual = eff === "auto_manual";
+                          const next: IcpcJudgingMode = isManual ? "auto" : "auto_manual";
+                          const pillBusy = pendingJudgingKey === p.id || bulkBusy;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              disabled={judgingDisabled}
+                              aria-pressed={isManual}
+                              aria-busy={pillBusy}
+                              title={`Problem ${p.letter}: ${p.title} — click to switch to ${isManual ? "Autojudge" : "Manual Review"}`}
+                              onClick={() => runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, next))}
+                              className={`inline-flex min-h-8 items-center gap-1.5 border px-2.5 py-1 font-mono text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber disabled:cursor-not-allowed disabled:opacity-50 ${
+                                isManual
+                                  ? "border-amber-500/70 bg-amber-500/15 text-amber-950 hover:bg-amber-500/25 dark:text-amber-200"
+                                  : "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 hover:bg-emerald-500/25 dark:text-emerald-200"
+                              }`}
+                            >
+                              <span
+                                className="inline-block h-2.5 w-2.5 shrink-0 border border-line/50"
+                                style={{ backgroundColor: p.balloonColor }}
+                              />
+                              <span>{p.letter}</span>
+                              <span className="text-[10px] opacity-80">
+                                {pillBusy ? "…" : isManual ? "MANUAL" : "AUTO"}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
               <div>

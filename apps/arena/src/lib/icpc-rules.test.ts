@@ -11,15 +11,18 @@ import {
   generateContestShortCode,
   generateHumanPasscode,
   generateSequentialUsername,
+  hasAnyManualJudgingProblem,
   normalizePasscodeInput,
   normalizeStudentId,
   parseLabCapacities,
   parseTeamsCsv,
   resolveEffectiveVerdict,
   resolveIcpcContestStatus,
+  resolveProblemJudgingMode,
   resolveUniqueContestShortCode,
   slugifyTeamUsername,
   suggestFormImportMapping,
+  summarizeContestJudgingModes,
   type IcpcManualVerdict,
 } from "./icpc-rules";
 
@@ -658,3 +661,77 @@ describe("contest status time sync & statement visibility", () => {
     assert.equal(areIcpcStatementsOpen("archived", start, end, before), true);
   });
 });
+
+describe("per-problem judging mode resolution & summary", () => {
+  it("inherits contest default when problem override is null/undefined and honors explicit overrides", () => {
+    assert.equal(resolveProblemJudgingMode("auto", null), "auto");
+    assert.equal(resolveProblemJudgingMode("auto", undefined), "auto");
+    assert.equal(resolveProblemJudgingMode("auto", "auto_manual"), "auto_manual");
+    assert.equal(resolveProblemJudgingMode("auto_manual", null), "auto_manual");
+    assert.equal(resolveProblemJudgingMode("auto_manual", "auto"), "auto");
+    assert.equal(resolveProblemJudgingMode("auto_manual", "auto_manual"), "auto_manual");
+  });
+
+  it("summarizes all-auto, all-manual, mixed, and empty problem lists accurately", () => {
+    assert.deepEqual(summarizeContestJudgingModes("auto", []), {
+      autoCount: 0,
+      manualCount: 0,
+      hasAuto: true,
+      hasManual: false,
+      isMixed: false,
+      allAuto: true,
+      allManual: false,
+    });
+    assert.deepEqual(summarizeContestJudgingModes("auto_manual", []), {
+      autoCount: 0,
+      manualCount: 0,
+      hasAuto: false,
+      hasManual: true,
+      isMixed: false,
+      allAuto: false,
+      allManual: true,
+    });
+    assert.deepEqual(
+      summarizeContestJudgingModes("auto", [
+        { judgingMode: null },
+        { judgingMode: "auto" },
+        { judgingMode: "auto_manual" },
+      ]),
+      {
+        autoCount: 2,
+        manualCount: 1,
+        hasAuto: true,
+        hasManual: true,
+        isMixed: true,
+        allAuto: false,
+        allManual: false,
+      },
+    );
+    assert.deepEqual(
+      summarizeContestJudgingModes("auto", [{ judgingMode: "auto_manual" }]),
+      {
+        autoCount: 0,
+        manualCount: 1,
+        hasAuto: false,
+        hasManual: true,
+        isMixed: false,
+        allAuto: false,
+        allManual: true,
+      },
+    );
+    assert.equal(hasAnyManualJudgingProblem("auto", []), false);
+    assert.equal(hasAnyManualJudgingProblem("auto_manual", []), true);
+    assert.equal(hasAnyManualJudgingProblem("auto", [{ judgingMode: null }, { judgingMode: "auto" }]), false);
+    assert.equal(hasAnyManualJudgingProblem("auto", [{ judgingMode: null }, { judgingMode: "auto_manual" }]), true);
+    assert.equal(hasAnyManualJudgingProblem("auto_manual", [{ judgingMode: "auto" }]), false);
+  });
+
+  it("resolves mixed-mode verdicts independently per problem", () => {
+    const autoProbMode = resolveProblemJudgingMode("auto", null);
+    const manualProbMode = resolveProblemJudgingMode("auto", "auto_manual");
+    assert.equal(resolveEffectiveVerdict(autoProbMode, "AC", null), "AC");
+    assert.equal(resolveEffectiveVerdict(manualProbMode, "AC", null), "AWAITING_REVIEW");
+    assert.equal(resolveEffectiveVerdict(manualProbMode, "AC", "WA"), "WA");
+  });
+});
+

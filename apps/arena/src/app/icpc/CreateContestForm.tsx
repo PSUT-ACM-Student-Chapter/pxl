@@ -121,11 +121,22 @@ export function CreateContestForm({
         </div>
 
         <div className="space-y-1">
-          <label className="block font-term text-sm uppercase text-ink/75">Judging Mode</label>
-          <select name="judgingMode" defaultValue="auto" className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base">
+          <label htmlFor="create-judging-mode" className="block font-term text-sm uppercase text-ink/75">
+            Default Judging Mode
+          </label>
+          <select
+            id="create-judging-mode"
+            name="judgingMode"
+            defaultValue="auto"
+            aria-describedby="create-judging-mode-hint"
+            className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+          >
             <option value="auto">Autojudge (Instant DOMjudge Verdicts)</option>
             <option value="auto_manual">Autojudge + Manual Verdict (Hybrid Review)</option>
           </select>
+          <p id="create-judging-mode-hint" className="font-term text-xs text-ink/70">
+            You can mix Auto and Manual per problem anytime in Admin Studio.
+          </p>
         </div>
 
         <div className="space-y-1 sm:col-span-2">

@@ -30,7 +30,12 @@ import {
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
 import { approveJudgeRequest, denyJudgeRequest } from "@/lib/icpc-judge-invite";
 import { extractTestcaseByOrdinal, type ExtractedTestcasePreview } from "@/lib/icpc-package";
-import { MANUAL_VERDICTS, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import {
+  hasAnyManualJudgingProblem,
+  MANUAL_VERDICTS,
+  resolveProblemJudgingMode,
+  type IcpcManualVerdict,
+} from "@/lib/icpc-rules";
 import type { Language } from "@/lib/ide";
 import { syncIcpcContestRestrictions } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
@@ -574,13 +579,6 @@ export async function submitManualVerdictAction(
   if (!contest) return { ok: false, error: "Contest not found." };
   const actor = await resolveIcpcJudgeActor(contest.id);
   if (!actor) return { ok: false, error: "You need icpc.judge permission." };
-  if (contest.judgingMode !== "auto_manual") {
-    return {
-      ok: false,
-      error: "Manual judge verdicts are only active in Hybrid (Auto + Manual Review) judging mode.",
-    };
-  }
-
   const cleanSubId = payload.submissionId.trim();
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(cleanSubId)) {
     return { ok: false, error: "Invalid submission ID." };
@@ -591,11 +589,36 @@ export async function submitManualVerdictAction(
     return { ok: false, error: `Invalid verdict. Choose one of: ${MANUAL_VERDICTS.join(", ")}.` };
   }
 
-  // Verify the submission belongs to this contest in DOMjudge when connected.
+  const contestProblems = await db
+    .select({
+      domjudgeProblemId: icpcProblems.domjudgeProblemId,
+      letter: icpcProblems.letter,
+      judgingMode: icpcProblems.judgingMode,
+    })
+    .from(icpcProblems)
+    .where(eq(icpcProblems.contestId, contest.id));
+
+  if (!hasAnyManualJudgingProblem(contest.judgingMode, contestProblems)) {
+    return {
+      ok: false,
+      error: "Manual judge verdicts are only active for problems set to Manual Review.",
+    };
+  }
+
+  // Verify the submission belongs to this contest in DOMjudge when connected, and that its problem uses manual review.
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId) {
     try {
-      await dj.getSubmission(contest.domjudgeContestId, cleanSubId);
+      const subMeta = await dj.getSubmission(contest.domjudgeContestId, cleanSubId);
+      const prob = contestProblems.find((p) => p.domjudgeProblemId === subMeta.problem_id);
+      if (resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode) !== "auto_manual") {
+        return {
+          ok: false,
+          error: prob
+            ? `Problem ${prob.letter} is set to Autojudge — switch it to Manual Review in Admin Studio to publish manual verdicts.`
+            : "Manual judge verdicts are only active for problems set to Manual Review.",
+        };
+      }
     } catch (err) {
       if (err instanceof RangeError || (err instanceof DomjudgeApiError && err.status === 400)) {
         return { ok: false, error: "Invalid submission ID." };

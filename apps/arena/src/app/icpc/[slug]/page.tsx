@@ -15,6 +15,7 @@ import {
 } from "@/lib/icpc";
 import { getEffectiveContestState, computeCachedContestScoreboard } from "@/lib/icpc-control-plane";
 import type { ProblemSolveStats } from "@/lib/icpc-hub-problems";
+import { resolveProblemJudgingMode } from "@/lib/icpc-rules";
 import { vapidPublicKey } from "@/lib/web-push";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
@@ -86,6 +87,7 @@ export default async function IcpcContestHubPage({
           balloonLabel: icpcProblems.balloonLabel,
           timeLimitMs: icpcProblems.timeLimitMs,
           memoryLimitMb: icpcProblems.memoryLimitMb,
+          judgingMode: icpcProblems.judgingMode,
           samples: icpcProblems.samples,
           statementPath: icpcProblems.statementPath,
           statementVersion: icpcProblems.statementVersion,
@@ -273,6 +275,7 @@ export default async function IcpcContestHubPage({
               balloonLabel: p.balloonLabel,
               timeLimitMs: p.timeLimitMs,
               memoryLimitMb: p.memoryLimitMb,
+              judgingMode: resolveProblemJudgingMode(contest.judgingMode, p.judgingMode),
               sampleCount: p.samples.length,
               samples: p.samples,
               hasStatementPdf: Boolean(p.statementPath),
