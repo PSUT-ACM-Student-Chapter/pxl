@@ -7,13 +7,14 @@ import { db, icpcBalloons, icpcContests, icpcProblems, icpcSubmissionReviews, ic
 import type { IcpcAnnouncement } from "@/db/schema";
 import {
   getIcpcContestBySlug,
+  getIcpcContestProblemsCached,
   invalidateIcpcCache,
+  readProblemTestcaseByOrdinal,
   readProblemTestcasePreviews,
-  readProblemZip,
   UUID_RE,
 } from "@/lib/icpc";
 import { invalidateBalloonQueueCache, syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
-import { describeDomjudgeConfigError, DomjudgeApiError, getDomjudgeClient, isCurrentJudgement } from "@/lib/icpc-client";
+import { describeDomjudgeConfigError, DomjudgeApiError, getDomjudgeClient } from "@/lib/icpc-client";
 import {
   invalidateContestDomjudgeCaches,
   invalidateContestScoreboardCache,
@@ -30,13 +31,19 @@ import {
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
 import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import { approveJudgeRequest, denyJudgeRequest } from "@/lib/icpc-judge-invite";
-import { extractTestcaseByOrdinal, type ExtractedTestcasePreview } from "@/lib/icpc-package";
+import type { ExtractedTestcasePreview } from "@/lib/icpc-package";
 import {
   hasAnyManualJudgingProblem,
   MANUAL_VERDICTS,
   resolveProblemJudgingMode,
   type IcpcManualVerdict,
 } from "@/lib/icpc-rules";
+import { getGlobalTtlCache } from "@/lib/icpc-runtime-cache";
+import {
+  getCachedDomjudgeSubmissionJudgementAndRuns,
+  getCachedDomjudgeSubmissionMeta,
+  getCachedDomjudgeSubmissionSource,
+} from "@/lib/icpc-submissions";
 import type { Language } from "@/lib/ide";
 import { syncIcpcContestRestrictions } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
@@ -235,6 +242,7 @@ export type TestcaseRunOutput = {
 export type SubmissionInspection = {
   submissionId: string;
   problemId: string | null;
+  problemStatementVersion: number | null;
   language: string | null;
   files: Array<{ id: string; filename: string; source: string }>;
   judgement: {
@@ -252,6 +260,8 @@ export type SubmissionInspection = {
   }>;
   /** Testcases from the problem package (single source of truth for testcase I/O previews). */
   packageTestcases: ExtractedTestcasePreview[];
+  /** True when the browser already holds the current problem's testcases in RAM so payload was omitted. */
+  testcasesCached?: boolean;
   firstFailingOrdinal: number | null;
   initialRunOutput: TestcaseRunOutput | null;
   manualReview: {
@@ -262,6 +272,12 @@ export type SubmissionInspection = {
   } | null;
   auditHistory: IcpcAuditEntry[];
 };
+
+const JUDGE_SANDBOX_RUN_TTL_MS = 10 * 60_000;
+type CachedSandboxOutcome =
+  | { status: "ok"; data: TestcaseRunOutput }
+  | { status: "error"; error: string };
+const judgeSandboxRunCache = getGlobalTtlCache<CachedSandboxOutcome>("icpc:judge-sandbox-run", 64);
 
 function mapDomjudgeLanguageToSandbox(lang: string | null | undefined): Language | null {
   if (!lang) return null;
@@ -325,6 +341,7 @@ async function runCodeOnTestcase(
 export async function inspectSubmissionAction(
   slug: string,
   submissionId: string,
+  opts?: { cachedTestcasesVersionKey?: string | null },
 ): Promise<{ ok: true; data: SubmissionInspection } | { ok: false; error: string }> {
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
@@ -337,15 +354,17 @@ export async function inspectSubmissionAction(
   }
 
   const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) {
+  const djContestId = contest.domjudgeContestId?.trim() || null;
+  if (!dj || !djContestId) {
     return { ok: false, error: "DOMjudge is not connected." };
   }
 
   try {
-    const [rawFiles, judgements, subMeta, reviewRows] = await Promise.all([
-      dj.getSubmissionSourceCode(contest.domjudgeContestId, cleanSubId),
-      dj.listJudgementsForSubmission(contest.domjudgeContestId, cleanSubId),
-      dj.getSubmission(contest.domjudgeContestId, cleanSubId).catch(() => null),
+    const [rawFiles, judgAndRuns, subMeta, contestProblems, reviewRows, auditHistory] = await Promise.all([
+      getCachedDomjudgeSubmissionSource(dj, contest.id, djContestId, cleanSubId),
+      getCachedDomjudgeSubmissionJudgementAndRuns(dj, contest.id, djContestId, cleanSubId),
+      getCachedDomjudgeSubmissionMeta(dj, contest.id, djContestId, cleanSubId).catch(() => null),
+      getIcpcContestProblemsCached(contest.id),
       db
         .select({
           verdict: icpcSubmissionReviews.verdict,
@@ -362,6 +381,7 @@ export async function inspectSubmissionAction(
           ),
         )
         .limit(1),
+      listSubmissionAuditHistory(contest.id, cleanSubId).catch(() => []),
     ]);
 
     const MAX_INSPECT_SOURCE_CHARS = 128 * 1024;
@@ -374,59 +394,57 @@ export async function inspectSubmissionAction(
           : f.source,
     }));
 
-    const validJudgements = judgements
-      .filter((j) => isCurrentJudgement(j))
-      .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
-    const latest = validJudgements[0] ?? judgements[0] ?? null;
+    const latest = judgAndRuns.latest;
+    const runs: SubmissionInspection["runs"] = judgAndRuns.runs.map((r) => ({
+      id: r.id,
+      ordinal: r.ordinal,
+      verdict: r.verdict,
+      runTimeMs: r.runTimeMs,
+    }));
 
     // Resolve local problem & cached CDP testcase previews (singleflight byte-LRU) so concurrent
     // judge inspections don't block the Node event loop inflating package.zip on every click.
+    // If the judge's browser already holds the matching problemId:vN testcases in RAM, omit them!
     let problemId: string | null = null;
+    let problemStatementVersion: number | null = null;
     let packageTestcases: ExtractedTestcasePreview[] = [];
+    let testcasesCached = false;
     if (subMeta?.problem_id) {
-      const [prob] = await db
-        .select({ id: icpcProblems.id, statementVersion: icpcProblems.statementVersion })
-        .from(icpcProblems)
-        .where(and(eq(icpcProblems.contestId, contest.id), eq(icpcProblems.domjudgeProblemId, subMeta.problem_id)))
-        .limit(1);
+      const prob = contestProblems.find((p) => p.domjudgeProblemId === subMeta.problem_id) ?? null;
       if (prob) {
         problemId = prob.id;
-        packageTestcases = await readProblemTestcasePreviews(contest.id, prob.id, {
-          maxPreviewChars: 12_000,
-          versionKey: prob.statementVersion,
-        });
+        problemStatementVersion = prob.statementVersion;
+        const expectedVersionKey = `${prob.id}:v${prob.statementVersion}`;
+        if (opts?.cachedTestcasesVersionKey && opts.cachedTestcasesVersionKey === expectedVersionKey) {
+          testcasesCached = true;
+        } else {
+          packageTestcases = await readProblemTestcasePreviews(contest.id, prob.id, {
+            maxPreviewChars: 12_000,
+            versionKey: prob.statementVersion,
+          });
+        }
       }
-    }
-    let runs: SubmissionInspection["runs"] = [];
-    if (latest) {
-      const rawRuns = await dj.listRunsForJudgement(contest.domjudgeContestId, latest.id).catch(() => []);
-      runs = rawRuns
-        .filter((r) => r.judgement_id === latest.id)
-        .sort((a, b) => a.ordinal - b.ordinal)
-        .map((r) => ({
-          id: r.id,
-          ordinal: r.ordinal,
-          verdict: r.judgement_type_id ?? "PENDING",
-          runTimeMs: r.run_time != null ? Math.round(r.run_time * 1000) : null,
-        }));
     }
 
     const firstFailingRun = runs.find((r) => r.verdict !== "AC" && r.verdict !== "PENDING");
     const firstFailingOrdinal =
-      firstFailingRun?.ordinal ?? (latest?.judgement_type_id === "CE" ? (packageTestcases[0]?.ordinal ?? null) : null);
+      firstFailingRun?.ordinal ??
+      (latest?.judgement_type_id === "CE"
+        ? (packageTestcases[0]?.ordinal ?? (testcasesCached ? 1 : null))
+        : null);
 
     // Return immediately so source code, DOMjudge runs, and testcase I/O render without waiting
-    // on Piston; JudgeConsoleClient auto-triggers `runSubmissionOnTestcaseAction` asynchronously.
+    // on Piston; JudgeConsoleClient auto-triggers `runSubmissionOnTestcaseAction` only when needed.
     const initialRunOutput: TestcaseRunOutput | null = null;
 
     const rev = reviewRows[0] ?? null;
-    const auditHistory = await listSubmissionAuditHistory(contest.id, cleanSubId).catch(() => []);
 
     return {
       ok: true,
       data: {
         submissionId: cleanSubId,
         problemId,
+        problemStatementVersion,
         language: subMeta?.language_id ?? null,
         files,
         judgement: latest
@@ -440,6 +458,7 @@ export async function inspectSubmissionAction(
           : null,
         runs,
         packageTestcases,
+        testcasesCached,
         firstFailingOrdinal,
         initialRunOutput,
         manualReview: rev
@@ -486,7 +505,7 @@ export async function fetchSubmissionSourceForDiffAction(
   }
 
   try {
-    const rawFiles = await dj.getSubmissionSourceCode(djContestId, cleanSubId);
+    const rawFiles = await getCachedDomjudgeSubmissionSource(dj, contest.id, djContestId, cleanSubId);
     const MAX_DIFF_CHARS = 128 * 1024;
     return {
       ok: true,
@@ -510,6 +529,7 @@ export async function runSubmissionOnTestcaseAction(
   slug: string,
   submissionId: string,
   ordinal: number,
+  opts?: { force?: boolean },
 ): Promise<{ ok: true; data: TestcaseRunOutput } | { ok: false; error: string }> {
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
@@ -522,14 +542,16 @@ export async function runSubmissionOnTestcaseAction(
   }
 
   const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) {
+  const djContestId = contest.domjudgeContestId?.trim() || null;
+  if (!dj || !djContestId) {
     return { ok: false, error: "DOMjudge is not connected." };
   }
 
   try {
-    const [rawFiles, subMeta] = await Promise.all([
-      dj.getSubmissionSourceCode(contest.domjudgeContestId, cleanSubId),
-      dj.getSubmission(contest.domjudgeContestId, cleanSubId),
+    const [rawFiles, subMeta, contestProblems] = await Promise.all([
+      getCachedDomjudgeSubmissionSource(dj, contest.id, djContestId, cleanSubId),
+      getCachedDomjudgeSubmissionMeta(dj, contest.id, djContestId, cleanSubId),
+      getIcpcContestProblemsCached(contest.id),
     ]);
 
     const sandboxLang = mapDomjudgeLanguageToSandbox(subMeta.language_id);
@@ -539,21 +561,39 @@ export async function runSubmissionOnTestcaseAction(
     const source = rawFiles[0]?.source;
     if (!source) return { ok: false, error: "No source code found for this submission." };
 
-    const [prob] = await db
-      .select({ id: icpcProblems.id })
-      .from(icpcProblems)
-      .where(and(eq(icpcProblems.contestId, contest.id), eq(icpcProblems.domjudgeProblemId, subMeta.problem_id)))
-      .limit(1);
+    const prob = contestProblems.find((p) => p.domjudgeProblemId === subMeta.problem_id) ?? null;
     if (!prob) return { ok: false, error: "Problem package not linked in Arena." };
 
-    const zip = await readProblemZip(contest.id, prob.id);
-    if (!zip) return { ok: false, error: "Problem package ZIP is not cached on disk." };
+    const runCacheKey = `${djContestId}:${contest.id}:${cleanSubId}:${prob.id}:v${prob.statementVersion}:o${ordinal}`;
+    if (opts?.force) {
+      judgeSandboxRunCache.delete(runCacheKey);
+    }
 
-    const tc = extractTestcaseByOrdinal(zip, ordinal, 256 * 1024);
-    if (!tc) return { ok: false, error: `Testcase #${ordinal} not found in problem package.` };
+    const executeFresh = async (): Promise<CachedSandboxOutcome> => {
+      const tc = await readProblemTestcaseByOrdinal(contest.id, prob.id, ordinal, {
+        maxBytes: 256 * 1024,
+        versionKey: prob.statementVersion,
+      });
+      if (tc.status === "missing_zip") {
+        return { status: "error", error: "Problem package ZIP is not cached on disk." };
+      }
+      if (tc.status === "missing_testcase") {
+        return { status: "error", error: `Testcase #${ordinal} not found in problem package.` };
+      }
+      const data = await runCodeOnTestcase(sandboxLang, source, ordinal, tc.input, tc.expectedOutput);
+      return { status: "ok", data };
+    };
 
-    const output = await runCodeOnTestcase(sandboxLang, source, ordinal, tc.input, tc.expectedOutput);
-    return { ok: true, data: output };
+    const outcome = await judgeSandboxRunCache.getOrLoad(
+      runCacheKey,
+      JUDGE_SANDBOX_RUN_TTL_MS,
+      executeFresh,
+      (val) => val.status === "ok" && val.data.ok,
+    );
+    if (outcome.status === "error") {
+      return { ok: false, error: outcome.error };
+    }
+    return { ok: true, data: outcome.data };
   } catch (err) {
     if (err instanceof DomjudgeApiError && err.status === 404) {
       return { ok: false, error: "Submission not found in DOMjudge." };

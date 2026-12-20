@@ -31,8 +31,15 @@ import {
   judgeVerdictBadgeClass,
   manualVerdictButtonClass,
 } from "@/lib/icpc-judge-alerts";
+import {
+  createMemoryLru,
+  pickNextAutoAdvanceKey,
+  shouldAutoRunJudgeSandbox,
+  type MemoryLru,
+} from "@/lib/icpc-judge-cache";
 import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { ProblemHealthRow } from "@/lib/icpc-ops-alerts";
+import type { ExtractedTestcasePreview } from "@/lib/icpc-package";
 import {
   MANUAL_VERDICTS,
   summarizeContestJudgingModes,
@@ -60,6 +67,9 @@ const LIVE_POLL_FALLBACK_MS = 5_000;
 const LIVE_POLL_SSE_RECONCILE_MS = 15_000;
 const LIVE_POLL_JUDGING_MS = 2_500;
 const JUDGE_SOUND_KEY = "pxl:icpc:judge-sound";
+const JUDGE_AUTO_ADVANCE_KEY = "pxl:icpc:judge-auto-advance";
+const INSPECTION_PREFETCH_TTL_MS = 30_000;
+const SANDBOX_AUTO_RUN_DEBOUNCE_MS = 350;
 const MAX_CUSTOM_TEMPLATES = 12;
 
 const QUICK_REPLIES = [
@@ -71,6 +81,11 @@ const QUICK_REPLIES = [
 ] as const;
 
 type CachedSourceFiles = Array<{ id: string; filename: string; source: string }>;
+type CachedInspectionEntry = {
+  data: SubmissionInspection;
+  storedAtMs: number;
+  stateSig: string;
+};
 
 function SubmissionDiffPanel({
   contestSlug,
@@ -394,7 +409,13 @@ export function JudgeConsoleClient({
   pushPublicKey: string | null;
   initialServerNowMs: number;
   initialDomjudgeError: string | null;
-  problems: Array<{ id: string; letter: string; title: string; judgingMode: IcpcJudgingMode }>;
+  problems: Array<{
+    id: string;
+    letter: string;
+    title: string;
+    judgingMode: IcpcJudgingMode;
+    statementVersion?: number;
+  }>;
   teams: JudgeTeamOption[];
   initialThreads: JudgeClarThread[];
   initialSubmissions: JudgeSubRow[];
@@ -408,6 +429,10 @@ export function JudgeConsoleClient({
 
   // Live synced state
   const [liveProblems, setLiveProblems] = useState(problems);
+  const liveProblemsRef = useRef(liveProblems);
+  useEffect(() => {
+    liveProblemsRef.current = liveProblems;
+  }, [liveProblems]);
   const [threads, setThreads] = useState<JudgeClarThread[]>(initialThreads);
   const [submissions, setSubmissions] = useState<JudgeSubRow[]>(initialSubmissions);
   const judgingSummary = useMemo(
@@ -453,10 +478,24 @@ export function JudgeConsoleClient({
   const [lastSyncedAtMs, setLastSyncedAtMs] = useState(initialServerNowMs);
   const [syncing, setSyncing] = useState(false);
 
+  // RAM-only browser caches (never persisted to localStorage/IndexedDB so shared lab PCs never retain secret testcases)
+  const [testcaseLru] = useState<MemoryLru<ExtractedTestcasePreview[]>>(() => createMemoryLru(16));
+  const [inspectionLru] = useState<MemoryLru<CachedInspectionEntry>>(() => createMemoryLru(16));
+  const prefetchInFlightRef = useRef<
+    Map<string, { sig: string; promise: Promise<SubmissionInspection | null> }>
+  >(new Map());
+  const cacheEpochRef = useRef(0);
+  const sandboxAutoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nextPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastLiveEtagRef = useRef<string | null>(null);
+
   // Queue & selection state
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("action");
   const [problemFilter, setProblemFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [autoAdvance, setAutoAdvance] = useState(true);
+  const autoAdvanceRef = useRef(true);
   const [customTemplates, setCustomTemplates] = useState<string[]>([]);
   const [sourceCache, setSourceCache] = useState<Record<string, CachedSourceFiles>>({});
   const [selectedKey, setSelectedKey] = useState<string | null>(() => {
@@ -487,7 +526,7 @@ export function JudgeConsoleClient({
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [selectedOrdinal, setSelectedOrdinal] = useState<number | null>(null);
   const [runOutputs, setRunOutputs] = useState<Record<number, TestcaseRunOutput>>({});
-  const [runningOrdinal, setRunningOrdinal] = useState<number | null>(null);
+  const [runningOrdinals, setRunningOrdinals] = useState<Set<number>>(() => new Set());
   const [stagedVerdict, setStagedVerdict] = useState<IcpcManualVerdict | null>(null);
   const [verdictNote, setVerdictNote] = useState("");
   const [savingVerdict, setSavingVerdict] = useState(false);
@@ -532,7 +571,57 @@ export function JudgeConsoleClient({
 
   const templatesStorageKey = `pxl:icpc:judge-templates:${contest.slug}`;
 
-  // Load sound preference and saved custom quick-reply templates once per contest
+  const clearSensitiveRefs = useCallback(() => {
+    cacheEpochRef.current += 1;
+    inspectSeqRef.current += 1;
+    testcaseLru.clear();
+    inspectionLru.clear();
+    prefetchInFlightRef.current.clear();
+    lastLiveEtagRef.current = null;
+    if (sandboxAutoTimerRef.current) {
+      clearTimeout(sandboxAutoTimerRef.current);
+      sandboxAutoTimerRef.current = null;
+    }
+    if (nextPrefetchTimerRef.current) {
+      clearTimeout(nextPrefetchTimerRef.current);
+      nextPrefetchTimerRef.current = null;
+    }
+    if (hoverPrefetchTimerRef.current) {
+      clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
+  }, [testcaseLru, inspectionLru]);
+
+  const wipeSensitiveMemoryCaches = useCallback(() => {
+    clearSensitiveRefs();
+    setSourceCache({});
+    setInspection(null);
+    setRunOutputs({});
+    setRunningOrdinals(new Set());
+  }, [clearSensitiveRefs]);
+
+  // Wipe RAM-only testcase & inspection caches on contest switch or unmount
+  useEffect(() => {
+    lastLiveEtagRef.current = null;
+    return () => {
+      clearSensitiveRefs();
+    };
+  }, [contest.slug, clearSensitiveRefs]);
+
+  const toggleAutoAdvance = useCallback(() => {
+    setAutoAdvance((prev) => {
+      const next = !prev;
+      autoAdvanceRef.current = next;
+      try {
+        localStorage.setItem(JUDGE_AUTO_ADVANCE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // Load sound/auto-advance preferences and saved custom quick-reply templates once per contest
   useEffect(() => {
     const t = setTimeout(() => {
       try {
@@ -540,6 +629,11 @@ export function JudgeConsoleClient({
         if (stored === "0") {
           soundEnabledRef.current = false;
           setSoundEnabled(false);
+        }
+        const storedAuto = localStorage.getItem(JUDGE_AUTO_ADVANCE_KEY);
+        if (storedAuto === "0") {
+          autoAdvanceRef.current = false;
+          setAutoAdvance(false);
         }
         const rawTpls = localStorage.getItem(templatesStorageKey);
         if (rawTpls) {
@@ -760,23 +854,47 @@ export function JudgeConsoleClient({
     setSyncing(true);
     try {
       const activeSubParam = encodeURIComponent(activeSubIdRef.current ?? "");
+      const headers: HeadersInit | undefined = lastLiveEtagRef.current
+        ? { "If-None-Match": lastLiveEtagRef.current }
+        : undefined;
       const res = await fetch(
         `/api/icpc/${encodeURIComponent(contest.slug)}/judge/live?activeSub=${activeSubParam}`,
-        { cache: "no-store" },
+        { cache: "no-store", headers },
       );
-      if (res.status === 401 && isLabJudgePass) {
-        setLabSessionRevoked(true);
+      if (res.status === 401) {
+        wipeSensitiveMemoryCaches();
+        if (isLabJudgePass) {
+          setLabSessionRevoked(true);
+        }
         setPollError(true);
+        return;
+      }
+      if (res.status === 304) {
+        const nextTag = res.headers.get("etag");
+        if (nextTag) lastLiveEtagRef.current = nextTag;
+        const headerNow = Number(res.headers.get("x-server-now"));
+        const now = Number.isFinite(headerNow) && headerNow > 0 ? headerNow : Date.now();
+        setPollError(false);
+        setServerNowMs(now);
+        setLastSyncedAtMs(now);
         return;
       }
       if (!res.ok) {
         setPollError(true);
         return;
       }
+      const nextTag = res.headers.get("etag");
+      if (nextTag) lastLiveEtagRef.current = nextTag;
       const d = (await res.json()) as {
         ok?: boolean;
         serverNowMs?: number;
-        problems?: Array<{ id: string; letter: string; title: string; judgingMode: IcpcJudgingMode }>;
+        problems?: Array<{
+          id: string;
+          letter: string;
+          title: string;
+          judgingMode: IcpcJudgingMode;
+          statementVersion?: number;
+        }>;
         threads?: JudgeClarThread[];
         submissions?: JudgeSubRow[];
         submissionHandlers?: SubmissionHandlersMap;
@@ -979,7 +1097,15 @@ export function JudgeConsoleClient({
         void fetchLiveRef.current();
       }
     }
-  }, [contest.slug, contest.title, isHybrid, isLabJudgePass, canApproveLive, canDelegateLive]);
+  }, [
+    contest.slug,
+    contest.title,
+    isHybrid,
+    isLabJudgePass,
+    canApproveLive,
+    canDelegateLive,
+    wipeSensitiveMemoryCaches,
+  ]);
 
   useEffect(() => {
     fetchLiveRef.current = fetchLive;
@@ -1099,14 +1225,19 @@ export function JudgeConsoleClient({
     };
   }, [contest.slug]);
 
-  // Run Piston sandbox preview on a testcase
+  // Run Piston sandbox preview on a testcase (supports force re-run bypassing server cache)
   const runOnTestcase = useCallback(
-    async (submissionId: string, ordinal: number, expectedSeq?: number) => {
+    async (submissionId: string, ordinal: number, expectedSeq?: number, opts?: { force?: boolean }) => {
       const seq = expectedSeq ?? inspectSeqRef.current;
-      setRunningOrdinal(ordinal);
+      const epoch = cacheEpochRef.current;
+      setRunningOrdinals((prev) => {
+        const next = new Set(prev);
+        next.add(ordinal);
+        return next;
+      });
       try {
-        const res = await runSubmissionOnTestcaseAction(contest.slug, submissionId, ordinal);
-        if (seq !== inspectSeqRef.current) return;
+        const res = await runSubmissionOnTestcaseAction(contest.slug, submissionId, ordinal, opts);
+        if (seq !== inspectSeqRef.current || epoch !== cacheEpochRef.current) return;
         if (res.ok) {
           setRunOutputs((prev) => ({ ...prev, [ordinal]: res.data }));
         } else {
@@ -1126,58 +1257,265 @@ export function JudgeConsoleClient({
           }));
         }
       } finally {
-        if (seq === inspectSeqRef.current) setRunningOrdinal(null);
+        if (seq === inspectSeqRef.current && epoch === cacheEpochRef.current) {
+          setRunningOrdinals((prev) => {
+            if (!prev.has(ordinal)) return prev;
+            const next = new Set(prev);
+            next.delete(ordinal);
+            return next;
+          });
+        }
       }
     },
     [contest.slug],
   );
 
+  const subStateSig = useCallback((sub: JudgeSubRow) => {
+    const prob = liveProblemsRef.current.find(
+      (p) => (sub.problemId && p.id === sub.problemId) || p.letter === sub.problemLetter,
+    );
+    return `${sub.verdict}|${sub.autoVerdict}|${sub.manualVerdict ?? ""}|${sub.manualNote ?? ""}|v${prob?.statementVersion ?? ""}`;
+  }, []);
+
+  const isCacheableSubmission = useCallback(
+    (sub: JudgeSubRow) => sub.verdict !== "PENDING" && sub.verdict !== "JUDGING",
+    [],
+  );
+
+  const resolveCachedTestcases = useCallback(
+    (sub: JudgeSubRow): { versionKey: string | null; fallback: ExtractedTestcasePreview[] | null } => {
+      const prob = liveProblemsRef.current.find(
+        (p) => (sub.problemId && p.id === sub.problemId) || p.letter === sub.problemLetter,
+      );
+      if (!prob || prob.statementVersion == null) return { versionKey: null, fallback: null };
+      const vKey = `${prob.id}:v${prob.statementVersion}`;
+      const hit = testcaseLru.get(vKey);
+      return hit ? { versionKey: vKey, fallback: hit } : { versionKey: null, fallback: null };
+    },
+    [testcaseLru],
+  );
+
+  const hydrateInspectionWithTestcases = useCallback(
+    (
+      raw: SubmissionInspection,
+      fallbackTestcases?: ExtractedTestcasePreview[] | null,
+    ): { data: SubmissionInspection; missingCachedTestcases: boolean } => {
+      if (raw.problemId && raw.problemStatementVersion != null) {
+        const vKey = `${raw.problemId}:v${raw.problemStatementVersion}`;
+        if (raw.testcasesCached) {
+          const cachedTcs = testcaseLru.get(vKey) ?? fallbackTestcases ?? null;
+          if (cachedTcs) {
+            testcaseLru.set(vKey, cachedTcs);
+            return {
+              data: { ...raw, packageTestcases: cachedTcs, testcasesCached: false },
+              missingCachedTestcases: false,
+            };
+          }
+          return { data: raw, missingCachedTestcases: true };
+        }
+        if (raw.packageTestcases.length > 0) {
+          testcaseLru.set(vKey, raw.packageTestcases);
+        }
+      }
+      return { data: raw, missingCachedTestcases: false };
+    },
+    [testcaseLru],
+  );
+
+  // Quiet, read-only background prefetch for upcoming/hovered submissions (never runs Piston)
+  const prefetchSubmission = useCallback(
+    async (sub: JudgeSubRow): Promise<SubmissionInspection | null> => {
+      if (!isCacheableSubmission(sub)) return null;
+      const sig = subStateSig(sub);
+      const cached = inspectionLru.get(sub.id);
+      if (cached && cached.stateSig === sig && Date.now() - cached.storedAtMs < INSPECTION_PREFETCH_TTL_MS) {
+        return cached.data;
+      }
+      const existing = prefetchInFlightRef.current.get(sub.id);
+      if (existing && existing.sig === sig) return existing.promise;
+
+      const epoch = cacheEpochRef.current;
+      const entry = {
+        sig,
+        promise: null as unknown as Promise<SubmissionInspection | null>,
+      };
+      const promise = (async (): Promise<SubmissionInspection | null> => {
+        try {
+          const { versionKey, fallback } = resolveCachedTestcases(sub);
+          const res = await inspectSubmissionAction(contest.slug, sub.id, {
+            cachedTestcasesVersionKey: versionKey,
+          });
+          if (epoch !== cacheEpochRef.current || !res.ok) return null;
+          const { data: hydrated, missingCachedTestcases } = hydrateInspectionWithTestcases(res.data, fallback);
+          if (missingCachedTestcases) return null;
+          inspectionLru.set(sub.id, {
+            data: hydrated,
+            storedAtMs: Date.now(),
+            stateSig: sig,
+          });
+          return hydrated;
+        } catch {
+          // Prefetch is strictly best-effort
+          return null;
+        } finally {
+          if (prefetchInFlightRef.current.get(sub.id) === entry) {
+            prefetchInFlightRef.current.delete(sub.id);
+          }
+        }
+      })();
+      entry.promise = promise;
+      prefetchInFlightRef.current.set(sub.id, entry);
+      return promise;
+    },
+    [
+      contest.slug,
+      hydrateInspectionWithTestcases,
+      inspectionLru,
+      isCacheableSubmission,
+      resolveCachedTestcases,
+      subStateSig,
+    ],
+  );
+
   // Load submission details whenever active submission changes
   const loadSubmissionInspection = useCallback(
-    async (sub: JudgeSubRow) => {
+    async (sub: JudgeSubRow, opts?: { bypassCache?: boolean }) => {
       const seq = ++inspectSeqRef.current;
+      const epoch = cacheEpochRef.current;
+      if (sandboxAutoTimerRef.current) {
+        clearTimeout(sandboxAutoTimerRef.current);
+        sandboxAutoTimerRef.current = null;
+      }
+
+      const scheduleAutoSandbox = (data: SubmissionInspection) => {
+        if (data.firstFailingOrdinal == null || !shouldAutoRunJudgeSandbox(sub)) return;
+        const ord = data.firstFailingOrdinal;
+        sandboxAutoTimerRef.current = setTimeout(() => {
+          sandboxAutoTimerRef.current = null;
+          if (seq === inspectSeqRef.current && epoch === cacheEpochRef.current) {
+            void runOnTestcase(data.submissionId, ord, seq);
+          }
+        }, SANDBOX_AUTO_RUN_DEBOUNCE_MS);
+      };
+
+      const applyInspection = (hydrated: SubmissionInspection) => {
+        setInspection(hydrated);
+        handleCacheSourceFiles(hydrated.submissionId, hydrated.files);
+        setStagedVerdict(hydrated.manualReview?.verdict ?? sub.manualVerdict ?? null);
+        setVerdictNote(hydrated.manualReview?.note ?? sub.manualNote ?? "");
+        const firstOrd = hydrated.firstFailingOrdinal ?? hydrated.packageTestcases[0]?.ordinal ?? null;
+        setSelectedOrdinal(firstOrd);
+        scheduleAutoSandbox(hydrated);
+      };
+
+      const sig = subStateSig(sub);
+      const canUseCache = !opts?.bypassCache && isCacheableSubmission(sub);
+      const cached = canUseCache ? inspectionLru.get(sub.id) : undefined;
+      if (cached && cached.stateSig === sig && Date.now() - cached.storedAtMs < INSPECTION_PREFETCH_TTL_MS) {
+        const { data: hydrated, missingCachedTestcases } = hydrateInspectionWithTestcases(cached.data);
+        if (!missingCachedTestcases) {
+          setInspectLoading(false);
+          setInspectError(null);
+          setVerdictConflict(null);
+          setRunOutputs({});
+          setRunningOrdinals(new Set());
+          setShowAuditHistory(false);
+          applyInspection(hydrated);
+          return;
+        }
+      }
+
       setInspectLoading(true);
       setInspectError(null);
       setVerdictConflict(null);
       setInspection(null);
       setRunOutputs({});
+      setRunningOrdinals(new Set());
       setSelectedOrdinal(null);
       setStagedVerdict(sub.manualVerdict ?? null);
       setVerdictNote(sub.manualNote ?? "");
       setShowAuditHistory(false);
 
       try {
-        const res = await inspectSubmissionAction(contest.slug, sub.id);
-        if (seq !== inspectSeqRef.current) return;
+        if (canUseCache) {
+          const inflightPrefetch = prefetchInFlightRef.current.get(sub.id);
+          if (inflightPrefetch && inflightPrefetch.sig === sig) {
+            const prefetched = await inflightPrefetch.promise;
+            if (seq !== inspectSeqRef.current || epoch !== cacheEpochRef.current) return;
+            if (prefetched) {
+              applyInspection(prefetched);
+              return;
+            }
+          }
+        }
+
+        const { versionKey, fallback } = opts?.bypassCache
+          ? { versionKey: null, fallback: null }
+          : resolveCachedTestcases(sub);
+        let res = await inspectSubmissionAction(contest.slug, sub.id, {
+          cachedTestcasesVersionKey: versionKey,
+        });
+        if (seq !== inspectSeqRef.current || epoch !== cacheEpochRef.current) return;
         if (!res.ok) {
           setInspectError(res.error);
           return;
         }
-        setInspection(res.data);
-        handleCacheSourceFiles(res.data.submissionId, res.data.files);
-        setStagedVerdict(res.data.manualReview?.verdict ?? null);
-        setVerdictNote(res.data.manualReview?.note ?? "");
-        const firstOrd = res.data.firstFailingOrdinal ?? res.data.packageTestcases[0]?.ordinal ?? null;
-        setSelectedOrdinal(firstOrd);
-        if (res.data.firstFailingOrdinal != null) {
-          void runOnTestcase(res.data.submissionId, res.data.firstFailingOrdinal, seq);
+
+        let { data: hydrated, missingCachedTestcases } = hydrateInspectionWithTestcases(res.data, fallback);
+        // If browser LRU evicted testcases while request was in flight, retry once without cache skip
+        if (missingCachedTestcases) {
+          res = await inspectSubmissionAction(contest.slug, sub.id, {
+            cachedTestcasesVersionKey: null,
+          });
+          if (seq !== inspectSeqRef.current || epoch !== cacheEpochRef.current) return;
+          if (!res.ok) {
+            setInspectError(res.error);
+            return;
+          }
+          ({ data: hydrated, missingCachedTestcases } = hydrateInspectionWithTestcases(res.data));
         }
+
+        if (isCacheableSubmission(sub) && !missingCachedTestcases) {
+          inspectionLru.set(sub.id, {
+            data: hydrated,
+            storedAtMs: Date.now(),
+            stateSig: sig,
+          });
+        }
+        applyInspection(hydrated);
       } catch (err) {
-        if (seq === inspectSeqRef.current) {
+        if (seq === inspectSeqRef.current && epoch === cacheEpochRef.current) {
           setInspectError(err instanceof Error ? err.message : "Could not load submission.");
         }
       } finally {
-        if (seq === inspectSeqRef.current) setInspectLoading(false);
+        if (seq === inspectSeqRef.current && epoch === cacheEpochRef.current) {
+          setInspectLoading(false);
+        }
       }
     },
-    [contest.slug, handleCacheSourceFiles, runOnTestcase],
+    [
+      contest.slug,
+      handleCacheSourceFiles,
+      hydrateInspectionWithTestcases,
+      inspectionLru,
+      isCacheableSubmission,
+      resolveCachedTestcases,
+      runOnTestcase,
+      subStateSig,
+    ],
   );
 
   const activeSubId = activeItem?.kind === "submission" ? activeItem.sub.id : null;
   const activeClarId = activeItem?.kind === "clarification" ? activeItem.thread.id : null;
 
   useEffect(() => {
-    if (!activeSubId) return;
+    if (!activeSubId) {
+      if (sandboxAutoTimerRef.current) {
+        clearTimeout(sandboxAutoTimerRef.current);
+        sandboxAutoTimerRef.current = null;
+      }
+      return;
+    }
     const sub = submissions.find((s) => s.id === activeSubId);
     if (!sub) return;
     const t = setTimeout(() => {
@@ -1308,13 +1646,42 @@ export function JudgeConsoleClient({
 
   const workspaceRef = useRef<HTMLElement | null>(null);
   const filteredQueueRef = useRef(filteredQueue);
-  const queueFilterRef = useRef(queueFilter);
   useEffect(() => {
     filteredQueueRef.current = filteredQueue;
-    queueFilterRef.current = queueFilter;
-  }, [filteredQueue, queueFilter]);
+  }, [filteredQueue]);
+
+  // Quietly prefetch the next submission in the visible queue (read-only, never runs Piston)
+  useEffect(() => {
+    if (!activeSubId) return;
+    if (nextPrefetchTimerRef.current) {
+      clearTimeout(nextPrefetchTimerRef.current);
+    }
+    nextPrefetchTimerRef.current = setTimeout(() => {
+      nextPrefetchTimerRef.current = null;
+      const q = filteredQueueRef.current;
+      const idx = q.findIndex((item) => item.key === `sub:${activeSubId}`);
+      if (idx < 0) return;
+      for (let i = idx + 1; i < Math.min(q.length, idx + 4); i++) {
+        const candidate = q[i];
+        if (candidate?.kind === "submission") {
+          void prefetchSubmission(candidate.sub);
+          break;
+        }
+      }
+    }, 300);
+    return () => {
+      if (nextPrefetchTimerRef.current) {
+        clearTimeout(nextPrefetchTimerRef.current);
+        nextPrefetchTimerRef.current = null;
+      }
+    };
+  }, [activeSubId, prefetchSubmission]);
 
   const selectQueueItem = useCallback((key: string) => {
+    if (hoverPrefetchTimerRef.current) {
+      clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
     setSelectedKey(key);
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
       requestAnimationFrame(() => {
@@ -1392,6 +1759,8 @@ export function JudgeConsoleClient({
         }
         return;
       }
+      inspectionLru.delete(sub.id);
+      prefetchInFlightRef.current.delete(sub.id);
       setShowOverrideModal(null);
       setInspection((prev) =>
         prev && prev.submissionId === sub.id
@@ -1416,10 +1785,12 @@ export function JudgeConsoleClient({
         ),
       );
       notify({ ok: true, message: res.message });
-      // Auto-advance to the next needing-action item if we're in the Action Queue
-      if (queueFilter === "action") {
-        const nextItem = filteredQueue.find((i) => i.key !== `sub:${sub.id}` && i.needsAction);
-        if (nextItem) setSelectedKey(nextItem.key);
+      if (autoAdvanceRef.current) {
+        const completedKey = `sub:${sub.id}`;
+        const nextKey = pickNextAutoAdvanceKey(filteredQueueRef.current, completedKey);
+        if (nextKey) {
+          setSelectedKey((cur) => (cur === completedKey ? nextKey : cur));
+        }
       }
     } finally {
       savingVerdictRef.current = false;
@@ -1494,11 +1865,11 @@ export function JudgeConsoleClient({
         setShowComposeModal(false);
         setPendingBroadcastConfirm(null);
         // Auto-advance to the next needing-action item only if the judge is still viewing the replied thread
-        if (payload.replyToId && queueFilterRef.current === "action") {
+        if (payload.replyToId && autoAdvanceRef.current) {
           const repliedKey = `clar:${payload.replyToId}`;
-          const nextItem = filteredQueueRef.current.find((i) => i.key !== repliedKey && i.needsAction);
-          if (nextItem) {
-            setSelectedKey((cur) => (cur === repliedKey ? nextItem.key : cur));
+          const nextKey = pickNextAutoAdvanceKey(filteredQueueRef.current, repliedKey);
+          if (nextKey) {
+            setSelectedKey((cur) => (cur === repliedKey ? nextKey : cur));
           }
         }
         void fetchLive();
@@ -1606,6 +1977,7 @@ export function JudgeConsoleClient({
         setEndingLabSession(false);
         return;
       }
+      wipeSensitiveMemoryCaches();
       router.push("/j");
       router.refresh();
     } catch {
@@ -2167,9 +2539,32 @@ export function JudgeConsoleClient({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter team, problem, #id… (J/K or Alt+↑/↓)"
+              placeholder="Filter team, problem, #id…"
               className="w-full border border-line/30 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
             />
+
+            <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-ink/70">
+              <button
+                type="button"
+                aria-pressed={autoAdvance}
+                onClick={toggleAutoAdvance}
+                title="Automatically jump to the next item needing action after saving a verdict or replying"
+                className={`inline-flex items-center gap-1.5 border px-2 py-0.5 font-bold transition-colors ${
+                  autoAdvance
+                    ? "border-emerald-600/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
+                    : "border-line/30 bg-surface text-ink/70 hover:border-line/60"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${
+                    autoAdvance ? "bg-emerald-500" : "bg-ink/35"
+                  }`}
+                />
+                <span>Auto-next: {autoAdvance ? "ON" : "OFF"}</span>
+              </button>
+              <span className="text-ink/55">J/K or Alt+↑/↓</span>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-line/15">
@@ -2199,6 +2594,22 @@ export function JudgeConsoleClient({
                       key={item.key}
                       type="button"
                       onClick={() => selectQueueItem(item.key)}
+                      onMouseEnter={() => {
+                        if (isSelected) return;
+                        if (hoverPrefetchTimerRef.current) clearTimeout(hoverPrefetchTimerRef.current);
+                        hoverPrefetchTimerRef.current = setTimeout(() => {
+                          hoverPrefetchTimerRef.current = null;
+                          if (activeSubIdRef.current !== s.id) {
+                            void prefetchSubmission(s);
+                          }
+                        }, 120);
+                      }}
+                      onMouseLeave={() => {
+                        if (hoverPrefetchTimerRef.current) {
+                          clearTimeout(hoverPrefetchTimerRef.current);
+                          hoverPrefetchTimerRef.current = null;
+                        }
+                      }}
                       className={`w-full px-3 py-2.5 text-left transition-colors ${
                         isSelected
                           ? "bg-acm/12 border-l-4 border-l-acm"
@@ -2380,7 +2791,7 @@ export function JudgeConsoleClient({
                     <button
                       type="button"
                       disabled={inspectLoading}
-                      onClick={() => void loadSubmissionInspection(sub)}
+                      onClick={() => void loadSubmissionInspection(sub, { bypassCache: true })}
                       className="btn btn-ghost text-xs"
                     >
                       {inspectLoading ? "Loading…" : "⟳ Reload"}
@@ -2444,7 +2855,7 @@ export function JudgeConsoleClient({
                         <span>⚠ Conflict: {verdictConflict}</span>
                         <button
                           type="button"
-                          onClick={() => void loadSubmissionInspection(sub)}
+                          onClick={() => void loadSubmissionInspection(sub, { bypassCache: true })}
                           className="border border-signal bg-signal px-2.5 py-1 font-bold text-white"
                         >
                           Reload Latest
@@ -2472,13 +2883,19 @@ export function JudgeConsoleClient({
                               {selectedOrdinal != null && (
                                 <button
                                   type="button"
-                                  disabled={runningOrdinal === selectedOrdinal}
-                                  onClick={() => void runOnTestcase(inspection.submissionId, selectedOrdinal)}
-                                  className="border border-line/40 bg-surface px-2.5 py-0.5 font-mono text-[11px] font-semibold hover:border-acm"
+                                  disabled={runningOrdinals.has(selectedOrdinal)}
+                                  onClick={() =>
+                                    void runOnTestcase(inspection.submissionId, selectedOrdinal, undefined, {
+                                      force: Boolean(activeOut),
+                                    })
+                                  }
+                                  className="border border-line/40 bg-surface px-2.5 py-0.5 font-mono text-[11px] font-semibold hover:border-acm disabled:opacity-50"
                                 >
-                                  {runningOrdinal === selectedOrdinal
+                                  {runningOrdinals.has(selectedOrdinal)
                                     ? `Running #${selectedOrdinal}…`
-                                    : `Run Sandbox Preview on #${selectedOrdinal}`}
+                                    : activeOut
+                                      ? `Re-run Sandbox on #${selectedOrdinal}`
+                                      : `▶ Run Sandbox on #${selectedOrdinal}`}
                                 </button>
                               )}
                             </div>
@@ -2491,12 +2908,8 @@ export function JudgeConsoleClient({
                                 <button
                                   key={item.ordinal}
                                   type="button"
-                                  onClick={() => {
-                                    setSelectedOrdinal(item.ordinal);
-                                    if (!runOutputs[item.ordinal]) {
-                                      void runOnTestcase(inspection.submissionId, item.ordinal);
-                                    }
-                                  }}
+                                  aria-pressed={selectedOrdinal === item.ordinal}
+                                  onClick={() => setSelectedOrdinal(item.ordinal)}
                                   className={`border px-2 py-0.5 font-mono text-[11px] font-bold transition-colors ${judgeVerdictBadgeClass(item.verdict)} ${
                                     selectedOrdinal === item.ordinal ? "ring-2 ring-acm" : "opacity-85 hover:opacity-100"
                                   }`}
@@ -2537,11 +2950,13 @@ export function JudgeConsoleClient({
                                       Sandbox Actual{activeOut?.runtimeMs != null ? ` (${activeOut.runtimeMs}ms)` : ""}
                                     </p>
                                     <pre className="mt-1 max-h-48 overflow-auto border border-line/20 bg-surface p-2 font-mono text-[11px] whitespace-pre-wrap">
-                                      {runningOrdinal === selectedOrdinal
+                                      {runningOrdinals.has(selectedOrdinal)
                                         ? "Running…"
-                                        : activeOut?.error
-                                          ? `Error: ${activeOut.error}`
-                                          : activeOut?.stdout || activeOut?.stderr || "(empty)"}
+                                        : !activeOut
+                                          ? `Not run yet — click “▶ Run Sandbox on #${selectedOrdinal}” above.`
+                                          : activeOut.error
+                                            ? `Error: ${activeOut.error}`
+                                            : activeOut.stdout || activeOut.stderr || "(empty)"}
                                     </pre>
                                   </div>
                                 </div>

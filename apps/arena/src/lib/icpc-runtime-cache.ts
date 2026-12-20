@@ -79,7 +79,12 @@ export class TtlSingleflightCache<T> {
     this.entries.set(key, { value, expiresAt: nowMs + ttlMs });
   }
 
-  async getOrLoad(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
+  async getOrLoad(
+    key: string,
+    ttlMs: number,
+    loader: () => Promise<T>,
+    shouldCache: (value: T) => boolean = () => true,
+  ): Promise<T> {
     if (ttlMs <= 0) return loader();
 
     const cached = this.get(key);
@@ -94,7 +99,7 @@ export class TtlSingleflightCache<T> {
     };
     const promise = loader()
       .then((value) => {
-        if (!token.invalidated) {
+        if (!token.invalidated && shouldCache(value)) {
           this.set(key, value, ttlMs);
         }
         return value;

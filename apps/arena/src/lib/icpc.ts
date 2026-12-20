@@ -38,8 +38,10 @@ import {
 import {
   extractAllTestcasesFromCdpZip,
   extractStatementFromZip,
+  extractTestcaseByOrdinal,
   type ExtractedTestcasePreview,
 } from "./icpc-package";
+import { canReuseTestcasePreview, estimateSingleTestcaseBytes } from "./icpc-judge-cache";
 import {
   bumpIcpcCacheGen,
   getGlobalByteLruCache,
@@ -620,6 +622,14 @@ const testcasePreviewsCache = getGlobalByteLruCache<ExtractedTestcasePreview[]>(
   maxEntries: 48,
   maxItemBytes: 8 * 1024 * 1024,
 });
+const testcaseSingleCache = getGlobalByteLruCache<{ input: string; expectedOutput: string | null } | null>(
+  "icpc:tc-single",
+  {
+    maxBytes: 8 * 1024 * 1024,
+    maxEntries: 64,
+    maxItemBytes: 1_200 * 1024,
+  },
+);
 
 function estimateStatementBytes(stmt: IcpcProblemStatement | null): number {
   if (!stmt) return 64;
@@ -649,6 +659,7 @@ function invalidateProblemAssetCaches(problemId?: string): void {
     statementPdfCache.clear();
     statementJsonCache.clear();
     testcasePreviewsCache.clear();
+    testcaseSingleCache.clear();
     return;
   }
   const prefix = `${problemId}:`;
@@ -656,6 +667,7 @@ function invalidateProblemAssetCaches(problemId?: string): void {
   statementPdfCache.deletePrefix(prefix);
   statementJsonCache.deletePrefix(prefix);
   testcasePreviewsCache.deletePrefix(prefix);
+  testcaseSingleCache.deletePrefix(prefix);
 }
 
 export function icpcStorageRoot(): string {
@@ -803,6 +815,8 @@ export async function readProblemStatement(
   );
 }
 
+const DEFAULT_TESTCASE_PREVIEW_CHARS = 12_000;
+
 /**
  * Singleflight + byte-budgeted LRU cache for extracted CDP testcase previews (`12 KB` per case).
  * Prevents concurrent judge submission inspections from repeatedly inflating the entire `package.zip`
@@ -813,7 +827,7 @@ export async function readProblemTestcasePreviews(
   problemId: string,
   opts?: { maxPreviewChars?: number; versionKey?: string | number },
 ): Promise<ExtractedTestcasePreview[]> {
-  const maxPreviewChars = opts?.maxPreviewChars ?? 12_000;
+  const maxPreviewChars = opts?.maxPreviewChars ?? DEFAULT_TESTCASE_PREVIEW_CHARS;
   const cacheKey = `${problemId}:v${opts?.versionKey ?? "latest"}:c${maxPreviewChars}`;
   return testcasePreviewsCache.getOrLoad(
     cacheKey,
@@ -830,6 +844,64 @@ export async function readProblemTestcasePreviews(
     estimateTestcasePreviewBytes,
     (previews) => previews.length > 0,
   );
+}
+
+export type SingleTestcaseLookupResult =
+  | { status: "ok"; input: string; expectedOutput: string | null }
+  | { status: "missing_zip" }
+  | { status: "missing_testcase" };
+
+/**
+ * Singleflight + byte-budgeted lookup for a single testcase's full I/O (used by Judge Sandbox).
+ * Reuses `testcasePreviewsCache` in O(1) RAM whenever the testcase wasn't truncated and fits
+ * within `maxBytes`, avoiding disk reads & ZIP inflation; falls back to an 8 MB single-ordinal
+ * cache for larger or empty-output cases.
+ */
+export async function readProblemTestcaseByOrdinal(
+  contestId: string,
+  problemId: string,
+  ordinal: number,
+  opts?: { maxBytes?: number; versionKey?: string | number },
+): Promise<SingleTestcaseLookupResult> {
+  const versionKey = opts?.versionKey ?? "latest";
+  const maxBytes = opts?.maxBytes ?? 256 * 1024;
+
+  // Fast path: reuse already-cached preview when strictly within UTF-8 byte cap & non-empty `.ans`.
+  const cachedPreviews = testcasePreviewsCache.get(
+    `${problemId}:v${versionKey}:c${DEFAULT_TESTCASE_PREVIEW_CHARS}`,
+  );
+  if (cachedPreviews) {
+    const hit = cachedPreviews.find((tc) => tc.ordinal === ordinal);
+    if (hit && canReuseTestcasePreview(hit, maxBytes)) {
+      return { status: "ok", input: hit.input, expectedOutput: hit.expectedOutput };
+    }
+  }
+
+  const singleKey = `${problemId}:v${versionKey}:o${ordinal}:b${maxBytes}`;
+  const cached = testcaseSingleCache.get(singleKey);
+  if (cached) {
+    return { status: "ok", input: cached.input, expectedOutput: cached.expectedOutput };
+  }
+
+  let zipMissing = false;
+  const loaded = await testcaseSingleCache.getOrLoad(
+    singleKey,
+    async () => {
+      const zip = await readProblemZip(contestId, problemId);
+      if (!zip) {
+        zipMissing = true;
+        return null;
+      }
+      const tc = extractTestcaseByOrdinal(zip, ordinal, maxBytes);
+      return tc ? { input: tc.input, expectedOutput: tc.expectedOutput } : null;
+    },
+    estimateSingleTestcaseBytes,
+    (val) => val !== null,
+  );
+  if (loaded) {
+    return { status: "ok", input: loaded.input, expectedOutput: loaded.expectedOutput };
+  }
+  return { status: zipMissing ? "missing_zip" : "missing_testcase" };
 }
 
 // ---------------------------------------------------------------------------

@@ -49,7 +49,7 @@ const subSourceCache = getGlobalByteLruCache<CachedSubmissionSourceFiles>("icpc:
   maxEntries: 2_000,
 });
 type CachedFinalJudgement = {
-  latest: ClicsJudgement;
+  latest: ClicsJudgement | null;
   runs: Array<{
     id: string;
     ordinal: number;
@@ -57,11 +57,97 @@ type CachedFinalJudgement = {
     runTimeMs: number | null;
     memoryKb: number | null;
   }>;
+  finalized: boolean;
 };
 const subFinalJudgementCache = getGlobalTtlCache<CachedFinalJudgement>(
   "icpc:sub-final-judgement",
   1_500,
 );
+
+/** Shared singleflight cache for immutable DOMjudge submission metadata (10m TTL). */
+export function getCachedDomjudgeSubmissionMeta(
+  dj: DomjudgeClient,
+  contestId: string,
+  djContestId: string,
+  submissionId: string,
+): Promise<ClicsSubmission> {
+  const key = `${djContestId}:${contestId}:${submissionId}`;
+  return subMetaCache.getOrLoad(key, SUB_META_TTL_MS, () => dj.getSubmission(djContestId, submissionId));
+}
+
+/** Shared byte-budgeted singleflight LRU for immutable DOMjudge submission source code (24 MB cap). */
+export function getCachedDomjudgeSubmissionSource(
+  dj: DomjudgeClient,
+  contestId: string,
+  djContestId: string,
+  submissionId: string,
+): Promise<CachedSubmissionSourceFiles> {
+  const key = `${djContestId}:${contestId}:${submissionId}`;
+  return subSourceCache.getOrLoad(
+    key,
+    () => dj.getSubmissionSourceCode(djContestId, submissionId),
+    (arr) => arr.reduce((sum, f) => sum + Buffer.byteLength(f.source ?? "", "utf8") + 128, 64),
+    (arr) => arr.length > 0,
+  );
+}
+
+/**
+ * Shared singleflight lookup for a submission's latest DOMjudge judgement and per-testcase runs.
+ * Coalesces concurrent callers via `getOrLoad` and caches finalized judgements (`end_time` present
+ * + valid verdict) for 15s (keyed on `getIcpcCacheGen()`) without caching in-progress judgements.
+ */
+export async function getCachedDomjudgeSubmissionJudgementAndRuns(
+  dj: DomjudgeClient,
+  contestId: string,
+  djContestId: string,
+  submissionId: string,
+): Promise<{
+  latest: ClicsJudgement | null;
+  runs: CachedFinalJudgement["runs"];
+}> {
+  const finalJudgKey = `${djContestId}:${contestId}:${submissionId}:g${getIcpcCacheGen()}`;
+  const res = await subFinalJudgementCache.getOrLoad(
+    finalJudgKey,
+    FINALIZED_JUDGEMENT_TTL_MS,
+    async () => {
+      const judgements = await dj.listJudgementsForSubmission(djContestId, submissionId);
+      const validJudgements = judgements
+        .filter((j) => isCurrentJudgement(j))
+        .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
+      const latest = validJudgements[0] ?? judgements[0] ?? null;
+      if (!latest) {
+        return { latest: null, runs: [], finalized: false };
+      }
+
+      let runsOk = true;
+      const rawRuns = await dj.listRunsForJudgement(djContestId, latest.id).catch(() => {
+        runsOk = false;
+        return [];
+      });
+      const runs = rawRuns
+        .filter((r) => r.judgement_id === latest.id)
+        .sort((a, b) => a.ordinal - b.ordinal)
+        .map((r) => ({
+          id: r.id,
+          ordinal: r.ordinal,
+          verdict: r.judgement_type_id ?? "PENDING",
+          runTimeMs: r.run_time != null ? Math.round(r.run_time * 1000) : null,
+          memoryKb: normalizeDomjudgeMemoryKb(r.memory ?? r.max_memory),
+        }));
+
+      const finalized =
+        runsOk &&
+        isCurrentJudgement(latest) &&
+        Boolean(latest.judgement_type_id) &&
+        latest.judgement_type_id !== "PENDING" &&
+        Boolean(latest.end_time);
+
+      return { latest, runs, finalized };
+    },
+    (val) => val.finalized,
+  );
+  return { latest: res.latest, runs: res.runs };
+}
 
 type ContestForSubmission = Pick<
   typeof icpcContests.$inferSelect,
@@ -177,12 +263,9 @@ export async function loadIcpcSubmissionDetail(
     return { ok: false, status: 503, error: "DOMjudge is not connected for this contest." };
   }
 
-  const subCacheKey = `${djContestId}:${contest.id}:${cleanSubId}`;
   let subMeta: ClicsSubmission | null = null;
   try {
-    subMeta = await subMetaCache.getOrLoad(subCacheKey, SUB_META_TTL_MS, () =>
-      dj.getSubmission(djContestId, cleanSubId),
-    );
+    subMeta = await getCachedDomjudgeSubmissionMeta(dj, contest.id, djContestId, cleanSubId);
   } catch (err) {
     if (err instanceof RangeError || (err instanceof DomjudgeApiError && err.status === 400)) {
       return { ok: false, status: 400, error: "Invalid submission ID." };
@@ -228,19 +311,9 @@ export async function loadIcpcSubmissionDetail(
         ? resolvePolicyUser(actor, opts?.user)
         : Promise.resolve(null);
 
-    const finalJudgKey = `${djContestId}:${contest.id}:${cleanSubId}:g${getIcpcCacheGen()}`;
-    const cachedFinalJudg = subFinalJudgementCache.get(finalJudgKey);
-
-    const [rawFiles, judgements, contestProblems, teamRows, reviewRows, staffUser] = await Promise.all([
-      subSourceCache.getOrLoad(
-        subCacheKey,
-        () => dj.getSubmissionSourceCode(djContestId, cleanSubId),
-        (arr) => arr.reduce((sum, f) => sum + Buffer.byteLength(f.source ?? "", "utf8") + 128, 64),
-        (arr) => arr.length > 0,
-      ),
-      cachedFinalJudg
-        ? Promise.resolve([cachedFinalJudg.latest])
-        : dj.listJudgementsForSubmission(djContestId, cleanSubId),
+    const [rawFiles, judgAndRuns, contestProblems, teamRows, reviewRows, staffUser] = await Promise.all([
+      getCachedDomjudgeSubmissionSource(dj, contest.id, djContestId, cleanSubId),
+      getCachedDomjudgeSubmissionJudgementAndRuns(dj, contest.id, djContestId, cleanSubId),
       getIcpcContestProblemsCached(contest.id),
       db
         .select({
@@ -292,10 +365,7 @@ export async function loadIcpcSubmissionDetail(
           : f.source,
     }));
 
-    const validJudgements = judgements
-      .filter((j) => isCurrentJudgement(j))
-      .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
-    const latest = validJudgements[0] ?? judgements[0] ?? null;
+    const { latest, runs } = judgAndRuns;
 
     const prob = contestProblems.find((p) => p.domjudgeProblemId === subMeta.problem_id) ?? null;
     const team = teamRows[0] ?? null;
@@ -326,42 +396,6 @@ export async function loadIcpcSubmissionDetail(
             outputTruncated: false,
           };
         });
-      }
-    }
-
-    let runs: Array<{
-      id: string;
-      ordinal: number;
-      verdict: string;
-      runTimeMs: number | null;
-      memoryKb: number | null;
-    }> = [];
-    if (cachedFinalJudg) {
-      runs = cachedFinalJudg.runs;
-    } else if (latest) {
-      let runsOk = true;
-      const rawRuns = await dj.listRunsForJudgement(djContestId, latest.id).catch(() => {
-        runsOk = false;
-        return [];
-      });
-      runs = rawRuns
-        .filter((r) => r.judgement_id === latest.id)
-        .sort((a, b) => a.ordinal - b.ordinal)
-        .map((r) => ({
-          id: r.id,
-          ordinal: r.ordinal,
-          verdict: r.judgement_type_id ?? "PENDING",
-          runTimeMs: r.run_time != null ? Math.round(r.run_time * 1000) : null,
-          memoryKb: normalizeDomjudgeMemoryKb(r.memory ?? r.max_memory),
-        }));
-      const isFinalized =
-        runsOk &&
-        isCurrentJudgement(latest) &&
-        Boolean(latest.judgement_type_id) &&
-        latest.judgement_type_id !== "PENDING" &&
-        Boolean(latest.end_time);
-      if (isFinalized) {
-        subFinalJudgementCache.set(finalJudgKey, { latest, runs }, FINALIZED_JUDGEMENT_TTL_MS);
       }
     }
 
