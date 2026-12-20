@@ -14,9 +14,9 @@ import { ContestModeBadge } from "@/components/ContestModeBadge";
 import type { Jump, SearchSignal } from "@/components/Editor";
 import { type ExplorerTab, FileExplorer } from "@/components/FileExplorer";
 import { FileHistoryModal } from "@/components/FileHistoryModal";
-import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
+import { ContestMoreMenu, FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
-import { IcpcCockpit } from "@/components/IcpcCockpit";
+import { IcpcCockpit, type IcpcHeaderBridge, type IcpcSampleQuickAction } from "@/components/IcpcCockpit";
 import { IdeCatNook, IdeCatWalker, IdeDisableCatsModal, IdeErrorCat, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
 import { IdeRubberDuckPanel, IdeRunReactionToast, type IdeRubberDuckSeed } from "@/components/IdeRubberDuck";
 import { pickRunFinishedReaction, type RunFinishedReaction } from "@/lib/rubber-duck";
@@ -266,6 +266,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [arenaToken, setArenaToken] = useState<string | null>(null);
   const [icpcSession, setIcpcSession] = useState<IcpcSessionCreds | null>(null);
   const [icpcProblemPaneHost, setIcpcProblemPaneHost] = useState<HTMLDivElement | null>(null);
+  const [icpcSampleAction, setIcpcSampleAction] = useState<IcpcSampleQuickAction | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -1310,7 +1311,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         else localStorage.removeItem(keys.active);
         localStorage.setItem(PANEL, String(Math.round(panel)));
         localStorage.setItem(EXPLORER_WIDTH, String(Math.round(explorerWidth)));
-        localStorage.setItem(EXPLORER_OPEN, showExplorer ? "1" : "0");
+        if (!icpcSession && !activeContest) {
+          localStorage.setItem(EXPLORER_OPEN, showExplorer ? "1" : "0");
+        }
         localStorage.setItem(AUTO_TIMER_KEY, autoTimer ? "1" : "0");
       } catch {
         if (!storageWarnedRef.current) {
@@ -1328,7 +1331,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       window.removeEventListener("pagehide", save);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [files, folders, openTabs, trash, templates, activeId, panel, explorerWidth, showExplorer, autoTimer, ready]);
+  }, [files, folders, openTabs, trash, templates, activeId, panel, explorerWidth, showExplorer, autoTimer, ready, icpcSession, activeContest]);
 
   useEffect(() => {
     if (!note) return;
@@ -2327,12 +2330,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     () => diagnostics.find((d) => d.severity === "error") ?? null,
     [diagnostics],
   );
-  const inContestMode = Boolean(activeContest || globalContestOpen || icpcSession);
+  const seriousContestMode = Boolean(icpcSession || activeContest);
+  const inContestMode = Boolean(seriousContestMode || globalContestOpen);
   const cats = useIdeCatController({
     showExplorer,
     showIo,
     presenting,
-    blocked: Boolean((globalContestOpen && !arenaUser) || icpcLockdown),
+    blocked: Boolean(inContestMode || (globalContestOpen && !arenaUser) || icpcLockdown),
     contestMode: inContestMode,
     firstError,
   });
@@ -2348,6 +2352,55 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setRunReaction(null);
   }, [setDuckOpen]);
   const dismissRunReaction = useCallback(() => setRunReaction(null), []);
+
+  // Mark document root in contest mode so holiday outfits & playful LookFx animations are suppressed.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (inContestMode) {
+      root.dataset.contestMode = "1";
+    } else {
+      delete root.dataset.contestMode;
+    }
+    return () => {
+      delete root.dataset.contestMode;
+    };
+  }, [inContestMode]);
+
+  // Close rubber duck / run reaction immediately if contest mode activates mid-session.
+  useEffect(() => {
+    if (!inContestMode) return;
+    const t = setTimeout(() => {
+      setDuckOpen(false);
+      setRunReaction(null);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [inContestMode]);
+
+  // Auto-collapse File Explorer on entering contest mode so Problem | Code | I/O has breathing room,
+  // while leaving the thin FILES edge toggle one click away and restoring the user's normal preference afterwards.
+  const prevSeriousContestRef = useRef(false);
+  const preContestExplorerRef = useRef<boolean | null>(null);
+  const showExplorerRef = useRef(showExplorer);
+  useEffect(() => {
+    showExplorerRef.current = showExplorer;
+  }, [showExplorer]);
+  useEffect(() => {
+    if (!ready) return;
+    const wasContest = prevSeriousContestRef.current;
+    prevSeriousContestRef.current = seriousContestMode;
+    if (seriousContestMode && !wasContest) {
+      preContestExplorerRef.current = showExplorerRef.current;
+      const t = setTimeout(() => setShowExplorer(false), 0);
+      return () => clearTimeout(t);
+    }
+    if (!seriousContestMode && wasContest && preContestExplorerRef.current !== null) {
+      const restore = preContestExplorerRef.current;
+      preContestExplorerRef.current = null;
+      const t = setTimeout(() => setShowExplorer(restore), 0);
+      return () => clearTimeout(t);
+    }
+  }, [ready, seriousContestMode]);
+
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const triggerEditorSearch = (mode: "find" | "replace") => setSearchSignal((s) => ({ mode, n: (s?.n ?? 0) + 1 }));
   const openSearchMatch = (fileId: string, line: number, col: number) => {
@@ -2380,17 +2433,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     if (!result || result === lastReactedResultRef.current) return;
     lastReactedResultRef.current = result;
-    if (!cats.enabled || presenting || (globalContestOpen && !arenaUser) || icpcLockdown || duckOpen || firstError) return;
+    if (inContestMode || !cats.enabled || presenting || (globalContestOpen && !arenaUser) || icpcLockdown || duckOpen || firstError) return;
     const verdict = result.data.ok ? result.data.runs[0]?.verdict : "compile-error";
     const outcome = result.data.ok && (verdict === "ok" || verdict === "accepted") ? "success" : "retry";
     const seq = ++runReactionSeqRef.current;
     const stdout = result.data.ok ? (result.data.runs[0]?.stdout ?? "") : "";
-    const boTrigger = !inContestMode && outcome === "success" && matchesBoRunTrigger(file?.code ?? "", stdout);
+    const boTrigger = outcome === "success" && matchesBoRunTrigger(file?.code ?? "", stdout);
     const picked = pickRunFinishedReaction(outcome, seq, { force: seq === 1, boTrigger });
-    if (!picked || (picked.buddy === "bo" && inContestMode)) return;
+    if (!picked) return;
     const t = window.setTimeout(() => setRunReaction(picked), 350);
     return () => window.clearTimeout(t);
-  }, [arenaUser, cats.enabled, duckOpen, file?.code, firstError, globalContestOpen, inContestMode, presenting, result]);
+  }, [arenaUser, cats.enabled, duckOpen, file?.code, firstError, globalContestOpen, icpcLockdown, inContestMode, presenting, result]);
 
   // Re-evaluate expected-output verdict live when compareOpts or expected text changes
   // so toggling Ignore case / Ignore whitespace / Float tolerance needs no extra sandbox run.
@@ -2415,12 +2468,25 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const compareSummary = describeCompareOptions(compareOpts);
 
   const output = !result ? (
-    <IdeWaitingCats
-      enabled={cats.enabled && !cats.active && !duckOpen}
-      running={running}
-      onSummon={cats.shuffleScene}
-      onOpenDuck={() => openDuck()}
-    />
+    inContestMode ? (
+      <div className="border border-line/25 bg-surface/60 px-3 py-4 font-mono text-xs text-ink/65">
+        {running ? (
+          <span>Compiling &amp; running…</span>
+        ) : (
+          <span>
+            Press <strong className="text-ink">Run</strong> or{" "}
+            <kbd className="border border-line/35 bg-panel px-1 py-0.5 text-[11px] text-ink">Ctrl/⌘+Enter</kbd> to test with the input above.
+          </span>
+        )}
+      </div>
+    ) : (
+      <IdeWaitingCats
+        enabled={cats.enabled && !cats.active && !duckOpen}
+        running={running}
+        onSummon={cats.shuffleScene}
+        onOpenDuck={() => openDuck()}
+      />
+    )
   ) : !result.data.ok ? (
     result.data.compile ? (
       <>
@@ -2466,6 +2532,47 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     )
   );
 
+  const handleIcpcLoadSample = useCallback(
+    (input: string, expected: string, runNow?: boolean) => {
+      const cur = activeFileRef.current;
+      if (!cur) {
+        setNote({ text: "Open or create a file first to run sample tests." });
+        return;
+      }
+      setFiles((prev) => prev.map((f) => (f.id === cur.id ? { ...f, input, expected } : f)));
+      setShowExpected(Boolean(expected.trim()));
+      setShowIo(true);
+      setNote({ text: runNow ? "Loaded sample into I/O — running…" : "Loaded sample into I/O." });
+      if (runNow) {
+        void run({ input, expected });
+      }
+    },
+    [run],
+  );
+
+  const icpcHeaderBridge: IcpcHeaderBridge = {
+    language: currentLang,
+    hasFile: Boolean(file),
+    running,
+    onRun: () => void run(),
+    onChangeLanguage: changeLanguage,
+    onNewFile: () => addFile(),
+    onOpenHistory: () => file && setShowHistory(true),
+    historyCount: file?.history?.length ?? 0,
+    onResetFile: () => file && setPendingReset(true),
+    onDownload: download,
+    downloadDisabled: ideRestrictions.disableDownload,
+    onSyncNow: arenaUser ? () => void syncNow({ announce: true }) : undefined,
+    isOffline: netOffline,
+    isReconnecting: reconnecting || syncStatus === "offline",
+    lastLocalSavedAt,
+    isDevArena,
+    arenaTarget,
+    onExitDevArena: exitDevArena,
+    activeContestTitle: activeContest?.title ?? null,
+    activeContestStrict: Boolean(activeContest?.strictMode),
+  };
+
   return (
     <div
       className="flex min-h-dvh flex-col bg-[var(--code-bg)] text-ink md:h-dvh md:overflow-hidden"
@@ -2473,202 +2580,38 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     >
       <style>{`.out{max-height:24rem;overflow:auto;border:2px solid var(--color-line);background:var(--color-surface);padding:.5rem;font-family:var(--font-plex-mono),monospace;font-size:var(--out-size,.8rem);white-space:pre-wrap}`}</style>
 
-      {/* Title bar */}
-      <header className="relative z-30 flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-2.5 sm:px-3">
-        <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
-          {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
-          {logo}
-          {!presenting && (
-            <span className="font-pixel hidden text-[9px] lg:inline">
-              PXL <span className="text-phosphor">IDE</span>
-            </span>
-          )}
-        </a>
-        {presenting && file && (
-          <span className="max-w-44 truncate font-mono text-sm font-semibold text-phosphor" title={file.name || "untitled"}>
-            {file.name || "untitled"}
-          </span>
-        )}
-        <label className="sr-only" htmlFor="file-lang">Language</label>
-        <select
-          id="file-lang"
-          value={currentLang}
-          disabled={!file}
-          onChange={(e) => changeLanguage(e.target.value as Language)}
-          className="h-8 border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper disabled:opacity-40"
-        >
-          {(Object.keys(LANGUAGES) as Language[]).map((l) => (
-            <option key={l} value={l}>{LANGUAGES[l].label}</option>
-          ))}
-        </select>
-        <FileMenu
-          onNew={() => addFile()}
-          onNewFolder={() => {
-            setShowExplorer(true);
-            setExplorerTab("files");
-          }}
-          onUpload={() => {
-            if (ideRestrictions.disableUpload) {
-              if (activeContest) enqueueContestEvent("upload_attempt", { reason: "menu" });
-              setNote({ text: "File uploads are locked during Contest Mode." });
-              return;
-            }
-            uploadRef.current?.click();
-          }}
-          uploadDisabled={ideRestrictions.disableUpload}
-          onDownload={download}
-          downloadDisabled={ideRestrictions.disableDownload}
-          onExportWorkspace={exportWorkspace}
-          onImportWorkspace={() => {
-            if (ideRestrictions.disableUpload) {
-              if (activeContest) enqueueContestEvent("upload_attempt", { reason: "backup_import" });
-              setNote({ text: "Workspace imports are locked during Contest Mode." });
-              return;
-            }
-            backupImportRef.current?.click();
-          }}
-          onOpenTemplates={() => {
-            if (ideRestrictions.disableTemplates) {
-              setNote({ text: "Templates are disabled during Contest Mode." });
-              return;
-            }
-            setShowExplorer(true);
-            setExplorerTab("templates");
-          }}
-          templatesDisabled={ideRestrictions.disableTemplates}
-          onOpenHistory={() => file && setShowHistory(true)}
-          historyCount={file?.history?.length ?? 0}
-          onReset={() => file && setPendingReset(true)}
-          onDelete={() => file && setPendingDelete(file)}
-          onOpenTrash={() => setShowTrash(true)}
-          trashCount={trash.length}
-        />
-        <ThemeMenu />
-        <PrefsMenu
-          onSaveTemplate={saveDefaultTemplate}
-          onResetTemplate={() => resetDefaultTemplate()}
-          hasCustomTemplate={templates.some((t) => t.language === currentLang && t.isDefault)}
-          templatesDisabled={ideRestrictions.disableTemplates}
-          languageLabel={langShort(currentLang)}
-          autoTimer={autoTimer}
-          onToggleAutoTimer={() => setAutoTimer((v) => !v)}
-          catsEnabled={cats.enabled}
-          onToggleCats={cats.requestToggle}
-        />
-        <input
-          ref={uploadRef}
-          type="file"
-          accept=".cpp,.cc,.cxx,.h,.hpp,.c,.java,.py"
-          className="hidden"
-          onChange={(e) => {
-            const picked = e.target.files?.[0];
-            if (picked) void importLocalFile(picked);
-            e.target.value = "";
-          }}
-        />
-        <input
-          ref={backupImportRef}
-          type="file"
-          accept=".json,application/json"
-          className="hidden"
-          onChange={(e) => {
-            const picked = e.target.files?.[0];
-            if (picked) void importWorkspaceBackup(picked);
-            e.target.value = "";
-          }}
-        />
+      {/* Hidden file inputs kept outside header so shortcuts & explorer work in every mode */}
+      <input
+        ref={uploadRef}
+        type="file"
+        accept=".cpp,.cc,.cxx,.h,.hpp,.c,.java,.py"
+        className="hidden"
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          if (picked) void importLocalFile(picked);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={backupImportRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          if (picked) void importWorkspaceBackup(picked);
+          e.target.value = "";
+        }}
+      />
 
-        <span className="ml-auto flex min-w-0 items-center gap-1.5 font-term text-lg sm:gap-2">
-          {(netOffline || reconnecting || syncStatus === "offline") && (() => {
-            const isOffline = netOffline;
-            const savedTime = lastLocalSavedAt
-              ? new Date(lastLocalSavedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-              : null;
-            return (
-              <span
-                role="status"
-                aria-live="polite"
-                title={
-                  savedTime
-                    ? `Last saved locally at ${savedTime} — your editor files are safely kept in this browser`
-                    : "Your editor files are safely saved in this browser"
-                }
-                className={`inline-flex h-8 min-w-0 max-w-36 items-center gap-1.5 border-2 px-1.5 font-mono text-[11px] font-semibold sm:max-w-none sm:px-2 ${
-                  isOffline
-                    ? "border-amber bg-amber/20 text-amber"
-                    : "border-amber/70 bg-amber/10 text-paper"
-                }`}
-              >
-                <span
-                  className={`inline-block h-2 w-2 shrink-0 rounded-full bg-amber ${!isOffline ? "motion-safe:animate-pulse" : ""}`}
-                  aria-hidden="true"
-                />
-                <span className="truncate sm:hidden">{isOffline ? "Offline · saved" : "Reconnecting…"}</span>
-                <span className="hidden truncate sm:inline">
-                  {isOffline ? "Offline · code saved locally" : "Reconnecting… code saved locally"}
-                </span>
-                {savedTime && <span className="hidden shrink-0 opacity-75 tabular-nums xl:inline">· {savedTime}</span>}
+      {/* Title bar: hidden in ICPC mode (merged into IcpcCockpit Bar 1), simplified in Arena Contest Mode, full in normal IDE */}
+      {!(icpcSession && !presenting) && (
+        activeContest && !presenting ? (
+          <header className="relative z-30 flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 border-line bg-navy px-3 py-1.5 text-paper">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex shrink-0 items-center gap-2" aria-label="PXL IDE">
+                {logo}
               </span>
-            );
-          })()}
-          {presenting ? (
-            <>
-              <span className="flex items-center border-2 border-paper/40" role="group" aria-label="Editor font size">
-                <button type="button" onClick={() => stepFont(-2)} disabled={presentSize <= 16} aria-label="Decrease font size" className="h-7 px-2 hover:text-phosphor disabled:opacity-40">
-                  A−
-                </button>
-                <span className="border-x border-paper/30 px-2 font-mono text-xs tabular-nums">{presentSize}px</span>
-                <button type="button" onClick={() => stepFont(2)} disabled={presentSize >= 36} aria-label="Increase font size" className="h-7 px-2 hover:text-phosphor disabled:opacity-40">
-                  A+
-                </button>
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowIo((v) => !v)}
-                aria-pressed={showIo}
-                className="h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor aria-pressed:border-phosphor aria-pressed:text-phosphor"
-                title="Show or hide input and output (Alt+J)"
-              >
-                I/O
-              </button>
-              <button
-                type="button"
-                onClick={run}
-                disabled={running || !file}
-                aria-busy={running}
-                title={
-                  activeContest || icpcSession
-                    ? "Compile & run code (Ctrl/⌘+Enter) — Sample runs only (shared contest CPU)"
-                    : "Compile & run code (Ctrl/⌘+Enter)"
-                }
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
-              >
-                {running ? "⟳ RUNNING…" : "▶ RUN"}
-              </button>
-              <button type="button" onClick={togglePresent} className="h-8 shrink-0 border-2 border-phosphor px-2 font-pixel text-[9px] text-phosphor hover:bg-phosphor hover:text-navy" title="Exit presentation mode (Alt+P)">
-                ✕ EXIT
-              </button>
-            </>
-          ) : (
-            <>
-              {isDevArena && (
-                <span className="inline-flex h-8 shrink-0 items-center border-2 border-amber bg-amber/20 font-mono text-xs font-bold text-amber">
-                  <span className="px-2" title={`Connected to ${arenaOrigin} (this tab only)`}>
-                    DEV ARENA
-                  </span>
-                  {arenaTarget === "dev" && (
-                    <button
-                      type="button"
-                      onClick={exitDevArena}
-                      aria-label="Switch back to production Arena"
-                      title="Switch this tab back to arena.psutacm.com"
-                      className="h-full border-l border-amber/50 px-1.5 hover:bg-amber hover:text-navy"
-                    >
-                      ×
-                    </button>
-                  )}
-                </span>
-              )}
               <ContestModeBadge
                 arenaOrigin={arenaOrigin}
                 returnOrigin={returnOrigin}
@@ -2705,72 +2648,337 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   });
                 }}
               />
-              {file && !icpcSession && (
-                <IdeTimer
-                  fileId={file.id}
-                  value={file.timer}
-                  onChange={(next) => update({ timer: next })}
-                  startSignal={timerStart}
-                  className="max-sm:hidden"
-                />
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {(netOffline || reconnecting || syncStatus === "offline") && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex h-8 items-center gap-1.5 border border-amber/70 bg-amber/15 px-2 font-mono text-[11px] font-semibold text-amber"
+                >
+                  <span
+                    className={`inline-block h-2 w-2 rounded-full bg-amber ${!netOffline ? "motion-safe:animate-pulse" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>{netOffline ? "Offline" : "Reconnecting…"}</span>
+                </span>
+              )}
+              {isDevArena && (
+                <span className="inline-flex h-8 shrink-0 items-center border border-amber bg-amber/20 font-mono text-[11px] font-bold text-amber">
+                  <span className="px-2">DEV</span>
+                  {arenaTarget === "dev" && (
+                    <button
+                      type="button"
+                      onClick={exitDevArena}
+                      aria-label="Switch back to production Arena"
+                      className="h-full border-l border-amber/50 px-1.5 hover:bg-amber hover:text-navy"
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
               )}
               <button
                 type="button"
-                onClick={run}
+                onClick={() => void run()}
                 disabled={running || !file}
                 aria-busy={running}
-                title={
-                  activeContest || icpcSession
-                    ? "Compile & run code (Ctrl/⌘+Enter) — Sample runs only (avoid heavy brute-force loops on the shared contest runner)"
-                    : "Compile & run code (Ctrl/⌘+Enter)"
-                }
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
+                title="Compile & run code (Ctrl/⌘+Enter)"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 border border-phosphor/70 bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-50"
               >
-                <span>{running ? "⟳" : "▶"}</span>
-                <span>{running ? "RUNNING…" : "RUN"}</span>
+                {running ? "Running…" : "▶ Run"}
               </button>
-              {(activeContest || icpcSession) && (
-                <span
-                  className="hidden h-7 shrink-0 items-center border border-paper/30 bg-paper/10 px-1.5 font-mono text-[10px] text-paper/80 lg:inline-flex"
-                  title="Use Run for small sample tests only — avoid heavy brute-force loops on the shared contest CPU"
-                >
-                  Sample runs only
+              <label className="sr-only" htmlFor="contest-file-lang">Language</label>
+              <select
+                id="contest-file-lang"
+                value={currentLang}
+                disabled={!file}
+                onChange={(e) => changeLanguage(e.target.value as Language)}
+                className="h-8 border border-paper/30 bg-navy px-2 font-mono text-xs font-semibold text-paper hover:border-paper/70 disabled:opacity-40"
+              >
+                {(Object.keys(LANGUAGES) as Language[]).map((l) => (
+                  <option key={l} value={l}>{LANGUAGES[l].label}</option>
+                ))}
+              </select>
+              <ThemeMenu compact align="right" />
+              <ContestMoreMenu
+                onNewFile={() => addFile()}
+                onOpenHistory={file ? () => setShowHistory(true) : undefined}
+                historyCount={file?.history?.length ?? 0}
+                onResetFile={file ? () => setPendingReset(true) : undefined}
+                onDownload={file ? download : undefined}
+                downloadDisabled={ideRestrictions.disableDownload}
+                onSyncNow={arenaUser ? () => void syncNow({ announce: true }) : undefined}
+              />
+            </div>
+          </header>
+        ) : (
+          <header className="relative z-30 flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-2.5 sm:px-3">
+            <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
+              {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
+              {logo}
+              {!presenting && (
+                <span className="font-pixel hidden text-[9px] lg:inline">
+                  PXL <span className="text-phosphor">IDE</span>
                 </span>
               )}
-              {!ideRestrictions.disableShare && (
-                <button
-                  type="button"
-                  onClick={openShareModal}
-                  disabled={!file}
-                  className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
-                  title="Share a live multi-user room or a static snapshot link (Alt+S)"
-                >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
-                    <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
-                    <circle cx="12" cy="4.5" r="1.75" />
-                    <circle cx="4" cy="8" r="1.75" />
-                    <circle cx="12" cy="11.5" r="1.75" />
-                  </svg>
-                  <span>share</span>
-                </button>
-              )}
-              {!ideRestrictions.disablePresent && (
-                <button
-                  type="button"
-                  onClick={togglePresent}
-                  className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
-                  title="Presentation mode for projectors (Alt+P)"
-                >
-                  present
-                </button>
-              )}
-              <a href={arenaOrigin} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
-            </>
-          )}
-        </span>
-      </header>
+            </a>
+            {presenting && file && (
+              <span className="max-w-44 truncate font-mono text-sm font-semibold text-phosphor" title={file.name || "untitled"}>
+                {file.name || "untitled"}
+              </span>
+            )}
+            <label className="sr-only" htmlFor="file-lang">Language</label>
+            <select
+              id="file-lang"
+              value={currentLang}
+              disabled={!file}
+              onChange={(e) => changeLanguage(e.target.value as Language)}
+              className="h-8 border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper disabled:opacity-40"
+            >
+              {(Object.keys(LANGUAGES) as Language[]).map((l) => (
+                <option key={l} value={l}>{LANGUAGES[l].label}</option>
+              ))}
+            </select>
+            <FileMenu
+              onNew={() => addFile()}
+              onNewFolder={() => {
+                setShowExplorer(true);
+                setExplorerTab("files");
+              }}
+              onUpload={() => {
+                if (ideRestrictions.disableUpload) {
+                  if (activeContest) enqueueContestEvent("upload_attempt", { reason: "menu" });
+                  setNote({ text: "File uploads are locked during Contest Mode." });
+                  return;
+                }
+                uploadRef.current?.click();
+              }}
+              uploadDisabled={ideRestrictions.disableUpload}
+              onDownload={download}
+              downloadDisabled={ideRestrictions.disableDownload}
+              onExportWorkspace={exportWorkspace}
+              onImportWorkspace={() => {
+                if (ideRestrictions.disableUpload) {
+                  if (activeContest) enqueueContestEvent("upload_attempt", { reason: "backup_import" });
+                  setNote({ text: "Workspace imports are locked during Contest Mode." });
+                  return;
+                }
+                backupImportRef.current?.click();
+              }}
+              onOpenTemplates={() => {
+                if (ideRestrictions.disableTemplates) {
+                  setNote({ text: "Templates are disabled during Contest Mode." });
+                  return;
+                }
+                setShowExplorer(true);
+                setExplorerTab("templates");
+              }}
+              templatesDisabled={ideRestrictions.disableTemplates}
+              onOpenHistory={() => file && setShowHistory(true)}
+              historyCount={file?.history?.length ?? 0}
+              onReset={() => file && setPendingReset(true)}
+              onDelete={() => file && setPendingDelete(file)}
+              onOpenTrash={() => setShowTrash(true)}
+              trashCount={trash.length}
+            />
+            <ThemeMenu />
+            <PrefsMenu
+              onSaveTemplate={saveDefaultTemplate}
+              onResetTemplate={() => resetDefaultTemplate()}
+              hasCustomTemplate={templates.some((t) => t.language === currentLang && t.isDefault)}
+              templatesDisabled={ideRestrictions.disableTemplates}
+              languageLabel={langShort(currentLang)}
+              autoTimer={autoTimer}
+              onToggleAutoTimer={() => setAutoTimer((v) => !v)}
+              catsEnabled={cats.enabled}
+              onToggleCats={cats.requestToggle}
+            />
 
-      {icpcSession && (
+            <span className="ml-auto flex min-w-0 items-center gap-1.5 font-term text-lg sm:gap-2">
+              {(netOffline || reconnecting || syncStatus === "offline") && (() => {
+                const isOffline = netOffline;
+                const savedTime = lastLocalSavedAt
+                  ? new Date(lastLocalSavedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+                  : null;
+                return (
+                  <span
+                    role="status"
+                    aria-live="polite"
+                    title={
+                      savedTime
+                        ? `Last saved locally at ${savedTime} — your editor files are safely kept in this browser`
+                        : "Your editor files are safely saved in this browser"
+                    }
+                    className={`inline-flex h-8 min-w-0 max-w-36 items-center gap-1.5 border-2 px-1.5 font-mono text-[11px] font-semibold sm:max-w-none sm:px-2 ${
+                      isOffline
+                        ? "border-amber bg-amber/20 text-amber"
+                        : "border-amber/70 bg-amber/10 text-paper"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-2 w-2 shrink-0 rounded-full bg-amber ${!isOffline ? "motion-safe:animate-pulse" : ""}`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate sm:hidden">{isOffline ? "Offline · saved" : "Reconnecting…"}</span>
+                    <span className="hidden truncate sm:inline">
+                      {isOffline ? "Offline · code saved locally" : "Reconnecting… code saved locally"}
+                    </span>
+                    {savedTime && <span className="hidden shrink-0 opacity-75 tabular-nums xl:inline">· {savedTime}</span>}
+                  </span>
+                );
+              })()}
+              {presenting ? (
+                <>
+                  <span className="flex items-center border-2 border-paper/40" role="group" aria-label="Editor font size">
+                    <button type="button" onClick={() => stepFont(-2)} disabled={presentSize <= 16} aria-label="Decrease font size" className="h-7 px-2 hover:text-phosphor disabled:opacity-40">
+                      A−
+                    </button>
+                    <span className="border-x border-paper/30 px-2 font-mono text-xs tabular-nums">{presentSize}px</span>
+                    <button type="button" onClick={() => stepFont(2)} disabled={presentSize >= 36} aria-label="Increase font size" className="h-7 px-2 hover:text-phosphor disabled:opacity-40">
+                      A+
+                    </button>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowIo((v) => !v)}
+                    aria-pressed={showIo}
+                    className="h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor aria-pressed:border-phosphor aria-pressed:text-phosphor"
+                    title="Show or hide input and output (Alt+J)"
+                  >
+                    I/O
+                  </button>
+                  <button
+                    type="button"
+                    onClick={run}
+                    disabled={running || !file}
+                    aria-busy={running}
+                    title={
+                      activeContest || icpcSession
+                        ? "Compile & run code (Ctrl/⌘+Enter) — Sample runs only (shared contest CPU)"
+                        : "Compile & run code (Ctrl/⌘+Enter)"
+                    }
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
+                  >
+                    {running ? "⟳ RUNNING…" : "▶ RUN"}
+                  </button>
+                  <button type="button" onClick={togglePresent} className="h-8 shrink-0 border-2 border-phosphor px-2 font-pixel text-[9px] text-phosphor hover:bg-phosphor hover:text-navy" title="Exit presentation mode (Alt+P)">
+                    ✕ EXIT
+                  </button>
+                </>
+              ) : (
+                <>
+                  {isDevArena && (
+                    <span className="inline-flex h-8 shrink-0 items-center border-2 border-amber bg-amber/20 font-mono text-xs font-bold text-amber">
+                      <span className="px-2" title={`Connected to ${arenaOrigin} (this tab only)`}>
+                        DEV ARENA
+                      </span>
+                      {arenaTarget === "dev" && (
+                        <button
+                          type="button"
+                          onClick={exitDevArena}
+                          aria-label="Switch back to production Arena"
+                          title="Switch this tab back to arena.psutacm.com"
+                          className="h-full border-l border-amber/50 px-1.5 hover:bg-amber hover:text-navy"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  )}
+                  <ContestModeBadge
+                    arenaOrigin={arenaOrigin}
+                    returnOrigin={returnOrigin}
+                    user={arenaUser}
+                    syncStatus={syncStatus}
+                    lastSyncedAt={lastSyncedAt}
+                    onSyncNow={() => void syncNow({ announce: true })}
+                    activeSession={activeContest}
+                    globalContestOpen={globalContestOpen}
+                    onJoinWithCode={(code) => {
+                      pendingJoinCodeRef.current = code;
+                      void pollContestMode(arenaToken, code);
+                    }}
+                    onDisconnectArena={() => {
+                      setPendingConfirm({
+                        title: "DISCONNECT ARENA ACCOUNT?",
+                        message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, but cloud sync will pause until you sign in again.",
+                        confirmLabel: "Disconnect",
+                        onConfirm: () => {
+                          pollSeqRef.current += 1;
+                          try {
+                            localStorage.removeItem(storageKeysRef.current.arenaToken);
+                          } catch {}
+                          arenaTokenRef.current = null;
+                          activeContestRef.current = null;
+                          joinedSessionRef.current = null;
+                          pendingJoinCodeRef.current = null;
+                          resetCloudState();
+                          setArenaToken(null);
+                          setArenaUser(null);
+                          setActiveContest(null);
+                          setPendingConfirm(null);
+                        },
+                      });
+                    }}
+                  />
+                  {file && (
+                    <IdeTimer
+                      fileId={file.id}
+                      value={file.timer}
+                      onChange={(next) => update({ timer: next })}
+                      startSignal={timerStart}
+                      className="max-sm:hidden"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={run}
+                    disabled={running || !file}
+                    aria-busy={running}
+                    title="Compile & run code (Ctrl/⌘+Enter)"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
+                  >
+                    <span>{running ? "⟳" : "▶"}</span>
+                    <span>{running ? "RUNNING…" : "RUN"}</span>
+                  </button>
+                  {!ideRestrictions.disableShare && (
+                    <button
+                      type="button"
+                      onClick={openShareModal}
+                      disabled={!file}
+                      className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
+                      title="Share a live multi-user room or a static snapshot link (Alt+S)"
+                    >
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                        <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
+                        <circle cx="12" cy="4.5" r="1.75" />
+                        <circle cx="4" cy="8" r="1.75" />
+                        <circle cx="12" cy="11.5" r="1.75" />
+                      </svg>
+                      <span>share</span>
+                    </button>
+                  )}
+                  {!ideRestrictions.disablePresent && (
+                    <button
+                      type="button"
+                      onClick={togglePresent}
+                      className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
+                      title="Presentation mode for projectors (Alt+P)"
+                    >
+                      present
+                    </button>
+                  )}
+                  <a href={arenaOrigin} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
+                </>
+              )}
+            </span>
+          </header>
+        )
+      )}
+
+      {icpcSession && !presenting && (
         <IcpcCockpit
           arenaOrigin={arenaOrigin}
           creds={icpcSession}
@@ -2778,6 +2986,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           currentLanguage={file?.language ?? null}
           currentFileName={file?.name ?? null}
           currentFileFolder={file?.folder ?? null}
+          headerBridge={icpcHeaderBridge}
           onRestrictionsChange={setIcpcRestrictions}
           onLockdownChange={setIcpcLockdown}
           onRestoreCode={(restoredCode) => {
@@ -2839,20 +3048,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setOpenTabs((tabs) => [...tabs, created.id]);
             setActiveId(created.id);
           }}
-          onLoadSample={(input, expected, runNow) => {
-            if (!file) {
-              setNote({ text: "Open or create a file first to run sample tests." });
-              return;
-            }
-            setFiles((prev) => prev.map((f) => (f.id === file.id ? { ...f, input, expected } : f)));
-            setShowExpected(Boolean(expected.trim()));
-            setShowIo(true);
-            setNote({ text: runNow ? "Loaded sample into I/O — running…" : "Loaded sample into I/O." });
-            if (runNow) {
-              void run({ input, expected });
-            }
-          }}
+          onLoadSample={handleIcpcLoadSample}
           onRunSamples={runSamples}
+          onSampleQuickActionChange={setIcpcSampleAction}
           problemPaneHost={icpcProblemPaneHost}
           onDisconnect={() => {
             saveIcpcSession(null);
@@ -2861,7 +3059,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         />
       )}
 
-      {timerPrompt && !icpcSession && (
+      {timerPrompt && !seriousContestMode && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b-2 border-line bg-phosphor/40 px-3 py-1.5 text-sm text-ink">
           <span>
             Started <strong className="font-mono">&ldquo;{timerPrompt}&rdquo;</strong> from your starter template — start the timer?
@@ -3255,7 +3453,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onDeleteTemplate={deleteTemplate}
               onResetBuiltInDefault={resetDefaultTemplate}
               catNook={
-                !duckOpen && cats.active?.spot === "files" ? (
+                !inContestMode && !duckOpen && cats.active?.spot === "files" ? (
                   <IdeCatNook
                     active={cats.active}
                     onPet={cats.petCat}
@@ -3347,17 +3545,18 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               })}
               {!presenting && (
                 <>
-                  <button
-                    type="button"
-                    disabled={Boolean(activeContest)}
-                    onClick={() => uploadRef.current?.click()}
-                    className="inline-flex shrink-0 items-center gap-1 px-2.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm disabled:opacity-40 md:hidden"
-                    aria-label="Upload file"
-                    title={activeContest ? "Uploads locked in Contest Mode" : "Upload file"}
-                  >
-                    <span>{activeContest ? "🔒" : "↑"}</span>
-                    <span>upload</span>
-                  </button>
+                  {!ideRestrictions.disableUpload && (
+                    <button
+                      type="button"
+                      onClick={() => uploadRef.current?.click()}
+                      className="inline-flex shrink-0 items-center gap-1 px-2.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
+                      aria-label="Upload file"
+                      title="Upload file"
+                    >
+                      <span>↑</span>
+                      <span>upload</span>
+                    </button>
+                  )}
                   <button type="button" onClick={() => addFile()} className="shrink-0 px-3 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">
                     ＋
                   </button>
@@ -3449,16 +3648,30 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
         {/* Input and output */}
         {!showIo && (
-          <button
-            type="button"
-            onClick={() => setShowIo(true)}
-            className="hidden w-8 shrink-0 flex-col items-center justify-start gap-2 border-l-2 border-line/40 bg-panel pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm md:flex"
-            aria-label="Show input and output panel"
-            title="Show input & output (Alt+J)"
-          >
-            <span className="font-mono text-base leading-none">‹</span>
-            <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
-          </button>
+          <div className="hidden w-8 shrink-0 flex-col items-center border-l-2 border-line/40 bg-panel md:flex">
+            {seriousContestMode && !presenting && (
+              <button
+                type="button"
+                onClick={() => void run()}
+                disabled={running || !file}
+                aria-label="Run code"
+                title="Run code and show output (Ctrl/⌘+Enter)"
+                className="flex h-8 w-full items-center justify-center border-b border-line/35 bg-phosphor font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-45"
+              >
+                {running ? "⟳" : "▶"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowIo(true)}
+              className="flex flex-1 w-full flex-col items-center justify-start gap-2 pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm"
+              aria-label="Show input and output panel"
+              title="Show input & output (Alt+J)"
+            >
+              <span className="font-mono text-base leading-none">‹</span>
+              <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
+            </button>
+          </div>
         )}
         {showIo && (
           <section
@@ -3466,17 +3679,56 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0"
             style={{ "--panel": `${panel}px` } as React.CSSProperties}
           >
-            <div className="flex shrink-0 flex-col gap-1 border-b-2 border-line/30 p-2">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
-                <span className="flex items-center gap-2">
-                  <label className="flex items-center gap-1.5 text-xs">
-                    <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} /> compare with expected
+            <div className="flex shrink-0 flex-col gap-1.5 border-b-2 border-line/30 p-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
+                  <label className="flex items-center gap-1 font-mono text-[11px] text-ink/75">
+                    <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
+                    <span>{seriousContestMode ? "Expected" : "compare with expected"}</span>
                   </label>
+                </div>
+                <span className="flex items-center gap-1.5">
+                  {seriousContestMode && !presenting && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void run()}
+                        disabled={running || !file}
+                        aria-busy={running}
+                        title="Compile & run with the input below (Ctrl/⌘+Enter)"
+                        className="inline-flex h-7 items-center gap-1 border border-line bg-phosphor px-2.5 font-mono text-xs font-bold text-navy transition-colors hover:brightness-105 disabled:opacity-50"
+                      >
+                        <span>{running ? "⟳" : "▶"}</span>
+                        <span>{running ? "Running…" : "Run"}</span>
+                      </button>
+                      {icpcSampleAction && (
+                        <button
+                          type="button"
+                          onClick={icpcSampleAction.runAll}
+                          disabled={icpcSampleAction.testing || running || !file?.code.trim()}
+                          title={`Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`}
+                          className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                            icpcSampleAction.summary?.status === "passed"
+                              ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                              : icpcSampleAction.summary
+                                ? "border-signal bg-signal/15 text-signal"
+                                : "border-line/50 bg-surface text-ink hover:border-acm"
+                          }`}
+                        >
+                          {icpcSampleAction.testing
+                            ? "Testing…"
+                            : icpcSampleAction.summary
+                              ? `Samples ${icpcSampleAction.summary.passedCount}/${icpcSampleAction.summary.totalCount}`
+                              : `Test Samples (${icpcSampleAction.sampleCount})`}
+                        </button>
+                      )}
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowIo(false)}
-                    className="hidden h-5 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm md:inline-flex"
+                    className="hidden h-6 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm md:inline-flex"
                     aria-label="Collapse input and output panel"
                     title="Collapse I/O panel (Alt+J)"
                   >
@@ -3515,7 +3767,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
               {output}
             </div>
-            {!duckOpen && cats.active?.spot === "io" && (
+            {!inContestMode && !duckOpen && cats.active?.spot === "io" && (
               <IdeCatNook
                 active={cats.active}
                 onPet={cats.petCat}
@@ -3530,56 +3782,71 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         )}
       </div>
 
-      {/* Status bar */}
+      {/* Status bar: minimal 1-line strip in serious contest mode, full bar in normal IDE */}
       {!presenting && (
-        <footer className={`flex h-6 shrink-0 items-center gap-3 overflow-hidden px-3 font-mono text-xs whitespace-nowrap text-white ${activeContest ? "bg-signal" : "bg-acm"}`}>
-          {activeContest && (
-            <span className="inline-flex items-center gap-1.5 font-bold">
-              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-white" />
-              CONTEST MODE: {activeContest.title}
+        seriousContestMode ? (
+          <footer className={`flex h-6 shrink-0 items-center gap-3 overflow-hidden px-3 font-mono text-[11px] whitespace-nowrap ${activeContest && !icpcSession ? "bg-signal text-white" : "border-t border-line/40 bg-console text-paper/80"}`}>
+            {activeContest && !icpcSession && (
+              <span className="inline-flex items-center gap-1.5 font-bold">
+                <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-white" />
+                CONTEST: {activeContest.title}
+              </span>
+            )}
+            <span className="font-semibold">{LANGUAGES[currentLang].label}</span>
+            <span className="hidden sm:inline">Ctrl/⌘+Enter Run</span>
+            <span className="hidden md:inline">
+              {netOffline
+                ? "Offline · saved locally"
+                : reconnecting || syncStatus === "offline"
+                  ? "Reconnecting · saved locally"
+                  : "Saved locally"}
             </span>
-          )}
-          <span>{LANGUAGES[currentLang].label}</span>
-          <span className="hidden sm:inline">Ctrl/⌘+Enter run</span>
-          <span className="hidden md:inline">{files.length} file{files.length === 1 ? "" : "s"} · saved in browser</span>
-          <button type="button" onClick={() => setShowTrash(true)} className="ml-auto inline-flex items-center gap-1 hover:underline" title="Open Trash">
-            <span>🗑 Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => (duckOpen ? setDuckOpen(false) : openDuck({ buddy: cats.enabled ? "luna" : "quackers" }))}
-            className="inline-flex items-center gap-1 hover:underline"
-            title="Rubber-duck debug your code with Luna, Whiskers, Socks, or Quackers"
-          >
-            <span>🦆 Rubber Duck</span>
-          </button>
-          {cats.hydrated && (
-            <>
-              {cats.enabled && (
+            <span className="ml-auto hidden lg:inline opacity-75">Sandbox: 5s</span>
+          </footer>
+        ) : (
+          <footer className="flex h-6 shrink-0 items-center gap-3 overflow-hidden bg-acm px-3 font-mono text-xs whitespace-nowrap text-white">
+            <span>{LANGUAGES[currentLang].label}</span>
+            <span className="hidden sm:inline">Ctrl/⌘+Enter run</span>
+            <span className="hidden md:inline">{files.length} file{files.length === 1 ? "" : "s"} · saved in browser</span>
+            <button type="button" onClick={() => setShowTrash(true)} className="ml-auto inline-flex items-center gap-1 hover:underline" title="Open Trash">
+              <span>🗑 Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => (duckOpen ? setDuckOpen(false) : openDuck({ buddy: cats.enabled ? "luna" : "quackers" }))}
+              className="inline-flex items-center gap-1 hover:underline"
+              title="Rubber-duck debug your code with Luna, Whiskers, Socks, or Quackers"
+            >
+              <span>🦆 Rubber Duck</span>
+            </button>
+            {cats.hydrated && (
+              <>
+                {cats.enabled && (
+                  <button
+                    type="button"
+                    onClick={cats.shuffleScene}
+                    className="inline-flex items-center gap-1 hover:underline"
+                    title="Summon a cat or shuffle a new silly playtime scene"
+                  >
+                    <span>🎲 Playtime</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={cats.shuffleScene}
+                  onClick={cats.requestToggle}
                   className="inline-flex items-center gap-1 hover:underline"
-                  title="Summon a cat or shuffle a new silly playtime scene"
+                  title={cats.enabled ? "Hide Luna, Whiskers & Socks" : "Invite Luna, Whiskers & Socks back"}
                 >
-                  <span>🎲 Playtime</span>
+                  <span>🐾 {cats.enabled ? "Cats" : "Cats off"}</span>
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={cats.requestToggle}
-                className="inline-flex items-center gap-1 hover:underline"
-                title={cats.enabled ? "Hide Luna, Whiskers & Socks" : "Invite Luna, Whiskers & Socks back"}
-              >
-                <span>🐾 {cats.enabled ? "Cats" : "Cats off"}</span>
-              </button>
-            </>
-          )}
-          <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
-          <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
-        </footer>
+              </>
+            )}
+            <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
+            <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
+          </footer>
+        )
       )}
-      {cats.active?.spot === "walk" && (
+      {!inContestMode && cats.active?.spot === "walk" && (
         <IdeCatWalker
           active={cats.active}
           onPet={cats.petCat}
@@ -3590,7 +3857,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onHoverChange={cats.setHovered}
         />
       )}
-      {cats.active?.spot === "error" && (
+      {!inContestMode && cats.active?.spot === "error" && (
         <IdeErrorCat
           active={cats.active}
           onPet={cats.petCat}
@@ -3601,10 +3868,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onHoverChange={cats.setHovered}
         />
       )}
-      <PetToyOverlay
-        enabled={cats.enabled && !presenting && !inContestMode && !icpcLockdown}
-      />
-      {cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && !icpcLockdown && runReaction && (
+      {!inContestMode && (
+        <PetToyOverlay
+          enabled={cats.enabled && !presenting && !icpcLockdown}
+        />
+      )}
+      {!inContestMode && cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && !icpcLockdown && runReaction && (
         <IdeRunReactionToast
           key={runReaction.id}
           reaction={runReaction}
@@ -3612,18 +3881,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onOpenDuck={(buddy) => openDuck({ buddy })}
         />
       )}
-      <IdeRubberDuckPanel
-        open={duckOpen}
-        seed={duckSeed}
-        contestMode={inContestMode}
-        onClose={() => setDuckOpen(false)}
-      />
-      <IdeDisableCatsModal
-        open={cats.confirmOpen}
-        seed={cats.promptSeed}
-        onKeep={cats.cancelDisable}
-        onConfirm={cats.confirmDisable}
-      />
+      {!inContestMode && (
+        <IdeRubberDuckPanel
+          open={duckOpen}
+          seed={duckSeed}
+          contestMode={false}
+          onClose={() => setDuckOpen(false)}
+        />
+      )}
+      {!inContestMode && (
+        <IdeDisableCatsModal
+          open={cats.confirmOpen}
+          seed={cats.promptSeed}
+          onKeep={cats.cancelDisable}
+          onConfirm={cats.confirmDisable}
+        />
+      )}
       {showShareModal && (
         <ShareModal
           fileName={file?.name ?? "untitled"}

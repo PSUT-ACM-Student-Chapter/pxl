@@ -124,3 +124,12 @@ export function buildJudgeHubUrl(baseUrl: string): string {
   const cleanBase = baseUrl.replace(/\/+$/, "");
   return `${cleanBase}/j`;
 }
+
+/** Mask an email address for non-manager judge delegators (e.g. "ab***@psut.edu.jo"). */
+export function maskEmailForDelegator(email: string): string {
+  const at = email.indexOf("@");
+  if (at <= 1) return "***";
+  const local = email.slice(0, at);
+  const domain = email.slice(at);
+  return `${local.slice(0, 2)}***${domain}`;
+}

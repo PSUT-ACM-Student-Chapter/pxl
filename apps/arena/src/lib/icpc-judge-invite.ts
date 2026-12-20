@@ -17,8 +17,9 @@ import {
 import { STUDENT_DOMAIN } from "./auth";
 import { batchFromStudentEmail } from "./batch";
 import { extractStudentIdFromEmail } from "./form-schema";
-import { invalidateIcpcCache } from "./icpc";
+import { getIcpcRolePolicy, invalidateIcpcCache } from "./icpc";
 import { logIcpcAudit } from "./icpc-control-plane";
+import { closeIcpcJudgeStreams, publishIcpcJudgeEvent } from "./icpc-judge-events";
 import {
   classifyGoogleJudgeAdmissibility,
   computeJudgeAccessExpiry,
@@ -386,6 +387,10 @@ export async function createPendingJudgeRequest(input: {
     .returning();
 
   const item = serializeJudgeRequest(inserted);
+  publishIcpcJudgeEvent({
+    type: "judge_request",
+    contestId: input.contest.id,
+  });
   after(() =>
     notifyJudgeRequestApprovers(input.contest, item, input.allowJudgeApprovals).catch((err) =>
       console.error("[icpc] notifyJudgeRequestApprovers failed:", err),
@@ -502,24 +507,34 @@ async function notifyJudgeRequestApprovers(
   req: JudgeRequestItem,
   allowJudgeApprovals: boolean,
 ): Promise<void> {
-  const [staffRows, snapshot] = await Promise.all([
+  const [staffRows, snapshot, rolePolicy] = await Promise.all([
     db
       .select({ userId: icpcStaff.userId, role: icpcStaff.role })
       .from(icpcStaff)
       .where(eq(icpcStaff.contestId, contest.id)),
     getPolicySnapshot(),
+    getIcpcRolePolicy(contest.id),
   ]);
+
+  const judgesCanApprove =
+    allowJudgeApprovals || rolePolicy.roleCapabilities.judge.includes("icpc.judge.delegate");
 
   const managerIds = new Set<string>();
   const judgeIds = new Set<string>();
   for (const s of staffRows) {
     if (s.role === "admin") managerIds.add(s.userId);
-    if (allowJudgeApprovals && s.role === "judge") judgeIds.add(s.userId);
+    if (judgesCanApprove && s.role === "judge") judgeIds.add(s.userId);
   }
 
-  // Only query qualifying global admins/managers in SQL (never scan all users).
+  // Only query qualifying global admins/managers/delegators in SQL (never scan all users).
   const qualifyingSlugs = snapshot.roles
-    .filter((r) => r.isSuper || r.capabilities.includes("*") || r.capabilities.includes("icpc.manage"))
+    .filter(
+      (r) =>
+        r.isSuper ||
+        r.capabilities.includes("*") ||
+        r.capabilities.includes("icpc.manage") ||
+        r.capabilities.includes("icpc.judge.delegate"),
+    )
     .map((r) => r.slug);
   const bootstrap = bootstrapAdminEmails();
 
@@ -767,12 +782,15 @@ export async function approveJudgeRequest(input: {
 
   if (!txResult.ok) return txResult;
 
-  invalidateIcpcCache();
+  if (txResult.updated.mode === "google") {
+    invalidateIcpcCache();
+  }
   clearJudgeSeatCache();
   if (txResult.desiredDomjudge) {
     clearJudgeAuthCache();
     after(() => syncJudgeAccessBestEffort());
   }
+  publishIcpcJudgeEvent({ type: "judge_request", contestId: input.contest.id });
 
   return { ok: true, request: serializeJudgeRequest(txResult.updated) };
 }
@@ -820,6 +838,7 @@ export async function denyJudgeRequest(input: {
     },
   });
 
+  publishIcpcJudgeEvent({ type: "judge_request", contestId: input.contest.id });
   return { ok: true };
 }
 
@@ -827,25 +846,34 @@ export async function revokeJudgeRequestGrant(input: {
   contest: { id: string; slug: string };
   requestId: string;
   actor: { id: string; name: string };
+  allowDomjudgeRevoke?: boolean;
 }): Promise<{ ok: true; hadDomjudge: boolean; mode: "google" | "lab_pass" } | { ok: false; error: string }> {
   const now = new Date();
+  const wherePredicates: SQL[] = [
+    eq(icpcJudgeRequests.id, input.requestId),
+    eq(icpcJudgeRequests.contestId, input.contest.id),
+    eq(icpcJudgeRequests.status, "approved"),
+  ];
+  if (input.allowDomjudgeRevoke === false) {
+    wherePredicates.push(eq(icpcJudgeRequests.mode, "lab_pass"));
+  }
   const [updated] = await db
     .update(icpcJudgeRequests)
     .set({
       status: "revoked",
       revokedAt: now,
     })
-    .where(
-      and(
-        eq(icpcJudgeRequests.id, input.requestId),
-        eq(icpcJudgeRequests.contestId, input.contest.id),
-        eq(icpcJudgeRequests.status, "approved"),
-      ),
-    )
+    .where(and(...wherePredicates))
     .returning();
 
   if (!updated) {
-    return { ok: false, error: "Active pass or grant not found." };
+    return {
+      ok: false,
+      error:
+        input.allowDomjudgeRevoke === false
+          ? "Active Lab PC pass not found (or DOMjudge grant revocation requires judge.access permission)."
+          : "Active pass or grant not found.",
+    };
   }
 
   await logIcpcAudit(db, {
@@ -868,10 +896,14 @@ export async function revokeJudgeRequestGrant(input: {
   });
 
   clearJudgeSeatCache();
+  if (updated.mode === "lab_pass") {
+    closeIcpcJudgeStreams(input.contest.id, (actorId) => actorId === `seat:${updated.id}`);
+  }
   if (updated.grantDomjudge) {
     clearJudgeAuthCache();
     after(() => syncJudgeAccessBestEffort());
   }
+  publishIcpcJudgeEvent({ type: "judge_request", contestId: input.contest.id });
 
   return { ok: true, hadDomjudge: updated.grantDomjudge, mode: updated.mode };
 }
@@ -895,6 +927,7 @@ export async function revokeAllLabJudgePasses(input: {
 
   if (rows.length > 0) {
     clearJudgeSeatCache();
+    closeIcpcJudgeStreams(input.contest.id, (actorId) => Boolean(actorId?.startsWith("seat:")));
     await logIcpcAudit(db, {
       contestId: input.contest.id,
       actorUserId: input.actor.id,
@@ -905,6 +938,7 @@ export async function revokeAllLabJudgePasses(input: {
       summary: `Revoked all ${rows.length} active Lab PC Judge Pass${rows.length === 1 ? "" : "es"}.`,
       details: { revokedCount: rows.length },
     });
+    publishIcpcJudgeEvent({ type: "judge_request", contestId: input.contest.id });
   }
   return rows.length;
 }

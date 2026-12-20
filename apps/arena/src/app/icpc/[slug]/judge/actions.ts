@@ -28,6 +28,7 @@ import {
   releaseClarificationClaim,
 } from "@/lib/icpc-judge";
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
+import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import { approveJudgeRequest, denyJudgeRequest } from "@/lib/icpc-judge-invite";
 import { extractTestcaseByOrdinal, type ExtractedTestcasePreview } from "@/lib/icpc-package";
 import {
@@ -59,6 +60,10 @@ export async function claimClarificationAction(
     seatId: actor.seatId,
     displayName: actor.displayName,
   });
+  if (res.ok) {
+    invalidateJudgeConsoleCache(contest.id);
+    publishIcpcJudgeEvent({ type: "clarification", contestId: contest.id });
+  }
   revalidatePath(`/icpc/${slug}/judge`);
   return res.ok ? { ok: true, message: "Taken — other judges now see you are handling this." } : res;
 }
@@ -80,6 +85,10 @@ export async function releaseClarificationAction(
     { userId: actor.userId, seatId: actor.seatId, displayName: actor.displayName },
     actor.canManage,
   );
+  if (res.ok) {
+    invalidateJudgeConsoleCache(contest.id);
+    publishIcpcJudgeEvent({ type: "clarification", contestId: contest.id });
+  }
   revalidatePath(`/icpc/${slug}/judge`);
   return res.ok ? { ok: true, message: "Released back to unclaimed queue." } : res;
 }
@@ -171,6 +180,7 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
       reply_to_id: replyToId,
     });
     invalidateContestDomjudgeCaches(djContestId);
+    invalidateJudgeConsoleCache(contest.id);
     if (replyToId) {
       await recordClarificationHandler(contest.id, replyToId, {
         userId: actor.userId,
@@ -190,6 +200,7 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
         details: { replyToId, problemId: problemIdRaw, seatId: actor.seatId },
       }).catch(() => {});
     }
+    publishIcpcJudgeEvent({ type: "clarification", contestId: contest.id });
     revalidatePath(`/icpc/${slug}/judge`);
     return {
       ok: true,
@@ -799,6 +810,12 @@ export async function submitManualVerdictAction(
     invalidateJudgeConsoleCache(contest.id);
     invalidateBalloonQueueCache(contest.id, { resetSyncFingerprint: true });
     void syncBalloonsFromDomjudge(contest.id, { force: true }).catch(() => {});
+    publishIcpcJudgeEvent({
+      type: "verdict",
+      contestId: contest.id,
+      submissionId: cleanSubId,
+      verdict: upper,
+    });
 
     revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}/scoreboard`);
@@ -905,6 +922,8 @@ export async function promoteClarificationToAnnouncementAction(
     }
 
     invalidateIcpcCache();
+    invalidateJudgeConsoleCache(contest.id);
+    publishIcpcJudgeEvent({ type: "clarification", contestId: contest.id });
     revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}`);
     revalidatePath(`/icpc/${slug}/admin`);

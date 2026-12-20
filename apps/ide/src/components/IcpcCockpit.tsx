@@ -1,17 +1,22 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ContestMoreMenu, ThemeMenu } from "@/components/FileMenu";
+import {
+  IcpcProblemPane,
+  type ProblemPaneTab,
+  type SideConsoleView,
+  type StatementDock,
+  type StatementFormat,
+} from "@/components/IcpcProblemPane";
 import {
   clearCachedIcpcState,
   extractIcpcProblemLetterFromFolder,
   fetchIcpcClarifications,
-  fetchIcpcScoreboard,
   fetchIcpcState,
   fetchIcpcStatementBlobUrl,
   fetchIcpcStatementJson,
   formatCountdownMs,
-  groupIcpcClarifications,
   icpcLastSubCacheKey,
   loadCachedIcpcState,
   loadCachedIcpcStatement,
@@ -25,7 +30,6 @@ import {
   submitIcpcSolution,
   type IcpcClarificationItem,
   type IcpcContestState,
-  type IcpcScoreboardData,
   type IcpcSessionCreds,
 } from "@/lib/icpc-cockpit";
 import {
@@ -35,14 +39,21 @@ import {
 } from "@/lib/icpc-presubmit-check";
 import { loadIcpcDraft, saveIcpcDraft, type IcpcSavedDraft } from "@/lib/icpc-drafts";
 import {
+  clampProblemPaneWidth,
+  createBlobUrlLru,
+  createValueLru,
+  nextProblemPanePresetWidth,
+  PROBLEM_PANE_DEFAULT_WIDTH,
+  PROBLEM_PANE_WIDE_TARGET,
+} from "@/lib/icpc-pdf-cache";
+import {
   computeSampleCheckKey,
   evaluateSampleRunResult,
-  formatSampleVerdictLabel,
   hasOutputMismatch,
   isOutputMismatchOnly,
   type SampleCheckSummary,
 } from "@/lib/icpc-sample-gate";
-import { renderStatementLatexToHtml, type IcpcProblemStatement } from "@/lib/icpc-statement";
+import type { IcpcProblemStatement } from "@/lib/icpc-statement";
 import {
   detectNewJudgeClarifications,
   detectVerdictTransitions,
@@ -59,65 +70,44 @@ import {
   type VerdictToastEvent,
 } from "@/lib/icpc-alerts";
 import type { IdeContestRestrictions } from "@/lib/contest-mode";
-import { LIMITS, type Language, type RunResult } from "@/lib/ide";
+import { LANGUAGES, LIMITS, type Language, type RunResult } from "@/lib/ide";
 
-type DrawerTab = "submissions" | "clarifications" | "scoreboard";
-type ProblemPaneTab = "statement" | "samples";
-type StatementDock = "side" | "modal";
-type StatementFormat = "reader" | "pdf";
 const SOUND_PREF_KEY = "pxl-ide:icpc-sound";
 const PROBLEM_PANE_WIDTH_KEY = "pxl-ide:icpc-problem-width";
-const clampProblemWidth = (w: number) =>
-  Math.round(Math.min(Math.max(w, 300), typeof window === "undefined" ? 760 : Math.min(780, window.innerWidth * 0.55)));
+const PROBLEM_PANE_OPEN_KEY = "pxl-ide:icpc-problem-open";
+const STMT_FONT_SIZE_KEY = "pxl-ide:icpc-stmt-font";
+const PDF_DIM_PREF_KEY = "pxl-ide:icpc-pdf-dim";
 
-const FROZEN_SNOWFLAKES = [
-  { left: "6%", delay: "0s", duration: "7.5s", size: "12px", glyph: "❄" },
-  { left: "16%", delay: "1.8s", duration: "9.2s", size: "14px", glyph: "❅" },
-  { left: "28%", delay: "0.7s", duration: "8.1s", size: "11px", glyph: "❄" },
-  { left: "41%", delay: "2.9s", duration: "10.4s", size: "15px", glyph: "❆" },
-  { left: "54%", delay: "1.1s", duration: "7.8s", size: "12px", glyph: "❄" },
-  { left: "67%", delay: "3.4s", duration: "9.6s", size: "13px", glyph: "❅" },
-  { left: "79%", delay: "0.4s", duration: "8.6s", size: "11px", glyph: "❄" },
-  { left: "91%", delay: "2.2s", duration: "9.0s", size: "14px", glyph: "❆" },
-] as const;
+export type IcpcSampleQuickAction = {
+  problemLetter: string;
+  sampleCount: number;
+  testing: boolean;
+  summary: SampleCheckSummary | null;
+  runAll: () => void;
+};
 
-const IcpcStatementBody = memo(function IcpcStatementBody({ statement }: { statement: IcpcProblemStatement }) {
-  const renderedSections = useMemo(() => {
-    if (statement.format === "html" && statement.html) return null;
-    const raw: Array<[string | null, string | undefined]> = [
-      [null, statement.legend],
-      ["Input", statement.input],
-      ["Output", statement.output],
-      ["Interaction", statement.interaction],
-      ["Scoring", statement.scoring],
-      ["Note", statement.notes],
-    ];
-    return raw
-      .filter((entry): entry is [string | null, string] => Boolean(entry[1]))
-      .map(([heading, content]) => ({
-        heading,
-        html: renderStatementLatexToHtml(content, statement.images),
-      }));
-  }, [statement]);
-
-  if (statement.format === "html" && statement.html) {
-    return <div className="space-y-3" dangerouslySetInnerHTML={{ __html: statement.html }} />;
-  }
-  return (
-    <div className="space-y-4">
-      {(renderedSections ?? []).map(({ heading, html }, idx) => (
-        <div key={heading ?? `legend-${idx}`} className="space-y-1.5">
-          {heading && (
-            <h3 className="border-b border-line/30 pb-0.5 font-mono text-xs font-bold uppercase tracking-wider text-acm-dark">
-              {heading}
-            </h3>
-          )}
-          <div className="space-y-2" dangerouslySetInnerHTML={{ __html: html }} />
-        </div>
-      ))}
-    </div>
-  );
-});
+export type IcpcHeaderBridge = {
+  language: Language;
+  hasFile: boolean;
+  running: boolean;
+  onRun: () => void;
+  onChangeLanguage: (lang: Language) => void;
+  onNewFile: () => void;
+  onOpenHistory: () => void;
+  historyCount: number;
+  onResetFile: () => void;
+  onDownload: () => void;
+  downloadDisabled: boolean;
+  onSyncNow?: () => void;
+  isOffline: boolean;
+  isReconnecting: boolean;
+  lastLocalSavedAt: number | null;
+  isDevArena: boolean;
+  arenaTarget: string;
+  onExitDevArena: () => void;
+  activeContestTitle?: string | null;
+  activeContestStrict?: boolean;
+};
 
 export function IcpcCockpit({
   arenaOrigin,
@@ -126,8 +116,10 @@ export function IcpcCockpit({
   currentLanguage,
   currentFileName,
   currentFileFolder,
+  headerBridge,
   onLoadSample,
   onRunSamples,
+  onSampleQuickActionChange,
   problemPaneHost,
   onRestoreCode,
   onSyncProblemFolders,
@@ -142,8 +134,10 @@ export function IcpcCockpit({
   currentLanguage: Language | null;
   currentFileName: string | null;
   currentFileFolder?: string | null;
+  headerBridge: IcpcHeaderBridge;
   onLoadSample: (input: string, expected: string, runNow?: boolean) => void;
   onRunSamples?: (samples: { input: string; expected: string }[]) => Promise<RunResult>;
+  onSampleQuickActionChange?: (action: IcpcSampleQuickAction | null) => void;
   problemPaneHost?: HTMLElement | null;
   onRestoreCode?: (code: string) => void;
   onSyncProblemFolders?: (contestSlug: string, letters: string[]) => void;
@@ -160,30 +154,40 @@ export function IcpcCockpit({
   const [confirmCockpitAction, setConfirmCockpitAction] = useState<"print" | "disconnect" | null>(null);
   const appliedInitialProblemRef = useRef<string | null>(null);
   const [probSort, setProbSort] = useState<"letter" | "solves_desc">("letter");
-  const [drawer, setDrawer] = useState<DrawerTab | null>(null);
-  const [problemPaneOpen, setProblemPaneOpen] = useState(false);
+  const [sideView, setSideView] = useState<SideConsoleView | null>(null);
   const [problemPaneTab, setProblemPaneTab] = useState<ProblemPaneTab>("statement");
-  const [problemPaneWidth, setProblemPaneWidth] = useState(460);
+  const [problemPaneWidth, setProblemPaneWidth] = useState(PROBLEM_PANE_DEFAULT_WIDTH);
+  const [isResizingPane, setIsResizingPane] = useState(false);
+  const autoOpenedPaneRef = useRef(false);
   const clockOffsetRef = useRef(0);
   const [nowMs, setNowMs] = useState(0);
+
+  const [stmtJson, setStmtJson] = useState<IcpcProblemStatement | null>(null);
+  const [stmtJsonLoading, setStmtJsonLoading] = useState(false);
+  const [stmtJsonError, setStmtJsonError] = useState(false);
+  const [jsonRetrySeq, setJsonRetrySeq] = useState(0);
+
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState(false);
+  const [pdfRetrySeq, setPdfRetrySeq] = useState(0);
 
   if (prevCredsKey !== credsKey) {
     setPrevCredsKey(credsKey);
     setState(null);
     setNowMs(0);
     setSessionExpired(false);
+    setStmtJson(null);
+    setPdfUrl(null);
   }
 
-  // Monotonic poll sequences, ETag cursors & alert baselines (transient empty polls never wipe history)
+  // Monotonic poll sequences, ETag cursors & alert baselines
   const stateRef = useRef<IcpcContestState | null>(null);
   const stateEtagRef = useRef<string | null>(null);
-  const scoreboardEtagRef = useRef<string | null>(null);
-  const scoreboardRef = useRef<IcpcScoreboardData | null>(null);
   const clarificationsEtagRef = useRef<string | null>(null);
   const clarificationsLoadedRef = useRef(false);
   const lastSubmittedByProblemRef = useRef<Map<string, { codeHash: string; language: Language }>>(new Map());
   const pollSeqRef = useRef(0);
-  const drawerSeqRef = useRef(0);
   const knownVerdictsRef = useRef<Map<string, string> | null>(null);
   const knownSolvedRef = useRef<Set<string>>(new Set());
   const seenClarIdsRef = useRef<Set<string> | null>(null);
@@ -196,15 +200,28 @@ export function IcpcCockpit({
   const contestEndedRef = useRef(false);
   const clarsOpenRef = useRef(false);
   useEffect(() => {
-    clarsOpenRef.current = drawer === "clarifications";
-  }, [drawer]);
+    clarsOpenRef.current = sideView === "clarifications";
+  }, [sideView]);
 
-  // Live Verdict Toasts, Visual Fallback, Sound Chime & Desktop Notification state (SSR-safe defaults, hydrated in effect)
+  // Live Verdict Toasts, Visual Fallback, Sound Chime & Desktop Notification state
   const [toasts, setToasts] = useState<VerdictToastEvent[]>([]);
   const [unreadClars, setUnreadClars] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">("unsupported");
   const soundEnabledRef = useRef(true);
+
+  // Statement viewer preferences & bounded in-memory LRU caches (0ms switching between problems)
+  const [stmtDock, setStmtDock] = useState<StatementDock>("side");
+  const [stmtFormatPref, setStmtFormatPref] = useState<StatementFormat | null>(null);
+  const [stmtFontSize, setStmtFontSize] = useState(15);
+  const [pdfDim, setPdfDim] = useState(false);
+
+  const [jsonCache] = useState(() => createValueLru<IcpcProblemStatement>(16));
+  const [pdfCache] = useState(() => createBlobUrlLru(12));
+  const jsonCacheRef = useRef(jsonCache);
+  const pdfCacheRef = useRef(pdfCache);
+
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const timers = toastTimersRef.current;
@@ -214,8 +231,15 @@ export function IcpcCockpit({
         soundEnabledRef.current = pref;
         setSoundEnabled(pref);
         const savedWidth = Number(localStorage.getItem(PROBLEM_PANE_WIDTH_KEY));
-        if (Number.isFinite(savedWidth) && savedWidth >= 280) {
-          setProblemPaneWidth(clampProblemWidth(savedWidth));
+        if (Number.isFinite(savedWidth) && savedWidth >= 300) {
+          setProblemPaneWidth(clampProblemPaneWidth(savedWidth));
+        }
+        const savedFont = Number(localStorage.getItem(STMT_FONT_SIZE_KEY));
+        if (Number.isFinite(savedFont) && savedFont >= 12 && savedFont <= 20) {
+          setStmtFontSize(Math.round(savedFont));
+        }
+        if (localStorage.getItem(PDF_DIM_PREF_KEY) === "1") {
+          setPdfDim(true);
         }
       } catch {
         // ignore storage errors
@@ -237,6 +261,57 @@ export function IcpcCockpit({
     };
   }, []);
 
+  // Auto-open the Problem side panel on desktop once problems arrive (unless contestant explicitly closed it).
+  useEffect(() => {
+    if (autoOpenedPaneRef.current || !state || state.problems.length === 0) return;
+    autoOpenedPaneRef.current = true;
+    const t = setTimeout(() => {
+      let userClosed = false;
+      try {
+        userClosed = localStorage.getItem(PROBLEM_PANE_OPEN_KEY) === "0";
+      } catch {
+        // ignore
+      }
+      if (!userClosed && typeof window !== "undefined" && window.innerWidth >= 1024) {
+        setSideView("problem");
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [state]);
+
+  const selectSideView = useCallback((view: SideConsoleView) => {
+    if (view === "clarifications") setUnreadClars(0);
+    setSideView((prev) => {
+      const next = prev === view ? null : view;
+      try {
+        localStorage.setItem(PROBLEM_PANE_OPEN_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const openSideView = useCallback((view: SideConsoleView) => {
+    if (view === "clarifications") setUnreadClars(0);
+    setSideView(view);
+    try {
+      localStorage.setItem(PROBLEM_PANE_OPEN_KEY, "1");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const closeSideView = useCallback(() => {
+    setSideView(null);
+    setStmtDock("side");
+    try {
+      localStorage.setItem(PROBLEM_PANE_OPEN_KEY, "0");
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const dismissToast = useCallback((id: string) => {
     const t = toastTimersRef.current.get(id);
     if (t !== undefined) {
@@ -246,76 +321,58 @@ export function IcpcCockpit({
     setToasts((prev) => prev.filter((x) => x.id !== id));
   }, []);
 
-  const pushEvents = useCallback(
-    (events: VerdictToastEvent[]) => {
-      if (events.length === 0) return;
-      const retainedIds = new Set<string>();
-      setToasts((prev) => {
-        const { next, evictedIds } = mergeAlertToasts(prev, events, 5);
-        for (const id of evictedIds) {
-          const t = toastTimersRef.current.get(id);
-          if (t !== undefined) {
-            clearTimeout(t);
-            toastTimersRef.current.delete(id);
-          }
-        }
-        for (const t of next) retainedIds.add(t.id);
-        return next;
-      });
-
-      const primary = pickPrimaryAlertEvent(events);
-      if (primary) {
-        visualFlashCleanupRef.current?.();
-        visualFlashCleanupRef.current = triggerVisualAlertFlash(primary.kind, primary.balloonColor);
-
-        titleFlashCleanupRef.current?.();
-        titleFlashCleanupRef.current = flashDocumentTitle(formatAlertTabTitle(primary));
-
-        if (soundEnabledRef.current) {
-          playVerdictChime(primary.kind, { isFirstAc: primary.isFirstAc });
+  const pushEvents = useCallback((events: VerdictToastEvent[]) => {
+    if (events.length === 0) return;
+    const retainedIds = new Set<string>();
+    setToasts((prev) => {
+      const { next, evictedIds } = mergeAlertToasts(prev, events, 5);
+      for (const id of evictedIds) {
+        const t = toastTimersRef.current.get(id);
+        if (t !== undefined) {
+          clearTimeout(t);
+          toastTimersRef.current.delete(id);
         }
       }
+      for (const t of next) retainedIds.add(t.id);
+      return next;
+    });
 
-      const firstAc = events.find((e) => e.isFirstAc);
-      if (firstAc) {
-        confettiCleanupRef.current?.();
-        confettiCleanupRef.current = launchBalloonConfetti(firstAc.balloonColor);
+    const primary = pickPrimaryAlertEvent(events);
+    if (primary) {
+      visualFlashCleanupRef.current?.();
+      visualFlashCleanupRef.current = triggerVisualAlertFlash(primary.kind, primary.balloonColor);
+
+      titleFlashCleanupRef.current?.();
+      titleFlashCleanupRef.current = flashDocumentTitle(formatAlertTabTitle(primary));
+
+      if (soundEnabledRef.current) {
+        playVerdictChime(primary.kind, { isFirstAc: primary.isFirstAc });
       }
+    }
 
-      for (const ev of events) {
-        sendBrowserNotification(ev.title, ev.body, ev.id);
-        const existing = toastTimersRef.current.get(ev.id);
-        if (existing !== undefined) {
-          clearTimeout(existing);
+    const firstAc = events.find((e) => e.isFirstAc);
+    if (firstAc) {
+      confettiCleanupRef.current?.();
+      confettiCleanupRef.current = launchBalloonConfetti(firstAc.balloonColor);
+    }
+
+    for (const ev of events) {
+      sendBrowserNotification(ev.title, ev.body, ev.id);
+      const existing = toastTimersRef.current.get(ev.id);
+      if (existing !== undefined) {
+        clearTimeout(existing);
+        toastTimersRef.current.delete(ev.id);
+      }
+      const dur = toastDurationMs(ev);
+      if (dur !== null && (retainedIds.size === 0 || retainedIds.has(ev.id))) {
+        const tid = setTimeout(() => {
           toastTimersRef.current.delete(ev.id);
-        }
-        const dur = toastDurationMs(ev);
-        if (dur !== null && (retainedIds.size === 0 || retainedIds.has(ev.id))) {
-          const tid = setTimeout(() => {
-            toastTimersRef.current.delete(ev.id);
-            setToasts((prev) => prev.filter((t) => t.id !== ev.id));
-          }, dur);
-          toastTimersRef.current.set(ev.id, tid);
-        }
+          setToasts((prev) => prev.filter((t) => t.id !== ev.id));
+        }, dur);
+        toastTimersRef.current.set(ev.id, tid);
       }
-    },
-    [],
-  );
-
-  // Statement viewer state (Reader JSON + PDF blob cache, dock mode, font size)
-  const [stmtDock, setStmtDock] = useState<StatementDock>("side");
-  const [stmtFormatPref, setStmtFormatPref] = useState<StatementFormat | null>(null);
-  const [stmtFontSize, setStmtFontSize] = useState(14);
-  const [stmtJson, setStmtJson] = useState<IcpcProblemStatement | null>(null);
-  const [stmtJsonLoading, setStmtJsonLoading] = useState(false);
-  const loadedJsonKeyRef = useRef<string>("");
-
-  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
-  const [pdfLoading, setPdfLoading] = useState(false);
-  const pdfUrlRef = useRef<string | null>(null);
-  const loadedPdfKeyRef = useRef<string>("");
-
-  const resizeCleanupRef = useRef<(() => void) | null>(null);
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -345,15 +402,10 @@ export function IcpcCockpit({
   const hasVisibleConfirm =
     (confirmCockpitAction === "print" && canEscapePrintConfirm) ||
     (confirmCockpitAction === "disconnect" && canEscapeDisconnectConfirm);
-  const hasVisibleDrawer = Boolean(
-    drawer &&
-      !(drawer === "scoreboard" && state && !state.actor.isStaff && state.contest.allowScoreboard === false) &&
-      !(drawer === "clarifications" && state && !state.actor.isStaff && state.contest.allowClarifications === false),
-  );
 
   useEffect(() => {
-    const hasModalPane = problemPaneOpen && !(stmtDock === "side" && Boolean(problemPaneHost));
-    if (!hasModalPane && !hasVisibleDrawer && !hasVisibleConfirm) return;
+    const hasModalPane = sideView === "problem" && stmtDock === "modal";
+    if (!hasModalPane && !hasVisibleConfirm) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (hasVisibleConfirm) {
@@ -361,16 +413,14 @@ export function IcpcCockpit({
         return;
       }
       const target = e.target as HTMLElement | null;
-      if (target?.closest(".monaco-editor")) return;
+      if (target?.closest(".monaco-editor, .cm-editor")) return;
       if (hasModalPane) {
-        setProblemPaneOpen(false);
-      } else if (hasVisibleDrawer) {
-        setDrawer(null);
+        setStmtDock("side");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [problemPaneOpen, stmtDock, problemPaneHost, hasVisibleDrawer, hasVisibleConfirm]);
+  }, [sideView, stmtDock, hasVisibleConfirm]);
 
   const startProblemResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -385,11 +435,13 @@ export function IcpcCockpit({
       const startX = e.clientX;
       const startWidth = problemPaneWidth;
       let latest = startWidth;
+      setIsResizingPane(true);
       const onMove = (ev: PointerEvent) => {
-        latest = clampProblemWidth(startWidth + (ev.clientX - startX));
+        latest = clampProblemPaneWidth(startWidth + (ev.clientX - startX));
         setProblemPaneWidth(latest);
       };
       const cleanup = () => {
+        setIsResizingPane(false);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onFinish);
         window.removeEventListener("pointercancel", onFinish);
@@ -415,6 +467,58 @@ export function IcpcCockpit({
     },
     [problemPaneWidth],
   );
+
+  const stepProblemResize = useCallback((delta: number) => {
+    setProblemPaneWidth((prev) => {
+      const next = clampProblemPaneWidth(prev + delta);
+      try {
+        localStorage.setItem(PROBLEM_PANE_WIDTH_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleProblemWide = useCallback(() => {
+    setProblemPaneWidth((prev) => {
+      const next = nextProblemPanePresetWidth(prev);
+      try {
+        localStorage.setItem(PROBLEM_PANE_WIDTH_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleStmtDock = useCallback(() => {
+    setStmtDock((d) => (d === "side" ? "modal" : "side"));
+  }, []);
+
+  const stepStmtFontSize = useCallback((delta: number) => {
+    setStmtFontSize((prev) => {
+      const next = Math.min(20, Math.max(12, prev + delta));
+      try {
+        localStorage.setItem(STMT_FONT_SIZE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const togglePdfDim = useCallback(() => {
+    setPdfDim((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(PDF_DIM_PREF_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   // Submit, 0ms pre-submit sanity guard & sample gate state
   const submitInFlightRef = useRef(false);
@@ -454,14 +558,11 @@ export function IcpcCockpit({
   const [savedDraft, setSavedDraft] = useState<IcpcSavedDraft | null>(null);
   const [draftJustSaved, setDraftJustSaved] = useState(false);
 
-  // Clarifications & Scoreboard drawer data
+  // Clarifications side console data
   const [clarifications, setClarifications] = useState<IcpcClarificationItem[]>([]);
-  const [clarText, setClarText] = useState("");
-  const [clarTopicChoice, setClarTopicChoice] = useState<string>("__active__");
   const [clarSending, setClarSending] = useState(false);
   const [clarError, setClarError] = useState<string | null>(null);
-  const [scoreboard, setScoreboard] = useState<IcpcScoreboardData | null>(null);
-  const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [clarDrawerError, setClarDrawerError] = useState<string | null>(null);
 
   const openProblemFolderRef = useRef(onOpenProblemFolder);
   useEffect(() => {
@@ -473,17 +574,20 @@ export function IcpcCockpit({
     currentFileFolderRef.current = currentFileFolder ?? null;
   }, [currentFileFolder]);
 
-  // Reset per-session refs/cursors and hydrate hashed last-submitted map from token-scoped sessionStorage when creds change.
+  // Reset per-session refs/cursors/caches when creds change.
   useEffect(() => {
+    const pdfCache = pdfCacheRef.current;
+    const jsonCache = jsonCacheRef.current;
     stateRef.current = null;
     knownVerdictsRef.current = null;
     knownSolvedRef.current.clear();
     seenClarIdsRef.current = null;
     stateEtagRef.current = null;
-    scoreboardEtagRef.current = null;
-    scoreboardRef.current = null;
     clarificationsEtagRef.current = null;
     clarificationsLoadedRef.current = false;
+    autoOpenedPaneRef.current = false;
+    pdfCache.clear();
+    jsonCache.clear();
     const map = new Map<string, { codeHash: string; language: Language }>();
     try {
       const raw = sessionStorage.getItem(icpcLastSubCacheKey(creds.slug, creds.token));
@@ -505,6 +609,10 @@ export function IcpcCockpit({
       // ignore storage errors
     }
     lastSubmittedByProblemRef.current = map;
+    return () => {
+      pdfCache.clear();
+      jsonCache.clear();
+    };
   }, [creds.slug, creds.token]);
 
   // Keep selectedProblemId in sync when contestant switches editor tabs inside `icpc/<slug>/<letter>/`.
@@ -513,7 +621,6 @@ export function IcpcCockpit({
   const pollState = useCallback(async () => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const seq = ++pollSeqRef.current;
-    // Only send If-None-Match when we already hold live state in memory (first fetch always revalidates cleanly).
     const requestEtag = stateRef.current ? stateEtagRef.current : null;
     const res = await fetchIcpcState(arenaOrigin, creds, requestEtag);
     if (seq !== pollSeqRef.current) return;
@@ -584,7 +691,6 @@ export function IcpcCockpit({
       }
     }
 
-    // Keep the live submit banner in sync with the tracked submission's verdict.
     let bannerStillFastPending = false;
     let bannerStillAnyPending = false;
     if (!isDegraded) {
@@ -712,9 +818,6 @@ export function IcpcCockpit({
 
   const kickPollRef = useRef<((delayMs?: number) => void) | null>(null);
 
-  // Instant sessionStorage hydration (for accidental F5 reload) + adaptive recursive-timeout polling:
-  // 3s (±350ms jitter) ONLY while a team has a PENDING submission, relaxed to 10-12s when idle,
-  // slowed when tab is hidden, and immediately re-kicked on tab visibility or network reconnect.
   useEffect(() => {
     if (sessionExpired) return;
     const seqRef = pollSeqRef;
@@ -728,10 +831,8 @@ export function IcpcCockpit({
         return Math.round(base * (0.85 + Math.random() * 0.3));
       }
       if (hasFastPendingRef.current) {
-        // 3s with tiny jitter (±350ms)
         return 3_000 + Math.round((Math.random() * 2 - 1) * 350);
       }
-      // 10–12s with jitter when idle
       return 11_000 + Math.round((Math.random() * 2 - 1) * 1_000);
     };
 
@@ -744,7 +845,6 @@ export function IcpcCockpit({
           if (cached && !cancelled) {
             stateRef.current = cached;
             setState(cached);
-            // Keep nowMs at 0 until the live /state response establishes clockOffsetRef so skewed lab clocks never flash "ENDED".
             onRestrictionsChange?.(
               cached.contest.status === "running" && !cached.actor.isStaff
                 ? (cached.contest.ideRestrictions ?? null)
@@ -798,7 +898,7 @@ export function IcpcCockpit({
     };
   }, [pollState, sessionExpired, creds.slug, creds.token, creds.initialProblemLetter, onRestrictionsChange, onLockdownChange]);
 
-  // 1s countdown ticker (pauses when tab is hidden; reads clockOffsetRef without recreating interval)
+  // 1s countdown ticker
   useEffect(() => {
     const id = setInterval(() => {
       if (!document.hidden) {
@@ -808,7 +908,7 @@ export function IcpcCockpit({
     return () => clearInterval(id);
   }, []);
 
-  // Immediately refresh /state when crossing scheduled->running or running->ended (throttled retry for clock skew)
+  // Immediately refresh /state when crossing scheduled->running or running->ended
   const lastStartKickMsRef = useRef(0);
   const lastEndKickMsRef = useRef(0);
   useEffect(() => {
@@ -866,45 +966,60 @@ export function IcpcCockpit({
           ? "reader"
           : "pdf";
 
-  // Load structured statement JSON when Statement viewer is open in reader mode (bounded localStorage cache first).
+  const problemViewVisible = sideView === "problem";
+
+  // Load structured statement JSON with instant in-memory LRU + bounded localStorage cache
   useEffect(() => {
-    if (!problemPaneOpen || problemPaneTab !== "statement" || effectiveStmtFormat !== "reader") return;
+    if (!problemViewVisible || effectiveStmtFormat !== "reader") return;
     if (!activeProbId || !activeProbHasText) {
       const t = setTimeout(() => {
-        loadedJsonKeyRef.current = "";
         setStmtJson(null);
         setStmtJsonLoading(false);
+        setStmtJsonError(false);
       }, 0);
       return () => clearTimeout(t);
     }
 
     const key = `${activeProbId}:v${activeProbVersion}`;
-    if (loadedJsonKeyRef.current === key) return;
-
     let cancelled = false;
     const t = setTimeout(() => {
+      const inMem = jsonCacheRef.current.get(key);
+      if (inMem) {
+        setStmtJson(inMem);
+        setStmtJsonLoading(false);
+        setStmtJsonError(false);
+        return;
+      }
+
       if (canUseLocalStatementCache) {
         const cached = loadCachedIcpcStatement(creds.slug, activeProbId, activeProbVersion);
         if (cached) {
-          loadedJsonKeyRef.current = key;
+          jsonCacheRef.current.set(key, cached);
           setStmtJson(cached);
           setStmtJsonLoading(false);
+          setStmtJsonError(false);
           return;
         }
       }
 
-      loadedJsonKeyRef.current = "";
       setStmtJson(null);
+      setStmtJsonError(false);
       setStmtJsonLoading(true);
 
       void fetchIcpcStatementJson(arenaOrigin, creds, activeProbId, activeProbVersion)
         .then((data) => {
           if (cancelled) return;
-          if (data && canUseLocalStatementCache) {
-            saveCachedIcpcStatement(creds.slug, activeProbId, activeProbVersion, data);
+          if (data) {
+            jsonCacheRef.current.set(key, data);
+            if (canUseLocalStatementCache) {
+              saveCachedIcpcStatement(creds.slug, activeProbId, activeProbVersion, data);
+            }
+            setStmtJson(data);
+            setStmtJsonError(false);
+          } else {
+            setStmtJson(null);
+            setStmtJsonError(true);
           }
-          loadedJsonKeyRef.current = data ? key : "";
-          setStmtJson(data);
         })
         .finally(() => {
           if (!cancelled) setStmtJsonLoading(false);
@@ -915,35 +1030,43 @@ export function IcpcCockpit({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [problemPaneOpen, problemPaneTab, effectiveStmtFormat, activeProbId, activeProbVersion, activeProbHasText, canUseLocalStatementCache, arenaOrigin, creds]);
+  }, [
+    problemViewVisible,
+    effectiveStmtFormat,
+    activeProbId,
+    activeProbVersion,
+    activeProbHasText,
+    canUseLocalStatementCache,
+    arenaOrigin,
+    creds,
+    jsonRetrySeq,
+  ]);
 
-  // Load PDF statement blob when Statement viewer is open in PDF mode (or when switching to PDF)
+  // Load PDF statement blob with bounded in-memory LRU cache (0ms switching)
   useEffect(() => {
-    if (!problemPaneOpen || problemPaneTab !== "statement" || effectiveStmtFormat !== "pdf") return;
+    if (!problemViewVisible || effectiveStmtFormat !== "pdf") return;
     if (!activeProbId || !activeProbHasPdf) {
       const t = setTimeout(() => {
-        if (pdfUrlRef.current) {
-          URL.revokeObjectURL(pdfUrlRef.current);
-          pdfUrlRef.current = null;
-        }
-        loadedPdfKeyRef.current = "";
         setPdfUrl(null);
         setPdfLoading(false);
+        setPdfError(false);
       }, 0);
       return () => clearTimeout(t);
     }
 
     const key = `${activeProbId}:v${activeProbVersion}`;
-    if (loadedPdfKeyRef.current === key && pdfUrlRef.current) return;
-
     let cancelled = false;
     const t = setTimeout(() => {
-      if (pdfUrlRef.current) {
-        URL.revokeObjectURL(pdfUrlRef.current);
-        pdfUrlRef.current = null;
+      const cachedUrl = pdfCacheRef.current.get(key);
+      if (cachedUrl) {
+        setPdfUrl(cachedUrl);
+        setPdfLoading(false);
+        setPdfError(false);
+        return;
       }
-      loadedPdfKeyRef.current = "";
+
       setPdfUrl(null);
+      setPdfError(false);
       setPdfLoading(true);
 
       void fetchIcpcStatementBlobUrl(arenaOrigin, creds, activeProbId, activeProbVersion)
@@ -952,9 +1075,14 @@ export function IcpcCockpit({
             if (url) URL.revokeObjectURL(url);
             return;
           }
-          pdfUrlRef.current = url;
-          loadedPdfKeyRef.current = url ? key : "";
-          setPdfUrl(url);
+          if (url) {
+            pdfCacheRef.current.set(key, url);
+            setPdfUrl(url);
+            setPdfError(false);
+          } else {
+            setPdfUrl(null);
+            setPdfError(true);
+          }
         })
         .finally(() => {
           if (!cancelled) setPdfLoading(false);
@@ -965,25 +1093,22 @@ export function IcpcCockpit({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [problemPaneOpen, problemPaneTab, effectiveStmtFormat, activeProbId, activeProbVersion, activeProbHasPdf, arenaOrigin, creds]);
+  }, [
+    problemViewVisible,
+    effectiveStmtFormat,
+    activeProbId,
+    activeProbVersion,
+    activeProbHasPdf,
+    arenaOrigin,
+    creds,
+    pdfRetrySeq,
+  ]);
 
-  // Cleanup PDF blob URL on unmount
-  useEffect(() => {
-    return () => {
-      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
-    };
-  }, []);
-
-  const allowScoreboard = !state || state.actor.isStaff || state.contest.allowScoreboard !== false;
   const allowClarifications = !state || state.actor.isStaff || state.contest.allowClarifications !== false;
-  const effectiveDrawer: DrawerTab | null =
-    drawer === "scoreboard" && !allowScoreboard
-      ? null
-      : drawer === "clarifications" && !allowClarifications
-        ? null
-        : drawer;
+  const effectiveSideView: SideConsoleView | null =
+    sideView === "clarifications" && !allowClarifications ? null : sideView;
 
-  // Background clarification polling (10s when drawer open, 20s closed, 30s hidden) with ETag/304 support
+  // Background clarification polling (10s when open, 20s closed, 30s hidden) with ETag/304
   useEffect(() => {
     if (sessionExpired || !allowClarifications) return;
     let cancelled = false;
@@ -1002,12 +1127,12 @@ export function IcpcCockpit({
               clockOffsetRef.current = res.serverNowMs - Date.now();
             }
             if (res.notModified) {
-              if (clarsOpenRef.current) setDrawerError(null);
+              if (clarsOpenRef.current) setClarDrawerError(null);
             } else if (!res.degraded) {
               clarificationsLoadedRef.current = true;
               const rows = res.data;
               setClarifications(rows);
-              if (clarsOpenRef.current) setDrawerError(null);
+              if (clarsOpenRef.current) setClarDrawerError(null);
               if (seenClarIdsRef.current === null) {
                 seenClarIdsRef.current = new Set(rows.map((r) => r.id));
               } else {
@@ -1021,10 +1146,10 @@ export function IcpcCockpit({
                 }
               }
             } else if (clarsOpenRef.current) {
-              setDrawerError("Could not refresh clarifications. Retrying…");
+              setClarDrawerError("Could not refresh clarifications. Retrying…");
             }
           } else if (clarsOpenRef.current) {
-            setDrawerError("Could not refresh clarifications. Retrying…");
+            setClarDrawerError("Could not refresh clarifications. Retrying…");
           }
         }
         if (contestEndedRef.current) return;
@@ -1039,46 +1164,6 @@ export function IcpcCockpit({
       if (timerId !== undefined) clearTimeout(timerId);
     };
   }, [arenaOrigin, creds, sessionExpired, allowClarifications, pushEvents]);
-
-  // Load & refresh Scoreboard when its drawer tab is open (ETag/304 + seq guard so transient errors never wipe data)
-  useEffect(() => {
-    if (effectiveDrawer !== "scoreboard" || sessionExpired || !allowScoreboard) return;
-    let cancelled = false;
-    const load = () => {
-      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      const seq = ++drawerSeqRef.current;
-      const reqEtag = scoreboardRef.current ? scoreboardEtagRef.current : null;
-      void fetchIcpcScoreboard(arenaOrigin, creds, reqEtag).then((res) => {
-        if (cancelled || seq !== drawerSeqRef.current) return;
-        if (res.ok) {
-          scoreboardEtagRef.current = res.etag;
-          if (res.serverNowMs !== null) {
-            clockOffsetRef.current = res.serverNowMs - Date.now();
-          }
-          if (res.notModified) {
-            setDrawerError(null);
-          } else if (!res.data.degraded) {
-            scoreboardRef.current = res.data;
-            setScoreboard(res.data);
-            setDrawerError(null);
-          } else {
-            setDrawerError("Could not refresh scoreboard. Retrying…");
-          }
-        } else {
-          setDrawerError("Could not refresh scoreboard. Retrying…");
-        }
-      });
-    };
-    const t = setTimeout(load, 0);
-    const id = setInterval(() => {
-      if (!document.hidden) load();
-    }, 10_000);
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-      clearInterval(id);
-    };
-  }, [effectiveDrawer, arenaOrigin, creds, sessionExpired, allowScoreboard]);
 
   const syncFoldersRef = useRef(onSyncProblemFolders);
   useEffect(() => {
@@ -1099,9 +1184,7 @@ export function IcpcCockpit({
     return () => clearTimeout(t);
   }, [creds.slug, problemLettersKey]);
 
-  // Per-problem local draft auto-save (keyed by contest + problem + language).
-  // Tracks the active (slug, problemId, language) key so switching problems never clobbers
-  // the newly selected problem's saved draft with the previous problem's editor buffer.
+  // Per-problem local draft auto-save
   const activeProblemId = activeProblem?.id ?? null;
   const draftContextKey =
     activeProblemId && currentLanguage
@@ -1205,31 +1288,263 @@ export function IcpcCockpit({
     latestSampleKeyRef.current = currentSampleKey;
   }, [currentSampleKey]);
 
-  if (sessionExpired) {
-    return (
-      <div className="flex items-center justify-between border-b-2 border-line bg-signal/20 px-3 py-1.5 font-mono text-xs text-signal">
-        <span>ICPC contest session expired ({creds.slug}). Re-launch from Arena to continue.</span>
-        <button type="button" onClick={onDisconnect} className="underline font-bold">
-          Dismiss
-        </button>
-      </div>
-    );
-  }
+  const activeSampleSummary = useMemo(
+    () => (sampleCheck && currentSampleKey && sampleCheck.key === currentSampleKey ? sampleCheck.summary : null),
+    [sampleCheck, currentSampleKey],
+  );
 
-  if (!state) {
-    return (
-      <div className="flex items-center justify-between border-b-2 border-line bg-console px-3 py-1.5 font-mono text-xs text-paper">
-        <span>⟳ Connecting to ICPC contest ({creds.slug})…</span>
-        <button type="button" onClick={onDisconnect} className="underline text-paper/70 hover:text-paper">
-          Dismiss
-        </button>
-      </div>
-    );
-  }
+  const runAllSamples = useCallback(async (): Promise<SampleCheckSummary | null> => {
+    if (!activeProblem || !currentLanguage || currentCode === null || !onRunSamples || testingSamples) return null;
+    if (boundedActiveSamples.length === 0) {
+      const empty = evaluateSampleRunResult([], { ok: true, compile: "", runs: [] });
+      if (currentSampleKey) setSampleCheck({ key: currentSampleKey, summary: empty });
+      return empty;
+    }
+    if (!currentCode.trim()) {
+      setSubmitBanner({ tone: "error", text: "Editor is empty — write your solution before running samples." });
+      return null;
+    }
 
-  const endMs = new Date(state.contest.endsAt).getTime();
-  const startMs = new Date(state.contest.startsAt).getTime();
-  const cStatus = state.contest.status;
+    const keyAtStart = computeSampleCheckKey(activeProblem.id, currentLanguage, currentCode, boundedActiveSamples);
+    const samplesSnapshot = boundedActiveSamples.map((s) => ({
+      name: s.name,
+      input: s.input,
+      output: s.output,
+    }));
+
+    setTestingSamples(true);
+    setSampleGatePaused(null);
+    try {
+      const runRes = await onRunSamples(
+        samplesSnapshot.map((s) => ({ input: s.input, expected: s.output })),
+      );
+      const summary = evaluateSampleRunResult(samplesSnapshot, runRes);
+      setSampleCheck({ key: keyAtStart, summary });
+      return summary;
+    } finally {
+      setTestingSamples(false);
+    }
+  }, [activeProblem, currentLanguage, currentCode, onRunSamples, testingSamples, boundedActiveSamples, currentSampleKey]);
+
+  const handleQuickRunSamples = useCallback(() => {
+    setProblemPaneTab("samples");
+    openSideView("problem");
+    void runAllSamples();
+  }, [runAllSamples, openSideView]);
+
+  // Publish live sample runner action to Compiler's I/O bar
+  useEffect(() => {
+    if (!onSampleQuickActionChange) return;
+    if (!state || !activeProblem || boundedActiveSamples.length === 0 || !onRunSamples) {
+      onSampleQuickActionChange(null);
+      return;
+    }
+    onSampleQuickActionChange({
+      problemLetter: activeProblem.letter,
+      sampleCount: boundedActiveSamples.length,
+      testing: testingSamples,
+      summary: activeSampleSummary,
+      runAll: handleQuickRunSamples,
+    });
+  }, [
+    onSampleQuickActionChange,
+    state,
+    activeProblem,
+    boundedActiveSamples.length,
+    onRunSamples,
+    testingSamples,
+    activeSampleSummary,
+    handleQuickRunSamples,
+  ]);
+
+  useEffect(() => {
+    return () => onSampleQuickActionChange?.(null);
+  }, [onSampleQuickActionChange]);
+
+  const selectProblem = useCallback(
+    (prob: { id: string; letter: string }) => {
+      setSelectedProblemId(prob.id);
+      setConfirmResubmit(false);
+      setPreSubmitWarning(null);
+      setSampleGatePaused(null);
+      onOpenProblemFolder?.(creds.slug, prob.letter);
+    },
+    [creds.slug, onOpenProblemFolder],
+  );
+
+  const toggleSound = useCallback(() => {
+    const next = !soundEnabledRef.current;
+    soundEnabledRef.current = next;
+    setSoundEnabled(next);
+    if (next) playVerdictChime("test");
+    try {
+      localStorage.setItem(SOUND_PREF_KEY, next ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const requestDesktopNotifs = useCallback(() => {
+    if (notifPerm === "default" && typeof Notification !== "undefined") {
+      try {
+        void Promise.resolve(Notification.requestPermission())
+          .then((p) => setNotifPerm(p))
+          .catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+  }, [notifPerm]);
+
+  const handleRetryJson = useCallback(() => setJsonRetrySeq((n) => n + 1), []);
+  const handleRetryPdf = useCallback(() => {
+    if (activeProbId) {
+      pdfCacheRef.current.delete(`${activeProbId}:v${activeProbVersion}`);
+    }
+    setPdfRetrySeq((n) => n + 1);
+  }, [activeProbId, activeProbVersion]);
+
+  const handleSendClarification = useCallback(
+    async (text: string, problemId: string | null): Promise<boolean> => {
+      if (!text.trim() || clarSending) return false;
+      setClarSending(true);
+      setClarError(null);
+      try {
+        const res = await postIcpcClarification(arenaOrigin, creds, {
+          text: text.trim(),
+          problemId,
+        });
+        if (res.ok) {
+          const updated = await fetchIcpcClarifications(arenaOrigin, creds, null);
+          if (updated.ok && !updated.notModified) {
+            clarificationsEtagRef.current = updated.etag;
+            clarificationsLoadedRef.current = true;
+            setClarifications(updated.data);
+          }
+          return true;
+        }
+        setClarError(res.error ?? "Could not send clarification.");
+        return false;
+      } finally {
+        setClarSending(false);
+      }
+    },
+    [arenaOrigin, creds, clarSending],
+  );
+
+  const canShowSolveCounts = Boolean(
+    state &&
+      (state.actor.isStaff || state.contest.allowScoreboard !== false) &&
+      state.problems.some((p) => typeof p.solvedCount === "number"),
+  );
+  const orderedProblems = useMemo(
+    () => (state ? sortIdeProblems(state.problems, probSort, canShowSolveCounts) : []),
+    [state, probSort, canShowSolveCounts],
+  );
+  const { prevProblem, nextProblem } = useMemo(() => {
+    const idx = activeProblem ? orderedProblems.findIndex((p) => p.id === activeProblem.id) : -1;
+    return {
+      prevProblem: idx > 0 ? { id: orderedProblems[idx - 1].id, letter: orderedProblems[idx - 1].letter } : null,
+      nextProblem:
+        idx >= 0 && idx < orderedProblems.length - 1
+          ? { id: orderedProblems[idx + 1].id, letter: orderedProblems[idx + 1].letter }
+          : null,
+    };
+  }, [activeProblem, orderedProblems]);
+
+  const renderTopRightTools = (opts?: {
+    canPrint?: boolean;
+    printCooldownRemSec?: number;
+    upsolveUrl?: string | null;
+    canLeave?: boolean;
+  }) => (
+    <div className="flex shrink-0 items-center gap-1.5">
+      {(headerBridge.isOffline || headerBridge.isReconnecting) && (
+        <span
+          role="status"
+          aria-live="polite"
+          title={
+            headerBridge.lastLocalSavedAt
+              ? `Last saved locally at ${new Date(headerBridge.lastLocalSavedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
+              : "Your files are saved locally in this browser"
+          }
+          className="inline-flex h-8 items-center gap-1.5 border border-amber/70 bg-amber/15 px-2 font-mono text-[11px] font-semibold text-amber"
+        >
+          <span
+            className={`inline-block h-2 w-2 rounded-full bg-amber ${!headerBridge.isOffline ? "motion-safe:animate-pulse" : ""}`}
+            aria-hidden="true"
+          />
+          <span>{headerBridge.isOffline ? "Offline" : "Reconnecting…"}</span>
+        </span>
+      )}
+      {headerBridge.isDevArena && (
+        <span className="inline-flex h-8 items-center border border-amber bg-amber/20 font-mono text-[11px] font-bold text-amber">
+          <span className="px-2">DEV</span>
+          {headerBridge.arenaTarget === "dev" && (
+            <button
+              type="button"
+              onClick={headerBridge.onExitDevArena}
+              aria-label="Switch back to production Arena"
+              className="h-full border-l border-amber/50 px-1.5 hover:bg-amber hover:text-navy"
+            >
+              ×
+            </button>
+          )}
+        </span>
+      )}
+      <button
+        type="button"
+        onClick={headerBridge.onRun}
+        disabled={headerBridge.running || !headerBridge.hasFile}
+        aria-busy={headerBridge.running}
+        title="Compile & run code (Ctrl/⌘+Enter)"
+        className="inline-flex h-8 shrink-0 items-center gap-1.5 border border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy transition-colors hover:brightness-105 disabled:opacity-50"
+      >
+        <span>{headerBridge.running ? "⟳" : "▶"}</span>
+        <span>{headerBridge.running ? "Running…" : "Run"}</span>
+      </button>
+      <label className="sr-only" htmlFor="icpc-file-lang">
+        Language
+      </label>
+      <select
+        id="icpc-file-lang"
+        value={headerBridge.language}
+        disabled={!headerBridge.hasFile}
+        onChange={(e) => headerBridge.onChangeLanguage(e.target.value as Language)}
+        className="h-8 border border-paper/30 bg-navy px-2 font-mono text-xs font-semibold text-paper transition-colors hover:border-paper/70 disabled:opacity-40"
+      >
+        {(Object.keys(LANGUAGES) as Language[]).map((l) => (
+          <option key={l} value={l}>
+            {LANGUAGES[l].label}
+          </option>
+        ))}
+      </select>
+      <ThemeMenu compact align="right" />
+      <ContestMoreMenu
+        onPrintCode={opts?.canPrint !== undefined ? () => setConfirmCockpitAction("print") : undefined}
+        canPrint={opts?.canPrint}
+        printing={printing}
+        printCooldownRemSec={opts?.printCooldownRemSec}
+        soundEnabled={state ? soundEnabled : undefined}
+        onToggleSound={state ? toggleSound : undefined}
+        notifPerm={state ? notifPerm : undefined}
+        onRequestNotif={state ? requestDesktopNotifs : undefined}
+        upsolveUrl={opts?.upsolveUrl}
+        onLeaveContest={opts?.canLeave ? () => setConfirmCockpitAction("disconnect") : undefined}
+        onNewFile={headerBridge.onNewFile}
+        onOpenHistory={headerBridge.hasFile ? headerBridge.onOpenHistory : undefined}
+        historyCount={headerBridge.historyCount}
+        onResetFile={headerBridge.hasFile ? headerBridge.onResetFile : undefined}
+        onDownload={headerBridge.hasFile ? headerBridge.onDownload : undefined}
+        downloadDisabled={headerBridge.downloadDisabled}
+        onSyncNow={headerBridge.onSyncNow}
+      />
+    </div>
+  );
+
+  const endMs = state ? new Date(state.contest.endsAt).getTime() : NaN;
+  const startMs = state ? new Date(state.contest.startsAt).getTime() : NaN;
+  const cStatus = state?.contest.status ?? "draft";
   const isContestEnded =
     cStatus === "ended" ||
     cStatus === "archived" ||
@@ -1239,25 +1554,28 @@ export function IcpcCockpit({
       nowMs >= endMs);
   const isContestRunning = cStatus === "running" && !isContestEnded;
 
-  const strictLocked =
-    state.contest.idePolicy === "strict_ide" && isContestRunning && !state.actor.isStaff;
+  const strictLocked = Boolean(
+    state && state.contest.idePolicy === "strict_ide" && isContestRunning && !state.actor.isStaff,
+  );
 
-  const upsolvingActive = Boolean(state.contest.upsolving?.active);
+  const upsolvingActive = Boolean(state?.contest.upsolving?.active);
   const canSubmitNow = Boolean(
-    activeProblem &&
+    state &&
+      activeProblem &&
       currentLanguage &&
       currentCode !== null &&
       state.actor.teamId &&
       (isContestRunning || upsolvingActive || state.actor.isStaff),
   );
   const canPrintNow = Boolean(
-    currentLanguage &&
+    state &&
+      currentLanguage &&
       currentCode !== null &&
       state.actor.teamId &&
       (isContestRunning || state.actor.isStaff),
   );
   const canClarifyNow = Boolean(
-    state.actor.teamId && (isContestRunning || state.actor.isStaff),
+    state && state.actor.teamId && (isContestRunning || state.actor.isStaff),
   );
 
   const countdown =
@@ -1308,7 +1626,7 @@ export function IcpcCockpit({
             : "";
         setPrintNotice({
           tone: "ok",
-          text: `🖨 Print queued: ${res.job.filename} (~${res.job.pages} ${res.job.pages === 1 ? "page" : "pages"}) — runner will deliver${desk}.`,
+          text: `Print queued: ${res.job.filename} (~${res.job.pages} ${res.job.pages === 1 ? "page" : "pages"}) — runner will deliver${desk}.`,
         });
       } else {
         if (res.retryAfterSec && res.retryAfterSec > 0) {
@@ -1323,11 +1641,8 @@ export function IcpcCockpit({
 
   const activeIsAc = Boolean(activeProblem && verdicts.get(activeProblem.id) === "AC");
   const blockedByAc = Boolean(
-    activeIsAc && state.contest.blockPostAcSubmissions && !state.actor.isStaff && !upsolvingActive,
+    state && activeIsAc && state.contest.blockPostAcSubmissions && !state.actor.isStaff && !upsolvingActive,
   );
-
-  const activeSampleSummary =
-    sampleCheck && currentSampleKey && sampleCheck.key === currentSampleKey ? sampleCheck.summary : null;
 
   const currentPreSubmitKey =
     activeProblem && currentLanguage && currentCode !== null
@@ -1342,53 +1657,13 @@ export function IcpcCockpit({
   const activeSampleGatePaused =
     sampleGatePaused && currentSampleKey && sampleGatePaused.key === currentSampleKey ? sampleGatePaused : null;
 
-  const selectProblem = (prob: { id: string; letter: string }) => {
-    setSelectedProblemId(prob.id);
-    setConfirmResubmit(false);
-    setPreSubmitWarning(null);
-    setSampleGatePaused(null);
-    onOpenProblemFolder?.(creds.slug, prob.letter);
-  };
-
-  async function runAllSamples(): Promise<SampleCheckSummary | null> {
-    if (!activeProblem || !currentLanguage || currentCode === null || !onRunSamples || testingSamples) return null;
-    if (boundedActiveSamples.length === 0) {
-      const empty = evaluateSampleRunResult([], { ok: true, compile: "", runs: [] });
-      if (currentSampleKey) setSampleCheck({ key: currentSampleKey, summary: empty });
-      return empty;
-    }
-    if (!currentCode.trim()) {
-      setSubmitBanner({ tone: "error", text: "Editor is empty — write your solution before running samples." });
-      return null;
-    }
-
-    const keyAtStart = computeSampleCheckKey(activeProblem.id, currentLanguage, currentCode, boundedActiveSamples);
-    const samplesSnapshot = boundedActiveSamples.map((s) => ({
-      name: s.name,
-      input: s.input,
-      output: s.output,
-    }));
-
-    setTestingSamples(true);
-    setSampleGatePaused(null);
-    try {
-      const runRes = await onRunSamples(
-        samplesSnapshot.map((s) => ({ input: s.input, expected: s.output })),
-      );
-      const summary = evaluateSampleRunResult(samplesSnapshot, runRes);
-      setSampleCheck({ key: keyAtStart, summary });
-      return summary;
-    } finally {
-      setTestingSamples(false);
-    }
-  }
-
   async function handleSubmit(opts?: {
     skipSampleGate?: boolean;
     skipPreSubmitGuard?: boolean;
     allowDuplicate?: boolean;
   }) {
     if (
+      !state ||
       submitInFlightRef.current ||
       !canSubmitNow ||
       blockedByAc ||
@@ -1402,8 +1677,6 @@ export function IcpcCockpit({
       return;
     }
 
-    // 0ms pre-submit sanity guard: hard-blocks empty code; soft-warns on language mismatch,
-    // Java DOMjudge pitfalls, or byte-for-byte duplicate submission with a 1-click "Submit anyway" override.
     const lastSubmitted = lastSubmittedByProblemRef.current.get(activeProblem.id) ?? null;
     const preCheck = checkPreSubmitSanity({
       language: currentLanguage,
@@ -1440,12 +1713,10 @@ export function IcpcCockpit({
         boundedActiveSamples,
       );
 
-      // Automatically run all sample test cases before submitting (soft gate: pauses on failure with "Submit Anyway" escape hatch).
       if (!opts?.skipSampleGate && onRunSamples && boundedActiveSamples.length > 0) {
         if (activeSampleSummary?.status !== "passed") {
           setSubmitBanner(null);
           const summary = await runAllSamples();
-          // Abort if the contestant edited code or switched problems while samples were running.
           if (latestSampleKeyRef.current !== keyAtStart) {
             setSubmitBanner({
               tone: "error",
@@ -1462,7 +1733,7 @@ export function IcpcCockpit({
                 allowDuplicate,
               });
             }
-            setProblemPaneOpen(true);
+            openSideView("problem");
             setProblemPaneTab("samples");
             return;
           }
@@ -1520,94 +1791,107 @@ export function IcpcCockpit({
     }
   }
 
-  const resolvedClarProblem =
-    clarTopicChoice === "general"
-      ? null
-      : clarTopicChoice === "__active__"
-        ? activeProblem
-        : (state.problems.find((p) => p.id === clarTopicChoice) ?? activeProblem);
+  const handleSubmitRef = useRef(handleSubmit);
+  const activeSampleGatePausedRef = useRef(activeSampleGatePaused);
+  useEffect(() => {
+    handleSubmitRef.current = handleSubmit;
+    activeSampleGatePausedRef.current = activeSampleGatePaused;
+  });
+  const handleSubmitAnyway = useCallback(() => {
+    void handleSubmitRef.current({
+      skipSampleGate: true,
+      skipPreSubmitGuard: true,
+      allowDuplicate: activeSampleGatePausedRef.current?.allowDuplicate,
+    });
+  }, []);
 
-  async function handleSendClarification() {
-    if (!clarText.trim() || clarSending) return;
-    setClarSending(true);
-    setClarError(null);
-    const resolvedProblemId = resolvedClarProblem?.id ?? null;
-    try {
-      const res = await postIcpcClarification(arenaOrigin, creds, {
-        text: clarText.trim(),
-        problemId: resolvedProblemId,
-      });
-      if (res.ok) {
-        setClarText("");
-        const updated = await fetchIcpcClarifications(arenaOrigin, creds, null);
-        if (updated.ok && !updated.notModified) {
-          clarificationsEtagRef.current = updated.etag;
-          clarificationsLoadedRef.current = true;
-          setClarifications(updated.data);
-        }
-      } else {
-        setClarError(res.error ?? "Could not send clarification.");
-      }
-    } finally {
-      setClarSending(false);
-    }
+  if (sessionExpired) {
+    return (
+      <header className="relative z-30 flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 border-line bg-navy px-3 py-1.5 text-paper">
+        <div className="flex items-center gap-2 font-mono text-xs text-rose-200">
+          <span className="inline-block h-2 w-2 rounded-full bg-signal" aria-hidden="true" />
+          <span>ICPC session expired ({creds.slug}). Re-launch from Arena to continue.</span>
+          <button
+            type="button"
+            onClick={onDisconnect}
+            className="border border-paper/40 px-2 py-0.5 font-bold text-paper hover:border-paper"
+          >
+            Dismiss
+          </button>
+        </div>
+        {renderTopRightTools()}
+      </header>
+    );
   }
 
-  const toggleProblemPane = (tab: ProblemPaneTab) => {
-    if (problemPaneOpen && problemPaneTab === tab) {
-      setProblemPaneOpen(false);
-    } else {
-      setProblemPaneTab(tab);
-      setProblemPaneOpen(true);
-    }
-  };
+  if (!state) {
+    return (
+      <header className="relative z-30 flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 border-line bg-navy px-3 py-1.5 text-paper">
+        <div className="flex items-center gap-2 font-mono text-xs text-paper/85">
+          <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-phosphor" aria-hidden="true" />
+          <span>Connecting to ICPC contest ({creds.slug})…</span>
+          <button
+            type="button"
+            onClick={onDisconnect}
+            className="text-paper/65 underline hover:text-paper"
+          >
+            Cancel
+          </button>
+        </div>
+        {renderTopRightTools()}
+      </header>
+    );
+  }
 
-  const canShowSolveCounts =
-    allowScoreboard && state.problems.some((p) => typeof p.solvedCount === "number");
-  const orderedProblems = sortIdeProblems(state.problems, probSort, canShowSolveCounts);
   const isFrozenCounts = Boolean(state.contest.isFrozen && !state.actor.isStaff && canShowSolveCounts);
   const sampleGateMismatchOnly = activeSampleGatePaused ? isOutputMismatchOnly(activeSampleGatePaused.summary) : false;
   const sampleGateAnyMismatch = activeSampleGatePaused ? hasOutputMismatch(activeSampleGatePaused.summary) : false;
   const sampleGateIsRunnerErr = activeSampleGatePaused ? activeSampleGatePaused.summary.status === "error" : false;
   const sampleGateWarmTone = sampleGateMismatchOnly || sampleGateIsRunnerErr;
+  const isWidePane = problemPaneWidth >= PROBLEM_PANE_WIDE_TARGET - 40;
 
   return (
-    <div className="border-b-2 border-line bg-panel text-ink">
-      {/* Row 1: Contest Clock, Team Status & Clearly Labeled Tool Rail */}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 bg-console px-3 py-2 text-paper">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+    <div className="relative z-30 shrink-0 border-b-2 border-line bg-panel text-ink">
+      {/* Bar 1: Focused Top Bar — Time & Team on the left, Run & Tool Menu on the right */}
+      <header className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 bg-navy px-3 py-1.5 text-paper">
+        <div className="flex min-w-0 items-center gap-2">
           <span
-            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold tabular-nums ${
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold tabular-nums ${
               isContestEnded
-                ? "border-rose-400/80 bg-rose-500/25 text-rose-100"
-                : "border-phosphor/70 bg-phosphor/15 text-phosphor"
+                ? "border-rose-400/80 bg-rose-500/20 text-rose-100"
+                : "border-phosphor/65 bg-phosphor/15 text-phosphor"
             }`}
+            title={state.contest.title}
           >
-            <span>{isContestEnded ? "🏁" : "⏱"}</span>
+            <span
+              className={`inline-block h-2 w-2 rounded-full ${
+                isContestEnded ? "bg-rose-400" : "bg-phosphor"
+              }`}
+              aria-hidden="true"
+            />
             <span>{countdown}</span>
           </span>
           {state.contest.isFrozen && (
-            <span className="border border-sky-400/70 bg-sky-500/25 px-2 py-1 font-mono text-[11px] font-bold text-sky-100">
-              ❄ FROZEN
+            <span className="border border-sky-400/70 bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-100">
+              Frozen
             </span>
           )}
           {upsolvingActive && (
-            <span className="border border-emerald-400/70 bg-emerald-500/25 px-2 py-1 font-mono text-[11px] font-bold text-emerald-100">
-              🎓 UPSOLVING
+            <span className="border border-emerald-400/70 bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-100">
+              Upsolving
             </span>
           )}
-          {upsolvingActive && state.contest.upsolving?.codeforcesUrl && (
-            <a
-              href={state.contest.upsolving.codeforcesUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="border border-paper/40 px-2 py-1 font-mono text-[11px] font-bold text-paper hover:border-paper"
+          {headerBridge.activeContestTitle && (
+            <span
+              className="inline-flex h-7 items-center gap-1.5 border border-signal/80 bg-signal/20 px-2 font-mono text-[10px] font-bold uppercase text-paper"
+              title={`Proctored Contest Mode: ${headerBridge.activeContestTitle}`}
             >
-              CF Upsolve ↗
-            </a>
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-signal" aria-hidden="true" />
+              <span>{headerBridge.activeContestStrict ? "REC · Strict" : "REC"}</span>
+            </span>
           )}
           <span
-            className="hidden max-w-44 truncate font-mono text-xs text-paper/85 md:inline"
+            className="hidden max-w-60 truncate font-mono text-xs font-medium text-paper/85 sm:inline"
             title={[state.actor.teamName, state.actor.lab, state.actor.seat, state.contest.title]
               .filter(Boolean)
               .join(" · ")}
@@ -1616,240 +1900,19 @@ export function IcpcCockpit({
           </span>
         </div>
 
-        {/* Clearly labeled Contest Panels & Utilities */}
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Problem and contest panels">
-          <button
-            type="button"
-            aria-pressed={problemPaneOpen && problemPaneTab === "statement"}
-            onClick={() => toggleProblemPane("statement")}
-            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
-              problemPaneOpen && problemPaneTab === "statement"
-                ? "border-paper bg-paper text-console"
-                : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
-            }`}
-          >
-            <span aria-hidden="true">📖</span>
-            <span>Statement</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={problemPaneOpen && problemPaneTab === "samples"}
-            onClick={() => toggleProblemPane("samples")}
-            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
-              problemPaneOpen && problemPaneTab === "samples"
-                ? "border-paper bg-paper text-console"
-                : activeSampleSummary?.status === "passed"
-                  ? "border-emerald-400 bg-emerald-500/25 text-emerald-100"
-                  : activeSampleSummary
-                    ? "border-rose-400 bg-rose-500/25 text-rose-100"
-                    : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
-            }`}
-          >
-            <span aria-hidden="true">🧪</span>
-            <span>Samples{activeProblem ? ` (${activeProblem.samples.length})` : ""}</span>
-            {activeSampleSummary?.status === "passed" && (
-              <span className="text-emerald-300" aria-label="All samples passed">✓</span>
-            )}
-            {activeSampleSummary && activeSampleSummary.status !== "passed" && (
-              <span className="text-rose-300" aria-label="Sample check failed">✗</span>
-            )}
-          </button>
-          {allowClarifications && (
-            <button
-              type="button"
-              aria-pressed={effectiveDrawer === "clarifications"}
-              onClick={() => {
-                setUnreadClars(0);
-                setDrawer((prev) => (prev === "clarifications" ? null : "clarifications"));
-              }}
-              className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
-                effectiveDrawer === "clarifications"
-                  ? "border-paper bg-paper text-console"
-                  : unreadClars > 0
-                    ? "border-amber-300 bg-amber-500/35 text-amber-100 animate-pulse"
-                    : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
-              }`}
-            >
-              <span aria-hidden="true">💬</span>
-              <span>{unreadClars > 0 ? `Clarifications (${unreadClars}!)` : "Clarifications"}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            aria-pressed={effectiveDrawer === "submissions"}
-            onClick={() => setDrawer((prev) => (prev === "submissions" ? null : "submissions"))}
-            className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
-              effectiveDrawer === "submissions"
-                ? "border-paper bg-paper text-console"
-                : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
-            }`}
-          >
-            <span aria-hidden="true">📄</span>
-            <span>Submissions ({state.submissions.length})</span>
-          </button>
-          {allowScoreboard && (
-            <button
-              type="button"
-              aria-pressed={effectiveDrawer === "scoreboard"}
-              onClick={() => setDrawer((prev) => (prev === "scoreboard" ? null : "scoreboard"))}
-              className={`inline-flex h-8 items-center gap-1.5 border px-2.5 font-mono text-xs font-bold transition-colors ${
-                effectiveDrawer === "scoreboard"
-                  ? "border-paper bg-paper text-console"
-                  : "border-paper/35 bg-paper/10 text-paper hover:border-paper hover:bg-paper/20"
-              }`}
-            >
-              <span aria-hidden="true">{state.contest.isFrozen ? "❄" : "🏆"}</span>
-              <span>Scoreboard</span>
-            </button>
-          )}
-          {confirmCockpitAction === "print" && canPrintNow ? (
-            <div className="inline-flex min-h-8 flex-wrap items-center gap-1 border border-amber-300 bg-amber-500/25 px-2 py-0.5 font-mono text-[11px]">
-              <span className="font-bold text-amber-100">Queue print?</span>
-              <button
-                type="button"
-                disabled={printing || printCooldownRemSec > 0}
-                onClick={() => {
-                  setConfirmCockpitAction(null);
-                  void handlePrintCode();
-                }}
-                className="border border-paper/40 bg-paper px-1.5 py-0.5 font-bold text-console hover:brightness-105 disabled:opacity-40"
-              >
-                PRINT
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmCockpitAction(null)}
-                className="px-1.5 py-0.5 text-paper/80 underline hover:text-paper"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={!canPrintNow || printing || printCooldownRemSec > 0}
-              onClick={() => setConfirmCockpitAction("print")}
-              aria-label="Print code"
-              title={
-                !canPrintNow
-                  ? "Code printing is only available while the contest is running"
-                  : "Send current editor code to the lab runner print queue"
-              }
-              className="inline-flex h-8 items-center gap-1.5 border border-paper/35 bg-paper/10 px-2.5 font-mono text-xs font-bold text-paper hover:border-paper hover:bg-paper/20 disabled:opacity-40"
-            >
-              <span aria-hidden="true">🖨</span>
-              <span>
-                {printing
-                  ? "Printing…"
-                  : printCooldownRemSec > 0
-                    ? `Print (${printCooldownRemSec}s)`
-                    : "Print Code"}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              const next = !soundEnabled;
-              soundEnabledRef.current = next;
-              setSoundEnabled(next);
-              if (next) playVerdictChime("test");
-              try {
-                localStorage.setItem(SOUND_PREF_KEY, next ? "1" : "0");
-              } catch {
-                // ignore
-              }
-            }}
-            aria-label={soundEnabled ? "Mute sound chimes" : "Enable sound chimes"}
-            aria-pressed={soundEnabled}
-            title={
-              soundEnabled
-                ? "Mute sound chimes (visual alerts stay on)"
-                : "Enable sound chimes (visual alerts always on)"
-            }
-            className="inline-flex h-8 items-center border border-paper/35 bg-paper/10 px-2 font-mono text-xs text-paper hover:border-paper"
-          >
-            {soundEnabled ? "🔊" : "🔇"}
-          </button>
+        {renderTopRightTools({
+          canPrint: canPrintNow,
+          printCooldownRemSec,
+          upsolveUrl: upsolvingActive ? state.contest.upsolving?.codeforcesUrl ?? null : null,
+          canLeave: !strictLocked,
+        })}
+      </header>
 
-          {notifPerm !== "unsupported" && notifPerm !== "denied" && (
-            <button
-              type="button"
-              onClick={() => {
-                if (notifPerm === "default" && typeof Notification !== "undefined") {
-                  try {
-                    void Promise.resolve(Notification.requestPermission())
-                      .then((p) => setNotifPerm(p))
-                      .catch(() => {});
-                  } catch {
-                    // ignore
-                  }
-                }
-              }}
-              aria-label={
-                notifPerm === "granted"
-                  ? "Desktop notifications active"
-                  : "Enable desktop notifications"
-              }
-              aria-pressed={notifPerm === "granted"}
-              title={
-                notifPerm === "granted"
-                  ? "Desktop verdict & clarification notifications active"
-                  : "Enable desktop notifications for verdicts & judge broadcasts"
-              }
-              className={`inline-flex h-8 items-center border px-2 font-mono text-xs ${
-                notifPerm === "granted"
-                  ? "border-phosphor/60 bg-phosphor/15 text-phosphor"
-                  : "border-paper/35 bg-paper/10 text-paper hover:border-paper"
-              }`}
-            >
-              {notifPerm === "granted" ? "🔔" : "🔕"}
-            </button>
-          )}
-
-          {!strictLocked &&
-            (confirmCockpitAction === "disconnect" ? (
-              <div className="inline-flex min-h-8 flex-wrap items-center gap-1 border border-rose-400 bg-rose-500/25 px-2 py-0.5 font-mono text-[11px]">
-                <span className="font-bold text-rose-100">Leave ICPC?</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmCockpitAction(null);
-                    clearCachedIcpcState(creds.slug, undefined, creds.token);
-                    lastSubmittedByProblemRef.current.clear();
-                    onDisconnect();
-                  }}
-                  className="bg-rose-500 px-1.5 py-0.5 font-bold text-white hover:bg-rose-400"
-                >
-                  EXIT
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmCockpitAction(null)}
-                  className="px-1.5 py-0.5 text-paper/80 underline hover:text-paper"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmCockpitAction("disconnect")}
-                aria-label="Disconnect ICPC contest cockpit"
-                title="Disconnect ICPC contest cockpit"
-                className="inline-flex h-8 items-center border border-paper/35 bg-paper/10 px-2 font-mono text-xs text-paper/80 hover:border-paper hover:text-paper"
-              >
-                ✕
-              </button>
-            ))}
-        </div>
-      </div>
-
-      {/* Row 2: Problem Selector Pills + Active Problem Summary + Prominent Submit CTA */}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line/40 bg-panel px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+      {/* Bar 2: Problem Selector Strip + Active Problem Meta + Primary Submit CTA */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-line/35 bg-panel px-3 py-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {orderedProblems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Contest problems">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Contest problems">
               {canShowSolveCounts && (
                 <button
                   type="button"
@@ -1857,21 +1920,20 @@ export function IcpcCockpit({
                   title={
                     probSort === "solves_desc"
                       ? isFrozenCounts
-                        ? "Sorted by pre-freeze solves (descending) — click to sort A–Z"
+                        ? "Sorted by pre-freeze solves — click to sort A–Z"
                         : "Sorted by most solved — click to sort A–Z"
                       : isFrozenCounts
-                        ? "Sort problems by pre-freeze solves (descending)"
-                        : "Sort problems by most solved"
+                        ? "Sort by pre-freeze solves"
+                        : "Sort by most solved"
                   }
                   aria-pressed={probSort === "solves_desc"}
-                  className={`inline-flex h-8 items-center gap-1 border px-2 font-mono text-[11px] font-bold transition-colors ${
+                  className={`inline-flex h-7 items-center border px-2 font-mono text-[11px] font-semibold transition-colors ${
                     probSort === "solves_desc"
                       ? "border-acm bg-acm/15 text-acm-dark"
-                      : "border-line/40 bg-surface text-ink/70 hover:border-line"
+                      : "border-line/35 bg-surface text-ink/70 hover:border-line"
                   }`}
                 >
-                  <span>{probSort === "solves_desc" ? "↓ Solves" : "A–Z"}</span>
-                  {isFrozenCounts && <span aria-label="Frozen">❄</span>}
+                  {probSort === "solves_desc" ? "↓ Solves" : "A–Z"}
                 </button>
               )}
               {orderedProblems.map((p) => {
@@ -1879,11 +1941,11 @@ export function IcpcCockpit({
                 const isActive = activeProblem?.id === p.id;
                 const statusRing =
                   v === "AC"
-                    ? "border-emerald-500/80 bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
+                    ? "border-emerald-600/80 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
                     : v === "PENDING"
-                      ? "border-violet-500/80 bg-violet-500/20 text-violet-800 dark:text-violet-200"
+                      ? "border-violet-500/80 bg-violet-500/15 text-violet-800 dark:text-violet-200"
                       : v === "ATTEMPTED"
-                        ? "border-rose-500/80 bg-rose-500/20 text-rose-700 dark:text-rose-200"
+                        ? "border-rose-500/80 bg-rose-500/15 text-rose-700 dark:text-rose-200"
                         : "border-line/40 bg-surface text-ink";
                 const solveSuffix =
                   canShowSolveCounts && typeof p.solvedCount === "number"
@@ -1896,20 +1958,17 @@ export function IcpcCockpit({
                     aria-pressed={isActive}
                     onClick={() => selectProblem(p)}
                     title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}${solveSuffix}`}
-                    className={`inline-flex h-8 items-center gap-1.5 border-2 px-2.5 font-mono text-xs font-bold transition-colors ${statusRing} ${
-                      isActive ? "ring-2 ring-acm ring-offset-1 ring-offset-panel" : "opacity-90 hover:opacity-100"
+                    className={`inline-flex h-7 items-center gap-1.5 border-2 px-2 font-mono text-xs font-bold transition-colors ${statusRing} ${
+                      isActive ? "ring-2 ring-acm ring-offset-1 ring-offset-panel" : "opacity-85 hover:opacity-100"
                     }`}
                   >
                     <span
-                      className="inline-block h-2.5 w-2.5 rounded-full border border-black/40"
+                      className="inline-block h-2 w-2 rounded-full border border-black/35"
                       style={{ backgroundColor: p.balloonColor }}
                     />
                     <span>{p.letter}</span>
                     {canShowSolveCounts && typeof p.solvedCount === "number" && (
-                      <span className="text-[10px] font-semibold opacity-75 tabular-nums">
-                        {p.solvedCount}
-                        {isFrozenCounts ? "❄" : ""}
-                      </span>
+                      <span className="text-[10px] font-semibold opacity-70 tabular-nums">{p.solvedCount}</span>
                     )}
                     {v === "AC" && <span aria-label="Accepted">✓</span>}
                     {v === "PENDING" && <span aria-label="Pending">{state.contest.isFrozen ? "?" : "…"}</span>}
@@ -1920,19 +1979,16 @@ export function IcpcCockpit({
           )}
 
           {activeProblem && (
-            <span className="hidden truncate font-mono text-xs text-ink/75 lg:inline">
+            <span className="hidden truncate font-mono text-xs text-ink/75 xl:inline">
               <strong className="text-ink">
                 {activeProblem.letter}. {activeProblem.title}
               </strong>{" "}
               · {(activeProblem.timeLimitMs / 1000).toFixed(1)}s · {activeProblem.memoryLimitMb} MB
-              {canShowSolveCounts && typeof activeProblem.solvedCount === "number"
-                ? ` · 👤 ×${activeProblem.solvedCount}${isFrozenCounts ? "❄" : ""}`
-                : ""}
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Contest submission actions">
+        <div className="flex shrink-0 items-center gap-2" role="group" aria-label="Submission actions">
           {hasRestorableDraft && activeProblem && (
             <button
               type="button"
@@ -1942,18 +1998,18 @@ export function IcpcCockpit({
                 onRestoreCode(savedDraft.code);
               }}
               title={`Restore locally saved draft for Problem ${activeProblem.letter}`}
-              className="inline-flex h-8 items-center border-2 border-amber-500/70 bg-amber-500/20 px-2.5 font-mono text-xs font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-500/30"
+              className="inline-flex h-7 items-center border border-amber-500/80 bg-amber-500/15 px-2.5 font-mono text-xs font-semibold text-amber-900 hover:bg-amber-500/25 dark:text-amber-200"
             >
-              ↺ Restore Draft
+              Restore Draft
             </button>
           )}
 
           {draftJustSaved && !hasRestorableDraft && (
             <span
-              className="hidden font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 xl:inline"
-              title="Draft auto-saved locally for this problem & language"
+              className="hidden font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-300 xl:inline"
+              title="Draft auto-saved locally for this problem and language"
             >
-              ✓ Draft Saved
+              Draft saved
             </span>
           )}
 
@@ -1977,10 +2033,10 @@ export function IcpcCockpit({
                     ? "Contest has ended — submissions are closed."
                     : "Submissions open while the contest is running with a linked team"
                   : Boolean(onRunSamples) && (activeProblem?.samples.length ?? 0) > 0 && activeSampleSummary?.status !== "passed"
-                    ? `Runs ${activeProblem?.samples.length ?? 0} sample test${(activeProblem?.samples.length ?? 0) === 1 ? "" : "s"} first, then submits if all pass`
+                    ? `Verifies ${activeProblem?.samples.length ?? 0} sample test${(activeProblem?.samples.length ?? 0) === 1 ? "" : "s"} first, then submits if all pass`
                     : `Submit Problem ${activeProblem?.letter ?? ""} to the judge`
             }
-            className={`inline-flex h-8 items-center gap-1.5 border-2 px-4 font-mono text-xs font-bold text-white transition-colors disabled:opacity-45 ${
+            className={`inline-flex h-8 items-center gap-1.5 border-2 px-3.5 font-mono text-xs font-bold text-white transition-colors disabled:opacity-45 ${
               blockedByAc
                 ? "border-emerald-700 bg-emerald-700"
                 : testingSamples
@@ -1989,41 +2045,98 @@ export function IcpcCockpit({
             }`}
           >
             {testingSamples
-              ? "🧪 Testing Samples…"
+              ? "Testing Samples…"
               : submitting
                 ? "Submitting…"
                 : cooldownRemSec > 0
                   ? `Wait ${cooldownRemSec}s`
                   : blockedByAc
-                    ? `✓ Solved ${activeProblem?.letter ?? ""}`
-                    : `▶ Submit Problem ${activeProblem?.letter ?? ""}${activeIsAc ? " ✓" : ""}`}
+                    ? `Solved ${activeProblem?.letter ?? ""} ✓`
+                    : `Submit ${activeProblem?.letter ?? ""}${activeIsAc ? " ✓" : ""}`}
           </button>
         </div>
       </div>
 
-      {/* Prominent Auto-Triggered Contest Ended Banner */}
+      {/* Inline Confirmation Strip for Print Code / Leave Contest */}
+      {confirmCockpitAction === "print" && canPrintNow && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-amber bg-amber/20 px-3 py-1.5 font-mono text-xs text-ink"
+        >
+          <span>
+            Send <strong>{currentFileName || `Problem ${activeProblem?.letter ?? ""}`}</strong> ({currentLanguage?.toUpperCase()}) to the lab runner print queue?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmCockpitAction(null)}
+              className="border border-line/50 bg-surface px-2.5 py-0.5 font-semibold hover:border-line"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={printing || printCooldownRemSec > 0}
+              onClick={() => {
+                setConfirmCockpitAction(null);
+                void handlePrintCode();
+              }}
+              className="border border-line bg-navy px-2.5 py-0.5 font-bold text-paper hover:brightness-110 disabled:opacity-45"
+            >
+              Confirm Print
+            </button>
+          </div>
+        </div>
+      )}
+
+      {confirmCockpitAction === "disconnect" && !strictLocked && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-signal bg-signal/15 px-3 py-1.5 font-mono text-xs text-ink"
+        >
+          <span>Disconnect from ICPC contest ({state.contest.title})? Your local code files stay saved in this browser.</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmCockpitAction(null)}
+              className="border border-line/50 bg-surface px-2.5 py-0.5 font-semibold hover:border-line"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmCockpitAction(null);
+                clearCachedIcpcState(creds.slug, undefined, creds.token);
+                lastSubmittedByProblemRef.current.clear();
+                onDisconnect();
+              }}
+              className="border border-line bg-signal px-2.5 py-0.5 font-bold text-white hover:brightness-110"
+            >
+              Leave Contest
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Contest Ended Banner */}
       {isContestEnded && (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-rose-500/70 bg-rose-500/15 px-3 py-2 font-mono text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-rose-500/70 bg-rose-500/15 px-3 py-1.5 font-mono text-xs"
         >
           <span className="font-bold text-rose-800 dark:text-rose-200">
-            🏁 CONTEST ENDED —{" "}
+            CONTEST ENDED —{" "}
             {upsolvingActive
-              ? "Official contest time is over. Clarifications and printing are closed; upsolving submissions are open."
+              ? "Official time is over. Clarifications and printing are closed; upsolving submissions are open."
               : "Contest time is over. Submissions, clarifications, and code printing are now disabled."}
           </span>
-          {state.contest.isFrozen && (
-            <span className="border border-sky-400/70 bg-sky-500/20 px-2 py-0.5 text-[11px] font-bold text-sky-800 dark:text-sky-200">
-              ❄ STANDINGS FROZEN
-            </span>
-          )}
         </div>
       )}
 
       {printNotice && (
         <div
-          className={`flex items-center justify-between gap-2 border-b border-line/40 px-3 py-1 font-mono text-xs ${
+          className={`flex items-center justify-between gap-2 border-t border-line/35 px-3 py-1 font-mono text-xs ${
             printNotice.tone === "ok"
               ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
               : "bg-signal/15 text-signal"
@@ -2041,22 +2154,22 @@ export function IcpcCockpit({
         </div>
       )}
 
-      {/* Pinned Private Contest Announcements */}
+      {/* Pinned Contest Announcements */}
       {(state.contest.announcements?.length ?? 0) > 0 && (
-        <div className="divide-y divide-line/20 border-b border-line/40">
+        <div className="divide-y divide-line/20 border-t border-line/35">
           {state.contest.announcements!.map((a) => (
             <div
               key={a.id}
               className={`px-3 py-1 font-mono text-xs ${
                 a.severity === "urgent"
-                  ? "bg-signal/20 text-signal font-bold"
+                  ? "bg-signal/20 font-bold text-signal"
                   : a.severity === "warning"
                     ? "bg-amber/20 text-ink"
                     : "bg-acm/15 text-ink"
               }`}
             >
-              <span className="mr-2 uppercase font-bold">
-                {a.severity === "urgent" ? "🚨 URGENT:" : a.severity === "warning" ? "⚠ NOTICE:" : "📢 INFO:"}
+              <span className="mr-2 font-bold uppercase">
+                {a.severity === "urgent" ? "URGENT:" : a.severity === "warning" ? "NOTICE:" : "INFO:"}
               </span>
               <span>{a.text}</span>
             </div>
@@ -2064,19 +2177,18 @@ export function IcpcCockpit({
         </div>
       )}
 
-      {/* Floating Live Verdict & Clarification Toasts (primary visual alert for silent PCs) */}
+      {/* Floating Live Verdict & Clarification Toasts */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed right-4 top-14 z-50 flex w-96 max-w-[94vw] flex-col gap-2.5 pointer-events-none"
+          className="pointer-events-none fixed top-14 right-4 z-50 flex w-96 max-w-[94vw] flex-col gap-2.5"
         >
           {toasts.map((t) => {
             const dur = toastDurationMs(t);
             const isClar = t.kind === "clar";
             const canOpenClarToast = isClar && allowClarifications;
             const openClarsFromToast = () => {
-              setUnreadClars(0);
-              if (allowClarifications) setDrawer("clarifications");
+              if (allowClarifications) openSideView("clarifications");
               dismissToast(t.id);
             };
             const badgeCls =
@@ -2112,7 +2224,7 @@ export function IcpcCockpit({
                   t.kind === "ac"
                     ? "border-phosphor"
                     : canOpenClarToast
-                      ? "border-amber cursor-pointer hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-amber"
+                      ? "cursor-pointer border-amber hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-amber"
                       : isClar
                         ? "border-amber"
                         : "border-signal"
@@ -2143,10 +2255,10 @@ export function IcpcCockpit({
                     ✕
                   </button>
                 </div>
-                <p className="mt-1.5 font-mono text-xs text-paper/90 leading-snug">{t.body}</p>
+                <p className="mt-1.5 font-mono text-xs leading-snug text-paper/90">{t.body}</p>
                 {canOpenClarToast && (
                   <p className="mt-1.5 font-mono text-[10px] font-semibold text-amber">
-                    {effectiveDrawer === "clarifications"
+                    {effectiveSideView === "clarifications"
                       ? "Stays until dismissed"
                       : "Click to open clarifications · stays until dismissed"}
                   </p>
@@ -2154,7 +2266,7 @@ export function IcpcCockpit({
                 {dur !== null && (
                   <div
                     aria-hidden="true"
-                    className={`icpc-toast-bar absolute bottom-0 left-0 right-0 h-1 ${barCls}`}
+                    className={`icpc-toast-bar absolute right-0 bottom-0 left-0 h-1 ${barCls}`}
                     style={{ animationDuration: `${dur}ms` }}
                   />
                 )}
@@ -2169,43 +2281,43 @@ export function IcpcCockpit({
         activeProblem &&
         verdicts.get(activeProblem.id) === "AC" &&
         !(state.contest.blockPostAcSubmissions && !state.actor.isStaff && !upsolvingActive) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber bg-amber/20 px-3 py-1.5 font-mono text-xs text-ink">
-          <span>
-            ⚠ <strong>Problem {activeProblem.letter} is already ACCEPTED!</strong> Re-submitting won&apos;t revoke your AC or add penalty. Submit anyway?
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirmResubmit(false)}
-              className="border border-line/50 bg-surface px-2 py-0.5 font-bold hover:border-line"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={submitting || cooldownRemSec > 0}
-              onClick={() => {
-                setConfirmResubmit(false);
-                void handleSubmit();
-              }}
-              className="border border-line bg-acm px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
-            >
-              Submit {activeProblem.letter} Anyway
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber bg-amber/20 px-3 py-1.5 font-mono text-xs text-ink">
+            <span>
+              <strong>Problem {activeProblem.letter} is already ACCEPTED.</strong> Re-submitting will not revoke your AC or add penalty. Submit anyway?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmResubmit(false)}
+                className="border border-line/50 bg-surface px-2 py-0.5 font-bold hover:border-line"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submitting || cooldownRemSec > 0}
+                onClick={() => {
+                  setConfirmResubmit(false);
+                  void handleSubmit();
+                }}
+                className="border border-line bg-acm px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
+              >
+                Submit {activeProblem.letter} Anyway
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* 0ms Pre-Submit Sanity Guard Warning Banner (soft-guard with 1-click Submit anyway override) */}
+      {/* 0ms Pre-Submit Sanity Guard Warning Banner */}
       {activePreSubmitWarning && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2.5 border-b-2 border-amber bg-amber/20 px-3 py-2 font-mono text-xs text-ink"
+          className="flex flex-wrap items-center justify-between gap-2.5 border-t-2 border-amber bg-amber/20 px-3 py-2 font-mono text-xs text-ink"
         >
           <div className="min-w-48 flex-1 space-y-0.5">
             {activePreSubmitWarning.check.issues.map((issue) => (
               <p key={issue.kind} className="leading-snug">
-                <strong className="text-ink">⚠ {issue.title}:</strong>{" "}
+                <strong className="text-ink">{issue.title}:</strong>{" "}
                 <span className="text-ink/85">{issue.detail}</span>
               </p>
             ))}
@@ -2242,12 +2354,12 @@ export function IcpcCockpit({
       {/* Submit Verdict Banner */}
       {submitBanner && (
         <div
-          className={`flex items-center justify-between px-3 py-1 font-mono text-xs ${
+          className={`flex items-center justify-between border-t border-line/30 px-3 py-1 font-mono text-xs ${
             submitBanner.tone === "ac"
-              ? "bg-phosphor/25 text-ink font-bold"
+              ? "bg-phosphor/25 font-bold text-ink"
               : submitBanner.tone === "pending"
                 ? "bg-amber/20 text-ink"
-                : "bg-signal/15 text-signal font-bold"
+                : "bg-signal/15 font-bold text-signal"
           }`}
         >
           <span>{submitBanner.text}</span>
@@ -2257,31 +2369,31 @@ export function IcpcCockpit({
         </div>
       )}
 
-      {/* Pre-Submit Sample Gate Paused Banner (soft-gate with explicit Submit Anyway override) */}
+      {/* Pre-Submit Sample Gate Paused Banner */}
       {activeSampleGatePaused && (
         <div
           role="alert"
-          className={`flex flex-wrap items-center justify-between gap-2.5 border-b-2 px-3 py-2.5 font-mono text-xs text-ink ${
+          className={`flex flex-wrap items-center justify-between gap-2.5 border-t-2 px-3 py-2 font-mono text-xs text-ink ${
             sampleGateWarmTone ? "border-amber bg-amber/15" : "border-signal bg-signal/15"
           }`}
         >
           <div className="min-w-48 flex-1 space-y-0.5">
             <p className={`font-bold ${sampleGateWarmTone ? "text-ink" : "text-signal"}`}>
               {activeSampleGatePaused.summary.compileError
-                ? `⚠ Compilation failed on Problem ${activeSampleGatePaused.problemLetter} — submission paused.`
+                ? `Compilation failed on Problem ${activeSampleGatePaused.problemLetter} — submission paused.`
                 : sampleGateIsRunnerErr
-                  ? `⚠ Sample runner error on Problem ${activeSampleGatePaused.problemLetter}: ${activeSampleGatePaused.summary.errorMessage ?? "runner unavailable"} — submission paused.`
+                  ? `Sample runner error on Problem ${activeSampleGatePaused.problemLetter}: ${activeSampleGatePaused.summary.errorMessage ?? "runner unavailable"} — submission paused.`
                   : sampleGateMismatchOnly
-                    ? `⚠ Sample output doesn't match on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} matched).`
-                    : `⚠ Sample check failed on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} passed) — submission paused to save you a +20 min penalty.`}
+                    ? `Sample output differs on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} matched).`
+                    : `Sample check failed on Problem ${activeSampleGatePaused.problemLetter} (${activeSampleGatePaused.summary.passedCount}/${activeSampleGatePaused.summary.totalCount} passed) — submission paused to prevent a +20 min penalty.`}
             </p>
             {sampleGateMismatchOnly ? (
               <p className="text-[11px] leading-snug text-ink/85">
-                Does this question have <strong>multiple valid answers</strong> (custom checker / any valid order)? Would you like to submit anyway?
+                Does this problem accept <strong>multiple valid answers</strong> (custom checker / any valid order)?
               </p>
             ) : sampleGateAnyMismatch ? (
               <p className="text-[11px] leading-snug text-ink/80">
-                Some samples differed in output while another had a runtime/time error — check Samples before submitting anyway.
+                Check the Samples panel for details before submitting anyway.
               </p>
             ) : null}
           </div>
@@ -2303,14 +2415,14 @@ export function IcpcCockpit({
                   ? "Submitting…"
                   : cooldownRemSec > 0
                     ? `Wait ${cooldownRemSec}s`
-                    : `Yes, Submit ${activeSampleGatePaused.problemLetter} Anyway`}
+                    : `Submit ${activeSampleGatePaused.problemLetter} Anyway`}
               </button>
             )}
-            {!(problemPaneOpen && problemPaneTab === "samples") && (
+            {!(effectiveSideView === "problem" && problemPaneTab === "samples") && (
               <button
                 type="button"
                 onClick={() => {
-                  setProblemPaneOpen(true);
+                  openSideView("problem");
                   setProblemPaneTab("samples");
                 }}
                 className="border-2 border-line bg-surface px-2.5 py-1 font-bold text-ink hover:border-acm"
@@ -2329,7 +2441,7 @@ export function IcpcCockpit({
               }
               className="border-2 border-line bg-phosphor px-2.5 py-1 font-bold text-navy hover:brightness-105 disabled:opacity-50"
             >
-              {testingSamples ? "⟳ Testing…" : "⟳ Re-test & Submit"}
+              {testingSamples ? "Testing…" : "Re-test & Submit"}
             </button>
             {!sampleGateMismatchOnly && (
               <button
@@ -2342,7 +2454,7 @@ export function IcpcCockpit({
                     allowDuplicate: activeSampleGatePaused.allowDuplicate,
                   })
                 }
-                title="Use this for special-judge / multiple-answer problems or if the IDE runner is unavailable"
+                title="Use this for custom-checker problems or if the sample runner is unavailable"
                 className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
               >
                 {submitting
@@ -2355,7 +2467,7 @@ export function IcpcCockpit({
             <button
               type="button"
               onClick={() => setSampleGatePaused(null)}
-              className="underline text-ink/70 hover:text-ink"
+              className="text-ink/70 underline hover:text-ink"
             >
               dismiss
             </button>
@@ -2363,845 +2475,71 @@ export function IcpcCockpit({
         </div>
       )}
 
-      {/* Problem & Samples Reader: Left Split Pane (portaled into workspace flex row so it NEVER hides contest buttons or I/O) or Centered Modal */}
-      {problemPaneOpen && (() => {
-        const activeIdx = activeProblem ? orderedProblems.findIndex((p) => p.id === activeProblem.id) : -1;
-        const prevProb = activeIdx > 0 ? orderedProblems[activeIdx - 1] : null;
-        const nextProb = activeIdx >= 0 && activeIdx < orderedProblems.length - 1 ? orderedProblems[activeIdx + 1] : null;
-        const useSideSplit = stmtDock === "side" && Boolean(problemPaneHost);
-
-        const panelContent = (
-          <aside
-            aria-label="Problem statement and samples"
-            style={useSideSplit ? { ["--icpc-pane-w" as string]: `${problemPaneWidth}px` } : undefined}
-            className={
-              useSideSplit
-                ? "flex max-h-[46vh] w-full shrink-0 flex-col border-b-2 border-line bg-panel text-ink md:max-h-none md:w-[var(--icpc-pane-w)] md:border-r-2 md:border-b-0"
-                : "flex h-[88vh] w-[min(960px,94vw)] flex-col border-[3px] border-line bg-panel text-ink shadow-hard"
-            }
-          >
-            {/* Pane Header */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line bg-console px-3 py-2 text-paper">
-              <div className="flex min-w-0 items-center gap-2">
-                {activeProblem && (
-                  <>
-                    <span
-                      className="flex h-6 w-6 shrink-0 items-center justify-center border border-paper/40 font-mono text-xs font-bold text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]"
-                      style={{ backgroundColor: activeProblem.balloonColor }}
-                    >
-                      {activeProblem.letter}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate font-mono text-xs font-bold">
-                        {activeProblem.letter}. {activeProblem.title}
-                      </p>
-                      <p className="font-mono text-[10px] text-paper/65">
-                        {(activeProblem.timeLimitMs / 1000).toFixed(2)}s · {activeProblem.memoryLimitMb} MB ·{" "}
-                        {activeProblem.samples.length} sample{activeProblem.samples.length === 1 ? "" : "s"}
-                      </p>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {/* Prev / Next Problem */}
-                {state.problems.length > 1 && (
-                  <div className="inline-flex border border-paper/30">
-                    <button
-                      type="button"
-                      disabled={!prevProb}
-                      onClick={() => prevProb && selectProblem(prevProb)}
-                      title={prevProb ? `Previous: ${prevProb.letter}` : undefined}
-                      className="px-1.5 py-0.5 font-mono text-xs hover:bg-paper/15 disabled:opacity-30"
-                    >
-                      ‹
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!nextProb}
-                      onClick={() => nextProb && selectProblem(nextProb)}
-                      title={nextProb ? `Next: ${nextProb.letter}` : undefined}
-                      className="border-l border-paper/30 px-1.5 py-0.5 font-mono text-xs hover:bg-paper/15 disabled:opacity-30"
-                    >
-                      ›
-                    </button>
-                  </div>
-                )}
-
-                {problemPaneTab === "statement" && activeProbHasText && activeProbHasPdf && (
-                  <div className="inline-flex border border-paper/40 font-mono text-[10px] font-bold">
-                    <button
-                      type="button"
-                      onClick={() => setStmtFormatPref("reader")}
-                      className={`px-2 py-0.5 ${
-                        effectiveStmtFormat === "reader" ? "bg-phosphor text-navy" : "text-paper/80 hover:text-paper"
-                      }`}
-                    >
-                      READER
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStmtFormatPref("pdf")}
-                      className={`border-l border-paper/40 px-2 py-0.5 ${
-                        effectiveStmtFormat === "pdf" ? "bg-phosphor text-navy" : "text-paper/80 hover:text-paper"
-                      }`}
-                    >
-                      PDF
-                    </button>
-                  </div>
-                )}
-
-                {problemPaneTab === "statement" && effectiveStmtFormat === "reader" && (
-                  <div className="inline-flex border border-paper/30 font-mono text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => setStmtFontSize((n) => Math.max(12, n - 1))}
-                      title="Decrease text size"
-                      className="px-1.5 py-0.5 hover:bg-paper/15"
-                    >
-                      A-
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStmtFontSize((n) => Math.min(20, n + 1))}
-                      title="Increase text size"
-                      className="border-l border-paper/30 px-1.5 py-0.5 hover:bg-paper/15"
-                    >
-                      A+
-                    </button>
-                  </div>
-                )}
-
-                {problemPaneHost && (
-                  <button
-                    type="button"
-                    onClick={() => setStmtDock((d) => (d === "side" ? "modal" : "side"))}
-                    title={stmtDock === "side" ? "Expand to centered reader" : "Dock to left split pane"}
-                    className="border border-paper/30 px-1.5 py-0.5 font-mono text-[10px] hover:border-paper"
-                  >
-                    {stmtDock === "side" ? "⛶" : "◫"}
-                  </button>
-                )}
-
-                {problemPaneTab === "statement" && effectiveStmtFormat === "pdf" && pdfUrl && (
-                  <a
-                    href={pdfUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="border border-paper/30 px-1.5 py-0.5 font-mono text-[10px] text-phosphor hover:border-phosphor"
-                  >
-                    TAB ↗
-                  </a>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setProblemPaneOpen(false)}
-                  aria-label="Close problem panel"
-                  className="border border-paper/30 px-1.5 py-0.5 font-mono text-xs text-paper/80 hover:text-paper"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-
-            {/* Sub-tabs: STATEMENT | SAMPLES */}
-            <div className="flex items-center justify-between border-b-2 border-line/40 bg-surface px-2 py-1.5">
-              <div className="inline-flex border-2 border-line font-mono text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setProblemPaneTab("statement")}
-                  className={`px-3 py-1 transition-colors ${
-                    problemPaneTab === "statement"
-                      ? "bg-acm text-white"
-                      : "bg-panel text-ink/80 hover:text-ink"
-                  }`}
-                >
-                  📖 Statement
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setProblemPaneTab("samples")}
-                  className={`inline-flex items-center gap-1.5 border-l-2 border-line px-3 py-1 transition-colors ${
-                    problemPaneTab === "samples"
-                      ? "bg-acm text-white"
-                      : "bg-panel text-ink/80 hover:text-ink"
-                  }`}
-                >
-                  <span>🧪 Samples ({activeProblem?.samples.length ?? 0})</span>
-                  {activeSampleSummary?.status === "passed" && (
-                    <span className="rounded bg-emerald-600 px-1 text-[10px] text-white">✓</span>
-                  )}
-                  {activeSampleSummary && activeSampleSummary.status !== "passed" && (
-                    <span className="rounded bg-signal px-1 text-[10px] text-white">✗</span>
-                  )}
-                </button>
-              </div>
-
-              {activeProblem && activeProblem.samples.length > 0 && onRunSamples && (
-                <button
-                  type="button"
-                  disabled={testingSamples || !currentCode?.trim()}
-                  onClick={() => {
-                    setProblemPaneTab("samples");
-                    void runAllSamples();
-                  }}
-                  className="inline-flex items-center gap-1 border-2 border-line bg-phosphor px-2.5 py-1 font-mono text-[11px] font-bold text-navy hover:brightness-105 disabled:opacity-50"
-                >
-                  {testingSamples ? "⟳ TESTING…" : "▶ RUN ALL SAMPLES"}
-                </button>
-              )}
-            </div>
-
-            {/* Pane Body */}
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              {!activeProblem ? (
-                <p className="font-mono text-xs text-ink/70">No problems published yet.</p>
-              ) : problemPaneTab === "statement" ? (
-                effectiveStmtFormat === "reader" ? (
-                  stmtJsonLoading ? (
-                    <p className="font-mono text-xs text-ink/70">Loading problem statement…</p>
-                  ) : stmtJson ? (
-                    <div className="space-y-5 font-sans leading-relaxed" style={{ fontSize: `${stmtFontSize}px` }}>
-                      <IcpcStatementBody statement={stmtJson} />
-
-                      {/* Inline Sample Tests right inside the Statement Reader */}
-                      {activeProblem.samples.length > 0 && (
-                        <div className="space-y-2.5 border-t-2 border-line/30 pt-4">
-                          <div className="flex items-center justify-between gap-2">
-                            <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-acm-dark">
-                              Examples ({activeProblem.samples.length})
-                            </h3>
-                            <button
-                              type="button"
-                              onClick={() => setProblemPaneTab("samples")}
-                              className="font-mono text-[11px] font-bold text-acm-dark underline hover:text-acm"
-                            >
-                              Open Sample Runner →
-                            </button>
-                          </div>
-                          <div className="space-y-3">
-                            {activeProblem.samples.map((s) => (
-                              <div key={s.name} className="space-y-2 border-2 border-line/50 bg-surface p-2.5">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-mono text-xs font-bold">Sample {s.name}</span>
-                                  <div className="flex gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => onLoadSample(s.input, s.output, false)}
-                                      className="border border-line/60 bg-panel px-2 py-0.5 font-mono text-[11px] hover:border-acm"
-                                    >
-                                      Load I/O
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => onLoadSample(s.input, s.output, true)}
-                                      className="border border-line bg-phosphor px-2 py-0.5 font-mono text-[11px] font-bold text-navy"
-                                    >
-                                      ▶ Load &amp; Run
-                                    </button>
-                                  </div>
-                                </div>
-                                <div className="grid gap-2 font-mono text-xs sm:grid-cols-2">
-                                  <div>
-                                    <p className="mb-0.5 text-[10px] uppercase text-ink/60">Input</p>
-                                    <pre className="max-h-36 overflow-auto border border-line/30 bg-panel p-2">{s.input}</pre>
-                                  </div>
-                                  <div>
-                                    <p className="mb-0.5 text-[10px] uppercase text-ink/60">Output</p>
-                                    <pre className="max-h-36 overflow-auto border border-line/30 bg-panel p-2">{s.output}</pre>
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="space-y-2 font-mono text-xs text-ink/70">
-                      <p>No structured text statement available for Problem {activeProblem.letter}.</p>
-                      {activeProbHasPdf && (
-                        <button
-                          type="button"
-                          onClick={() => setStmtFormatPref("pdf")}
-                          className="border border-line bg-acm px-2.5 py-1 font-bold text-white"
-                        >
-                          SWITCH TO PDF VIEW
-                        </button>
-                      )}
-                    </div>
-                  )
-                ) : !activeProbHasPdf ? (
-                  <p className="font-mono text-xs text-ink/70">No PDF statement uploaded for Problem {activeProblem.letter}.</p>
-                ) : pdfLoading ? (
-                  <p className="font-mono text-xs text-ink/70">Loading cached statement PDF…</p>
-                ) : pdfUrl ? (
-                  <iframe
-                    src={pdfUrl}
-                    title={`Problem ${activeProblem.letter} Statement`}
-                    className="h-full min-h-[70vh] w-full border-2 border-line bg-white"
-                  />
-                ) : (
-                  <p className="font-mono text-xs text-signal">Could not load PDF statement.</p>
-                )
-              ) : (
-                /* SAMPLES TAB (with live pre-submit check results) */
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-mono text-xs font-bold">
-                      Problem {activeProblem.letter} Sample Tests ({activeProblem.samples.length})
-                    </p>
-                    {activeSampleSummary && (
-                      <span
-                        className={`border px-2 py-0.5 font-mono text-[11px] font-bold ${
-                          activeSampleSummary.status === "passed"
-                            ? "border-emerald-600 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                            : "border-signal bg-signal/15 text-signal"
-                        }`}
-                      >
-                        {activeSampleSummary.status === "passed"
-                          ? `✓ ALL ${activeSampleSummary.totalCount} PASSED — READY TO SUBMIT`
-                          : `${activeSampleSummary.passedCount}/${activeSampleSummary.totalCount} PASSED`}
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="font-mono text-[11px] text-ink/65">
-                    Clicking <strong>SUBMIT</strong> automatically runs all samples first. Python runs locally in browser · C++/Java use the sandbox runner.
-                  </p>
-
-                  {activeSampleSummary?.compileError && (
-                    <div className="border-2 border-signal bg-signal/10 p-2.5 font-mono text-xs">
-                      <p className="mb-1 font-bold text-signal">Compilation Error</p>
-                      <pre className="max-h-40 overflow-auto whitespace-pre-wrap text-[11px] text-ink">
-                        {activeSampleSummary.compileError}
-                      </pre>
-                    </div>
-                  )}
-
-                  {activeSampleSummary?.status === "error" && activeSampleSummary.errorMessage && (
-                    <div className="border-2 border-amber bg-amber/15 p-2.5 font-mono text-xs text-ink">
-                      <strong>Runner error:</strong> {activeSampleSummary.errorMessage}
-                    </div>
-                  )}
-
-                  {activeSampleSummary &&
-                    isOutputMismatchOnly(activeSampleSummary) &&
-                    (!activeSampleGatePaused || !useSideSplit) && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 p-2.5 font-mono text-xs text-ink">
-                        <div className="min-w-44 flex-1 space-y-0.5">
-                          <p className="font-bold">
-                            Output doesn&apos;t match sample — does this question have multiple valid answers?
-                          </p>
-                          <p className="text-[11px] text-ink/80">
-                            If your output is another valid answer (custom checker / any valid order), you can submit anyway.
-                          </p>
-                        </div>
-                        {canSubmitNow && !blockedByAc && (
-                          <button
-                            type="button"
-                            disabled={submitting || testingSamples || cooldownRemSec > 0}
-                            onClick={() => void handleSubmit({ skipSampleGate: true })}
-                            className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
-                          >
-                            {submitting
-                              ? "Submitting…"
-                              : cooldownRemSec > 0
-                                ? `Wait ${cooldownRemSec}s`
-                                : `Submit ${activeProblem.letter} Anyway`}
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                  {activeProblem.samples.length === 0 ? (
-                    <p className="font-mono text-xs text-ink/70">No sample tests attached to this problem.</p>
-                  ) : (
-                    <div className="space-y-3">
-                      {activeProblem.samples.map((s, idx) => {
-                        const outcome = activeSampleSummary?.cases[idx] ?? null;
-                        const verdictLabel = outcome ? formatSampleVerdictLabel(outcome.verdict) : null;
-                        const badgeCls = !outcome
-                          ? ""
-                          : outcome.passed
-                            ? "border-emerald-600 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
-                            : outcome.verdict === "time-limit"
-                              ? "border-amber-600 bg-amber-500/20 text-amber-800 dark:text-amber-300"
-                              : outcome.verdict === "runtime-error"
-                                ? "border-violet-600 bg-violet-500/20 text-violet-800 dark:text-violet-300"
-                                : "border-signal bg-signal/20 text-signal";
-                        return (
-                          <div
-                            key={s.name}
-                            className={`space-y-2 border-2 bg-surface p-2.5 ${
-                              outcome
-                                ? outcome.passed
-                                  ? "border-emerald-600/60"
-                                  : "border-signal/70"
-                                : "border-line/50"
-                            }`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-xs font-bold">Sample {s.name}</span>
-                                {outcome && verdictLabel && (
-                                  <span className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold ${badgeCls}`}>
-                                    {outcome.passed ? "✓ PASS" : `✗ ${verdictLabel}`}
-                                    {outcome.ms != null ? ` · ${outcome.ms}ms` : ""}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => onLoadSample(s.input, s.output, false)}
-                                  className="border border-line/60 bg-panel px-2 py-0.5 font-mono text-[11px] hover:border-acm"
-                                >
-                                  Load I/O
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onLoadSample(s.input, s.output, true)}
-                                  className="border border-line bg-phosphor px-2 py-0.5 font-mono text-[11px] font-bold text-navy"
-                                >
-                                  ▶ Load &amp; Run
-                                </button>
-                              </div>
-                            </div>
-                            <div className="grid gap-2 font-mono text-[11px] sm:grid-cols-2">
-                              <div>
-                                <p className="mb-0.5 text-[10px] uppercase text-ink/60">Input</p>
-                                <pre className="max-h-28 overflow-auto border border-line/30 bg-panel p-1.5">{s.input}</pre>
-                              </div>
-                              <div>
-                                <p className="mb-0.5 text-[10px] uppercase text-ink/60">Expected Output</p>
-                                <pre className="max-h-28 overflow-auto border border-line/30 bg-panel p-1.5">{s.output}</pre>
-                              </div>
-                            </div>
-                            {outcome && !outcome.passed && (outcome.stdout || outcome.stderr) && (
-                              <div className="font-mono text-[11px]">
-                                <p className="mb-0.5 text-[10px] font-bold uppercase text-signal">
-                                  {outcome.stdout ? "Your Output" : "Error Output"}
-                                </p>
-                                <pre className="max-h-28 overflow-auto border border-signal/50 bg-signal/5 p-1.5 whitespace-pre-wrap">
-                                  {outcome.stdout || outcome.stderr}
-                                </pre>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </aside>
-        );
-
-        if (useSideSplit && problemPaneHost) {
-          return createPortal(
-            <>
-              {panelContent}
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize problem panel"
-                aria-valuemin={300}
-                aria-valuemax={780}
-                aria-valuenow={Math.round(problemPaneWidth)}
-                tabIndex={0}
-                onPointerDown={startProblemResize}
-                onKeyDown={(e) => {
-                  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-                  e.preventDefault();
-                  const next = clampProblemWidth(problemPaneWidth + (e.key === "ArrowRight" ? 24 : -24));
-                  setProblemPaneWidth(next);
-                  try {
-                    localStorage.setItem(PROBLEM_PANE_WIDTH_KEY, String(next));
-                  } catch {
-                    // ignore storage errors
-                  }
-                }}
-                className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
-              />
-            </>,
-            problemPaneHost,
-          );
-        }
-
-        return (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Problem Statement and Samples"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setProblemPaneOpen(false);
-            }}
-          >
-            {panelContent}
-          </div>
-        );
-      })()}
-
-      {/* Collapsible Contest Utility Drawer (submissions, clarifications, scoreboard — sits cleanly below the persistent toolbar) */}
-      {effectiveDrawer && (
-        <div className="flex max-h-[46vh] flex-col border-t-2 border-line bg-panel text-sm">
-          <div className="flex shrink-0 items-center justify-between border-b border-line/25 px-3 py-2 font-mono text-[11px]">
-            <span className="font-bold uppercase tracking-wider text-ink/70">
-              {effectiveDrawer === "submissions"
-                ? `Team Submissions (${state.submissions.length})`
-                : effectiveDrawer === "clarifications"
-                  ? "Clarifications & Broadcasts"
-                  : "Live Scoreboard"}
-            </span>
-            <button
-              type="button"
-              onClick={() => setDrawer(null)}
-              aria-label="Close drawer"
-              className="border border-line/40 bg-surface px-2 py-0.5 font-bold text-ink/80 hover:border-line hover:text-ink"
-            >
-              ✕ Close (Esc)
-            </button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">
-          {/* SUBMISSIONS HISTORY */}
-          {effectiveDrawer === "submissions" && (
-            <div className="space-y-2">
-              {state.submissions.length === 0 ? (
-                <p className="font-mono text-xs text-ink/70">No submissions yet.</p>
-              ) : (
-                <table className="w-full border-collapse font-mono text-xs">
-                  <thead>
-                    <tr className="border-b border-line/40 text-left text-ink/60">
-                      <th className="py-1 pr-3">Time</th>
-                      <th className="py-1 pr-3">Prob</th>
-                      <th className="py-1 pr-3">Lang</th>
-                      <th className="py-1 pr-3">Verdict</th>
-                      <th className="py-1 pr-3">Runtime</th>
-                      {state.actor.canViewSubmissionDetails && <th className="py-1 text-right">Details</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(() => {
-                      const firstAcMsByProb = new Map<string, number>();
-                      for (const sub of state.submissions) {
-                        if (sub.verdict.toUpperCase() === "AC") {
-                          const ms = Date.parse(sub.time) || 0;
-                          const prev = firstAcMsByProb.get(sub.problemId);
-                          if (prev === undefined || ms < prev) firstAcMsByProb.set(sub.problemId, ms);
-                        }
-                      }
-                      return state.submissions.map((s) => {
-                        const isSolvedProb = verdicts.get(s.problemId) === "AC" || firstAcMsByProb.has(s.problemId);
-                        const firstAcMs = firstAcMsByProb.get(s.problemId);
-                        const subMs = Date.parse(s.time) || 0;
-                        const isPostAcNonAc =
-                          s.verdict.toUpperCase() !== "AC" &&
-                          !isPendingVerdict(s.verdict) &&
-                          firstAcMs !== undefined &&
-                          subMs > firstAcMs;
-                        const upperV = s.verdict.toUpperCase();
-                        const verdictBadgeCls =
-                          upperV === "AC"
-                            ? "border-emerald-500/70 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
-                            : isPendingVerdict(upperV)
-                              ? "border-violet-500/70 bg-violet-500/20 text-violet-700 dark:text-violet-300"
-                              : upperV === "TLE" || upperV === "MLE"
-                                ? "border-amber-500/70 bg-amber-500/20 text-amber-800 dark:text-amber-300"
-                                : upperV === "RE" || upperV === "CE" || upperV === "RTE"
-                                  ? "border-fuchsia-500/70 bg-fuchsia-500/20 text-fuchsia-800 dark:text-fuchsia-300"
-                                  : "border-rose-500/70 bg-rose-500/20 text-rose-700 dark:text-rose-300";
-                        return (
-                          <tr key={s.id} className="border-b border-line/20">
-                            <td className="py-1.5 pr-3">{s.contestTime}</td>
-                            <td className="py-1.5 pr-3 font-bold">
-                              <span>{s.problemLetter}</span>
-                              {isSolvedProb && (
-                                <span className="ml-1.5 border border-emerald-500/60 bg-emerald-500/15 px-1 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-                                  SOLVED ✓
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-1.5 pr-3">{s.language}</td>
-                            <td className="py-1.5 pr-3 font-bold">
-                              <span className={`inline-block border px-1.5 py-0.5 text-[11px] font-bold ${verdictBadgeCls}`}>
-                                {upperV === "AWAITING_REVIEW" ? "AWAITING JUDGE" : upperV}
-                              </span>
-                              {isPostAcNonAc && (
-                                <span
-                                  className="ml-1.5 border border-line/40 bg-surface px-1 py-0.5 text-[10px] font-normal text-ink/70"
-                                  title="Already accepted earlier — no penalty added."
-                                >
-                                  post-AC · no penalty
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-1.5 pr-3">{s.maxRunTimeMs != null ? `${s.maxRunTimeMs}ms` : "—"}</td>
-                            {state.actor.canViewSubmissionDetails && (
-                              <td className="py-1.5 text-right">
-                                <a
-                                  href={`${arenaOrigin}/icpc/${encodeURIComponent(state.contest.slug)}/submissions/${encodeURIComponent(s.id)}#icpc-token=${encodeURIComponent(creds.token)}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-block border border-line/50 bg-surface px-2 py-0.5 text-[10px] font-bold text-title hover:border-line hover:bg-acm hover:text-white"
-                                >
-                                  OPEN ↗
-                                </a>
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      });
-                    })()}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
-
-          {/* CLARIFICATIONS DRAWER */}
-          {effectiveDrawer === "clarifications" && allowClarifications && (
-            <div className="space-y-3">
-              {drawerError && <p className="font-mono text-[11px] text-signal">{drawerError}</p>}
-              {canClarifyNow ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleSendClarification();
-                  }}
-                  className="flex flex-wrap gap-2"
-                >
-                  <select
-                    aria-label="Clarification topic"
-                    value={resolvedClarProblem?.id ?? "general"}
-                    onChange={(e) => setClarTopicChoice(e.target.value)}
-                    className="max-w-full sm:max-w-xs border-2 border-line bg-surface px-2 py-1.5 font-mono text-xs"
-                  >
-                    <option value="general">General</option>
-                    {state.problems.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        Problem {p.letter} — {p.title}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    value={clarText}
-                    onChange={(e) => setClarText(e.target.value)}
-                    placeholder={`Ask judges about ${resolvedClarProblem ? `Problem ${resolvedClarProblem.letter}` : "General Contest"}…`}
-                    className="min-w-48 flex-1 border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
-                  />
-                  <button
-                    type="submit"
-                    disabled={clarSending || !clarText.trim()}
-                    className="border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold text-white disabled:opacity-50"
-                  >
-                    {clarSending ? "SENDING…" : "ASK"}
-                  </button>
-                </form>
-              ) : (
-                <p className="border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 font-mono text-xs text-rose-800 dark:text-rose-200">
-                  {isContestEnded
-                    ? "🏁 Clarifications are closed — the contest has ended."
-                    : "Clarifications open once the contest is running."}
-                </p>
-              )}
-              {clarError && (
-                <p className="border border-signal bg-signal/10 px-2 py-1 font-mono text-xs text-signal">{clarError}</p>
-              )}
-              {clarifications.length === 0 ? (
-                <p className="font-mono text-xs text-ink/70">No clarifications or judge broadcasts yet.</p>
-              ) : (
-                <div className="space-y-2">
-                  {groupIcpcClarifications(clarifications).map((t) => (
-                    <div
-                      key={t.id}
-                      className={`border-2 p-2.5 font-mono text-xs space-y-2 ${
-                        t.kind === "broadcast"
-                          ? t.isBroadcast
-                            ? "border-amber bg-amber/10"
-                            : "border-acm bg-acm/10"
-                          : t.replies.length > 0
-                            ? "border-acm bg-surface"
-                            : "border-line/40 bg-surface"
-                      }`}
-                    >
-                      <div>
-                        <div className="flex justify-between text-[11px] text-ink/65">
-                          <span>
-                            {t.kind === "broadcast"
-                              ? t.isBroadcast
-                                ? "📢 JUDGE BROADCAST"
-                                : "💬 JUDGE REPLY"
-                              : "YOUR QUESTION"}
-                            {t.problemLetter ? ` · Problem ${t.problemLetter}` : ""}
-                          </span>
-                          <span>{t.contestTime}</span>
-                        </div>
-                        <p className="mt-1 whitespace-pre-wrap">{t.text}</p>
-                      </div>
-
-                      {t.kind === "question" && t.replies.length === 0 && (
-                        <p className="text-[10px] text-ink/55">⏳ Waiting for judge answer…</p>
-                      )}
-
-                      {t.replies.length > 0 && (
-                        <div className="space-y-1.5 border-l-4 border-acm bg-acm/10 pl-2.5 py-1.5 pr-2">
-                          {t.replies.map((r) => (
-                            <div key={r.id}>
-                              <div className="flex justify-between text-[10px] text-acm-dark">
-                                <span className="font-bold">
-                                  {r.isBroadcast ? "📢 JUDGE ANSWER (BROADCAST)" : "💬 JUDGE ANSWER"}
-                                </span>
-                                <span>{r.contestTime}</span>
-                              </div>
-                              <p className="mt-0.5 whitespace-pre-wrap">{r.text}</p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* SCOREBOARD DRAWER */}
-          {effectiveDrawer === "scoreboard" && allowScoreboard && (() => {
-            const isBoardFrozen = Boolean(scoreboard?.isFrozen || state.contest.isFrozen);
-            return (
-              <div
-                className={`relative overflow-hidden space-y-2.5 ${
-                  isBoardFrozen
-                    ? "border-2 border-sky-400/70 bg-gradient-to-b from-sky-500/15 via-cyan-500/5 to-transparent p-3"
-                    : ""
-                }`}
-              >
-                {isBoardFrozen && (
-                  <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-                    {FROZEN_SNOWFLAKES.map((flake, i) => (
-                      <span
-                        key={i}
-                        className="icpc-snowflake text-sky-400/75 dark:text-sky-200/75"
-                        style={{
-                          left: flake.left,
-                          fontSize: flake.size,
-                          animationDelay: flake.delay,
-                          animationDuration: flake.duration,
-                        }}
-                      >
-                        {flake.glyph}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="font-mono text-xs font-bold">
-                      {isBoardFrozen ? "❄️ Frozen Standings" : "🏆 Live Scoreboard"}
-                    </p>
-                    {isBoardFrozen && (
-                      <span className="border border-sky-400/80 bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-700 dark:text-sky-200">
-                        FROZEN · BLIND HOUR
-                      </span>
-                    )}
-                    {drawerError && <span className="font-mono text-[11px] text-signal">{drawerError}</span>}
-                  </div>
-                  {/* Color Legend */}
-                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold">
-                    <span className="border border-emerald-600 bg-emerald-600 px-1.5 py-0.5 text-white">★ First AC</span>
-                    <span className="border border-emerald-500/70 bg-emerald-500/20 px-1.5 py-0.5 text-emerald-800 dark:text-emerald-200">+ AC</span>
-                    <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">-1 WA</span>
-                    <span className="border border-violet-500/70 bg-violet-500/20 px-1.5 py-0.5 text-violet-800 dark:text-violet-200">? Pending / Blind</span>
-                  </div>
-                </div>
-
-                {!scoreboard || scoreboard.rows.length === 0 ? (
-                  <p className="relative z-10 font-mono text-xs text-ink/70">Scoreboard has no entries yet.</p>
-                ) : (
-                  <div className="relative z-10 overflow-x-auto">
-                    <table className="w-full border-collapse font-mono text-xs">
-                      <thead>
-                        <tr className="border-b-2 border-line/40 text-left text-ink/70">
-                          <th className="py-1.5 pr-2 text-center">#</th>
-                          <th className="py-1.5 pr-3">Team</th>
-                          <th className="py-1.5 pr-2 text-center">Solved</th>
-                          <th className="py-1.5 pr-3 text-center">Penalty</th>
-                          {scoreboard.problems.map((p) => (
-                            <th key={p.id} className="min-w-[52px] px-1.5 py-1.5 text-center font-bold">
-                              <div className="inline-flex items-center justify-center gap-1">
-                                {p.balloonColor && (
-                                  <span
-                                    className="inline-block h-2.5 w-2.5 rounded-full border border-line/40"
-                                    style={{ backgroundColor: p.balloonColor }}
-                                  />
-                                )}
-                                <span>{p.letter}</span>
-                              </div>
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {scoreboard.rows.map((r) => (
-                          <tr
-                            key={r.teamId}
-                            className={`border-b border-line/20 ${r.isMe ? "bg-acm/15 font-bold" : "hover:bg-surface/60"}`}
-                          >
-                            <td className="py-1.5 pr-2 text-center tabular-nums">{r.rank}</td>
-                            <td className="py-1.5 pr-3">{r.teamName}</td>
-                            <td className="py-1.5 pr-2 text-center font-bold tabular-nums">{r.solved}</td>
-                            <td className="py-1.5 pr-3 text-center tabular-nums">{r.penalty}</td>
-                            {r.problems.map((p) => {
-                              const tone = p.solved
-                                ? p.firstToSolve
-                                  ? "border border-emerald-500 bg-emerald-600 font-bold text-white"
-                                  : "border border-emerald-500/50 bg-emerald-500/25 font-bold text-emerald-800 dark:text-emerald-200"
-                                : p.pending > 0
-                                  ? "border border-violet-500/50 bg-violet-500/25 font-bold text-violet-800 dark:text-violet-200"
-                                  : p.attempts > 0
-                                    ? "border border-rose-500/40 bg-rose-500/20 font-bold text-rose-700 dark:text-rose-300"
-                                    : "";
-                              const top = p.solved
-                                ? `${p.firstToSolve ? "★ " : ""}+${p.attempts > 1 ? p.attempts - 1 : ""}`
-                                : p.pending > 0
-                                  ? `?${p.pending > 1 ? p.pending : ""}`
-                                  : p.attempts > 0
-                                    ? `-${p.attempts}`
-                                    : "";
-                              const sub = p.solved
-                                ? p.time !== null
-                                  ? `${p.time}m`
-                                  : ""
-                                : p.pending > 0 && p.attempts > 0
-                                  ? `(${p.attempts})`
-                                  : "";
-                              return (
-                                <td key={p.letter} className="border-l border-line/15 px-1 py-1 text-center tabular-nums">
-                                  <div className={`px-1 py-0.5 ${tone}`}>
-                                    <div className="leading-tight">{top || "\u00A0"}</div>
-                                    {sub && <div className="text-[10px] leading-tight opacity-85">{sub}</div>}
-                                  </div>
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-          </div>
-        </div>
-      )}
+      {/* Left Contestant Side Console (Activity Rail + Problem / Submissions / Clarifications) */}
+      <IcpcProblemPane
+        activeView={effectiveSideView}
+        onSelectView={selectSideView}
+        onClose={closeSideView}
+        tab={problemPaneTab}
+        onTabChange={setProblemPaneTab}
+        dock={stmtDock}
+        onToggleDock={toggleStmtDock}
+        width={problemPaneWidth}
+        isWide={isWidePane}
+        onToggleWide={toggleProblemWide}
+        isResizing={isResizingPane}
+        onStartResize={startProblemResize}
+        onStepResize={stepProblemResize}
+        host={problemPaneHost ?? null}
+        problems={state.problems}
+        activeProblem={activeProblem}
+        prevProblem={prevProblem}
+        nextProblem={nextProblem}
+        onSelectProblem={selectProblem}
+        effectiveFormat={effectiveStmtFormat}
+        hasText={activeProbHasText}
+        hasPdf={activeProbHasPdf}
+        onFormatChange={setStmtFormatPref}
+        fontSize={stmtFontSize}
+        onFontSizeChange={stepStmtFontSize}
+        stmtJson={stmtJson}
+        stmtJsonLoading={stmtJsonLoading}
+        stmtJsonError={stmtJsonError}
+        onRetryJson={handleRetryJson}
+        pdfUrl={pdfUrl}
+        pdfLoading={pdfLoading}
+        pdfError={pdfError}
+        onRetryPdf={handleRetryPdf}
+        pdfDim={pdfDim}
+        onTogglePdfDim={togglePdfDim}
+        disableDownload={headerBridge.downloadDisabled}
+        activeSampleSummary={activeSampleSummary}
+        hasSampleGateBanner={Boolean(activeSampleGatePaused)}
+        testingSamples={testingSamples}
+        canRunSamples={Boolean(onRunSamples && currentCode?.trim())}
+        onRunAllSamples={handleQuickRunSamples}
+        onLoadSample={onLoadSample}
+        canSubmitNow={canSubmitNow}
+        blockedByAc={blockedByAc}
+        submitting={submitting}
+        cooldownRemSec={cooldownRemSec}
+        onSubmitAnyway={handleSubmitAnyway}
+        submissions={state.submissions}
+        verdicts={verdicts}
+        canViewSubmissionDetails={Boolean(state.actor.canViewSubmissionDetails)}
+        arenaOrigin={arenaOrigin}
+        contestSlug={state.contest.slug}
+        icpcToken={creds.token}
+        allowClarifications={allowClarifications}
+        unreadClars={unreadClars}
+        clarifications={clarifications}
+        clarDrawerError={clarDrawerError}
+        canClarifyNow={canClarifyNow}
+        isContestEnded={isContestEnded}
+        clarSending={clarSending}
+        clarError={clarError}
+        onSendClarification={handleSendClarification}
+      />
     </div>
   );
 }

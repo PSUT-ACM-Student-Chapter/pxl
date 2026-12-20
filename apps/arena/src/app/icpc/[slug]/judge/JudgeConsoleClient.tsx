@@ -3,6 +3,10 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import {
+  JudgeShareDelegatePanel,
+  type JudgeRosterMember,
+} from "@/components/JudgeShareDelegatePanel";
 import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { PushToggle } from "@/components/PushToggle";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
@@ -27,7 +31,7 @@ import {
   judgeVerdictBadgeClass,
   manualVerdictButtonClass,
 } from "@/lib/icpc-judge-alerts";
-import type { JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
+import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { ProblemHealthRow } from "@/lib/icpc-ops-alerts";
 import {
   MANUAL_VERDICTS,
@@ -52,7 +56,9 @@ import {
 } from "./actions";
 import { ContestAnalyticsPanel } from "../_components/ContestAnalyticsPanel";
 
-const LIVE_POLL_MS = 5_000;
+const LIVE_POLL_FALLBACK_MS = 5_000;
+const LIVE_POLL_SSE_RECONCILE_MS = 15_000;
+const LIVE_POLL_JUDGING_MS = 2_500;
 const JUDGE_SOUND_KEY = "pxl:icpc:judge-sound";
 const MAX_CUSTOM_TEMPLATES = 12;
 
@@ -330,15 +336,23 @@ function formatAgeShort(isoOrMs: string | number, nowMs: number): string {
 
 export function JudgeConsoleClient({
   contest,
+  baseUrl = "",
   currentUserId,
   canManage,
+  canDelegateJudges = false,
+  canManagePolicy = false,
   canBalloons,
   canApproveJudges = false,
   canGrantDomjudge = false,
   canOpenDomjudge = false,
   isLabJudgePass = false,
   judgeDisplayName = "",
+  initialOpenSharePanel = false,
+  initialJudgesCanDelegatePolicy = false,
+  initialJudgeInvite = null,
   initialPendingJudgeRequests = [],
+  initialActiveLabPasses = [],
+  initialJudgeStaff = [],
   pushPublicKey,
   initialServerNowMs,
   initialDomjudgeError,
@@ -354,20 +368,29 @@ export function JudgeConsoleClient({
 }: {
   contest: {
     slug: string;
+    shortCode?: string;
     title: string;
     status: string;
     judgingMode: IcpcJudgingMode;
     ideRestrictions: IdeContestRestrictions;
   };
+  baseUrl?: string;
   currentUserId: string;
   canManage: boolean;
+  canDelegateJudges?: boolean;
+  canManagePolicy?: boolean;
   canBalloons: boolean;
   canApproveJudges?: boolean;
   canGrantDomjudge?: boolean;
   canOpenDomjudge?: boolean;
   isLabJudgePass?: boolean;
   judgeDisplayName?: string;
+  initialOpenSharePanel?: boolean;
+  initialJudgesCanDelegatePolicy?: boolean;
+  initialJudgeInvite?: IcpcJudgeInviteAdminView | null;
   initialPendingJudgeRequests?: JudgeRequestItem[];
+  initialActiveLabPasses?: JudgeRequestItem[];
+  initialJudgeStaff?: JudgeRosterMember[];
   pushPublicKey: string | null;
   initialServerNowMs: number;
   initialDomjudgeError: string | null;
@@ -402,7 +425,22 @@ export function JudgeConsoleClient({
   const [unclaimedBalloons, setUnclaimedBalloons] = useState(initialUnclaimedBalloonsCount);
   const [problemHealth, setProblemHealth] = useState<ProblemHealthRow[]>(initialProblemHealth);
   const [pendingJudgeReqs, setPendingJudgeReqs] = useState<JudgeRequestItem[]>(initialPendingJudgeRequests);
+  const [activeLabPasses, setActiveLabPasses] = useState<JudgeRequestItem[]>(initialActiveLabPasses);
+  const [judgeStaff, setJudgeStaff] = useState<JudgeRosterMember[]>(initialJudgeStaff);
+  const [judgeInvite, setJudgeInvite] = useState<IcpcJudgeInviteAdminView | null>(initialJudgeInvite);
+  const [judgesCanDelegatePolicy, setJudgesCanDelegatePolicy] = useState<boolean>(initialJudgesCanDelegatePolicy);
   const [canApproveLive, setCanApproveLive] = useState<boolean>(canApproveJudges);
+  const [canDelegateLive, setCanDelegateLive] = useState<boolean>(canDelegateJudges);
+  const [showSharePanel, setShowSharePanel] = useState<boolean>(initialOpenSharePanel);
+  const [sseConnected, setSseConnected] = useState<boolean>(false);
+  const [recentSubIds, setRecentSubIds] = useState<Set<string>>(() => new Set());
+  const sseConnectedRef = useRef(false);
+  const hasPendingSubsRef = useRef(
+    initialSubmissions.some((s) => s.verdict === "PENDING" || s.verdict === "JUDGING"),
+  );
+  const reschedulePollRef = useRef<((delayMs: number) => void) | null>(null);
+  const knownSubIdsRef = useRef<Set<string>>(new Set(initialSubmissions.map((s) => s.id)));
+  const recentSubTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [judgeReqDomjudgeMap, setJudgeReqDomjudgeMap] = useState<Record<string, boolean>>({});
   const [judgeReqPending, startJudgeReqTransition] = useTransition();
   const [judgeReqFlash, setJudgeReqFlash] = useState<{ ok: boolean; text: string } | null>(null);
@@ -708,8 +746,17 @@ export function JudgeConsoleClient({
     document.title = backlog.totalCount > 0 ? `(${backlog.totalCount}!) ${base}` : base;
   }, [backlog.totalCount, contest.title]);
 
-  // Live polling
+  // Live polling & real-time SSE reconciliation with single-flight coalescing
+  const liveInFlightRef = useRef(false);
+  const liveQueuedRef = useRef(false);
+  const fetchLiveRef = useRef<() => Promise<void>>(async () => {});
+
   const fetchLive = useCallback(async () => {
+    if (liveInFlightRef.current) {
+      liveQueuedRef.current = true;
+      return;
+    }
+    liveInFlightRef.current = true;
     setSyncing(true);
     try {
       const activeSubParam = encodeURIComponent(activeSubIdRef.current ?? "");
@@ -741,7 +788,12 @@ export function JudgeConsoleClient({
         clarificationsOk?: boolean;
         submissionsOk?: boolean;
         canApproveJudges?: boolean;
+        canDelegateJudges?: boolean;
         pendingJudgeRequests?: JudgeRequestItem[];
+        activeLabPasses?: JudgeRequestItem[];
+        judgeInvite?: IcpcJudgeInviteAdminView | null;
+        judgesCanDelegatePolicy?: boolean;
+        judgeStaff?: JudgeRosterMember[];
       };
       if (!d.ok) {
         setPollError(true);
@@ -760,8 +812,30 @@ export function JudgeConsoleClient({
       if (d.judgeNotes && typeof d.judgeNotes === "object") {
         setJudgeNotes(d.judgeNotes);
       }
+      const nextCanApprove =
+        typeof d.canApproveJudges === "boolean" ? d.canApproveJudges : canApproveLive;
+      const nextCanDelegate =
+        typeof d.canDelegateJudges === "boolean" ? d.canDelegateJudges : canDelegateLive;
       if (typeof d.canApproveJudges === "boolean") {
         setCanApproveLive(d.canApproveJudges);
+      }
+      if (typeof d.canDelegateJudges === "boolean") {
+        setCanDelegateLive(d.canDelegateJudges);
+      }
+      if (!nextCanApprove && !nextCanDelegate) {
+        setShowSharePanel(false);
+      }
+      if (Array.isArray(d.activeLabPasses)) {
+        setActiveLabPasses(d.activeLabPasses);
+      }
+      if ("judgeInvite" in d) {
+        setJudgeInvite(d.judgeInvite ?? null);
+      }
+      if (typeof d.judgesCanDelegatePolicy === "boolean") {
+        setJudgesCanDelegatePolicy(d.judgesCanDelegatePolicy);
+      }
+      if (Array.isArray(d.judgeStaff)) {
+        setJudgeStaff(d.judgeStaff);
       }
 
       const alerts: Array<{ kind: string; text: string; key?: string }> = [];
@@ -804,6 +878,39 @@ export function JudgeConsoleClient({
       }
 
       if (d.submissionsOk !== false && Array.isArray(d.submissions)) {
+        const newlyArrivedSubs = d.submissions.filter((s) => !knownSubIdsRef.current.has(s.id));
+        knownSubIdsRef.current = new Set(d.submissions.map((s) => s.id));
+        const hadPending = hasPendingSubsRef.current;
+        const hasPendingNow = d.submissions.some(
+          (s) => s.verdict === "PENDING" || s.verdict === "JUDGING",
+        );
+        hasPendingSubsRef.current = hasPendingNow;
+        if (!hadPending && hasPendingNow) {
+          reschedulePollRef.current?.(LIVE_POLL_JUDGING_MS);
+        }
+
+        if (newlyArrivedSubs.length > 0) {
+          setRecentSubIds((prev) => {
+            const next = new Set(prev);
+            for (const s of newlyArrivedSubs) next.add(s.id);
+            return next;
+          });
+          for (const s of newlyArrivedSubs) {
+            const prevTimer = recentSubTimersRef.current.get(s.id);
+            if (prevTimer) clearTimeout(prevTimer);
+            const t = setTimeout(() => {
+              recentSubTimersRef.current.delete(s.id);
+              setRecentSubIds((prev) => {
+                if (!prev.has(s.id)) return prev;
+                const next = new Set(prev);
+                next.delete(s.id);
+                return next;
+              });
+            }, 4_500);
+            recentSubTimersRef.current.set(s.id, t);
+          }
+        }
+
         const nextIsHybrid =
           isHybrid || d.submissions.some((s) => s.judgingMode === "auto_manual");
         if (nextIsHybrid) {
@@ -821,6 +928,16 @@ export function JudgeConsoleClient({
             });
           }
           knownAwaitingRef.current = new Set(nextAwaiting.map((s) => s.id));
+        } else if (newlyArrivedSubs.length > 0) {
+          const first = newlyArrivedSubs[0];
+          alerts.push({
+            kind: "submission",
+            key: `sub:${first.id}`,
+            text:
+              newlyArrivedSubs.length === 1
+                ? `New submission #${first.id} — Prob ${first.problemLetter} (${first.teamName})`
+                : `${newlyArrivedSubs.length} new submissions arrived`,
+          });
         }
         setSubmissions(d.submissions);
       }
@@ -855,23 +972,106 @@ export function JudgeConsoleClient({
     } catch {
       setPollError(true);
     } finally {
+      liveInFlightRef.current = false;
       setSyncing(false);
+      if (liveQueuedRef.current) {
+        liveQueuedRef.current = false;
+        void fetchLiveRef.current();
+      }
     }
-  }, [contest.slug, contest.title, isHybrid, isLabJudgePass]);
+  }, [contest.slug, contest.title, isHybrid, isLabJudgePass, canApproveLive, canDelegateLive]);
 
+  useEffect(() => {
+    fetchLiveRef.current = fetchLive;
+  }, [fetchLive]);
+
+  // Real-time Server-Sent Events stream for instant submissions, verdicts, clarifications & judge requests
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+    let closed = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const es = new EventSource(`/api/icpc/${encodeURIComponent(contest.slug)}/judge/stream`);
+
+    const markConnected = () => {
+      if (closed) return;
+      sseConnectedRef.current = true;
+      setSseConnected(true);
+    };
+
+    const onJudgeUpdate = () => {
+      if (closed || document.hidden) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      // Desynchronize 200-600ms across open judge tabs to avoid synchronized thundering-herd bursts
+      const jitterMs = 200 + Math.floor(Math.random() * 400);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (!closed && !document.hidden) void fetchLiveRef.current();
+      }, jitterMs);
+    };
+
+    const onEvicted = () => {
+      closed = true;
+      sseConnectedRef.current = false;
+      setSseConnected(false);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      es.close();
+    };
+
+    es.addEventListener("open", markConnected);
+    es.addEventListener("ready", markConnected);
+    es.addEventListener("judge-update", onJudgeUpdate);
+    es.addEventListener("evicted", onEvicted);
+    es.onerror = () => {
+      if (closed) return;
+      sseConnectedRef.current = false;
+      setSseConnected(false);
+    };
+
+    return () => {
+      closed = true;
+      sseConnectedRef.current = false;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      es.close();
+    };
+  }, [contest.slug]);
+
+  // Clean up any pending highlight timers on unmount
+  useEffect(() => {
+    const timers = recentSubTimersRef.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
+
+  // Adaptive background reconciliation loop:
+  // - 2.5s while any submission is PENDING/JUDGING so DOMjudge verdicts land quickly
+  // - 15s background safety reconcile when real-time SSE is connected
+  // - 5s fallback polling when SSE is disconnected
   useEffect(() => {
     let cancelled = false;
     let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
 
+    const nextIntervalMs = () => {
+      if (hasPendingSubsRef.current) return LIVE_POLL_JUDGING_MS;
+      return sseConnectedRef.current ? LIVE_POLL_SSE_RECONCILE_MS : LIVE_POLL_FALLBACK_MS;
+    };
+
     const schedule = (delayMs: number, gen: number) => {
       if (cancelled || gen !== loopGen) return;
       if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
-        if (!document.hidden) await fetchLive();
+        if (!document.hidden) await fetchLiveRef.current();
         if (cancelled || gen !== loopGen) return;
-        schedule(LIVE_POLL_MS, gen);
+        schedule(nextIntervalMs(), gen);
       }, delayMs);
+    };
+
+    reschedulePollRef.current = (delayMs: number) => {
+      if (!document.hidden && !cancelled) {
+        schedule(delayMs, ++loopGen);
+      }
     };
 
     const onVisChange = () => {
@@ -886,17 +1086,18 @@ export function JudgeConsoleClient({
       }
     };
 
-    schedule(LIVE_POLL_MS, ++loopGen);
+    schedule(nextIntervalMs(), ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
       loopGen++;
+      reschedulePollRef.current = null;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
       window.removeEventListener("focus", onFocus);
     };
-  }, [fetchLive]);
+  }, [contest.slug]);
 
   // Run Piston sandbox preview on a testcase
   const runOnTestcase = useCallback(
@@ -1125,6 +1326,7 @@ export function JudgeConsoleClient({
   // Keyboard navigation: Escape closes modals/confirms; J/K or Alt+ArrowUp/Down move through the queue (plain arrows stay free to scroll code/diffs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showSharePanel) return;
       if (e.key === "Escape") {
         if (pendingBroadcastConfirm && !pending) {
           e.preventDefault();
@@ -1163,7 +1365,7 @@ export function JudgeConsoleClient({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filteredQueue, activeItem, showOverrideModal, pendingBroadcastConfirm, showComposeModal, pending, savingVerdict, confirmEndLab, endingLabSession]);
+  }, [filteredQueue, activeItem, showSharePanel, showOverrideModal, pendingBroadcastConfirm, showComposeModal, pending, savingVerdict, confirmEndLab, endingLabSession]);
 
   // Execute manual verdict publish (with optimistic concurrency check)
   async function commitManualVerdict(sub: JudgeSubRow, verdict: IcpcManualVerdict) {
@@ -1477,11 +1679,27 @@ export function JudgeConsoleClient({
               ? "Sync error — retrying"
               : domjudgeError
                 ? "DOMjudge offline"
-                : `${domjudgeHealth.activeJudgehosts}/${domjudgeHealth.totalJudgehosts} hosts · ${syncedAgoSec < 2 ? "live" : `${syncedAgoSec}s ago`}`}
+                : `${domjudgeHealth.activeJudgehosts}/${domjudgeHealth.totalJudgehosts} hosts · ${
+                    sseConnected ? "real-time" : syncedAgoSec < 2 ? "live" : `${syncedAgoSec}s ago`
+                  }`}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {(canDelegateLive || canApproveLive) && !isLabJudgePass && (
+            <button
+              type="button"
+              onClick={() => setShowSharePanel(true)}
+              className="inline-flex items-center gap-1.5 border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-title shadow-[2px_2px_0_0_var(--color-shadow)] hover:border-acm hover:text-acm"
+            >
+              <span>Share &amp; Delegate</span>
+              {pendingJudgeReqs.length > 0 && (
+                <span className="bg-amber-400 px-1.5 py-0.5 text-[10px] font-black leading-none text-slate-950">
+                  {pendingJudgeReqs.length}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowComposeModal(true)}
@@ -1611,6 +1829,13 @@ export function JudgeConsoleClient({
                     <span>Push Alerts</span>
                   </button>
                 )}
+                <Link
+                  href="/judge"
+                  className="block px-2.5 py-1.5 hover:bg-panel"
+                  onClick={() => setShowToolsMenu(false)}
+                >
+                  Judge Hub →
+                </Link>
                 <Link
                   href={`/icpc/${contest.slug}/scoreboard`}
                   target="_blank"
@@ -1968,6 +2193,7 @@ export function JudgeConsoleClient({
                   const handlers = submissionHandlers[s.id];
                   const handlerLabel = formatSubmissionHandlersLabel(handlers, currentUserId);
                   const hasOtherHandler = Boolean(handlers?.some((h) => h.userId !== currentUserId));
+                  const isNewlyArrived = recentSubIds.has(s.id);
                   return (
                     <button
                       key={item.key}
@@ -1976,12 +2202,21 @@ export function JudgeConsoleClient({
                       className={`w-full px-3 py-2.5 text-left transition-colors ${
                         isSelected
                           ? "bg-acm/12 border-l-4 border-l-acm"
-                          : "bg-surface/60 hover:bg-surface"
+                          : isNewlyArrived
+                            ? "bg-emerald-500/10 border-l-4 border-l-emerald-500 hover:bg-emerald-500/15"
+                            : "bg-surface/60 hover:bg-surface"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-bold text-title truncate">
-                          #{s.id} · Prob {s.problemLetter}
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-bold text-title">
+                          <span className="truncate">
+                            #{s.id} · Prob {s.problemLetter}
+                          </span>
+                          {isNewlyArrived && (
+                            <span className="shrink-0 bg-emerald-600 px-1 py-0.5 text-[9px] font-black uppercase leading-none text-white">
+                              NEW
+                            </span>
+                          )}
                         </span>
                         <span
                           className={`shrink-0 border px-1.5 py-0.5 font-mono text-[10px] font-bold ${judgeVerdictBadgeClass(s.verdict)}`}
@@ -2989,6 +3224,32 @@ export function JudgeConsoleClient({
             </div>
           </div>
         </div>
+      )}
+
+      {!isLabJudgePass && (canDelegateLive || canApproveLive) && (
+        <JudgeShareDelegatePanel
+          open={showSharePanel}
+          onClose={() => setShowSharePanel(false)}
+          contestSlug={contest.slug}
+          contestTitle={contest.title}
+          baseUrl={baseUrl}
+          serverNowMs={serverNowMs}
+          canManage={canManage}
+          canDelegateJudges={canDelegateLive}
+          canManagePolicy={canManagePolicy}
+          canApproveJudges={canApproveLive}
+          canGrantDomjudge={canGrantDomjudge}
+          judgesCanDelegatePolicy={judgesCanDelegatePolicy}
+          onJudgesCanDelegatePolicyChange={setJudgesCanDelegatePolicy}
+          invite={judgeInvite}
+          onInviteChange={setJudgeInvite}
+          pendingRequests={pendingJudgeReqs}
+          onPendingRequestsChange={setPendingJudgeReqs}
+          activeLabPasses={activeLabPasses}
+          onActiveLabPassesChange={setActiveLabPasses}
+          judgeStaff={judgeStaff}
+          onJudgeStaffChange={setJudgeStaff}
+        />
       )}
     </div>
   );
