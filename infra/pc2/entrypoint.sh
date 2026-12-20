@@ -104,12 +104,19 @@ wtiscoreboardpassword=${WTI_SCOREBOARD_PASSWORD:-scoreboard2}
 EOF
     fi
 
+    # Restore write permissions before regenerating appconfig.json (for container restarts),
+    # then lock both file and parent directory read-only so WebTeamInterface-1.1.jar's
+    # ServerInit.updateUIAppConfig() cannot delete/overwrite it with the container's internal IP.
+    chmod 755 /opt/wti/WebContent/WTI-UI/assets
+    chmod 644 /opt/wti/WebContent/WTI-UI/assets/appconfig.json 2>/dev/null || true
     cat > /opt/wti/WebContent/WTI-UI/assets/appconfig.json <<EOF
 {
   "baseUrl": "${PUBLIC_URL}/api",
   "websocketUrl": "${WS_URL}/websocket/WTISocket"
 }
 EOF
+    chmod 444 /opt/wti/WebContent/WTI-UI/assets/appconfig.json
+    chmod 555 /opt/wti/WebContent/WTI-UI/assets
 
     cd /opt/wti
     exec java \
