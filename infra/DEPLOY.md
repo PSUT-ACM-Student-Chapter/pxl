@@ -210,15 +210,23 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
    * `DOMJUDGE_API_USER=admin`
    * `DOMJUDGE_API_PASS=<password from initial_admin_password.secret>`
 5. **Scaling for large contests (100+ teams):**
-   * For remote burst `judgehost` workers, expose `domserver` over **WireGuard/Tailscale or IP-allowlisted TLS** — do **not** place an outer HTTP Basic Auth proxy or Cloudflare Access in front of it (they collide with `judgedaemon`'s own Basic Auth header / non-browser requests). *(Internal `judgehost-1`/`judgehost-2` talk over `http://domserver/` on `domjudge-internal`, so they bypass Step 7's browser auth automatically.)*
+   * **Recommended — Zero-SSH Tailscale Sidecar (built into `infra/domjudge/docker-compose.yml`):**
+     1. In Tailscale Admin → **Settings → Keys**, generate a **Reusable** auth key (`tskey-auth-...`) for `pxl-domjudge`, set `TS_AUTHKEY` on `pxl-domjudge` in Coolify, and redeploy once. `domjudge-tailscale` attaches to `domserver`'s network namespace in userspace mode and joins your tailnet as **`pxl-domserver`** without affecting Traefik, ForwardAuth, or `coolify` DNS. *(Stays idle when `TS_AUTHKEY` is unset.)*
+     2. Before the contest, generate one temporary **Reusable + Ephemeral** auth key for committee laptops (and revoke it after the contest, along with rotating `judgehost` password if shared).
+     3. Committee members only need **Docker Desktop** (no Tailscale install, no Tailscale account, no VPS SSH, no repo clone):
+        * **Windows (PowerShell or `cmd`):**
+          ```bat
+          powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/domjudge/burst-laptop.ps1' -OutFile $env:TEMP\burst-laptop.ps1; & $env:TEMP\burst-laptop.ps1 -TsAuthKey 'tskey-auth-...' -JudgedaemonPassword '...'"
+          ```
+          Stop & log out afterwards: `powershell -ExecutionPolicy Bypass -Command "& $env:TEMP\burst-laptop.ps1 -Action stop"`.
+        * **Linux / macOS / WSL2:**
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/domjudge/burst-laptop.sh -o /tmp/burst-laptop.sh && TS_AUTHKEY='tskey-auth-...' JUDGEDAEMON_PASSWORD='...' WORKERS=4 bash /tmp/burst-laptop.sh
+          ```
+          Stop & log out afterwards: `bash /tmp/burst-laptop.sh stop`.
+   * **Lead Laptop over SSH (zero Coolify changes):** Run `burst-laptop.ps1 -Vps root@<vps-ip>` (auto-discovers DOMserver IP + `judgehost` password over SSH and manages the background tunnel).
    * **Temporary Cloud VPS:** Boot a 4–16 core Ubuntu VPS with `infra/domjudge/burst-vps-cloud-init.yaml` in User Data (auto-installs Docker and runs `$(nproc)` workers in ~60s). Delete the VPS **and rotate the `judgehost` password** in DOMjudge right after the contest.
-   * **Committee Laptop (Linux / macOS / WSL2 or Windows Docker Desktop):**
-     * Linux/WSL2: `./infra/domjudge/burst-laptop.sh` with `DOMSERVER_BASEURL` and `JUDGEDAEMON_PASSWORD`.
-     * Windows (zero-clone, works in PowerShell & `cmd`, auto-discovers DOMserver IP + `judgehost` password over SSH and manages the tunnel):
-       ```bat
-       powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/domjudge/burst-laptop.ps1' -OutFile $env:TEMP\burst-laptop.ps1; & $env:TEMP\burst-laptop.ps1 -Vps root@<vps-ip>"
-       ```
-       Stop & clean up afterwards: `powershell -ExecutionPolicy Bypass -Command "& $env:TEMP\burst-laptop.ps1 -Action stop"`.
+   * *(Never point remote judgehosts at `https://judge.psutacm.com` while Cloudflare Access / ForwardAuth is active — browser auth redirects collide with `judgedaemon`'s Basic Auth.)*
 6. **Health checks & tight-resource alerts (recommended before any live contest):**
    * `judgehost-1` includes a Docker `healthcheck` (`pgrep -f [j]udgedaemon`) so Coolify shows `Running (healthy)` and triggers Discord alerts if a judgehost crashes.
    * In **Coolify → Servers → localhost → Notifications**, enable **CPU**, **Memory**, and **Disk** usage threshold alerts to Discord (e.g., Disk > 80%, Memory > 85%) so you know immediately if VPS resources get tight during a judging burst.
