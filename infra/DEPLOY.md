@@ -212,7 +212,13 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
 5. **Scaling for large contests (100+ teams):**
    * For remote burst `judgehost` workers, expose `domserver` over **WireGuard/Tailscale or IP-allowlisted TLS** — do **not** place an outer HTTP Basic Auth proxy or Cloudflare Access in front of it (they collide with `judgedaemon`'s own Basic Auth header / non-browser requests). *(Internal `judgehost-1`/`judgehost-2` talk over `http://domserver/` on `domjudge-internal`, so they bypass Step 7's browser auth automatically.)*
    * **Temporary Cloud VPS:** Boot a 4–16 core Ubuntu VPS with `infra/domjudge/burst-vps-cloud-init.yaml` in User Data (auto-installs Docker and runs `$(nproc)` workers in ~60s). Delete the VPS **and rotate the `judgehost` password** in DOMjudge right after the contest.
-   * **Committee Laptop (Linux / macOS / WSL2 or Windows Docker Desktop):** Run `./infra/domjudge/burst-laptop.sh` (Linux/WSL2) or `.\infra\domjudge\burst-laptop.ps1` (Windows PowerShell + Docker Desktop WSL2 backend) with `DOMSERVER_BASEURL` and `JUDGEDAEMON_PASSWORD`.
+   * **Committee Laptop (Linux / macOS / WSL2 or Windows Docker Desktop):**
+     * Linux/WSL2: `./infra/domjudge/burst-laptop.sh` with `DOMSERVER_BASEURL` and `JUDGEDAEMON_PASSWORD`.
+     * Windows (zero-clone, works in PowerShell & `cmd`, auto-discovers DOMserver IP + `judgehost` password over SSH and manages the tunnel):
+       ```bat
+       powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/PSUT-ACM-Student-Chapter/pxl/main/infra/domjudge/burst-laptop.ps1' -OutFile $env:TEMP\burst-laptop.ps1; & $env:TEMP\burst-laptop.ps1 -Vps root@<vps-ip>"
+       ```
+       Stop & clean up afterwards: `powershell -ExecutionPolicy Bypass -Command "& $env:TEMP\burst-laptop.ps1 -Action stop"`.
 6. **Health checks & tight-resource alerts (recommended before any live contest):**
    * `judgehost-1` includes a Docker `healthcheck` (`pgrep -f [j]udgedaemon`) so Coolify shows `Running (healthy)` and triggers Discord alerts if a judgehost crashes.
    * In **Coolify → Servers → localhost → Notifications**, enable **CPU**, **Memory**, and **Disk** usage threshold alerts to Discord (e.g., Disk > 80%, Memory > 85%) so you know immediately if VPS resources get tight during a judging burst.
