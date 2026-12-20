@@ -103,6 +103,18 @@ export function AdminLiveBar({
   useEffect(() => {
     onTelemetryRef.current = onTelemetry;
   }, [onTelemetry]);
+  const initialDjRef = useRef({
+    activeJudgehosts: initialActiveJudgehosts,
+    totalJudgehosts: initialTotalJudgehosts,
+    pendingSubmissions: initialPendingSubmissions,
+  });
+  useEffect(() => {
+    initialDjRef.current = {
+      activeJudgehosts: initialActiveJudgehosts,
+      totalJudgehosts: initialTotalJudgehosts,
+      pendingSubmissions: initialPendingSubmissions,
+    };
+  }, [initialActiveJudgehosts, initialTotalJudgehosts, initialPendingSubmissions]);
   useEffect(() => {
     liveRef.current = live;
     if (live) onTelemetryRef.current?.(live);
@@ -313,9 +325,9 @@ export function AdminLiveBar({
             pendingJudgeRequests: nextPendingJudgeReqs,
             domjudge: {
               ok: dj.ok,
-              activeJudgehosts: dj.hostsOk ? dj.activeJudgehosts : (prev?.domjudge.activeJudgehosts ?? initialActiveJudgehosts),
-              totalJudgehosts: dj.hostsOk ? dj.totalJudgehosts : (prev?.domjudge.totalJudgehosts ?? initialTotalJudgehosts),
-              pendingSubmissions: dj.ok ? dj.pendingSubmissions : (prev?.domjudge.pendingSubmissions ?? initialPendingSubmissions),
+              activeJudgehosts: dj.hostsOk ? dj.activeJudgehosts : (prev?.domjudge.activeJudgehosts ?? initialDjRef.current.activeJudgehosts),
+              totalJudgehosts: dj.hostsOk ? dj.totalJudgehosts : (prev?.domjudge.totalJudgehosts ?? initialDjRef.current.totalJudgehosts),
+              pendingSubmissions: dj.ok ? dj.pendingSubmissions : (prev?.domjudge.pendingSubmissions ?? initialDjRef.current.pendingSubmissions),
               oldestPendingSec: dj.ok ? dj.oldestPendingSec : (prev?.domjudge.oldestPendingSec ?? 0),
               pressure: dj.pressure ?? "ok",
               alerts: nextAlerts,
@@ -387,7 +399,7 @@ export function AdminLiveBar({
         channel.close();
       }
     };
-  }, [slug, initialActiveJudgehosts, initialTotalJudgehosts, initialPendingSubmissions]);
+  }, [slug]);
 
   const encodedSlug = encodeURIComponent(slug);
   const unclaimedClars = live?.unclaimedClars ?? 0;

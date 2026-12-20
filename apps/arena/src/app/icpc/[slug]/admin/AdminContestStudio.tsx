@@ -388,7 +388,9 @@ export function AdminContestStudio({
       ? "policy"
       : initialAnchor === "studio-adjustments"
         ? "adjustments"
-        : "schedule",
+        : initialAnchor === "studio-audit-log"
+          ? "audit"
+          : "schedule",
   );
   const [domjudgeOpsOpen, setDomjudgeOpsOpen] = useState(
     initialAnchor === "studio-domjudge-ops" ||
@@ -499,9 +501,9 @@ export function AdminContestStudio({
 
   useEffect(() => {
     if (!pendingJump || handledJumpNonceRef.current === pendingJump.nonce) return;
+    handledJumpNonceRef.current = pendingJump.nonce;
     const el = document.getElementById(pendingJump.anchorId);
     if (!el) return;
-    handledJumpNonceRef.current = pendingJump.nonce;
     clearHighlight();
     el.scrollIntoView({ behavior: "smooth", block: "start" });
     el.classList.add("ring-2", "ring-acm", "ring-offset-2");
@@ -539,6 +541,7 @@ export function AdminContestStudio({
   }
 
   function selectTab(nextTab: StudioTab) {
+    setPendingJump(null);
     setTab(nextTab);
     try {
       const url = new URL(window.location.href);
@@ -561,6 +564,7 @@ export function AdminContestStudio({
     if (anchorId === "studio-schedule") setSettingsView("schedule");
     if (anchorId === "studio-domjudge-link") setSettingsView("policy");
     if (anchorId === "studio-adjustments") setSettingsView("adjustments");
+    if (anchorId === "studio-audit-log") setSettingsView("audit");
     if (anchorId) {
       setPendingJump((prev) => ({ anchorId, nonce: (prev?.nonce ?? 0) + 1 }));
     }
@@ -620,7 +624,15 @@ export function AdminContestStudio({
           `Tmp ${stg?.usedMb ?? 0}/${stg?.quotaMb ?? 512}MB`,
         ].join(" · "),
       });
-      router.refresh();
+      const djOkNow = dj?.status === "ok" || dj?.status === "degraded";
+      const healthChanged =
+        dj !== undefined &&
+        (djOkNow !== domjudge.ok ||
+          (dj.activeJudgehosts ?? 0) !== domjudge.activeJudgehosts ||
+          (dj.totalJudgehosts ?? 0) !== domjudge.totalJudgehosts);
+      if (healthChanged) {
+        router.refresh();
+      }
     } catch {
       setLiveHealth({ status: "down", summary: "Network error reaching /api/health/icpc" });
     } finally {
@@ -2268,10 +2280,7 @@ export function AdminContestStudio({
               initialBalloonSummary={balloonSummary}
               initialDomjudge={domjudge}
               liveTelemetry={liveTelemetry}
-              onOpenAuditLog={() => {
-                setSettingsView("audit");
-                selectTab("settings");
-              }}
+              onOpenAuditLog={() => jumpToStudioSection("settings", "studio-audit-log")}
             />
 
             {/* Row 2: Live Announcements + Private Hall Projector */}
@@ -4932,7 +4941,7 @@ export function AdminContestStudio({
           </div>
 
           {settingsView === "audit" && (
-            <section className="border-2 border-line bg-panel p-6 space-y-4">
+            <section id="studio-audit-log" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-4">
               <div>
                 <h2 className="font-pixel text-sm text-title">CONTEST AUDIT LOG (LATEST {auditLog.length})</h2>
                 <p className="font-term text-base text-ink/70">

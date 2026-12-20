@@ -40,18 +40,30 @@ export function useStudioFlowPrefs(contestId: string) {
   const mutatedContestRef = useRef<string | null>(null);
 
   useEffect(() => {
+    const storageKey = `${STORAGE_PREFIX}${contestId}`;
     const timer = setTimeout(() => {
       if (mutatedContestRef.current === contestId) return;
       let loaded = DEFAULT_PREFS;
       try {
-        loaded = parseStoredFlowPrefs(window.localStorage.getItem(`${STORAGE_PREFIX}${contestId}`));
+        loaded = parseStoredFlowPrefs(window.localStorage.getItem(storageKey));
       } catch {
         loaded = DEFAULT_PREFS;
       }
       prefsRef.current = loaded;
       setPrefs(loaded);
     }, 0);
-    return () => clearTimeout(timer);
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== storageKey) return;
+      const synced = parseStoredFlowPrefs(event.newValue);
+      prefsRef.current = synced;
+      setPrefs(synced);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("storage", onStorage);
+    };
   }, [contestId]);
 
   function commitPrefs(next: FlowPrefsState) {

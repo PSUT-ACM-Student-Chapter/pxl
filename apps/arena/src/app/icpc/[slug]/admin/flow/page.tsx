@@ -55,7 +55,9 @@ export default async function IcpcAdminFlowPage({
       .where(eq(icpcBalloons.contestId, contest.id))
       .groupBy(icpcBalloons.status),
     loadDomjudgeHealth(contest.domjudgeContestId, effective.status, false),
-    getProdDeployPauseState().catch(() => null),
+    effective.status === "scheduled" || effective.status === "running"
+      ? getProdDeployPauseState().catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const problemIds = problemRows.map((p) => p.id);

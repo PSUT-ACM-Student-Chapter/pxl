@@ -297,73 +297,47 @@ export function StudioSidebar({
         <div className="sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto space-y-4 pr-0.5">
           {/* Primary Sections */}
           <nav className="border-2 border-line bg-panel p-3 shadow-pixel-sm space-y-4">
-            <div className="space-y-1">
-              <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/75">
-                Contest Day
-              </p>
-              {contestDayItems.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => onSelectTab(item.id)}
-                    className={`flex w-full items-center justify-between gap-2 border-2 px-2.5 py-2 text-left font-mono text-xs font-bold transition-colors ${
-                      active
-                        ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
-                        : "border-transparent bg-transparent text-ink hover:border-line/40 hover:bg-surface"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span aria-hidden="true">{item.icon}</span>
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.badge && (
-                      <span
-                        className={`shrink-0 border px-1.5 py-0.5 text-[10px] uppercase ${badgeClass(item.badgeTone, active)}`}
-                      >
-                        {item.badge}
+            {[
+              { heading: "Contest Day", items: contestDayItems, bordered: false },
+              { heading: "Contest Setup", items: setupItems, bordered: true },
+            ].map((group) => (
+              <div
+                key={group.heading}
+                className={group.bordered ? "border-t border-line/20 pt-3 space-y-1" : "space-y-1"}
+              >
+                <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/75">
+                  {group.heading}
+                </p>
+                {group.items.map((item) => {
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => onSelectTab(item.id)}
+                      className={`flex w-full items-center justify-between gap-2 border-2 px-2.5 py-2 text-left font-mono text-xs font-bold transition-colors ${
+                        active
+                          ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                          : "border-transparent bg-transparent text-ink hover:border-line/40 hover:bg-surface"
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span aria-hidden="true">{item.icon}</span>
+                        <span className="truncate">{item.label}</span>
                       </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="border-t border-line/20 pt-3 space-y-1">
-              <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/75">
-                Contest Setup
-              </p>
-              {setupItems.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => onSelectTab(item.id)}
-                    className={`flex w-full items-center justify-between gap-2 border-2 px-2.5 py-2 text-left font-mono text-xs font-bold transition-colors ${
-                      active
-                        ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
-                        : "border-transparent bg-transparent text-ink hover:border-line/40 hover:bg-surface"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span aria-hidden="true">{item.icon}</span>
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.badge && (
-                      <span
-                        className={`shrink-0 border px-1.5 py-0.5 text-[10px] uppercase ${badgeClass(item.badgeTone, active)}`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                      {item.badge && (
+                        <span
+                          className={`shrink-0 border px-1.5 py-0.5 text-[10px] uppercase ${badgeClass(item.badgeTone, active)}`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
 
           {/* Dedicated Contest Flow Runbook Compass Card */}

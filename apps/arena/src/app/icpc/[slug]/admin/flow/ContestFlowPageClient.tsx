@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import {
   buildStudioDeepLink,
   evaluateStudioFlow,
@@ -191,7 +191,7 @@ export function ContestFlowPageClient({
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [healthChecking, setHealthChecking] = useState(false);
   const [runningModels, setRunningModels] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
   const [feedback, setFeedback] = useState<{ kind: "ok" | "warn" | "err"; text: string } | null>(null);
   const [clockTick, setClockTick] = useState<{ baseMs: number; elapsedMs: number }>({
     baseMs: serverNowMs,
@@ -277,7 +277,17 @@ export function ContestFlowPageClient({
           `Tmp ${stg?.usedMb ?? 0}/${stg?.quotaMb ?? 512}MB`,
         ].join(" · "),
       });
-      router.refresh();
+      const djOkNow = dj?.status === "ok" || dj?.status === "degraded";
+      const healthChanged =
+        dj !== undefined &&
+        (djOkNow !== domjudge.ok ||
+          (dj.activeJudgehosts ?? 0) !== domjudge.activeJudgehosts ||
+          (dj.totalJudgehosts ?? 0) !== domjudge.totalJudgehosts);
+      if (healthChanged) {
+        startRefresh(() => {
+          router.refresh();
+        });
+      }
     } catch {
       setFeedback({ kind: "err", text: "Network error reaching /api/health/icpc." });
     } finally {
@@ -307,9 +317,9 @@ export function ContestFlowPageClient({
   }
 
   function handleRefresh() {
-    setRefreshing(true);
-    router.refresh();
-    setTimeout(() => setRefreshing(false), 600);
+    startRefresh(() => {
+      router.refresh();
+    });
   }
 
   const visiblePhases = report.phases.filter((p) => phaseFilter === "all" || p.id === phaseFilter);
