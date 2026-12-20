@@ -294,14 +294,14 @@ export function IcpcCockpit({
     onCloseExplorerRef.current = onCloseExplorer;
   }, [onCloseExplorer]);
 
-  const sideViewRef = useRef<SideConsoleView>(sideView);
+  const sideViewRef = useRef<SideConsoleView | null>(sideView);
   useEffect(() => {
     sideViewRef.current = sideView;
   }, [sideView]);
 
   const selectSideView = useCallback((view: SideConsoleView) => {
     if (view === "clarifications") setUnreadClars(0);
-    const next: SideConsoleView = sideViewRef.current === view ? null : view;
+    const next: SideConsoleView | null = sideViewRef.current === view ? null : view;
     sideViewRef.current = next;
     setSideView(next);
     if (next !== null) onCloseExplorerRef.current?.();

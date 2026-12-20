@@ -407,9 +407,9 @@ export async function preWarmPendingManualSubmissions(params: {
   djContestId: string;
   submissions: ReadonlyArray<{
     id: string;
-    problemId: string | null;
+    problemId?: string | null;
     judgingMode: string;
-    manualVerdict: string | null;
+    manualVerdict?: string | null;
     autoVerdict: string;
   }>;
 }): Promise<void> {

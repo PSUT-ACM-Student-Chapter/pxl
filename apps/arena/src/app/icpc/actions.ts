@@ -596,7 +596,6 @@ export async function updateIcpcContestSettingsAction(
   }
 
   const finalEndsAtForClamp = nextEndsAt ?? contest.endsAt;
-  const finalDurationMin = Math.max(1, Math.round((finalEndsAtForClamp.getTime() - nextStartsAt.getTime()) / 60_000));
   const normalizedScheduledFreezeAt =
     clean.scheduledFreezeAt !== undefined
       ? clean.scheduledFreezeAt === null

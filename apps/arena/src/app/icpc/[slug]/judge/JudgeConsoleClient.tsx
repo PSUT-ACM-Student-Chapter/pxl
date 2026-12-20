@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
@@ -2224,24 +2223,25 @@ export function JudgeConsoleClient({
                     <span>Push Alerts</span>
                   </button>
                 )}
-                <Link
+                <a
                   href="/judge"
                   className="block px-2.5 py-1.5 hover:bg-panel"
                   onClick={() => setShowToolsMenu(false)}
                 >
                   Judge Hub →
-                </Link>
-                <Link
-                  href={`/icpc/${contest.slug}/scoreboard`}
+                </a>
+                <a
+                  href={`/icpc/${encodeURIComponent(contest.slug)}/scoreboard`}
                   target="_blank"
+                  rel="noopener noreferrer"
                   className="block px-2.5 py-1.5 hover:bg-panel"
                   onClick={() => setShowToolsMenu(false)}
                 >
                   Scoreboard ↗
-                </Link>
+                </a>
                 {canBalloons && (
-                  <Link
-                    href={`/icpc/${contest.slug}/balloons`}
+                  <a
+                    href={`/icpc/${encodeURIComponent(contest.slug)}/balloons`}
                     className="flex items-center justify-between px-2.5 py-1.5 hover:bg-panel"
                     onClick={() => setShowToolsMenu(false)}
                   >
@@ -2249,16 +2249,16 @@ export function JudgeConsoleClient({
                     {unclaimedBalloons > 0 && (
                       <span className="font-bold text-amber-900 dark:text-amber-200">{unclaimedBalloons}</span>
                     )}
-                  </Link>
+                  </a>
                 )}
                 {canManage && (
-                  <Link
-                    href={`/icpc/${contest.slug}/admin`}
+                  <a
+                    href={`/icpc/${encodeURIComponent(contest.slug)}/admin`}
                     className="block border-t border-line/15 pt-1.5 px-2.5 py-1.5 text-ink/75 hover:bg-panel"
                     onClick={() => setShowToolsMenu(false)}
                   >
                     Admin Studio →
-                  </Link>
+                  </a>
                 )}
               </div>
             )}

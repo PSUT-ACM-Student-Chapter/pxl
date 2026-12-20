@@ -1497,8 +1497,7 @@ export function AdminContestStudio({
     return () => window.removeEventListener("keydown", onKey);
   }, [pendingScheduleConfirm, freezeEditorOpen]);
 
-  function openExtendConfirmation(deltaMin: number, origin: "overview" | "settings") {
-    const nowMs = Date.now() + clockOffsetRef.current;
+  function openExtendConfirmation(deltaMin: number, origin: "overview" | "settings", nowMs: number) {
     const candidateEndMs = contestEndsAtMs + deltaMin * 60_000;
     if (candidateEndMs <= contestStartsAtMs + 5 * 60_000) {
       setFlash({ kind: "err", text: "End time must remain at least 5 minutes after start time." });
@@ -1532,8 +1531,7 @@ export function AdminContestStudio({
     });
   }
 
-  function openDelayStartConfirmation(deltaMin: number) {
-    const nowMs = Date.now() + clockOffsetRef.current;
+  function openDelayStartConfirmation(deltaMin: number, nowMs: number) {
     setPendingStatusChange(null);
     setConfirmDangerAction(null);
     setPendingScheduleConfirm({
@@ -1547,8 +1545,8 @@ export function AdminContestStudio({
     mode: "duration" | "at_time",
     minutesInput: string,
     atLocalInput: string,
+    nowMs: number,
   ) {
-    const nowMs = Date.now() + clockOffsetRef.current;
     if (mode === "at_time") {
       if (!atLocalInput.trim()) {
         setFlash({ kind: "err", text: "Pick a freeze date and time first." });
@@ -2636,7 +2634,7 @@ export function AdminContestStudio({
                         <button
                           type="button"
                           disabled={pending}
-                          onClick={() => openFreezeConfirmation("duration", editFreezeInput, editFreezeAtLocal)}
+                          onClick={() => openFreezeConfirmation("duration", editFreezeInput, editFreezeAtLocal, Date.now() + clockOffsetRef.current)}
                           className="sm:ml-auto border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold uppercase text-white hover:brightness-110 disabled:opacity-50"
                         >
                           Review &amp; Apply
@@ -2657,7 +2655,7 @@ export function AdminContestStudio({
                         <button
                           type="button"
                           disabled={pending}
-                          onClick={() => openFreezeConfirmation("at_time", editFreezeInput, editFreezeAtLocal)}
+                          onClick={() => openFreezeConfirmation("at_time", editFreezeInput, editFreezeAtLocal, Date.now() + clockOffsetRef.current)}
                           className="sm:ml-auto border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold uppercase text-white hover:brightness-110 disabled:opacity-50"
                         >
                           Review &amp; Apply
@@ -2682,7 +2680,7 @@ export function AdminContestStudio({
                           key={delta}
                           type="button"
                           disabled={pending}
-                          onClick={() => openDelayStartConfirmation(delta)}
+                          onClick={() => openDelayStartConfirmation(delta, Date.now() + clockOffsetRef.current)}
                           title={`Preview shifting start and end times forward by +${delta} min (shows freeze impact before applying)`}
                           className="border border-line/40 bg-panel px-2.5 py-1.5 font-mono text-[11px] font-bold hover:border-line"
                         >
@@ -2699,7 +2697,7 @@ export function AdminContestStudio({
                           key={delta}
                           type="button"
                           disabled={pending}
-                          onClick={() => openExtendConfirmation(delta, "overview")}
+                          onClick={() => openExtendConfirmation(delta, "overview", Date.now() + clockOffsetRef.current)}
                           title={`Preview extending contest end by +${delta} min (shows freeze impact before applying)`}
                           className="border border-line/40 bg-panel px-2.5 py-1.5 font-mono text-[11px] font-bold hover:border-line hover:bg-acm hover:text-white"
                         >
@@ -5926,7 +5924,7 @@ export function AdminContestStudio({
                     key={delta}
                     type="button"
                     disabled={pending}
-                    onClick={() => openExtendConfirmation(delta, "settings")}
+                    onClick={() => openExtendConfirmation(delta, "settings", Date.now() + clockOffsetRef.current)}
                     className={`btn btn-ghost text-xs font-mono ${delta < 0 ? "text-rose-800 dark:text-rose-200" : ""}`}
                   >
                     {delta > 0 ? `+${delta} MIN` : `${delta} MIN`}
