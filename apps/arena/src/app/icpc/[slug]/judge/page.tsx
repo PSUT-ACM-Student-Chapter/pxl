@@ -1,10 +1,19 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { and, asc, eq } from "drizzle-orm";
+import { db, icpcStaff, users } from "@/db";
+import { baseUrl } from "@/lib/base-url";
 import { serverNow } from "@/lib/clock";
-import { getIcpcContestBySlug } from "@/lib/icpc";
+import { getIcpcContestBySlug, getIcpcRolePolicy } from "@/lib/icpc";
 import { loadJudgeConsoleData } from "@/lib/icpc-judge";
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
-import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
+import {
+  getContestJudgeInviteConfig,
+  listContestJudgeRequests,
+  listPendingJudgeRequests,
+  toJudgeInviteAdminView,
+} from "@/lib/icpc-judge-invite";
+import { maskEmailForDelegator } from "@/lib/icpc-judge-invite-utils";
 import {
   getContestSubmissionHandlers,
   judgeNotesKvKey,
@@ -19,41 +28,85 @@ export const metadata: Metadata = { title: "ICPC Judge Console · PXL Arena" };
 
 export default async function IcpcJudgePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ panel?: string }>;
 }) {
-  const { slug } = await params;
+  const [{ slug }, query] = await Promise.all([params, searchParams]);
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
   const actor = await resolveIcpcJudgeActor(contest.id, { mode: "full" });
   if (!actor) notFound();
 
-  const [data, serverNowMs, rawJudgeNotes, pendingJudgeRequests] = await Promise.all([
-    loadJudgeConsoleData(contest, { canManage: actor.canManage }),
-    serverNow(),
-    getKv(judgeNotesKvKey(contest.id)),
-    actor.canApproveJudges ? listPendingJudgeRequests(contest.id) : Promise.resolve([]),
-  ]);
+  const [data, serverNowMs, rawJudgeNotes, judgeReqBundle, inviteCfg, rolePolicy, judgeStaffRows, appBaseUrl] =
+    await Promise.all([
+      loadJudgeConsoleData(contest, { canManage: actor.canManage }),
+      serverNow(),
+      getKv(judgeNotesKvKey(contest.id)),
+      actor.canDelegateJudges
+        ? listContestJudgeRequests(contest.id)
+        : actor.canApproveJudges
+          ? listPendingJudgeRequests(contest.id).then((pending) => ({
+              pending,
+              activeLabPasses: [],
+              activeDomjudgeGrants: [],
+            }))
+          : Promise.resolve({ pending: [], activeLabPasses: [], activeDomjudgeGrants: [] }),
+      actor.canDelegateJudges ? getContestJudgeInviteConfig(contest.id) : Promise.resolve(null),
+      actor.canManage || actor.canDelegateJudges ? getIcpcRolePolicy(contest.id) : Promise.resolve(null),
+      actor.canDelegateJudges
+        ? db
+            .select({
+              userId: icpcStaff.userId,
+              name: users.name,
+              email: users.email,
+            })
+            .from(icpcStaff)
+            .innerJoin(users, eq(icpcStaff.userId, users.id))
+            .where(and(eq(icpcStaff.contestId, contest.id), eq(icpcStaff.role, "judge")))
+            .orderBy(asc(users.name))
+        : Promise.resolve([]),
+      actor.canDelegateJudges ? baseUrl() : Promise.resolve(""),
+    ]);
+
+  const initialOpenSharePanel =
+    query.panel === "share" && (actor.canDelegateJudges || actor.canApproveJudges);
 
   return (
     <JudgeConsoleClient
       contest={{
         slug: contest.slug,
+        shortCode: contest.shortCode,
         title: contest.title,
         status: contest.status,
         judgingMode: contest.judgingMode,
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
       }}
+      baseUrl={appBaseUrl}
       currentUserId={actor.actorId}
       canManage={actor.canManage}
+      canDelegateJudges={actor.canDelegateJudges}
+      canManagePolicy={actor.canManagePolicy}
       canBalloons={actor.canBalloons}
       canApproveJudges={actor.canApproveJudges}
       canGrantDomjudge={actor.canGrantDomjudge}
       canOpenDomjudge={actor.canOpenDomjudge}
       isLabJudgePass={actor.kind === "seat"}
       judgeDisplayName={actor.displayName}
-      initialPendingJudgeRequests={pendingJudgeRequests}
+      initialOpenSharePanel={initialOpenSharePanel}
+      initialJudgesCanDelegatePolicy={Boolean(
+        rolePolicy?.roleCapabilities.judge.includes("icpc.judge.delegate"),
+      )}
+      initialJudgeInvite={toJudgeInviteAdminView(inviteCfg)}
+      initialPendingJudgeRequests={judgeReqBundle.pending}
+      initialActiveLabPasses={judgeReqBundle.activeLabPasses}
+      initialJudgeStaff={
+        actor.canManage
+          ? judgeStaffRows
+          : judgeStaffRows.map((m) => ({ ...m, email: maskEmailForDelegator(m.email) }))
+      }
       pushPublicKey={actor.kind === "user" ? vapidPublicKey() : null}
       initialServerNowMs={serverNowMs}
       initialDomjudgeError={data.domjudgeError}

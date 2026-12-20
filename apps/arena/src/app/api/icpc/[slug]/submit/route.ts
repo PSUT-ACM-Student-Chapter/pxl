@@ -5,6 +5,8 @@ import { getIcpcContestBySlug, getIcpcContestProblemsCached, UUID_RE } from "@/l
 import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { getCachedContestReviewsBySub, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { softInvalidateJudgeConsoleCache } from "@/lib/icpc-judge";
+import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { resolveEffectiveVerdict, resolveProblemJudgingMode } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewSubmissionReview } from "@/lib/icpc-staff-notify";
@@ -241,6 +243,14 @@ export async function POST(
 
     // `dj.submitSolution` already soft-expires `submissions` with a 1.5s burst floor without
     // breaking singleflight coalescing or nuking judgements/clarifications/scoreboard caches.
+    softInvalidateJudgeConsoleCache(contest.id);
+    publishIcpcJudgeEvent({
+      type: "submission",
+      contestId: contest.id,
+      submissionId: String(sub.id),
+      problemLetter: problem.letter,
+      teamName: actor.teamName ?? `Team ${actor.domjudgeTeamId}`,
+    });
 
     if (problemJudgingMode === "auto_manual") {
       void notifyIcpcJudgesNewSubmissionReview({

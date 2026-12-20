@@ -13,6 +13,7 @@ function Dropdown({
   ariaLabel,
   align = "left",
   width = "w-60",
+  triggerClassName,
   onOpen,
   children,
 }: {
@@ -20,6 +21,7 @@ function Dropdown({
   ariaLabel: string;
   align?: "left" | "right";
   width?: string;
+  triggerClassName?: string;
   onOpen?: () => void;
   children: (close: () => void) => React.ReactNode;
 }) {
@@ -49,7 +51,10 @@ function Dropdown({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={ariaLabel}
-        className={`inline-flex h-8 items-center gap-1 px-2 font-term text-lg hover:text-phosphor ${open ? "text-phosphor" : ""}`}
+        className={
+          triggerClassName ??
+          `inline-flex h-8 items-center gap-1 px-2 font-term text-lg hover:text-phosphor ${open ? "text-phosphor" : ""}`
+        }
       >
         {label}
       </button>
@@ -209,7 +214,13 @@ export function FileMenu({
   );
 }
 
-export function ThemeMenu() {
+export function ThemeMenu({
+  compact = false,
+  align = "left",
+}: {
+  compact?: boolean;
+  align?: "left" | "right";
+} = {}) {
   const [theme, setTheme] = useState<ThemeId>("pxl-light");
   const group = (dark: boolean) => (
     <>
@@ -241,11 +252,17 @@ export function ThemeMenu() {
             <circle cx="8" cy="8" r="3" />
             <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" />
           </svg>
-          <span>Theme ▾</span>
+          {compact ? <span className="hidden sm:inline">Theme</span> : <span>Theme ▾</span>}
         </>
       }
       ariaLabel="Theme"
+      align={align}
       width="w-52"
+      triggerClassName={
+        compact
+          ? "inline-flex h-8 items-center gap-1.5 border border-paper/30 bg-paper/10 px-2 font-mono text-xs font-medium text-paper transition-colors hover:border-paper/70 hover:bg-paper/20"
+          : undefined
+      }
       onOpen={() => setTheme(currentTheme())}
     >
       {() => (
@@ -354,6 +371,218 @@ export function PrefsMenu({
               <p className="flex justify-between"><span>Presentation</span><span>Alt+P</span></p>
               <p className="flex justify-between"><span>Share / Download</span><span>Alt+S / D</span></p>
             </div>
+          </>
+        );
+      }}
+    </Dropdown>
+  );
+}
+
+export function ContestMoreMenu({
+  // Optional ICPC contest utilities
+  onPrintCode,
+  canPrint = false,
+  printing = false,
+  printCooldownRemSec = 0,
+  soundEnabled,
+  onToggleSound,
+  notifPerm,
+  onRequestNotif,
+  upsolveUrl,
+  onLeaveContest,
+  // File & workspace utilities
+  onNewFile,
+  onOpenHistory,
+  historyCount = 0,
+  onResetFile,
+  onDownload,
+  downloadDisabled = false,
+  onSyncNow,
+}: {
+  onPrintCode?: () => void;
+  canPrint?: boolean;
+  printing?: boolean;
+  printCooldownRemSec?: number;
+  soundEnabled?: boolean;
+  onToggleSound?: () => void;
+  notifPerm?: NotificationPermission | "unsupported";
+  onRequestNotif?: () => void;
+  upsolveUrl?: string | null;
+  onLeaveContest?: () => void;
+  onNewFile?: () => void;
+  onOpenHistory?: () => void;
+  historyCount?: number;
+  onResetFile?: () => void;
+  onDownload?: () => void;
+  downloadDisabled?: boolean;
+  onSyncNow?: () => void;
+}) {
+  const hasContestSection = Boolean(
+    onPrintCode ||
+      onToggleSound ||
+      (notifPerm && notifPerm !== "unsupported" && notifPerm !== "denied" && onRequestNotif) ||
+      upsolveUrl,
+  );
+  const hasFileSection = Boolean(onNewFile || onOpenHistory || onResetFile || (onDownload && !downloadDisabled) || onSyncNow);
+
+  return (
+    <Dropdown
+      label={
+        <svg viewBox="0 0 16 16" fill="currentColor" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <circle cx="3.2" cy="8" r="1.4" />
+          <circle cx="8" cy="8" r="1.4" />
+          <circle cx="12.8" cy="8" r="1.4" />
+        </svg>
+      }
+      ariaLabel="More contest actions"
+      align="right"
+      width="w-64"
+      triggerClassName="inline-flex h-8 w-8 items-center justify-center border border-paper/30 bg-paper/10 text-paper transition-colors hover:border-paper/70 hover:bg-paper/20"
+    >
+      {(close) => {
+        const pick = (fn?: () => void) => () => {
+          fn?.();
+          close();
+        };
+        return (
+          <>
+            {hasContestSection && (
+              <>
+                <p className="px-3 pt-1.5 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">CONTEST</p>
+                {onPrintCode && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!canPrint || printing || printCooldownRemSec > 0}
+                    onClick={pick(onPrintCode)}
+                    className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+                    title={
+                      !canPrint
+                        ? "Code printing is only available while the contest is running"
+                        : "Send current editor code to the lab runner print queue"
+                    }
+                  >
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                      <path d="M4.5 5.5V2.5h7v3M4.5 11.5H3a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-1.5" />
+                      <rect x="4.5" y="9" width="7" height="4.5" />
+                    </svg>
+                    <span>
+                      {printing
+                        ? "Printing…"
+                        : printCooldownRemSec > 0
+                          ? `Print code (${printCooldownRemSec}s)`
+                          : "Print code…"}
+                    </span>
+                  </button>
+                )}
+                {onToggleSound && typeof soundEnabled === "boolean" && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={soundEnabled}
+                    onClick={onToggleSound}
+                    className={ITEM}
+                  >
+                    <span className="w-3.5 shrink-0 text-center font-bold">{soundEnabled ? "✓" : ""}</span>
+                    <span>Sound alerts</span>
+                  </button>
+                )}
+                {notifPerm && notifPerm !== "unsupported" && notifPerm !== "denied" && onRequestNotif && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={notifPerm === "granted"}
+                    onClick={pick(onRequestNotif)}
+                    className={ITEM}
+                  >
+                    <span className="w-3.5 shrink-0 text-center font-bold">{notifPerm === "granted" ? "✓" : ""}</span>
+                    <span>{notifPerm === "granted" ? "Desktop notifications on" : "Enable desktop alerts"}</span>
+                  </button>
+                )}
+                {upsolveUrl && (
+                  <a
+                    href={upsolveUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    role="menuitem"
+                    onClick={close}
+                    className={ITEM}
+                  >
+                    <span className="w-3.5 shrink-0 text-center">↗</span>
+                    <span>Codeforces upsolve</span>
+                  </a>
+                )}
+              </>
+            )}
+
+            {hasFileSection && (
+              <>
+                {hasContestSection && <div className="my-1 border-t-2 border-line/30" />}
+                <p className="px-3 pt-1.5 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">FILE</p>
+                {onNewFile && (
+                  <button type="button" role="menuitem" onClick={pick(onNewFile)} className={ITEM}>
+                    <span className="w-3.5 shrink-0 text-center font-bold">+</span>
+                    <span>New file</span>
+                    <span className={KBD}>Alt+N</span>
+                  </button>
+                )}
+                {onOpenHistory && (
+                  <button type="button" role="menuitem" onClick={pick(onOpenHistory)} className={ITEM}>
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                      <circle cx="8" cy="8" r="5.5" />
+                      <path d="M8 5v3.2l2.2 1.3" />
+                    </svg>
+                    <span>File history{historyCount > 0 ? ` (${historyCount})` : ""}</span>
+                  </button>
+                )}
+                {onResetFile && (
+                  <button type="button" role="menuitem" onClick={pick(onResetFile)} className={ITEM}>
+                    <span className="w-3.5 shrink-0 text-center">↺</span>
+                    <span>Reset to template</span>
+                  </button>
+                )}
+                {onDownload && !downloadDisabled && (
+                  <button type="button" role="menuitem" onClick={pick(onDownload)} className={ITEM}>
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                      <path d="M8 2.5V10M4.5 6.5L8 10l3.5-3.5M2.5 11.5v2h11v-2" />
+                    </svg>
+                    <span>Download file</span>
+                    <span className={KBD}>Alt+D</span>
+                  </button>
+                )}
+                {onSyncNow && (
+                  <button type="button" role="menuitem" onClick={pick(onSyncNow)} className={ITEM}>
+                    <span className="w-3.5 shrink-0 text-center">⟳</span>
+                    <span>Sync workspace</span>
+                    <span className={KBD}>Ctrl+S</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            <div className="my-1 border-t-2 border-line/30" />
+            <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>
+            <div className="space-y-1 px-3 py-1 font-mono text-xs text-ink/80">
+              <p className="flex justify-between"><span>Run code</span><span>Ctrl/⌘+↵</span></p>
+              <p className="flex justify-between"><span>Find / Replace</span><span>Ctrl/⌘+F / H</span></p>
+              <p className="flex justify-between"><span>Toggle I/O</span><span>Alt+J</span></p>
+              <p className="flex justify-between"><span>Toggle files</span><span>Alt+B</span></p>
+            </div>
+
+            {onLeaveContest && (
+              <>
+                <div className="my-1 border-t-2 border-line/30" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={pick(onLeaveContest)}
+                  className={`${ITEM} text-signal`}
+                >
+                  <span className="w-3.5 shrink-0 text-center font-bold">×</span>
+                  <span>Leave ICPC contest…</span>
+                </button>
+              </>
+            )}
           </>
         );
       }}

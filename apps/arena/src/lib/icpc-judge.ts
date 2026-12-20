@@ -37,8 +37,30 @@ import { notifyIcpcStaffDomjudgeAlert } from "./icpc-staff-notify";
 
 const JUDGE_CONSOLE_TTL_MS = 2_000;
 const judgeConsoleCache = getGlobalTtlCache<JudgeConsoleData>("icpc:judge-console", 64);
+const globalForJudgeBurst = globalThis as typeof globalThis & {
+  __pxlJudgeSoftInvalidateAt?: Map<string, number>;
+};
+const softInvalidateAt = (globalForJudgeBurst.__pxlJudgeSoftInvalidateAt ??= new Map());
 
 export function invalidateJudgeConsoleCache(contestId: string): void {
+  softInvalidateAt.delete(contestId);
+  judgeConsoleCache.deletePrefix(`${contestId}:`);
+}
+
+/**
+ * Burst-safe invalidation for high-frequency events (e.g. team submissions):
+ * invalidates immediately when quiet, but enforces a `floorMs` (default 1.5s)
+ * coalescing window during bursts so 40 open Judge Consoles share 1 backend load.
+ */
+export function softInvalidateJudgeConsoleCache(contestId: string, floorMs = 1_500): void {
+  const now = Date.now();
+  const prev = softInvalidateAt.get(contestId) ?? 0;
+  if (now - prev < floorMs) return;
+  if (softInvalidateAt.size >= 128) {
+    const oldest = softInvalidateAt.keys().next().value;
+    if (oldest !== undefined) softInvalidateAt.delete(oldest);
+  }
+  softInvalidateAt.set(contestId, now);
   judgeConsoleCache.deletePrefix(`${contestId}:`);
 }
 

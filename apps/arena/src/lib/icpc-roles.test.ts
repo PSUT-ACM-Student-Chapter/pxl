@@ -8,6 +8,7 @@ import {
   resolveEventStaffRoles,
   resolveStaffCapabilities,
 } from "./icpc-roles";
+import { maskEmailForDelegator } from "./icpc-judge-invite-utils";
 
 describe("icpc-roles policy parsing and capability resolution", () => {
   it("returns default policy on null or malformed JSON", () => {
@@ -65,7 +66,17 @@ describe("icpc-roles policy parsing and capability resolution", () => {
     ]);
     assert.equal(resolveStaffCapabilities(["admin"], custom).has("icpc.manage"), true);
     assert.equal(resolveStaffCapabilities(["admin"], custom).has("icpc.judge"), true);
+    assert.equal(resolveStaffCapabilities(["admin"], custom).has("icpc.judge.delegate"), true);
     assert.equal(resolveStaffCapabilities(["admin"], custom).has("icpc.balloons.manage"), true);
+
+    const delegating = parseIcpcRolePolicy(
+      JSON.stringify({
+        roleCapabilities: {
+          judge: ["icpc.judge", "icpc.judge.delegate"],
+        },
+      }),
+    );
+    assert.equal(resolveStaffCapabilities(["judge"], delegating).has("icpc.judge.delegate"), true);
   });
 
   it("resolves event recipient roles and global Policy Engine capabilities", () => {
@@ -90,5 +101,13 @@ describe("icpc-roles policy parsing and capability resolution", () => {
       "icpc.judge",
       "icpc.manage",
     ]);
+  });
+
+  it("masks judge emails safely for delegated views", () => {
+    assert.equal(maskEmailForDelegator("alice.smith@psut.edu.jo"), "al***@psut.edu.jo");
+    assert.equal(maskEmailForDelegator("ab@example.com"), "ab***@example.com");
+    assert.equal(maskEmailForDelegator("a@example.com"), "***");
+    assert.equal(maskEmailForDelegator("not-an-email"), "***");
+    assert.equal(maskEmailForDelegator(""), "***");
   });
 });

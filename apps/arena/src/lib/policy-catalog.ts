@@ -47,6 +47,7 @@ export const ARENA_CAPABILITIES = [
   { key: "icpc.manage", label: "ICPC Contest Admin", group: "ICPC CONTESTS", description: "Create/edit ICPC contests, manage teams & form imports, generate credentials & packets, and toggle freeze" },
   { key: "icpc.problems.edit", label: "ICPC Problems & Rejudge", group: "ICPC CONTESTS", description: "Upload/replace problem packages, manage model solutions, tweak limits/tests/statements, and run shadow rejudges" },
   { key: "icpc.judge", label: "ICPC Judge Console", group: "ICPC CONTESTS", description: "Inspect submission code & verdicts, answer/broadcast clarifications, and trigger single-submission rejudges" },
+  { key: "icpc.judge.delegate", label: "ICPC Judge Delegation", group: "ICPC CONTESTS", description: "Share judge invites/room codes, approve or revoke Lab PC judge passes, and assign/remove contest judges" },
   { key: "icpc.balloons.run", label: "ICPC Balloon Runner", group: "ICPC CONTESTS", description: "Open the mobile balloon queue to claim, release, and deliver balloons and special prizes" },
   { key: "icpc.balloons.manage", label: "ICPC Balloon Manager", group: "ICPC CONTESTS", description: "Edit balloon colors & team seats live, override/reassign statuses, edit prize fields, and issue manual deliveries" },
 ] as const satisfies readonly CapabilityDefinition[];
