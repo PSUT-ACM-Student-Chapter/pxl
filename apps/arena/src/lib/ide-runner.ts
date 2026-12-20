@@ -3,6 +3,7 @@ import { count, gte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, publicRuns } from "@/db";
 import { type Language, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
+import { getPistonConcurrencyGate, RunnerQueueError } from "./ide-runner-queue";
 
 // Runs PXL IDE code on a self-hosted Piston container (isolated namespaces,
 // cgroups, no network, per-run CPU/memory/output limits).
@@ -119,31 +120,39 @@ type SingleInputOutcome =
   | { kind: "error"; message: string };
 
 async function executeOne(base: string, language: Language, code: string, t: { input: string; expected?: string }): Promise<SingleInputOutcome> {
-  const reqStart = Date.now();
+  let reqStart = Date.now();
   let data: PistonExecuteResult;
   try {
-    const res = await fetch(`${base}/api/v2/execute`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        language: PISTON_LANG[language],
-        version: "*",
-        files: [{ name: LANGUAGES[language].file, content: code }],
-        stdin: t.input,
-        compile_timeout: LIMITS.compileSeconds * 1000,
-        run_timeout: LIMITS.runSeconds * 1000,
-        compile_memory_limit: 512 * 1024 * 1024,
-        run_memory_limit: RUN_MEMORY_BYTES[language],
-      }),
-      signal: AbortSignal.timeout((LIMITS.compileSeconds + LIMITS.runSeconds + 10) * 1000),
+    const outcome = await getPistonConcurrencyGate().run(async (): Promise<{ ok: true; data: PistonExecuteResult } | { ok: false; message: string }> => {
+      reqStart = Date.now();
+      const res = await fetch(`${base}/api/v2/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          language: PISTON_LANG[language],
+          version: "*",
+          files: [{ name: LANGUAGES[language].file, content: code }],
+          stdin: t.input,
+          compile_timeout: LIMITS.compileSeconds * 1000,
+          run_timeout: LIMITS.runSeconds * 1000,
+          compile_memory_limit: 512 * 1024 * 1024,
+          run_memory_limit: RUN_MEMORY_BYTES[language],
+        }),
+        signal: AbortSignal.timeout((LIMITS.compileSeconds + LIMITS.runSeconds + 10) * 1000),
+      });
+      if (!res.ok) {
+        const text = (await res.text()).slice(0, 300);
+        console.error("[ide] piston error", res.status, text);
+        return { ok: false, message: "The code runner is temporarily busy or unavailable. Try again in a bit." };
+      }
+      return { ok: true, data: (await res.json()) as PistonExecuteResult };
     });
-    if (!res.ok) {
-      const text = (await res.text()).slice(0, 300);
-      console.error("[ide] piston error", res.status, text);
-      return { kind: "error", message: "The code runner is temporarily busy or unavailable. Try again in a bit." };
-    }
-    data = (await res.json()) as PistonExecuteResult;
+    if (!outcome.ok) return { kind: "error", message: outcome.message };
+    data = outcome.data;
   } catch (e) {
+    if (e instanceof RunnerQueueError) {
+      return { kind: "error", message: e.message };
+    }
     console.error("[ide] runner unreachable", (e as Error).message);
     return { kind: "error", message: "The code runner is temporarily unreachable. Try again in a bit." };
   }
@@ -177,7 +186,12 @@ async function executeOne(base: string, language: Language, code: string, t: { i
  * Compile and run `code` on each input via Piston. Runs the first input to catch
  * compile errors immediately, then runs remaining inputs with bounded concurrency.
  */
-export async function runCode(language: Language, code: string, inputs: { input: string; expected?: string }[]): Promise<RunResult> {
+export async function runCode(
+  language: Language,
+  code: string,
+  inputs: { input: string; expected?: string }[],
+  opts?: { maxInputConcurrency?: number },
+): Promise<RunResult> {
   const started = Date.now();
   const base = runnerUrl();
   if (!base) return { ok: false, error: "The IDE runner isn't configured yet (IDE_RUNNER_URL is unset)." };
@@ -214,8 +228,9 @@ export async function runCode(language: Language, code: string, inputs: { input:
     }
   }
 
+  const inputConcurrency = Math.max(1, Math.min(MULTI_INPUT_CONCURRENCY, opts?.maxInputConcurrency ?? MULTI_INPUT_CONCURRENCY));
   if (inputs.length > 1) {
-    const workers = Array.from({ length: Math.min(MULTI_INPUT_CONCURRENCY, inputs.length - 1) }, () => worker(base));
+    const workers = Array.from({ length: Math.min(inputConcurrency, inputs.length - 1) }, () => worker(base));
     await Promise.all(workers);
   }
   if (fatalError) return { ok: false, error: fatalError };
@@ -295,9 +310,14 @@ export const runBody = (maxInputs: number) =>
  * Run the code (on this machine with IDE_LOCAL_RUNNER=1), timed. `ok` when it
  * compiled and every input ran cleanly; both are kept with the run's row.
  */
-export async function timedRun(language: Language, code: string, inputs: { input: string; expected?: string }[]) {
+export async function timedRun(
+  language: Language,
+  code: string,
+  inputs: { input: string; expected?: string }[],
+  opts?: { maxInputConcurrency?: number },
+) {
   const started = Date.now();
-  const result = localRunner ? await runLocally(language, code, inputs) : await runCode(language, code, inputs);
+  const result = localRunner ? await runLocally(language, code, inputs) : await runCode(language, code, inputs, opts);
   const ok = result.ok && result.runs.every((r) => r.verdict === "ok" || r.verdict === "accepted");
   return { result, ok, ms: Date.now() - started };
 }

@@ -921,7 +921,7 @@ export function IcpcCockpit({
         lastStartKickMsRef.current = 0;
       } else if (nowMs - lastStartKickMsRef.current >= 1_500) {
         lastStartKickMsRef.current = nowMs;
-        kickPollRef.current?.(0);
+        kickPollRef.current?.(Math.round(Math.random() * 1_500));
       }
     }
     if ((status === "running" || status === "scheduled") && Number.isFinite(eMs)) {
@@ -929,7 +929,7 @@ export function IcpcCockpit({
         lastEndKickMsRef.current = 0;
       } else if (nowMs - lastEndKickMsRef.current >= 1_500) {
         lastEndKickMsRef.current = nowMs;
-        kickPollRef.current?.(0);
+        kickPollRef.current?.(Math.round(Math.random() * 1_500));
       }
     }
   }, [state, nowMs]);

@@ -1104,7 +1104,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const pollId = setInterval(() => {
       if (!document.hidden) void pollContestMode();
     }, 30_000);
-    const flushId = setInterval(() => void flushContestEvents(), 8_000);
+    const flushId = setInterval(() => void flushContestEvents(), 15_000);
     const onPageHide = () => void flushContestEvents(true);
     const onAuthHashChange = () => {
       const hashTarget = parseArenaTargetParam("", window.location.hash);
@@ -1986,6 +1986,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     });
 
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
+  const sampleRunCacheRef = useRef<Map<string, RunResult>>(new Map());
   const runningRef = useRef(false);
 
   const run = useCallback(async (override?: unknown) => {
@@ -2064,6 +2065,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (runningRef.current) {
         return { ok: false, error: "Another run is already in progress — wait for it to finish and try again." };
       }
+
+      const bounded = samples.slice(0, LIMITS.tests);
+      const sampleCacheKey = `${file.language}\0${file.code}\0${JSON.stringify(bounded)}`;
+      const cachedSamples = sampleRunCacheRef.current.get(sampleCacheKey);
+      if (cachedSamples && cachedSamples.ok) {
+        sampleRunCacheRef.current.delete(sampleCacheKey);
+        sampleRunCacheRef.current.set(sampleCacheKey, cachedSamples);
+        return cachedSamples;
+      }
+
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         setNetOffline(true);
         const msg = "You're offline — reconnect to run code (your files are safely saved in this browser).";
@@ -2072,11 +2083,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       }
       if (netOffline) setNetOffline(false);
 
-      const bounded = samples.slice(0, LIMITS.tests);
       captureIdeEvent("ide_run", { language: file.language, has_expected: true });
       enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
       enqueueContestSnapshot("run", file);
       void flushContestEvents();
+
+      const rememberSampleRun = (data: RunResult) => {
+        if (!data.ok) return;
+        const map = sampleRunCacheRef.current;
+        map.delete(sampleCacheKey);
+        map.set(sampleCacheKey, data);
+        while (map.size > 12) {
+          const oldest = map.keys().next().value;
+          if (oldest === undefined) break;
+          map.delete(oldest);
+        }
+      };
 
       runningRef.current = true;
       setRunning(true);
@@ -2095,7 +2117,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             if (local.runs[0]) pyRuns.push(local.runs[0]);
           }
           if (!pyodideUnavailable && pyRuns.length === bounded.length) {
-            return { ok: true, compile: "", runs: pyRuns };
+            const result: RunResult = { ok: true, compile: "", runs: pyRuns };
+            rememberSampleRun(result);
+            return result;
           }
         }
 
@@ -2113,10 +2137,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           }),
         });
         markConnectivityOk();
-        return (await res.json().catch(() => ({
+        const data = (await res.json().catch(() => ({
           ok: false,
           error: `The runner answered ${res.status}.`,
         }))) as RunResult;
+        rememberSampleRun(data);
+        return data;
       } catch {
         markConnectivityLost();
         return {

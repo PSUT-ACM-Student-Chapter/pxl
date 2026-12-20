@@ -239,7 +239,9 @@ export async function POST(request: Request) {
   try {
     // Recorded before it runs, so a burst of parallel requests counts toward the limit straight away.
     const [run] = await db.insert(publicRuns).values({ visitor, language, ok: false, ms: 0 }).returning({ id: publicRuns.id });
-    const { result, ok, ms } = await timedRun(language, code, inputs);
+    const { result, ok, ms } = await timedRun(language, code, inputs, {
+      maxInputConcurrency: priorityActive || authenticatedContestant ? 1 : undefined,
+    });
     runResult = result;
     // Defer telemetry update + occasional 30-day pruning so the IDE gets its output immediately.
     const finish = async () => {
