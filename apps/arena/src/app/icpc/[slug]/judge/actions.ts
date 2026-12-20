@@ -9,7 +9,6 @@ import {
   getIcpcContestBySlug,
   getIcpcContestProblemsCached,
   invalidateIcpcCache,
-  readProblemTestcaseByOrdinal,
   readProblemTestcasePreviews,
   UUID_RE,
 } from "@/lib/icpc";
@@ -31,6 +30,16 @@ import {
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
 import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import { approveJudgeRequest, denyJudgeRequest } from "@/lib/icpc-judge-invite";
+import {
+  judgeSandboxRunCache,
+  runOrGetCachedJudgeTestcase,
+  type TestcaseRunOutput,
+} from "@/lib/icpc-judge-sandbox";
+import {
+  buildJudgeSandboxCacheKey,
+  mapDomjudgeLanguageToSandbox,
+  pickFirstFailingOrdinal,
+} from "@/lib/icpc-judge-sandbox-policy";
 import type { ExtractedTestcasePreview } from "@/lib/icpc-package";
 import {
   hasAnyManualJudgingProblem,
@@ -38,16 +47,13 @@ import {
   resolveProblemJudgingMode,
   type IcpcManualVerdict,
 } from "@/lib/icpc-rules";
-import { getGlobalTtlCache } from "@/lib/icpc-runtime-cache";
 import {
   getCachedDomjudgeSubmissionJudgementAndRuns,
   getCachedDomjudgeSubmissionMeta,
   getCachedDomjudgeSubmissionSource,
 } from "@/lib/icpc-submissions";
-import type { Language } from "@/lib/ide";
 import { syncIcpcContestRestrictions } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
-import { timedRun } from "@/lib/ide-runner";
 
 export type JudgeActionResult = { ok: true; message?: string } | { ok: false; error: string };
 
@@ -227,17 +233,7 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
   }
 }
 
-export type TestcaseRunOutput = {
-  ordinal: number;
-  ok: boolean;
-  verdict: string;
-  stdout: string;
-  stderr: string;
-  compileOutput: string;
-  runtimeMs: number | null;
-  truncated: boolean;
-  error?: string;
-};
+export type { TestcaseRunOutput } from "@/lib/icpc-judge-sandbox";
 
 export type SubmissionInspection = {
   submissionId: string;
@@ -272,71 +268,6 @@ export type SubmissionInspection = {
   } | null;
   auditHistory: IcpcAuditEntry[];
 };
-
-const JUDGE_SANDBOX_RUN_TTL_MS = 10 * 60_000;
-type CachedSandboxOutcome =
-  | { status: "ok"; data: TestcaseRunOutput }
-  | { status: "error"; error: string };
-const judgeSandboxRunCache = getGlobalTtlCache<CachedSandboxOutcome>("icpc:judge-sandbox-run", 64);
-
-function mapDomjudgeLanguageToSandbox(lang: string | null | undefined): Language | null {
-  if (!lang) return null;
-  const l = lang.toLowerCase();
-  if (l === "cpp" || l === "c++" || l === "cxx" || l === "cc") return "cpp";
-  if (l === "java") return "java";
-  if (l === "python3" || l === "python" || l === "py" || l === "py3") return "python";
-  return null;
-}
-
-async function runCodeOnTestcase(
-  language: Language,
-  source: string,
-  ordinal: number,
-  input: string,
-  expectedOutput: string | null,
-): Promise<TestcaseRunOutput> {
-  try {
-    const { result } = await timedRun(language, source, [
-      { input, expected: expectedOutput ?? undefined },
-    ]);
-    if (!result.ok) {
-      return {
-        ordinal,
-        ok: false,
-        verdict: "ERROR",
-        stdout: "",
-        stderr: "",
-        compileOutput: "",
-        runtimeMs: null,
-        truncated: false,
-        error: result.error || "Sandbox runner unavailable.",
-      };
-    }
-    const r = result.runs[0];
-    return {
-      ordinal,
-      ok: true,
-      verdict: r?.verdict ?? "ok",
-      stdout: r?.stdout ?? "",
-      stderr: r?.stderr ?? "",
-      compileOutput: result.compile ?? "",
-      runtimeMs: r?.ms ?? null,
-      truncated: Boolean(r?.truncated),
-    };
-  } catch (err) {
-    return {
-      ordinal,
-      ok: false,
-      verdict: "ERROR",
-      stdout: "",
-      stderr: "",
-      compileOutput: "",
-      runtimeMs: null,
-      truncated: false,
-      error: err instanceof Error ? err.message : "Could not execute submission in sandbox.",
-    };
-  }
-}
 
 export async function inspectSubmissionAction(
   slug: string,
@@ -426,16 +357,35 @@ export async function inspectSubmissionAction(
       }
     }
 
-    const firstFailingRun = runs.find((r) => r.verdict !== "AC" && r.verdict !== "PENDING");
-    const firstFailingOrdinal =
-      firstFailingRun?.ordinal ??
-      (latest?.judgement_type_id === "CE"
-        ? (packageTestcases[0]?.ordinal ?? (testcasesCached ? 1 : null))
-        : null);
+    const firstFailingOrdinal = pickFirstFailingOrdinal(
+      runs,
+      latest?.judgement_type_id ?? null,
+      packageTestcases[0]?.ordinal ?? (testcasesCached ? 1 : null),
+    );
+    const preRunOrdinal = pickFirstFailingOrdinal(
+      runs,
+      latest?.judgement_type_id ?? null,
+      packageTestcases[0]?.ordinal ?? (testcasesCached ? 1 : null),
+      { skipTle: true },
+    );
 
-    // Return immediately so source code, DOMjudge runs, and testcase I/O render without waiting
-    // on Piston; JudgeConsoleClient auto-triggers `runSubmissionOnTestcaseAction` only when needed.
-    const initialRunOutput: TestcaseRunOutput | null = null;
+    // Return pre-warmed sandbox output synchronously (0ms) if the background pre-runner already cached it.
+    let initialRunOutput: TestcaseRunOutput | null = null;
+    if (preRunOrdinal !== null && problemId !== null && problemStatementVersion !== null) {
+      const cached = judgeSandboxRunCache.get(
+        buildJudgeSandboxCacheKey({
+          djContestId,
+          contestId: contest.id,
+          submissionId: cleanSubId,
+          problemId,
+          statementVersion: problemStatementVersion,
+          ordinal: preRunOrdinal,
+        }),
+      );
+      if (cached?.status === "ok" && cached.data.ok) {
+        initialRunOutput = cached.data;
+      }
+    }
 
     const rev = reviewRows[0] ?? null;
 
@@ -564,32 +514,17 @@ export async function runSubmissionOnTestcaseAction(
     const prob = contestProblems.find((p) => p.domjudgeProblemId === subMeta.problem_id) ?? null;
     if (!prob) return { ok: false, error: "Problem package not linked in Arena." };
 
-    const runCacheKey = `${djContestId}:${contest.id}:${cleanSubId}:${prob.id}:v${prob.statementVersion}:o${ordinal}`;
-    if (opts?.force) {
-      judgeSandboxRunCache.delete(runCacheKey);
-    }
-
-    const executeFresh = async (): Promise<CachedSandboxOutcome> => {
-      const tc = await readProblemTestcaseByOrdinal(contest.id, prob.id, ordinal, {
-        maxBytes: 256 * 1024,
-        versionKey: prob.statementVersion,
-      });
-      if (tc.status === "missing_zip") {
-        return { status: "error", error: "Problem package ZIP is not cached on disk." };
-      }
-      if (tc.status === "missing_testcase") {
-        return { status: "error", error: `Testcase #${ordinal} not found in problem package.` };
-      }
-      const data = await runCodeOnTestcase(sandboxLang, source, ordinal, tc.input, tc.expectedOutput);
-      return { status: "ok", data };
-    };
-
-    const outcome = await judgeSandboxRunCache.getOrLoad(
-      runCacheKey,
-      JUDGE_SANDBOX_RUN_TTL_MS,
-      executeFresh,
-      (val) => val.status === "ok" && val.data.ok,
-    );
+    const outcome = await runOrGetCachedJudgeTestcase({
+      djContestId,
+      contestId: contest.id,
+      submissionId: cleanSubId,
+      problemId: prob.id,
+      statementVersion: prob.statementVersion,
+      ordinal,
+      language: sandboxLang,
+      source,
+      force: opts?.force,
+    });
     if (outcome.status === "error") {
       return { ok: false, error: outcome.error };
     }

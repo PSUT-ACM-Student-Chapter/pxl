@@ -123,12 +123,18 @@ const MAX_UPLOAD_BYTES = 512_000;
 const DEFAULT_RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
 const MAX_FILES = 50;
 const PANEL = "pxl-ide:panel";
+const IO_DOCK = "pxl-ide:io-dock";
+const CONTEST_IO_DOCK = "pxl-ide:contest-io-dock";
+const IO_HEIGHT = "pxl-ide:io-height";
 const EXPLORER_WIDTH = "pxl-ide:explorer-width";
 const EXPLORER_OPEN = "pxl-ide:explorer-open";
 const PRESENT_SIZE = "pxl-ide:present-size";
 const DEFAULT_PRESENT_SIZE = 24;
 
+type IoDock = "right" | "bottom";
+
 const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 280), (typeof window === "undefined" ? 1600 : window.innerWidth) * 0.6));
+const clampIoHeight = (h: number) => Math.round(Math.min(Math.max(h, 150), (typeof window === "undefined" ? 900 : window.innerHeight) * 0.6));
 const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 190), 380));
 const clampFont = (n: number) => Math.min(Math.max(Math.round(n), 16), 36);
 
@@ -245,10 +251,18 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [presenting, setPresenting] = useState(false);
   const [presentSize, setPresentSize] = useState(DEFAULT_PRESENT_SIZE);
   const [showIo, setShowIo] = useState(true);
+  const [ioDock, setIoDock] = useState<IoDock>("right");
+  const [ioHeight, setIoHeight] = useState(240);
   const [showExplorer, setShowExplorer] = useState(true);
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>("files");
   const [explorerWidth, setExplorerWidth] = useState(240);
   const [panel, setPanel] = useState(420);
+  const [icpcCloseSideSignal, setIcpcCloseSideSignal] = useState(0);
+  const prevSeriousContestRef = useRef(false);
+  const preContestExplorerRef = useRef<boolean | null>(null);
+  const preContestIoDockRef = useRef<IoDock | null>(null);
+  const showExplorerRef = useRef(showExplorer);
+  const ioDockRef = useRef(ioDock);
 
   useEffect(() => {
     const t = setTimeout(() => setCompareOpts(readCompareOptions()), 0);
@@ -1059,10 +1073,25 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       try {
         const w = Number(localStorage.getItem(PANEL));
         if (w) setPanel(clampPanel(w));
+        const ih = Number(localStorage.getItem(IO_HEIGHT));
+        if (ih) setIoHeight(clampIoHeight(ih));
+        const savedNormalDock = localStorage.getItem(IO_DOCK);
+        const normalDock: IoDock = savedNormalDock === "bottom" || savedNormalDock === "right" ? savedNormalDock : "right";
+        const eo = localStorage.getItem(EXPLORER_OPEN);
+        const normalExplorerOpen = eo !== "0";
+        preContestIoDockRef.current = normalDock;
+        preContestExplorerRef.current = normalExplorerOpen;
+        if (icpcCreds) {
+          prevSeriousContestRef.current = true;
+          const savedContestDock = localStorage.getItem(CONTEST_IO_DOCK);
+          setIoDock(savedContestDock === "right" || savedContestDock === "bottom" ? savedContestDock : "bottom");
+          setShowExplorer(false);
+        } else {
+          setIoDock(normalDock);
+          if (!normalExplorerOpen) setShowExplorer(false);
+        }
         const ew = Number(localStorage.getItem(EXPLORER_WIDTH));
         if (ew) setExplorerWidth(clampExplorer(ew));
-        const eo = localStorage.getItem(EXPLORER_OPEN);
-        if (eo === "0") setShowExplorer(false);
         const fs = Number(localStorage.getItem(PRESENT_SIZE));
         if (fs) setPresentSize(clampFont(fs));
         if (localStorage.getItem(AUTO_TIMER_KEY) === "1") setAutoTimer(true);
@@ -1310,6 +1339,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         if (activeId) localStorage.setItem(keys.active, activeId);
         else localStorage.removeItem(keys.active);
         localStorage.setItem(PANEL, String(Math.round(panel)));
+        localStorage.setItem(IO_HEIGHT, String(Math.round(ioHeight)));
         localStorage.setItem(EXPLORER_WIDTH, String(Math.round(explorerWidth)));
         if (!icpcSession && !activeContest) {
           localStorage.setItem(EXPLORER_OPEN, showExplorer ? "1" : "0");
@@ -1331,7 +1361,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       window.removeEventListener("pagehide", save);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [files, folders, openTabs, trash, templates, activeId, panel, explorerWidth, showExplorer, autoTimer, ready, icpcSession, activeContest]);
+  }, [files, folders, openTabs, trash, templates, activeId, panel, ioHeight, explorerWidth, showExplorer, autoTimer, ready, icpcSession, activeContest]);
 
   useEffect(() => {
     if (!note) return;
@@ -1434,15 +1464,43 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     window.addEventListener("pointercancel", up);
   };
 
+  const startIoHeightResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = ioHeight;
+    const move = (ev: PointerEvent) => {
+      const h = startH + (startY - ev.clientY);
+      if (h < 95) {
+        setShowIo(false);
+        up();
+        return;
+      }
+      setIoHeight(clampIoHeight(h));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "row-resize";
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
   const startExplorerResize = (e: React.PointerEvent) => {
     e.preventDefault();
+    const startX = e.clientX;
+    const startW = explorerWidth;
     const move = (ev: PointerEvent) => {
-      if (ev.clientX < 110) {
+      const w = startW + (ev.clientX - startX);
+      if (w < 110) {
         setShowExplorer(false);
         up();
         return;
       }
-      setExplorerWidth(clampExplorer(ev.clientX));
+      setExplorerWidth(clampExplorer(w));
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
@@ -2321,6 +2379,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyF") {
         e.preventDefault();
+        setIcpcCloseSideSignal((n) => n + 1);
         setShowExplorer(true);
         setExplorerTab("search");
         setSearchFocusSignal((n) => n + 1);
@@ -2332,7 +2391,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         shortcuts.current.togglePresent();
       } else if (e.code === "KeyB") {
         e.preventDefault();
-        setShowExplorer((v) => !v);
+        const next = !showExplorerRef.current;
+        setShowExplorer(next);
+        if (next) setIcpcCloseSideSignal((n) => n + 1);
       } else if (e.code === "KeyJ") {
         e.preventDefault();
         setShowIo((v) => !v);
@@ -2402,30 +2463,59 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     return () => clearTimeout(t);
   }, [inContestMode]);
 
-  // Auto-collapse File Explorer on entering contest mode so Problem | Code | I/O has breathing room,
-  // while leaving the thin FILES edge toggle one click away and restoring the user's normal preference afterwards.
-  const prevSeriousContestRef = useRef(false);
-  const preContestExplorerRef = useRef<boolean | null>(null);
-  const showExplorerRef = useRef(showExplorer);
+  // Auto-collapse File Explorer and default I/O dock to bottom on entering contest mode
+  // so Problem | Code (+ Bottom I/O) has maximum breathing room on lab monitors,
+  // restoring the user's normal preferences when leaving contest mode.
   useEffect(() => {
     showExplorerRef.current = showExplorer;
   }, [showExplorer]);
+  useEffect(() => {
+    ioDockRef.current = ioDock;
+  }, [ioDock]);
   useEffect(() => {
     if (!ready) return;
     const wasContest = prevSeriousContestRef.current;
     prevSeriousContestRef.current = seriousContestMode;
     if (seriousContestMode && !wasContest) {
       preContestExplorerRef.current = showExplorerRef.current;
-      const t = setTimeout(() => setShowExplorer(false), 0);
+      preContestIoDockRef.current = ioDockRef.current;
+      let contestDock: IoDock = "bottom";
+      try {
+        const saved = localStorage.getItem(CONTEST_IO_DOCK);
+        if (saved === "right" || saved === "bottom") contestDock = saved;
+      } catch {}
+      const t = setTimeout(() => {
+        setShowExplorer(false);
+        setIoDock(contestDock);
+      }, 0);
       return () => clearTimeout(t);
     }
-    if (!seriousContestMode && wasContest && preContestExplorerRef.current !== null) {
-      const restore = preContestExplorerRef.current;
+    if (!seriousContestMode && wasContest) {
+      const restoreExplorer = preContestExplorerRef.current;
+      const restoreDock = preContestIoDockRef.current;
       preContestExplorerRef.current = null;
-      const t = setTimeout(() => setShowExplorer(restore), 0);
+      preContestIoDockRef.current = null;
+      const t = setTimeout(() => {
+        if (restoreExplorer !== null) setShowExplorer(restoreExplorer);
+        if (restoreDock !== null) setIoDock(restoreDock);
+      }, 0);
       return () => clearTimeout(t);
     }
   }, [ready, seriousContestMode]);
+
+  const toggleIoDock = useCallback(() => {
+    setIoDock((prev) => {
+      const next: IoDock = prev === "bottom" ? "right" : "bottom";
+      try {
+        localStorage.setItem(seriousContestMode ? CONTEST_IO_DOCK : IO_DOCK, next);
+      } catch {}
+      return next;
+    });
+    setShowIo(true);
+  }, [seriousContestMode]);
+
+  const closeExplorer = useCallback(() => setShowExplorer(false), []);
+  const toggleExplorer = useCallback(() => setShowExplorer((v) => !v), []);
 
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const triggerEditorSearch = (mode: "find" | "replace") => setSearchSignal((s) => ({ mode, n: (s?.n ?? 0) + 1 }));
@@ -3078,6 +3168,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onRunSamples={runSamples}
           onSampleQuickActionChange={setIcpcSampleAction}
           problemPaneHost={icpcProblemPaneHost}
+          explorerOpen={showExplorer}
+          onToggleExplorer={toggleExplorer}
+          onCloseExplorer={closeExplorer}
+          filesCount={files.length}
+          closeSideViewSignal={icpcCloseSideSignal}
           onDisconnect={() => {
             saveIcpcSession(null);
             setIcpcSession(null);
@@ -3412,8 +3507,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       )}
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        {/* Explorer + Templates sidebar (desktop) */}
-        {!presenting && !showExplorer && (
+        {/* Unified ICPC Activity Rail + Contestant Console (Prob / Subs / Clars | Files) */}
+        {!presenting && icpcSession && <div ref={setIcpcProblemPaneHost} className="contents" />}
+
+        {/* Explorer + Templates sidebar (desktop; in ICPC mode toggled from the unified left rail) */}
+        {!presenting && !showExplorer && !icpcSession && (
           <button
             type="button"
             onClick={() => setShowExplorer(true)}
@@ -3508,9 +3606,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           </>
         )}
 
-        {/* Left-docked ICPC Problem & Samples split pane (portaled from IcpcCockpit so it never covers contest buttons or I/O) */}
-        {!presenting && icpcSession && <div ref={setIcpcProblemPaneHost} className="contents" />}
-
+        {/* Center column: Code Editor + optional Bottom-docked I/O */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Editor with open tabs (closing a tab never deletes the file!) */}
         <section
           aria-label="Editor"
@@ -3641,6 +3738,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     <button
                       type="button"
                       onClick={() => {
+                        setIcpcCloseSideSignal((n) => n + 1);
                         setShowExplorer(true);
                         setExplorerTab("templates");
                       }}
@@ -3655,75 +3753,53 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           </div>
         </section>
 
-        {/* Resize handle for I/O panel */}
-        {showIo && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize the input and output panel"
-            aria-valuenow={Math.round(panel)}
-            tabIndex={0}
-            onPointerDown={startResize}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowLeft") setPanel((w) => clampPanel(w + 24));
-              if (e.key === "ArrowRight") setPanel((w) => clampPanel(w - 24));
-            }}
-            className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
-          />
-        )}
-
-        {/* Input and output */}
-        {!showIo && (
-          <div className="hidden w-8 shrink-0 flex-col items-center border-l-2 border-line/40 bg-panel md:flex">
-            {seriousContestMode && !presenting && (
-              <button
-                type="button"
-                onClick={() => void run()}
-                disabled={running || !file}
-                aria-label="Run code"
-                title="Run code and show output (Ctrl/⌘+Enter)"
-                className="flex h-8 w-full items-center justify-center border-b border-line/35 bg-phosphor font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-45"
-              >
-                {running ? "⟳" : "▶"}
-              </button>
+        {/* Bottom-docked I/O (default in contests; movable to Right side anytime) */}
+        {ioDock === "bottom" && (
+          <>
+            {showIo && (
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize the bottom input and output panel"
+                aria-valuemin={120}
+                aria-valuemax={600}
+                aria-valuenow={Math.round(ioHeight)}
+                tabIndex={0}
+                onPointerDown={startIoHeightResize}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setIoHeight((h) => clampIoHeight(h + 24));
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setIoHeight((h) => clampIoHeight(h - 24));
+                  }
+                }}
+                className="hidden h-1.5 shrink-0 cursor-row-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
+              />
             )}
-            <button
-              type="button"
-              onClick={() => setShowIo(true)}
-              className="flex flex-1 w-full flex-col items-center justify-start gap-2 pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm"
-              aria-label="Show input and output panel"
-              title="Show input & output (Alt+J)"
-            >
-              <span className="font-mono text-base leading-none">‹</span>
-              <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
-            </button>
-          </div>
-        )}
-        {showIo && (
-          <section
-            aria-label="Input and output"
-            className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0"
-            style={{ "--panel": `${panel}px` } as React.CSSProperties}
-          >
-            <div className="flex shrink-0 flex-col gap-1.5 border-b-2 border-line/30 p-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            {!showIo && (
+              <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-t-2 border-line/40 bg-panel px-2.5">
                 <div className="flex items-center gap-2">
-                  <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
-                  <label className="flex items-center gap-1 font-mono text-[11px] text-ink/75">
-                    <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
-                    <span>{seriousContestMode ? "Expected" : "compare with expected"}</span>
-                  </label>
-                </div>
-                <span className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowIo(true)}
+                    className="inline-flex h-6 items-center gap-1.5 font-mono text-xs font-semibold text-ink/80 hover:text-acm"
+                    aria-label="Show input and output panel"
+                    title="Show input & output (Alt+J)"
+                  >
+                    <span className="text-sm leading-none">⌃</span>
+                    <span className="font-pixel text-[8px] tracking-widest">I/O</span>
+                  </button>
                   {seriousContestMode && !presenting && (
                     <>
                       <button
                         type="button"
                         onClick={() => void run()}
                         disabled={running || !file}
-                        aria-busy={running}
-                        title="Compile & run with the input below (Ctrl/⌘+Enter)"
-                        className="inline-flex h-7 items-center gap-1 border border-line bg-phosphor px-2.5 font-mono text-xs font-bold text-navy transition-colors hover:brightness-105 disabled:opacity-50"
+                        aria-label="Run code"
+                        title="Run code and show output (Ctrl/⌘+Enter)"
+                        className="inline-flex h-6 items-center gap-1 border border-line bg-phosphor px-2 font-mono text-[11px] font-bold text-navy hover:brightness-105 disabled:opacity-45"
                       >
                         <span>{running ? "⟳" : "▶"}</span>
                         <span>{running ? "Running…" : "Run"}</span>
@@ -3734,7 +3810,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                           onClick={icpcSampleAction.runAll}
                           disabled={icpcSampleAction.testing || running || !file?.code.trim()}
                           title={`Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`}
-                          className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                          className={`inline-flex h-6 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
                             icpcSampleAction.summary?.status === "passed"
                               ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
                               : icpcSampleAction.summary
@@ -3751,60 +3827,338 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       )}
                     </>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setShowIo(false)}
-                    className="hidden h-6 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm md:inline-flex"
-                    aria-label="Collapse input and output panel"
-                    title="Collapse I/O panel (Alt+J)"
-                  >
-                    ›
-                  </button>
-                </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleIoDock}
+                  aria-label="Move input and output panel to right side"
+                  title="Move I/O panel to right side"
+                  className="hidden h-6 items-center gap-1 border border-line/40 bg-surface px-1.5 font-mono text-[11px] font-semibold text-ink/75 hover:border-acm hover:text-acm md:inline-flex"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                    <rect x="2" y="2.5" width="12" height="11" />
+                    <path d="M10 2.5v11" />
+                    <rect x="10.5" y="3" width="3" height="10" fill="currentColor" stroke="none" />
+                  </svg>
+                  <span>Right</span>
+                </button>
               </div>
-              <textarea
-                id="stdin"
-                value={file?.input ?? ""}
-                disabled={!file}
-                onChange={(e) => update({ input: e.target.value })}
-                rows={6}
-                spellCheck={false}
-                placeholder="what your program reads (stdin)"
-                className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
-              />
-              {showExpected && (
-                <>
-                  <label htmlFor="expected" className="sr-only">Expected output</label>
-                  <textarea
-                    id="expected"
-                    value={file?.expected ?? ""}
-                    disabled={!file}
-                    onChange={(e) => update({ expected: e.target.value })}
-                    rows={3}
-                    spellCheck={false}
-                    placeholder="expected output"
-                    className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+            )}
+            {showIo && (
+              <section
+                aria-label="Input and output"
+                className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:h-[var(--io-h)] md:border-t-0"
+                style={{ "--io-h": `${ioHeight}px` } as React.CSSProperties}
+              >
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/30 px-2.5 py-1.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-pixel text-[8px] tracking-widest text-ink/75">
+                      INPUT / OUTPUT
+                    </span>
+                    <label className="flex items-center gap-1 font-mono text-[11px] text-ink/75">
+                      <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
+                      <span>{seriousContestMode ? "Expected" : "compare with expected"}</span>
+                    </label>
+                  </div>
+                  <span className="flex items-center gap-1.5">
+                    {seriousContestMode && !presenting && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void run()}
+                          disabled={running || !file}
+                          aria-busy={running}
+                          title="Compile & run with the input below (Ctrl/⌘+Enter)"
+                          className="inline-flex h-7 items-center gap-1 border border-line bg-phosphor px-2.5 font-mono text-xs font-bold text-navy transition-colors hover:brightness-105 disabled:opacity-50"
+                        >
+                          <span>{running ? "⟳" : "▶"}</span>
+                          <span>{running ? "Running…" : "Run"}</span>
+                        </button>
+                        {icpcSampleAction && (
+                          <button
+                            type="button"
+                            onClick={icpcSampleAction.runAll}
+                            disabled={icpcSampleAction.testing || running || !file?.code.trim()}
+                            title={`Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`}
+                            className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                              icpcSampleAction.summary?.status === "passed"
+                                ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                                : icpcSampleAction.summary
+                                  ? "border-signal bg-signal/15 text-signal"
+                                  : "border-line/50 bg-surface text-ink hover:border-acm"
+                            }`}
+                          >
+                            {icpcSampleAction.testing
+                              ? "Testing…"
+                              : icpcSampleAction.summary
+                                ? `Samples ${icpcSampleAction.summary.passedCount}/${icpcSampleAction.summary.totalCount}`
+                                : `Test Samples (${icpcSampleAction.sampleCount})`}
+                          </button>
+                        )}
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={toggleIoDock}
+                      aria-label="Move input and output panel to right side"
+                      title="Move I/O panel to right side"
+                      className="hidden h-7 items-center gap-1 border border-line/45 bg-surface px-2 font-mono text-[11px] font-semibold text-ink/80 transition-colors hover:border-acm hover:text-acm md:inline-flex"
+                    >
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                        <rect x="2" y="2.5" width="12" height="11" />
+                        <path d="M10 2.5v11" />
+                        <rect x="10.5" y="3" width="3" height="10" fill="currentColor" stroke="none" />
+                      </svg>
+                      <span>Right</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowIo(false)}
+                      className="hidden h-7 w-6 items-center justify-center font-mono text-sm text-ink/65 hover:text-acm md:inline-flex"
+                      aria-label="Collapse input and output panel"
+                      title="Collapse I/O panel (Alt+J)"
+                    >
+                      ⌄
+                    </button>
+                  </span>
+                </div>
+
+                <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-line/30 md:grid-cols-2 md:divide-x md:divide-y-0">
+                  <div className="flex min-h-0 flex-col gap-1.5 overflow-y-auto p-2">
+                    <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
+                    <textarea
+                      id="stdin"
+                      value={file?.input ?? ""}
+                      disabled={!file}
+                      onChange={(e) => update({ input: e.target.value })}
+                      rows={showExpected ? 3 : 5}
+                      spellCheck={false}
+                      placeholder="what your program reads (stdin)"
+                      className={`ph-no-capture ph-mask min-h-20 flex-1 w-full resize-none border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                    />
+                    {showExpected && (
+                      <>
+                        <label htmlFor="expected" className="font-pixel text-[8px] tracking-widest text-ink/70">
+                          EXPECTED
+                        </label>
+                        <textarea
+                          id="expected"
+                          value={file?.expected ?? ""}
+                          disabled={!file}
+                          onChange={(e) => update({ expected: e.target.value })}
+                          rows={2}
+                          spellCheck={false}
+                          placeholder="expected output"
+                          className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                        />
+                        <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
+                      </>
+                    )}
+                  </div>
+                  <div aria-live="polite" className="ph-no-capture ph-mask min-h-28 flex-1 space-y-2 overflow-y-auto p-2">
+                    <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
+                    {output}
+                  </div>
+                </div>
+                {!inContestMode && !duckOpen && cats.active?.spot === "io" && (
+                  <IdeCatNook
+                    active={cats.active}
+                    onPet={cats.petCat}
+                    onNextTip={cats.nextTip}
+                    onShuffle={cats.shuffleScene}
+                    onDismiss={cats.dismissCat}
+                    onRequestDisable={cats.requestToggle}
+                    onHoverChange={cats.setHovered}
                   />
-                  <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
-                </>
-              )}
-            </div>
-            <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
-              <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
-              {output}
-            </div>
-            {!inContestMode && !duckOpen && cats.active?.spot === "io" && (
-              <IdeCatNook
-                active={cats.active}
-                onPet={cats.petCat}
-                onNextTip={cats.nextTip}
-                onShuffle={cats.shuffleScene}
-                onDismiss={cats.dismissCat}
-                onRequestDisable={cats.requestToggle}
-                onHoverChange={cats.setHovered}
+                )}
+              </section>
+            )}
+          </>
+        )}
+        </div>
+
+        {/* Right-docked I/O (default in normal mode; movable to Bottom anytime) */}
+        {ioDock === "right" && (
+          <>
+            {/* Resize handle for I/O panel */}
+            {showIo && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize the input and output panel"
+                aria-valuenow={Math.round(panel)}
+                tabIndex={0}
+                onPointerDown={startResize}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") setPanel((w) => clampPanel(w + 24));
+                  if (e.key === "ArrowRight") setPanel((w) => clampPanel(w - 24));
+                }}
+                className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
               />
             )}
-          </section>
+
+            {/* Input and output */}
+            {!showIo && (
+              <div className="hidden w-8 shrink-0 flex-col items-center border-l-2 border-line/40 bg-panel md:flex">
+                {seriousContestMode && !presenting && (
+                  <button
+                    type="button"
+                    onClick={() => void run()}
+                    disabled={running || !file}
+                    aria-label="Run code"
+                    title="Run code and show output (Ctrl/⌘+Enter)"
+                    className="flex h-8 w-full items-center justify-center border-b border-line/35 bg-phosphor font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-45"
+                  >
+                    {running ? "⟳" : "▶"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={toggleIoDock}
+                  aria-label="Move input and output panel to bottom"
+                  title="Move I/O panel below editor"
+                  className="flex h-8 w-full items-center justify-center border-b border-line/35 text-ink/70 hover:bg-acm/15 hover:text-acm"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5" aria-hidden="true">
+                    <rect x="2" y="2.5" width="12" height="11" />
+                    <path d="M2 9.5h12" />
+                    <rect x="2.5" y="10" width="11" height="3" fill="currentColor" stroke="none" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowIo(true)}
+                  className="flex flex-1 w-full flex-col items-center justify-start gap-2 pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm"
+                  aria-label="Show input and output panel"
+                  title="Show input & output (Alt+J)"
+                >
+                  <span className="font-mono text-base leading-none">‹</span>
+                  <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
+                </button>
+              </div>
+            )}
+            {showIo && (
+              <section
+                aria-label="Input and output"
+                className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0"
+                style={{ "--panel": `${panel}px` } as React.CSSProperties}
+              >
+                <div className="flex shrink-0 flex-col gap-1.5 border-b-2 border-line/30 p-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
+                      <label className="flex items-center gap-1 font-mono text-[11px] text-ink/75">
+                        <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
+                        <span>{seriousContestMode ? "Expected" : "compare with expected"}</span>
+                      </label>
+                    </div>
+                    <span className="flex items-center gap-1.5">
+                      {seriousContestMode && !presenting && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void run()}
+                            disabled={running || !file}
+                            aria-busy={running}
+                            title="Compile & run with the input below (Ctrl/⌘+Enter)"
+                            className="inline-flex h-7 items-center gap-1 border border-line bg-phosphor px-2.5 font-mono text-xs font-bold text-navy transition-colors hover:brightness-105 disabled:opacity-50"
+                          >
+                            <span>{running ? "⟳" : "▶"}</span>
+                            <span>{running ? "Running…" : "Run"}</span>
+                          </button>
+                          {icpcSampleAction && (
+                            <button
+                              type="button"
+                              onClick={icpcSampleAction.runAll}
+                              disabled={icpcSampleAction.testing || running || !file?.code.trim()}
+                              title={`Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`}
+                              className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                                icpcSampleAction.summary?.status === "passed"
+                                  ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                                  : icpcSampleAction.summary
+                                    ? "border-signal bg-signal/15 text-signal"
+                                    : "border-line/50 bg-surface text-ink hover:border-acm"
+                              }`}
+                            >
+                              {icpcSampleAction.testing
+                                ? "Testing…"
+                                : icpcSampleAction.summary
+                                  ? `Samples ${icpcSampleAction.summary.passedCount}/${icpcSampleAction.summary.totalCount}`
+                                  : `Test Samples (${icpcSampleAction.sampleCount})`}
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={toggleIoDock}
+                        aria-label="Move input and output panel below editor"
+                        title="Move I/O panel below editor"
+                        className="hidden h-7 items-center gap-1 border border-line/45 bg-surface px-2 font-mono text-[11px] font-semibold text-ink/80 transition-colors hover:border-acm hover:text-acm md:inline-flex"
+                      >
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                          <rect x="2" y="2.5" width="12" height="11" />
+                          <path d="M2 9.5h12" />
+                          <rect x="2.5" y="10" width="11" height="3" fill="currentColor" stroke="none" />
+                        </svg>
+                        <span>Bottom</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowIo(false)}
+                        className="hidden h-6 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm md:inline-flex"
+                        aria-label="Collapse input and output panel"
+                        title="Collapse I/O panel (Alt+J)"
+                      >
+                        ›
+                      </button>
+                    </span>
+                  </div>
+                  <textarea
+                    id="stdin"
+                    value={file?.input ?? ""}
+                    disabled={!file}
+                    onChange={(e) => update({ input: e.target.value })}
+                    rows={6}
+                    spellCheck={false}
+                    placeholder="what your program reads (stdin)"
+                    className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                  />
+                  {showExpected && (
+                    <>
+                      <label htmlFor="expected" className="sr-only">Expected output</label>
+                      <textarea
+                        id="expected"
+                        value={file?.expected ?? ""}
+                        disabled={!file}
+                        onChange={(e) => update({ expected: e.target.value })}
+                        rows={3}
+                        spellCheck={false}
+                        placeholder="expected output"
+                        className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                      />
+                      <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
+                    </>
+                  )}
+                </div>
+                <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
+                  <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
+                  {output}
+                </div>
+                {!inContestMode && !duckOpen && cats.active?.spot === "io" && (
+                  <IdeCatNook
+                    active={cats.active}
+                    onPet={cats.petCat}
+                    onNextTip={cats.nextTip}
+                    onShuffle={cats.shuffleScene}
+                    onDismiss={cats.dismissCat}
+                    onRequestDisable={cats.requestToggle}
+                    onHoverChange={cats.setHovered}
+                  />
+                )}
+              </section>
+            )}
+          </>
         )}
       </div>
 

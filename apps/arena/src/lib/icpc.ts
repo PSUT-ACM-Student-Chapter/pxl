@@ -1150,8 +1150,11 @@ export async function getContestStudioData(contestId: string, opts?: { includeFo
 /** Lightweight loader for `/icpc/[slug]/print` — fetches only the requested team(s) and problems. */
 export async function getPrintablePacketData(
   contestId: string,
-  opts?: { teamId?: string; lab?: string },
+  opts?: { teamId?: string; lab?: string; includeTeams?: boolean; includeStatements?: boolean },
 ) {
+  const includeTeams = opts?.includeTeams !== false;
+  const includeStatements = opts?.includeStatements !== false;
+
   const teamWhere =
     opts?.teamId && UUID_RE.test(opts.teamId)
       ? and(eq(icpcTeams.contestId, contestId), eq(icpcTeams.id, opts.teamId))
@@ -1160,13 +1163,17 @@ export async function getPrintablePacketData(
         : eq(icpcTeams.contestId, contestId);
 
   const [teams, problems, allTeamLabs] = await Promise.all([
-    db
-      .select()
-      .from(icpcTeams)
-      .where(teamWhere)
-      .orderBy(asc(icpcTeams.lab), asc(icpcTeams.seat), asc(icpcTeams.name)),
+    includeTeams
+      ? db
+          .select()
+          .from(icpcTeams)
+          .where(teamWhere)
+          .orderBy(asc(icpcTeams.lab), asc(icpcTeams.seat), asc(icpcTeams.name))
+      : Promise.resolve([]),
     db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contestId)).orderBy(asc(icpcProblems.letter)),
-    db.select({ lab: icpcTeams.lab }).from(icpcTeams).where(eq(icpcTeams.contestId, contestId)),
+    includeTeams
+      ? db.select({ lab: icpcTeams.lab }).from(icpcTeams).where(eq(icpcTeams.contestId, contestId))
+      : Promise.resolve([]),
   ]);
 
   const teamIds = teams.map((t) => t.id);
@@ -1174,7 +1181,9 @@ export async function getPrintablePacketData(
     teamIds.length > 0
       ? db.select().from(icpcTeamMembers).where(inArray(icpcTeamMembers.teamId, teamIds))
       : Promise.resolve([]),
-    Promise.all(problems.map((p) => readProblemStatement(contestId, p.id))),
+    includeStatements
+      ? Promise.all(problems.map((p) => readProblemStatement(contestId, p.id)))
+      : Promise.resolve(problems.map(() => null)),
   ]);
 
   const membersByTeam = new Map<string, typeof members>();

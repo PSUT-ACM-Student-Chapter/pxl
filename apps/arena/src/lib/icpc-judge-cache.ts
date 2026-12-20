@@ -1,3 +1,5 @@
+import { shouldPreRunVerdict } from "@/lib/icpc-judge-sandbox-policy";
+
 /**
  * Pure, dependency-free helpers shared by the Judge Console client & live API:
  * - Bounded RAM-only LRU (for browser testcase previews and read-only inspection prefetch;
@@ -53,11 +55,15 @@ export function createMemoryLru<T>(maxEntries: number): MemoryLru<T> {
  */
 export function shouldAutoRunJudgeSandbox(sub: {
   verdict: string;
+  autoVerdict?: string;
   judgingMode?: string;
   manualVerdict?: string | null;
 }): boolean {
-  if (sub.verdict === "AWAITING_REVIEW") return true;
-  if (sub.judgingMode === "auto_manual" && !sub.manualVerdict && sub.verdict !== "PENDING" && sub.verdict !== "JUDGING") {
+  const verdict = (sub.verdict ?? "").trim().toUpperCase();
+  const autoV = (sub.autoVerdict ?? "").trim().toUpperCase();
+  if (autoV && !shouldPreRunVerdict(autoV)) return false;
+  if (verdict === "AWAITING_REVIEW") return true;
+  if (sub.judgingMode === "auto_manual" && !sub.manualVerdict && shouldPreRunVerdict(verdict)) {
     return true;
   }
   return false;

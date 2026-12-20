@@ -11,6 +11,7 @@ import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { listRealJudgehosts } from "@/lib/icpc-health";
 import { countPendingSubmissions, evaluateDomjudgeOpsAlerts } from "@/lib/icpc-ops-alerts";
 import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
@@ -41,11 +42,14 @@ export async function GET(
 
   const cacheKey = `${contest.id}:g${getIcpcCacheGen()}`;
   const payload = await adminLiveCache.getOrLoad(cacheKey, ADMIN_LIVE_TTL_MS, async () => {
-    if (contest.status === "running") {
+    const nowMs = Date.now();
+    const effective = await getEffectiveContestState(contest, nowMs);
+    const isEffectivelyRunning = effective.status === "running";
+
+    if (isEffectivelyRunning) {
       await syncBalloonsFromDomjudge(contest.id).catch(() => {});
     }
 
-    const nowMs = Date.now();
     const onlineCutoffMs = nowMs - 3 * 60_000;
     const lockoutCutoff = new Date(nowMs - 30 * 60_000);
 
@@ -122,8 +126,8 @@ export async function GET(
       const [hostsRes, clarsRes, subsRes, judgRes] = await Promise.allSettled([
         dj.getJudgehostsCached(3_000, 2_500),
         dj.listClarificationsCached(djContestId, 3_000),
-        contest.status === "running" ? dj.listSubmissionsCached(djContestId, 3_000) : Promise.resolve([]),
-        contest.status === "running" ? dj.listJudgementsCached(djContestId, 3_000) : Promise.resolve([]),
+        isEffectivelyRunning ? dj.listSubmissionsCached(djContestId, 3_000) : Promise.resolve([]),
+        isEffectivelyRunning ? dj.listJudgementsCached(djContestId, 3_000) : Promise.resolve([]),
       ]);
 
       if (hostsRes.status === "fulfilled") {
@@ -157,7 +161,7 @@ export async function GET(
         const counts = countPendingSubmissions(contestantSubs, latest, nowMs);
         pendingSubmissions = counts.pendingSubmissions;
         oldestPendingSec = counts.oldestPendingSec;
-      } else if (contest.status === "running") {
+      } else if (isEffectivelyRunning) {
         telemetryError = true;
       }
     }
@@ -170,7 +174,7 @@ export async function GET(
       totalJudgehosts,
       pendingSubmissions,
       oldestPendingSec,
-      contestStatus: contest.status,
+      contestStatus: effective.status,
       telemetryError,
       domjudgeContestLinked: Boolean(djContestId),
     });
@@ -188,8 +192,10 @@ export async function GET(
       ok: true,
       serverNowMs: nowMs,
       contest: {
-        status: contest.status,
-        isFrozen: contest.isFrozen,
+        status: effective.status,
+        isFrozen: effective.isEffectivelyFrozen,
+        freezeStartsAtIso:
+          effective.freezeStartsAtMs !== null ? new Date(effective.freezeStartsAtMs).toISOString() : null,
       },
       clarsOk,
       unansweredClars,

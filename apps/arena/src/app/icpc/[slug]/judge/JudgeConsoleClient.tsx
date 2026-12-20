@@ -10,6 +10,7 @@ import {
 import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { PushToggle } from "@/components/PushToggle";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
+import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import type { JudgeClarThread } from "@/lib/icpc-clarifications";
 import type { IcpcAuditEntry } from "@/lib/icpc-control-plane";
 import { playHubChime } from "@/lib/icpc-hub-alerts";
@@ -352,6 +353,7 @@ function formatAgeShort(isoOrMs: string | number, nowMs: number): string {
 export function JudgeConsoleClient({
   contest,
   baseUrl = "",
+  initialTheme = "system",
   currentUserId,
   canManage,
   canDelegateJudges = false,
@@ -390,6 +392,7 @@ export function JudgeConsoleClient({
     ideRestrictions: IdeContestRestrictions;
   };
   baseUrl?: string;
+  initialTheme?: "system" | "light" | "dark";
   currentUserId: string;
   canManage: boolean;
   canDelegateJudges?: boolean;
@@ -1389,6 +1392,8 @@ export function JudgeConsoleClient({
 
       const scheduleAutoSandbox = (data: SubmissionInspection) => {
         if (data.firstFailingOrdinal == null || !shouldAutoRunJudgeSandbox(sub)) return;
+        const firstRun = data.runs.find((r) => r.ordinal === data.firstFailingOrdinal);
+        if (firstRun && firstRun.verdict.trim().toUpperCase() === "TLE") return;
         const ord = data.firstFailingOrdinal;
         sandboxAutoTimerRef.current = setTimeout(() => {
           sandboxAutoTimerRef.current = null;
@@ -1403,9 +1408,17 @@ export function JudgeConsoleClient({
         handleCacheSourceFiles(hydrated.submissionId, hydrated.files);
         setStagedVerdict(hydrated.manualReview?.verdict ?? sub.manualVerdict ?? null);
         setVerdictNote(hydrated.manualReview?.note ?? sub.manualNote ?? "");
-        const firstOrd = hydrated.firstFailingOrdinal ?? hydrated.packageTestcases[0]?.ordinal ?? null;
+        const firstOrd =
+          hydrated.initialRunOutput?.ordinal ??
+          hydrated.firstFailingOrdinal ??
+          hydrated.packageTestcases[0]?.ordinal ??
+          null;
         setSelectedOrdinal(firstOrd);
-        scheduleAutoSandbox(hydrated);
+        if (hydrated.initialRunOutput) {
+          setRunOutputs({ [hydrated.initialRunOutput.ordinal]: hydrated.initialRunOutput });
+        } else {
+          scheduleAutoSandbox(hydrated);
+        }
       };
 
       const sig = subStateSig(sub);
@@ -2016,6 +2029,15 @@ export function JudgeConsoleClient({
       {/* Slim, Role-Isolated Judge Command Bar */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5 shadow-pixel">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          {!isLabJudgePass && (
+            <a
+              href={canManage ? `/icpc/${encodeURIComponent(contest.slug)}/admin` : "/icpc"}
+              title={canManage ? "Back to Admin Studio" : "Back to PXL Arena"}
+              className="inline-flex min-h-8 shrink-0 items-center border-2 border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink/85 hover:border-line hover:text-ink"
+            >
+              ← {canManage ? "Studio" : "Arena"}
+            </a>
+          )}
           <h1 className="font-pixel text-xs sm:text-sm text-title truncate">{contest.title}</h1>
           <span
             className={`border px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${
@@ -2131,6 +2153,7 @@ export function JudgeConsoleClient({
                 End Lab Session
               </button>
             ))}
+          <ThemeToggle initial={initialTheme} />
           <button
             type="button"
             onClick={() => {

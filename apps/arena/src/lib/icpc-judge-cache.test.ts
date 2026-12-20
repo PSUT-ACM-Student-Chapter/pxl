@@ -43,6 +43,26 @@ describe("icpc-judge-cache helpers", () => {
     );
     assert.equal(shouldAutoRunJudgeSandbox({ verdict: "WA", judgingMode: "auto" }), false);
     assert.equal(shouldAutoRunJudgeSandbox({ verdict: "AC", judgingMode: "auto" }), false);
+    assert.equal(
+      shouldAutoRunJudgeSandbox({ verdict: "AWAITING_REVIEW", autoVerdict: "TLE", judgingMode: "auto_manual" }),
+      false,
+    );
+    assert.equal(
+      shouldAutoRunJudgeSandbox({ verdict: "AWAITING_REVIEW", autoVerdict: "AC", judgingMode: "auto_manual" }),
+      false,
+    );
+    assert.equal(
+      shouldAutoRunJudgeSandbox({ verdict: "AC", judgingMode: "auto_manual", manualVerdict: null }),
+      false,
+    );
+    assert.equal(
+      shouldAutoRunJudgeSandbox({ verdict: "AWAITING_REVIEW", autoVerdict: "PENDING", judgingMode: "auto_manual" }),
+      false,
+    );
+    assert.equal(
+      shouldAutoRunJudgeSandbox({ verdict: "AWAITING_REVIEW", autoVerdict: "JUDGING", judgingMode: "auto_manual" }),
+      false,
+    );
   });
 
   it("picks the next needing-action queue item with wrap-around", () => {

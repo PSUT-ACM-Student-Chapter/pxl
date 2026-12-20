@@ -136,6 +136,7 @@ import { getContestLockdown } from "@/lib/contest-lockdown";
 import { getActiveLockedIcpcContest, logIcpcLockoutAttempt } from "@/lib/icpc";
 import { isAllowedDuringIcpcContest } from "@/lib/icpc-rules";
 import { IcpcContestLockoutCard, IcpcContestLockoutGuard } from "@/components/IcpcContestLockoutGuard";
+import { ArenaRouteChrome, ArenaRouteMain, isChromelessArenaRoute } from "@/components/RouteChromeShell";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -149,6 +150,41 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const reqHeaders = await headers();
   const nonce = CF_BEACON_TOKEN ? (reqHeaders.get("x-nonce") ?? undefined) : undefined;
   const reqPathname = reqHeaders.get("x-pathname") || "/";
+
+  // Skip ~15 chrome-only DB/cache queries and RSC nav payload on focused chromeless workspaces (e.g. Judge Console).
+  if (isChromelessArenaRoute(reqPathname)) {
+    const theme = await currentTheme();
+    return (
+      <html
+        lang="en"
+        data-theme={theme}
+        className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
+      >
+        <body className="flex min-h-full flex-col overflow-x-clip font-sans antialiased">
+          <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
+            Skip to content
+          </a>
+          <Suspense fallback={null}>
+            <LoadingBar />
+          </Suspense>
+          <ArenaRouteMain initialPathname={reqPathname} hasMobileTabs={false}>
+            {children}
+          </ArenaRouteMain>
+          <UndoToastHost />
+          <StaleActionGuard />
+          {CF_BEACON_TOKEN && (
+            <script
+              defer
+              nonce={nonce}
+              src="https://static.cloudflareinsights.com/beacon.min.js"
+              data-cf-beacon={JSON.stringify({ token: CF_BEACON_TOKEN })}
+            />
+          )}
+        </body>
+      </html>
+    );
+  }
+
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
@@ -333,7 +369,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       data-look={look.on && !contestLockdown && !isContestLockedForUser ? look.look : undefined}
       className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
     >
-      <body className="flex min-h-full flex-col overflow-x-clip pb-[calc(4rem+env(safe-area-inset-bottom))] font-sans antialiased md:pb-0">
+      <body className="flex min-h-full flex-col overflow-x-clip font-sans antialiased">
         {/* Today's look: the checker colors and PXL's outfit (the effects come from <LookFx>). */}
         {!contestLockdown && !isContestLockedForUser && (
           <style>{`:root[data-look]{--look-check:${LOOKS[look.look].check[0]};--look-check-dark:${LOOKS[look.look].check[1]}}${outfitCss(look.look)}`}</style>
@@ -341,162 +377,164 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
           Skip to content
         </a>
-        <header
-          className={`site-header print:hidden sticky top-0 z-30 border-b-[3px] border-line bg-navy pt-[env(safe-area-inset-top)] text-paper${dev ? " border-t-4 border-t-amber" : ""}`}
-        >
-          <div className="mx-auto flex max-w-7xl items-center gap-x-3 px-3 py-2 sm:gap-x-5 sm:px-4 sm:py-2.5 lg:gap-x-7">
-            <Link href={isContestLockedForUser ? "/icpc" : "/"} className="flex shrink-0 items-center gap-2.5" aria-label={dev ? "PXL Arena DEV home" : "PXL Arena home"}>
-              <span
-                className={`grid h-8 w-8 rotate-45 place-items-center border-2 ${dev ? "border-amber bg-white" : "border-line bg-acm"}`}
-              >
-                <span className={`font-pixel -rotate-45 text-[7px] ${dev ? "text-acm" : "text-white"}`}>acm</span>
-              </span>
-              <span className="font-pixel text-[10px] leading-relaxed sm:hidden">
-                <span className={dev ? "text-amber" : "text-phosphor"}>ARENA</span>
-              </span>
-              <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline">
-                PSUT ACM <span className={dev ? "text-amber" : "text-phosphor"}>{"// ARENA"}</span>
-              </span>
-              {dev && (
-                <span className="border-2 border-console bg-amber px-1.5 py-0.5 font-pixel text-[9px] leading-none tracking-wider text-console">
-                  DEV
+        <ArenaRouteChrome initialPathname={reqPathname}>
+          <header
+            className={`site-header print:hidden sticky top-0 z-30 border-b-[3px] border-line bg-navy pt-[env(safe-area-inset-top)] text-paper${dev ? " border-t-4 border-t-amber" : ""}`}
+          >
+            <div className="mx-auto flex max-w-7xl items-center gap-x-3 px-3 py-2 sm:gap-x-5 sm:px-4 sm:py-2.5 lg:gap-x-7">
+              <Link href={isContestLockedForUser ? "/icpc" : "/"} className="flex shrink-0 items-center gap-2.5" aria-label={dev ? "PXL Arena DEV home" : "PXL Arena home"}>
+                <span
+                  className={`grid h-8 w-8 rotate-45 place-items-center border-2 ${dev ? "border-amber bg-white" : "border-line bg-acm"}`}
+                >
+                  <span className={`font-pixel -rotate-45 text-[7px] ${dev ? "text-acm" : "text-white"}`}>acm</span>
                 </span>
-              )}
-            </Link>
-            {/* Medium screens (768–1023px): single compact menu; laptops & desktops (1024px+): 4 clean sections. */}
-            <nav aria-label="Site" className="hidden font-term text-xl md:block lg:hidden">
-              <Dropdown
-                label="☰ menu"
-                tour="menu"
-                items={[
-                  ...groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` }))),
-                  ...(!contestLockdown && !isContestLockedForUser
-                    ? [{ href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" }]
-                    : []),
-                ]}
-              />
-            </nav>
-            <nav aria-label="Site" data-tour="nav" className="hidden items-center gap-x-5 font-term text-xl lg:flex xl:gap-x-7">
-              {groups.map((g) => (
-                <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} match={g.match} tour={`nav-${g.label}`} />
-              ))}
-            </nav>
-            <div className="ml-auto flex shrink-0 items-center gap-2.5 font-term text-xl sm:gap-3">
-              {!isContestLockedForUser && <SearchButton />}
-              {(!user || isContestLockedForUser) && <ThemeToggle initial={theme} />}
-              {!isContestLockedForUser && user && featureNav.notifications !== false && (
-                <NotificationBell
-                  unread={unreadNotifications}
-                  hasDiscord={Boolean(user.discordId)}
-                  discordConnectHref={bellDiscordHref}
-                  discordExternal={bellDiscordExternal}
-                  pushPublicKey={pushPublicKey}
-                  items={recentNotifications.map((n) => ({
-                    id: n.id,
-                    category: n.category,
-                    title: n.title,
-                    body: n.body,
-                    url: n.url,
-                    read: Boolean(n.readAt),
-                    createdAtIso: n.createdAt.toISOString(),
-                  }))}
+                <span className="font-pixel text-[10px] leading-relaxed sm:hidden">
+                  <span className={dev ? "text-amber" : "text-phosphor"}>ARENA</span>
+                </span>
+                <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline">
+                  PSUT ACM <span className={dev ? "text-amber" : "text-phosphor"}>{"// ARENA"}</span>
+                </span>
+                {dev && (
+                  <span className="border-2 border-console bg-amber px-1.5 py-0.5 font-pixel text-[9px] leading-none tracking-wider text-console">
+                    DEV
+                  </span>
+                )}
+              </Link>
+              {/* Medium screens (768–1023px): single compact menu; laptops & desktops (1024px+): 4 clean sections. */}
+              <nav aria-label="Site" className="hidden font-term text-xl md:block lg:hidden">
+                <Dropdown
+                  label="☰ menu"
+                  tour="menu"
+                  items={[
+                    ...groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` }))),
+                    ...(!contestLockdown && !isContestLockedForUser
+                      ? [{ href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" }]
+                      : []),
+                  ]}
                 />
-              )}
-              {!isContestLockedForUser && (
-                user && account ? (
-                  <AccountMenu
-                    sections={account}
-                    handle={member?.cfHandle ?? null}
-                    theme={theme}
-                    avatar={member ? <Avatar seed={member.cfHandle} size={30} equipped={member.equipped} /> : undefined}
-                    trigger={
-                      <span className="flex items-center gap-2 text-glow">
-                        {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
-                        <span className="hidden max-w-32 truncate sm:inline">
-                          {member?.cfHandle ?? "link handle"}
-                        </span>
-                        <span className="sr-only">: your account menu</span>
-                      </span>
-                    }
+              </nav>
+              <nav aria-label="Site" data-tour="nav" className="hidden items-center gap-x-5 font-term text-xl lg:flex xl:gap-x-7">
+                {groups.map((g) => (
+                  <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} match={g.match} tour={`nav-${g.label}`} />
+                ))}
+              </nav>
+              <div className="ml-auto flex shrink-0 items-center gap-2.5 font-term text-xl sm:gap-3">
+                {!isContestLockedForUser && <SearchButton />}
+                {(!user || isContestLockedForUser) && <ThemeToggle initial={theme} />}
+                {!isContestLockedForUser && user && featureNav.notifications !== false && (
+                  <NotificationBell
+                    unread={unreadNotifications}
+                    hasDiscord={Boolean(user.discordId)}
+                    discordConnectHref={bellDiscordHref}
+                    discordExternal={bellDiscordExternal}
+                    pushPublicKey={pushPublicKey}
+                    items={recentNotifications.map((n) => ({
+                      id: n.id,
+                      category: n.category,
+                      title: n.title,
+                      body: n.body,
+                      url: n.url,
+                      read: Boolean(n.readAt),
+                      createdAtIso: n.createdAt.toISOString(),
+                    }))}
                   />
-                ) : (
-                  <Link href="/login" data-tour="account" className="nav-link border-b-[3px] border-transparent pb-0.5 text-glow hover:text-phosphor">
-                    login ▶
-                  </Link>
-                )
-              )}
+                )}
+                {!isContestLockedForUser && (
+                  user && account ? (
+                    <AccountMenu
+                      sections={account}
+                      handle={member?.cfHandle ?? null}
+                      theme={theme}
+                      avatar={member ? <Avatar seed={member.cfHandle} size={30} equipped={member.equipped} /> : undefined}
+                      trigger={
+                        <span className="flex items-center gap-2 text-glow">
+                          {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
+                          <span className="hidden max-w-32 truncate sm:inline">
+                            {member?.cfHandle ?? "link handle"}
+                          </span>
+                          <span className="sr-only">: your account menu</span>
+                        </span>
+                      }
+                    />
+                  ) : (
+                    <Link href="/login" data-tour="account" className="nav-link border-b-[3px] border-transparent pb-0.5 text-glow hover:text-phosphor">
+                      login ▶
+                    </Link>
+                  )
+                )}
+              </div>
             </div>
-          </div>
-          {/* useSearchParams needs a Suspense boundary, or every page renders on the client. */}
-          <Suspense>
-            <LoadingBar />
-          </Suspense>
-        </header>
-        {isTest && user?.testExpiresAt && (
-          <TestModeBanner
-            name={user.name}
-            handle={user.cfHandle}
-            kind={user.kind}
-            isAdmin={user.isAdmin}
-            isDeveloper={user.isDeveloper}
-            groupId={user.testGroupId ?? user.id}
-            expiresAtMs={user.testExpiresAt.getTime()}
-            nowMs={nowMs}
-            hasReturn={returnCookie}
-            reactions={reactions.map((r) => ({
-              id: r.id,
-              kind: r.kind,
-              action: r.action,
-              summary: r.summary,
-              at: r.at.toISOString(),
-            }))}
-          />
-        )}
-        {studentContest ? (
-          <aside aria-label="Active IDE Contest Mode" className="announcement border-b-2 border-line bg-signal text-white">
-            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm font-medium">
-              <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-white" aria-hidden />
-              <span className="min-w-0 flex-1">
-                IDE Contest Mode is active: <strong>{studentContest.title}</strong>
-              </span>
-              <a href="/api/ide/launch" target="_blank" rel="noopener noreferrer" className="chip">
-                OPEN PXL IDE (VERIFIED) ↗
-              </a>
-            </p>
-          </aside>
-        ) : topBanner ? (
-          <aside aria-label={topBanner.label} className={`announcement border-b-2 border-line ${topBanner.tone}`}>
-            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm font-medium">
-              <span aria-hidden className={topBanner.icon === "●" ? "blink text-signal" : ""}>{topBanner.icon}</span>
-              <span className="min-w-0 flex-1">{topBanner.text}</span>
-              {topBanner.href && topBanner.cta && (
-                topBanner.external ? (
-                  <a href={topBanner.href} rel="noopener noreferrer" className="chip">
-                    {topBanner.cta}
-                  </a>
-                ) : (
-                  <Link href={topBanner.href} className="chip">
-                    {topBanner.cta}
-                  </Link>
-                )
-              )}
-            </p>
-          </aside>
-        ) : formBanner && !contestLockdown && !isContestLockedForUser ? (
-          <div data-print-hide="true" className="print:hidden">
-            <FormBanner
-              id={formBanner.id}
-              slug={formBanner.slug}
-              title={formBanner.title}
-              category={formBanner.category}
-              closesAt={formBanner.closesAt}
-              eventSummary={formBanner.eventSummary}
-              blurb={formBanner.blurb}
-              nowMs={nowMs || undefined}
+            {/* useSearchParams needs a Suspense boundary, or every page renders on the client. */}
+            <Suspense>
+              <LoadingBar />
+            </Suspense>
+          </header>
+          {isTest && user?.testExpiresAt && (
+            <TestModeBanner
+              name={user.name}
+              handle={user.cfHandle}
+              kind={user.kind}
+              isAdmin={user.isAdmin}
+              isDeveloper={user.isDeveloper}
+              groupId={user.testGroupId ?? user.id}
+              expiresAtMs={user.testExpiresAt.getTime()}
+              nowMs={nowMs}
+              hasReturn={returnCookie}
+              reactions={reactions.map((r) => ({
+                id: r.id,
+                kind: r.kind,
+                action: r.action,
+                summary: r.summary,
+                at: r.at.toISOString(),
+              }))}
             />
-          </div>
-        ) : null}
-        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4 sm:py-7 print:max-w-none print:p-0">
+          )}
+          {studentContest ? (
+            <aside aria-label="Active IDE Contest Mode" className="announcement border-b-2 border-line bg-signal text-white">
+              <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm font-medium">
+                <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-white" aria-hidden />
+                <span className="min-w-0 flex-1">
+                  IDE Contest Mode is active: <strong>{studentContest.title}</strong>
+                </span>
+                <a href="/api/ide/launch" target="_blank" rel="noopener noreferrer" className="chip">
+                  OPEN PXL IDE (VERIFIED) ↗
+                </a>
+              </p>
+            </aside>
+          ) : topBanner ? (
+            <aside aria-label={topBanner.label} className={`announcement border-b-2 border-line ${topBanner.tone}`}>
+              <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm font-medium">
+                <span aria-hidden className={topBanner.icon === "●" ? "blink text-signal" : ""}>{topBanner.icon}</span>
+                <span className="min-w-0 flex-1">{topBanner.text}</span>
+                {topBanner.href && topBanner.cta && (
+                  topBanner.external ? (
+                    <a href={topBanner.href} rel="noopener noreferrer" className="chip">
+                      {topBanner.cta}
+                    </a>
+                  ) : (
+                    <Link href={topBanner.href} className="chip">
+                      {topBanner.cta}
+                    </Link>
+                  )
+                )}
+              </p>
+            </aside>
+          ) : formBanner && !contestLockdown && !isContestLockedForUser ? (
+            <div data-print-hide="true" className="print:hidden">
+              <FormBanner
+                id={formBanner.id}
+                slug={formBanner.slug}
+                title={formBanner.title}
+                category={formBanner.category}
+                closesAt={formBanner.closesAt}
+                eventSummary={formBanner.eventSummary}
+                blurb={formBanner.blurb}
+                nowMs={nowMs || undefined}
+              />
+            </div>
+          ) : null}
+        </ArenaRouteChrome>
+        <ArenaRouteMain initialPathname={reqPathname} hasMobileTabs={!isContestLockedForUser}>
           {isServerBlockedByIcpc && lockedContestSummary ? (
             <IcpcContestLockoutCard contest={lockedContestSummary} pathname={reqPathname} />
           ) : (
@@ -504,73 +542,75 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               <TourProvider context={tourContext}>{children}</TourProvider>
             </IcpcContestLockoutGuard>
           )}
-        </main>
-        <footer className="site-footer print:hidden border-t-2 border-line bg-console px-4 py-3.5 text-center text-xs text-paper/75">
-          <p className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
-            <a href={SITE_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
-              psutacm.com ↗
-            </a>
-            <span aria-hidden>·</span>
-            <span className={dev ? "font-semibold text-amber" : "font-semibold text-paper"}>{dev ? "Arena DEV" : "Arena"}</span>
-            <span aria-hidden>·</span>
-            <a href={IDE_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
-              PXL IDE ↗
-            </a>
-            <span aria-hidden>·</span>
-            <a href={REVIEWS_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
-              Reviews ↗
-            </a>
-            <span aria-hidden>·</span>
-            <Link href="/screensaver" className="hover:text-paper hover:underline">
-              Screensaver
-            </Link>
-            <span aria-hidden>·</span>
-            <Link href="/privacy" className="hover:text-paper hover:underline">
-              Privacy
-            </Link>
-            <span aria-hidden>·</span>
-            <HelpLink className="hover:text-paper hover:underline">Feedback &amp; bugs</HelpLink>
-            {!contestLockdown && !isContestLockedForUser && (
-              <>
-                <span aria-hidden>·</span>
-                <TourFooterButton />
-                <span aria-hidden>·</span>
-                <CatFooterButton />
-              </>
+        </ArenaRouteMain>
+        <ArenaRouteChrome initialPathname={reqPathname}>
+          <footer className="site-footer print:hidden border-t-2 border-line bg-console px-4 py-3.5 text-center text-xs text-paper/75">
+            <p className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+              <a href={SITE_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
+                psutacm.com ↗
+              </a>
+              <span aria-hidden>·</span>
+              <span className={dev ? "font-semibold text-amber" : "font-semibold text-paper"}>{dev ? "Arena DEV" : "Arena"}</span>
+              <span aria-hidden>·</span>
+              <a href={IDE_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
+                PXL IDE ↗
+              </a>
+              <span aria-hidden>·</span>
+              <a href={REVIEWS_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
+                Reviews ↗
+              </a>
+              <span aria-hidden>·</span>
+              <Link href="/screensaver" className="hover:text-paper hover:underline">
+                Screensaver
+              </Link>
+              <span aria-hidden>·</span>
+              <Link href="/privacy" className="hover:text-paper hover:underline">
+                Privacy
+              </Link>
+              <span aria-hidden>·</span>
+              <HelpLink className="hover:text-paper hover:underline">Feedback &amp; bugs</HelpLink>
+              {!contestLockdown && !isContestLockedForUser && (
+                <>
+                  <span aria-hidden>·</span>
+                  <TourFooterButton />
+                  <span aria-hidden>·</span>
+                  <CatFooterButton />
+                </>
+              )}
+            </p>
+          </footer>
+          <div data-print-hide="true" className="print:hidden">
+            {/* Phones: consistent 4 sections + MORE (hidden for contestants during contest lockdown). */}
+            {!isContestLockedForUser && (
+              <MobileTabs
+                tabs={[
+                  { href: "/", label: "Home", icon: "⌂", match: ["/"] },
+                  { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
+                  { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
+                  { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
+                ]}
+                moreDot={replies > 0 || (featureNav.notifications !== false && unreadNotifications > 0)}
+              />
             )}
-          </p>
-        </footer>
-        <div data-print-hide="true" className="print:hidden">
-          {/* Phones: consistent 4 sections + MORE (hidden for contestants during contest lockdown). */}
-          {!isContestLockedForUser && (
-            <MobileTabs
-              tabs={[
-                { href: "/", label: "Home", icon: "⌂", match: ["/"] },
-                { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
-                { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
-                { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
-              ]}
-              moreDot={replies > 0 || (featureNav.notifications !== false && unreadNotifications > 0)}
-            />
-          )}
-          {!isContestLockedForUser && (
-            <MoreSheet
-              groups={groups}
-              account={account}
-              notificationsEnabled={Boolean(user && featureNav.notifications !== false)}
-              unreadNotifications={unreadNotifications}
-              theme={theme}
-            />
-          )}
-          {!isContestLockedForUser && <CommandPalette pages={searchEntries(viewer)} />}
-          {!contestLockdown && !isContestLockedForUser && <LookFx look={look.look} on={look.on} />}
-          {!contestLockdown && !isContestLockedForUser && <IdleScreensaverProvider />}
-          {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
-          {!contestLockdown && !isContestLockedForUser && member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
-          {!contestLockdown && !isContestLockedForUser && <CatCompanions />}
-          {!contestLockdown && !isContestLockedForUser && <PxlTour context={tourContext} />}
-          <UndoToastHost />
-        </div>
+            {!isContestLockedForUser && (
+              <MoreSheet
+                groups={groups}
+                account={account}
+                notificationsEnabled={Boolean(user && featureNav.notifications !== false)}
+                unreadNotifications={unreadNotifications}
+                theme={theme}
+              />
+            )}
+            {!isContestLockedForUser && <CommandPalette pages={searchEntries(viewer)} />}
+            {!contestLockdown && !isContestLockedForUser && <LookFx look={look.look} on={look.on} />}
+            {!contestLockdown && !isContestLockedForUser && <IdleScreensaverProvider />}
+            {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
+            {!contestLockdown && !isContestLockedForUser && member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
+            {!contestLockdown && !isContestLockedForUser && <CatCompanions />}
+            {!contestLockdown && !isContestLockedForUser && <PxlTour context={tourContext} />}
+            <UndoToastHost />
+          </div>
+        </ArenaRouteChrome>
         {posthog && (
           <PostHogAnalytics
             apiKey={posthog.apiKey}

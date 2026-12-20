@@ -14,7 +14,7 @@ import type { JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { DomjudgeOpsAlert, DomjudgePressure } from "@/lib/icpc-ops-alerts";
 
 export type AdminLiveTelemetry = {
-  contest: { status: string; isFrozen: boolean };
+  contest: { status: string; isFrozen: boolean; freezeStartsAtIso?: string | null };
   unansweredClars: number;
   unclaimedClars: number;
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };

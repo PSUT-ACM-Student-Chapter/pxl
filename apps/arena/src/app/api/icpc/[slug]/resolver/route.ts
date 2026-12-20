@@ -2,6 +2,7 @@ import { eq, inArray } from "drizzle-orm";
 import { db, icpcTeamMembers, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission } from "@/lib/icpc";
+import { computeEffectiveFreezeMinutes } from "@/lib/icpc-blind-hour";
 import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
 import { computeContestResolverData, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { getKv } from "@/lib/kv";
@@ -78,13 +79,17 @@ export async function GET(
     1,
     Math.round((effective.endsAtMs - effective.startsAtMs) / 60_000),
   );
+  const effectiveFreezeMinutes = computeEffectiveFreezeMinutes(
+    effective.endsAtMs,
+    effective.freezeStartsAtMs,
+  );
   const meta = {
     slug: contest.slug,
     title: contest.title,
     status: effective.status,
     isFrozen: effective.isEffectivelyFrozen,
     durationMin,
-    freezeMinutes: contest.freezeMinutesBeforeEnd,
+    freezeMinutes: effectiveFreezeMinutes,
   };
 
   try {

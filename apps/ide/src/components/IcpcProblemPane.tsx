@@ -98,6 +98,9 @@ export interface IcpcProblemPaneProps {
   activeView: SideConsoleView | null;
   onSelectView: (view: SideConsoleView) => void;
   onClose: () => void;
+  explorerOpen?: boolean;
+  onToggleExplorer?: () => void;
+  filesCount?: number;
 
   tab: ProblemPaneTab;
   onTabChange: (tab: ProblemPaneTab) => void;
@@ -175,6 +178,9 @@ export const IcpcProblemPane = memo(function IcpcProblemPane({
   activeView,
   onSelectView,
   onClose,
+  explorerOpen = false,
+  onToggleExplorer,
+  filesCount,
   tab,
   onTabChange,
   dock,
@@ -391,6 +397,28 @@ export const IcpcProblemPane = memo(function IcpcProblemPane({
           </button>
         );
       })}
+      {onToggleExplorer && (
+        <>
+          <div aria-hidden="true" className="hidden md:mx-2 md:my-1 md:block md:border-t md:border-paper/20" />
+          <button
+            type="button"
+            aria-pressed={explorerOpen && activeView === null}
+            aria-label={explorerOpen ? "Hide files explorer (Alt+B)" : "Show files explorer (Alt+B)"}
+            title={`Files & search (Alt+B)${typeof filesCount === "number" ? ` · ${filesCount} file${filesCount === 1 ? "" : "s"}` : ""}`}
+            onClick={onToggleExplorer}
+            className={`relative hidden flex-col items-center justify-center gap-1 border-b border-paper/15 px-1 py-2.5 font-mono text-[10px] font-semibold transition-colors md:flex ${
+              explorerOpen && activeView === null
+                ? "border-l-[3px] border-l-acm bg-panel text-title"
+                : "border-l-[3px] border-l-transparent text-paper/75 hover:bg-paper/10 hover:text-paper"
+            }`}
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-4 w-4 shrink-0" aria-hidden="true">
+              <path d="M2 4.5h4.2l1.4 1.5H14v7.5H2V4.5Z" />
+            </svg>
+            <span className="text-[9px] leading-none">Files</span>
+          </button>
+        </>
+      )}
     </nav>
   );
 
