@@ -3,27 +3,25 @@
   One-command burst DOMjudge judgehost launcher for Windows (Docker Desktop + WSL 2).
 
 .DESCRIPTION
-  Connects your Windows laptop to your VPS DOMserver automatically in one command:
-    1. Auto-discovers the DOMserver container IP and `judgehost` password over SSH
-       (no Coolify lookup, no manual URL, no password copy-paste).
-    2. Opens and manages the background SSH tunnel automatically.
-    3. Pulls `domjudge/judgehost:9.0.2` and starts N local burst workers.
-    4. Remembers your `-Vps` host in %LOCALAPPDATA%\pxl-domjudge-burst.json (never stores passwords),
-       so future runs need zero arguments.
+  Supports two zero-friction modes:
+    1. Committee Tailscale mode (`-TsAuthKey`, ZERO Tailscale install & ZERO VPS SSH needed):
+       Runs a tiny ephemeral `tailscale/tailscale:stable` container inside Docker Desktop,
+       resolves `pxl-domserver` over your tailnet, and attaches N burst judgehosts.
+       `-Action stop` cleanly logs out Tailscale and removes all containers.
+    2. Lead SSH mode (`-Vps root@YOUR_VPS_IP`):
+       Auto-discovers DOMserver IP + `judgehost` password over SSH, manages the background
+       SSH tunnel automatically, and remembers `-Vps` for zero-argument future runs.
 
-  (Advanced: pass `-DomserverUrl` instead of `-Vps` if you already expose DOMserver over Tailscale/WireGuard.)
+  (Advanced: pass `-DomserverUrl` directly if your machine is already on Tailscale/WireGuard.)
 
 .EXAMPLE
-  # First time (just replace with your VPS SSH login):
+  # Committee laptop (Docker-only, zero Tailscale install, zero VPS SSH):
+  .\infra\domjudge\burst-laptop.ps1 -TsAuthKey "tskey-auth-..." -JudgedaemonPassword "..."
+.EXAMPLE
+  # Lead laptop via SSH (auto-discovers DOMserver & password, remembers VPS):
   .\infra\domjudge\burst-laptop.ps1 -Vps root@YOUR_VPS_IP
 .EXAMPLE
-  # Next time (remembers your VPS, auto-picks worker count):
-  .\infra\domjudge\burst-laptop.ps1
-.EXAMPLE
-  # Choose exact number of CPU workers:
-  .\infra\domjudge\burst-laptop.ps1 -Workers 4
-.EXAMPLE
-  # Check status / stop & clean up (also closes the SSH tunnel):
+  # Check status / stop & clean up (removes judgehosts, logs out Tailscale container, closes SSH tunnel):
   .\infra\domjudge\burst-laptop.ps1 -Action status
   .\infra\domjudge\burst-laptop.ps1 -Action stop
 #>
@@ -32,6 +30,10 @@
 param(
   [ValidateSet("start", "stop", "status")]
   [string]$Action = "start",
+
+  [string]$TsAuthKey = $env:TS_AUTHKEY,
+
+  [string]$TsDomserverHost = $(if ($env:TS_DOMSERVER_HOST) { $env:TS_DOMSERVER_HOST } else { "pxl-domserver" }),
 
   [string]$Vps = $env:DOMJUDGE_VPS,
 
@@ -43,11 +45,15 @@ param(
 
   [int]$LocalPort = 18080,
 
-  [string]$Image = "domjudge/judgehost:9.0.2"
+  [string]$Image = "domjudge/judgehost:9.0.2",
+
+  [string]$TailscaleImage = "tailscale/tailscale:stable"
 )
 
 $ErrorActionPreference = "Stop"
 $ContainerPrefix = "pxl-laptop-judgehost-"
+$TsContainerName = "pxl-laptop-tailscale"
+$TsSocket = "/var/run/tailscale/tailscaled.sock"
 $StateFile = Join-Path $env:LOCALAPPDATA "pxl-domjudge-burst.json"
 
 # Windows PowerShell 5.1 treats native stderr output as a terminating error when
@@ -120,6 +126,14 @@ function Stop-SavedTunnel([hashtable]$State) {
   return $stopped
 }
 
+function Stop-TailscaleSidecar {
+  $tsId = ((Invoke-Native -FilePath "docker" -Arguments @("ps", "-aq", "--filter", "name=^${TsContainerName}$") -QuietStderr) -join "").Trim()
+  if (-not $tsId) { return $false }
+  Invoke-Native -FilePath "docker" -Arguments @("exec", $TsContainerName, "tailscale", "--socket", $TsSocket, "logout") -QuietStderr | Out-Null
+  Invoke-Native -FilePath "docker" -Arguments @("rm", "-f", $TsContainerName) -QuietStderr | Out-Null
+  return $true
+}
+
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
   Write-Error "Docker Desktop is required. Install Docker Desktop for Windows with the WSL 2 backend enabled."
   exit 1
@@ -148,6 +162,9 @@ if ($Action -eq "stop") {
   } else {
     Write-Host "[domjudge-burst] No burst judgehost containers found."
   }
+  if (Stop-TailscaleSidecar) {
+    Write-Host "[domjudge-burst] Logged out and removed Tailscale sidecar container."
+  }
   if (Stop-SavedTunnel $saved) {
     Write-Host "[domjudge-burst] Closed background SSH tunnel."
   }
@@ -163,11 +180,11 @@ if ($Action -eq "status") {
       Write-Host "[domjudge-burst] SSH tunnel: STOPPED"
     }
   }
-  $rows = Invoke-Native -FilePath "docker" -Arguments @("ps", "-a", "--filter", "name=^${ContainerPrefix}", "--format", "table {{.Names}}`t{{.Status}}`t{{.Image}}")
+  $rows = Invoke-Native -FilePath "docker" -Arguments @("ps", "-a", "--filter", "name=^pxl-laptop-", "--format", "table {{.Names}}`t{{.Status}}`t{{.Image}}")
   if ($rows) {
     $rows | Out-Host
   } else {
-    Write-Host "[domjudge-burst] No burst judgehost containers running."
+    Write-Host "[domjudge-burst] No burst containers running."
   }
   exit 0
 }
@@ -186,8 +203,126 @@ if ($Workers -lt 1 -or $Workers -gt 64) {
   exit 1
 }
 
-# Mode 1 (default & easiest): Automatic SSH discovery + managed tunnel.
-if ([string]::IsNullOrWhiteSpace($DomserverUrl)) {
+$rawHost = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { "win" }
+$hostTag = ($rawHost -replace '[^a-zA-Z0-9-]', '')
+if ($hostTag.Length -gt 16) { $hostTag = $hostTag.Substring(0, 16) }
+if ([string]::IsNullOrWhiteSpace($hostTag)) { $hostTag = "win" }
+
+$useTailscaleContainer = $false
+
+# Mode 1 (Committee laptops — zero Tailscale install, zero VPS SSH): Docker-only Tailscale sidecar.
+if (-not [string]::IsNullOrWhiteSpace($TsAuthKey)) {
+  $useTailscaleContainer = $true
+  Stop-SavedTunnel $saved | Out-Null
+  Stop-TailscaleSidecar | Out-Null
+
+  Write-Host "[domjudge-burst] Pulling $TailscaleImage..."
+  Invoke-Native -FilePath "docker" -Arguments @("pull", $TailscaleImage)
+  if ($LASTEXITCODE -ne 0) {
+    Write-Error "Failed to pull $TailscaleImage."
+    exit 1
+  }
+
+  Write-Host "[domjudge-burst] Starting ephemeral Tailscale sidecar (laptop-$hostTag)..."
+  Invoke-Native -FilePath "docker" -Arguments @(
+    "run", "-d",
+    "--name", $TsContainerName,
+    "--hostname", "laptop-$hostTag",
+    "--cap-add", "NET_ADMIN",
+    "--cap-add", "NET_RAW",
+    "--device", "/dev/net/tun:/dev/net/tun",
+    "-e", "TS_USERSPACE=false",
+    "-e", "TS_AUTHKEY=$TsAuthKey",
+    "-e", "TS_HOSTNAME=laptop-$hostTag",
+    "-e", "TS_SOCKET=$TsSocket",
+    $TailscaleImage
+  ) | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    Write-Error "Failed to start $TsContainerName."
+    exit 1
+  }
+
+  $targetLower = $TsDomserverHost.Trim().ToLowerInvariant()
+  $tsTargetIp = ""
+  if ($targetLower -match '^\d{1,3}(\.\d{1,3}){3}$') {
+    $tsTargetIp = $targetLower
+  }
+
+  Write-Host "[domjudge-burst] Waiting for Tailscale to join tailnet and locate '$TsDomserverHost'..."
+  $tsConnected = $false
+  for ($attempt = 0; $attempt -lt 30; $attempt++) {
+    Start-Sleep -Seconds 1
+    $tsRun = ((Invoke-Native -FilePath "docker" -Arguments @("inspect", "-f", "{{.State.Running}}", $TsContainerName) -QuietStderr) -join "").Trim()
+    if ($tsRun -ne "true") {
+      Write-Warning "Tailscale sidecar exited unexpectedly. Recent logs:"
+      Invoke-Native -FilePath "docker" -Arguments @("logs", "--tail", "25", $TsContainerName)
+      Stop-TailscaleSidecar | Out-Null
+      exit 1
+    }
+    $statusJson = ((Invoke-Native -FilePath "docker" -Arguments @("exec", $TsContainerName, "tailscale", "--socket", $TsSocket, "status", "--json") -QuietStderr) -join "`n")
+    if (-not $statusJson) { continue }
+    try {
+      $st = ConvertFrom-Json $statusJson
+    } catch {
+      continue
+    }
+    if ($st.BackendState -ne "Running") { continue }
+    $tsConnected = $true
+
+    if ($tsTargetIp) { break }
+    if ($st.Peer) {
+      $onlineMatch = ""
+      $fallbackMatch = ""
+      foreach ($prop in $st.Peer.PSObject.Properties) {
+        $p = $prop.Value
+        $hName = if ($p.HostName) { ([string]$p.HostName).ToLowerInvariant() } else { "" }
+        $dName = if ($p.DNSName) { ([string]$p.DNSName).ToLowerInvariant() } else { "" }
+        if ($hName -eq $targetLower -or $dName.StartsWith("${targetLower}.")) {
+          $ipv4 = @($p.TailscaleIPs | Where-Object { ([string]$_) -match '^\d{1,3}(\.\d{1,3}){3}$' }) | Select-Object -First 1
+          if ($ipv4) {
+            if ($p.Online) { $onlineMatch = [string]$ipv4; break }
+            elseif (-not $fallbackMatch) { $fallbackMatch = [string]$ipv4 }
+          }
+        }
+      }
+      if ($onlineMatch) { $tsTargetIp = $onlineMatch; break }
+      if ($fallbackMatch) { $tsTargetIp = $fallbackMatch; break }
+    }
+  }
+
+  if (-not $tsConnected) {
+    Write-Warning "Tailscale did not finish authenticating within 30s. Recent logs:"
+    Invoke-Native -FilePath "docker" -Arguments @("logs", "--tail", "25", $TsContainerName)
+    Stop-TailscaleSidecar | Out-Null
+    Write-Error "Check that -TsAuthKey is valid, reusable, and not expired."
+    exit 1
+  }
+  if (-not $tsTargetIp) {
+    Stop-TailscaleSidecar | Out-Null
+    Write-Error "Tailscale connected, but peer '$TsDomserverHost' was not found on your tailnet. Make sure TS_AUTHKEY is set on pxl-domjudge in Coolify and domjudge-tailscale is running."
+    exit 1
+  }
+
+  Write-Host "[domjudge-burst] Tailscale connected! Verifying DOMserver at http://${tsTargetIp}/api/v4/info..."
+  $probeOk = $false
+  for ($pTry = 0; $pTry -lt 10; $pTry++) {
+    Invoke-Native -FilePath "docker" -Arguments @("exec", $TsContainerName, "wget", "-qO-", "-T", "3", "http://${tsTargetIp}/api/v4/info") -QuietStderr | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      $probeOk = $true
+      break
+    }
+    Start-Sleep -Seconds 1
+  }
+  if (-not $probeOk) {
+    Stop-TailscaleSidecar | Out-Null
+    Write-Error "Joined Tailscale, but http://${tsTargetIp}/api/v4/info did not respond. Check that domjudge-tailscale is healthy on the VPS."
+    exit 1
+  }
+
+  $DomserverUrl = "http://${tsTargetIp}/"
+}
+# Mode 2 (Lead laptop — automatic SSH discovery + managed tunnel):
+elseif ([string]::IsNullOrWhiteSpace($DomserverUrl)) {
   if ([string]::IsNullOrWhiteSpace($Vps) -and $saved.vps) {
     $Vps = $saved.vps
     Write-Host "[domjudge-burst] Using saved VPS: $Vps"
@@ -196,11 +331,11 @@ if ([string]::IsNullOrWhiteSpace($DomserverUrl)) {
     $Vps = (Read-Host "Enter your VPS SSH login (e.g. root@123.45.67.89)").Trim()
   }
   if ([string]::IsNullOrWhiteSpace($Vps)) {
-    Write-Error "A VPS SSH login (e.g. -Vps root@123.45.67.89) or -DomserverUrl is required."
+    Write-Error "Pass -TsAuthKey <key>, -Vps root@<vps-ip>, or -DomserverUrl <url>."
     exit 1
   }
   if (-not (Get-Command ssh -ErrorAction SilentlyContinue)) {
-    Write-Error "OpenSSH client ('ssh') is not installed. Enable 'OpenSSH Client' in Windows Optional Features."
+    Write-Error "OpenSSH client ('ssh') is not installed. Enable 'OpenSSH Client' in Windows Optional Features or use -TsAuthKey."
     exit 1
   }
 
@@ -244,7 +379,7 @@ echo "PASS=$PASS"
     $JudgedaemonPassword = $detectedPass
   }
 
-  # Restart any previous saved SSH tunnel cleanly, then start a fresh managed tunnel.
+  Stop-TailscaleSidecar | Out-Null
   Stop-SavedTunnel $saved | Out-Null
 
   Write-Host "[domjudge-burst] Opening background SSH tunnel (localhost:$LocalPort -> ${domIp}:80)..."
@@ -305,11 +440,6 @@ if ([string]::IsNullOrWhiteSpace($JudgedaemonPassword)) {
   exit 1
 }
 
-$rawHost = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { "win" }
-$hostTag = ($rawHost -replace '[^a-zA-Z0-9-]', '')
-if ($hostTag.Length -gt 16) { $hostTag = $hostTag.Substring(0, 16) }
-if ([string]::IsNullOrWhiteSpace($hostTag)) { $hostTag = "win" }
-
 Write-Host "[domjudge-burst] Pulling $Image..."
 Invoke-Native -FilePath "docker" -Arguments @("pull", $Image)
 if ($LASTEXITCODE -ne 0) {
@@ -322,12 +452,18 @@ for ($i = 0; $i -lt $Workers; $i++) {
   $name = "${ContainerPrefix}${i}"
   Invoke-Native -FilePath "docker" -Arguments @("rm", "-f", $name) -QuietStderr | Out-Null
 
-  Invoke-Native -FilePath "docker" -Arguments @(
+  $runArgs = @(
     "run", "-d",
     "--name", $name,
     "--privileged",
-    "--cgroupns=host",
-    "--hostname", "laptop-${hostTag}-${i}",
+    "--cgroupns=host"
+  )
+  if ($useTailscaleContainer) {
+    $runArgs += @("--network", "container:$TsContainerName")
+  } else {
+    $runArgs += @("--hostname", "laptop-${hostTag}-${i}")
+  }
+  $runArgs += @(
     "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw",
     "-e", "CONTAINER_TIMEZONE=Asia/Amman",
     "-e", "DOMSERVER_BASEURL=$DomserverUrl",
@@ -335,14 +471,16 @@ for ($i = 0; $i -lt $Workers; $i++) {
     "-e", "JUDGEDAEMON_PASSWORD=$JudgedaemonPassword",
     "-e", "DAEMON_ID=$i",
     $Image
-  ) | Out-Null
+  )
 
+  Invoke-Native -FilePath "docker" -Arguments $runArgs | Out-Null
   if ($LASTEXITCODE -ne 0) {
     Write-Error "Failed to start $name."
     exit 1
   }
   $startedNames += $name
-  Write-Host "[domjudge-burst] Started $name (hostname: laptop-${hostTag}-${i})"
+  $label = if ($useTailscaleContainer) { "laptop-${hostTag} (DAEMON_ID=$i)" } else { "laptop-${hostTag}-${i}" }
+  Write-Host "[domjudge-burst] Started $name ($label)"
 }
 
 Start-Sleep -Seconds 3
