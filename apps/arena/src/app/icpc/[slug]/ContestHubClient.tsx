@@ -292,7 +292,7 @@ function ProblemActionButtons({
       )}
       {problem.hasStatementPdf && (
         <a
-          href={`/api/icpc/${encodeURIComponent(slug)}/problems/${problem.id}/statement`}
+          href={`/api/icpc/${encodeURIComponent(slug)}/problems/${problem.id}/statement${typeof problem.statementVersion === "number" ? `?v=${problem.statementVersion}` : ""}`}
           target="_blank"
           rel="noreferrer"
           onClick={(e) => e.stopPropagation()}
@@ -1453,10 +1453,10 @@ export function ContestHubClient({
                 startsAtMs={clockBounds.startsAtMs}
                 endsAtMs={clockBounds.endsAtMs}
                 offsetMsRef={clockOffsetRef}
-                onStarted={() => kickStatePollRef.current?.(0)}
+                onStarted={() => kickStatePollRef.current?.(Math.round(Math.random() * 1_500))}
                 onEnded={() => {
                   setLiveStatus("ended");
-                  kickStatePollRef.current?.(0);
+                  kickStatePollRef.current?.(Math.round(Math.random() * 1_500));
                 }}
               />
             ) : (
@@ -2024,7 +2024,7 @@ export function ContestHubClient({
               offsetMsRef={clockOffsetRef}
               onEnded={() => {
                 setLiveStatus("ended");
-                kickStatePollRef.current?.(0);
+                kickStatePollRef.current?.(Math.round(Math.random() * 1_500));
                 if (effectiveTab === "submit" && !liveUpsolving.active) {
                   setTab(canSeeSolveCounts ? "scoreboard" : "problems");
                 }

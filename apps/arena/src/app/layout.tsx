@@ -154,35 +154,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
   const posthog = readPostHogConfig();
-  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest, contestLockdown, lockedIcpcContest] = await Promise.all([
+  const [policy, theme, look, contestLockdown, lockedIcpcContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
     currentLook(),
-    user ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, replies: 0, dailyDone: 1, unreadNotifications: 0, teamInvites: 0 },
-    cachedLiveContests(),
-    getAnnouncement(),
-    activeTournamentBanner().catch(() => null),
-    activeFormBanner(user ? { id: user.id, email: user.email } : null).catch(() => null),
-    user ? trainingMenu(user.id) : null,
-    user ? coachingMenu(user.id) : null,
-    hiitSpotlight(user?.id),
-    member && !user?.discordId && !discordOAuthReady ? getNotifyConfig().catch(() => null) : null,
-    user && !user.isAdmin ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
-    user ? listNotifications(user.id, { limit: 5 }) : [],
-    latestLiveWrappedYear().catch(() => null),
-    isTest ? serverNow() : 0,
-    isTest ? hasReturnSession() : false,
-    isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
-    user ? activeContestCount().catch(() => 0) : 0,
-    user ? findActiveContestForUser(user.id).catch(() => null) : null,
     getContestLockdown().catch(() => false),
     getActiveLockedIcpcContest(user).catch(() => null),
   ]);
-  const { incoming, replies, dailyDone, unreadNotifications, teamInvites: pendingTeamInvites } = counts;
-  const dailyDot = dailyDone === 0;
-  const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
-  const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
-  const contestModeManager = Boolean(policy.isSuper || policy.can("forms.manage") || isTrainerOrHead);
   const judgeAccess = Boolean(policy.can("judge.access") || policy.can("policy.manage"));
   const icpcStaff = Boolean(
     policy.isSuper ||
@@ -193,6 +171,34 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       policy.can("icpc.balloons.run") ||
       policy.can("icpc.balloons.manage"),
   );
+  const isContestLockedForUser = (contestLockdown && !icpcStaff) || Boolean(lockedIcpcContest);
+  const skipGlobalBanners = contestLockdown || isContestLockedForUser;
+  const emptyCounts = { incoming: 0, replies: 0, dailyDone: 1, unreadNotifications: 0, teamInvites: 0 };
+
+  const [counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+    user && !isContestLockedForUser ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : emptyCounts,
+    !skipGlobalBanners ? cachedLiveContests() : [],
+    !skipGlobalBanners ? getAnnouncement() : null,
+    !skipGlobalBanners ? activeTournamentBanner().catch(() => null) : null,
+    !skipGlobalBanners ? activeFormBanner(user ? { id: user.id, email: user.email } : null).catch(() => null) : null,
+    user && !isContestLockedForUser ? trainingMenu(user.id) : null,
+    user && !isContestLockedForUser ? coachingMenu(user.id) : null,
+    !isContestLockedForUser ? hiitSpotlight(user?.id) : null,
+    member && !user?.discordId && !discordOAuthReady && !isContestLockedForUser ? getNotifyConfig().catch(() => null) : null,
+    user && !user.isAdmin && !isContestLockedForUser ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
+    user && !isContestLockedForUser ? listNotifications(user.id, { limit: 5 }) : [],
+    !isContestLockedForUser ? latestLiveWrappedYear().catch(() => null) : null,
+    isTest ? serverNow() : 0,
+    isTest ? hasReturnSession() : false,
+    isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
+    user && !isContestLockedForUser ? activeContestCount().catch(() => 0) : 0,
+    user ? findActiveContestForUser(user.id).catch(() => null) : null,
+  ]);
+  const { incoming, replies, dailyDone, unreadNotifications, teamInvites: pendingTeamInvites } = counts;
+  const dailyDot = dailyDone === 0;
+  const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
+  const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
+  const contestModeManager = Boolean(policy.isSuper || policy.can("forms.manage") || isTrainerOrHead);
   const tournamentCreator = Boolean(
     policy.can("tournaments.manage") ||
       (member && tournamentRoles.includes("members")) ||
@@ -261,7 +267,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     discordOAuthReady,
   };
   const allGroups = navGroups(viewer);
-  const isContestLockedForUser = (contestLockdown && !icpcStaff) || Boolean(lockedIcpcContest);
   const isServerBlockedByIcpc = Boolean(lockedIcpcContest && !isAllowedDuringIcpcContest(reqPathname));
   if (isServerBlockedByIcpc && lockedIcpcContest) {
     await logIcpcLockoutAttempt(lockedIcpcContest, {
@@ -593,7 +598,12 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   }
                 : null
             }
-            disabled={isTest || ((process.env.NODE_ENV !== "production" || dev) && process.env.POSTHOG_ALLOW_DEV !== "1")}
+            disabled={
+              isTest ||
+              contestLockdown ||
+              isContestLockedForUser ||
+              ((process.env.NODE_ENV !== "production" || dev) && process.env.POSTHOG_ALLOW_DEV !== "1")
+            }
           />
         )}
         <StaleActionGuard />

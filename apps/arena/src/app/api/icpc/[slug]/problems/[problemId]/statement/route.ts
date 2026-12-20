@@ -52,10 +52,11 @@ export async function GET(
   const versionParam = url.searchParams.get("v");
   const isVersionPinned = versionParam === String(problem.statementVersion);
   // Never allow browser HTTP caching of unreleased statements before contest kickoff (e.g. staff preview on shared PCs).
+  // Version-pinned `?v=<n>` URLs change whenever a statement is edited, so they are safely immutable for the full contest window.
   const cacheControl = !contestStarted
     ? "private, no-store"
     : isVersionPinned
-      ? "private, max-age=1800"
+      ? "private, max-age=21600, immutable"
       : "private, no-cache";
   const vary = "Origin, Authorization, Cookie";
 

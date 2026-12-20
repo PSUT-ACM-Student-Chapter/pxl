@@ -22,6 +22,7 @@ import {
 import type { User } from "./auth";
 import { bustTag, cached } from "./cache";
 import { hmac, safeEqual } from "./crypto";
+import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import {
   classifyEvent,
   compressAuditArchive,
@@ -664,6 +665,33 @@ export async function activeContestCount(): Promise<number> {
 const MAX_SNAPSHOTS_PER_PARTICIPANT = 60;
 const MAX_SNAPSHOT_CODE_CHARS = 32_768;
 
+const ICPC_TEAM_IDENTITY_TTL_MS = 30_000;
+const icpcTeamIdentityCache = getGlobalTtlCache<{
+  id: string;
+  name: string;
+  loginUsername: string;
+} | null>("ide:icpc-team-identity", 2_000);
+
+const ICPC_PARTICIPANT_ENSURED_TTL_MS = 10 * 60_000;
+const icpcParticipantEnsuredCache = getGlobalTtlCache<true>("ide:icpc-participant-ensured", 5_000);
+
+/** Short-TTL singleflight cache for lab-login ICPC team identity on hot IDE polling routes. */
+export async function getCachedIcpcTeamIdentity(contestId: string, teamId: string) {
+  const key = `${contestId}:${teamId}:g${getIcpcCacheGen()}`;
+  return icpcTeamIdentityCache.getOrLoad(key, ICPC_TEAM_IDENTITY_TTL_MS, async () => {
+    const [team] = await db
+      .select({
+        id: icpcTeams.id,
+        name: icpcTeams.name,
+        loginUsername: icpcTeams.loginUsername,
+      })
+      .from(icpcTeams)
+      .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contestId)))
+      .limit(1);
+    return team ?? null;
+  });
+}
+
 /**
  * Resolve (and auto-ensure if the ICPC contest is running) the active IDE Contest Mode
  * session for a standalone lab-login ICPC team (no Arena user sign-in required).
@@ -672,11 +700,7 @@ export async function findActiveContestForIcpcTeam(
   contestId: string,
   teamId: string,
 ): Promise<CachedSession | null> {
-  const [team] = await db
-    .select({ id: icpcTeams.id })
-    .from(icpcTeams)
-    .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contestId)))
-    .limit(1);
+  const team = await getCachedIcpcTeamIdentity(contestId, teamId);
   if (!team) return null;
 
   const active = await liveActiveSessions();
@@ -716,14 +740,18 @@ export async function findActiveContestForIcpcTeam(
 
   if (!matched) return null;
 
-  await db
-    .insert(ideContestParticipants)
-    .values({
-      sessionId: matched.id,
-      userId: null,
-      icpcTeamId: team.id,
-    })
-    .onConflictDoNothing();
+  const ensuredKey = `${matched.id}:${team.id}`;
+  await icpcParticipantEnsuredCache.getOrLoad(ensuredKey, ICPC_PARTICIPANT_ENSURED_TTL_MS, async () => {
+    await db
+      .insert(ideContestParticipants)
+      .values({
+        sessionId: matched.id,
+        userId: null,
+        icpcTeamId: team.id,
+      })
+      .onConflictDoNothing();
+    return true as const;
+  });
 
   return matched;
 }

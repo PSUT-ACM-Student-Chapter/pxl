@@ -1,10 +1,9 @@
-import { and, eq } from "drizzle-orm";
-import { db, icpcTeams } from "@/db";
 import { verifyTeamSessionToken } from "@/lib/icpc";
 import {
   extractBearerToken,
   findActiveContestForIcpcTeam,
   findActiveContestForUser,
+  getCachedIcpcTeamIdentity,
   hasActiveGlobalContest,
   verifyIdeToken,
 } from "@/lib/ide-contest";
@@ -30,15 +29,7 @@ export async function GET(request: Request) {
   // 1. Check standalone lab-login ICPC team token first (zero Arena sign-in required).
   const teamToken = verifyTeamSessionToken(token ?? undefined);
   if (teamToken) {
-    const [team] = await db
-      .select({
-        id: icpcTeams.id,
-        name: icpcTeams.name,
-        loginUsername: icpcTeams.loginUsername,
-      })
-      .from(icpcTeams)
-      .where(and(eq(icpcTeams.id, teamToken.teamId), eq(icpcTeams.contestId, teamToken.contestId)))
-      .limit(1);
+    const team = await getCachedIcpcTeamIdentity(teamToken.contestId, teamToken.teamId);
     if (team) {
       const session = await findActiveContestForIcpcTeam(teamToken.contestId, team.id);
       return reply({
