@@ -12,6 +12,11 @@
 #                                 (read once after first boot, then redeploy so judgehost-1 connects)
 #   JUDGE_FORWARDAUTH_SECRET    — shared secret (16+ hex chars, same as on `arena-prod`) authenticating
 #                                 Traefik ForwardAuth calls to Arena's /api/judge-auth/verify
+#
+# Optional environment variables in Coolify (for zero-SSH Tailscale burst judgehosts):
+#   TS_AUTHKEY                  — reusable Tailscale auth key (`tskey-auth-...`) so `domjudge-tailscale`
+#                                 joins your tailnet as `pxl-domserver` (leave empty if unused)
+#   TS_HOSTNAME                 — optional Tailscale MagicDNS name (default: `pxl-domserver`)
 
 services:
   domjudge-db:
@@ -146,9 +151,39 @@ services:
     networks:
       - domjudge-internal
 
+  # Optional Tailscale sidecar for remote burst judgehosts (committee laptops / burst VPS).
+  # Attaches to `domserver`'s network namespace in userspace mode so incoming tailnet port 80
+  # traffic forwards straight to `domserver:80` without touching Traefik, ForwardAuth, or `coolify` DNS.
+  # Stays harmlessly idle when `TS_AUTHKEY` is unset.
+  domjudge-tailscale:
+    image: tailscale/tailscale:stable
+    restart: unless-stopped
+    depends_on:
+      domserver:
+        condition: service_healthy
+    network_mode: "service:domserver"
+    cpus: "0.25"
+    mem_limit: 256m
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY:-}
+      - TS_AUTH_ONCE=true
+      - TS_HOSTNAME=${TS_HOSTNAME:-pxl-domserver}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=true
+      - TS_SOCKET=/var/run/tailscale/tailscaled.sock
+    volumes:
+      - domjudge-tailscale-state:/var/lib/tailscale
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /var/run/tailscale/tailscaled.sock || test -S /tmp/tailscaled.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
 volumes:
   domjudge-db-data:
   domjudge-data:
+  domjudge-tailscale-state:
 
 networks:
   domjudge-internal:
