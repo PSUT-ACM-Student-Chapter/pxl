@@ -95,7 +95,7 @@ export async function saveLabBlueprintsAction(
   }
 
   revalidatePath(`/icpc/${slug}/seat-map`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/balloons`);
   return { ok: true, message: "Lab blueprints saved." };
 }
@@ -182,7 +182,7 @@ export async function assignTeamToSeatAction(
 
   if (!outcome.ok) return outcome;
   revalidatePath(`/icpc/${slug}/seat-map`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/balloons`);
   return outcome;
 }
@@ -248,7 +248,7 @@ export async function bulkAssignSeatsAction(
   });
 
   revalidatePath(`/icpc/${slug}/seat-map`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/balloons`);
   return { ok: true, message: `Auto-seated ${applied} team${applied === 1 ? "" : "s"}.` };
 }
@@ -272,7 +272,7 @@ export async function applySeatMapTemplateToContestAction(
   if (!res.ok) return res;
 
   revalidatePath(`/icpc/${slug}/seat-map`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/balloons`);
   return {
     ok: true,

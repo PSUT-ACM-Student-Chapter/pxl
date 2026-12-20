@@ -1,5 +1,44 @@
 export type StudioTab = "overview" | "problems" | "teams" | "roles" | "ceremony" | "settings";
 
+export const VALID_STUDIO_TABS = new Set<StudioTab>([
+  "overview",
+  "problems",
+  "teams",
+  "roles",
+  "ceremony",
+  "settings",
+]);
+
+const VALID_STUDIO_ANCHOR_RE = /^studio-[a-z0-9-]+$/;
+
+/** Parse an arbitrary query string tab value into a validated StudioTab or null. */
+export function parseStudioTab(raw: string | null | undefined): StudioTab | null {
+  if (!raw) return null;
+  return VALID_STUDIO_TABS.has(raw as StudioTab) ? (raw as StudioTab) : null;
+}
+
+/** Validate a deep-link anchor id (e.g. "studio-teams-import") so untrusted query values are ignored. */
+export function parseStudioAnchor(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return VALID_STUDIO_ANCHOR_RE.test(trimmed) ? trimmed : null;
+}
+
+/** Build a deep link into a specific Admin Studio tab/section (optionally marking arrival from Contest Flow). */
+export function buildStudioDeepLink(
+  slug: string,
+  tab: StudioTab,
+  anchorId?: string,
+  options?: { fromFlow?: boolean },
+): string {
+  const qs = new URLSearchParams();
+  qs.set("tab", tab);
+  const safeAnchor = parseStudioAnchor(anchorId);
+  if (safeAnchor) qs.set("anchor", safeAnchor);
+  if (options?.fromFlow) qs.set("from", "flow");
+  return `/icpc/${encodeURIComponent(slug)}/admin?${qs.toString()}`;
+}
+
 export type FlowPhaseId = "setup" | "problems" | "teams" | "live";
 
 export type FlowStepStatus = "done" | "blocker" | "warning" | "todo";

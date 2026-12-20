@@ -115,7 +115,7 @@ export async function acceptRunnerInviteAction(formData: FormData): Promise<void
 
   invalidateIcpcCache();
   revalidatePath(`/icpc/${contest.slug}/balloons`);
-  revalidatePath(`/icpc/${contest.slug}/admin`);
+  revalidatePath(`/icpc/${contest.slug}/admin`, "layout");
 
   const targetParams = new URLSearchParams();
   if (lab) targetParams.set("lab", lab);

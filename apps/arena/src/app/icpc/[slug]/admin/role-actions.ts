@@ -98,7 +98,7 @@ function revalidateContestRolePaths(slug: string, opts?: { skipGlobalCache?: boo
   revalidatePath("/icpc");
   revalidatePath("/judge");
   revalidatePath(`/icpc/${slug}`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/judge`);
   revalidatePath(`/icpc/${slug}/join-judge`);
   revalidatePath(`/icpc/${slug}/balloons`);

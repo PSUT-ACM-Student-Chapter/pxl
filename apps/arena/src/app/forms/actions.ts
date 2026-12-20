@@ -649,7 +649,7 @@ export async function deleteResponseAction(formData: FormData) {
     revalidatePath("/", "layout");
     revalidatePath("/forms");
     for (const cSlug of removed.affectedContests) {
-      revalidatePath(`/icpc/${cSlug}/admin`);
+      revalidatePath(`/icpc/${cSlug}/admin`, "layout");
       revalidatePath(`/icpc/${cSlug}/print`);
     }
   }
@@ -1536,7 +1536,7 @@ export async function adminBulkDeleteResponsesAction(input: {
     revalidatePath(`/forms/${result.form.slug}/responses`);
     revalidatePath("/forms");
     for (const cSlug of result.affectedContests) {
-      revalidatePath(`/icpc/${cSlug}/admin`);
+      revalidatePath(`/icpc/${cSlug}/admin`, "layout");
       revalidatePath(`/icpc/${cSlug}/print`);
     }
   }
@@ -1794,7 +1794,7 @@ export async function deleteOwnResponseAction(formData: FormData) {
     revalidatePath(`/forms/${removed.form.slug}`);
     revalidatePath(`/forms/${removed.form.slug}/responses`);
     for (const cSlug of removed.affectedContests) {
-      revalidatePath(`/icpc/${cSlug}/admin`);
+      revalidatePath(`/icpc/${cSlug}/admin`, "layout");
       revalidatePath(`/icpc/${cSlug}/print`);
     }
   }

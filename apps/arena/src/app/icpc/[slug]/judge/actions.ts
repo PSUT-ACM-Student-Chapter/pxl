@@ -966,7 +966,7 @@ export async function promoteClarificationToAnnouncementAction(
     publishIcpcJudgeEvent({ type: "clarification", contestId: contest.id });
     revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}`);
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     return { ok: true, message: "Pinned as contest announcement and broadcast to all teams." };
   } catch (err) {
     console.error("[icpc] promoteClarificationToAnnouncementAction failed:", err);
@@ -1004,7 +1004,7 @@ export async function updateJudgeIdeRestrictionsAction(
     }).catch(() => {});
     invalidateIcpcCache();
     revalidatePath(`/icpc/${slug}/judge`);
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     return {
       ok: true,
       message: "IDE Contest Mode restrictions updated.",
@@ -1043,7 +1043,7 @@ export async function decideJudgeRequestFromConsoleAction(
     });
     if (!res.ok) return res;
     revalidatePath(`/icpc/${slug}/judge`);
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     return { ok: true, message: "Judge request denied." };
   }
 
@@ -1059,7 +1059,7 @@ export async function decideJudgeRequestFromConsoleAction(
   });
   if (!res.ok) return res;
   revalidatePath(`/icpc/${slug}/judge`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   return {
     ok: true,
     message:
