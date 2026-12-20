@@ -1,9 +1,18 @@
-import { eq, sql } from "drizzle-orm";
-import { db, kv } from "@/db";
-import { getIcpcContestBySlug } from "@/lib/icpc";
+import { createHash } from "node:crypto";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { db, icpcStaff, kv, users } from "@/db";
+import { getIcpcContestBySlug, getIcpcRolePolicy } from "@/lib/icpc";
 import { loadJudgeConsoleData } from "@/lib/icpc-judge";
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
-import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
+import { matchesIfNoneMatch } from "@/lib/icpc-judge-cache";
+import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
+import {
+  getContestJudgeInviteConfig,
+  listContestJudgeRequests,
+  listPendingJudgeRequests,
+  toJudgeInviteAdminView,
+} from "@/lib/icpc-judge-invite";
+import { maskEmailForDelegator, type IcpcJudgeInviteAdminView, type JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import {
   getContestSubmissionHandlers,
   judgeNotesKvKey,
@@ -11,7 +20,26 @@ import {
   updateJudgeSubmissionPresence,
 } from "@/lib/icpc-judge-presence";
 import { isSameOriginPost } from "@/lib/icpc-persist";
+import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
 import { getKv } from "@/lib/kv";
+
+const LIVE_AUX_TTL_MS = 3_000;
+
+type JudgeRequestsBundle = {
+  pending: JudgeRequestItem[];
+  activeLabPasses: JudgeRequestItem[];
+  activeDomjudgeGrants: JudgeRequestItem[];
+};
+
+type JudgeDelegateSnapshot = {
+  invite: IcpcJudgeInviteAdminView | null;
+  judgesCanDelegatePolicy: boolean;
+  judgeStaff: Array<{ userId: string; name: string; email: string }>;
+};
+
+const judgeNotesCache = getGlobalTtlCache<string | null>("icpc:judge-live-notes", 64);
+const judgeReqCache = getGlobalTtlCache<JudgeRequestsBundle>("icpc:judge-live-reqs", 64);
+const judgeDelegateCache = getGlobalTtlCache<JudgeDelegateSnapshot>("icpc:judge-live-delegate", 64);
 
 export async function GET(
   request: Request,
@@ -20,12 +48,12 @@ export async function GET(
   const { slug } = await context.params;
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) {
-    return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "private, no-store" } });
   }
 
   const actor = await resolveIcpcJudgeActor(contest.id, { mode: "live" });
   if (!actor) {
-    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
   }
 
   const url = new URL(request.url);
@@ -38,37 +66,106 @@ export async function GET(
     );
   }
 
-  const [data, rawNotes, pendingJudgeRequests] = await Promise.all([
+  const cacheGen = getIcpcCacheGen();
+
+  const [data, rawNotes, judgeReqData, delegateSnap] = await Promise.all([
     loadJudgeConsoleData(contest, { canManage: actor.canManage, notifyCritical: true }),
-    getKv(judgeNotesKvKey(contest.id)),
-    actor.canApproveJudges ? listPendingJudgeRequests(contest.id) : Promise.resolve([]),
+    judgeNotesCache.getOrLoad(`${contest.id}:notes`, LIVE_AUX_TTL_MS, () =>
+      getKv(judgeNotesKvKey(contest.id)),
+    ),
+    actor.canDelegateJudges
+      ? judgeReqCache.getOrLoad(`${contest.id}:full:g${cacheGen}`, LIVE_AUX_TTL_MS, () =>
+          listContestJudgeRequests(contest.id),
+        )
+      : actor.canApproveJudges
+        ? judgeReqCache.getOrLoad(`${contest.id}:pending:g${cacheGen}`, LIVE_AUX_TTL_MS, () =>
+            listPendingJudgeRequests(contest.id).then((pending) => ({
+              pending,
+              activeLabPasses: [],
+              activeDomjudgeGrants: [],
+            })),
+          )
+        : Promise.resolve({ pending: [], activeLabPasses: [], activeDomjudgeGrants: [] }),
+    actor.canDelegateJudges
+      ? judgeDelegateCache.getOrLoad(`${contest.id}:del:g${cacheGen}`, LIVE_AUX_TTL_MS, async () => {
+          const [inviteCfg, rolePolicy, staffRows] = await Promise.all([
+            getContestJudgeInviteConfig(contest.id),
+            getIcpcRolePolicy(contest.id),
+            db
+              .select({
+                userId: icpcStaff.userId,
+                name: users.name,
+                email: users.email,
+              })
+              .from(icpcStaff)
+              .innerJoin(users, eq(icpcStaff.userId, users.id))
+              .where(and(eq(icpcStaff.contestId, contest.id), eq(icpcStaff.role, "judge")))
+              .orderBy(asc(users.name)),
+          ]);
+          return {
+            invite: toJudgeInviteAdminView(inviteCfg),
+            judgesCanDelegatePolicy: rolePolicy.roleCapabilities.judge.includes("icpc.judge.delegate"),
+            judgeStaff: staffRows,
+          };
+        })
+      : Promise.resolve(null),
   ]);
-  return Response.json(
-    {
-      ok: true,
-      serverNowMs: Date.now(),
-      contest: {
-        status: contest.status,
-        isFrozen: contest.isFrozen,
-        startsAt: contest.startsAt.toISOString(),
-        endsAt: contest.endsAt.toISOString(),
-      },
-      problems: data.problems,
-      threads: data.threads,
-      submissions: data.submissions,
-      submissionHandlers: getContestSubmissionHandlers(contest.id),
-      judgeNotes: parseJudgeHandoffNotes(rawNotes),
-      problemHealth: data.problemHealth,
-      domjudgeHealth: data.domjudgeHealth,
-      unclaimedBalloonsCount: data.unclaimedBalloonsCount,
-      domjudgeError: data.domjudgeError,
-      clarificationsOk: data.clarificationsOk,
-      submissionsOk: data.submissionsOk,
-      canApproveJudges: actor.canApproveJudges,
-      pendingJudgeRequests,
+
+  const judgeStaffForViewer = delegateSnap
+    ? actor.canManage
+      ? delegateSnap.judgeStaff
+      : delegateSnap.judgeStaff.map((m) => ({ ...m, email: maskEmailForDelegator(m.email) }))
+    : undefined;
+
+  const stablePayload = {
+    ok: true,
+    contest: {
+      status: contest.status,
+      isFrozen: contest.isFrozen,
+      startsAt: contest.startsAt.toISOString(),
+      endsAt: contest.endsAt.toISOString(),
     },
-    { headers: { "Cache-Control": "no-store" } },
-  );
+    problems: data.problems,
+    threads: data.threads,
+    submissions: data.submissions,
+    submissionHandlers: getContestSubmissionHandlers(contest.id),
+    judgeNotes: parseJudgeHandoffNotes(rawNotes),
+    problemHealth: data.problemHealth,
+    domjudgeHealth: data.domjudgeHealth,
+    unclaimedBalloonsCount: data.unclaimedBalloonsCount,
+    domjudgeError: data.domjudgeError,
+    clarificationsOk: data.clarificationsOk,
+    submissionsOk: data.submissionsOk,
+    canApproveJudges: actor.canApproveJudges,
+    canDelegateJudges: actor.canDelegateJudges,
+    pendingJudgeRequests: judgeReqData.pending,
+    activeLabPasses: actor.canDelegateJudges ? judgeReqData.activeLabPasses : undefined,
+    judgeInvite: delegateSnap ? delegateSnap.invite : undefined,
+    judgesCanDelegatePolicy: delegateSnap ? delegateSnap.judgesCanDelegatePolicy : undefined,
+    judgeStaff: judgeStaffForViewer,
+  };
+
+  const nowMs = Date.now();
+  const stableJson = JSON.stringify(stablePayload);
+  const etag = `W/"${createHash("sha256").update(stableJson).digest("hex").slice(0, 24)}"`;
+  const headers: Record<string, string> = {
+    "Cache-Control": "private, no-store",
+    ETag: etag,
+    "X-Server-Now": String(nowMs),
+    Vary: "Cookie",
+  };
+
+  if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+
+  return new Response(`{"serverNowMs":${nowMs},${stableJson.slice(1)}`, {
+    status: 200,
+    headers: {
+      ...headers,
+      "Content-Type": "application/json; charset=utf-8",
+    },
+  });
 }
 
 /** Lightweight presence heartbeat + optional internal judge handoff note update. */
@@ -77,18 +174,18 @@ export async function POST(
   context: { params: Promise<{ slug: string }> },
 ) {
   if (!isSameOriginPost(request)) {
-    return Response.json({ ok: false, error: "Cross-origin request rejected." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: false, error: "Cross-origin request rejected." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
   }
 
   const { slug } = await context.params;
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) {
-    return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: false, error: "Contest not found." }, { status: 404, headers: { "Cache-Control": "private, no-store" } });
   }
 
   const actor = await resolveIcpcJudgeActor(contest.id);
   if (!actor) {
-    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: false, error: "Unauthorized." }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
   }
 
   const body = (await request.json().catch(() => ({}))) as {
@@ -139,6 +236,12 @@ export async function POST(
         });
       return nextNotes;
     });
+    judgeNotesCache.delete(`${contest.id}:notes`);
+    publishIcpcJudgeEvent({
+      type: "submission",
+      contestId: contest.id,
+      submissionId: subId,
+    });
   }
 
   return Response.json(
@@ -147,6 +250,6 @@ export async function POST(
       submissionHandlers: getContestSubmissionHandlers(contest.id),
       ...(judgeNotes ? { judgeNotes } : {}),
     },
-    { headers: { "Cache-Control": "no-store" } },
+    { headers: { "Cache-Control": "private, no-store" } },
   );
 }

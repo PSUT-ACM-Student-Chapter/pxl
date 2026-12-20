@@ -1,9 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, asc, count, eq, ilike, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, ilike, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcContests, icpcStaff, kv, pushSubscriptions, users } from "@/db";
+import { db, icpcContests, icpcJudgeRequests, icpcStaff, kv, pushSubscriptions, users } from "@/db";
 import { isTestUser, requireUser } from "@/lib/auth";
 import {
   getIcpcBalloonPermissions,
@@ -14,6 +14,7 @@ import {
   UUID_RE,
 } from "@/lib/icpc";
 import { logIcpcAudit } from "@/lib/icpc-control-plane";
+import { closeIcpcJudgeStreams, publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import {
   approveJudgeRequest,
   computeInviteExpiryIso,
@@ -22,6 +23,7 @@ import {
   generateJudgeInviteCode,
   generateJudgeRoomCode,
   hashJudgeInvitePasscode,
+  isCompetingContestantInContest,
   isJudgeInviteActive,
   judgeInviteKvKey,
   parseJudgeInviteConfig,
@@ -34,6 +36,7 @@ import {
   type JudgeInviteExpiryPreset,
   type JudgeRequestItem,
 } from "@/lib/icpc-judge-invite";
+import { maskEmailForDelegator } from "@/lib/icpc-judge-invite-utils";
 import {
   applyRunnerInviteMutation,
   parseRunnerInviteConfig,
@@ -41,10 +44,10 @@ import {
   runnerInviteKvKey,
   type IcpcRunnerInviteConfig,
 } from "@/lib/icpc-runner-invite";
-import { getKv, setKv } from "@/lib/kv";
 import {
   ICPC_NOTIFICATION_EVENTS,
   ICPC_ROLE_META,
+  icpcRolePolicyKvKey,
   parseIcpcRolePolicy,
   type IcpcContestRolePolicy,
   type IcpcNotificationEvent,
@@ -65,15 +68,51 @@ const notificationEventSchema = z.enum([
   "contest_announcements",
 ]);
 
-function revalidateContestRolePaths(slug: string) {
-  invalidateIcpcCache();
+const STAFF_SEARCH_WINDOW_MS = 60_000;
+const STAFF_SEARCH_MAX_PER_MIN = 25;
+const globalForStaffSearchRl = globalThis as typeof globalThis & {
+  __pxlStaffSearchBuckets?: Map<string, { count: number; resetAt: number }>;
+};
+const staffSearchBuckets = (globalForStaffSearchRl.__pxlStaffSearchBuckets ??= new Map());
+
+function checkStaffSearchRateLimit(actorId: string): boolean {
+  const now = Date.now();
+  const cur = staffSearchBuckets.get(actorId);
+  if (!cur || cur.resetAt <= now) {
+    if (staffSearchBuckets.size >= 500) {
+      const oldest = staffSearchBuckets.keys().next().value;
+      if (oldest !== undefined) staffSearchBuckets.delete(oldest);
+    }
+    staffSearchBuckets.set(actorId, { count: 1, resetAt: now + STAFF_SEARCH_WINDOW_MS });
+    return true;
+  }
+  if (cur.count >= STAFF_SEARCH_MAX_PER_MIN) return false;
+  cur.count += 1;
+  return true;
+}
+
+function revalidateContestRolePaths(slug: string, opts?: { skipGlobalCache?: boolean }) {
+  if (!opts?.skipGlobalCache) {
+    invalidateIcpcCache();
+  }
   revalidatePath("/icpc");
+  revalidatePath("/judge");
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/admin`);
   revalidatePath(`/icpc/${slug}/judge`);
   revalidatePath(`/icpc/${slug}/join-judge`);
   revalidatePath(`/icpc/${slug}/balloons`);
   revalidatePath(`/icpc/${slug}/print-queue`);
+}
+
+async function resolveJudgeDelegationPerms(
+  user: Awaited<ReturnType<typeof requireUser>>,
+  contestId: string,
+): Promise<{ canManage: boolean; canDelegate: boolean }> {
+  const canManage = await hasIcpcPermission(user, "icpc.manage", contestId);
+  if (canManage) return { canManage: true, canDelegate: true };
+  const canDelegate = await hasIcpcPermission(user, "icpc.judge.delegate", contestId);
+  return { canManage: false, canDelegate };
 }
 
 export type StaffSearchCandidate = {
@@ -90,12 +129,18 @@ export async function searchUsersForIcpcStaffAction(
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+  const { canManage, canDelegate } = await resolveJudgeDelegationPerms(user, contest.id);
+  if (!canDelegate) {
     return { ok: false, error: "Permission denied." };
   }
 
+  if (!checkStaffSearchRateLimit(user.id)) {
+    return { ok: false, error: "Too many searches — please wait a moment." };
+  }
+
   const trimmed = query.trim();
-  if (trimmed.length < 2) return { ok: true, data: [] };
+  const minLen = canManage ? 2 : 3;
+  if (trimmed.length < minLen) return { ok: true, data: [] };
 
   const pattern = `%${trimmed.replace(/[%_\\]/g, "\\$&")}%`;
   const rows = await db
@@ -110,13 +155,27 @@ export async function searchUsersForIcpcStaffAction(
       and(
         eq(users.banned, false),
         isNull(users.testExpiresAt),
-        or(ilike(users.name, pattern), ilike(users.email, pattern), ilike(users.cfHandle, pattern)),
+        canManage
+          ? or(ilike(users.name, pattern), ilike(users.email, pattern), ilike(users.cfHandle, pattern))
+          : or(
+              ilike(users.name, pattern),
+              ilike(users.cfHandle, pattern),
+              sql`lower(${users.email}) = ${trimmed.toLowerCase()}`,
+            ),
       ),
     )
     .orderBy(asc(users.name))
     .limit(12);
 
-  return { ok: true, data: rows };
+  const exactLower = trimmed.toLowerCase();
+  const data = canManage
+    ? rows
+    : rows.map((r) => ({
+        ...r,
+        email: r.email.toLowerCase() === exactLower ? r.email : maskEmailForDelegator(r.email),
+      }));
+
+  return { ok: true, data };
 }
 
 export async function assignIcpcStaffRoleAction(
@@ -126,13 +185,18 @@ export async function assignIcpcStaffRoleAction(
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
-    return { ok: false, error: "Permission denied." };
+  if (contest.status === "archived") {
+    return { ok: false, error: "Cannot modify staff on an archived contest." };
   }
 
   const parsedRole = staffRoleSchema.safeParse(input.role);
   if (!parsedRole.success) return { ok: false, error: "Invalid ICPC role." };
   const role = parsedRole.data;
+
+  const { canManage, canDelegate } = await resolveJudgeDelegationPerms(user, contest.id);
+  if (!canManage && !(canDelegate && role === "judge")) {
+    return { ok: false, error: "Permission denied." };
+  }
 
   const targetRaw = String(input.userIdOrEmail ?? "").trim();
   if (!targetRaw) return { ok: false, error: "Select a member or enter an email address." };
@@ -142,11 +206,16 @@ export async function assignIcpcStaffRoleAction(
       id: users.id,
       name: users.name,
       email: users.email,
+      studentId: users.studentId,
       banned: users.banned,
       testExpiresAt: users.testExpiresAt,
     })
     .from(users)
-    .where(UUID_RE.test(targetRaw) ? eq(users.id, targetRaw) : ilike(users.email, targetRaw))
+    .where(
+      UUID_RE.test(targetRaw)
+        ? eq(users.id, targetRaw)
+        : sql`lower(${users.email}) = ${targetRaw.toLowerCase()}`,
+    )
     .limit(1);
 
   if (!targetUser) {
@@ -157,6 +226,21 @@ export async function assignIcpcStaffRoleAction(
   }
   if (targetUser.testExpiresAt !== null) {
     return { ok: false, error: "Cannot assign an ephemeral test account to contest staff." };
+  }
+
+  if (
+    !canManage &&
+    role === "judge" &&
+    (await isCompetingContestantInContest(contest.id, {
+      userId: targetUser.id,
+      email: targetUser.email,
+      studentId: targetUser.studentId,
+    }))
+  ) {
+    return {
+      ok: false,
+      error: `${targetUser.name || targetUser.email} is registered on a competing team in this contest and cannot be added as a judge.`,
+    };
   }
 
   await db
@@ -182,9 +266,10 @@ export async function assignIcpcStaffRoleAction(
     targetType: "staff",
     targetId: targetUser.id,
     summary: `Assigned ${targetUser.name || targetUser.email} as ${ICPC_ROLE_META[role].label}.`,
-    details: { userId: targetUser.id, email: targetUser.email, role },
+    details: { userId: targetUser.id, email: targetUser.email, role, delegated: !canManage },
   });
 
+  publishIcpcJudgeEvent({ type: "staff", contestId: contest.id });
   revalidateContestRolePaths(slug);
   return {
     ok: true,
@@ -193,7 +278,7 @@ export async function assignIcpcStaffRoleAction(
       userId: targetUser.id,
       role,
       name: targetUser.name,
-      email: targetUser.email,
+      email: canManage ? targetUser.email : maskEmailForDelegator(targetUser.email),
       pushDeviceCount: Number(pushRow?.n ?? 0),
     },
   };
@@ -206,9 +291,6 @@ export async function removeIcpcStaffRoleAction(
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
-    return { ok: false, error: "Permission denied." };
-  }
 
   const parsedRole = staffRoleSchema.safeParse(input.role);
   if (!parsedRole.success || !UUID_RE.test(input.userId)) {
@@ -216,13 +298,66 @@ export async function removeIcpcStaffRoleAction(
   }
   const role = parsedRole.data;
 
+  const { canManage, canDelegate } = await resolveJudgeDelegationPerms(user, contest.id);
+  if (!canManage && !(canDelegate && role === "judge")) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  if (!canManage) {
+    const [targetAdminRow] = await db
+      .select({ userId: icpcStaff.userId })
+      .from(icpcStaff)
+      .where(
+        and(
+          eq(icpcStaff.contestId, contest.id),
+          eq(icpcStaff.userId, input.userId),
+          eq(icpcStaff.role, "admin"),
+        ),
+      )
+      .limit(1);
+    if (targetAdminRow) {
+      return { ok: false, error: "Only Contest Admins can modify a Contest Admin's staff roles." };
+    }
+  }
+
+  let canRevokeDomjudge = canManage;
+  if (role === "judge") {
+    if (!canRevokeDomjudge) {
+      const policy = await policyForUser(user);
+      canRevokeDomjudge =
+        !isTestUser(user) && (policy.can("judge.access") || policy.can("policy.manage"));
+    }
+    if (!canRevokeDomjudge) {
+      const [activeDomjudgeGrant] = await db
+        .select({ id: icpcJudgeRequests.id })
+        .from(icpcJudgeRequests)
+        .where(
+          and(
+            eq(icpcJudgeRequests.contestId, contest.id),
+            eq(icpcJudgeRequests.userId, input.userId),
+            eq(icpcJudgeRequests.status, "approved"),
+            eq(icpcJudgeRequests.grantDomjudge, true),
+            gt(icpcJudgeRequests.expiresAt, new Date()),
+          ),
+        )
+        .limit(1);
+      if (activeDomjudgeGrant) {
+        return {
+          ok: false,
+          error:
+            "This judge holds an active DOMjudge grant — ask a Contest Admin or DOMjudge manager to remove them.",
+        };
+      }
+    }
+  }
+
   const [targetUser] = await db
     .select({ name: users.name, email: users.email })
     .from(users)
     .where(eq(users.id, input.userId))
     .limit(1);
 
-  await db
+  const deleted = await db
     .delete(icpcStaff)
     .where(
       and(
@@ -230,10 +365,18 @@ export async function removeIcpcStaffRoleAction(
         eq(icpcStaff.userId, input.userId),
         eq(icpcStaff.role, role),
       ),
-    );
+    )
+    .returning({ userId: icpcStaff.userId });
+
+  if (deleted.length === 0) {
+    return { ok: false, error: "Staff assignment not found." };
+  }
 
   if (role === "judge") {
-    await revokeUserContestDomjudgeGrants(contest.id, input.userId);
+    if (canRevokeDomjudge) {
+      await revokeUserContestDomjudgeGrants(contest.id, input.userId);
+    }
+    closeIcpcJudgeStreams(contest.id, (actorId) => actorId === input.userId);
   }
 
   await logIcpcAudit(db, {
@@ -244,9 +387,10 @@ export async function removeIcpcStaffRoleAction(
     targetType: "staff",
     targetId: input.userId,
     summary: `Removed ${ICPC_ROLE_META[role].label} role from ${targetUser?.name || targetUser?.email || input.userId}.`,
-    details: { userId: input.userId, role },
+    details: { userId: input.userId, role, delegated: !canManage },
   });
 
+  publishIcpcJudgeEvent({ type: "staff", contestId: contest.id });
   revalidateContestRolePaths(slug);
   return {
     ok: true,
@@ -279,6 +423,8 @@ export async function saveIcpcRolePolicyAction(
     details: saved,
   });
 
+  closeIcpcJudgeStreams(contest.id);
+  publishIcpcJudgeEvent({ type: "staff", contestId: contest.id });
   revalidateContestRolePaths(slug);
   return {
     ok: true,
@@ -469,7 +615,8 @@ export async function upsertJudgeInviteAction(
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+  const { canDelegate } = await resolveJudgeDelegationPerms(user, contest.id);
+  if (!canDelegate) {
     return { ok: false, error: "Permission denied." };
   }
 
@@ -484,100 +631,123 @@ export async function upsertJudgeInviteAction(
   const policy = await policyForUser(user);
   const canConfigureDomjudge = !isTestUser(user) && (policy.can("judge.access") || policy.can("policy.manage"));
 
-  const key = judgeInviteKvKey(contest.id);
-  const existing = parseJudgeInviteConfig(await getKv(key));
-  const nowMs = Date.now();
-
-  let passcodeHash: string | null = existing?.passcodeHash ?? null;
+  // Pre-hash passcode outside the transaction so scrypt never holds a Postgres connection/lock.
+  let preparedPasscodeHash: string | null | undefined;
   if (input.passcodeAction === "clear") {
-    passcodeHash = null;
+    preparedPasscodeHash = null;
   } else if (input.passcodeAction === "set") {
     const cleanPass = (input.passcode ?? "").trim();
     if (cleanPass.length < 4) {
       return { ok: false, error: "Passcode must be at least 4 characters." };
     }
-    passcodeHash = await hashJudgeInvitePasscode(cleanPass);
+    preparedPasscodeHash = await hashJudgeInvitePasscode(cleanPass);
   }
 
-  // Only admins with DOMjudge / policy access may enable `grantDomjudge` on an invite.
-  let grantDomjudge = existing?.grantDomjudge ?? false;
-  if (typeof input.grantDomjudge === "boolean") {
-    if (input.grantDomjudge && !canConfigureDomjudge) {
-      return {
-        ok: false,
-        error: "Only admins with DOMjudge (judge.access) or Policy Engine permissions can enable DOMjudge grants.",
-      };
+  const key = judgeInviteKvKey(contest.id);
+  const nowMs = Date.now();
+
+  const txResult = await db.transaction(async (tx) => {
+    // Serialize concurrent judge-invite updates per contest so rotate/enable cannot resurrect a disable.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(73421, hashtext(${contest.id}))`);
+
+    const [row] = await tx.select({ value: kv.value }).from(kv).where(eq(kv.key, key)).limit(1);
+    const existing = parseJudgeInviteConfig(row?.value ?? null);
+
+    const passcodeHash: string | null =
+      preparedPasscodeHash !== undefined ? preparedPasscodeHash : (existing?.passcodeHash ?? null);
+
+    // Only admins with DOMjudge / policy access may change `grantDomjudge` in either direction.
+    let grantDomjudge = existing?.grantDomjudge ?? false;
+    if (typeof input.grantDomjudge === "boolean" && input.grantDomjudge !== grantDomjudge) {
+      if (!canConfigureDomjudge) {
+        return {
+          ok: false as const,
+          error:
+            "Only admins with DOMjudge (judge.access) or Policy Engine permissions can change DOMjudge grant settings.",
+        };
+      }
+      grantDomjudge = input.grantDomjudge;
     }
-    grantDomjudge = input.grantDomjudge;
-  }
 
-  const existingExpired = Boolean(existing?.expiresAt && !isJudgeInviteActive({ enabled: true, expiresAt: existing.expiresAt }, nowMs));
-  const preset: JudgeInviteExpiryPreset | undefined =
-    input.expiryPreset ??
-    (input.action === "enable" && (!existing || existingExpired)
-      ? "2h"
-      : input.action === "rotate" && (!existing || existing.expiresAt !== null)
+    const existingExpired = Boolean(
+      existing?.expiresAt && !isJudgeInviteActive({ enabled: true, expiresAt: existing.expiresAt }, nowMs),
+    );
+    const preset: JudgeInviteExpiryPreset | undefined =
+      input.expiryPreset ??
+      (input.action === "enable" && (!existing || existingExpired)
         ? "2h"
-        : undefined);
-  const expiresAt =
-    preset !== undefined
-      ? computeInviteExpiryIso(preset, contest.endsAt.getTime(), nowMs)
-      : existing
-        ? existing.expiresAt
-        : computeInviteExpiryIso("2h", contest.endsAt.getTime(), nowMs);
+        : input.action === "rotate" && (!existing || existing.expiresAt !== null)
+          ? "2h"
+          : undefined);
+    const expiresAt =
+      preset !== undefined
+        ? computeInviteExpiryIso(preset, contest.endsAt.getTime(), nowMs)
+        : existing
+          ? existing.expiresAt
+          : computeInviteExpiryIso("2h", contest.endsAt.getTime(), nowMs);
 
-  const next: IcpcJudgeInviteConfig = {
-    code:
-      input.action === "rotate" || !existing?.code
-        ? generateJudgeInviteCode()
-        : existing.code,
-    roomCode:
-      input.action === "rotate" || !existing?.roomCode
-        ? generateJudgeRoomCode()
-        : existing.roomCode,
-    enabled: input.action === "disable" ? false : input.action === "update" ? Boolean(existing?.enabled) : true,
-    expiresAt,
-    passcodeHash,
-    allowJudgeApprovals: input.allowJudgeApprovals ?? existing?.allowJudgeApprovals ?? false,
-    allowExternalGuests: input.allowExternalGuests ?? existing?.allowExternalGuests ?? true,
-    allowLabPass: input.allowLabPass ?? existing?.allowLabPass ?? true,
-    grantDomjudge,
-    createdAt:
-      input.action === "rotate" || !existing?.createdAt ? new Date(nowMs).toISOString() : existing.createdAt,
-    createdBy: input.action === "rotate" || !existing?.createdBy ? user.id : existing.createdBy,
-  };
+    const next: IcpcJudgeInviteConfig = {
+      code:
+        input.action === "rotate" || !existing?.code
+          ? generateJudgeInviteCode()
+          : existing.code,
+      roomCode:
+        input.action === "rotate" || !existing?.roomCode
+          ? generateJudgeRoomCode()
+          : existing.roomCode,
+      enabled: input.action === "disable" ? false : input.action === "update" ? Boolean(existing?.enabled) : true,
+      expiresAt,
+      passcodeHash,
+      allowJudgeApprovals: input.allowJudgeApprovals ?? existing?.allowJudgeApprovals ?? false,
+      allowExternalGuests: input.allowExternalGuests ?? existing?.allowExternalGuests ?? true,
+      allowLabPass: input.allowLabPass ?? existing?.allowLabPass ?? true,
+      grantDomjudge,
+      createdAt:
+        input.action === "rotate" || !existing?.createdAt ? new Date(nowMs).toISOString() : existing.createdAt,
+      createdBy: input.action === "rotate" || !existing?.createdBy ? user.id : existing.createdBy,
+    };
 
-  await setKv(key, JSON.stringify(next));
+    const serialized = JSON.stringify(next);
+    await tx
+      .insert(kv)
+      .values({ key, value: serialized })
+      .onConflictDoUpdate({ target: kv.key, set: { value: serialized, updatedAt: new Date(nowMs) } });
 
-  await logIcpcAudit(db, {
-    contestId: contest.id,
-    actorUserId: user.id,
-    actorName: user.name || user.email,
-    action: "role_policy_update",
-    targetType: "contest",
-    targetId: contest.id,
-    summary:
-      input.action === "disable"
-        ? "Disabled Judge Onboarding invite link & room code."
-        : input.action === "rotate"
-          ? "Rotated Judge Onboarding invite link & room code."
-          : input.action === "enable"
-            ? "Enabled Judge Onboarding invite link & room code."
-            : "Updated Judge Onboarding invite settings.",
-    details: {
-      judgeInviteAction: input.action,
-      enabled: next.enabled,
-      hasPasscode: Boolean(next.passcodeHash),
-      allowJudgeApprovals: next.allowJudgeApprovals,
-      allowExternalGuests: next.allowExternalGuests,
-      allowLabPass: next.allowLabPass,
-      grantDomjudge: next.grantDomjudge,
-      expiresAt: next.expiresAt,
-    },
+    await logIcpcAudit(tx, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name || user.email,
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: contest.id,
+      summary:
+        input.action === "disable"
+          ? "Disabled Judge Onboarding invite link & room code."
+          : input.action === "rotate"
+            ? "Rotated Judge Onboarding invite link & room code."
+            : input.action === "enable"
+              ? "Enabled Judge Onboarding invite link & room code."
+              : "Updated Judge Onboarding invite settings.",
+      details: {
+        judgeInviteAction: input.action,
+        enabled: next.enabled,
+        hasPasscode: Boolean(next.passcodeHash),
+        allowJudgeApprovals: next.allowJudgeApprovals,
+        allowExternalGuests: next.allowExternalGuests,
+        allowLabPass: next.allowLabPass,
+        grantDomjudge: next.grantDomjudge,
+        expiresAt: next.expiresAt,
+      },
+    });
+
+    return { ok: true as const, next };
   });
 
-  revalidateContestRolePaths(contest.slug);
-  const view = toJudgeInviteAdminView(next)!;
+  if (!txResult.ok) return txResult;
+
+  publishIcpcJudgeEvent({ type: "staff", contestId: contest.id });
+  revalidateContestRolePaths(contest.slug, { skipGlobalCache: true });
+  const view = toJudgeInviteAdminView(txResult.next)!;
   return {
     ok: true,
     message:
@@ -599,7 +769,8 @@ export async function decideJudgeRequestAction(
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+  const { canDelegate } = await resolveJudgeDelegationPerms(user, contest.id);
+  if (!canDelegate) {
     return { ok: false, error: "Permission denied." };
   }
   if (!UUID_RE.test(input.requestId)) {
@@ -613,7 +784,7 @@ export async function decideJudgeRequestAction(
       approver: { id: user.id, name: user.name || user.email },
     });
     if (!res.ok) return res;
-    revalidateContestRolePaths(contest.slug);
+    revalidateContestRolePaths(contest.slug, { skipGlobalCache: true });
     return { ok: true, message: "Judge request denied.", data: {} };
   }
 
@@ -632,7 +803,7 @@ export async function decideJudgeRequestAction(
   });
   if (!res.ok) return res;
 
-  revalidateContestRolePaths(contest.slug);
+  revalidateContestRolePaths(contest.slug, { skipGlobalCache: res.request.mode === "lab_pass" });
   return {
     ok: true,
     message:
@@ -650,20 +821,26 @@ export async function revokeJudgePassAction(
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+  const { canDelegate } = await resolveJudgeDelegationPerms(user, contest.id);
+  if (!canDelegate) {
     return { ok: false, error: "Permission denied." };
   }
   if (!UUID_RE.test(input.requestId)) {
     return { ok: false, error: "Invalid pass ID." };
   }
 
+  const policy = await policyForUser(user);
+  const allowDomjudgeRevoke =
+    !isTestUser(user) && (policy.can("judge.access") || policy.can("policy.manage"));
+
   const res = await revokeJudgeRequestGrant({
     contest: { id: contest.id, slug: contest.slug },
     requestId: input.requestId,
     actor: { id: user.id, name: user.name || user.email },
+    allowDomjudgeRevoke,
   });
   if (!res.ok) return res;
-  revalidateContestRolePaths(contest.slug);
+  revalidateContestRolePaths(contest.slug, { skipGlobalCache: res.mode === "lab_pass" });
   return {
     ok: true,
     message:
@@ -677,7 +854,8 @@ export async function revokeAllLabJudgePassesAction(slug: string): Promise<Actio
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+  const { canDelegate } = await resolveJudgeDelegationPerms(user, contest.id);
+  if (!canDelegate) {
     return { ok: false, error: "Permission denied." };
   }
 
@@ -685,11 +863,73 @@ export async function revokeAllLabJudgePassesAction(slug: string): Promise<Actio
     contest: { id: contest.id, slug: contest.slug },
     actor: { id: user.id, name: user.name || user.email },
   });
-  revalidateContestRolePaths(contest.slug);
+  revalidateContestRolePaths(contest.slug, { skipGlobalCache: true });
   return {
     ok: true,
     message: n > 0 ? `Revoked ${n} active Lab PC Judge Pass${n === 1 ? "" : "es"}.` : "No active Lab PC passes to revoke.",
     data: { count: n },
+  };
+}
+
+export async function toggleJudgeDelegationPolicyAction(
+  slug: string,
+  allowJudgesToDelegate: boolean,
+): Promise<ActionResult<{ judgesCanDelegate: boolean }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Only Contest Admins can change Policy Engine delegation settings." };
+  }
+
+  const key = icpcRolePolicyKvKey(contest.id);
+  const now = new Date();
+  const updated = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(73422, hashtext(${contest.id}))`);
+    const [row] = await tx.select({ value: kv.value }).from(kv).where(eq(kv.key, key)).limit(1);
+    const current = parseIcpcRolePolicy(row?.value ?? null);
+    const nextJudgeCaps = allowJudgesToDelegate
+      ? [...new Set([...current.roleCapabilities.judge, "icpc.judge.delegate" as const])]
+      : current.roleCapabilities.judge.filter((c) => c !== "icpc.judge.delegate");
+    const clean = parseIcpcRolePolicy(
+      JSON.stringify({
+        ...current,
+        roleCapabilities: {
+          ...current.roleCapabilities,
+          judge: nextJudgeCaps,
+        },
+      }),
+    );
+    const serialized = JSON.stringify(clean);
+    await tx
+      .insert(kv)
+      .values({ key, value: serialized, updatedAt: now })
+      .onConflictDoUpdate({ target: kv.key, set: { value: serialized, updatedAt: now } });
+
+    await logIcpcAudit(tx, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name || user.email,
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: allowJudgesToDelegate
+        ? "Enabled Policy Engine judge delegation (icpc.judge.delegate) for contest Judges."
+        : "Disabled Policy Engine judge delegation (icpc.judge.delegate) for contest Judges.",
+      details: { allowJudgesToDelegate, judgeCapabilities: clean.roleCapabilities.judge },
+    });
+
+    return clean;
+  });
+
+  publishIcpcJudgeEvent({ type: "staff", contestId: contest.id });
+  revalidateContestRolePaths(contest.slug);
+  return {
+    ok: true,
+    message: allowJudgesToDelegate
+      ? "Contest Judges can now share judge invites and add/approve other judges."
+      : "Judge delegation restricted back to Contest Admins and Policy Engine roles with icpc.judge.delegate.",
+    data: { judgesCanDelegate: updated.roleCapabilities.judge.includes("icpc.judge.delegate") },
   };
 }
 
@@ -786,6 +1026,7 @@ export async function copyJudgesFromContestAction(
         skippedContestants,
       },
     });
+    publishIcpcJudgeEvent({ type: "staff", contestId: contest.id });
   }
 
   revalidateContestRolePaths(contest.slug);

@@ -8,7 +8,12 @@ export type IcpcRoleId = IcpcStaffRole | "contestant";
 
 export type IcpcPolicyCapability = Extract<
   ArenaCapability,
-  "icpc.manage" | "icpc.problems.edit" | "icpc.judge" | "icpc.balloons.run" | "icpc.balloons.manage"
+  | "icpc.manage"
+  | "icpc.problems.edit"
+  | "icpc.judge"
+  | "icpc.judge.delegate"
+  | "icpc.balloons.run"
+  | "icpc.balloons.manage"
 >;
 
 export const ICPC_POLICY_CAPABILITIES: readonly {
@@ -34,6 +39,12 @@ export const ICPC_POLICY_CAPABILITIES: readonly {
     label: "Judge Console",
     shortLabel: "Judge Console",
     description: "Inspect submissions, issue manual verdicts, and answer/broadcast clarifications",
+  },
+  {
+    key: "icpc.judge.delegate",
+    label: "Delegate & Share Judges",
+    shortLabel: "Delegate Judges",
+    description: "Share judge invites/room codes, approve/revoke judge passes, and add/remove contest judges",
   },
   {
     key: "icpc.balloons.run",

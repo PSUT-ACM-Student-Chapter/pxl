@@ -6,6 +6,8 @@ import { getDomjudgeClient } from "@/lib/icpc-client";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { invalidateJudgeConsoleCache } from "@/lib/icpc-judge";
+import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewClarification } from "@/lib/icpc-staff-notify";
@@ -205,6 +207,13 @@ export async function POST(
       from_team_id: actor.isStaff ? null : actor.domjudgeTeamId,
     });
     // `dj.createClarification` already soft-expires `clarifications` without wiping submissions/scoreboard caches.
+    invalidateJudgeConsoleCache(contest.id);
+    publishIcpcJudgeEvent({
+      type: "clarification",
+      contestId: contest.id,
+      problemLetter: probLetter,
+      teamName: actor.teamName ?? (actor.domjudgeTeamId ? `Team ${actor.domjudgeTeamId}` : null),
+    });
     if (!actor.isStaff) {
       void notifyIcpcJudgesNewClarification({
         contestId: contest.id,
