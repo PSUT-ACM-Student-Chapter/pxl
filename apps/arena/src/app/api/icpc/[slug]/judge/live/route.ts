@@ -50,9 +50,11 @@ export async function GET(
       contest: {
         status: contest.status,
         isFrozen: contest.isFrozen,
+        judgingMode: contest.judgingMode,
         startsAt: contest.startsAt.toISOString(),
         endsAt: contest.endsAt.toISOString(),
       },
+      problems: data.problems,
       threads: data.threads,
       submissions: data.submissions,
       submissionHandlers: getContestSubmissionHandlers(contest.id),

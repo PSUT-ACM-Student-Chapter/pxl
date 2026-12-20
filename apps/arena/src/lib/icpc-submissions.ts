@@ -20,6 +20,7 @@ import {
 } from "./icpc-client";
 import type { IcpcApiActor } from "./icpc-ide-auth";
 import type { ExtractedTestcasePreview } from "./icpc-package";
+import { resolveProblemJudgingMode } from "./icpc-rules";
 import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import {
   canViewerOpenOwnSubmissionDetails,
@@ -374,7 +375,7 @@ export async function loadIcpcSubmissionDetail(
         submissionId: cleanSubId,
         contestSlug: contest.slug,
         contestTitle: contest.title,
-        judgingMode: contest.judgingMode,
+        judgingMode: resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode),
         problem: {
           id: prob?.id ?? null,
           letter: prob?.letter ?? "?",

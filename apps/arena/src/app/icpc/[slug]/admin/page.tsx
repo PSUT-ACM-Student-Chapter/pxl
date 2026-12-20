@@ -444,6 +444,7 @@ export default async function IcpcAdminStudioPage({
         balloonLabel: p.balloonLabel,
         timeLimitMs: p.timeLimitMs,
         memoryLimitMb: p.memoryLimitMb,
+        judgingMode: p.judgingMode ?? null,
         statementVersion: p.statementVersion,
         hasStatementPdf: Boolean(p.statementPath),
         samples: p.samples,

@@ -6,7 +6,11 @@ import { hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
-import { computeContestScoreboard } from "@/lib/icpc-rules";
+import {
+  computeContestScoreboard,
+  resolveProblemJudgingMode,
+  summarizeContestJudgingModes,
+} from "@/lib/icpc-rules";
 import { getKv, setKv } from "@/lib/kv";
 import {
   canAccessIcpcExport,
@@ -119,6 +123,7 @@ export async function loadIcpcExportBundle(
         letter: icpcProblems.letter,
         title: icpcProblems.title,
         domjudgeProblemId: icpcProblems.domjudgeProblemId,
+        judgingMode: icpcProblems.judgingMode,
       })
       .from(icpcProblems)
       .where(eq(icpcProblems.contestId, contest.id))
@@ -152,6 +157,11 @@ export async function loadIcpcExportBundle(
   const problemLetterByDjId = new Map(
     problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p.letter]),
   );
+  const problemModeByDjId = new Map(
+    problems
+      .filter((p) => p.domjudgeProblemId)
+      .map((p) => [p.domjudgeProblemId!, resolveProblemJudgingMode(contest.judgingMode, p.judgingMode)]),
+  );
 
   const durationMin = Math.max(
     1,
@@ -164,30 +174,38 @@ export async function loadIcpcExportBundle(
   const dj = getDomjudgeClient();
   if (dj && contest.domjudgeContestId) {
     try {
-      // Honor Arena's judging mode (`auto_manual` uses published judge reviews; `auto` uses DOMjudge judgements)
+      // Honor Arena's per-problem judging mode (`auto_manual` uses published judge reviews; `auto` uses DOMjudge judgements)
+      const modeSummary = summarizeContestJudgingModes(contest.judgingMode, problems);
+      const manualVerdicts = new Map<string, string>();
+      const autoVerdicts = new Map<string, string>();
+      const [djSubs] = await Promise.all([
+        dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
+        modeSummary.hasManual
+          ? db
+              .select({
+                domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+                verdict: icpcSubmissionReviews.verdict,
+              })
+              .from(icpcSubmissionReviews)
+              .where(eq(icpcSubmissionReviews.contestId, contest.id))
+              .then((rows) => {
+                for (const r of rows) manualVerdicts.set(r.domjudgeSubmissionId, r.verdict);
+              })
+          : Promise.resolve(),
+        modeSummary.hasAuto
+          ? dj.listJudgementsCached(contest.domjudgeContestId, 10_000).then((djJudgements) => {
+              const latest = latestJudgementsBySubmission(djJudgements);
+              for (const [subId, j] of latest) autoVerdicts.set(subId, j.verdict);
+            })
+          : Promise.resolve(),
+      ]);
+
       const verdicts = new Map<string, string>();
-      const [djSubs] =
-        contest.judgingMode === "auto_manual"
-          ? await Promise.all([
-              dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
-              db
-                .select({
-                  domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
-                  verdict: icpcSubmissionReviews.verdict,
-                })
-                .from(icpcSubmissionReviews)
-                .where(eq(icpcSubmissionReviews.contestId, contest.id))
-                .then((rows) => {
-                  for (const r of rows) verdicts.set(r.domjudgeSubmissionId, r.verdict);
-                }),
-            ])
-          : await Promise.all([
-              dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
-              dj.listJudgementsCached(contest.domjudgeContestId, 10_000).then((djJudgements) => {
-                const latest = latestJudgementsBySubmission(djJudgements);
-                for (const [subId, j] of latest) verdicts.set(subId, j.verdict);
-              }),
-            ]);
+      for (const sub of djSubs) {
+        const mode = problemModeByDjId.get(sub.problem_id) ?? contest.judgingMode;
+        const v = mode === "auto_manual" ? manualVerdicts.get(sub.id) : autoVerdicts.get(sub.id);
+        if (v) verdicts.set(sub.id, v);
+      }
 
       submissions = djSubs
         .map((sub) => {

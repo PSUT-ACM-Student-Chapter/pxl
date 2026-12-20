@@ -164,6 +164,7 @@ type HubProblem = {
   balloonLabel: string;
   timeLimitMs: number;
   memoryLimitMb: number;
+  judgingMode?: "auto" | "auto_manual";
   sampleCount: number;
   samples?: HubSample[];
   hasStatementPdf: boolean;
@@ -791,6 +792,7 @@ export function ContestHubClient({
             id: string;
             letter: string;
             title?: string;
+            judgingMode?: "auto" | "auto_manual";
             balloonColor?: string;
             balloonLabel?: string;
             timeLimitMs?: number;
@@ -851,6 +853,7 @@ export function ContestHubClient({
                 id: p.id,
                 letter: p.letter,
                 title: p.title ?? `Problem ${p.letter}`,
+                ...(p.judgingMode ? { judgingMode: p.judgingMode } : {}),
                 balloonColor: p.balloonColor ?? "#3B82F6",
                 balloonLabel: p.balloonLabel ?? "Blue",
                 timeLimitMs: p.timeLimitMs ?? 2000,
@@ -869,6 +872,7 @@ export function ContestHubClient({
                 (x, i) =>
                   x.id === nextProblems[i].id &&
                   x.title === nextProblems[i].title &&
+                  x.judgingMode === nextProblems[i].judgingMode &&
                   x.sampleCount === nextProblems[i].sampleCount &&
                   (x.samples?.length ?? 0) === (nextProblems[i].samples?.length ?? 0) &&
                   x.hasStatementPdf === nextProblems[i].hasStatementPdf &&
@@ -2465,6 +2469,14 @@ export function ContestHubClient({
                               {status === "ATTEMPTED" && (
                                 <span className="border border-rose-500/70 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:text-rose-200">
                                   ✕ ATTEMPTED
+                                </span>
+                              )}
+                              {p.judgingMode === "auto_manual" && (
+                                <span
+                                  title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                  className="border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                                >
+                                  MANUAL REVIEW
                                 </span>
                               )}
                               {bStatus && (

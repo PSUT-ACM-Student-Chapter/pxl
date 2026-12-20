@@ -18,7 +18,12 @@ import {
   type ProblemBalloonStatus,
   type ProblemSolveStats,
 } from "@/lib/icpc-hub-problems";
-import { resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import {
+  hasAnyManualJudgingProblem,
+  resolveEffectiveVerdict,
+  resolveProblemJudgingMode,
+  type IcpcManualVerdict,
+} from "@/lib/icpc-rules";
 import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
@@ -137,12 +142,13 @@ export async function GET(
   let degraded = false;
 
   const dj = getDomjudgeClient();
+  const hasManualProblems = hasAnyManualJudgingProblem(contest.judgingMode, problems);
   if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
     try {
       const [allSubs, allJudgements, manualBySub] = await Promise.all([
         dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
         dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
-        contest.judgingMode === "auto_manual"
+        hasManualProblems
           ? getCachedContestReviewsBySub(contest.id)
           : Promise.resolve(new Map<string, IcpcManualVerdict>()),
       ]);
@@ -156,8 +162,9 @@ export async function GET(
         const pid = p?.id ?? s.problem_id;
         const prev = problemVerdicts[pid];
         if (prev === "AC") continue;
+        const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
         const v = resolveEffectiveVerdict(
-          contest.judgingMode,
+          pMode,
           latestJudgementBySub.get(s.id)?.verdict,
           manualBySub.get(s.id),
         );
@@ -175,7 +182,8 @@ export async function GET(
         .map((s) => {
           const p = probByDjId.get(s.problem_id);
           const j = latestJudgementBySub.get(s.id);
-          const verdict = resolveEffectiveVerdict(contest.judgingMode, j?.verdict, manualBySub.get(s.id));
+          const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
+          const verdict = resolveEffectiveVerdict(pMode, j?.verdict, manualBySub.get(s.id));
           return {
             id: s.id,
             problemId: p?.id ?? s.problem_id,
@@ -247,6 +255,7 @@ export async function GET(
         id: p.id,
         letter: p.letter,
         title: p.title,
+        judgingMode: resolveProblemJudgingMode(contest.judgingMode, p.judgingMode),
         balloonColor: p.balloonColor,
         balloonLabel: p.balloonLabel,
         timeLimitMs: p.timeLimitMs,

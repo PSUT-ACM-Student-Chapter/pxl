@@ -638,6 +638,13 @@
       "when": 1799001600000,
       "tag": "0090_icpc_hot_path_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1799088000000,
+      "tag": "0091_icpc_problem_judging_mode",
+      "breakpoints": true
     }
   ]
 }

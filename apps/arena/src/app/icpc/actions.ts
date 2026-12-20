@@ -1174,6 +1174,10 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
       }
     }
 
+    const rawJudgingMode = formData.get("judgingMode");
+    const nextJudgingMode =
+      rawJudgingMode === "auto" || rawJudgingMode === "auto_manual" ? rawJudgingMode : problem.judgingMode;
+
     await db
       .update(icpcProblems)
       .set({
@@ -1183,6 +1187,7 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
         balloonLabel,
         timeLimitMs,
         memoryLimitMb,
+        judgingMode: nextJudgingMode,
         samples: nextSamples,
         statementVersion: nextStatementVersion,
         statementPath: nextStatementPath,
@@ -1190,13 +1195,128 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
       })
       .where(eq(icpcProblems.id, problem.id));
 
+    invalidateIcpcCache();
+    invalidateContestScoreboardCache(contest.id);
     revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}`);
     revalidatePath(`/icpc/${slug}/balloons`);
     return { ok: true, message: `Updated Problem ${problem.letter}.` };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Failed to apply problem tweaks." };
   }
+}
+
+export async function setIcpcProblemJudgingModeAction(
+  slug: string,
+  problemId: string,
+  judgingMode: "auto" | "auto_manual",
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const [canEditProblems, canManage] = await Promise.all([
+    hasIcpcPermission(user, "icpc.problems.edit", contest.id),
+    hasIcpcPermission(user, "icpc.manage", contest.id),
+  ]);
+  if (!canEditProblems && !canManage) {
+    return { ok: false, error: "You need icpc.problems.edit or icpc.manage permission." };
+  }
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+  if (judgingMode !== "auto" && judgingMode !== "auto_manual") {
+    return { ok: false, error: "Invalid judging mode." };
+  }
+
+  const [problem] = await db
+    .select({ id: icpcProblems.id, letter: icpcProblems.letter, judgingMode: icpcProblems.judgingMode })
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found." };
+
+  const actorName = user.name?.trim() || user.email || "Admin";
+  await db.transaction(async (tx) => {
+    await tx
+      .update(icpcProblems)
+      .set({ judgingMode, updatedAt: new Date() })
+      .where(eq(icpcProblems.id, problem.id));
+    await logIcpcAudit(tx, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName,
+      action: "contest_status",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: `Problem ${problem.letter} judging mode set to ${judgingMode === "auto_manual" ? "Manual Review" : "Autojudge"}.`,
+      details: { problemId: problem.id, letter: problem.letter, judgingMode },
+    });
+  });
+
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/judge`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/balloons`);
+  return {
+    ok: true,
+    message: `Problem ${problem.letter} set to ${judgingMode === "auto_manual" ? "Manual Review" : "Autojudge"}.`,
+  };
+}
+
+export async function setAllIcpcProblemsJudgingModeAction(
+  slug: string,
+  judgingMode: "auto" | "auto_manual",
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const [canEditProblems, canManage] = await Promise.all([
+    hasIcpcPermission(user, "icpc.problems.edit", contest.id),
+    hasIcpcPermission(user, "icpc.manage", contest.id),
+  ]);
+  if (!canEditProblems && !canManage) {
+    return { ok: false, error: "You need icpc.problems.edit or icpc.manage permission." };
+  }
+  if (judgingMode !== "auto" && judgingMode !== "auto_manual") {
+    return { ok: false, error: "Invalid judging mode." };
+  }
+
+  const actorName = user.name?.trim() || user.email || "Admin";
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(icpcContests)
+      .set({ judgingMode, updatedAt: now })
+      .where(eq(icpcContests.id, contest.id));
+    await tx
+      .update(icpcProblems)
+      .set({ judgingMode: null, updatedAt: now })
+      .where(eq(icpcProblems.contestId, contest.id));
+    await logIcpcAudit(tx, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName,
+      action: "contest_status",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: `All problems set to ${judgingMode === "auto_manual" ? "Manual Review" : "Autojudge"} (contest default updated).`,
+      details: { judgingMode, appliedToAllProblems: true },
+    });
+  });
+
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/judge`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/balloons`);
+  return {
+    ok: true,
+    message: `All problems set to ${judgingMode === "auto_manual" ? "Manual Review" : "Autojudge"}.`,
+  };
 }
 
 export async function previewTimeLimitImpactAction(

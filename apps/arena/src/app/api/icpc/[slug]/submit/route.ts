@@ -6,7 +6,7 @@ import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission
 import { getCachedContestReviewsBySub, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
-import { resolveEffectiveVerdict } from "@/lib/icpc-rules";
+import { resolveEffectiveVerdict, resolveProblemJudgingMode } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewSubmissionReview } from "@/lib/icpc-staff-notify";
 import { getIcpcSubmitDedupGuard, hashSubmissionPayload } from "@/lib/icpc-submit-dedup";
 import { extractBearerToken } from "@/lib/ide-contest";
@@ -188,6 +188,8 @@ export async function POST(
       return reply({ ok: false, error: "Judge backend is not connected." }, 503);
     }
 
+    const problemJudgingMode = resolveProblemJudgingMode(contest.judgingMode, problem.judgingMode);
+
     if (contest.blockPostAcSubmissions && !actor.isStaff && !upsolvingActive) {
       try {
         const allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
@@ -197,7 +199,7 @@ export async function POST(
           .map((s) => s.id);
         let alreadyAc = false;
         if (teamProbSubIds.length > 0) {
-          if (contest.judgingMode === "auto_manual") {
+          if (problemJudgingMode === "auto_manual") {
             const reviewsBySub = await getCachedContestReviewsBySub(contest.id);
             alreadyAc = teamProbSubIds.some((subId) => reviewsBySub.get(subId) === "AC");
           } else {
@@ -240,7 +242,7 @@ export async function POST(
     // `dj.submitSolution` already soft-expires `submissions` with a 1.5s burst floor without
     // breaking singleflight coalescing or nuking judgements/clarifications/scoreboard caches.
 
-    if (contest.judgingMode === "auto_manual") {
+    if (problemJudgingMode === "auto_manual") {
       void notifyIcpcJudgesNewSubmissionReview({
         contestId: contest.id,
         slug: contest.slug,

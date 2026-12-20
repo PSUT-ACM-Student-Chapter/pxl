@@ -21,7 +21,12 @@ import {
 } from "@/lib/icpc-client";
 import { getCachedContestReviewsBySub } from "@/lib/icpc-control-plane";
 import { getActiveIcpcJudgeSeat } from "@/lib/icpc-judge-invite";
-import { resolveEffectiveVerdict, type IcpcManualVerdict } from "@/lib/icpc-rules";
+import {
+  hasAnyManualJudgingProblem,
+  resolveEffectiveVerdict,
+  resolveProblemJudgingMode,
+  type IcpcManualVerdict,
+} from "@/lib/icpc-rules";
 import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 
@@ -85,7 +90,7 @@ type ContestSlice = Pick<
 async function loadContestAnalytics(contest: ContestSlice): Promise<AnalyticsApiPayload> {
   const nowMs = Date.now();
 
-  const [problemRows, teamRows, reviewBySubId] = await Promise.all([
+  const [problemRows, teamRows] = await Promise.all([
     getIcpcContestProblemsCached(contest.id),
     db
       .select({
@@ -100,10 +105,10 @@ async function loadContestAnalytics(contest: ContestSlice): Promise<AnalyticsApi
       .from(icpcTeams)
       .where(eq(icpcTeams.contestId, contest.id))
       .orderBy(asc(icpcTeams.name)),
-    contest.judgingMode === "auto_manual"
-      ? getCachedContestReviewsBySub(contest.id)
-      : Promise.resolve(new Map<string, IcpcManualVerdict>()),
   ]);
+  const reviewBySubId = hasAnyManualJudgingProblem(contest.judgingMode, problemRows)
+    ? await getCachedContestReviewsBySub(contest.id)
+    : new Map<string, IcpcManualVerdict>();
 
   const teamByDjId = new Map(
     teamRows
@@ -196,7 +201,8 @@ async function loadContestAnalytics(contest: ContestSlice): Promise<AnalyticsApi
 
         const autoVerdict = j?.verdict ?? "PENDING";
         const manualVerdict = reviewBySubId.get(s.id) ?? null;
-        const verdict = resolveEffectiveVerdict(contest.judgingMode, autoVerdict, manualVerdict);
+        const probMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
+        const verdict = resolveEffectiveVerdict(probMode, autoVerdict, manualVerdict);
 
         allEvents.push({
           subMs: subMs ?? 0,

@@ -2540,6 +2540,8 @@ export const icpcProblems = pgTable(
     balloonLabel: text("balloon_label").notNull().default("Blue"),
     timeLimitMs: integer("time_limit_ms").notNull().default(2000),
     memoryLimitMb: integer("memory_limit_mb").notNull().default(256),
+    // Optional per-problem override; null inherits icpcContests.judgingMode.
+    judgingMode: text("judging_mode", { enum: ["auto", "auto_manual"] }),
     statementVersion: integer("statement_version").notNull().default(1),
     samples: jsonb("samples").$type<IcpcProblemSample[]>().notNull().default([]),
     statementPath: text("statement_path"),
