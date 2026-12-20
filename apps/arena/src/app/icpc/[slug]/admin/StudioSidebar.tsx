@@ -176,6 +176,7 @@ export function StudioSidebar({
     badge?: string;
     highlight?: boolean;
   }> = [
+    { href: `/icpc/${encodedSlug}`, label: "Contest Hub" },
     { href: `/c/${encodeURIComponent(shortCode)}`, label: `Lab Login (/c/${shortCode})`, external: true },
     {
       href: `/icpc/${encodedSlug}/judge`,
@@ -197,6 +198,7 @@ export function StudioSidebar({
     },
     { href: `/icpc/${encodedSlug}/print`, label: "Print Packets", external: true },
     { href: `/icpc/${encodedSlug}/seat-map`, label: "Lab Seat Map" },
+    { href: `/icpc/${encodedSlug}/resolver`, label: "Ceremony Resolver" },
     ...(contestModeSessionId
       ? [{ href: `/contest-mode/${contestModeSessionId}`, label: "Contest Mode Report", external: true }]
       : []),
@@ -239,6 +241,8 @@ export function StudioSidebar({
           })}
           <button
             type="button"
+            aria-expanded={mobileLinksOpen}
+            aria-controls="studio-mobile-stations"
             onClick={() => setMobileLinksOpen((v) => !v)}
             className="ml-auto border border-line/40 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink/80 hover:border-line hover:text-ink"
           >
@@ -247,7 +251,10 @@ export function StudioSidebar({
         </nav>
 
         {mobileLinksOpen && (
-          <div className="grid grid-cols-2 gap-1.5 border-2 border-line/50 bg-panel p-2.5 sm:grid-cols-3">
+          <div
+            id="studio-mobile-stations"
+            className="grid grid-cols-2 gap-1.5 border-2 border-line/50 bg-panel p-2.5 sm:grid-cols-3"
+          >
             {quickLinks.map((link) =>
               link.external ? (
                 <a
@@ -287,11 +294,11 @@ export function StudioSidebar({
 
       {/* Desktop Sticky Left Sidebar */}
       <aside aria-label="Contest studio navigation" className="hidden lg:block w-60 xl:w-64 shrink-0">
-        <div className="sticky top-4 space-y-4">
+        <div className="sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto space-y-4 pr-0.5">
           {/* Primary Sections */}
           <nav className="border-2 border-line bg-panel p-3 shadow-pixel-sm space-y-4">
             <div className="space-y-1">
-              <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/55">
+              <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/75">
                 Contest Day
               </p>
               {contestDayItems.map((item) => {
@@ -325,7 +332,7 @@ export function StudioSidebar({
             </div>
 
             <div className="border-t border-line/20 pt-3 space-y-1">
-              <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/55">
+              <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/75">
                 Contest Setup
               </p>
               {setupItems.map((item) => {
@@ -411,7 +418,7 @@ export function StudioSidebar({
 
           {/* Compact Live Stations & External Tools */}
           <div className="border-2 border-line/50 bg-panel/80 p-3 space-y-1.5">
-            <p className="px-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/55">
+            <p className="px-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/75">
               Stations &amp; Tools
             </p>
             <div className="space-y-1">

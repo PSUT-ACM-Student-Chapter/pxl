@@ -11,10 +11,10 @@ import {
   type FlowStep,
   type FlowStepStatus,
   type FlowStepTarget,
+  type StudioFlowInput,
 } from "@/lib/icpc-studio-flow";
 import { runAllModelSolutionsAction } from "../../../actions";
-import { useStudioFlowPrefs } from "../StudioFlowAssistant";
-import type { DomjudgeHealthSnapshot } from "../domjudge-health";
+import { useStudioFlowPrefs } from "../use-studio-flow-prefs";
 
 type FlowViewMode = "runbook" | "wizard";
 
@@ -136,6 +136,7 @@ export function ContestFlowPageClient({
   domjudge,
   serverNowMs,
   prodDeployPaused,
+  canPauseProdDeploys,
 }: {
   contest: {
     id: string;
@@ -177,9 +178,10 @@ export function ContestFlowPageClient({
     lastSeenAt: string | null;
   }>;
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
-  domjudge: DomjudgeHealthSnapshot;
+  domjudge: StudioFlowInput["domjudge"];
   serverNowMs: number;
   prodDeployPaused: boolean;
+  canPauseProdDeploys: boolean;
 }) {
   const router = useRouter();
   const { manualChecks, toggleManualCheck } = useStudioFlowPrefs(contest.id);
@@ -375,12 +377,6 @@ export function ContestFlowPageClient({
           >
             {refreshing ? "REFRESHING…" : "↻ REFRESH"}
           </button>
-          <Link
-            href={studioHref}
-            className="inline-flex items-center border-2 border-line bg-acm px-3.5 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
-          >
-            OPEN STUDIO →
-          </Link>
         </div>
       </header>
 
@@ -411,15 +407,25 @@ export function ContestFlowPageClient({
       {!prodDeployPaused && (contest.status === "scheduled" || contest.status === "running") && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-amber-600/80 bg-amber-500/15 px-4 py-3 font-mono text-xs text-amber-950 dark:text-amber-100">
           <span>
-            <strong>⚠ Daily 15:00 Amman auto-deploys are still enabled.</strong> Pause them in Studio →{" "}
-            <strong>System &amp; Ops</strong> before contest kickoff to avoid mid-contest restarts.
+            <strong>⚠ Daily 15:00 Amman auto-deploys are still enabled.</strong>{" "}
+            {canPauseProdDeploys ? (
+              <>
+                Pause them in Studio → <strong>System &amp; Ops</strong> before contest kickoff to avoid mid-contest restarts.
+              </>
+            ) : (
+              <>
+                Ask a site admin to pause auto-deploys before kickoff to avoid mid-contest restarts.
+              </>
+            )}
           </span>
-          <Link
-            href={studioHref}
-            className="shrink-0 border border-amber-700 bg-surface px-2.5 py-1 font-bold uppercase text-ink hover:border-line"
-          >
-            Open Studio →
-          </Link>
+          {canPauseProdDeploys && (
+            <Link
+              href={studioHref}
+              className="shrink-0 border border-amber-700 bg-surface px-2.5 py-1 font-bold uppercase text-ink hover:border-line"
+            >
+              Open Studio →
+            </Link>
+          )}
         </div>
       )}
 
@@ -620,9 +626,11 @@ export function ContestFlowPageClient({
         <div className="flex flex-wrap items-center gap-2">
           <div role="tablist" aria-label="Flow view mode" className="inline-flex border-2 border-line bg-surface p-0.5">
             <button
+              id="flow-tab-runbook"
               type="button"
               role="tab"
               aria-selected={viewMode === "runbook"}
+              aria-controls="flow-panel-runbook"
               onClick={() => setViewMode("runbook")}
               className={`px-3 py-1.5 font-mono text-xs font-bold uppercase transition-colors ${
                 viewMode === "runbook" ? "bg-acm text-white" : "text-ink/80 hover:text-title"
@@ -631,9 +639,11 @@ export function ContestFlowPageClient({
               📋 Full Runbook
             </button>
             <button
+              id="flow-tab-wizard"
               type="button"
               role="tab"
               aria-selected={viewMode === "wizard"}
+              aria-controls="flow-panel-wizard"
               onClick={() => setViewMode("wizard")}
               className={`px-3 py-1.5 font-mono text-xs font-bold uppercase transition-colors ${
                 viewMode === "wizard" ? "bg-acm text-white" : "text-ink/80 hover:text-title"
@@ -647,10 +657,11 @@ export function ContestFlowPageClient({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
+                aria-pressed={phaseFilter === "all"}
                 onClick={() => setPhaseFilter("all")}
                 className={`border px-2.5 py-1 font-mono text-xs font-bold uppercase transition-colors ${
                   phaseFilter === "all"
-                    ? "border-line bg-console text-paper"
+                    ? "border-line bg-acm text-white"
                     : "border-line/40 bg-panel text-ink hover:border-line"
                 }`}
               >
@@ -662,6 +673,7 @@ export function ContestFlowPageClient({
                   <button
                     key={phase.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setPhaseFilter(phase.id)}
                     className={`inline-flex items-center gap-1.5 border px-2.5 py-1 font-mono text-xs font-bold uppercase transition-colors ${
                       active
@@ -709,7 +721,12 @@ export function ContestFlowPageClient({
 
       {/* FULL RUNBOOK VIEW */}
       {viewMode === "runbook" && (
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div
+          id="flow-panel-runbook"
+          role="tabpanel"
+          aria-labelledby="flow-tab-runbook"
+          className="grid gap-5 lg:grid-cols-2"
+        >
           {visiblePhases.map((phase) => {
             const phaseSteps = hideCompleted
               ? phase.steps.filter((s) => s.status !== "done")
@@ -850,7 +867,12 @@ export function ContestFlowPageClient({
 
       {/* STEP-BY-STEP FOCUS WIZARD VIEW */}
       {viewMode === "wizard" && (
-        <div className="space-y-4">
+        <div
+          id="flow-panel-wizard"
+          role="tabpanel"
+          aria-labelledby="flow-tab-wizard"
+          className="space-y-4"
+        >
           {/* 4-Phase Stepper */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {report.phases.map((phase) => {

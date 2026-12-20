@@ -1030,3 +1030,9 @@ main#main:has([data-wide-workspace="true"]) {
   max-width: 90rem;
 }
 
+[data-wide-workspace="true"] :is(button, a, input, select, textarea):focus-visible {
+  outline: 3px solid var(--color-amber);
+  outline-offset: 2px;
+}
+
+

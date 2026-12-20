@@ -328,7 +328,7 @@ export async function createDomjudgeContestAction(
 
     invalidateIcpcCache();
     invalidateContestScoreboardCache(contest.id);
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}`);
     revalidatePath("/icpc");
     return {
@@ -373,7 +373,7 @@ export async function deleteIcpcContestAction(
   invalidateIcpcCache();
   revalidatePath("/icpc");
   revalidatePath(`/icpc/${slug}`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/c/${contest.shortCode}`);
   return { ok: true, message: `Contest "${contest.title}" deleted from Arena.` };
 }
@@ -776,7 +776,7 @@ export async function updateIcpcContestSettingsAction(
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
   invalidateContestDomjudgeCaches(effectiveDjId);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
   revalidatePath(`/icpc/${slug}/resolver`);
@@ -826,7 +826,7 @@ export async function setJudgehostEnabledAction(
 
   try {
     await dj.setJudgehostEnabled(cleanHost, enabled);
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     return {
       ok: true,
       message: `Judgehost "${cleanHost}" ${enabled ? "enabled" : "disabled"}.`,
@@ -914,7 +914,7 @@ export async function updateTeamAdjustmentAction(
 
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
   revalidatePath(`/icpc/${slug}/resolver`);
@@ -966,7 +966,7 @@ export async function pinIcpcAnnouncementAction(
 
   if (!result.ok) return result;
   invalidateIcpcCache();
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
   return { ok: true, message: "Announcement pinned." };
 }
@@ -1000,7 +1000,7 @@ export async function removeIcpcAnnouncementAction(
   });
 
   invalidateIcpcCache();
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
   return { ok: true, message: "Announcement removed." };
 }
@@ -1023,7 +1023,7 @@ export async function setProjectorKeyAction(
     .where(eq(icpcContests.id, contest.id));
 
   invalidateIcpcCache();
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/scoreboard`);
   return {
     ok: true,
@@ -1068,7 +1068,7 @@ export async function updateIcpcExportPolicyAction(
   };
 
   await saveIcpcExportPolicy(contest.id, policy);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   return {
     ok: true,
     message: "Export permissions and defaults saved.",
@@ -1192,7 +1192,7 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
 
     invalidateIcpcCache();
     invalidateContestScoreboardCache(contest.id);
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}/judge`);
     revalidatePath(`/icpc/${slug}`);
     revalidatePath(`/icpc/${slug}/scoreboard`);
@@ -1250,7 +1250,7 @@ export async function setIcpcProblemJudgingModeAction(
 
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/judge`);
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
@@ -1304,7 +1304,7 @@ export async function setAllIcpcProblemsJudgingModeAction(
 
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/judge`);
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
@@ -1437,7 +1437,7 @@ export async function saveModelSolutionAction(slug: string, formData: FormData):
     createdBy: user.id,
   });
 
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   return { ok: true, message: `Added model solution ${name} (${rawVerdict}).` };
 }
 
@@ -1479,7 +1479,7 @@ export async function deleteIcpcProblemAction(slug: string, problemId: string): 
   await deleteProblemStorageDir(contest.id, problem.id);
 
   invalidateIcpcCache();
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
   revalidatePath(`/icpc/${slug}/balloons`);
@@ -1529,7 +1529,7 @@ export async function resyncIcpcProblemAction(slug: string, problemId: string): 
       .set({ domjudgeProblemId: nextDjId, updatedAt: new Date() })
       .where(eq(icpcProblems.id, problem.id));
 
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}`);
     return { ok: true, message: `Re-synced Problem ${problem.letter} to DOMjudge (ID: ${nextDjId ?? "linked"}).` };
   } catch (err) {
@@ -1604,7 +1604,7 @@ export async function resyncAllUnsyncedProblemsAction(slug: string): Promise<Act
 
   invalidateIcpcCache();
   invalidateContestDomjudgeCaches(contest.domjudgeContestId);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
 
   if (failures.length > 0 && synced === 0) {
@@ -1704,7 +1704,7 @@ async function executeModelSolutionsBatch(opts: {
   }
 
   if (submitted.length === 0) {
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     return { ok: false, error: `DOMjudge rejected all model solutions (${submitErrors.join(", ")}).` };
   }
 
@@ -1768,7 +1768,7 @@ async function executeModelSolutionsBatch(opts: {
   }
   if (dbUpdates.length > 0) await Promise.all(dbUpdates);
 
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   const parts = [heading.replace("{count}", String(submitted.length))];
   if (matched > 0) parts.push(`${matched} matched`);
   if (mismatched > 0) parts.push(`${mismatched} MISMATCHED`);
@@ -2332,7 +2332,7 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
     const linkedNote = linkedUserCount > 0 ? ` (${linkedUserCount} Arena account(s) linked)` : "";
 
     invalidateIcpcCache();
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}/print`);
     return {
       ok: true,
@@ -2367,7 +2367,7 @@ export async function importTeamsCsvAction(slug: string, formData: FormData): Pr
     const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
 
     invalidateIcpcCache();
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}/print`);
     return { ok: true, message: `Created ${createdCount} team(s) with credentials.${syncNote}` };
   } catch (err) {
@@ -2427,7 +2427,7 @@ export async function createWalkInTeamAction(
       }
     }
 
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}/print`);
     return {
       ok: true,
@@ -2499,7 +2499,7 @@ export async function registerSingleTeamAction(
       }
     }
 
-    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}/print`);
     return {
       ok: true,
@@ -2530,7 +2530,7 @@ export async function updateTeamSeatAction(
     .set({ lab: lab?.trim() || null, seat: seat?.trim() || null })
     .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)));
 
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/print`);
   return { ok: true, message: "Seat updated." };
 }
@@ -2561,7 +2561,7 @@ export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionRes
   }
 
   invalidateIcpcCache();
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   if (failed > 0) {
     return {
       ok: false,
@@ -2587,7 +2587,7 @@ export async function deleteIcpcTeamAction(slug: string, teamId: string): Promis
   if (deleted.length === 0) return { ok: false, error: "Team not found in this contest." };
 
   invalidateIcpcCache();
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/print`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
   const djNote = deleted[0].domjudgeTeamId
@@ -2618,7 +2618,7 @@ export async function updateIcpcUpsolvingPolicyAction(
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
   revalidatePath(`/icpc/${slug}`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   return {
     ok: true,
     message: validated.policy.enabled
@@ -2658,7 +2658,7 @@ export async function updateIcpcStandingsPolicyAction(
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
   revalidatePath(`/icpc/${slug}/resolver`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   return {
     ok: true,
     message: "Standings & unofficial-team display policy saved.",
@@ -2680,7 +2680,7 @@ export async function updateIcpcCeremonyConfigAction(
   if (!validated.ok) return { ok: false, error: validated.error };
 
   await setKv(ceremonyConfigKvKey(contest.id), JSON.stringify(validated.config));
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/resolver`);
   return {
     ok: true,

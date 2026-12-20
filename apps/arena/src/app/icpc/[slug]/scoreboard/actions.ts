@@ -61,7 +61,7 @@ export async function toggleScoreboardFreezeAction(
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
   revalidatePath(`/icpc/${slug}/scoreboard`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
   return {
     ok: true,
@@ -99,7 +99,7 @@ export async function setBlindHourApprovalSettingAction(
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
   revalidatePath(`/icpc/${slug}/scoreboard`);
-  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
   return {
     ok: true,
     requireUnfreezeApproval: Boolean(requireUnfreezeApproval),

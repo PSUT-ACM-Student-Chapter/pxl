@@ -55,7 +55,7 @@ import {
 import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
 import { DEFAULT_STANDINGS_POLICY, type IcpcStandingsPolicy } from "@/lib/icpc-standings-policy";
 import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
-import { evaluateStudioFlow, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
+import { evaluateStudioFlow, parseStudioTab, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestRolePolicy } from "@/lib/icpc-roles";
 import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { IcpcRunnerInviteConfig } from "@/lib/icpc-runner-utils";
@@ -66,7 +66,7 @@ import {
   type GlobalIcpcPolicyRoleSummary,
   type PastJudgeContestOption,
 } from "./RolesAndNotificationsPanel";
-import { useStudioFlowPrefs } from "./StudioFlowAssistant";
+import { useStudioFlowPrefs } from "./use-studio-flow-prefs";
 import { StudioSidebar } from "./StudioSidebar";
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
@@ -289,6 +289,10 @@ export function AdminContestStudio({
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
   const [systemToolsOpen, setSystemToolsOpen] = useState(false);
   const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
+  useEffect(() => {
+    const t = setTimeout(() => setLockdownOn(initialContestLockdown), 0);
+    return () => clearTimeout(t);
+  }, [initialContestLockdown]);
   const [showBackToFlow, setShowBackToFlow] = useState(arrivedFromFlow);
   const [prodDeployPaused, setProdDeployPaused] = useState(initialProdDeployPaused);
   useEffect(() => {
@@ -306,6 +310,10 @@ export function AdminContestStudio({
     initialJudgeRequests.activeDomjudgeGrants,
   );
   const [studioStaff, setStudioStaff] = useState<ContestStaffEntry[]>(initialStaff);
+  useEffect(() => {
+    const t = setTimeout(() => setStudioStaff(initialStaff), 0);
+    return () => clearTimeout(t);
+  }, [initialStaff]);
 
   const handleJudgeRequestDecided = useCallback(
     (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => {
@@ -468,6 +476,7 @@ export function AdminContestStudio({
   const [pendingJump, setPendingJump] = useState<{ anchorId: string; nonce: number } | null>(
     initialAnchor ? { anchorId: initialAnchor, nonce: 1 } : null,
   );
+  const handledJumpNonceRef = useRef<number>(0);
   const highlightRef = useRef<{ el: HTMLElement | null; timer: ReturnType<typeof setTimeout> | null }>({
     el: null,
     timer: null,
@@ -489,9 +498,10 @@ export function AdminContestStudio({
   }, []);
 
   useEffect(() => {
-    if (!pendingJump) return;
+    if (!pendingJump || handledJumpNonceRef.current === pendingJump.nonce) return;
     const el = document.getElementById(pendingJump.anchorId);
     if (!el) return;
+    handledJumpNonceRef.current = pendingJump.nonce;
     clearHighlight();
     el.scrollIntoView({ behavior: "smooth", block: "start" });
     el.classList.add("ring-2", "ring-acm", "ring-offset-2");
@@ -501,12 +511,40 @@ export function AdminContestStudio({
     }, 1800);
   }, [tab, problemDrawer, teamsView, settingsView, domjudgeOpsOpen, pendingJump]);
 
+  useEffect(() => {
+    const onPopState = () => {
+      try {
+        const next = parseStudioTab(new URL(window.location.href).searchParams.get("tab"));
+        if (next) setTab(next);
+      } catch {
+        // Ignore URL parsing errors
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  function dismissBackToFlow() {
+    setShowBackToFlow(false);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("from")) {
+        url.searchParams.delete("from");
+        const qs = url.searchParams.toString();
+        window.history.replaceState(window.history.state, "", qs ? `${url.pathname}?${qs}` : url.pathname);
+      }
+    } catch {
+      // Ignore history errors
+    }
+  }
+
   function selectTab(nextTab: StudioTab) {
     setTab(nextTab);
     try {
       const url = new URL(window.location.href);
       url.searchParams.set("tab", nextTab);
       url.searchParams.delete("anchor");
+      if (!showBackToFlow) url.searchParams.delete("from");
       window.history.replaceState(window.history.state, "", `${url.pathname}?${url.searchParams.toString()}`);
     } catch {
       // Ignore history errors in restricted environments
@@ -597,13 +635,16 @@ export function AdminContestStudio({
   } | null>(null);
   const [confirmDangerAction, setConfirmDangerAction] = useState<string | null>(null);
   useEffect(() => {
-    if (!confirmDangerAction) return;
+    if (!confirmDangerAction && !pendingStatusChange && !launchGateOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setConfirmDangerAction(null);
+      if (e.key !== "Escape" || pending) return;
+      if (confirmDangerAction) setConfirmDangerAction(null);
+      if (pendingStatusChange) setPendingStatusChange(null);
+      if (launchGateOpen) setLaunchGateOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmDangerAction]);
+  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, pending]);
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
   const [confirmCreateDj, setConfirmCreateDj] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -1390,7 +1431,7 @@ export function AdminContestStudio({
     <div data-wide-workspace="true" className="space-y-4 pb-8">
       {/* Slim Command Bar */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3 shadow-hard">
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-48 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Link href="/icpc" className="font-mono text-xs text-ink/65 hover:text-ink">
               ← ICPC
@@ -1419,7 +1460,7 @@ export function AdminContestStudio({
             )}
           </div>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-            <h1 className="truncate font-pixel text-base leading-snug text-title sm:text-lg">
+            <h1 className="max-w-full break-words font-pixel text-base leading-snug text-title sm:text-lg">
               {contest.title}
             </h1>
             <span className="font-mono text-xs text-ink/65">
@@ -1436,7 +1477,7 @@ export function AdminContestStudio({
             title="Open the dedicated step-by-step Contest Flow & Readiness Runbook"
           >
             <span>🧭 Flow</span>
-            <span className="text-ink/65">
+            <span className="text-ink/75">
               {flowReport.completedCount}/{flowReport.totalCount}
             </span>
             {showFlowPreLaunch && (
@@ -1462,10 +1503,11 @@ export function AdminContestStudio({
           <button
             type="button"
             aria-expanded={systemToolsOpen}
+            aria-controls="studio-system-ops-panel"
             onClick={() => setSystemToolsOpen((v) => !v)}
             className={`inline-flex items-center gap-2 border-2 px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
               systemToolsOpen
-                ? "border-line bg-console text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+                ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
                 : liveDjDown || liveDjPressure === "critical"
                   ? "border-signal bg-signal/15 text-rose-900 dark:text-rose-200 hover:bg-signal/25"
                   : lockdownOn || liveDjPressure === "tight"
@@ -1478,13 +1520,15 @@ export function AdminContestStudio({
               className={`inline-block h-2 w-2 rounded-full ${
                 liveDjDown || liveDjPressure === "critical"
                   ? "bg-signal animate-pulse motion-reduce:animate-none"
-                  : lockdownOn || liveDjPressure === "tight" || prodDeployPaused
+                  : lockdownOn || liveDjPressure === "tight"
                     ? "bg-amber-500"
-                    : "bg-emerald-500"
+                    : systemToolsOpen
+                      ? "bg-white"
+                      : "bg-emerald-500"
               }`}
             />
             <span>System &amp; Ops</span>
-            <span className="text-[10px] opacity-75">{systemToolsOpen ? "▴" : "▾"}</span>
+            <span className="text-[10px] opacity-80">{systemToolsOpen ? "▴" : "▾"}</span>
           </button>
 
           {contest.status !== "archived" &&
@@ -1575,7 +1619,7 @@ export function AdminContestStudio({
             </Link>
             <button
               type="button"
-              onClick={() => setShowBackToFlow(false)}
+              onClick={dismissBackToFlow}
               aria-label="Dismiss Contest Flow return banner"
               className="border border-line/40 bg-surface px-2 py-1 text-ink/75 hover:border-line hover:text-ink"
             >
@@ -1587,7 +1631,6 @@ export function AdminContestStudio({
 
       {/* Urgent-Only Alerts + Collapsible System & Safeguards Panel */}
       <AdminLiveBar
-        drawerMode
         toolsOpen={systemToolsOpen}
         onToolsOpenChange={setSystemToolsOpen}
         onLockdownChange={setLockdownOn}
@@ -1610,8 +1653,8 @@ export function AdminContestStudio({
         onProdDeployPausedChange={setProdDeployPaused}
       />
 
-      {/* Resource & Judgehost Pressure Alert Banner */}
-      {domjudge.configured && domjudge.pressure !== "ok" && (
+      {/* Initial SSR Resource & Judgehost Pressure Banner (superseded once liveTelemetry arrives) */}
+      {!liveTelemetry && domjudge.configured && domjudge.pressure !== "ok" && (
         <div
           className={`border-2 px-4 py-3 font-term text-base ${
             domjudge.pressure === "critical"
@@ -1964,7 +2007,7 @@ export function AdminContestStudio({
                     )}
                     {(contest.status === "draft" || contest.status === "scheduled") && (
                       <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
-                        <span className="font-mono text-[10px] uppercase text-ink/60 pr-1">Delay Start:</span>
+                        <span className="font-mono text-[10px] uppercase text-ink/75 pr-1">Delay Start:</span>
                         {([15, 30] as const).map((delta) => (
                           <button
                             key={delta}
@@ -1976,7 +2019,7 @@ export function AdminContestStudio({
                               )
                             }
                             title={`Shift start and end times forward by +${delta} min (preserves duration & syncs DOMjudge)`}
-                            className="border border-line/40 bg-panel px-2 py-0.5 font-mono text-[11px] font-bold hover:border-line"
+                            className="border border-line/40 bg-panel px-2.5 py-1.5 font-mono text-[11px] font-bold hover:border-line"
                           >
                             +{delta}m
                           </button>
@@ -1985,7 +2028,7 @@ export function AdminContestStudio({
                     )}
                     {(contest.status === "running" || contest.status === "scheduled") && (
                       <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
-                        <span className="font-mono text-[10px] uppercase text-ink/60 pr-1">Extend:</span>
+                        <span className="font-mono text-[10px] uppercase text-ink/75 pr-1">Extend:</span>
                         {([15, 30, 60] as const).map((delta) => (
                           <button
                             key={delta}
@@ -1994,7 +2037,7 @@ export function AdminContestStudio({
                             onClick={() =>
                               runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }))
                             }
-                            className="border border-line/40 bg-panel px-2 py-0.5 font-mono text-[11px] font-bold hover:border-line hover:bg-acm hover:text-white"
+                            className="border border-line/40 bg-panel px-2.5 py-1.5 font-mono text-[11px] font-bold hover:border-line hover:bg-acm hover:text-white"
                           >
                             +{delta}m
                           </button>
@@ -2231,8 +2274,8 @@ export function AdminContestStudio({
               }}
             />
 
-            {/* Row 2: Live Announcements + Private Projector & Quick Links */}
-            <div className="grid gap-6 lg:grid-cols-2">
+            {/* Row 2: Live Announcements + Private Hall Projector */}
+            <div className="grid gap-6 xl:grid-cols-2">
               <section className="border-2 border-line bg-panel p-6 space-y-4">
                 <div>
                   <h2 className="font-pixel text-sm text-title">PINNED PRIVATE ANNOUNCEMENTS</h2>
@@ -2319,9 +2362,9 @@ export function AdminContestStudio({
               <section id="studio-projector" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="font-pixel text-sm text-title">PROJECTOR &amp; CONTEST DAY LINKS</h2>
+                    <h2 className="font-pixel text-sm text-title">PRIVATE HALL PROJECTOR</h2>
                     <p className="font-term text-base text-ink/70">
-                      Private hall display URL and quick-launch stations for judges &amp; runners.
+                      Generate a secret TV/projector scoreboard URL that stays live without signing into an admin account.
                     </p>
                   </div>
                   <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs">
@@ -2345,7 +2388,7 @@ export function AdminContestStudio({
                       <button
                         type="button"
                         onClick={async () => {
-                          const url = `${window.location.origin}/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(contest.projectorKey!)}`;
+                          const url = `${window.location.origin}/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(contest.projectorKey!)}`;
                           try {
                             if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
                             await navigator.clipboard.writeText(url);
@@ -2359,7 +2402,7 @@ export function AdminContestStudio({
                         COPY LINK
                       </button>
                       <Link
-                        href={`/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(contest.projectorKey)}`}
+                        href={`/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(contest.projectorKey)}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="btn btn-ghost text-xs"
@@ -2378,48 +2421,29 @@ export function AdminContestStudio({
                   )}
                 </div>
 
-                <div className="grid gap-2 border-t border-line/25 pt-4 sm:grid-cols-2">
-                  <Link href={`/icpc/${contest.slug}`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
-                    🏆 CONTEST HUB →
-                  </Link>
-                  <Link href={`/icpc/${contest.slug}/judge`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
-                    ⚖ JUDGE CONSOLE →
-                  </Link>
-                  <Link href={`/icpc/${contest.slug}/balloons`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
-                    🎈 BALLOON RUNNER →
-                  </Link>
-                  <Link href={`/icpc/${contest.slug}/print`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
-                    🖨 PRINT PACKETS &amp; PROBLEMS →
-                  </Link>
-                  <Link href={`/icpc/${contest.slug}/print-queue`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
-                    🖨 CODE PRINTING QUEUE →
-                  </Link>
-                  <Link href={`/icpc/${contest.slug}/seat-map`} className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line">
-                    🗺 VISUAL LAB SEAT MAP →
-                  </Link>
-                  <Link
-                    href={`/icpc/${contest.slug}/resolver`}
-                    className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs hover:border-line sm:col-span-2"
-                  >
-                    🎬 CLOSING-CEREMONY RESOLVER →
-                  </Link>
-                </div>
+                <p className="border-t border-line/20 pt-3 font-term text-sm text-ink/70">
+                  Use the <strong>Stations &amp; Tools</strong> sidebar links for Contest Hub, Judge Console, Balloon Runner, Print Queue, Seat Map, and Ceremony Resolver.
+                </p>
               </section>
             </div>
 
             {/* Row 3: DOMjudge Live Operations Panel (collapsible when healthy) */}
-            {domjudge.configured && (
+            {domjudge.configured && (() => {
+              const liveDjOk = liveTelemetry ? liveTelemetry.domjudge.ok : domjudge.ok;
+              const liveActiveHosts = liveTelemetry?.domjudge.activeJudgehosts ?? domjudge.activeJudgehosts;
+              const liveTotalHosts = liveTelemetry?.domjudge.totalJudgehosts ?? domjudge.totalJudgehosts;
+              return (
               <section id="studio-domjudge-ops" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <h2 className="font-pixel text-sm text-title">DOMJUDGE LIVE OPERATIONS</h2>
                     <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs text-ink/75">
-                      {domjudge.ok
-                        ? `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} hosts · ${domjudge.languages.length} langs`
+                      {liveDjOk
+                        ? `${liveActiveHosts}/${liveTotalHosts} hosts · ${domjudge.languages.length} langs`
                         : "UNREACHABLE"}
                     </span>
                     {domjudge.version && (
-                      <span className="font-mono text-xs text-ink/60">v{domjudge.version}</span>
+                      <span className="font-mono text-xs text-ink/75">v{domjudge.version}</span>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2650,7 +2674,8 @@ export function AdminContestStudio({
                   </div>
                 )}
               </section>
-            )}
+              );
+            })()}
           </div>
         );
       })()}
@@ -3644,7 +3669,7 @@ export function AdminContestStudio({
                 {walkInOpen ? "✕ CLOSE WALK-IN" : "+ 1-CLICK WALK-IN"}
               </button>
               {teams.length > 0 && (
-                <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
+                <Link href={`/icpc/${encodeURIComponent(contest.slug)}/print`} className="btn btn-primary text-xs">
                   PRINT ALL PACKETS ↗
                 </Link>
               )}
@@ -3721,7 +3746,7 @@ export function AdminContestStudio({
 
           {/* Forms Importer + CSV Importer */}
           {teamsView === "import" && (
-          <div id="studio-teams-import" className="scroll-mt-24 grid gap-6 lg:grid-cols-2">
+          <div id="studio-teams-import" className="scroll-mt-24 grid gap-6 xl:grid-cols-2">
             <form
               onSubmit={(e) => {
                 e.preventDefault();

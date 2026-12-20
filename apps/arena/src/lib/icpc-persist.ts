@@ -303,7 +303,7 @@ export async function importProblemArchive(opts: {
     };
   } finally {
     if (imported.length > 0) {
-      revalidatePath(`/icpc/${slug}/admin`);
+      revalidatePath(`/icpc/${slug}/admin`, "layout");
     }
   }
 }

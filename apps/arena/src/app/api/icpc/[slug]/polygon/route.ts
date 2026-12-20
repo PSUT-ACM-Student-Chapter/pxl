@@ -267,7 +267,7 @@ export async function POST(
         cdpNormalized: true,
       });
 
-      revalidatePath(`/icpc/${slug}/admin`);
+      revalidatePath(`/icpc/${slug}/admin`, "layout");
       return NextResponse.json(
         {
           ok: true,

@@ -84,10 +84,11 @@ export default async function IcpcAdminStudioPage({
   if (!contest) notFound();
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
 
-  const [policy, canGlobalManage, policySnapshot] = await Promise.all([
+  const [policy, canGlobalManage, policySnapshot, effective] = await Promise.all([
     policyForUser(user),
     hasIcpcPermission(user, "icpc.manage"),
     getPolicySnapshot(),
+    getEffectiveContestState(contest),
   ]);
   const icpcPolicyRoles = policySnapshot.roles.filter(
     (r) => r.isSuper || r.capabilities.some((c) => c === "*" || c.startsWith("icpc.")),
@@ -106,12 +107,11 @@ export default async function IcpcAdminStudioPage({
     auditLog,
     contestLockdown,
     prodDeployPause,
-    effective,
     roleCountsRows,
   ] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
-      loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
+      loadDomjudgeHealth(contest.domjudgeContestId, effective.status, canGlobalManage),
       getIcpcExportPolicy(contest.id),
       getIcpcRolePolicy(contest.id),
       findSessionForTarget({ icpcContestId: contest.id }),
@@ -154,8 +154,7 @@ export default async function IcpcAdminStudioPage({
           })(),
       listContestAuditLog(contest.id, 50).catch(() => []),
       getContestLockdown().catch(() => false),
-      user.isAdmin ? getProdDeployPauseState().catch(() => null) : Promise.resolve(null),
-      getEffectiveContestState(contest),
+      getProdDeployPauseState().catch(() => null),
       icpcPolicyRoles.length > 0
         ? db
             .select({ roleSlug: userRoles.roleSlug, n: count() })

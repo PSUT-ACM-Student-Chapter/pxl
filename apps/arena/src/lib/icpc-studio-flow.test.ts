@@ -356,19 +356,22 @@ describe("studio deep-link helpers", () => {
   it("validates studio-* anchors and rejects unsafe strings", () => {
     assert.equal(parseStudioAnchor("studio-teams-import"), "studio-teams-import");
     assert.equal(parseStudioAnchor("  studio-schedule  "), "studio-schedule");
+    assert.equal(parseStudioAnchor("studio-"), null);
+    assert.equal(parseStudioAnchor("studio-UPPER"), null);
+    assert.equal(parseStudioAnchor("studio-../etc"), null);
     assert.equal(parseStudioAnchor("not-a-studio-anchor"), null);
     assert.equal(parseStudioAnchor("studio-bad<script>"), null);
     assert.equal(parseStudioAnchor(""), null);
   });
 
-  it("builds safe deep-link URLs with optional anchor and fromFlow flag", () => {
+  it("builds safe deep-link URLs with slug encoding, trimmed anchor, and fromFlow flag", () => {
     assert.equal(
-      buildStudioDeepLink("psut-2026", "teams", "studio-teams-import", { fromFlow: true }),
+      buildStudioDeepLink("psut-2026", "teams", "  studio-teams-import  ", { fromFlow: true }),
       "/icpc/psut-2026/admin?tab=teams&anchor=studio-teams-import&from=flow",
     );
     assert.equal(
-      buildStudioDeepLink("psut-2026", "overview"),
-      "/icpc/psut-2026/admin?tab=overview",
+      buildStudioDeepLink("psut 2026/a", "overview"),
+      "/icpc/psut%202026%2Fa/admin?tab=overview",
     );
     assert.equal(
       buildStudioDeepLink("psut-2026", "settings", "invalid-anchor", { fromFlow: true }),
