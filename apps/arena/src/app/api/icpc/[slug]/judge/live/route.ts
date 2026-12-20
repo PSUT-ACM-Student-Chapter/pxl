@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { after } from "next/server";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { db, icpcStaff, kv, users } from "@/db";
 import { getIcpcContestBySlug, getIcpcRolePolicy } from "@/lib/icpc";
@@ -6,6 +7,7 @@ import { loadJudgeConsoleData } from "@/lib/icpc-judge";
 import { resolveIcpcJudgeActor } from "@/lib/icpc-judge-auth";
 import { matchesIfNoneMatch } from "@/lib/icpc-judge-cache";
 import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
+import { preWarmPendingManualSubmissions } from "@/lib/icpc-judge-sandbox";
 import {
   getContestJudgeInviteConfig,
   listContestJudgeRequests,
@@ -157,6 +159,19 @@ export async function GET(
 
   if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
     return new Response(null, { status: 304, headers });
+  }
+
+  if (contest.domjudgeContestId && data.submissions.length > 0) {
+    const djContestId = contest.domjudgeContestId.trim();
+    if (djContestId) {
+      after(() =>
+        preWarmPendingManualSubmissions({
+          contestId: contest.id,
+          djContestId,
+          submissions: data.submissions,
+        }),
+      );
+    }
   }
 
   return new Response(`{"serverNowMs":${nowMs},${stableJson.slice(1)}`, {

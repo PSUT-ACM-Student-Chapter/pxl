@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcTeams } from "@/db";
@@ -7,6 +8,7 @@ import { getCachedContestReviewsBySub, getEffectiveContestState } from "@/lib/ic
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { softInvalidateJudgeConsoleCache } from "@/lib/icpc-judge";
 import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
+import { scheduleJudgeSubmissionPreRun } from "@/lib/icpc-judge-sandbox";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { resolveEffectiveVerdict, resolveProblemJudgingMode } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewSubmissionReview } from "@/lib/icpc-staff-notify";
@@ -264,6 +266,19 @@ export async function POST(
         problemLetter: problem.letter,
         language: langInfo.domjudgeLang,
       });
+      const djContestId = contest.domjudgeContestId;
+      after(() =>
+        scheduleJudgeSubmissionPreRun({
+          contestId: contest.id,
+          djContestId,
+          submissionId: String(sub.id),
+          problemId: problem.id,
+          statementVersion: problem.statementVersion,
+          language: parsed.data.language,
+          source: parsed.data.code,
+          waitForDomjudge: true,
+        }),
+      );
     }
 
     return reply({

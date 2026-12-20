@@ -40,7 +40,14 @@ import {
   saveProblemPackageFiles,
   UUID_RE,
 } from "@/lib/icpc";
-import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
+import {
+  blindHourKvKey,
+  computeEffectiveFreezeMinutes,
+  evaluateBlindHourState,
+  parseBlindHourPolicy,
+  resolveNextFreezeSchedule,
+  resolveScheduledFreezeStartMs,
+} from "@/lib/icpc-blind-hour";
 import {
   analyzeTimeLimitImpact,
   describeDomjudgeConfigError,
@@ -391,6 +398,8 @@ const ContestSettingsPatchSchema = z.object({
     .finite()
     .transform((n) => Math.max(0, Math.min(300, Math.round(n))))
     .optional(),
+  scheduledFreezeAt: z.string().datetime({ offset: true }).nullable().optional(),
+  preserveFreezeOnExtend: z.boolean().optional(),
   status: z.enum(["draft", "scheduled", "running", "ended", "archived"]).optional(),
   isFrozen: z.boolean().optional(),
   idePolicy: z.enum(["strict_ide", "open_ide"]).optional(),
@@ -435,6 +444,8 @@ export async function updateIcpcContestSettingsAction(
     extendMinutes?: number;
     shiftStartMinutes?: number;
     freezeMinutesBeforeEnd?: number;
+    scheduledFreezeAt?: string | null;
+    preserveFreezeOnExtend?: boolean;
     status?: "draft" | "scheduled" | "running" | "ended" | "archived";
     isFrozen?: boolean;
     idePolicy?: "strict_ide" | "open_ide";
@@ -585,16 +596,92 @@ export async function updateIcpcContestSettingsAction(
   }
 
   const finalEndsAtForClamp = nextEndsAt ?? contest.endsAt;
-  const finalDurationMin = Math.max(1, Math.round((finalEndsAtForClamp.getTime() - nextStartsAt.getTime()) / 60_000));
-  const clampedFreezeMin =
-    clean.freezeMinutesBeforeEnd !== undefined
-      ? Math.max(0, Math.min(Math.max(0, finalDurationMin - 1), clean.freezeMinutesBeforeEnd))
+  const normalizedScheduledFreezeAt =
+    clean.scheduledFreezeAt !== undefined
+      ? clean.scheduledFreezeAt === null
+        ? null
+        : new Date(clean.scheduledFreezeAt).toISOString()
       : undefined;
 
+  if (normalizedScheduledFreezeAt !== undefined && normalizedScheduledFreezeAt !== null) {
+    const parsedFreezeMs = Date.parse(normalizedScheduledFreezeAt);
+    if (
+      !Number.isFinite(parsedFreezeMs) ||
+      parsedFreezeMs < nextStartsAt.getTime() ||
+      parsedFreezeMs > finalEndsAtForClamp.getTime()
+    ) {
+      return {
+        ok: false,
+        error: "Scheduled freeze time must fall within the contest window (between start time and end time).",
+      };
+    }
+  }
+
   const actorName = user.name || user.email;
+  let freezeNote = "";
 
   try {
     await db.transaction(async (tx) => {
+      const bhKey = blindHourKvKey(contest.id);
+      const needsPolicyRead =
+        clean.isFrozen !== undefined ||
+        normalizedScheduledFreezeAt !== undefined ||
+        clean.freezeMinutesBeforeEnd !== undefined ||
+        Boolean(clean.preserveFreezeOnExtend) ||
+        startsAtChanged ||
+        nextEndsAt !== undefined;
+
+      let prevPolicy = parseBlindHourPolicy(null);
+      if (needsPolicyRead) {
+        const [existingBh] = await tx
+          .select({ value: kv.value })
+          .from(kv)
+          .where(eq(kv.key, bhKey))
+          .limit(1);
+        prevPolicy = parseBlindHourPolicy(existingBh?.value ?? null);
+      }
+
+      const prevEffective = evaluateBlindHourState({
+        contestStatus: contest.status,
+        isFrozenFlag: contest.isFrozen,
+        endsAtMs: contest.endsAt.getTime(),
+        freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+        policy: prevPolicy,
+        nowMs: now.getTime(),
+      });
+
+      const resolvedNextFreeze = resolveNextFreezeSchedule({
+        prevStartsAtMs: contest.startsAt.getTime(),
+        prevEndsAtMs: contest.endsAt.getTime(),
+        prevFreezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+        prevScheduledFreezeAt: prevPolicy.scheduledFreezeAt ?? null,
+        prevIsEffectivelyFrozen: prevEffective.isEffectivelyFrozen,
+        prevApprovedAfterFreeze: prevEffective.approvedAfterFreeze,
+        nextStartsAtMs: nextStartsAt.getTime(),
+        nextEndsAtMs: finalEndsAtForClamp.getTime(),
+        explicitFreezeMinutesBeforeEnd: clean.freezeMinutesBeforeEnd,
+        explicitScheduledFreezeAt: normalizedScheduledFreezeAt,
+        preserveFreezeOnExtend: Boolean(clean.preserveFreezeOnExtend),
+      });
+      const { nextScheduledFreezeAt, pinnedFreezeOnExtend } = resolvedNextFreeze;
+      const nextFreezeMinToStore =
+        normalizedScheduledFreezeAt !== undefined ||
+        clean.freezeMinutesBeforeEnd !== undefined ||
+        pinnedFreezeOnExtend ||
+        resolvedNextFreeze.nextFreezeMinutesBeforeEnd !== contest.freezeMinutesBeforeEnd
+          ? resolvedNextFreeze.nextFreezeMinutesBeforeEnd
+          : undefined;
+
+      const effectiveFreezeMinAfter = nextFreezeMinToStore ?? contest.freezeMinutesBeforeEnd;
+      const nextResolved = resolveScheduledFreezeStartMs(
+        finalEndsAtForClamp.getTime(),
+        effectiveFreezeMinAfter,
+        nextScheduledFreezeAt,
+      );
+      const freezeConfigEdited =
+        normalizedScheduledFreezeAt !== undefined ||
+        clean.freezeMinutesBeforeEnd !== undefined;
+
       await tx
         .update(icpcContests)
         .set({
@@ -603,7 +690,7 @@ export async function updateIcpcContestSettingsAction(
           ...(nextShortCode !== undefined ? { shortCode: nextShortCode } : {}),
           ...(startsAtChanged ? { startsAt: nextStartsAt } : {}),
           ...(nextEndsAt !== undefined ? { endsAt: nextEndsAt } : {}),
-          ...(clampedFreezeMin !== undefined ? { freezeMinutesBeforeEnd: clampedFreezeMin } : {}),
+          ...(nextFreezeMinToStore !== undefined ? { freezeMinutesBeforeEnd: nextFreezeMinToStore } : {}),
           ...(nextStatus !== undefined ? { status: nextStatus } : {}),
           ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
           ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
@@ -618,28 +705,37 @@ export async function updateIcpcContestSettingsAction(
         })
         .where(eq(icpcContests.id, contest.id));
 
-      // Keep Blind Hour KV lock atomically in sync with manual Freeze / Unfreeze.
-      if (clean.isFrozen !== undefined) {
-        const bhKey = blindHourKvKey(contest.id);
-        const [existingBh] = await tx
-          .select({ value: kv.value })
-          .from(kv)
-          .where(eq(kv.key, bhKey))
-          .limit(1);
-        const prevPolicy = parseBlindHourPolicy(existingBh?.value ?? null);
-        const nextPolicy = clean.isFrozen
-          ? {
-              ...prevPolicy,
-              unfreezeApprovedAt: null,
-              unfreezeApprovedBy: null,
-              manualFrozenAt: prevPolicy.manualFrozenAt ?? now.toISOString(),
-            }
-          : {
-              ...prevPolicy,
-              unfreezeApprovedAt: now.toISOString(),
-              unfreezeApprovedBy: actorName,
-              manualFrozenAt: null,
-            };
+      // Keep Blind Hour KV policy atomically in sync with manual Freeze/Unfreeze & scheduled freeze edits.
+      const scheduledFreezeChanged = nextScheduledFreezeAt !== (prevPolicy.scheduledFreezeAt ?? null);
+      const shouldWritePolicy = clean.isFrozen !== undefined || scheduledFreezeChanged || freezeConfigEdited;
+      if (shouldWritePolicy) {
+        let nextPolicy = {
+          ...prevPolicy,
+          scheduledFreezeAt: nextScheduledFreezeAt,
+        };
+        if (clean.isFrozen !== undefined) {
+          nextPolicy = clean.isFrozen
+            ? {
+                ...nextPolicy,
+                unfreezeApprovedAt: null,
+                unfreezeApprovedBy: null,
+                manualFrozenAt: prevPolicy.manualFrozenAt ?? now.toISOString(),
+              }
+            : {
+                ...nextPolicy,
+                unfreezeApprovedAt: now.toISOString(),
+                unfreezeApprovedBy: actorName,
+                manualFrozenAt: null,
+              };
+        } else if (freezeConfigEdited && nextResolved.freezeStartsAtMs !== null) {
+          // Re-arming freeze schedule clears any stale earlier unfreeze approval.
+          nextPolicy = {
+            ...nextPolicy,
+            unfreezeApprovedAt: null,
+            unfreezeApprovedBy: null,
+          };
+        }
+
         await tx
           .insert(kv)
           .values({ key: bhKey, value: JSON.stringify(nextPolicy), updatedAt: now })
@@ -647,6 +743,9 @@ export async function updateIcpcContestSettingsAction(
             target: kv.key,
             set: { value: JSON.stringify(nextPolicy), updatedAt: now },
           });
+      }
+
+      if (clean.isFrozen !== undefined) {
         await logIcpcAudit(tx, {
           contestId: contest.id,
           actorUserId: user.id,
@@ -661,6 +760,29 @@ export async function updateIcpcContestSettingsAction(
         });
       }
 
+      const nextFreezeDurMin = computeEffectiveFreezeMinutes(
+        finalEndsAtForClamp.getTime(),
+        nextResolved.freezeStartsAtMs,
+      );
+      if (startsAtChanged || nextEndsAt !== undefined || freezeConfigEdited) {
+        const ammanTimeFmt = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Asia/Amman",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        });
+        if (nextResolved.freezeStartsAtMs !== null) {
+          const freezeHm = ammanTimeFmt.format(new Date(nextResolved.freezeStartsAtMs));
+          freezeNote = pinnedFreezeOnExtend
+            ? `Freeze pinned at ${freezeHm} (${nextFreezeDurMin}m before end).`
+            : nextResolved.freezeMode === "at_time"
+              ? `Auto-freeze set for ${freezeHm} (${nextFreezeDurMin}m before end).`
+              : `Auto-freeze at ${freezeHm} (last ${nextFreezeDurMin}m).`;
+        } else {
+          freezeNote = "Auto-freeze is OFF.";
+        }
+      }
+
       if (nextStatus !== undefined && nextStatus !== contest.status) {
         await logIcpcAudit(tx, {
           contestId: contest.id,
@@ -672,7 +794,7 @@ export async function updateIcpcContestSettingsAction(
           summary: `Contest status changed: ${contest.status} -> ${nextStatus}.${statusTimeNote ? ` ${statusTimeNote}` : ""}`,
           details: { from: contest.status, to: nextStatus },
         });
-      } else if (startsAtChanged || nextEndsAt !== undefined || clampedFreezeMin !== undefined) {
+      } else if (startsAtChanged || nextEndsAt !== undefined || freezeConfigEdited) {
         await logIcpcAudit(tx, {
           contestId: contest.id,
           actorUserId: user.id,
@@ -682,14 +804,19 @@ export async function updateIcpcContestSettingsAction(
           targetId: contest.id,
           summary:
             clean.shiftStartMinutes !== undefined
-              ? `Contest start shifted by ${clean.shiftStartMinutes >= 0 ? "+" : ""}${Math.round(clean.shiftStartMinutes)} min (duration preserved).`
+              ? `Contest start shifted by ${clean.shiftStartMinutes >= 0 ? "+" : ""}${Math.round(clean.shiftStartMinutes)} min (duration preserved). ${freezeNote}`
               : clean.extendMinutes !== undefined
-                ? `Contest clock ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
-                : "Contest schedule / freeze duration updated.",
+                ? `Contest clock ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min. ${freezeNote}`
+                : freezeConfigEdited && !startsAtChanged && nextEndsAt === undefined
+                  ? `Scoreboard freeze updated. ${freezeNote}`
+                  : `Contest schedule / freeze updated. ${freezeNote}`,
           details: {
             startsAt: nextStartsAt.toISOString(),
             endsAt: finalEndsAtForClamp.toISOString(),
-            ...(clampedFreezeMin !== undefined ? { freezeMinutesBeforeEnd: clampedFreezeMin } : {}),
+            freezeMode: nextResolved.freezeMode,
+            freezeMinutesBeforeEnd: effectiveFreezeMinAfter,
+            ...(nextScheduledFreezeAt !== null ? { scheduledFreezeAt: nextScheduledFreezeAt } : {}),
+            ...(pinnedFreezeOnExtend ? { preserveFreezeOnExtend: true } : {}),
             ...(clean.extendMinutes !== undefined ? { extendMinutes: clean.extendMinutes } : {}),
             ...(clean.shiftStartMinutes !== undefined ? { shiftStartMinutes: clean.shiftStartMinutes } : {}),
           },
@@ -710,7 +837,7 @@ export async function updateIcpcContestSettingsAction(
   const effectiveIdePolicy = clean.idePolicy ?? contest.idePolicy;
   const effectiveIdeRestrictions = nextIdeRestrictions ?? normalizeIdeRestrictions(contest.ideRestrictions);
   const effectiveTitle = clean.title ?? contest.title;
-  const djSyncOkNotes: string[] = statusTimeNote ? [statusTimeNote] : [];
+  const djSyncOkNotes: string[] = [statusTimeNote, freezeNote].filter(Boolean);
 
   try {
     if (effectiveStatus === "running") {
@@ -791,7 +918,9 @@ export async function updateIcpcContestSettingsAction(
       ? `Contest start shifted by ${clean.shiftStartMinutes >= 0 ? "+" : ""}${Math.round(clean.shiftStartMinutes)} min (duration preserved).`
       : clean.extendMinutes !== undefined
         ? `Contest time ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
-        : "Contest settings updated.";
+        : clean.freezeMinutesBeforeEnd !== undefined || clean.scheduledFreezeAt !== undefined
+          ? "Scoreboard freeze settings updated."
+          : "Contest settings updated.";
 
   if (djSyncErrors.length > 0) {
     return {

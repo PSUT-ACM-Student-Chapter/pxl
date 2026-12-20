@@ -260,6 +260,10 @@ export default async function IcpcAdminStudioPage({
           : null,
         submissionCooldownSec: contest.submissionCooldownSec,
         freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+        freezeMode: effective.blindHour.freezeMode,
+        scheduledFreezeAtIso: effective.blindHourPolicy.scheduledFreezeAt ?? null,
+        freezeStartsAtIso:
+          effective.freezeStartsAtMs !== null ? new Date(effective.freezeStartsAtMs).toISOString() : null,
         announcements: contest.announcements ?? [],
         projectorKey: contest.projectorKey ?? null,
         domjudgeContestId: contest.domjudgeContestId?.trim() || null,

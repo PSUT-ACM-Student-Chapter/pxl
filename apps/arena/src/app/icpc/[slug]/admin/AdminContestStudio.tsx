@@ -7,7 +7,14 @@ import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
-import { dateTimeSecFmt } from "@/components/format";
+import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
+import {
+  computeEffectiveFreezeMinutes,
+  evaluateFreezeChangeImpact,
+  resolveNextFreezeSchedule,
+  resolveScheduledFreezeStartMs,
+  type IcpcFreezeMode,
+} from "@/lib/icpc-blind-hour";
 import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
@@ -115,6 +122,9 @@ type StudioContest = {
   } | null;
   submissionCooldownSec: number;
   freezeMinutesBeforeEnd: number;
+  freezeMode?: IcpcFreezeMode;
+  scheduledFreezeAtIso?: string | null;
+  freezeStartsAtIso?: string | null;
   announcements: IcpcAnnouncement[];
   projectorKey: string | null;
   domjudgeContestId: string | null;
@@ -682,6 +692,18 @@ export function AdminContestStudio({
     Math.round((Date.parse(contest.endsAtIso) - Date.parse(contest.startsAtIso)) / 60_000) || 300,
   );
   const currentStartsAtLocal = formatLocalDatetime(contest.startsAtIso);
+  const currentScheduledFreezeAtIso = contest.scheduledFreezeAtIso ?? null;
+  const currentFreezeResolved = resolveScheduledFreezeStartMs(
+    Date.parse(contest.endsAtIso),
+    contest.freezeMinutesBeforeEnd,
+    currentScheduledFreezeAtIso,
+  );
+  const defaultFreezeAtLocal = formatLocalDatetime(
+    currentScheduledFreezeAtIso ??
+      (currentFreezeResolved.freezeStartsAtMs !== null
+        ? new Date(currentFreezeResolved.freezeStartsAtMs).toISOString()
+        : new Date(Math.max(Date.parse(contest.startsAtIso), Date.parse(contest.endsAtIso) - 60 * 60_000)).toISOString()),
+  );
 
   // Settings tab editable details & schedule (resynced whenever server contest props change)
   const [editTitle, setEditTitle] = useState(contest.title);
@@ -689,7 +711,49 @@ export function AdminContestStudio({
   const [editShortCode, setEditShortCode] = useState(contest.shortCode);
   const [editStartsAtLocal, setEditStartsAtLocal] = useState(currentStartsAtLocal);
   const [editDurationInput, setEditDurationInput] = useState(String(currentDurationMin));
+  const [editFreezeMode, setEditFreezeMode] = useState<"duration" | "at_time">(
+    currentScheduledFreezeAtIso ? "at_time" : "duration",
+  );
   const [editFreezeInput, setEditFreezeInput] = useState(String(contest.freezeMinutesBeforeEnd));
+  const [editFreezeAtLocal, setEditFreezeAtLocal] = useState(defaultFreezeAtLocal);
+  const [freezeEditorOpen, setFreezeEditorOpen] = useState(false);
+  const [pendingScheduleConfirm, setPendingScheduleConfirm] = useState<
+    | {
+        kind: "freeze";
+        mode: "duration" | "at_time";
+        minutesBeforeEnd: number;
+        scheduledFreezeAtIso: string | null;
+        clickedAtMs: number;
+      }
+    | {
+        kind: "extend";
+        deltaMin: number;
+        preserveFreeze: boolean;
+        clickedAtMs: number;
+        origin: "overview" | "settings";
+      }
+    | {
+        kind: "delay_start";
+        deltaMin: number;
+        clickedAtMs: number;
+      }
+    | {
+        kind: "details_form";
+        title: string;
+        description: string | null;
+        shortCode: string;
+        startsAtIso?: string;
+        durationMinutes?: number;
+        freezeMinutesBeforeEnd?: number;
+        scheduledFreezeAt?: string | null;
+        nextStartsAtMs: number;
+        nextEndsAtMs: number;
+        nextFreezeMin: number;
+        nextScheduledFreezeAt: string | null;
+        clickedAtMs: number;
+      }
+    | null
+  >(null);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -697,12 +761,27 @@ export function AdminContestStudio({
         15,
         Math.round((Date.parse(contest.endsAtIso) - Date.parse(contest.startsAtIso)) / 60_000) || 300,
       );
+      const nextResolved = resolveScheduledFreezeStartMs(
+        Date.parse(contest.endsAtIso),
+        contest.freezeMinutesBeforeEnd,
+        contest.scheduledFreezeAtIso ?? null,
+      );
+      const nextFreezeLocal = formatLocalDatetime(
+        contest.scheduledFreezeAtIso ??
+          (nextResolved.freezeStartsAtMs !== null
+            ? new Date(nextResolved.freezeStartsAtMs).toISOString()
+            : new Date(
+                Math.max(Date.parse(contest.startsAtIso), Date.parse(contest.endsAtIso) - 60 * 60_000),
+              ).toISOString()),
+      );
       setEditTitle(contest.title);
       setEditDescription(contest.description);
       setEditShortCode(contest.shortCode);
       setEditStartsAtLocal(formatLocalDatetime(contest.startsAtIso));
       setEditDurationInput(String(nextDuration));
+      setEditFreezeMode(contest.scheduledFreezeAtIso ? "at_time" : "duration");
       setEditFreezeInput(String(contest.freezeMinutesBeforeEnd));
+      setEditFreezeAtLocal(nextFreezeLocal);
       setDjContestId(contest.domjudgeContestId ?? "");
       setCooldownSec(contest.submissionCooldownSec);
       setRules(contest.balloonRules);
@@ -715,6 +794,7 @@ export function AdminContestStudio({
     contest.startsAtIso,
     contest.endsAtIso,
     contest.freezeMinutesBeforeEnd,
+    contest.scheduledFreezeAtIso,
     contest.domjudgeContestId,
     contest.submissionCooldownSec,
     contest.balloonRules,
@@ -1376,12 +1456,398 @@ export function AdminContestStudio({
     topModelsSummary.mismatched === 0 &&
     topModelsSummary.unranRunnable === 0;
   const teamsStageReady = teams.length > 0 && syncedTeamsCount === teams.length;
-  const effectiveFrozen = Boolean(contest.isEffectivelyFrozen ?? contest.isFrozen);
+  const effectiveFrozen = Boolean(
+    liveTelemetry?.contest.isFrozen ?? contest.isEffectivelyFrozen ?? contest.isFrozen,
+  );
+  const currentFreezeStartsAtMs = currentFreezeResolved.freezeStartsAtMs;
+  const currentFreezeDurationMin = computeEffectiveFreezeMinutes(contestEndsAtMs, currentFreezeStartsAtMs);
+
+  const formatClockTime = (ms: number) => dateTimeFmt.format(new Date(ms));
+
+  const describeFreezeSchedule = (
+    mode: IcpcFreezeMode,
+    freezeStartsAtMs: number | null,
+    durationMin: number,
+  ): string => {
+    if (mode === "off" || freezeStartsAtMs === null) return "Off (no auto-freeze)";
+    const atLabel = formatClockTime(freezeStartsAtMs);
+    if (mode === "at_time") return `At ${atLabel} (${durationMin}m before end)`;
+    return `Last ${durationMin}m (${atLabel})`;
+  };
 
   useEffect(() => {
-    const t = setTimeout(() => setConfirmDangerAction(null), 0);
+    const t = setTimeout(() => {
+      setConfirmDangerAction(null);
+      setPendingScheduleConfirm(null);
+    }, 0);
     return () => clearTimeout(t);
   }, [tab, settingsView, contest.status, effectiveFrozen]);
+
+  useEffect(() => {
+    if (!pendingScheduleConfirm && !freezeEditorOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (pendingScheduleConfirm) {
+        setPendingScheduleConfirm(null);
+      } else if (freezeEditorOpen) {
+        setFreezeEditorOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingScheduleConfirm, freezeEditorOpen]);
+
+  function openExtendConfirmation(deltaMin: number, origin: "overview" | "settings", nowMs: number) {
+    const candidateEndMs = contestEndsAtMs + deltaMin * 60_000;
+    if (candidateEndMs <= contestStartsAtMs + 5 * 60_000) {
+      setFlash({ kind: "err", text: "End time must remain at least 5 minutes after start time." });
+      return;
+    }
+    const rawImpact = evaluateFreezeChangeImpact({
+      contestStatus: contest.status,
+      isFrozenFlag: contest.isFrozen,
+      isEffectivelyFrozen: effectiveFrozen,
+      startsAtMs: contestStartsAtMs,
+      endsAtMs: contestEndsAtMs,
+      freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+      scheduledFreezeAt: currentScheduledFreezeAtIso,
+      nextStartsAtMs: contestStartsAtMs,
+      nextEndsAtMs: candidateEndMs,
+      nextFreezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+      nextScheduledFreezeAt: currentScheduledFreezeAtIso,
+      nowMs,
+    });
+    // Default to keeping the scoreboard frozen when extending an already-frozen duration-mode contest.
+    const shouldDefaultPreserve =
+      deltaMin > 0 && rawImpact.willUnfreezeImmediately && !currentScheduledFreezeAtIso;
+    setPendingStatusChange(null);
+    setConfirmDangerAction(null);
+    setPendingScheduleConfirm({
+      kind: "extend",
+      deltaMin,
+      preserveFreeze: shouldDefaultPreserve,
+      clickedAtMs: nowMs,
+      origin,
+    });
+  }
+
+  function openDelayStartConfirmation(deltaMin: number, nowMs: number) {
+    setPendingStatusChange(null);
+    setConfirmDangerAction(null);
+    setPendingScheduleConfirm({
+      kind: "delay_start",
+      deltaMin,
+      clickedAtMs: nowMs,
+    });
+  }
+
+  function openFreezeConfirmation(
+    mode: "duration" | "at_time",
+    minutesInput: string,
+    atLocalInput: string,
+    nowMs: number,
+  ) {
+    if (mode === "at_time") {
+      if (!atLocalInput.trim()) {
+        setFlash({ kind: "err", text: "Pick a freeze date and time first." });
+        return;
+      }
+      const parsedAt = new Date(atLocalInput);
+      if (Number.isNaN(parsedAt.getTime())) {
+        setFlash({ kind: "err", text: "Invalid freeze date/time." });
+        return;
+      }
+      const nextIso = parsedAt.toISOString();
+      const effMin = computeEffectiveFreezeMinutes(contestEndsAtMs, parsedAt.getTime());
+      setPendingStatusChange(null);
+      setConfirmDangerAction(null);
+      setPendingScheduleConfirm({
+        kind: "freeze",
+        mode: "at_time",
+        minutesBeforeEnd: Math.min(300, effMin),
+        scheduledFreezeAtIso: nextIso,
+        clickedAtMs: nowMs,
+      });
+      return;
+    }
+    const parsedMin = Number(minutesInput);
+    const maxMin = Math.min(300, Math.max(0, currentDurationMin - 1));
+    const resolvedMin =
+      minutesInput.trim() !== "" && Number.isFinite(parsedMin)
+        ? Math.max(0, Math.min(maxMin, Math.round(parsedMin)))
+        : contest.freezeMinutesBeforeEnd;
+    setEditFreezeInput(String(resolvedMin));
+    setPendingStatusChange(null);
+    setConfirmDangerAction(null);
+    setPendingScheduleConfirm({
+      kind: "freeze",
+      mode: "duration",
+      minutesBeforeEnd: resolvedMin,
+      scheduledFreezeAtIso: null,
+      clickedAtMs: nowMs,
+    });
+  }
+
+  function renderScheduleConfirmBanner(scope: "overview" | "settings") {
+    if (!pendingScheduleConfirm) return null;
+    if (scope === "overview" && pendingScheduleConfirm.kind === "details_form") return null;
+    if (scope === "overview" && pendingScheduleConfirm.kind === "extend" && pendingScheduleConfirm.origin !== "overview") {
+      return null;
+    }
+    if (scope === "settings" && (pendingScheduleConfirm.kind === "freeze" || pendingScheduleConfirm.kind === "delay_start")) {
+      return null;
+    }
+    if (scope === "settings" && pendingScheduleConfirm.kind === "extend" && pendingScheduleConfirm.origin !== "settings") {
+      return null;
+    }
+
+    const nowMs = pendingScheduleConfirm.clickedAtMs;
+    const origDurMs = Math.max(15 * 60_000, contestEndsAtMs - contestStartsAtMs);
+
+    let title = "";
+    let nextStartsAtMs = contestStartsAtMs;
+    let nextEndsAtMs = contestEndsAtMs;
+    let nextFreezeMin = contest.freezeMinutesBeforeEnd;
+    let nextScheduledFreezeAt: string | null = currentScheduledFreezeAtIso;
+    let showKeepFrozenOption = false;
+    let confirmLabel = "CONFIRM";
+
+    if (pendingScheduleConfirm.kind === "freeze") {
+      title =
+        pendingScheduleConfirm.mode === "at_time"
+          ? "CONFIRM AUTO-FREEZE START TIME?"
+          : pendingScheduleConfirm.minutesBeforeEnd === 0
+            ? "TURN OFF AUTOMATIC FREEZE?"
+            : "CONFIRM SCOREBOARD FREEZE DURATION?";
+      nextFreezeMin = pendingScheduleConfirm.minutesBeforeEnd;
+      nextScheduledFreezeAt = pendingScheduleConfirm.scheduledFreezeAtIso;
+      confirmLabel = "CONFIRM FREEZE";
+    } else if (pendingScheduleConfirm.kind === "extend") {
+      const d = pendingScheduleConfirm.deltaMin;
+      title = d > 0 ? `EXTEND CONTEST BY +${d} MIN?` : `SHORTEN CONTEST BY ${d} MIN?`;
+      nextEndsAtMs = contestEndsAtMs + d * 60_000;
+      const unpinnedResolved = resolveNextFreezeSchedule({
+        prevStartsAtMs: contestStartsAtMs,
+        prevEndsAtMs: contestEndsAtMs,
+        prevFreezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+        prevScheduledFreezeAt: currentScheduledFreezeAtIso,
+        prevIsEffectivelyFrozen: effectiveFrozen,
+        nextStartsAtMs,
+        nextEndsAtMs,
+        preserveFreezeOnExtend: false,
+      });
+      const unpinnedImpact = evaluateFreezeChangeImpact({
+        contestStatus: contest.status,
+        isFrozenFlag: contest.isFrozen,
+        isEffectivelyFrozen: effectiveFrozen,
+        startsAtMs: contestStartsAtMs,
+        endsAtMs: contestEndsAtMs,
+        freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+        scheduledFreezeAt: currentScheduledFreezeAtIso,
+        nextStartsAtMs,
+        nextEndsAtMs,
+        nextFreezeMinutesBeforeEnd: unpinnedResolved.nextFreezeMinutesBeforeEnd,
+        nextScheduledFreezeAt: unpinnedResolved.nextScheduledFreezeAt,
+        nowMs,
+      });
+      showKeepFrozenOption =
+        d > 0 && unpinnedImpact.willUnfreezeImmediately && !currentScheduledFreezeAtIso && currentFreezeStartsAtMs !== null;
+      const resolved = resolveNextFreezeSchedule({
+        prevStartsAtMs: contestStartsAtMs,
+        prevEndsAtMs: contestEndsAtMs,
+        prevFreezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+        prevScheduledFreezeAt: currentScheduledFreezeAtIso,
+        prevIsEffectivelyFrozen: effectiveFrozen,
+        nextStartsAtMs,
+        nextEndsAtMs,
+        preserveFreezeOnExtend: showKeepFrozenOption && pendingScheduleConfirm.preserveFreeze,
+      });
+      nextScheduledFreezeAt = resolved.nextScheduledFreezeAt;
+      nextFreezeMin = resolved.nextFreezeMinutesBeforeEnd;
+      confirmLabel = d > 0 ? `CONFIRM +${d}m` : `CONFIRM ${d}m`;
+    } else if (pendingScheduleConfirm.kind === "delay_start") {
+      const d = pendingScheduleConfirm.deltaMin;
+      title = `DELAY CONTEST START BY +${d} MIN?`;
+      nextStartsAtMs = (d > 0 ? Math.max(contestStartsAtMs, nowMs) : contestStartsAtMs) + d * 60_000;
+      nextEndsAtMs = nextStartsAtMs + origDurMs;
+      const resolved = resolveNextFreezeSchedule({
+        prevStartsAtMs: contestStartsAtMs,
+        prevEndsAtMs: contestEndsAtMs,
+        prevFreezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+        prevScheduledFreezeAt: currentScheduledFreezeAtIso,
+        prevIsEffectivelyFrozen: effectiveFrozen,
+        nextStartsAtMs,
+        nextEndsAtMs,
+      });
+      nextScheduledFreezeAt = resolved.nextScheduledFreezeAt;
+      nextFreezeMin = resolved.nextFreezeMinutesBeforeEnd;
+      confirmLabel = `CONFIRM +${d}m DELAY`;
+    } else {
+      title = "CONFIRM SCHEDULE & FREEZE CHANGES?";
+      nextStartsAtMs = pendingScheduleConfirm.nextStartsAtMs;
+      nextEndsAtMs = pendingScheduleConfirm.nextEndsAtMs;
+      nextFreezeMin = pendingScheduleConfirm.nextFreezeMin;
+      nextScheduledFreezeAt = pendingScheduleConfirm.nextScheduledFreezeAt;
+      confirmLabel = "CONFIRM & SAVE";
+    }
+
+    const impact = evaluateFreezeChangeImpact({
+      contestStatus: contest.status,
+      isFrozenFlag: contest.isFrozen,
+      isEffectivelyFrozen: effectiveFrozen,
+      startsAtMs: contestStartsAtMs,
+      endsAtMs: contestEndsAtMs,
+      freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+      scheduledFreezeAt: currentScheduledFreezeAtIso,
+      nextStartsAtMs,
+      nextEndsAtMs,
+      nextFreezeMinutesBeforeEnd: nextFreezeMin,
+      nextScheduledFreezeAt,
+      nowMs,
+    });
+
+    const tone =
+      impact.willUnfreezeImmediately
+        ? "border-signal bg-signal/10"
+        : impact.willFreezeImmediately || impact.outsideWindow
+          ? "border-amber-600 bg-amber-500/15"
+          : "border-sky-500 bg-sky-500/10";
+
+    const executeConfirm = () => {
+      const current = pendingScheduleConfirm;
+      const closeOnSuccess = () => {
+        setPendingScheduleConfirm(null);
+        if (current.kind === "freeze") setFreezeEditorOpen(false);
+      };
+      if (current.kind === "freeze") {
+        runAction(
+          () =>
+            updateIcpcContestSettingsAction(
+              contest.slug,
+              current.mode === "at_time"
+                ? { scheduledFreezeAt: current.scheduledFreezeAtIso }
+                : { freezeMinutesBeforeEnd: current.minutesBeforeEnd, scheduledFreezeAt: null },
+            ),
+          closeOnSuccess,
+        );
+      } else if (current.kind === "extend") {
+        runAction(
+          () =>
+            updateIcpcContestSettingsAction(contest.slug, {
+              extendMinutes: current.deltaMin,
+              ...(current.preserveFreeze ? { preserveFreezeOnExtend: true } : {}),
+            }),
+          closeOnSuccess,
+        );
+      } else if (current.kind === "delay_start") {
+        runAction(
+          () =>
+            updateIcpcContestSettingsAction(contest.slug, { shiftStartMinutes: current.deltaMin }),
+          closeOnSuccess,
+        );
+      } else {
+        runAction(
+          () =>
+            updateIcpcContestSettingsAction(contest.slug, {
+              title: current.title,
+              description: current.description,
+              shortCode: current.shortCode,
+              ...(current.startsAtIso !== undefined ? { startsAtIso: current.startsAtIso } : {}),
+              ...(current.durationMinutes !== undefined ? { durationMinutes: current.durationMinutes } : {}),
+              ...(current.freezeMinutesBeforeEnd !== undefined
+                ? { freezeMinutesBeforeEnd: current.freezeMinutesBeforeEnd }
+                : {}),
+              ...(current.scheduledFreezeAt !== undefined ? { scheduledFreezeAt: current.scheduledFreezeAt } : {}),
+            }),
+          closeOnSuccess,
+        );
+      }
+    };
+
+    return (
+      <div role="region" aria-label={title} className={`space-y-2.5 border-2 p-3.5 ${tone}`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-48 flex-1 space-y-1">
+            <p className="font-mono text-xs font-bold uppercase text-ink">{title}</p>
+            {(nextStartsAtMs !== contestStartsAtMs || nextEndsAtMs !== contestEndsAtMs) && (
+              <p className="font-mono text-xs text-ink/85">
+                <span className="text-ink/60">Window:</span>{" "}
+                <strong>
+                  {formatClockTime(nextStartsAtMs)} → {formatClockTime(nextEndsAtMs)}
+                </strong>{" "}
+                ({Math.max(1, Math.round((nextEndsAtMs - nextStartsAtMs) / 60_000))}m total)
+              </p>
+            )}
+            <p className="font-mono text-xs text-ink/85">
+              <span className="text-ink/60">Scoreboard Freeze:</span>{" "}
+              {describeFreezeSchedule(impact.currentMode, impact.currentFreezeStartsAtMs, impact.currentFreezeDurationMin)}
+              {" → "}
+              <strong>
+                {describeFreezeSchedule(impact.nextMode, impact.nextFreezeStartsAtMs, impact.nextFreezeDurationMin)}
+              </strong>
+            </p>
+            {impact.willFreezeImmediately && (
+              <p className="font-term text-sm font-semibold text-amber-950 dark:text-amber-200">
+                ❄ Freeze start time has already passed — confirming will freeze the public scoreboard immediately.
+              </p>
+            )}
+            {impact.willUnfreezeImmediately && (
+              <p className="font-term text-sm font-semibold text-rose-800 dark:text-rose-200">
+                ⚠ Scoreboard is currently frozen — confirming will UNFREEZE it
+                {impact.nextFreezeStartsAtMs !== null ? ` until ${formatClockTime(impact.nextFreezeStartsAtMs)}` : ""} and expose recent verdicts!
+              </p>
+            )}
+            {impact.outsideWindow === "before_start" && (
+              <p className="font-term text-sm font-semibold text-amber-950 dark:text-amber-200">
+                ⚠ Freeze time is at or before contest start — the scoreboard will stay frozen for the entire contest.
+              </p>
+            )}
+            {impact.outsideWindow === "after_end" && (
+              <p className="font-term text-sm font-semibold text-amber-950 dark:text-amber-200">
+                ⚠ Freeze time is at or after contest end — auto-freeze will not trigger before the contest ends.
+              </p>
+            )}
+            {showKeepFrozenOption && pendingScheduleConfirm.kind === "extend" && currentFreezeStartsAtMs !== null && (
+              <label className="mt-1 inline-flex cursor-pointer items-center gap-2 border border-line/40 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink">
+                <input
+                  type="checkbox"
+                  checked={pendingScheduleConfirm.preserveFreeze}
+                  onChange={(e) =>
+                    setPendingScheduleConfirm((prev) =>
+                      prev && prev.kind === "extend" ? { ...prev, preserveFreeze: e.target.checked } : prev,
+                    )
+                  }
+                />
+                <span>
+                  Keep scoreboard frozen from <strong>{formatClockTime(currentFreezeStartsAtMs)}</strong> (prevents leaking verdicts)
+                </span>
+              </label>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => setPendingScheduleConfirm(null)}
+              className="btn btn-ghost text-xs"
+            >
+              CANCEL
+            </button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={executeConfirm}
+              className={`border-2 border-line px-3 py-1.5 font-mono text-xs font-bold uppercase text-white hover:brightness-110 disabled:opacity-50 ${
+                impact.willUnfreezeImmediately ? "bg-signal" : "bg-acm"
+              }`}
+            >
+              {pending ? "SAVING…" : confirmLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   function triggerPrimaryLifecycleCta() {
     const nowMs = Date.now() + clockOffsetRef.current;
@@ -1849,23 +2315,50 @@ export function AdminContestStudio({
           if (target === "running") {
             const early = nowMs < contestStartsAtMs;
             const afterEnd = nowMs >= contestEndsAtMs;
+            const origDurMs = Math.max(15 * 60_000, contestEndsAtMs - contestStartsAtMs);
+            const nextEndMs = early || afterEnd ? nowMs + origDurMs : contestEndsAtMs;
+            const nextFreeze = resolveScheduledFreezeStartMs(
+              nextEndMs,
+              contest.freezeMinutesBeforeEnd,
+              currentScheduledFreezeAtIso,
+            );
+            const freezeSummary =
+              nextFreeze.freezeStartsAtMs !== null
+                ? ` Scoreboard auto-freeze: ${describeFreezeSchedule(
+                    nextFreeze.freezeMode,
+                    nextFreeze.freezeStartsAtMs,
+                    computeEffectiveFreezeMinutes(nextEndMs, nextFreeze.freezeStartsAtMs),
+                  )}.`
+                : " Scoreboard auto-freeze is OFF.";
             return {
               title: early ? "START CONTEST EARLY?" : afterEnd ? "RESTART CONTEST NOW?" : "SET CONTEST TO RUNNING?",
-              body: early
-                ? `Scheduled start is in ${formatHubCountdown(contestStartsAtMs - nowMs)}. Confirming will shift Start Time to NOW (preserving duration), unlock problem statements for all teams, activate Contest Priority Mode, and sync DOMjudge.`
-                : afterEnd
-                  ? "The scheduled window has already passed. Confirming will shift Start Time to NOW (preserving duration), unlock submissions, and sync DOMjudge."
-                  : "This unlocks problem statements for all registered teams and activates Contest Priority Mode.",
+              body:
+                (early
+                  ? `Scheduled start is in ${formatHubCountdown(contestStartsAtMs - nowMs)}. Confirming will shift Start Time to NOW (preserving duration), unlock problem statements for all teams, activate Contest Priority Mode, and sync DOMjudge.`
+                  : afterEnd
+                    ? "The scheduled window has already passed. Confirming will shift Start Time to NOW (preserving duration), unlock submissions, and sync DOMjudge."
+                    : "This unlocks problem statements for all registered teams and activates Contest Priority Mode.") +
+                freezeSummary,
               tone: "border-phosphor bg-phosphor/15",
             };
           }
           if (target === "ended") {
             const early = nowMs < contestEndsAtMs && nowMs > contestStartsAtMs;
+            const freezeNote = effectiveFrozen
+              ? " Scoreboard stays frozen until you approve unfreezing."
+              : currentFreezeStartsAtMs !== null
+                ? ` Auto-freeze was set for ${describeFreezeSchedule(
+                    currentFreezeResolved.freezeMode,
+                    currentFreezeStartsAtMs,
+                    currentFreezeDurationMin,
+                  )}.`
+                : "";
             return {
               title: early ? "END CONTEST EARLY?" : "MARK CONTEST AS ENDED?",
-              body: early
-                ? "This will immediately close submissions, lift strict IDE lockdown, and set End Time to NOW."
-                : "This will close submissions and lift strict IDE lockdown.",
+              body:
+                (early
+                  ? "This will immediately close submissions, lift strict IDE lockdown, and set End Time to NOW."
+                  : "This will close submissions and lift strict IDE lockdown.") + freezeNote,
               tone: "border-amber bg-amber/15",
             };
           }
@@ -1907,7 +2400,15 @@ export function AdminContestStudio({
                   </div>
                   <p className="font-term text-base text-ink/70">
                     Status syncs automatically with your schedule ({contest.startsAtLabel} → {contest.endsAtLabel}).
-                    {" "}Manual overrides adjust start/end times and sync DOMjudge.
+                    {" "}Freeze:{" "}
+                    <strong className="text-ink">
+                      {describeFreezeSchedule(
+                        currentFreezeResolved.freezeMode,
+                        currentFreezeStartsAtMs,
+                        currentFreezeDurationMin,
+                      )}
+                    </strong>
+                    .
                   </p>
                 </div>
 
@@ -1916,14 +2417,19 @@ export function AdminContestStudio({
                   status={contest.status}
                   startsAtIso={contest.startsAtIso}
                   endsAtIso={contest.endsAtIso}
+                  freezeStartsAtIso={
+                    liveTelemetry?.contest.freezeStartsAtIso ??
+                    contest.freezeStartsAtIso ??
+                    (currentFreezeStartsAtMs !== null ? new Date(currentFreezeStartsAtMs).toISOString() : null)
+                  }
                   serverNowMs={serverNowMs}
                   onBoundaryCrossed={() => router.refresh()}
                 />
               </div>
 
-              {/* Color-Coded Status Switcher */}
+              {/* Color-Coded Status Switcher + Scoreboard Freeze Control Side-by-Side */}
               <div className="space-y-3 border-t border-line/25 pt-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1.5">
                     <p className="font-mono text-xs font-bold uppercase text-ink/70">Contest Status</p>
                     <div className="flex flex-wrap gap-2">
@@ -1936,6 +2442,7 @@ export function AdminContestStudio({
                             disabled={pending || isCurrent}
                             onClick={() => {
                               const nowMs = Date.now() + clockOffsetRef.current;
+                              setPendingScheduleConfirm(null);
                               if (s === "scheduled" && nowMs >= contestStartsAtMs) {
                                 setPendingStatusChange(null);
                                 setLaunchGateOpen(false);
@@ -1975,101 +2482,246 @@ export function AdminContestStudio({
                     </div>
                   </div>
 
-                  {/* Quick Live Controls: Scoreboard Freeze + Quick Extend */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    {confirmDangerAction === "overview_freeze_toggle" ? (
-                      <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-sky-500 bg-sky-500/20 px-2.5 py-1 font-mono text-xs">
-                        <span className="font-bold text-sky-950 dark:text-sky-100">
-                          {effectiveFrozen ? "Unfreeze public scoreboard?" : "Freeze public scoreboard?"}
+                  {/* Scoreboard Freeze Schedule & Live Toggle (next to Contest Status) */}
+                  <div className="space-y-1.5">
+                    <p className="font-mono text-xs font-bold uppercase text-ink/70">Scoreboard Freeze</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={pending}
+                        aria-expanded={freezeEditorOpen}
+                        onClick={() => setFreezeEditorOpen((v) => !v)}
+                        title="Edit automatic freeze duration or set a specific freeze start time"
+                        className={`inline-flex items-center gap-1.5 border-2 px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
+                          freezeEditorOpen
+                            ? "border-line bg-acm text-white"
+                            : currentFreezeResolved.freezeMode !== "off"
+                              ? "border-sky-500/70 bg-sky-500/10 text-ink hover:border-sky-500"
+                              : "border-line/50 bg-surface text-ink/80 hover:border-line"
+                        }`}
+                      >
+                        <span>⏱</span>
+                        <span>
+                          {currentFreezeResolved.freezeMode === "off"
+                            ? "Auto-Freeze: Off"
+                            : currentFreezeResolved.freezeMode === "at_time" && currentFreezeStartsAtMs !== null
+                              ? `At ${formatClockTime(currentFreezeStartsAtMs)} (${currentFreezeDurationMin}m)`
+                              : `Last ${currentFreezeDurationMin}m${currentFreezeStartsAtMs !== null ? ` · ${formatClockTime(currentFreezeStartsAtMs)}` : ""}`}
                         </span>
+                        <span className="text-[10px] opacity-80">{freezeEditorOpen ? "▴" : "▾"}</span>
+                      </button>
+
+                      {confirmDangerAction === "overview_freeze_toggle" ? (
+                        <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-sky-500 bg-sky-500/20 px-2.5 py-1 font-mono text-xs">
+                          <span className="font-bold text-sky-950 dark:text-sky-100">
+                            {effectiveFrozen ? "Unfreeze public scoreboard?" : "Freeze public scoreboard now?"}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => {
+                              setConfirmDangerAction(null);
+                              runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: !effectiveFrozen }));
+                            }}
+                            className={`border border-line px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50 ${
+                              effectiveFrozen ? "bg-signal" : "bg-acm"
+                            }`}
+                          >
+                            CONFIRM
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDangerAction(null)}
+                            className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
                           disabled={pending}
                           onClick={() => {
-                            setConfirmDangerAction(null);
-                            runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: !effectiveFrozen }));
+                            setPendingScheduleConfirm(null);
+                            setConfirmDangerAction("overview_freeze_toggle");
                           }}
-                          className={`border border-line px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50 ${
-                            effectiveFrozen ? "bg-signal" : "bg-acm"
+                          className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
+                            effectiveFrozen
+                              ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100"
+                              : "border-line/50 bg-surface text-ink hover:border-line"
                           }`}
                         >
-                          CONFIRM
+                          {effectiveFrozen ? "❄ UNFREEZE BOARD" : "❄ FREEZE NOW"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Inline Freeze Duration / Specific-Time Editor */}
+                {freezeEditorOpen && (
+                  <div className="border-2 border-sky-500/60 bg-surface p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex border-2 border-line bg-panel" role="group" aria-label="Auto-freeze mode">
+                        <button
+                          type="button"
+                          aria-pressed={editFreezeMode === "duration"}
+                          onClick={() => setEditFreezeMode("duration")}
+                          className={`px-3 py-1 font-mono text-xs font-bold uppercase transition-colors ${
+                            editFreezeMode === "duration" ? "bg-acm text-white" : "text-ink/75 hover:bg-surface"
+                          }`}
+                        >
+                          Duration Before End
                         </button>
                         <button
                           type="button"
-                          onClick={() => setConfirmDangerAction(null)}
-                          className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
+                          aria-pressed={editFreezeMode === "at_time"}
+                          onClick={() => setEditFreezeMode("at_time")}
+                          className={`border-l-2 border-line px-3 py-1 font-mono text-xs font-bold uppercase transition-colors ${
+                            editFreezeMode === "at_time" ? "bg-acm text-white" : "text-ink/75 hover:bg-surface"
+                          }`}
                         >
-                          Cancel
+                          Specific Time
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFreezeEditorOpen(false)}
+                        className="font-mono text-xs text-ink/70 hover:text-ink"
+                      >
+                        ✕ Close
+                      </button>
+                    </div>
+
+                    {editFreezeMode === "duration" ? (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <label className="flex items-center gap-2 font-mono text-xs text-ink">
+                          <span className="text-ink/75">Freeze last</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={Math.min(300, Math.max(0, currentDurationMin - 1))}
+                            step={5}
+                            value={editFreezeInput}
+                            onChange={(e) => setEditFreezeInput(e.target.value)}
+                            aria-label="Freeze duration in minutes before end"
+                            className="w-20 border-2 border-line bg-panel px-2 py-1 font-mono text-xs font-bold text-ink"
+                          />
+                          <span className="text-ink/75">min before end</span>
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Freeze duration presets">
+                          {([0, 30, 60, 90] as const)
+                            .filter((m) => m === 0 || m < currentDurationMin)
+                            .map((preset) => {
+                              const isSelected = editFreezeInput.trim() !== "" && Number(editFreezeInput) === preset;
+                              return (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  aria-pressed={isSelected}
+                                  onClick={() => setEditFreezeInput(String(preset))}
+                                  className={`border px-2 py-1 font-mono text-[11px] font-bold ${
+                                    isSelected
+                                      ? "border-line bg-acm text-white"
+                                      : "border-line/40 bg-panel text-ink/80 hover:border-line"
+                                  }`}
+                                >
+                                  {preset === 0 ? "Off" : `${preset}m`}
+                                </button>
+                              );
+                            })}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => openFreezeConfirmation("duration", editFreezeInput, editFreezeAtLocal, Date.now() + clockOffsetRef.current)}
+                          className="sm:ml-auto border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold uppercase text-white hover:brightness-110 disabled:opacity-50"
+                        >
+                          Review &amp; Apply
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={pending}
-                        onClick={() => setConfirmDangerAction("overview_freeze_toggle")}
-                        className={`border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase ${
-                          effectiveFrozen
-                            ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100"
-                            : "border-line/50 bg-surface text-ink hover:border-line"
-                        }`}
-                      >
-                        {effectiveFrozen ? "❄ UNFREEZE BOARD" : "❄ FREEZE BOARD"}
-                      </button>
-                    )}
-                    {(contest.status === "draft" || contest.status === "scheduled") && (
-                      <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
-                        <span className="font-mono text-[10px] uppercase text-ink/75 pr-1">Delay Start:</span>
-                        {([15, 30] as const).map((delta) => (
-                          <button
-                            key={delta}
-                            type="button"
-                            disabled={pending}
-                            onClick={() =>
-                              runAction(() =>
-                                updateIcpcContestSettingsAction(contest.slug, { shiftStartMinutes: delta }),
-                              )
-                            }
-                            title={`Shift start and end times forward by +${delta} min (preserves duration & syncs DOMjudge)`}
-                            className="border border-line/40 bg-panel px-2.5 py-1.5 font-mono text-[11px] font-bold hover:border-line"
-                          >
-                            +{delta}m
-                          </button>
-                        ))}
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <label className="flex flex-wrap items-center gap-2 font-mono text-xs text-ink">
+                          <span className="text-ink/75">Freeze automatically at</span>
+                          <input
+                            type="datetime-local"
+                            value={editFreezeAtLocal}
+                            onChange={(e) => setEditFreezeAtLocal(e.target.value)}
+                            aria-label="Specific auto-freeze date and time"
+                            className="border-2 border-line bg-panel px-2.5 py-1 font-mono text-xs text-ink"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => openFreezeConfirmation("at_time", editFreezeInput, editFreezeAtLocal, Date.now() + clockOffsetRef.current)}
+                          className="sm:ml-auto border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold uppercase text-white hover:brightness-110 disabled:opacity-50"
+                        >
+                          Review &amp; Apply
+                        </button>
                       </div>
                     )}
-                    {(contest.status === "running" || contest.status === "scheduled") && (
-                      <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
-                        <span className="font-mono text-[10px] uppercase text-ink/75 pr-1">Extend:</span>
-                        {([15, 30, 60] as const).map((delta) => (
-                          <button
-                            key={delta}
-                            type="button"
-                            disabled={pending}
-                            onClick={() =>
-                              runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }))
-                            }
-                            className="border border-line/40 bg-panel px-2.5 py-1.5 font-mono text-[11px] font-bold hover:border-line hover:bg-acm hover:text-white"
-                          >
-                            +{delta}m
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {(contest.status === "scheduled" || contest.status === "running") && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectTab("teams");
-                          setWalkInOpen(true);
-                        }}
-                        className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
-                      >
-                        + WALK-IN TEAM
-                      </button>
-                    )}
+                    <p className="font-term text-sm text-ink/70">
+                      {editFreezeMode === "duration"
+                        ? "Starts automatically when the configured duration remains before contest end. Extending the contest shifts freeze later unless you lock it."
+                        : "Starts automatically at the exact time chosen above, even if the contest end time is extended later."}
+                    </p>
                   </div>
+                )}
+
+                {/* Quick Live Clock Controls: Delay Start + Extend + Walk-in */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {(contest.status === "draft" || contest.status === "scheduled") && (
+                    <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
+                      <span className="font-mono text-[10px] uppercase text-ink/75 pr-1">Delay Start:</span>
+                      {([15, 30] as const).map((delta) => (
+                        <button
+                          key={delta}
+                          type="button"
+                          disabled={pending}
+                          onClick={() => openDelayStartConfirmation(delta, Date.now() + clockOffsetRef.current)}
+                          title={`Preview shifting start and end times forward by +${delta} min (shows freeze impact before applying)`}
+                          className="border border-line/40 bg-panel px-2.5 py-1.5 font-mono text-[11px] font-bold hover:border-line"
+                        >
+                          +{delta}m
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {(contest.status === "running" || contest.status === "scheduled") && (
+                    <div className="inline-flex items-center gap-1 border-2 border-line/40 bg-surface px-2 py-1">
+                      <span className="font-mono text-[10px] uppercase text-ink/75 pr-1">Extend:</span>
+                      {([15, 30, 60] as const).map((delta) => (
+                        <button
+                          key={delta}
+                          type="button"
+                          disabled={pending}
+                          onClick={() => openExtendConfirmation(delta, "overview", Date.now() + clockOffsetRef.current)}
+                          title={`Preview extending contest end by +${delta} min (shows freeze impact before applying)`}
+                          className="border border-line/40 bg-panel px-2.5 py-1.5 font-mono text-[11px] font-bold hover:border-line hover:bg-acm hover:text-white"
+                        >
+                          +{delta}m
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {(contest.status === "scheduled" || contest.status === "running") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectTab("teams");
+                        setWalkInOpen(true);
+                      }}
+                      className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
+                    >
+                      + WALK-IN TEAM
+                    </button>
+                  )}
                 </div>
+
+                {/* Inline Confirmation Banner for Freeze / Extend / Delay Start Changes */}
+                {renderScheduleConfirmBanner("overview")}
 
                 {/* Inline Confirmation Banner for Status Changes */}
                 {pendingStatusChange && activeConfirm && (
@@ -4988,7 +5640,42 @@ export function AdminContestStudio({
           )}
 
           {/* Contest Details & Schedule */}
-          {settingsView === "schedule" && (
+          {settingsView === "schedule" && (() => {
+            const draftStartMs = (() => {
+              if (!editStartsAtLocal) return contestStartsAtMs;
+              const d = new Date(editStartsAtLocal);
+              return Number.isNaN(d.getTime()) ? contestStartsAtMs : d.getTime();
+            })();
+            const parsedDurDraft = Number(editDurationInput);
+            const draftDurationMin =
+              editDurationInput.trim() !== "" && Number.isFinite(parsedDurDraft)
+                ? Math.max(15, Math.min(1440, Math.round(parsedDurDraft)))
+                : currentDurationMin;
+            const draftEndMs = draftStartMs + draftDurationMin * 60_000;
+            const maxDraftFreezeMin = Math.min(300, Math.max(0, draftDurationMin - 1));
+            const parsedFreezeDraft = Number(editFreezeInput);
+            const draftFreezeMin =
+              editFreezeInput.trim() !== "" && Number.isFinite(parsedFreezeDraft)
+                ? Math.max(0, Math.min(maxDraftFreezeMin, Math.round(parsedFreezeDraft)))
+                : contest.freezeMinutesBeforeEnd;
+            const draftFreezeAtIso =
+              editFreezeMode === "at_time" && editFreezeAtLocal
+                ? (() => {
+                    const d = new Date(editFreezeAtLocal);
+                    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+                  })()
+                : null;
+            const draftFreezeResolved = resolveScheduledFreezeStartMs(
+              draftEndMs,
+              editFreezeMode === "duration" ? draftFreezeMin : 0,
+              draftFreezeAtIso,
+            );
+            const draftFreezeEffMin = computeEffectiveFreezeMinutes(
+              draftEndMs,
+              draftFreezeResolved.freezeStartsAtMs,
+            );
+
+            return (
           <section id="studio-schedule" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">CONTEST DETAILS &amp; SCHEDULE</h2>
@@ -5000,32 +5687,71 @@ export function AdminContestStudio({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                const parsedDur = Number(editDurationInput);
-                const resolvedDurationMin =
-                  editDurationInput.trim() !== "" && Number.isFinite(parsedDur)
-                    ? Math.max(15, Math.min(1440, Math.round(parsedDur)))
-                    : currentDurationMin;
-                const parsedFreeze = Number(editFreezeInput);
-                const resolvedFreezeMin =
-                  editFreezeInput.trim() !== "" && Number.isFinite(parsedFreeze)
-                    ? Math.max(0, Math.min(300, Math.round(parsedFreeze)))
-                    : contest.freezeMinutesBeforeEnd;
-                setEditDurationInput(String(resolvedDurationMin));
-                setEditFreezeInput(String(resolvedFreezeMin));
+                setEditDurationInput(String(draftDurationMin));
+                if (editFreezeMode === "duration") {
+                  setEditFreezeInput(String(draftFreezeMin));
+                }
+                if (editFreezeMode === "at_time" && !draftFreezeAtIso) {
+                  setFlash({ kind: "err", text: "Pick a valid freeze date and time." });
+                  return;
+                }
 
                 const startChanged = editStartsAtLocal !== currentStartsAtLocal;
-                const durationChanged = resolvedDurationMin !== currentDurationMin;
+                const durationChanged = draftDurationMin !== currentDurationMin;
                 const parsedStart = startChanged && editStartsAtLocal ? new Date(editStartsAtLocal) : null;
-                runAction(() =>
-                  updateIcpcContestSettingsAction(contest.slug, {
+                const freezeModeChanged =
+                  (editFreezeMode === "at_time") !== Boolean(currentScheduledFreezeAtIso);
+                const freezeChanged =
+                  freezeModeChanged ||
+                  (editFreezeMode === "at_time"
+                    ? draftFreezeAtIso !== currentScheduledFreezeAtIso
+                    : draftFreezeMin !== contest.freezeMinutesBeforeEnd);
+
+                const scheduleOrFreezeChanged = startChanged || durationChanged || freezeChanged;
+                if (scheduleOrFreezeChanged) {
+                  const nowMs = Date.now() + clockOffsetRef.current;
+                  const resolvedPreview = resolveNextFreezeSchedule({
+                    prevStartsAtMs: contestStartsAtMs,
+                    prevEndsAtMs: contestEndsAtMs,
+                    prevFreezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
+                    prevScheduledFreezeAt: currentScheduledFreezeAtIso,
+                    prevIsEffectivelyFrozen: effectiveFrozen,
+                    nextStartsAtMs: draftStartMs,
+                    nextEndsAtMs: draftEndMs,
+                    ...(freezeChanged
+                      ? editFreezeMode === "at_time"
+                        ? { explicitScheduledFreezeAt: draftFreezeAtIso }
+                        : { explicitFreezeMinutesBeforeEnd: draftFreezeMin, explicitScheduledFreezeAt: null }
+                      : {}),
+                  });
+                  setPendingScheduleConfirm({
+                    kind: "details_form",
                     title: editTitle.trim(),
                     description: editDescription.trim() || null,
                     shortCode: editShortCode.trim(),
                     ...(parsedStart && !Number.isNaN(parsedStart.getTime())
                       ? { startsAtIso: parsedStart.toISOString() }
                       : {}),
-                    ...(durationChanged ? { durationMinutes: resolvedDurationMin } : {}),
-                    freezeMinutesBeforeEnd: resolvedFreezeMin,
+                    ...(durationChanged ? { durationMinutes: draftDurationMin } : {}),
+                    ...(freezeChanged
+                      ? editFreezeMode === "at_time"
+                        ? { scheduledFreezeAt: draftFreezeAtIso }
+                        : { freezeMinutesBeforeEnd: draftFreezeMin, scheduledFreezeAt: null }
+                      : {}),
+                    nextStartsAtMs: draftStartMs,
+                    nextEndsAtMs: draftEndMs,
+                    nextFreezeMin: resolvedPreview.nextFreezeMinutesBeforeEnd,
+                    nextScheduledFreezeAt: resolvedPreview.nextScheduledFreezeAt,
+                    clickedAtMs: nowMs,
+                  });
+                  return;
+                }
+
+                runAction(() =>
+                  updateIcpcContestSettingsAction(contest.slug, {
+                    title: editTitle.trim(),
+                    description: editDescription.trim() || null,
+                    shortCode: editShortCode.trim(),
                   }),
                 );
               }}
@@ -5096,25 +5822,80 @@ export function AdminContestStudio({
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="block font-term text-sm uppercase text-ink/75">Freeze Before End (min)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={300}
-                    step={5}
-                    value={editFreezeInput}
-                    onChange={(e) => setEditFreezeInput(e.target.value)}
-                    onBlur={() => {
-                      const parsed = Number(editFreezeInput);
-                      const clamped = Number.isFinite(parsed) && editFreezeInput.trim() !== ""
-                        ? Math.max(0, Math.min(300, Math.round(parsed)))
-                        : contest.freezeMinutesBeforeEnd;
-                      setEditFreezeInput(String(clamped));
-                    }}
-                    className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                  />
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="settings-auto-freeze-input" className="block font-term text-sm uppercase text-ink/75">
+                      Scoreboard Auto-Freeze {editFreezeMode === "duration" ? "(min before end, 0 = off)" : "(exact time)"}
+                    </label>
+                    <div className="inline-flex border border-line/60 bg-surface text-[11px] font-mono" role="group" aria-label="Auto-freeze mode">
+                      <button
+                        type="button"
+                        aria-pressed={editFreezeMode === "duration"}
+                        onClick={() => setEditFreezeMode("duration")}
+                        className={`px-2 py-0.5 font-bold uppercase ${
+                          editFreezeMode === "duration" ? "bg-acm text-white" : "text-ink/75 hover:bg-panel"
+                        }`}
+                      >
+                        Duration
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={editFreezeMode === "at_time"}
+                        onClick={() => setEditFreezeMode("at_time")}
+                        className={`border-l border-line/60 px-2 py-0.5 font-bold uppercase ${
+                          editFreezeMode === "at_time" ? "bg-acm text-white" : "text-ink/75 hover:bg-panel"
+                        }`}
+                      >
+                        Specific Time
+                      </button>
+                    </div>
+                  </div>
+                  {editFreezeMode === "duration" ? (
+                    <input
+                      id="settings-auto-freeze-input"
+                      type="number"
+                      min={0}
+                      max={maxDraftFreezeMin}
+                      step={5}
+                      value={editFreezeInput}
+                      onChange={(e) => setEditFreezeInput(e.target.value)}
+                      onBlur={() => {
+                        const parsed = Number(editFreezeInput);
+                        const clamped = Number.isFinite(parsed) && editFreezeInput.trim() !== ""
+                          ? Math.max(0, Math.min(maxDraftFreezeMin, Math.round(parsed)))
+                          : contest.freezeMinutesBeforeEnd;
+                        setEditFreezeInput(String(clamped));
+                      }}
+                      className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                    />
+                  ) : (
+                    <input
+                      id="settings-auto-freeze-input"
+                      type="datetime-local"
+                      value={editFreezeAtLocal}
+                      onChange={(e) => setEditFreezeAtLocal(e.target.value)}
+                      className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                    />
+                  )}
                 </div>
+              </div>
+
+              {/* Live computed Window & Freeze preview */}
+              <div className="border border-line/40 bg-surface px-3 py-2 font-mono text-xs text-ink/85 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <span className="text-ink/60">Computed Window:</span>{" "}
+                  <strong>{formatClockTime(draftStartMs)} → {formatClockTime(draftEndMs)}</strong> ({draftDurationMin}m)
+                </span>
+                <span>
+                  <span className="text-ink/60">Auto-Freeze:</span>{" "}
+                  <strong>
+                    {describeFreezeSchedule(
+                      draftFreezeResolved.freezeMode,
+                      draftFreezeResolved.freezeStartsAtMs,
+                      draftFreezeEffMin,
+                    )}
+                  </strong>
+                </span>
               </div>
 
               <button type="submit" disabled={pending} className="btn btn-primary text-xs">
@@ -5122,61 +5903,41 @@ export function AdminContestStudio({
               </button>
             </form>
 
+            {pendingScheduleConfirm?.kind === "details_form" && renderScheduleConfirmBanner("settings")}
+
             {/* Quick Live Time Extension */}
-            <div className="space-y-2 border-t border-line/30 pt-4">
+            <div className="space-y-2.5 border-t border-line/30 pt-4">
               <p className="font-term text-sm font-semibold uppercase text-ink/75">Quick Time Adjustment (Ends At)</p>
               <p className="font-mono text-xs text-ink/70">
-                Current window: {contest.startsAtLabel} → {contest.endsAtLabel}
+                Current window: {contest.startsAtLabel} → {contest.endsAtLabel} · Freeze:{" "}
+                <strong className="text-ink">
+                  {describeFreezeSchedule(
+                    currentFreezeResolved.freezeMode,
+                    currentFreezeStartsAtMs,
+                    currentFreezeDurationMin,
+                  )}
+                </strong>
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                {([-15, 15, 30, 60] as const).map((delta) =>
-                  delta < 0 && confirmDangerAction === "clock_shorten_15" ? (
-                    <div
-                      key={delta}
-                      className="inline-flex flex-wrap items-center gap-1.5 border-2 border-signal bg-signal/15 px-2 py-1 font-mono text-xs"
-                    >
-                      <span className="font-bold text-rose-800 dark:text-rose-200">Shorten contest by 15 min?</span>
-                      <button
-                        type="button"
-                        disabled={pending}
-                        onClick={() => {
-                          setConfirmDangerAction(null);
-                          runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }));
-                        }}
-                        className="border border-line bg-signal px-2 py-0.5 font-bold text-white hover:brightness-110"
-                      >
-                        CONFIRM −15m
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDangerAction(null)}
-                        className="border border-line/40 bg-surface px-2 py-0.5 text-ink"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      key={delta}
-                      type="button"
-                      disabled={pending}
-                      onClick={() => {
-                        if (delta < 0) {
-                          setConfirmDangerAction("clock_shorten_15");
-                        } else {
-                          runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }));
-                        }
-                      }}
-                      className="btn btn-ghost text-xs font-mono"
-                    >
-                      {delta > 0 ? `+${delta} MIN` : `${delta} MIN`}
-                    </button>
-                  ),
-                )}
+                {([-15, 15, 30, 60] as const).map((delta) => (
+                  <button
+                    key={delta}
+                    type="button"
+                    disabled={pending}
+                    onClick={() => openExtendConfirmation(delta, "settings", Date.now() + clockOffsetRef.current)}
+                    className={`btn btn-ghost text-xs font-mono ${delta < 0 ? "text-rose-800 dark:text-rose-200" : ""}`}
+                  >
+                    {delta > 0 ? `+${delta} MIN` : `${delta} MIN`}
+                  </button>
+                ))}
               </div>
+              {pendingScheduleConfirm?.kind === "extend" &&
+                pendingScheduleConfirm.origin === "settings" &&
+                renderScheduleConfirmBanner("settings")}
             </div>
           </section>
-          )}
+            );
+          })()}
 
           {/* Team Penalty, Category & Disqualification Adjustments */}
           {settingsView === "adjustments" && (
@@ -5929,12 +6690,14 @@ function StudioLiveClock({
   status,
   startsAtIso,
   endsAtIso,
+  freezeStartsAtIso,
   serverNowMs,
   onBoundaryCrossed,
 }: {
   status: StudioContest["status"];
   startsAtIso: string;
   endsAtIso: string;
+  freezeStartsAtIso?: string | null;
   serverNowMs: number;
   onBoundaryCrossed: () => void;
 }) {
@@ -5943,6 +6706,7 @@ function StudioLiveClock({
   const refreshedKeyRef = useRef("");
   const startMs = Date.parse(startsAtIso);
   const endMs = Date.parse(endsAtIso);
+  const freezeMs = freezeStartsAtIso ? Date.parse(freezeStartsAtIso) : Number.NaN;
 
   useEffect(() => {
     offsetRef.current = serverNowMs - Date.now();
@@ -5950,8 +6714,14 @@ function StudioLiveClock({
     return () => clearTimeout(t);
   }, [serverNowMs]);
 
+  const onBoundaryCrossedRef = useRef(onBoundaryCrossed);
+  useEffect(() => {
+    onBoundaryCrossedRef.current = onBoundaryCrossed;
+  }, [onBoundaryCrossed]);
+
   useEffect(() => {
     if (status !== "scheduled" && status !== "running") return;
+    const freezeArmedFromBefore = Number.isFinite(freezeMs) && serverNowMs < freezeMs;
     const id = setInterval(() => {
       if (document.hidden) return;
       const now = Date.now() + offsetRef.current;
@@ -5960,18 +6730,24 @@ function StudioLiveClock({
         const key = `start:${startsAtIso}`;
         if (refreshedKeyRef.current !== key) {
           refreshedKeyRef.current = key;
-          onBoundaryCrossed();
+          onBoundaryCrossedRef.current();
         }
       } else if (status === "running" && now >= endMs) {
         const key = `end:${endsAtIso}`;
         if (refreshedKeyRef.current !== key) {
           refreshedKeyRef.current = key;
-          onBoundaryCrossed();
+          onBoundaryCrossedRef.current();
+        }
+      } else if (status === "running" && freezeArmedFromBefore && now >= freezeMs) {
+        const key = `freeze:${freezeStartsAtIso}`;
+        if (refreshedKeyRef.current !== key) {
+          refreshedKeyRef.current = key;
+          onBoundaryCrossedRef.current();
         }
       }
     }, 1_000);
     return () => clearInterval(id);
-  }, [status, startsAtIso, endsAtIso, startMs, endMs, onBoundaryCrossed]);
+  }, [status, startsAtIso, endsAtIso, freezeStartsAtIso, startMs, endMs, freezeMs, serverNowMs]);
 
   const label =
     status === "draft"

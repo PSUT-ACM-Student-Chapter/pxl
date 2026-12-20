@@ -121,6 +121,11 @@ export function IcpcCockpit({
   onRunSamples,
   onSampleQuickActionChange,
   problemPaneHost,
+  explorerOpen = false,
+  onToggleExplorer,
+  onCloseExplorer,
+  filesCount,
+  closeSideViewSignal = 0,
   onRestoreCode,
   onSyncProblemFolders,
   onOpenProblemFolder,
@@ -139,6 +144,11 @@ export function IcpcCockpit({
   onRunSamples?: (samples: { input: string; expected: string }[]) => Promise<RunResult>;
   onSampleQuickActionChange?: (action: IcpcSampleQuickAction | null) => void;
   problemPaneHost?: HTMLElement | null;
+  explorerOpen?: boolean;
+  onToggleExplorer?: () => void;
+  onCloseExplorer?: () => void;
+  filesCount?: number;
+  closeSideViewSignal?: number;
   onRestoreCode?: (code: string) => void;
   onSyncProblemFolders?: (contestSlug: string, letters: string[]) => void;
   onOpenProblemFolder?: (contestSlug: string, letter: string) => void;
@@ -279,21 +289,32 @@ export function IcpcCockpit({
     return () => clearTimeout(t);
   }, [state]);
 
+  const onCloseExplorerRef = useRef(onCloseExplorer);
+  useEffect(() => {
+    onCloseExplorerRef.current = onCloseExplorer;
+  }, [onCloseExplorer]);
+
+  const sideViewRef = useRef<SideConsoleView | null>(sideView);
+  useEffect(() => {
+    sideViewRef.current = sideView;
+  }, [sideView]);
+
   const selectSideView = useCallback((view: SideConsoleView) => {
     if (view === "clarifications") setUnreadClars(0);
-    setSideView((prev) => {
-      const next = prev === view ? null : view;
-      try {
-        localStorage.setItem(PROBLEM_PANE_OPEN_KEY, next ? "1" : "0");
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    const next: SideConsoleView | null = sideViewRef.current === view ? null : view;
+    sideViewRef.current = next;
+    setSideView(next);
+    if (next !== null) onCloseExplorerRef.current?.();
+    try {
+      localStorage.setItem(PROBLEM_PANE_OPEN_KEY, next ? "1" : "0");
+    } catch {
+      // ignore
+    }
   }, []);
 
   const openSideView = useCallback((view: SideConsoleView) => {
     if (view === "clarifications") setUnreadClars(0);
+    onCloseExplorerRef.current?.();
     setSideView(view);
     try {
       localStorage.setItem(PROBLEM_PANE_OPEN_KEY, "1");
@@ -311,6 +332,19 @@ export function IcpcCockpit({
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    if (closeSideViewSignal <= 0) return;
+    const t = setTimeout(() => closeSideView(), 0);
+    return () => clearTimeout(t);
+  }, [closeSideViewSignal, closeSideView]);
+
+  const handleToggleExplorerFromRail = useCallback(() => {
+    if (!explorerOpen) {
+      closeSideView();
+    }
+    onToggleExplorer?.();
+  }, [explorerOpen, closeSideView, onToggleExplorer]);
 
   const dismissToast = useCallback((id: string) => {
     const t = toastTimersRef.current.get(id);
@@ -2480,6 +2514,9 @@ export function IcpcCockpit({
         activeView={effectiveSideView}
         onSelectView={selectSideView}
         onClose={closeSideView}
+        explorerOpen={explorerOpen}
+        onToggleExplorer={onToggleExplorer ? handleToggleExplorerFromRail : undefined}
+        filesCount={filesCount}
         tab={problemPaneTab}
         onTabChange={setProblemPaneTab}
         dock={stmtDock}

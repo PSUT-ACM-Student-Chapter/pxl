@@ -21,6 +21,7 @@ import {
 } from "@/lib/icpc-judge-presence";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { getKv } from "@/lib/kv";
+import { currentTheme } from "@/lib/theme";
 import { vapidPublicKey } from "@/lib/web-push";
 import { JudgeConsoleClient } from "./JudgeConsoleClient";
 
@@ -40,7 +41,7 @@ export default async function IcpcJudgePage({
   const actor = await resolveIcpcJudgeActor(contest.id, { mode: "full" });
   if (!actor) notFound();
 
-  const [data, serverNowMs, rawJudgeNotes, judgeReqBundle, inviteCfg, rolePolicy, judgeStaffRows, appBaseUrl] =
+  const [data, serverNowMs, rawJudgeNotes, judgeReqBundle, inviteCfg, rolePolicy, judgeStaffRows, appBaseUrl, theme] =
     await Promise.all([
       loadJudgeConsoleData(contest, { canManage: actor.canManage }),
       serverNow(),
@@ -69,6 +70,7 @@ export default async function IcpcJudgePage({
             .orderBy(asc(users.name))
         : Promise.resolve([]),
       actor.canDelegateJudges ? baseUrl() : Promise.resolve(""),
+      currentTheme(),
     ]);
 
   const initialOpenSharePanel =
@@ -85,6 +87,7 @@ export default async function IcpcJudgePage({
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
       }}
       baseUrl={appBaseUrl}
+      initialTheme={theme}
       currentUserId={actor.actorId}
       canManage={actor.canManage}
       canDelegateJudges={actor.canDelegateJudges}

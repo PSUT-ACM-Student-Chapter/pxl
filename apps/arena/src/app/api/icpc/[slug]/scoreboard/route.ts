@@ -1,5 +1,6 @@
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, getIcpcRolePolicy, hasAnyIcpcPermission } from "@/lib/icpc";
+import { computeEffectiveFreezeMinutes } from "@/lib/icpc-blind-hour";
 import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
@@ -81,11 +82,16 @@ export async function GET(
     isProjectorKey: providedKey !== null,
   });
 
+  const effectiveFreezeMinutes = computeEffectiveFreezeMinutes(
+    effective.endsAtMs,
+    effective.freezeStartsAtMs,
+  );
+
   const stableMeta = {
     status: effective.status,
     startsAt: contest.startsAt.toISOString(),
     endsAt: contest.endsAt.toISOString(),
-    freezeMinutesBeforeEnd: Math.max(0, contest.freezeMinutesBeforeEnd),
+    freezeMinutesBeforeEnd: effectiveFreezeMinutes,
     freezeStartsAt: effective.freezeStartsAtMs !== null ? new Date(effective.freezeStartsAtMs).toISOString() : null,
     requireUnfreezeApproval: effective.blindHourPolicy.requireUnfreezeApproval,
     awaitingUnfreezeApproval: effective.blindHour.awaitingUnfreezeApproval,
