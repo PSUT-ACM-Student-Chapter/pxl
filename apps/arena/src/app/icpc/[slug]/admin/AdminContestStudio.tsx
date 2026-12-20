@@ -10,7 +10,7 @@ import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { dateTimeSecFmt } from "@/components/format";
 import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
-import { AdminControlRoom } from "./AdminControlRoom";
+import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
 import {
   createDomjudgeContestAction,
@@ -59,7 +59,6 @@ import { evaluateStudioFlow, summarizeModelSolutions, type StudioTab } from "@/l
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestRolePolicy } from "@/lib/icpc-roles";
 import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { IcpcRunnerInviteConfig } from "@/lib/icpc-runner-utils";
-import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { CeremonyAwardsPanel } from "./CeremonyAwardsPanel";
 import {
   RolesAndNotificationsPanel,
@@ -67,7 +66,8 @@ import {
   type GlobalIcpcPolicyRoleSummary,
   type PastJudgeContestOption,
 } from "./RolesAndNotificationsPanel";
-import { StudioFlowAssistant, useStudioFlowPrefs } from "./StudioFlowAssistant";
+import { useStudioFlowPrefs } from "./StudioFlowAssistant";
+import { StudioSidebar } from "./StudioSidebar";
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
   draft: "border-line/50 bg-ink/10 text-ink/75",
@@ -209,7 +209,8 @@ type DomjudgeStatus = {
 
 export function AdminContestStudio({
   initialTab = "overview",
-  hasExplicitTab = false,
+  initialAnchor = null,
+  arrivedFromFlow = false,
   ceremonyConfig = DEFAULT_CEREMONY_CONFIG,
   contest,
   problems,
@@ -241,7 +242,8 @@ export function AdminContestStudio({
   canPauseProdDeploys = false,
 }: {
   initialTab?: StudioTab;
-  hasExplicitTab?: boolean;
+  initialAnchor?: string | null;
+  arrivedFromFlow?: boolean;
   ceremonyConfig?: IcpcCeremonyConfig;
   contest: StudioContest;
   problems: StudioProblem[];
@@ -284,10 +286,10 @@ export function AdminContestStudio({
   initialProdDeployPaused?: boolean;
   canPauseProdDeploys?: boolean;
 }) {
-  const [studioMode, setStudioMode] = useState<"control" | "setup">(
-    !hasExplicitTab && (contest.status === "running" || contest.status === "scheduled") ? "control" : "setup",
-  );
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
+  const [systemToolsOpen, setSystemToolsOpen] = useState(false);
+  const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
+  const [showBackToFlow, setShowBackToFlow] = useState(arrivedFromFlow);
   const [prodDeployPaused, setProdDeployPaused] = useState(initialProdDeployPaused);
   useEffect(() => {
     const t = setTimeout(() => setProdDeployPaused(initialProdDeployPaused), 0);
@@ -359,17 +361,30 @@ export function AdminContestStudio({
     return source.filter((r) => !decidedSet.has(r.id));
   }, [liveTelemetry, initialJudgeRequests.pending, decidedJudgeReqIds]);
   const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
-    problems.length === 0 ? "polygon" : "none",
+    initialAnchor === "studio-problems-import" || problems.length === 0 ? "polygon" : "none",
   );
   const [teamsView, setTeamsView] = useState<"roster" | "import" | "checkin">(
-    teams.length === 0 ? "import" : "roster",
+    initialAnchor === "studio-checkin"
+      ? "checkin"
+      : initialAnchor === "studio-teams-import"
+        ? "import"
+        : initialAnchor === "studio-teams-roster"
+          ? "roster"
+          : teams.length === 0
+            ? "import"
+            : "roster",
   );
   const [walkInOpen, setWalkInOpen] = useState(false);
   const [settingsView, setSettingsView] = useState<"schedule" | "policy" | "adjustments" | "audit">(
-    "schedule",
+    initialAnchor === "studio-domjudge-link"
+      ? "policy"
+      : initialAnchor === "studio-adjustments"
+        ? "adjustments"
+        : "schedule",
   );
   const [domjudgeOpsOpen, setDomjudgeOpsOpen] = useState(
-    !domjudge.ok ||
+    initialAnchor === "studio-domjudge-ops" ||
+      !domjudge.ok ||
       !contest.domjudgeContestId ||
       domjudge.contestLinkStatus === "not_found" ||
       domjudge.pressure !== "ok",
@@ -397,7 +412,7 @@ export function AdminContestStudio({
   );
   const [expDefGuests, setExpDefGuests] = useState(initialExportPolicy.defaultIncludeGuests);
   const [expDefDq, setExpDefDq] = useState(initialExportPolicy.defaultIncludeDisqualified);
-  const { mode: flowMode, setMode: setFlowMode, manualChecks, toggleManualCheck } = useStudioFlowPrefs(contest.id);
+  const { manualChecks } = useStudioFlowPrefs(contest.id);
   const [launchGateOpen, setLaunchGateOpen] = useState(false);
   const clockBaseMs = Math.max(serverNowMs, runnerServerNowMs);
   const [clockTick, setClockTick] = useState<{ baseMs: number; elapsedMs: number }>({
@@ -450,7 +465,9 @@ export function AdminContestStudio({
     [contest, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
   );
 
-  const [pendingJump, setPendingJump] = useState<{ anchorId: string; nonce: number } | null>(null);
+  const [pendingJump, setPendingJump] = useState<{ anchorId: string; nonce: number } | null>(
+    initialAnchor ? { anchorId: initialAnchor, nonce: 1 } : null,
+  );
   const highlightRef = useRef<{ el: HTMLElement | null; timer: ReturnType<typeof setTimeout> | null }>({
     el: null,
     timer: null,
@@ -484,9 +501,20 @@ export function AdminContestStudio({
     }, 1800);
   }, [tab, problemDrawer, teamsView, settingsView, domjudgeOpsOpen, pendingJump]);
 
+  function selectTab(nextTab: StudioTab) {
+    setTab(nextTab);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", nextTab);
+      url.searchParams.delete("anchor");
+      window.history.replaceState(window.history.state, "", `${url.pathname}?${url.searchParams.toString()}`);
+    } catch {
+      // Ignore history errors in restricted environments
+    }
+  }
+
   function jumpToStudioSection(targetTab: StudioTab, anchorId?: string) {
-    setStudioMode("setup");
-    setTab(targetTab);
+    selectTab(targetTab);
     if (anchorId === "studio-problems-import") setProblemDrawer("polygon");
     if (anchorId === "studio-teams-import") setTeamsView("import");
     if (anchorId === "studio-teams-roster") setTeamsView("roster");
@@ -1352,13 +1380,19 @@ export function AdminContestStudio({
     });
   }
 
+  const liveDjPressure = liveTelemetry?.domjudge.pressure ?? domjudge.pressure;
+  const liveDjDown = liveTelemetry ? !liveTelemetry.domjudge.ok : domjudge.configured && !domjudge.ok;
+  const showFlowPreLaunch = flowReport.stage === "setup" || flowReport.stage === "scheduled";
+  const flowHref = `/icpc/${encodeURIComponent(contest.slug)}/admin/flow`;
+  const uniqueStaffCount = new Set(studioStaff.map((s) => s.userId)).size;
+
   return (
-    <div className="space-y-5">
+    <div data-wide-workspace="true" className="space-y-4 pb-8">
       {/* Slim Command Bar */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3 shadow-hard">
-        <div className="space-y-1 min-w-0">
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Link href="/icpc" className="font-mono text-xs text-ink/60 hover:text-ink">
+            <Link href="/icpc" className="font-mono text-xs text-ink/65 hover:text-ink">
               ← ICPC
             </Link>
             <span className="text-ink/30">/</span>
@@ -1375,9 +1409,19 @@ export function AdminContestStudio({
                 ❄ FROZEN
               </span>
             )}
+            {contest.status === "running" && (
+              <span
+                title="Contest Priority Mode active — background Arena crons are deferred"
+                className="border border-emerald-700/70 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-emerald-900 dark:border-emerald-400/70 dark:text-emerald-200"
+              >
+                ⚡ PRIORITY
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-            <h1 className="font-pixel text-base leading-snug text-title sm:text-lg truncate">{contest.title}</h1>
+            <h1 className="truncate font-pixel text-base leading-snug text-title sm:text-lg">
+              {contest.title}
+            </h1>
             <span className="font-mono text-xs text-ink/65">
               {contest.startsAtLabel} → {contest.endsAtLabel}
             </span>
@@ -1385,30 +1429,64 @@ export function AdminContestStudio({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Link href={`/c/${contest.shortCode}`} target="_blank" className="btn btn-ghost text-xs">
-            Lab Login ↗
+          {/* Dedicated Contest Flow & Runbook Link */}
+          <Link
+            href={flowHref}
+            className="inline-flex items-center gap-2 border-2 border-line/60 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink transition-colors hover:border-line hover:bg-panel"
+            title="Open the dedicated step-by-step Contest Flow & Readiness Runbook"
+          >
+            <span>🧭 Flow</span>
+            <span className="text-ink/65">
+              {flowReport.completedCount}/{flowReport.totalCount}
+            </span>
+            {showFlowPreLaunch && (
+              <span
+                className={`border px-1.5 py-0 text-[10px] uppercase ${
+                  flowReport.launchBlockers.length > 0
+                    ? "border-signal bg-signal text-white"
+                    : flowReport.launchWarnings.length > 0
+                      ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
+                      : "border-emerald-700 bg-emerald-700 text-white"
+                }`}
+              >
+                {flowReport.launchBlockers.length > 0
+                  ? `${flowReport.launchBlockers.length} left`
+                  : flowReport.launchWarnings.length > 0
+                    ? `${flowReport.launchWarnings.length} warn`
+                    : "Ready"}
+              </span>
+            )}
           </Link>
-          <Link href={`/icpc/${contest.slug}/print`} className="btn btn-ghost text-xs">
-            Print Packets
-          </Link>
-          {contest.contestModeSession && (
-            <Link
-              href={`/contest-mode/${contest.contestModeSession.id}`}
-              className="btn btn-ghost text-xs"
-            >
-              📊 Contest Mode Report ↗
-            </Link>
-          )}
-          {canOpenDomjudge && (
-            <a
-              href="/api/judge-auth/login?next=/jury"
-              target="_blank"
-              rel="noreferrer"
-              className="btn btn-ghost text-xs"
-            >
-              Jury UI ↗
-            </a>
-          )}
+
+          {/* System Health, Safeguards & Push Drawer Toggle */}
+          <button
+            type="button"
+            aria-expanded={systemToolsOpen}
+            onClick={() => setSystemToolsOpen((v) => !v)}
+            className={`inline-flex items-center gap-2 border-2 px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
+              systemToolsOpen
+                ? "border-line bg-console text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+                : liveDjDown || liveDjPressure === "critical"
+                  ? "border-signal bg-signal/15 text-rose-900 dark:text-rose-200 hover:bg-signal/25"
+                  : lockdownOn || liveDjPressure === "tight"
+                    ? "border-amber-600 bg-amber-500/15 text-amber-950 dark:text-amber-100 hover:bg-amber-500/25"
+                    : "border-line/50 bg-surface text-ink hover:border-line"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`inline-block h-2 w-2 rounded-full ${
+                liveDjDown || liveDjPressure === "critical"
+                  ? "bg-signal animate-pulse motion-reduce:animate-none"
+                  : lockdownOn || liveDjPressure === "tight" || prodDeployPaused
+                    ? "bg-amber-500"
+                    : "bg-emerald-500"
+              }`}
+            />
+            <span>System &amp; Ops</span>
+            <span className="text-[10px] opacity-75">{systemToolsOpen ? "▴" : "▾"}</span>
+          </button>
+
           {contest.status !== "archived" &&
             (confirmDangerAction === "header_freeze" && contest.status === "running" && !effectiveFrozen ? (
               <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-sky-500 bg-sky-500/20 px-2.5 py-1 font-mono text-xs">
@@ -1482,7 +1560,37 @@ export function AdminContestStudio({
         </div>
       </header>
 
+      {/* Contextual Return Bar when jumping in from /admin/flow */}
+      {showBackToFlow && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-acm/70 bg-acm/10 px-4 py-2 font-mono text-xs">
+          <span className="text-ink">
+            <strong>🧭 Opened from Contest Flow</strong> — finish your update below, then jump right back to your checklist.
+          </span>
+          <div className="flex items-center gap-2">
+            <Link
+              href={flowHref}
+              className="border-2 border-line bg-acm px-2.5 py-1 font-bold uppercase text-white hover:opacity-90"
+            >
+              ← Back to Contest Flow
+            </Link>
+            <button
+              type="button"
+              onClick={() => setShowBackToFlow(false)}
+              aria-label="Dismiss Contest Flow return banner"
+              className="border border-line/40 bg-surface px-2 py-1 text-ink/75 hover:border-line hover:text-ink"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Urgent-Only Alerts + Collapsible System & Safeguards Panel */}
       <AdminLiveBar
+        drawerMode
+        toolsOpen={systemToolsOpen}
+        onToolsOpenChange={setSystemToolsOpen}
+        onLockdownChange={setLockdownOn}
         slug={contest.slug}
         contestStatus={contest.status}
         initialBalloonUnclaimed={balloonSummary.unclaimed}
@@ -1547,20 +1655,6 @@ export function AdminContestStudio({
         </div>
       )}
 
-      {/* Assisted Contest Flow Wizard & Readiness Checklist (compact by default) */}
-      <StudioFlowAssistant
-        report={flowReport}
-        mode={flowMode}
-        onModeChange={setFlowMode}
-        manualChecks={manualChecks}
-        onToggleManualCheck={toggleManualCheck}
-        healthChecking={healthChecking}
-        runningModels={runningAllModels || pending || runningModelProblemId !== null}
-        onJump={jumpToStudioSection}
-        onRunHealth={() => void runHealthCheck()}
-        onRunAllModels={() => void handleRunAllModels()}
-      />
-
       {/* Floating toast notification (fixed so errors/feedback are always visible regardless of scroll) */}
       {flash && (
         <div
@@ -1588,7 +1682,7 @@ export function AdminContestStudio({
                     <button
                       type="button"
                       onClick={() => {
-                        setTab("settings");
+                        selectTab("settings");
                         setFlash(null);
                       }}
                       className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold uppercase text-paper hover:bg-amber hover:text-console"
@@ -1625,212 +1719,30 @@ export function AdminContestStudio({
         </div>
       )}
 
-      {/* Role-aware Admin Ops Notification Prompt */}
-      <IcpcNotificationPrompt
-        role="admin"
-        contestSlug={contest.slug}
-        pushPublicKey={pushPublicKey}
-      />
-
-      {/* Focused Live Control Room vs Full Setup Studio Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-2.5">
-        <div role="tablist" aria-label="Studio mode" className="inline-flex border-2 border-line bg-surface p-0.5">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={studioMode === "control"}
-            onClick={() => setStudioMode("control")}
-            className={`px-3 py-1.5 font-mono text-xs font-bold uppercase transition-colors ${
-              studioMode === "control"
-                ? "bg-acm text-white"
-                : "text-ink/80 hover:text-title"
-            }`}
-          >
-            🎛 Control Room
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={studioMode === "setup"}
-            onClick={() => setStudioMode("setup")}
-            className={`px-3 py-1.5 font-mono text-xs font-bold uppercase transition-colors ${
-              studioMode === "setup"
-                ? "bg-acm text-white"
-                : "text-ink/80 hover:text-title"
-            }`}
-          >
-            🛠 Full Setup Studio
-          </button>
-        </div>
-        <span className="font-mono text-[11px] text-ink/65">
-          {studioMode === "control"
-            ? "Focused live operations view — clock, queues, attendance & announcements"
-            : "Full configuration — problems, teams, roles, ceremony & settings"}
-        </span>
-      </div>
-
-      {studioMode === "control" ? (
-        <AdminControlRoom
-          contest={contest}
-          teams={teams}
-          serverNowMs={serverNowMs}
-          initialBalloonSummary={balloonSummary}
-          initialDomjudge={domjudge}
+      {/* 2-Column Spacious Workspace: Sticky Left Sidebar + Wide Content Canvas */}
+      <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
+        <StudioSidebar
+          slug={contest.slug}
+          shortCode={contest.shortCode}
+          contestStatus={contest.status}
+          activeTab={tab}
+          onSelectTab={selectTab}
+          flowReport={flowReport}
+          problemsCount={problems.length}
+          unsyncedProblemsCount={problems.length - syncedProblemsCount}
+          problemsReady={problemsStageReady}
+          teamsCount={teams.length}
+          unsyncedTeamsCount={teams.length - syncedTeamsCount}
+          teamsReady={teamsStageReady}
+          staffCount={uniqueStaffCount}
+          pendingJudgeRequestsCount={syncedPendingJudgeRequests.length}
           liveTelemetry={liveTelemetry}
-          pending={pending}
-          onSetFrozen={(nextFrozen) =>
-            runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: nextFrozen }))
-          }
-          onExtendMinutes={(minutes) =>
-            runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: minutes }))
-          }
-          onDelayStartMinutes={(minutes) =>
-            runAction(() => updateIcpcContestSettingsAction(contest.slug, { shiftStartMinutes: minutes }))
-          }
-          onPinAnnouncement={(text, severity, onSuccess) =>
-            runAction(() => pinIcpcAnnouncementAction(contest.slug, severity, text), onSuccess)
-          }
-          onRemoveAnnouncement={(id) =>
-            runAction(() => removeIcpcAnnouncementAction(contest.slug, id))
-          }
-          onOpenWalkIn={() => {
-            setStudioMode("setup");
-            setTab("teams");
-            setWalkInOpen(true);
-          }}
-          onOpenAuditLog={() => {
-            setSettingsView("audit");
-            setTab("settings");
-            setStudioMode("setup");
-          }}
-          onOpenSetupTab={(nextTab) => {
-            setTab(nextTab);
-            setStudioMode("setup");
-          }}
-          onBoundaryCrossed={() => router.refresh()}
+          initialBalloonUnclaimed={balloonSummary.unclaimed}
+          contestModeSessionId={contest.contestModeSession?.id ?? null}
+          canOpenDomjudge={canOpenDomjudge}
         />
-      ) : (
-        <>
-      {/* 4-Stage Horizontal Pipeline Stepper + Roles & Alerts + Advanced & Recovery */}
-      <nav aria-label="Contest setup pipeline" className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              {
-                id: "problems" as const,
-                step: "1",
-                label: "Problems",
-                badge: problemsStageReady ? `✓ ${problems.length}` : `${problems.length}`,
-                done: problemsStageReady,
-              },
-              {
-                id: "teams" as const,
-                step: "2",
-                label: "Teams & Seats",
-                badge: teamsStageReady ? `✓ ${teams.length}` : `${teams.length}`,
-                done: teamsStageReady,
-              },
-              {
-                id: "overview" as const,
-                step: "3",
-                label: "Go Live",
-                badge:
-                  contest.status === "running"
-                    ? "LIVE"
-                    : contest.status === "ended" || contest.status === "archived"
-                      ? "✓"
-                      : flowReport.readyToLaunch
-                        ? "READY"
-                        : `${flowReport.launchBlockers.length} left`,
-                done: contest.status === "ended" || contest.status === "archived",
-              },
-              {
-                id: "ceremony" as const,
-                step: "4",
-                label: "Wrap-Up",
-                badge: contest.status === "ended" ? "OPEN" : undefined,
-                done: contest.status === "archived",
-              },
-            ]
-          ).map((stage) => {
-            const active = tab === stage.id;
-            return (
-              <button
-                key={stage.id}
-                type="button"
-                onClick={() => setTab(stage.id)}
-                className={`inline-flex items-center gap-2 border-2 px-3.5 py-2 font-mono text-xs font-bold transition-colors ${
-                  active
-                    ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
-                    : "border-line/30 bg-panel text-ink hover:border-line/60 hover:bg-surface"
-                }`}
-              >
-                <span
-                  className={`inline-flex h-5 w-5 items-center justify-center border text-[11px] ${
-                    active
-                      ? "border-white/40 bg-white/15 text-white"
-                      : stage.done
-                        ? "border-phosphor/60 bg-phosphor/15 text-ink"
-                        : "border-line/30 bg-surface text-ink/70"
-                  }`}
-                >
-                  {stage.done ? "✓" : stage.step}
-                </span>
-                <span>{stage.label}</span>
-                {stage.badge && (
-                  <span
-                    className={`px-1.5 py-0.5 text-[10px] uppercase ${
-                      active
-                        ? "bg-black/20 text-white"
-                        : stage.done
-                          ? "bg-phosphor/20 text-ink"
-                          : "bg-surface text-ink/70"
-                    }`}
-                  >
-                    {stage.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setTab("roles")}
-            className={`inline-flex items-center gap-1.5 border-2 px-3 py-2 font-mono text-xs font-bold transition-colors ${
-              tab === "roles"
-                ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
-                : "border-line/30 bg-panel text-ink hover:border-line/60 hover:bg-surface"
-            }`}
-          >
-            <span>👥 Roles &amp; Alerts</span>
-            {initialStaff.length > 0 && (
-              <span
-                className={`px-1.5 py-0.5 text-[10px] ${
-                  tab === "roles" ? "bg-black/20 text-white" : "bg-surface text-ink/70"
-                }`}
-              >
-                {new Set(initialStaff.map((s) => s.userId)).size}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("settings")}
-            className={`border px-3 py-2 font-mono text-xs font-bold transition-colors ${
-              tab === "settings"
-                ? "border-line bg-console text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
-                : "border-line/30 bg-surface text-ink/75 hover:border-line hover:text-ink"
-            }`}
-          >
-            ⚙ Advanced &amp; Recovery
-          </button>
-        </div>
-      </nav>
-
+        <div className="min-w-0 flex-1 space-y-6">
       {/* TAB: ROLES, POLICY ENGINE ACCESS & NOTIFICATIONS */}
       {tab === "roles" && (
         <RolesAndNotificationsPanel
@@ -1872,7 +1784,7 @@ export function AdminContestStudio({
           initialRolePolicy={initialRolePolicy}
           globalPolicyRoles={globalPolicyRoles}
           canManagePolicy={canManageJudgePolicy}
-          onOpenTeamsTab={() => setTab("teams")}
+          onOpenTeamsTab={() => selectTab("teams")}
         />
       )}
 
@@ -1926,7 +1838,7 @@ export function AdminContestStudio({
         return (
           <div className="space-y-6">
             {/* Hero Live Status & Clock Control Center */}
-            <section id="studio-live-controls" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5 shadow-hard">
+            <section id="studio-live-controls" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5 shadow-hard">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -2089,6 +2001,18 @@ export function AdminContestStudio({
                         ))}
                       </div>
                     )}
+                    {(contest.status === "scheduled" || contest.status === "running") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectTab("teams");
+                          setWalkInOpen(true);
+                        }}
+                        className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
+                      >
+                        + WALK-IN TEAM
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -2126,24 +2050,35 @@ export function AdminContestStudio({
                     {pendingStatusChange.target === "running" && !prodDeployPaused && (
                       <div
                         role="alert"
-                        className="border-2 border-amber-600 bg-amber-500/20 px-3 py-2 font-mono text-xs text-amber-950 dark:border-amber-400/80 dark:bg-amber-500/15 dark:text-amber-100"
+                        className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-600 bg-amber-500/20 px-3 py-2 font-mono text-xs text-amber-950 dark:border-amber-400/80 dark:bg-amber-500/15 dark:text-amber-100"
                       >
-                        <p className="font-bold uppercase">
-                          ⚠ PRODUCTION AUTO-DEPLOYS ARE STILL ON (15:00 AMMAN)
-                        </p>
-                        <p className="mt-0.5 font-term text-sm text-amber-950/90 dark:text-amber-100/90">
-                          {canPauseProdDeploys ? (
-                            <>
-                              Daily scheduled 15:00 Amman production auto-deploys are still enabled. Pause deploys using{" "}
-                              <strong>▶ DEPLOYS: AUTO</strong> in the top bar before kickoff to prevent mid-contest restarts.
-                            </>
-                          ) : (
-                            <>
-                              Daily scheduled 15:00 Amman production auto-deploys are still enabled. Ask a site admin to pause
-                              auto-deploys before kickoff to prevent mid-contest restarts.
-                            </>
-                          )}
-                        </p>
+                        <div className="min-w-48 flex-1">
+                          <p className="font-bold uppercase">
+                            ⚠ PRODUCTION AUTO-DEPLOYS ARE STILL ON (15:00 AMMAN)
+                          </p>
+                          <p className="mt-0.5 font-term text-sm text-amber-950/90 dark:text-amber-100/90">
+                            {canPauseProdDeploys ? (
+                              <>
+                                Daily scheduled 15:00 Amman production auto-deploys are still enabled. Pause deploys in{" "}
+                                <strong>System &amp; Ops</strong> before kickoff to prevent mid-contest restarts.
+                              </>
+                            ) : (
+                              <>
+                                Daily scheduled 15:00 Amman production auto-deploys are still enabled. Ask a site admin to pause
+                                auto-deploys before kickoff to prevent mid-contest restarts.
+                              </>
+                            )}
+                          </p>
+                        </div>
+                        {canPauseProdDeploys && (
+                          <button
+                            type="button"
+                            onClick={() => setSystemToolsOpen(true)}
+                            className="shrink-0 border border-amber-700 bg-surface px-2.5 py-1 font-bold uppercase text-ink hover:border-line"
+                          >
+                            Open System &amp; Ops
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2171,23 +2106,34 @@ export function AdminContestStudio({
                         </p>
                       </div>
                       {!prodDeployPaused && (
-                        <div className="border-2 border-amber-600 bg-amber-500/20 px-3 py-2 font-mono text-xs text-amber-950 dark:border-amber-400/80 dark:bg-amber-500/15 dark:text-amber-100">
-                          <p className="font-bold uppercase">
-                            ⚠ PRODUCTION AUTO-DEPLOYS ARE STILL ON (15:00 AMMAN)
-                          </p>
-                          <p className="mt-0.5 font-term text-sm text-amber-950/90 dark:text-amber-100/90">
-                            {canPauseProdDeploys ? (
-                              <>
-                                Daily scheduled 15:00 Amman production auto-deploys are still enabled. Pause deploys using{" "}
-                                <strong>▶ DEPLOYS: AUTO</strong> in the top bar before kickoff to prevent mid-contest restarts.
-                              </>
-                            ) : (
-                              <>
-                                Daily scheduled 15:00 Amman production auto-deploys are still enabled. Ask a site admin to pause
-                                auto-deploys before kickoff to prevent mid-contest restarts.
-                              </>
-                            )}
-                          </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-600 bg-amber-500/20 px-3 py-2 font-mono text-xs text-amber-950 dark:border-amber-400/80 dark:bg-amber-500/15 dark:text-amber-100">
+                          <div className="min-w-48 flex-1">
+                            <p className="font-bold uppercase">
+                              ⚠ PRODUCTION AUTO-DEPLOYS ARE STILL ON (15:00 AMMAN)
+                            </p>
+                            <p className="mt-0.5 font-term text-sm text-amber-950/90 dark:text-amber-100/90">
+                              {canPauseProdDeploys ? (
+                                <>
+                                  Daily scheduled 15:00 Amman production auto-deploys are still enabled. Pause deploys in{" "}
+                                  <strong>System &amp; Ops</strong> before kickoff to prevent mid-contest restarts.
+                                </>
+                              ) : (
+                                <>
+                                  Daily scheduled 15:00 Amman production auto-deploys are still enabled. Ask a site admin to pause
+                                  auto-deploys before kickoff to prevent mid-contest restarts.
+                                </>
+                              )}
+                            </p>
+                          </div>
+                          {canPauseProdDeploys && (
+                            <button
+                              type="button"
+                              onClick={() => setSystemToolsOpen(true)}
+                              className="shrink-0 border border-amber-700 bg-surface px-2.5 py-1 font-bold uppercase text-ink hover:border-line"
+                            >
+                              Open System &amp; Ops
+                            </button>
+                          )}
                         </div>
                       )}
                       <ul className="space-y-2">
@@ -2271,6 +2217,19 @@ export function AdminContestStudio({
                   )}
               </div>
             </section>
+
+            {/* Unified Live Queues, Lab Attendance & Collapsible Contest Analytics */}
+            <LiveOpsTelemetrySection
+              contest={contest}
+              teams={teams}
+              initialBalloonSummary={balloonSummary}
+              initialDomjudge={domjudge}
+              liveTelemetry={liveTelemetry}
+              onOpenAuditLog={() => {
+                setSettingsView("audit");
+                selectTab("settings");
+              }}
+            />
 
             {/* Row 2: Live Announcements + Private Projector & Quick Links */}
             <div className="grid gap-6 lg:grid-cols-2">
@@ -2357,7 +2316,7 @@ export function AdminContestStudio({
                 )}
               </section>
 
-              <section id="studio-projector" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
+              <section id="studio-projector" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-pixel text-sm text-title">PROJECTOR &amp; CONTEST DAY LINKS</h2>
@@ -2450,7 +2409,7 @@ export function AdminContestStudio({
 
             {/* Row 3: DOMjudge Live Operations Panel (collapsible when healthy) */}
             {domjudge.configured && (
-              <section id="studio-domjudge-ops" className="scroll-mt-6 border-2 border-line bg-panel p-5 space-y-4">
+              <section id="studio-domjudge-ops" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <h2 className="font-pixel text-sm text-title">DOMJUDGE LIVE OPERATIONS</h2>
@@ -2700,9 +2659,9 @@ export function AdminContestStudio({
       {tab === "problems" && (
         <div className="space-y-5">
           {/* Compact Import & Verify Bar */}
-          <div id="studio-problems-import" className="scroll-mt-6 flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
+          <div id="studio-problems-import" className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
             <div>
-              <p className="font-pixel text-xs text-title">STAGE 1 · PROBLEMSET ({problems.length})</p>
+              <p className="font-pixel text-xs text-title">PROBLEMSET ({problems.length})</p>
               <p className="font-term text-sm text-ink/70">
                 Pull from Polygon or upload ZIPs — packages auto-sync to DOMjudge and verify model solutions.
               </p>
@@ -2739,15 +2698,6 @@ export function AdminContestStudio({
                     {runningAllModels ? "VERIFYING…" : "▶ VERIFY ALL MODELS"}
                   </button>
                 )}
-              {problems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setTab("teams")}
-                  className="border border-line/40 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
-                >
-                  Next: 2. Teams →
-                </button>
-              )}
             </div>
           </div>
 
@@ -3216,7 +3166,7 @@ export function AdminContestStudio({
           })()}
 
           {/* Problem Cards */}
-          <div id="studio-problems-list" className="scroll-mt-6 space-y-4">
+          <div id="studio-problems-list" className="scroll-mt-24 space-y-4">
             {problems.map((p) => {
               const isOpen = editingProblemId === p.id;
               const effectiveMode = resolveProblemJudgingMode(contest.judgingMode, p.judgingMode);
@@ -3694,18 +3644,9 @@ export function AdminContestStudio({
                 {walkInOpen ? "✕ CLOSE WALK-IN" : "+ 1-CLICK WALK-IN"}
               </button>
               {teams.length > 0 && (
-                <>
-                  <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
-                    PRINT ALL PACKETS ↗
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => setTab("overview")}
-                    className="border border-line/40 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
-                  >
-                    Next: 3. Go Live →
-                  </button>
-                </>
+                <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
+                  PRINT ALL PACKETS ↗
+                </Link>
               )}
             </div>
           </div>
@@ -3780,7 +3721,7 @@ export function AdminContestStudio({
 
           {/* Forms Importer + CSV Importer */}
           {teamsView === "import" && (
-          <div id="studio-teams-import" className="scroll-mt-6 grid gap-6 lg:grid-cols-2">
+          <div id="studio-teams-import" className="scroll-mt-24 grid gap-6 lg:grid-cols-2">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -4155,7 +4096,7 @@ export function AdminContestStudio({
 
           {/* Roster Table */}
           {teamsView === "roster" && (
-          <div id="studio-teams-roster" className="scroll-mt-6 border-2 border-line bg-panel p-5 space-y-4">
+          <div id="studio-teams-roster" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
             {(!domjudge.configured ||
               !domjudge.ok ||
               !contest.domjudgeContestId ||
@@ -4178,7 +4119,7 @@ export function AdminContestStudio({
                   (!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && (
                     <button
                       type="button"
-                      onClick={() => setTab("settings")}
+                      onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
                       className="shrink-0 border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
                     >
                       {!contest.domjudgeContestId ? "LINK IN SETTINGS →" : "FIX IN SETTINGS →"}
@@ -4453,7 +4394,7 @@ export function AdminContestStudio({
           />
 
           {/* Balloon Delivery Rules (moved from Settings) */}
-          <section id="studio-balloon-rules" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
+          <section id="studio-balloon-rules" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-pixel text-sm text-title">BALLOON DELIVERY RULES</h2>
@@ -4932,20 +4873,13 @@ export function AdminContestStudio({
         </div>
       )}
 
-      {/* ADVANCED & RECOVERY DRAWER */}
+      {/* SETTINGS & RECOVERY */}
       {tab === "settings" && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border border-line/30 bg-panel/60 px-4 py-2.5">
+          <div className="border border-line/30 bg-panel/70 px-4 py-2.5">
             <p className="font-mono text-xs text-ink/75">
-              <strong>Advanced &amp; Recovery</strong> — Normal contests don&apos;t need this tab during setup. Use it for schedule fine-tuning, judgehost toggles, penalty/DQ overrides, or raw DOMjudge ID recovery.
+              <strong>Settings &amp; Recovery</strong> — Schedule &amp; details, DOMjudge link &amp; IDE policy, penalty/DQ adjustments, and the contest audit log.
             </p>
-            <button
-              type="button"
-              onClick={() => setTab("overview")}
-              className="btn btn-ghost text-xs shrink-0"
-            >
-              ← Back to 3. Go Live
-            </button>
           </div>
           {/* Sub-View Bar (full-width spacious sections instead of cramped 2-col wall) */}
           <div className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel px-4 py-2.5">
@@ -5021,7 +4955,7 @@ export function AdminContestStudio({
 
           {/* Contest Details & Schedule */}
           {settingsView === "schedule" && (
-          <section id="studio-schedule" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
+          <section id="studio-schedule" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">CONTEST DETAILS &amp; SCHEDULE</h2>
               <p className="font-term text-base text-ink/70">
@@ -5212,7 +5146,7 @@ export function AdminContestStudio({
 
           {/* Team Penalty, Category & Disqualification Adjustments */}
           {settingsView === "adjustments" && (
-          <section id="studio-adjustments" className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-5">
+          <section id="studio-adjustments" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">TEAM PENALTY &amp; STANDINGS ADJUSTMENTS</h2>
               <p className="font-term text-base text-ink/70">
@@ -5437,7 +5371,7 @@ export function AdminContestStudio({
               </p>
             </div>
 
-            <div id="studio-domjudge-link" className="scroll-mt-6 space-y-2">
+            <div id="studio-domjudge-link" className="scroll-mt-24 space-y-2">
               <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
               {!canGlobalManage ? (
                 <p className="font-mono text-sm text-ink/80">
@@ -5941,8 +5875,8 @@ export function AdminContestStudio({
           )}
         </div>
       )}
-        </>
-      )}
+        </div>
+      </div>
 
       {selectedTeamId && (
         <IcpcTeamDetailsModal
@@ -6114,7 +6048,7 @@ function LabCheckInGrid({
     ] as const);
 
   return (
-    <div id="studio-checkin" className="scroll-mt-6 border-2 border-line bg-panel p-5 space-y-4">
+    <div id="studio-checkin" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-pixel text-sm text-title">LIVE LAB CHECK-IN DESK</h3>

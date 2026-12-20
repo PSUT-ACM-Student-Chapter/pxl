@@ -1024,3 +1024,9 @@ summary.chip::-webkit-details-marker {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* Give dense admin workspaces (ICPC Admin Studio & Contest Flow) extra breathing room on wide displays. */
+main#main:has([data-wide-workspace="true"]) {
+  max-width: 90rem;
+}
+

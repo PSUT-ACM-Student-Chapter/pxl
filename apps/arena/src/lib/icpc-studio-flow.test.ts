@@ -1,6 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { evaluateStudioFlow, type StudioFlowInput } from "./icpc-studio-flow";
+import {
+  buildStudioDeepLink,
+  evaluateStudioFlow,
+  parseStudioAnchor,
+  parseStudioTab,
+  type StudioFlowInput,
+} from "./icpc-studio-flow";
 
 function makeBaseInput(overrides: Partial<StudioFlowInput> = {}): StudioFlowInput {
   const now = Date.parse("2026-12-12T08:00:00Z");
@@ -333,3 +339,41 @@ describe("evaluateStudioFlow", () => {
     assert.equal(report.steps.find((s) => s.id === "launch-contest")?.secondaryAction, undefined);
   });
 });
+
+describe("studio deep-link helpers", () => {
+  it("validates known studio tabs and rejects unknown values", () => {
+    assert.equal(parseStudioTab("overview"), "overview");
+    assert.equal(parseStudioTab("problems"), "problems");
+    assert.equal(parseStudioTab("teams"), "teams");
+    assert.equal(parseStudioTab("roles"), "roles");
+    assert.equal(parseStudioTab("ceremony"), "ceremony");
+    assert.equal(parseStudioTab("settings"), "settings");
+    assert.equal(parseStudioTab("unknown"), null);
+    assert.equal(parseStudioTab(""), null);
+    assert.equal(parseStudioTab(undefined), null);
+  });
+
+  it("validates studio-* anchors and rejects unsafe strings", () => {
+    assert.equal(parseStudioAnchor("studio-teams-import"), "studio-teams-import");
+    assert.equal(parseStudioAnchor("  studio-schedule  "), "studio-schedule");
+    assert.equal(parseStudioAnchor("not-a-studio-anchor"), null);
+    assert.equal(parseStudioAnchor("studio-bad<script>"), null);
+    assert.equal(parseStudioAnchor(""), null);
+  });
+
+  it("builds safe deep-link URLs with optional anchor and fromFlow flag", () => {
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "teams", "studio-teams-import", { fromFlow: true }),
+      "/icpc/psut-2026/admin?tab=teams&anchor=studio-teams-import&from=flow",
+    );
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "overview"),
+      "/icpc/psut-2026/admin?tab=overview",
+    );
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "settings", "invalid-anchor", { fromFlow: true }),
+      "/icpc/psut-2026/admin?tab=settings&from=flow",
+    );
+  });
+});
+
