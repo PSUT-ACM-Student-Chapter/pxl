@@ -44,6 +44,7 @@ import {
   tweakIcpcProblemAction,
   updateIcpcContestSettingsAction,
   updateIcpcExportPolicyAction,
+  updateIcpcProblemBalloonAction,
   updateIcpcStandingsPolicyAction,
   updateIcpcUpsolvingPolicyAction,
   updateTeamAdjustmentAction,
@@ -75,6 +76,35 @@ import {
 } from "./RolesAndNotificationsPanel";
 import { useStudioFlowPrefs } from "./use-studio-flow-prefs";
 import { StudioSidebar } from "./StudioSidebar";
+
+const BALLOON_COLOR_PRESETS: ReadonlyArray<readonly [string, string]> = [
+  ["#EF4444", "Red"],
+  ["#3B82F6", "Blue"],
+  ["#10B981", "Green"],
+  ["#F59E0B", "Amber"],
+  ["#FACC15", "Yellow"],
+  ["#8B5CF6", "Purple"],
+  ["#EC4899", "Pink"],
+  ["#06B6D4", "Cyan"],
+  ["#F97316", "Orange"],
+  ["#84CC16", "Lime"],
+  ["#6366F1", "Indigo"],
+  ["#14B8A6", "Teal"],
+  ["#E11D48", "Rose"],
+  ["#92400E", "Brown"],
+  ["#FFFFFF", "White"],
+  ["#111827", "Black"],
+];
+
+function isLightHex(hex: string): boolean {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return false;
+  const n = Number.parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (r * 299 + g * 587 + b * 114) / 1000 >= 165;
+}
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
   draft: "border-line/50 bg-ink/10 text-ink/75",
@@ -811,7 +841,47 @@ export function AdminContestStudio({
 
   // Problems tweak & confirmation state
   const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
+  const [colorEditProblemId, setColorEditProblemId] = useState<string | null>(null);
+  const [colorDraftHex, setColorDraftHex] = useState<string>("#3B82F6");
+  const [colorDraftLabel, setColorDraftLabel] = useState<string>("Blue");
+  const [savingColorProblemId, setSavingColorProblemId] = useState<string | null>(null);
   const [pendingJudgingKey, setPendingJudgingKey] = useState<string | null>(null);
+
+  function openColorEditor(problem: StudioProblem) {
+    if (colorEditProblemId === problem.id) {
+      setColorEditProblemId(null);
+      return;
+    }
+    setColorEditProblemId(problem.id);
+    setColorDraftHex(problem.balloonColor.toUpperCase());
+    setColorDraftLabel(problem.balloonLabel);
+  }
+
+  async function saveProblemColor(problem: StudioProblem) {
+    const normalized = colorDraftHex.trim().toUpperCase();
+    if (!/^#[0-9A-F]{6}$/.test(normalized)) {
+      notify({ ok: false, error: "Enter a valid 6-digit hex color like #EF4444." });
+      return;
+    }
+    setSavingColorProblemId(problem.id);
+    try {
+      const res = await updateIcpcProblemBalloonAction(
+        contest.slug,
+        problem.id,
+        normalized,
+        colorDraftLabel.trim() || problem.balloonLabel,
+      );
+      notify(res);
+      if (res.ok) {
+        setColorEditProblemId((cur) => (cur === problem.id ? null : cur));
+        router.refresh();
+      }
+    } catch (err) {
+      notify({ ok: false, error: err instanceof Error ? err.message : "Could not update problem color." });
+    } finally {
+      setSavingColorProblemId(null);
+    }
+  }
   const [confirmDeleteProblemId, setConfirmDeleteProblemId] = useState<string | null>(null);
   const [confirmDeleteTeamId, setConfirmDeleteTeamId] = useState<string | null>(null);
   const [runningModelProblemId, setRunningModelProblemId] = useState<string | null>(null);
@@ -854,7 +924,18 @@ export function AdminContestStudio({
   const [polySelected, setPolySelected] = useState<Record<string, boolean>>({});
   const [polyBusy, setPolyBusy] = useState(false);
   const [polyProgress, setPolyProgress] = useState<{ current: number; total: number } | null>(null);
+  const polyMountedRef = useRef(true);
+  const polyAbortRef = useRef<AbortController | null>(null);
   const importBusy = uploading || polyBusy;
+
+  useEffect(() => {
+    polyMountedRef.current = true;
+    return () => {
+      polyMountedRef.current = false;
+      polyAbortRef.current?.abort();
+      polyAbortRef.current = null;
+    };
+  }, [contest.slug]);
 
   function makeUploadId(): string {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -879,11 +960,14 @@ export function AdminContestStudio({
   }
 
   async function handlePolygonFetch() {
-    if (!polyContestId.trim() || importBusy) return;
+    if (!polyContestId.trim() || importBusy || runningAllModels) return;
     setPolyBusy(true);
     setFlash(null);
+    const controller = new AbortController();
+    polyAbortRef.current = controller;
+    const timer = setTimeout(() => controller.abort(), 90_000);
     try {
-      const res = await fetchWithTimeout(
+      const res = await fetch(
         `/api/icpc/${encodeURIComponent(contest.slug)}/polygon`,
         {
           method: "POST",
@@ -895,15 +979,18 @@ export function AdminContestStudio({
             apiSecret: polySecret.trim() || undefined,
             pin: polyPin.trim() || undefined,
           }),
+          signal: controller.signal,
         },
-        90_000,
       );
+      if (!polyMountedRef.current) return;
       const data = (await res.json().catch(() => null)) as
         | { ok: true; problems: PolygonRow[] }
         | { ok: false; error?: string }
         | null;
       if (res.ok && data?.ok) {
         setPolyRows(data.problems);
+        // Drop stale Polygon pull log entries from any previous contest fetch.
+        setUploadLog((prev) => prev.filter((x) => !x.id.startsWith("poly:")));
         const sel: Record<string, boolean> = {};
         for (const p of data.problems) {
           sel[p.letter] = p.latestLinuxPackageId !== null;
@@ -918,9 +1005,12 @@ export function AdminContestStudio({
         notify({ ok: false, error: (data && !data.ok && data.error) || `Polygon request failed (HTTP ${res.status}).` });
       }
     } catch {
+      if (!polyMountedRef.current) return;
       notify({ ok: false, error: "Network or timeout error reaching Arena Polygon sync endpoint." });
     } finally {
-      setPolyBusy(false);
+      clearTimeout(timer);
+      if (polyAbortRef.current === controller) polyAbortRef.current = null;
+      if (polyMountedRef.current) setPolyBusy(false);
     }
   }
 
@@ -928,13 +1018,21 @@ export function AdminContestStudio({
     endpoint: string,
     p: PolygonRow,
     onStageDetail: (detail: string) => void,
-  ): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  ): Promise<{ ok: true; message: string } | { ok: false; error: string; cancelled?: boolean }> {
     const controller = new AbortController();
+    polyAbortRef.current = controller;
     const INACTIVITY_TIMEOUT_MS = 65_000;
-    let timer = setTimeout(() => controller.abort(), INACTIVITY_TIMEOUT_MS);
+    let watchdogTimedOut = false;
+    let timer = setTimeout(() => {
+      watchdogTimedOut = true;
+      controller.abort();
+    }, INACTIVITY_TIMEOUT_MS);
     const resetWatchdog = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(), INACTIVITY_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        watchdogTimedOut = true;
+        controller.abort();
+      }, INACTIVITY_TIMEOUT_MS);
     };
 
     try {
@@ -954,6 +1052,7 @@ export function AdminContestStudio({
         }),
         signal: controller.signal,
       });
+      resetWatchdog();
 
       const contentType = res.headers.get("content-type") ?? "";
       if (!res.ok || !contentType.includes("application/x-ndjson") || !res.body) {
@@ -962,6 +1061,12 @@ export function AdminContestStudio({
           | null;
         if (res.ok && data?.ok) {
           return { ok: true, message: data.message ?? `Problem ${p.letter} imported from Polygon.` };
+        }
+        if (res.ok) {
+          return {
+            ok: false,
+            error: data?.error ?? "Unexpected non-streaming response from server — refresh and retry.",
+          };
         }
         const fallback =
           res.status === 502 || res.status === 504
@@ -1031,9 +1136,16 @@ export function AdminContestStudio({
 
       return terminal ?? { ok: false, error: "Connection closed before Polygon sync finished. Click Retry Failed." };
     } catch {
-      return { ok: false, error: "Timed out waiting for server progress. Refresh or click Retry Failed." };
+      if (!polyMountedRef.current) {
+        return { ok: false, error: "Cancelled.", cancelled: true };
+      }
+      if (watchdogTimedOut) {
+        return { ok: false, error: "Timed out waiting for server progress. Refresh or click Retry Failed." };
+      }
+      return { ok: false, error: "Network or stream error reaching Arena Polygon sync endpoint. Click Retry Failed." };
     } finally {
       clearTimeout(timer);
+      if (polyAbortRef.current === controller) polyAbortRef.current = null;
     }
   }
 
@@ -1043,24 +1155,28 @@ export function AdminContestStudio({
         p.latestLinuxPackageId !== null &&
         (onlyLetters ? onlyLetters.has(p.letter) : Boolean(polySelected[p.letter])),
     );
-    if (targets.length === 0 || importBusy) return;
+    if (targets.length === 0 || importBusy || runningAllModels) return;
     setPolyBusy(true);
     setFlash(null);
     setPolyProgress({ current: 0, total: targets.length });
 
+    const labelFor = (p: PolygonRow) =>
+      `Problem ${p.letter} · ${p.name} (Polygon rev ${p.latestLinuxRevision ?? p.revision})`;
+    const targetByLetter = new Map(targets.map((p) => [p.letter, p]));
+
     if (onlyLetters) {
       setUploadLog((prev) =>
-        prev.map((x) =>
-          x.id.startsWith("poly:") && onlyLetters.has(x.id.slice(5))
-            ? { ...x, status: "pending", detail: undefined }
-            : x,
-        ),
+        prev.map((x) => {
+          if (!x.id.startsWith("poly:")) return x;
+          const row = targetByLetter.get(x.id.slice(5));
+          return row ? { ...x, label: labelFor(row), status: "pending", detail: undefined } : x;
+        }),
       );
     } else {
       setUploadLog(
         targets.map((p) => ({
           id: `poly:${p.letter}`,
-          label: `Problem ${p.letter} · ${p.name} (Polygon rev ${p.latestLinuxRevision ?? p.revision})`,
+          label: labelFor(p),
           status: "pending",
         })),
       );
@@ -1072,6 +1188,7 @@ export function AdminContestStudio({
 
     try {
       for (let i = 0; i < targets.length; i++) {
+        if (!polyMountedRef.current) break;
         const p = targets[i];
         const logId = `poly:${p.letter}`;
         setPolyProgress({ current: i + 1, total: targets.length });
@@ -1080,8 +1197,11 @@ export function AdminContestStudio({
         );
 
         const result = await pullSinglePolygonProblem(endpoint, p, (detail) => {
+          if (!polyMountedRef.current) return;
           setUploadLog((prev) => prev.map((x) => (x.id === logId ? { ...x, detail } : x)));
         });
+
+        if (!polyMountedRef.current || ("cancelled" in result && result.cancelled)) break;
 
         if (result.ok) {
           okCount++;
@@ -1096,15 +1216,18 @@ export function AdminContestStudio({
         }
 
         // Brief breather between consecutive problem downloads so Polygon doesn't rate-limit bursts.
-        if (i + 1 < targets.length) {
+        if (i + 1 < targets.length && polyMountedRef.current) {
           await new Promise((r) => setTimeout(r, 350));
         }
       }
+
+      if (!polyMountedRef.current) return;
 
       if (okCount > 0) {
         router.refresh();
       }
       const verifyOutcome = okCount > 0 ? await autoVerifyModelsAfterImport() : null;
+      if (!polyMountedRef.current) return;
       if (errCount === 0 && (!verifyOutcome || verifyOutcome.ok)) {
         notify({
           ok: true,
@@ -1121,8 +1244,10 @@ export function AdminContestStudio({
         notify({ ok: false, error: `Synced ${okCount}/${targets.length} problem(s). Check the sync log below.` });
       }
     } finally {
-      setPolyBusy(false);
-      setPolyProgress(null);
+      if (polyMountedRef.current) {
+        setPolyBusy(false);
+        setPolyProgress(null);
+      }
     }
   }
 
@@ -3503,12 +3628,17 @@ export function AdminContestStudio({
 
           {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
           {problemDrawer === "polygon" && (() => {
+            const readyPolyLetters = new Set(
+              polyRows.filter((r) => r.latestLinuxPackageId !== null).map((r) => r.letter),
+            );
             const failedPolyLetters = new Set(
               uploadLog
                 .filter((x) => x.id.startsWith("poly:") && x.status === "err")
-                .map((x) => x.id.slice(5)),
+                .map((x) => x.id.slice(5))
+                .filter((letter) => readyPolyLetters.has(letter)),
             );
             const selectedCount = polyRows.filter((r) => polySelected[r.letter]).length;
+            const actionsDisabled = importBusy || runningAllModels;
             return (
           <div className="border-2 border-acm bg-panel p-6 space-y-4">
             <div>
@@ -3517,59 +3647,77 @@ export function AdminContestStudio({
                 Server streams built <strong>Linux (Full)</strong> packages directly from <code>polygon.codeforces.com</code> — zero browser upload limits. Re-pull any problem anytime after editing &amp; rebuilding its package in Polygon to update DOMjudge, tests, and PDFs in place.
               </p>
             </div>
-            <div className="grid gap-3 sm:grid-cols-5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handlePolygonFetch();
+              }}
+              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 items-end"
+            >
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Polygon Contest ID</label>
+                <label htmlFor="poly-contest-id" className="block font-term text-sm text-ink/75">
+                  Polygon Contest ID
+                </label>
                 <input
+                  id="poly-contest-id"
+                  inputMode="numeric"
                   value={polyContestId}
                   onChange={(e) => setPolyContestId(e.target.value.replace(/\D/g, ""))}
                   placeholder="e.g. 42150"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+                  className="h-10 w-full border-2 border-line bg-surface px-3 font-mono text-sm"
                 />
               </div>
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">API Key (or server env)</label>
+                <label htmlFor="poly-api-key" className="block font-term text-sm text-ink/75">
+                  API Key (or server env)
+                </label>
                 <input
+                  id="poly-api-key"
                   value={polyKey}
                   autoComplete="off"
                   onChange={(e) => setPolyKey(e.target.value)}
                   placeholder="polygon.codeforces.com → Settings"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-xs"
+                  className="h-10 w-full border-2 border-line bg-surface px-3 font-mono text-sm"
                 />
               </div>
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">API Secret (not stored)</label>
+                <label htmlFor="poly-api-secret" className="block font-term text-sm text-ink/75">
+                  API Secret (not stored)
+                </label>
                 <input
+                  id="poly-api-secret"
                   type="password"
                   autoComplete="new-password"
                   value={polySecret}
                   onChange={(e) => setPolySecret(e.target.value)}
                   placeholder="••••••••••••••••"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-xs"
+                  className="h-10 w-full border-2 border-line bg-surface px-3 font-mono text-sm"
                 />
               </div>
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">PIN (optional)</label>
+                <label htmlFor="poly-pin" className="block font-term text-sm text-ink/75">
+                  PIN (optional)
+                </label>
                 <input
+                  id="poly-pin"
                   type="password"
                   autoComplete="new-password"
                   value={polyPin}
                   onChange={(e) => setPolyPin(e.target.value)}
                   placeholder="If PIN-protected"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-xs"
+                  className="h-10 w-full border-2 border-line bg-surface px-3 font-mono text-sm"
                 />
               </div>
-              <div className="flex items-end">
+              <div className="sm:col-span-2 lg:col-span-1">
                 <button
-                  type="button"
-                  disabled={importBusy || !polyContestId.trim()}
-                  onClick={() => void handlePolygonFetch()}
-                  className="btn btn-primary w-full"
+                  type="submit"
+                  disabled={actionsDisabled || !polyContestId.trim()}
+                  className="btn btn-primary h-10 w-full whitespace-nowrap"
                 >
                   {polyBusy && !polyProgress ? "FETCHING…" : "FETCH CONTEST"}
                 </button>
               </div>
-            </div>
+            </form>
 
             {polyRows.length > 0 && (
               <div className="space-y-3 border-t-2 border-line/30 pt-4">
@@ -3580,7 +3728,7 @@ export function AdminContestStudio({
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      disabled={importBusy}
+                      disabled={actionsDisabled}
                       onClick={() => {
                         const next: Record<string, boolean> = {};
                         for (const r of polyRows) next[r.letter] = r.latestLinuxPackageId !== null;
@@ -3592,7 +3740,7 @@ export function AdminContestStudio({
                     </button>
                     <button
                       type="button"
-                      disabled={importBusy}
+                      disabled={actionsDisabled}
                       onClick={() => setPolySelected({})}
                       className="font-mono text-xs underline text-ink/70"
                     >
@@ -3608,14 +3756,14 @@ export function AdminContestStudio({
                       <label
                         key={r.letter}
                         className={`flex flex-col gap-1 border px-3 py-2 font-mono text-xs ${
-                          ready ? "cursor-pointer border-line/50 bg-surface" : "opacity-75 border-signal/40 bg-signal/5"
+                          ready ? "cursor-pointer border-line/50 bg-surface" : "border-signal/40 bg-signal/5"
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
+                        <div className={`flex items-center justify-between gap-2 ${ready ? "" : "opacity-75"}`}>
                           <span className="flex items-center gap-2 min-w-0">
                             <input
                               type="checkbox"
-                              disabled={!ready || importBusy}
+                              disabled={!ready || actionsDisabled}
                               checked={Boolean(polySelected[r.letter])}
                               onChange={(e) => setPolySelected((prev) => ({ ...prev, [r.letter]: e.target.checked }))}
                             />
@@ -3625,7 +3773,7 @@ export function AdminContestStudio({
                           <span className="shrink-0 text-[11px]">
                             {ready ? (
                               r.outdated ? (
-                                <span className="text-amber font-bold">
+                                <span className="text-amber-800 dark:text-amber font-bold">
                                   pkg rev {r.latestLinuxRevision} (latest {r.revision})
                                 </span>
                               ) : (
@@ -3639,7 +3787,7 @@ export function AdminContestStudio({
                           </span>
                         </div>
                         {r.fetchError && (
-                          <p className="font-term text-xs text-signal truncate" title={r.fetchError}>
+                          <p className="font-term text-sm text-signal break-words">
                             {r.fetchError}
                           </p>
                         )}
@@ -3651,17 +3799,15 @@ export function AdminContestStudio({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={importBusy || selectedCount === 0}
+                    disabled={actionsDisabled || selectedCount === 0}
                     onClick={() => void handlePolygonPullSelected()}
                     className="btn btn-primary"
                   >
-                    {polyBusy
-                      ? polyProgress
-                        ? `PULLING ${polyProgress.current}/${polyProgress.total} FROM POLYGON…`
-                        : "PULLING FROM POLYGON…"
+                    {polyBusy && polyProgress
+                      ? `PULLING ${polyProgress.current}/${polyProgress.total} FROM POLYGON…`
                       : `PULL & SYNC SELECTED (${selectedCount})`}
                   </button>
-                  {failedPolyLetters.size > 0 && !importBusy && (
+                  {failedPolyLetters.size > 0 && !actionsDisabled && (
                     <button
                       type="button"
                       onClick={() => void handlePolygonPullSelected(failedPolyLetters)}
@@ -3820,7 +3966,7 @@ export function AdminContestStudio({
           {uploadLog.length > 0 && (
             <div className="border-2 border-line/60 bg-panel p-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono text-xs font-bold uppercase text-ink/75">
+                <span role="status" aria-live="polite" className="font-mono text-xs font-bold uppercase text-ink/75">
                   Import &amp; Sync Log · {uploadLog.filter((x) => x.status === "ok").length} ok
                   {uploadLog.some((x) => x.status === "err")
                     ? ` · ${uploadLog.filter((x) => x.status === "err").length} failed`
@@ -3861,7 +4007,7 @@ export function AdminContestStudio({
                             : "• "}
                       {item.label}
                     </span>
-                    {item.detail && <span className="font-term text-sm">{item.detail}</span>}
+                    {item.detail && <span className="font-term text-sm min-w-0 break-words">{item.detail}</span>}
                   </div>
                 ))}
               </div>
@@ -4040,16 +4186,31 @@ export function AdminContestStudio({
               const solMismatch = p.solutions.filter(
                 (s) => s.lastVerdict !== null && s.lastVerdict !== s.expectedVerdict,
               ).length;
+              const isColorOpen = colorEditProblemId === p.id;
+              const isSavingColor = savingColorProblemId === p.id;
+              const fallbackHex = /^#[0-9A-F]{6}$/i.test(p.balloonColor)
+                ? p.balloonColor.toUpperCase()
+                : "#3B82F6";
+              const draftColorValid = /^#[0-9A-F]{6}$/i.test(colorDraftHex.trim());
+              const previewHex = draftColorValid ? colorDraftHex.trim().toUpperCase() : fallbackHex;
               return (
                 <div key={p.id} className="border-2 border-line bg-panel p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <span
-                        className="flex h-10 w-10 items-center justify-center border-2 border-line font-pixel text-sm text-white"
-                        style={{ backgroundColor: p.balloonColor }}
+                      <button
+                        type="button"
+                        onClick={() => openColorEditor(p)}
+                        aria-expanded={isColorOpen}
+                        aria-label={`Edit color for Problem ${p.letter}`}
+                        title="Click to edit problem color & balloon label"
+                        className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center border-2 border-line font-pixel text-sm transition hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm"
+                        style={{
+                          backgroundColor: p.balloonColor,
+                          color: isLightHex(p.balloonColor) ? "#13162b" : "#ffffff",
+                        }}
                       >
                         {p.letter}
-                      </span>
+                      </button>
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="font-pixel text-sm text-title">{p.title}</h3>
@@ -4081,8 +4242,21 @@ export function AdminContestStudio({
                           )}
                         </div>
                         <p className="font-term text-sm text-ink/70">
-                          {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.balloonLabel} ·{" "}
-                          {p.samples.length} sample(s) · {p.solutions.length} model solution(s) · PDF v{p.statementVersion}
+                          {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB ·{" "}
+                          <button
+                            type="button"
+                            onClick={() => openColorEditor(p)}
+                            aria-expanded={isColorOpen}
+                            className="inline-flex items-center gap-1 underline decoration-line/50 underline-offset-2 hover:text-ink"
+                            title="Edit problem color & balloon label"
+                          >
+                            <span
+                              className="inline-block h-2.5 w-2.5 border border-line/60"
+                              style={{ backgroundColor: p.balloonColor }}
+                            />
+                            <span>{p.balloonLabel}</span>
+                          </button>{" "}
+                          · {p.samples.length} sample(s) · {p.solutions.length} model solution(s) · PDF v{p.statementVersion}
                         </p>
                       </div>
                     </div>
@@ -4131,6 +4305,18 @@ export function AdminContestStudio({
                           MANUAL
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => openColorEditor(p)}
+                        aria-expanded={isColorOpen}
+                        className={isColorOpen ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+                      >
+                        <span
+                          className="inline-block h-2.5 w-2.5 shrink-0 border border-line/60"
+                          style={{ backgroundColor: p.balloonColor }}
+                        />
+                        {isColorOpen ? "CLOSE COLOR" : "COLOR"}
+                      </button>
                       {p.hasStatementPdf && (
                         <a
                           href={`/api/icpc/${contest.slug}/problems/${p.id}/statement`}
@@ -4194,9 +4380,125 @@ export function AdminContestStudio({
                     </div>
                   </div>
 
+                  {isColorOpen && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void saveProblemColor(p);
+                      }}
+                      className="space-y-3 border-t-2 border-line/30 bg-surface/60 p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className="flex h-8 w-8 items-center justify-center border-2 border-line font-pixel text-xs"
+                            style={{
+                              backgroundColor: previewHex,
+                              color: isLightHex(previewHex) ? "#13162b" : "#ffffff",
+                            }}
+                          >
+                            {p.letter}
+                          </span>
+                          <div>
+                            <p className="font-mono text-xs font-bold uppercase text-title">
+                              Problem {p.letter} Color &amp; Balloon Label
+                            </p>
+                            <p className="font-term text-xs text-ink/70">
+                              Updates scoreboard, contestant IDE, balloon runner, and print packet instantly.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Preset balloon colors">
+                        {BALLOON_COLOR_PRESETS.map(([hex, label]) => {
+                          const active = previewHex === hex;
+                          return (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() => {
+                                setColorDraftHex(hex);
+                                setColorDraftLabel(label);
+                              }}
+                              title={`${label} (${hex})`}
+                              aria-label={`${label} (${hex})`}
+                              aria-pressed={active}
+                              className={`inline-flex h-7 items-center gap-1.5 border px-2 font-mono text-[11px] transition ${
+                                active
+                                  ? "border-line bg-panel font-bold ring-2 ring-acm"
+                                  : "border-line/40 bg-panel/70 hover:border-line"
+                              }`}
+                            >
+                              <span
+                                className="inline-block h-3.5 w-3.5 border border-line/60"
+                                style={{ backgroundColor: hex }}
+                              />
+                              <span>{label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-3 items-end">
+                        <div className="space-y-1">
+                          <label htmlFor={`color-hex-${p.id}`} className="block font-term text-sm text-ink/75">
+                            Custom Color (Hex)
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="color"
+                              aria-label={`Color picker for Problem ${p.letter}`}
+                              value={previewHex}
+                              onChange={(e) => setColorDraftHex(e.target.value.toUpperCase())}
+                              className="h-10 w-12 shrink-0 cursor-pointer border-2 border-line bg-surface p-0.5"
+                            />
+                            <input
+                              id={`color-hex-${p.id}`}
+                              value={colorDraftHex}
+                              onChange={(e) => setColorDraftHex(e.target.value.toUpperCase().slice(0, 7))}
+                              placeholder="#EF4444"
+                              className="h-10 w-full border-2 border-line bg-surface px-2.5 font-mono text-sm uppercase"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <label htmlFor={`color-label-${p.id}`} className="block font-term text-sm text-ink/75">
+                            Balloon Name
+                          </label>
+                          <input
+                            id={`color-label-${p.id}`}
+                            value={colorDraftLabel}
+                            onChange={(e) => setColorDraftLabel(e.target.value.slice(0, 40))}
+                            placeholder="e.g. Red"
+                            className="h-10 w-full border-2 border-line bg-surface px-3 font-term text-base"
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={isSavingColor || !draftColorValid}
+                            className="btn btn-primary h-10 whitespace-nowrap text-xs"
+                          >
+                            {isSavingColor ? "SAVING…" : "SAVE COLOR"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingColor}
+                            onClick={() => setColorEditProblemId(null)}
+                            className="btn btn-ghost h-10 text-xs"
+                          >
+                            CANCEL
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+
                   {isOpen && (
                     <div className="space-y-5 border-t-2 border-line/30 pt-4">
                       <form
+                        key={`${p.id}:${p.balloonColor}:${p.balloonLabel}`}
                         onSubmit={(e) => {
                           e.preventDefault();
                           const fd = new FormData(e.currentTarget);

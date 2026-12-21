@@ -115,12 +115,13 @@ async function upsertIcpcProblemRow(opts: {
   domjudgeProblemId: string | null;
   effectiveColor: string;
   balloonLabel: string;
+  hasStatementPdf: boolean;
   parsed: Pick<
     ParsedProblemPackage,
-    "title" | "timeLimitMs" | "memoryLimitMb" | "samples" | "statementPdf" | "modelSolutions"
+    "title" | "timeLimitMs" | "memoryLimitMb" | "samples" | "modelSolutions"
   >;
 }): Promise<string> {
-  const { contestId, userId, letter, existing, domjudgeProblemId, effectiveColor, balloonLabel, parsed } = opts;
+  const { contestId, userId, letter, existing, domjudgeProblemId, effectiveColor, balloonLabel, hasStatementPdf, parsed } = opts;
 
   return db.transaction(async (tx) => {
     let id: string;
@@ -136,7 +137,7 @@ async function upsertIcpcProblemRow(opts: {
           timeLimitMs: parsed.timeLimitMs,
           memoryLimitMb: parsed.memoryLimitMb,
           samples: parsed.samples,
-          statementVersion: parsed.statementPdf ? existing.statementVersion + 1 : existing.statementVersion,
+          statementVersion: hasStatementPdf ? existing.statementVersion + 1 : existing.statementVersion,
           updatedAt: new Date(),
         })
         .where(eq(icpcProblems.id, id));
@@ -227,6 +228,7 @@ export async function persistIcpcProblem(opts: {
     domjudgeProblemId,
     effectiveColor,
     balloonLabel,
+    hasStatementPdf: Boolean(parsed.statementPdf),
     parsed,
   });
 
@@ -248,7 +250,7 @@ export async function persistIcpcProblem(opts: {
 
 /**
  * Low-RAM disk-backed variant of `persistIcpcProblem`: streams `parsed.cdpZipPath` directly to
- * DOMjudge via `openAsBlob`, upserts DB rows, and atomically moves the CDP file into storage.
+ * DOMjudge via `openAsBlob`, upserts DB rows, and atomically moves CDP & PDF files into storage.
  */
 export async function persistIcpcProblemFromFile(opts: {
   contestId: string;
@@ -258,9 +260,10 @@ export async function persistIcpcProblemFromFile(opts: {
   balloonColor: string;
   balloonLabel: string;
   parsed: ParsedProblemPackageFile;
+  signal?: AbortSignal;
   onStage?: (stage: "syncing_domjudge" | "saving") => void;
 }): Promise<{ problemId: string; updated: boolean }> {
-  const { contestId, domjudgeContestId, userId, letter, balloonColor, balloonLabel, parsed, onStage } = opts;
+  const { contestId, domjudgeContestId, userId, letter, balloonColor, balloonLabel, parsed, signal, onStage } = opts;
 
   const [existing] = await db
     .select()
@@ -278,6 +281,7 @@ export async function persistIcpcProblemFromFile(opts: {
     const uploaded = await dj.uploadProblemZipFile(domjudgeContestId, parsed.cdpZipPath, {
       problemId: domjudgeProblemId ?? undefined,
       filename: `${externalId}.zip`,
+      signal,
     });
     domjudgeProblemId = uploaded.problem_id;
   }
@@ -291,12 +295,14 @@ export async function persistIcpcProblemFromFile(opts: {
     domjudgeProblemId,
     effectiveColor,
     balloonLabel,
+    hasStatementPdf: parsed.hasStatementPdf,
     parsed,
   });
 
   const saved = await saveProblemPackageFiles(contestId, problemId, {
     cdpZipPath: parsed.cdpZipPath,
     statementPdf: parsed.statementPdf,
+    statementPdfPath: parsed.statementPdfPath,
     statement: parsed.statement,
   });
   await db

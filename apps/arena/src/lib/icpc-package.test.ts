@@ -435,4 +435,141 @@ describe("parseAndNormalizeProblemZip", () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("streams native CDP packages, writes statement PDF directly to disk when requested, and enforces ZIP bounds", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "pxl-pkg-cdp-stream-"));
+    const srcPath = path.join(tmpDir, "cdp-in.zip");
+    const dstPath = path.join(tmpDir, "cdp-out.zip");
+    const pdfPath = path.join(tmpDir, "statement.pdf");
+    try {
+      const cdpIn = buildZip([
+        { path: "domjudge-problem.ini", data: enc('name="Native CDP"\ntimelimit="3"\n') },
+        { path: "problem.yaml", data: enc('name: "Native CDP"\nlimits:\n  memory: 512\n') },
+        { path: "data/sample/01.in", data: enc("5\n") },
+        { path: "data/sample/01.ans", data: enc("25\n") },
+        { path: "problem_statement/problem.en.pdf", data: enc("%PDF-1.7 cdp-disk") },
+        { path: "submissions/accepted/main.cpp", data: enc("int main(){return 0;}") },
+      ]);
+      await writeFile(srcPath, cdpIn);
+
+      const parsed = await parseAndNormalizeProblemZipFile(srcPath, dstPath, "Fallback", {
+        shortName: "C",
+        balloonColor: "#10B981",
+        statementPdfDestPath: pdfPath,
+      });
+
+      assert.equal(parsed.format, "cdp");
+      assert.equal(parsed.title, "Native CDP");
+      assert.equal(parsed.timeLimitMs, 3000);
+      assert.equal(parsed.memoryLimitMb, 512);
+      assert.equal(parsed.hasStatementPdf, true);
+      assert.equal(parsed.statementPdf, null);
+      assert.equal(parsed.statementPdfPath, pdfPath);
+      assert.equal(await readFile(pdfPath, "utf8"), "%PDF-1.7 cdp-disk");
+
+      const outCdp = readZipEntries(new Uint8Array(await readFile(dstPath)));
+      assert.equal(Buffer.from(outCdp.get("problem_statement/problem.en.pdf")!).toString("utf8"), "%PDF-1.7 cdp-disk");
+      assert.match(Buffer.from(outCdp.get("domjudge-problem.ini")!).toString("utf8"), /^short-name="C"$/m);
+
+      // Oversized Central Directory (>16 MB) must be rejected before allocation.
+      const badCdPath = path.join(tmpDir, "oversized-cd.zip");
+      const oversizedEocd = Buffer.alloc(22);
+      oversizedEocd.writeUInt32LE(0x06054b50, 0);
+      oversizedEocd.writeUInt16LE(1, 8);
+      oversizedEocd.writeUInt16LE(1, 10);
+      oversizedEocd.writeUInt32LE(17 * 1024 * 1024, 12);
+      oversizedEocd.writeUInt32LE(0, 16);
+      await writeFile(badCdPath, oversizedEocd);
+      await assert.rejects(
+        () => parseAndNormalizeProblemZipFile(badCdPath, dstPath, "Fallback"),
+        /Central Directory/i,
+      );
+
+      // ZIP64 sentinel values must be rejected explicitly.
+      const zip64Path = path.join(tmpDir, "zip64.zip");
+      const zip64Eocd = Buffer.alloc(22);
+      zip64Eocd.writeUInt32LE(0x06054b50, 0);
+      zip64Eocd.writeUInt16LE(0xffff, 8);
+      zip64Eocd.writeUInt16LE(0xffff, 10);
+      zip64Eocd.writeUInt32LE(0xffffffff, 12);
+      zip64Eocd.writeUInt32LE(0xffffffff, 16);
+      await writeFile(zip64Path, zip64Eocd);
+      await assert.rejects(
+        () => parseAndNormalizeProblemZipFile(zip64Path, dstPath, "Fallback"),
+        /ZIP64/i,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores prototype keys in checker lookup and deduplicates colliding normalized test paths", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "pxl-pkg-proto-"));
+    const srcPath = path.join(tmpDir, "proto.zip");
+    const dstPath = path.join(tmpDir, "proto-out.zip");
+    try {
+      const polygonXml = `<?xml version="1.0" encoding="utf-8"?>
+<problem>
+  <names><name language="english" value="Proto Checker"/></names>
+  <judging>
+    <testset name="tests">
+      <time-limit>1000</time-limit>
+      <memory-limit>268435456</memory-limit>
+      <tests><test method="manual" sample="true"/></tests>
+    </testset>
+  </judging>
+  <assets>
+    <checker name="toString" type="testlib"/>
+  </assets>
+</problem>`;
+
+      const polygonZip = buildZip([
+        { path: "problem.xml", data: enc(polygonXml) },
+        { path: "tests/1", data: enc("old\n") },
+        { path: "tests/1.a", data: enc("old-ans\n") },
+        { path: "tests/01", data: enc("new\n") },
+        { path: "tests/01.a", data: enc("new-ans\n") },
+        { path: "check.cpp", data: enc("// custom checker") },
+        { path: "files/testlib.h", data: enc("// testlib") },
+      ]);
+
+      // In-memory path must not treat Object.prototype.toString as a float tolerance.
+      const memParsed = parseAndNormalizeProblemZip(polygonZip, "Fallback");
+      const memCdp = readZipEntries(memParsed.cdpZip);
+      const memYaml = Buffer.from(memCdp.get("problem.yaml")!).toString("utf8");
+      assert.doesNotMatch(memYaml, /native code|function toString/i);
+      assert.match(memYaml, /validation: custom/);
+      assert.ok(memCdp.has("output_validators/checker/run"));
+
+      // Streaming path must also ignore prototype keys and deduplicate colliding test entry paths.
+      await writeFile(srcPath, polygonZip);
+      await parseAndNormalizeProblemZipFile(srcPath, dstPath, "Fallback");
+      const outBytes = new Uint8Array(await readFile(dstPath));
+      const streamCdp = readZipEntries(outBytes);
+      const streamYaml = Buffer.from(streamCdp.get("problem.yaml")!).toString("utf8");
+      assert.doesNotMatch(streamYaml, /native code|function toString/i);
+      assert.match(streamYaml, /validation: custom/);
+      assert.equal(Buffer.from(streamCdp.get("data/sample/01.in")!).toString("utf8"), "new\n");
+
+      // Confirm no duplicate Central Directory entry names exist for data/sample/01.in.
+      const buf = Buffer.from(outBytes);
+      const needle = Buffer.from("data/sample/01.in", "utf8");
+      const cdStart = buf.readUInt32LE(buf.length - 6);
+      const firstHit = buf.indexOf(needle, cdStart);
+      assert.ok(firstHit >= cdStart);
+      assert.equal(buf.indexOf(needle, firstHit + needle.length), -1);
+
+      // Aborted signal rejects and does not leave a partial output ZIP behind.
+      const abortedPath = path.join(tmpDir, "aborted-out.zip");
+      const ac = new AbortController();
+      ac.abort();
+      await assert.rejects(
+        () => parseAndNormalizeProblemZipFile(srcPath, abortedPath, "Fallback", { signal: ac.signal }),
+        (err: unknown) => err instanceof DOMException && err.name === "AbortError",
+      );
+      await assert.rejects(() => readFile(abortedPath));
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

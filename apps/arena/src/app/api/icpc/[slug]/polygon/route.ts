@@ -22,6 +22,7 @@ import {
   listPolygonProblemPackages,
   pickLatestReadyLinuxPackage,
   PolygonApiError,
+  sleepWithAbort,
   type PolygonCreds,
 } from "@/lib/polygon-client";
 
@@ -42,6 +43,18 @@ const NDJSON_HEADERS = {
   "Cache-Control": "no-store, no-transform",
   "X-Accel-Buffering": "no",
 };
+
+const MAX_CONCURRENT_POLYGON_PULLS = 2;
+
+const globalForPolygonPulls = globalThis as typeof globalThis & {
+  __pxlPolygonPullLocks?: Set<string>;
+};
+function activePolygonPullLocks(): Set<string> {
+  if (!globalForPolygonPulls.__pxlPolygonPullLocks) {
+    globalForPolygonPulls.__pxlPolygonPullLocks = new Set<string>();
+  }
+  return globalForPolygonPulls.__pxlPolygonPullLocks;
+}
 
 type PullStageEvent =
   | { type: "progress"; stage: "downloading"; downloadedBytes: number; totalBytes: number | null }
@@ -78,13 +91,28 @@ function describeUpstreamFailure(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function readOptionalString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function readOptionalPin(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || undefined;
+  }
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+    return String(value);
+  }
+  return undefined;
+}
+
 function resolveCreds(
-  body: { apiKey?: string; apiSecret?: string; pin?: string },
+  body: Record<string, unknown>,
   allowServerEnv: boolean,
 ): PolygonCreds | null {
-  const userKey = body.apiKey?.trim() || "";
-  const userSecret = body.apiSecret?.trim() || "";
-  const pin = body.pin?.trim() || undefined;
+  const userKey = readOptionalString(body.apiKey);
+  const userSecret = readOptionalString(body.apiSecret);
+  const pin = readOptionalPin(body.pin);
   if (userKey || userSecret) {
     return userKey && userSecret ? { apiKey: userKey, apiSecret: userSecret, pin } : null;
   }
@@ -100,15 +128,19 @@ async function mapBounded<T, R>(
   concurrency: number,
   fn: (item: T) => Promise<R>,
   delayMs = 0,
+  signal?: AbortSignal,
 ): Promise<R[]> {
   const out = new Array<R>(items.length);
   let idx = 0;
   async function worker() {
     while (idx < items.length) {
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
       const cur = idx++;
       out[cur] = await fn(items[cur]);
       if (delayMs > 0 && idx < items.length) {
-        await new Promise((r) => setTimeout(r, delayMs));
+        await sleepWithAbort(delayMs, signal);
       }
     }
   }
@@ -161,15 +193,34 @@ async function executePolygonPull(opts: {
     onEvent,
   } = opts;
 
-  const tmpDir = path.join(icpcStorageRoot(), ".tmp");
-  await mkdir(tmpDir, { recursive: true });
-  void cleanupStalePolygonTmp(tmpDir);
+  const locks = activePolygonPullLocks();
+  const lockKey = `${contestId}:${letter}`;
+  if (locks.has(lockKey)) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Problem ${letter} is already being synced from Polygon. Wait for the active sync to finish.`,
+    };
+  }
+  if (locks.size >= MAX_CONCURRENT_POLYGON_PULLS) {
+    return {
+      ok: false,
+      status: 429,
+      error: "Another Polygon sync is already running on the server. Please retry in a few seconds.",
+    };
+  }
+  locks.add(lockKey);
 
+  const tmpDir = path.join(icpcStorageRoot(), ".tmp");
   const token = crypto.randomBytes(8).toString("hex");
   const rawZipPath = path.join(tmpDir, `polygon-raw-${token}.zip`);
   const cdpZipPath = path.join(tmpDir, `polygon-cdp-${token}.zip`);
+  const pdfTmpPath = path.join(tmpDir, `polygon-pdf-${token}.pdf`);
 
   try {
+    await mkdir(tmpDir, { recursive: true });
+    void cleanupStalePolygonTmp(tmpDir);
+
     const [existing] = await db
       .select({ balloonColor: icpcProblems.balloonColor })
       .from(icpcProblems)
@@ -200,14 +251,34 @@ async function executePolygonPull(opts: {
       };
     }
 
+    if (signal?.aborted) {
+      return { ok: false, status: 499, error: "Polygon sync cancelled." };
+    }
+
     onEvent?.({ type: "progress", stage: "converting" });
     let parsed;
     try {
       parsed = await parseAndNormalizeProblemZipFile(rawZipPath, cdpZipPath, `Problem ${letter}`, {
         shortName: letter,
         balloonColor: effectiveColor,
+        statementPdfDestPath: pdfTmpPath,
+        signal,
       });
     } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return { ok: false, status: 499, error: "Polygon sync cancelled." };
+      }
+      const fsCode = typeof (err as NodeJS.ErrnoException)?.code === "string"
+        ? (err as NodeJS.ErrnoException).code
+        : null;
+      if (fsCode) {
+        console.error("[icpc] polygon package storage/IO error:", err);
+        return {
+          ok: false,
+          status: 502,
+          error: `Server storage error while converting Polygon package (${fsCode}).`,
+        };
+      }
       return {
         ok: false,
         status: 400,
@@ -216,6 +287,10 @@ async function executePolygonPull(opts: {
     } finally {
       // Delete the raw Polygon archive as soon as CDP conversion finishes to keep disk usage low.
       await rm(rawZipPath, { force: true }).catch(() => {});
+    }
+
+    if (signal?.aborted) {
+      return { ok: false, status: 499, error: "Polygon sync cancelled." };
     }
 
     try {
@@ -227,6 +302,7 @@ async function executePolygonPull(opts: {
         balloonColor: effectiveColor,
         balloonLabel: label,
         parsed,
+        signal,
         onStage: (stage) => onEvent?.({ type: "progress", stage }),
       });
 
@@ -239,6 +315,9 @@ async function executePolygonPull(opts: {
         message: `Problem ${letter} (${parsed.title}) ${updated ? "updated" : "imported"} directly from Polygon (${parsed.samples.length} samples, ${parsed.modelSolutions.length} solutions).`,
       };
     } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return { ok: false, status: 499, error: "Polygon sync cancelled." };
+      }
       console.error("[icpc] polygon persist failed:", err);
       const status = err instanceof DomjudgeApiError && err.status >= 400 && err.status < 500 ? 422 : 502;
       return {
@@ -248,8 +327,10 @@ async function executePolygonPull(opts: {
       };
     }
   } finally {
+    locks.delete(lockKey);
     await rm(rawZipPath, { force: true }).catch(() => {});
     await rm(cdpZipPath, { force: true }).catch(() => {});
+    await rm(pdfTmpPath, { force: true }).catch(() => {});
   }
 }
 
@@ -278,23 +359,16 @@ export async function POST(
     );
   }
 
-  let body: {
-    action?: "list" | "pull";
-    stream?: boolean;
-    polygonContestId?: number | string;
-    polygonProblemId?: number | string;
-    packageId?: number | string;
-    letter?: string;
-    paletteIndex?: number;
-    apiKey?: string;
-    apiSecret?: string;
-    pin?: string;
-  };
+  let rawBody: unknown;
   try {
-    body = await request.json();
+    rawBody = await request.json();
   } catch {
     return NextResponse.json({ ok: false, error: "Invalid JSON body." }, { status: 400, headers: NO_STORE });
   }
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return NextResponse.json({ ok: false, error: "Expected a JSON object body." }, { status: 400, headers: NO_STORE });
+  }
+  const body = rawBody as Record<string, unknown>;
 
   // Only global admins may use shared server-side POLYGON_API_KEY/SECRET env fallback.
   const creds = resolveCreds(body, Boolean(user.isAdmin));
@@ -340,6 +414,7 @@ export async function POST(
               fetchError: null as string | null,
             };
           } catch (err) {
+            if (request.signal.aborted) throw err;
             return {
               letter,
               polygonProblemId: problem.id,
@@ -353,6 +428,7 @@ export async function POST(
           }
         },
         250,
+        request.signal,
       );
       return NextResponse.json({ ok: true, problems: detailed }, { headers: NO_STORE });
     } catch (err) {
@@ -370,8 +446,10 @@ export async function POST(
   if (body.action === "pull") {
     const polygonProblemId = Number(body.polygonProblemId);
     const packageId = Number(body.packageId);
-    const letter = String(body.letter ?? "A").trim().toUpperCase();
-    const paletteIndex = Number.isInteger(body.paletteIndex) ? Number(body.paletteIndex) : 0;
+    const letter = typeof body.letter === "string" ? body.letter.trim().toUpperCase() : "A";
+    const paletteIndex = typeof body.paletteIndex === "number" && Number.isInteger(body.paletteIndex)
+      ? body.paletteIndex
+      : 0;
 
     if (!Number.isInteger(polygonProblemId) || polygonProblemId <= 0) {
       return NextResponse.json({ ok: false, error: "Invalid Polygon problem ID." }, { status: 400, headers: NO_STORE });
@@ -391,6 +469,13 @@ export async function POST(
 
     if (body.stream === true) {
       const encoder = new TextEncoder();
+      const pullController = new AbortController();
+      const onRequestAbort = () => pullController.abort(request.signal.reason);
+      if (request.signal.aborted) {
+        pullController.abort(request.signal.reason);
+      } else {
+        request.signal.addEventListener("abort", onRequestAbort, { once: true });
+      }
       let closed = false;
       let pingTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -402,6 +487,7 @@ export async function POST(
               controller.enqueue(encoder.encode(`${JSON.stringify(ev)}\n`));
             } catch {
               closed = true;
+              pullController.abort();
             }
           };
 
@@ -417,7 +503,7 @@ export async function POST(
               letter,
               paletteIndex,
               creds,
-              signal: request.signal,
+              signal: pullController.signal,
               onEvent: send,
             });
             if (outcome.ok) {
@@ -434,6 +520,7 @@ export async function POST(
               error: describeUpstreamFailure(err, "Unexpected error while syncing from Polygon"),
             });
           } finally {
+            request.signal.removeEventListener("abort", onRequestAbort);
             if (pingTimer) {
               clearInterval(pingTimer);
               pingTimer = null;
@@ -450,10 +537,12 @@ export async function POST(
         },
         cancel() {
           closed = true;
+          request.signal.removeEventListener("abort", onRequestAbort);
           if (pingTimer) {
             clearInterval(pingTimer);
             pingTimer = null;
           }
+          pullController.abort();
         },
       });
 

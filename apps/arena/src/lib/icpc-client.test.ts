@@ -720,6 +720,29 @@ describe("high-concurrency fanout cache, WeakMap indexing, and GET retries", () 
       assert.equal(seenUrl, "http://dj.local/api/v4/contests/c1/problems");
       assert.equal(seenProblemField, "c1-A");
       assert.deepEqual(seenZipBytes, [0x50, 0x4b, 0x05, 0x06]);
+
+      // External AbortSignal cancels an in-flight uploadProblemZipFile request.
+      const ac = new AbortController();
+      const abortClient = new DomjudgeClient(
+        { baseUrl: "http://dj.local/api/v4", username: "admin", password: "pw", timeoutMs: 30_000 },
+        {
+          fetchFn: async (_input, init) =>
+            await new Promise<Response>((_resolve, reject) => {
+              if (init?.signal?.aborted) {
+                reject(new DOMException("Aborted", "AbortError"));
+                return;
+              }
+              init?.signal?.addEventListener("abort", () => {
+                reject(new DOMException("Aborted", "AbortError"));
+              });
+            }),
+        },
+      );
+      setTimeout(() => ac.abort(), 15);
+      await assert.rejects(
+        () => abortClient.uploadProblemZipFile("c1", zipPath, { signal: ac.signal }),
+        (err: unknown) => err instanceof DOMException && err.name === "AbortError",
+      );
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

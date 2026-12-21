@@ -136,7 +136,7 @@ function parseRetryAfterMs(res: Response, fallbackMs: number): number {
   return fallbackMs;
 }
 
-function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -238,6 +238,78 @@ export async function listPolygonProblemPackages(
 
 export const MAX_POLYGON_DOWNLOAD_BYTES = 200 * 1024 * 1024; // 200 MB server-side cap
 
+async function writeAllToHandle(fh: Awaited<ReturnType<typeof open>>, buf: Uint8Array): Promise<void> {
+  let pos = 0;
+  while (pos < buf.byteLength) {
+    const { bytesWritten } = await fh.write(buf, pos, buf.byteLength - pos);
+    if (bytesWritten === 0) {
+      throw new Error("Short write while saving Polygon package to disk");
+    }
+    pos += bytesWritten;
+  }
+}
+
+async function openPolygonPackageStream(
+  problemId: number,
+  packageId: number,
+  creds: PolygonCreds,
+  opts: { timeoutMs: number; maxBytes: number; signal?: AbortSignal },
+): Promise<
+  | { kind: "ok"; res: Response; totalBytes: number | null }
+  | { kind: "retry"; waitMs: number }
+> {
+  const { timeoutMs, maxBytes, signal } = opts;
+  const maxMb = Math.round(maxBytes / (1024 * 1024));
+  const res = await fetch(`${POLYGON_API_BASE}/problem.package`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": POLYGON_USER_AGENT,
+    },
+    body: signPolygonParams("problem.package", { problemId, packageId, type: "linux" }, creds),
+    signal: combineSignals(timeoutMs, signal),
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let comment: string | undefined;
+    try {
+      const parsed = JSON.parse(text) as { comment?: string };
+      if (parsed?.comment) comment = parsed.comment;
+    } catch {
+      // non-JSON error body
+    }
+    if (RETRYABLE_HTTP_STATUS.has(res.status) || isRetryablePolygonComment(comment)) {
+      return { kind: "retry", waitMs: parseRetryAfterMs(res, 0) };
+    }
+    throw new PolygonApiError(`Polygon package download failed: ${comment ?? `HTTP ${res.status}`}`, res.status);
+  }
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    const errJson = (await res.json().catch(() => null)) as { comment?: string } | null;
+    if (isRetryablePolygonComment(errJson?.comment)) {
+      return { kind: "retry", waitMs: 0 };
+    }
+    throw new PolygonApiError(
+      `Polygon package download failed: ${errJson?.comment ?? "unexpected JSON response"}`,
+      400,
+    );
+  }
+
+  const rawLen = Number(res.headers.get("content-length") ?? "0");
+  const totalBytes = Number.isFinite(rawLen) && rawLen > 0 ? rawLen : null;
+  if (totalBytes !== null && totalBytes > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new PolygonApiError(
+      `Polygon package is ${(totalBytes / (1024 * 1024)).toFixed(1)} MB (exceeds ${maxMb} MB server cap).`,
+      413,
+    );
+  }
+
+  return { kind: "ok", res, totalBytes };
+}
+
 /**
  * Streams a built Linux (Full) problem `.zip` directly from Polygon to a file on disk,
  * keeping peak server RAM under ~1 MB even for 200 MB archives and retrying both
@@ -266,56 +338,20 @@ export async function downloadPolygonLinuxPackageToFile(
     await rm(destPath, { force: true }).catch(() => {});
 
     try {
-      const res = await fetch(`${POLYGON_API_BASE}/problem.package`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "User-Agent": POLYGON_USER_AGENT,
-        },
-        body: signPolygonParams("problem.package", { problemId, packageId, type: "linux" }, creds),
-        signal: combineSignals(timeoutMs, opts?.signal),
+      const opened = await openPolygonPackageStream(problemId, packageId, creds, {
+        timeoutMs,
+        maxBytes,
+        signal: opts?.signal,
       });
-
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        let comment: string | undefined;
-        try {
-          const parsed = JSON.parse(text) as { comment?: string };
-          if (parsed?.comment) comment = parsed.comment;
-        } catch {
-          // non-JSON error body
-        }
-        if (canRetry && (RETRYABLE_HTTP_STATUS.has(res.status) || isRetryablePolygonComment(comment))) {
-          const waitMs = parseRetryAfterMs(res, retryDelaysMs[attempt]);
-          await sleepWithAbort(waitMs, opts?.signal);
+      if (opened.kind === "retry") {
+        if (canRetry) {
+          await sleepWithAbort(Math.max(opened.waitMs, retryDelaysMs[attempt]), opts?.signal);
           continue;
         }
-        throw new PolygonApiError(`Polygon package download failed: ${comment ?? `HTTP ${res.status}`}`, res.status);
+        throw new PolygonApiError("Polygon package download failed: transient upstream error or rate limit.", 502);
       }
 
-      const contentType = res.headers.get("content-type") ?? "";
-      if (contentType.includes("application/json")) {
-        const errJson = (await res.json().catch(() => null)) as { comment?: string } | null;
-        if (canRetry && isRetryablePolygonComment(errJson?.comment)) {
-          await sleepWithAbort(retryDelaysMs[attempt], opts?.signal);
-          continue;
-        }
-        throw new PolygonApiError(
-          `Polygon package download failed: ${errJson?.comment ?? "unexpected JSON response"}`,
-          400,
-        );
-      }
-
-      const rawLen = Number(res.headers.get("content-length") ?? "0");
-      const totalBytes = Number.isFinite(rawLen) && rawLen > 0 ? rawLen : null;
-      if (totalBytes !== null && totalBytes > maxBytes) {
-        await res.body?.cancel().catch(() => {});
-        throw new PolygonApiError(
-          `Polygon package is ${(totalBytes / (1024 * 1024)).toFixed(1)} MB (exceeds ${maxMb} MB server cap).`,
-          413,
-        );
-      }
-
+      const { res, totalBytes } = opened;
       const fh = await open(destPath, "w");
       let total = 0;
       let lastReportAt = 0;
@@ -327,22 +363,25 @@ export async function downloadPolygonLinuxPackageToFile(
           }
           const buf = new Uint8Array(ab);
           if (buf.byteLength > 0) {
-            await fh.write(buf);
+            await writeAllToHandle(fh, buf);
             total = buf.byteLength;
           }
         } else {
           const reader = res.body.getReader();
+          let streamFinished = false;
           try {
             while (true) {
               const { done, value } = await reader.read();
-              if (done) break;
+              if (done) {
+                streamFinished = true;
+                break;
+              }
               if (!value || value.byteLength === 0) continue;
               total += value.byteLength;
               if (total > maxBytes) {
-                await reader.cancel().catch(() => {});
                 throw new PolygonApiError(`Polygon package exceeds ${maxMb} MB server cap.`, 413);
               }
-              await fh.write(value);
+              await writeAllToHandle(fh, value);
               const now = Date.now();
               if (opts?.onProgress && now - lastReportAt >= 350) {
                 lastReportAt = now;
@@ -350,6 +389,9 @@ export async function downloadPolygonLinuxPackageToFile(
               }
             }
           } finally {
+            if (!streamFinished) {
+              await reader.cancel().catch(() => {});
+            }
             reader.releaseLock();
           }
         }
@@ -393,59 +435,31 @@ export async function downloadPolygonLinuxPackage(
   for (let attempt = 0; ; attempt++) {
     const canRetry = attempt < retryDelaysMs.length;
     try {
-      const res = await fetch(`${POLYGON_API_BASE}/problem.package`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "User-Agent": POLYGON_USER_AGENT,
-        },
-        body: signPolygonParams("problem.package", { problemId, packageId, type: "linux" }, creds),
-        signal: combineSignals(timeoutMs, opts?.signal),
+      const opened = await openPolygonPackageStream(problemId, packageId, creds, {
+        timeoutMs,
+        maxBytes: MAX_POLYGON_DOWNLOAD_BYTES,
+        signal: opts?.signal,
       });
-
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        let comment: string | undefined;
-        try {
-          const parsed = JSON.parse(text) as { comment?: string };
-          if (parsed?.comment) comment = parsed.comment;
-        } catch {
-          // non-JSON error body
-        }
-        if (canRetry && (RETRYABLE_HTTP_STATUS.has(res.status) || isRetryablePolygonComment(comment))) {
-          const waitMs = parseRetryAfterMs(res, retryDelaysMs[attempt]);
-          await sleepWithAbort(waitMs, opts?.signal);
+      if (opened.kind === "retry") {
+        if (canRetry) {
+          await sleepWithAbort(Math.max(opened.waitMs, retryDelaysMs[attempt]), opts?.signal);
           continue;
         }
-        throw new PolygonApiError(`Polygon package download failed: ${comment ?? `HTTP ${res.status}`}`, res.status);
+        throw new PolygonApiError("Polygon package download failed: transient upstream error or rate limit.", 502);
       }
 
-      const contentType = res.headers.get("content-type") ?? "";
-      if (contentType.includes("application/json")) {
-        const errJson = (await res.json().catch(() => null)) as { comment?: string } | null;
-        if (canRetry && isRetryablePolygonComment(errJson?.comment)) {
-          await sleepWithAbort(retryDelaysMs[attempt], opts?.signal);
-          continue;
-        }
-        throw new PolygonApiError(
-          `Polygon package download failed: ${errJson?.comment ?? "unexpected JSON response"}`,
-          400,
-        );
-      }
-
-      const contentLen = Number(res.headers.get("content-length") ?? "0");
-      if (contentLen > MAX_POLYGON_DOWNLOAD_BYTES) {
-        await res.body?.cancel().catch(() => {});
-        throw new PolygonApiError(
-          `Polygon package is ${(contentLen / (1024 * 1024)).toFixed(1)} MB (exceeds 200 MB server cap).`,
-          413,
-        );
-      }
-
+      const { res } = opened;
       if (!res.body) {
         const ab = await res.arrayBuffer();
         if (ab.byteLength > MAX_POLYGON_DOWNLOAD_BYTES) {
           throw new PolygonApiError("Polygon package exceeds 200 MB server cap.", 413);
+        }
+        if (ab.byteLength === 0) {
+          if (canRetry) {
+            await sleepWithAbort(retryDelaysMs[attempt], opts?.signal);
+            continue;
+          }
+          throw new PolygonApiError("Polygon returned an empty package archive.", 502);
         }
         return new Uint8Array(ab);
       }
@@ -453,20 +467,33 @@ export async function downloadPolygonLinuxPackage(
       const reader = res.body.getReader();
       const chunks: Uint8Array[] = [];
       let total = 0;
+      let streamFinished = false;
       try {
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            streamFinished = true;
+            break;
+          }
           if (!value) continue;
           total += value.byteLength;
           if (total > MAX_POLYGON_DOWNLOAD_BYTES) {
-            await reader.cancel().catch(() => {});
             throw new PolygonApiError("Polygon package exceeds 200 MB server cap.", 413);
           }
           chunks.push(value);
         }
       } finally {
+        if (!streamFinished) {
+          await reader.cancel().catch(() => {});
+        }
         reader.releaseLock();
+      }
+      if (total === 0) {
+        if (canRetry) {
+          await sleepWithAbort(retryDelaysMs[attempt], opts?.signal);
+          continue;
+        }
+        throw new PolygonApiError("Polygon returned an empty package archive.", 502);
       }
       if (chunks.length === 1) {
         return chunks[0];
