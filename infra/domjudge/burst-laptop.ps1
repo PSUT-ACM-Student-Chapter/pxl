@@ -210,7 +210,7 @@ if ([string]::IsNullOrWhiteSpace($hostTag)) { $hostTag = "win" }
 
 $useTailscaleContainer = $false
 
-# Mode 1 (Committee laptops — zero Tailscale install, zero VPS SSH): Docker-only Tailscale sidecar.
+# Mode 1 (Committee laptops - zero Tailscale install, zero VPS SSH): Docker-only Tailscale sidecar.
 if (-not [string]::IsNullOrWhiteSpace($TsAuthKey)) {
   $useTailscaleContainer = $true
   Stop-SavedTunnel $saved | Out-Null
@@ -321,7 +321,7 @@ if (-not [string]::IsNullOrWhiteSpace($TsAuthKey)) {
 
   $DomserverUrl = "http://${tsTargetIp}/"
 }
-# Mode 2 (Lead laptop — automatic SSH discovery + managed tunnel):
+# Mode 2 (Lead laptop - automatic SSH discovery + managed tunnel):
 elseif ([string]::IsNullOrWhiteSpace($DomserverUrl)) {
   if ([string]::IsNullOrWhiteSpace($Vps) -and $saved.vps) {
     $Vps = $saved.vps
@@ -509,5 +509,5 @@ if ($failed.Count -gt 0) {
 
 $selfCmd = if ($MyInvocation.MyCommand.Path) { "& `"$($MyInvocation.MyCommand.Path)`"" } else { ".\infra\domjudge\burst-laptop.ps1" }
 Write-Host ""
-Write-Host "[domjudge-burst] Done! $Workers burst judgehost(s) are live — check DOMjudge -> Judgehosts."
+Write-Host "[domjudge-burst] Done! $Workers burst judgehost(s) are live - check DOMjudge -> Judgehosts."
 Write-Host "  Stop & clean up when done:  $selfCmd -Action stop"
