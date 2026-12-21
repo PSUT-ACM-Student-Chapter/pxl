@@ -165,10 +165,12 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
             Skip to content
           </a>
-          <Suspense fallback={null}>
-            <LoadingBar />
-          </Suspense>
-          <ArenaRouteMain initialPathname={reqPathname} hasMobileTabs={false}>
+          <div className="pointer-events-none fixed inset-x-0 top-0 z-50 h-0 print:hidden">
+            <Suspense fallback={null}>
+              <LoadingBar />
+            </Suspense>
+          </div>
+          <ArenaRouteMain initialPathname={reqPathname} hasMobileTabs={false} chromelessRoot>
             {children}
           </ArenaRouteMain>
           <UndoToastHost />
@@ -609,9 +611,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             {!contestLockdown && !isContestLockedForUser && member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
             {!contestLockdown && !isContestLockedForUser && <CatCompanions />}
             {!contestLockdown && !isContestLockedForUser && <PxlTour context={tourContext} />}
-            <UndoToastHost />
           </div>
         </ArenaRouteChrome>
+        <UndoToastHost />
         {posthog && (
           <PostHogAnalytics
             apiKey={posthog.apiKey}
