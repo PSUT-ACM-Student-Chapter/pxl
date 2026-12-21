@@ -1,14 +1,9 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 
-const CHROMELESS_JUDGE_RE = /^\/icpc\/[^/]+\/judge(?:\/|$)/;
-
-export function isChromelessArenaRoute(pathname: string | null | undefined): boolean {
-  if (!pathname) return false;
-  return CHROMELESS_JUDGE_RE.test(pathname);
-}
+import { isChromelessArenaRoute } from "@/lib/route-chrome";
 
 /**
  * Hides global Arena chrome (top navbar, banners, footer, mobile tabs) on focused
@@ -30,18 +25,32 @@ export function ArenaRouteChrome({
 /**
  * Full-bleed `<main>` container on focused full-workspace routes like the Judge Console,
  * standard centered `max-w-6xl` container elsewhere.
+ *
+ * When `chromelessRoot` is true (RootLayout took the chromeless SSR early-return branch),
+ * any client-side soft navigation to a non-chromeless route (e.g. `<Link href="/">` from
+ * `not-found.tsx` or `error.tsx`) reloads the document so the server mounts full chrome.
  */
 export function ArenaRouteMain({
   initialPathname,
   hasMobileTabs = true,
+  chromelessRoot = false,
   children,
 }: {
   initialPathname: string;
   hasMobileTabs?: boolean;
+  chromelessRoot?: boolean;
   children: ReactNode;
 }) {
   const pathname = usePathname() || initialPathname;
   const chromeless = isChromelessArenaRoute(pathname);
+  const exitingChromelessRoot = chromelessRoot && !chromeless;
+
+  useEffect(() => {
+    if (exitingChromelessRoot && !isChromelessArenaRoute(window.location.pathname)) {
+      window.location.reload();
+    }
+  }, [exitingChromelessRoot]);
+
   return (
     <main
       id="main"
@@ -53,7 +62,7 @@ export function ArenaRouteMain({
             }`
       }
     >
-      {children}
+      {exitingChromelessRoot ? null : children}
     </main>
   );
 }

@@ -170,7 +170,7 @@ export function UndoToastHost() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed right-4 bottom-20 z-50 flex max-w-md items-center gap-3 border-2 border-line bg-console px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)] sm:bottom-5"
+      className="fixed right-4 bottom-20 z-50 flex max-w-md items-center gap-3 border-2 border-line bg-console px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)] sm:bottom-5 print:hidden"
     >
       <span className="min-w-0 flex-1">
         {status === "done"
