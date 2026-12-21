@@ -849,9 +849,11 @@ export function AdminContestStudio({
   const [polyContestId, setPolyContestId] = useState("");
   const [polyKey, setPolyKey] = useState("");
   const [polySecret, setPolySecret] = useState("");
+  const [polyPin, setPolyPin] = useState("");
   const [polyRows, setPolyRows] = useState<PolygonRow[]>([]);
   const [polySelected, setPolySelected] = useState<Record<string, boolean>>({});
   const [polyBusy, setPolyBusy] = useState(false);
+  const [polyProgress, setPolyProgress] = useState<{ current: number; total: number } | null>(null);
   const importBusy = uploading || polyBusy;
 
   function makeUploadId(): string {
@@ -891,9 +893,10 @@ export function AdminContestStudio({
             polygonContestId: Number(polyContestId.trim()),
             apiKey: polyKey.trim() || undefined,
             apiSecret: polySecret.trim() || undefined,
+            pin: polyPin.trim() || undefined,
           }),
         },
-        60_000,
+        90_000,
       );
       const data = (await res.json().catch(() => null)) as
         | { ok: true; problems: PolygonRow[] }
@@ -906,7 +909,11 @@ export function AdminContestStudio({
           sel[p.letter] = p.latestLinuxPackageId !== null;
         }
         setPolySelected(sel);
-        notify({ ok: true, message: `Found ${data.problems.length} problem(s) in Polygon contest ${polyContestId}.` });
+        const readyCount = data.problems.filter((p) => p.latestLinuxPackageId !== null).length;
+        notify({
+          ok: true,
+          message: `Found ${data.problems.length} problem(s) in Polygon contest ${polyContestId} (${readyCount} ready with Linux packages).`,
+        });
       } else {
         notify({ ok: false, error: (data && !data.ok && data.error) || `Polygon request failed (HTTP ${res.status}).` });
       }
@@ -917,18 +924,147 @@ export function AdminContestStudio({
     }
   }
 
-  async function handlePolygonPullSelected() {
-    const targets = polyRows.filter((p) => polySelected[p.letter] && p.latestLinuxPackageId !== null);
+  async function pullSinglePolygonProblem(
+    endpoint: string,
+    p: PolygonRow,
+    onStageDetail: (detail: string) => void,
+  ): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+    const controller = new AbortController();
+    const INACTIVITY_TIMEOUT_MS = 65_000;
+    let timer = setTimeout(() => controller.abort(), INACTIVITY_TIMEOUT_MS);
+    const resetWatchdog = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), INACTIVITY_TIMEOUT_MS);
+    };
+
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "pull",
+          stream: true,
+          polygonProblemId: p.polygonProblemId,
+          packageId: p.latestLinuxPackageId,
+          letter: p.letter,
+          paletteIndex: Math.max(0, p.letter.charCodeAt(0) - 65),
+          apiKey: polyKey.trim() || undefined,
+          apiSecret: polySecret.trim() || undefined,
+          pin: polyPin.trim() || undefined,
+        }),
+        signal: controller.signal,
+      });
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!res.ok || !contentType.includes("application/x-ndjson") || !res.body) {
+        const data = (await res.json().catch(() => null)) as
+          | { ok?: boolean; message?: string; error?: string }
+          | null;
+        if (res.ok && data?.ok) {
+          return { ok: true, message: data.message ?? `Problem ${p.letter} imported from Polygon.` };
+        }
+        const fallback =
+          res.status === 502 || res.status === 504
+            ? `HTTP ${res.status} (server/proxy gateway error — check server logs or retry)`
+            : `HTTP ${res.status}`;
+        return { ok: false, error: data?.error ?? fallback };
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let terminal: { ok: true; message: string } | { ok: false; error: string } | null = null;
+
+      const handleLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let ev:
+          | { type: "progress"; stage: "downloading"; downloadedBytes: number; totalBytes: number | null }
+          | { type: "progress"; stage: "converting" | "syncing_domjudge" | "saving" }
+          | { type: "ping" }
+          | { type: "done"; ok: true; message: string }
+          | { type: "done"; ok: false; error: string };
+        try {
+          ev = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        if (ev.type === "progress") {
+          if (ev.stage === "downloading") {
+            const mb = (ev.downloadedBytes / (1024 * 1024)).toFixed(1);
+            const detail =
+              ev.totalBytes && ev.totalBytes > 0
+                ? `Downloading from Polygon (${mb} / ${(ev.totalBytes / (1024 * 1024)).toFixed(1)} MB)…`
+                : ev.downloadedBytes > 0
+                  ? `Downloading from Polygon (${mb} MB)…`
+                  : "Connecting to Polygon…";
+            onStageDetail(detail);
+          } else if (ev.stage === "converting") {
+            onStageDetail("Converting Polygon package to DOMjudge CDP…");
+          } else if (ev.stage === "syncing_domjudge") {
+            onStageDetail("Uploading & syncing to DOMjudge…");
+          } else if (ev.stage === "saving") {
+            onStageDetail("Saving problem metadata & PDF…");
+          }
+        } else if (ev.type === "done") {
+          terminal = ev.ok
+            ? { ok: true, message: ev.message }
+            : { ok: false, error: ev.error || "Polygon sync failed." };
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          resetWatchdog();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) handleLine(line);
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) handleLine(buffer);
+      } finally {
+        reader.releaseLock();
+      }
+
+      return terminal ?? { ok: false, error: "Connection closed before Polygon sync finished. Click Retry Failed." };
+    } catch {
+      return { ok: false, error: "Timed out waiting for server progress. Refresh or click Retry Failed." };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function handlePolygonPullSelected(onlyLetters?: Set<string>) {
+    const targets = polyRows.filter(
+      (p) =>
+        p.latestLinuxPackageId !== null &&
+        (onlyLetters ? onlyLetters.has(p.letter) : Boolean(polySelected[p.letter])),
+    );
     if (targets.length === 0 || importBusy) return;
     setPolyBusy(true);
     setFlash(null);
-    setUploadLog(
-      targets.map((p) => ({
-        id: `poly:${p.letter}`,
-        label: `Problem ${p.letter} · ${p.name} (Polygon rev ${p.latestLinuxRevision ?? p.revision})`,
-        status: "pending",
-      })),
-    );
+    setPolyProgress({ current: 0, total: targets.length });
+
+    if (onlyLetters) {
+      setUploadLog((prev) =>
+        prev.map((x) =>
+          x.id.startsWith("poly:") && onlyLetters.has(x.id.slice(5))
+            ? { ...x, status: "pending", detail: undefined }
+            : x,
+        ),
+      );
+    } else {
+      setUploadLog(
+        targets.map((p) => ({
+          id: `poly:${p.letter}`,
+          label: `Problem ${p.letter} · ${p.name} (Polygon rev ${p.latestLinuxRevision ?? p.revision})`,
+          status: "pending",
+        })),
+      );
+    }
 
     let okCount = 0;
     let errCount = 0;
@@ -938,58 +1074,35 @@ export function AdminContestStudio({
       for (let i = 0; i < targets.length; i++) {
         const p = targets[i];
         const logId = `poly:${p.letter}`;
-        setUploadLog((prev) => prev.map((x) => (x.id === logId ? { ...x, status: "uploading" } : x)));
-        try {
-          const res = await fetchWithTimeout(
-            endpoint,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "pull",
-                polygonProblemId: p.polygonProblemId,
-                packageId: p.latestLinuxPackageId,
-                letter: p.letter,
-                paletteIndex: Math.max(0, p.letter.charCodeAt(0) - 65),
-                apiKey: polyKey.trim() || undefined,
-                apiSecret: polySecret.trim() || undefined,
-              }),
-            },
-            150_000,
+        setPolyProgress({ current: i + 1, total: targets.length });
+        setUploadLog((prev) =>
+          prev.map((x) => (x.id === logId ? { ...x, status: "uploading", detail: "Connecting to Polygon…" } : x)),
+        );
+
+        const result = await pullSinglePolygonProblem(endpoint, p, (detail) => {
+          setUploadLog((prev) => prev.map((x) => (x.id === logId ? { ...x, detail } : x)));
+        });
+
+        if (result.ok) {
+          okCount++;
+          setUploadLog((prev) =>
+            prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail: result.message } : x)),
           );
-          const data = (await res.json().catch(() => null)) as
-            | { ok: boolean; message?: string; error?: string }
-            | null;
-          if (res.ok && data?.ok) {
-            okCount++;
-            setUploadLog((prev) =>
-              prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail: data.message } : x)),
-            );
-            router.refresh();
-          } else {
-            errCount++;
-            const fallback =
-              res.status === 502 || res.status === 504
-                ? `HTTP ${res.status} (gateway timeout — check if problem already appeared below)`
-                : `HTTP ${res.status}`;
-            setUploadLog((prev) =>
-              prev.map((x) =>
-                x.id === logId ? { ...x, status: "err", detail: data?.error ?? fallback } : x,
-              ),
-            );
-            if (res.status === 502 || res.status === 504) router.refresh();
-          }
-        } catch {
+        } else {
           errCount++;
           setUploadLog((prev) =>
-            prev.map((x) =>
-              x.id === logId
-                ? { ...x, status: "err", detail: "Request timed out — refresh to check if the problem finished linking." }
-                : x,
-            ),
+            prev.map((x) => (x.id === logId ? { ...x, status: "err", detail: result.error } : x)),
           );
-          router.refresh();
         }
+
+        // Brief breather between consecutive problem downloads so Polygon doesn't rate-limit bursts.
+        if (i + 1 < targets.length) {
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+
+      if (okCount > 0) {
+        router.refresh();
       }
       const verifyOutcome = okCount > 0 ? await autoVerifyModelsAfterImport() : null;
       if (errCount === 0 && (!verifyOutcome || verifyOutcome.ok)) {
@@ -1005,10 +1118,11 @@ export function AdminContestStudio({
           error: `Synced ${okCount} problem(s) from Polygon, but verification flagged issues: ${verifyOutcome.detail}`,
         });
       } else {
-        notify({ ok: false, error: `Synced ${okCount}/${targets.length} problem(s). Check the log below.` });
+        notify({ ok: false, error: `Synced ${okCount}/${targets.length} problem(s). Check the sync log below.` });
       }
     } finally {
       setPolyBusy(false);
+      setPolyProgress(null);
     }
   }
 
@@ -3388,15 +3502,22 @@ export function AdminContestStudio({
           </div>
 
           {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
-          {problemDrawer === "polygon" && (
+          {problemDrawer === "polygon" && (() => {
+            const failedPolyLetters = new Set(
+              uploadLog
+                .filter((x) => x.id.startsWith("poly:") && x.status === "err")
+                .map((x) => x.id.slice(5)),
+            );
+            const selectedCount = polyRows.filter((r) => polySelected[r.letter]).length;
+            return (
           <div className="border-2 border-acm bg-panel p-6 space-y-4">
             <div>
               <h2 className="font-pixel text-sm text-title">⚡ PULL / SYNC DIRECTLY FROM CODEFORCES POLYGON</h2>
               <p className="font-term text-base text-ink/70 mt-1">
-                Server downloads built <strong>Linux (Full)</strong> packages directly from <code>polygon.codeforces.com</code> — zero browser upload limits. Re-pull any problem anytime after editing &amp; rebuilding its package in Polygon to update DOMjudge, tests, and PDFs in place.
+                Server streams built <strong>Linux (Full)</strong> packages directly from <code>polygon.codeforces.com</code> — zero browser upload limits. Re-pull any problem anytime after editing &amp; rebuilding its package in Polygon to update DOMjudge, tests, and PDFs in place.
               </p>
             </div>
-            <div className="grid gap-3 sm:grid-cols-4">
+            <div className="grid gap-3 sm:grid-cols-5">
               <div className="space-y-1">
                 <label className="block font-term text-sm text-ink/75">Polygon Contest ID</label>
                 <input
@@ -3427,6 +3548,17 @@ export function AdminContestStudio({
                   className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-xs"
                 />
               </div>
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">PIN (optional)</label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={polyPin}
+                  onChange={(e) => setPolyPin(e.target.value)}
+                  placeholder="If PIN-protected"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-xs"
+                />
+              </div>
               <div className="flex items-end">
                 <button
                   type="button"
@@ -3434,7 +3566,7 @@ export function AdminContestStudio({
                   onClick={() => void handlePolygonFetch()}
                   className="btn btn-primary w-full"
                 >
-                  {polyBusy ? "WORKING…" : "FETCH CONTEST"}
+                  {polyBusy && !polyProgress ? "FETCHING…" : "FETCH CONTEST"}
                 </button>
               </div>
             </div>
@@ -3443,7 +3575,7 @@ export function AdminContestStudio({
               <div className="space-y-3 border-t-2 border-line/30 pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-xs font-bold uppercase text-ink/75">
-                    Polygon Problems ({polyRows.filter((r) => polySelected[r.letter]).length}/{polyRows.length} selected)
+                    Polygon Problems ({selectedCount}/{polyRows.length} selected)
                   </span>
                   <div className="flex gap-2">
                     <button
@@ -3475,52 +3607,75 @@ export function AdminContestStudio({
                     return (
                       <label
                         key={r.letter}
-                        className={`flex items-center justify-between gap-2 border px-3 py-2 font-mono text-xs ${
-                          ready ? "cursor-pointer border-line/50 bg-surface" : "opacity-65 border-signal/40 bg-signal/5"
+                        className={`flex flex-col gap-1 border px-3 py-2 font-mono text-xs ${
+                          ready ? "cursor-pointer border-line/50 bg-surface" : "opacity-75 border-signal/40 bg-signal/5"
                         }`}
                       >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            disabled={!ready || importBusy}
-                            checked={Boolean(polySelected[r.letter])}
-                            onChange={(e) => setPolySelected((prev) => ({ ...prev, [r.letter]: e.target.checked }))}
-                          />
-                          <strong className="shrink-0">{r.letter}</strong>
-                          <span className="truncate font-term text-sm">{r.name}</span>
-                        </span>
-                        <span className="shrink-0 text-[11px]">
-                          {ready ? (
-                            r.outdated ? (
-                              <span className="text-amber font-bold">
-                                pkg rev {r.latestLinuxRevision} (latest {r.revision})
-                              </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              disabled={!ready || importBusy}
+                              checked={Boolean(polySelected[r.letter])}
+                              onChange={(e) => setPolySelected((prev) => ({ ...prev, [r.letter]: e.target.checked }))}
+                            />
+                            <strong className="shrink-0">{r.letter}</strong>
+                            <span className="truncate font-term text-sm">{r.name}</span>
+                          </span>
+                          <span className="shrink-0 text-[11px]">
+                            {ready ? (
+                              r.outdated ? (
+                                <span className="text-amber font-bold">
+                                  pkg rev {r.latestLinuxRevision} (latest {r.revision})
+                                </span>
+                              ) : (
+                                <span className="text-acm-dark">✓ Linux rev {r.latestLinuxRevision}</span>
+                              )
                             ) : (
-                              <span className="text-acm-dark">✓ Linux rev {r.latestLinuxRevision}</span>
-                            )
-                          ) : (
-                            <span className="text-signal" title={r.fetchError ?? undefined}>
-                              {r.fetchError ? "API error" : "No Linux pkg"}
-                            </span>
-                          )}
-                        </span>
+                              <span className="text-signal" title={r.fetchError ?? undefined}>
+                                {r.fetchError ? "API error" : "No Linux pkg"}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                        {r.fetchError && (
+                          <p className="font-term text-xs text-signal truncate" title={r.fetchError}>
+                            {r.fetchError}
+                          </p>
+                        )}
                       </label>
                     );
                   })}
                 </div>
 
-                <button
-                  type="button"
-                  disabled={importBusy || polyRows.every((r) => !polySelected[r.letter])}
-                  onClick={() => void handlePolygonPullSelected()}
-                  className="btn btn-primary"
-                >
-                  {polyBusy ? "PULLING FROM POLYGON…" : "PULL & SYNC SELECTED PROBLEMS"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={importBusy || selectedCount === 0}
+                    onClick={() => void handlePolygonPullSelected()}
+                    className="btn btn-primary"
+                  >
+                    {polyBusy
+                      ? polyProgress
+                        ? `PULLING ${polyProgress.current}/${polyProgress.total} FROM POLYGON…`
+                        : "PULLING FROM POLYGON…"
+                      : `PULL & SYNC SELECTED (${selectedCount})`}
+                  </button>
+                  {failedPolyLetters.size > 0 && !importBusy && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePolygonPullSelected(failedPolyLetters)}
+                      className="btn btn-ghost text-xs"
+                    >
+                      ↻ RETRY FAILED ({failedPolyLetters.size})
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
-          )}
+            );
+          })()}
 
           {/* Upload Polygon (Full Contest .zip or Multi-Problem .zips) or ICPC CDP .zip */}
           {problemDrawer === "upload" && (
@@ -3658,9 +3813,31 @@ export function AdminContestStudio({
                     ? "IMPORT, SYNC TO DOMJUDGE & VERIFY"
                     : "IMPORT PACKAGE(S)"}
             </button>
+          </div>
+          )}
 
-            {uploadLog.length > 0 && (
-              <div className="space-y-1.5 border-t-2 border-line/30 pt-4 font-mono text-xs">
+          {/* Shared Import / Polygon Sync Progress Log (visible for both Polygon Pull and ZIP Upload) */}
+          {uploadLog.length > 0 && (
+            <div className="border-2 border-line/60 bg-panel p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-xs font-bold uppercase text-ink/75">
+                  Import &amp; Sync Log · {uploadLog.filter((x) => x.status === "ok").length} ok
+                  {uploadLog.some((x) => x.status === "err")
+                    ? ` · ${uploadLog.filter((x) => x.status === "err").length} failed`
+                    : ""}
+                  {uploadLog.some((x) => x.status === "uploading") ? " · in progress" : ""}
+                </span>
+                {!importBusy && !runningAllModels && (
+                  <button
+                    type="button"
+                    onClick={() => setUploadLog([])}
+                    className="font-mono text-xs underline text-ink/60 hover:text-ink"
+                  >
+                    Clear log
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1.5 font-mono text-xs">
                 {uploadLog.map((item) => (
                   <div
                     key={item.id}
@@ -3688,8 +3865,7 @@ export function AdminContestStudio({
                   </div>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
           )}
 
           {/* Unsynced Problems 1-Click DOMjudge Sync Banner */}

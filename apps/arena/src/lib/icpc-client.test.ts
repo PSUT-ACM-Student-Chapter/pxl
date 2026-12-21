@@ -1,5 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   analyzeTimeLimitImpact,
   buildContestYaml,
@@ -680,5 +683,45 @@ describe("high-concurrency fanout cache, WeakMap indexing, and GET retries", () 
 
     await assert.rejects(() => client.listSubmissions("c1"));
     assert.equal(timeoutCalls, 1);
+  });
+
+  it("uploads a problem zip directly from disk via openAsBlob without copying into heap", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "pxl-dj-upload-"));
+    const zipPath = path.join(tmpDir, "c1-A.zip");
+    try {
+      await writeFile(zipPath, new Uint8Array([0x50, 0x4b, 0x05, 0x06]));
+      let seenUrl = "";
+      let seenProblemField: FormDataEntryValue | null = null;
+      let seenZipBytes: number[] = [];
+
+      const fakeFetch: typeof fetch = async (input, init) => {
+        seenUrl = String(input);
+        const body = init?.body;
+        assert.ok(body instanceof FormData);
+        seenProblemField = body.get("problem");
+        const zipFile = body.get("zip");
+        assert.ok(zipFile instanceof Blob);
+        seenZipBytes = Array.from(new Uint8Array(await zipFile.arrayBuffer()));
+        return new Response(JSON.stringify({ problem_id: "c1-A" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+
+      const client = new DomjudgeClient(
+        { baseUrl: "http://dj.local/api/v4", username: "admin", password: "pw" },
+        { fetchFn: fakeFetch },
+      );
+      const res = await client.uploadProblemZipFile("c1", zipPath, {
+        problemId: "c1-A",
+        filename: "c1-A.zip",
+      });
+      assert.equal(res.problem_id, "c1-A");
+      assert.equal(seenUrl, "http://dj.local/api/v4/contests/c1/problems");
+      assert.equal(seenProblemField, "c1-A");
+      assert.deepEqual(seenZipBytes, [0x50, 0x4b, 0x05, 0x06]);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

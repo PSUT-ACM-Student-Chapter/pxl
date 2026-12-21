@@ -1,11 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   buildZip,
   extractAllTestcasesFromCdpZip,
   extractTestcaseByOrdinal,
   normalizeZipPath,
   parseAndNormalizeProblemZip,
+  parseAndNormalizeProblemZipFile,
   parsePolygonContestOrProblemZip,
   patchCdpZip,
   readZipEntries,
@@ -348,5 +352,87 @@ describe("parseAndNormalizeProblemZip", () => {
     assert.equal(tc3.input, "secret-2-in\n");
     assert.equal(tc3.expectedOutput, "secret-2-ans\n");
     assert.equal(extractTestcaseByOrdinal(zip, 99), null);
+  });
+
+  it("streams a Polygon Linux zip file directly to a normalized CDP zip file on disk", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "pxl-pkg-stream-"));
+    const srcPath = path.join(tmpDir, "polygon.zip");
+    const dstPath = path.join(tmpDir, "cdp.zip");
+    try {
+      const polygonXml = `<?xml version="1.0" encoding="utf-8"?>
+<problem>
+  <names><name language="english" value="Streamed &amp; Safe"/></names>
+  <judging>
+    <testset name="tests">
+      <time-limit>2500</time-limit>
+      <memory-limit>268435456</memory-limit>
+      <tests>
+        <test method="manual" sample="true"/>
+        <test method="generated"/>
+      </tests>
+    </testset>
+  </judging>
+  <assets>
+    <checker name="custom_checker.cpp" type="testlib"/>
+    <solutions>
+      <solution tag="main"><source path="solutions/main.cpp"/></solution>
+      <solution tag="wrong-answer"><source path="solutions/wa.cpp"/></solution>
+    </solutions>
+  </assets>
+</problem>`;
+
+      const bigSecret = "9".repeat(200_000) + "\n";
+      const polygonZip = buildZip([
+        { path: "problem.xml", data: enc(polygonXml) },
+        { path: "tests/01", data: enc("1 2\0\n") },
+        { path: "tests/01.a", data: enc("3\n") },
+        { path: "tests/02", data: enc(bigSecret) },
+        { path: "tests/02.a", data: enc("ok\n") },
+        { path: "statements/.pdf/english/problem.pdf", data: enc("%PDF-1.7 streamed") },
+        { path: "solutions/main.cpp", data: enc("int main(){return 0;}") },
+        { path: "solutions/wa.cpp", data: enc("int main(){return 1;}") },
+        { path: "check.cpp", data: enc("// custom checker") },
+        { path: "files/testlib.h", data: enc("// testlib") },
+      ]);
+      await writeFile(srcPath, polygonZip);
+
+      const parsed = await parseAndNormalizeProblemZipFile(srcPath, dstPath, "Fallback", {
+        shortName: "L",
+        balloonColor: "#E11D48",
+      });
+      assert.equal(parsed.format, "polygon");
+      assert.equal(parsed.title, "Streamed & Safe");
+      assert.equal(parsed.timeLimitMs, 2500);
+      assert.equal(parsed.memoryLimitMb, 256);
+      assert.equal(parsed.cdpZipPath, dstPath);
+      assert.ok(parsed.cdpZipBytes > 0);
+      // NUL byte stripped for Postgres text/jsonb safety.
+      assert.equal(parsed.samples.length, 1);
+      assert.equal(parsed.samples[0].input, "1 2\n");
+      assert.equal(parsed.modelSolutions.length, 2);
+
+      const outBytes = new Uint8Array(await readFile(dstPath));
+      const cdp = readZipEntries(outBytes);
+      assert.equal(Buffer.from(cdp.get("data/sample/01.ans")!).toString("utf8"), "3\n");
+      assert.equal(Buffer.from(cdp.get("data/secret/02.in")!).toString("utf8"), bigSecret);
+      assert.equal(Buffer.from(cdp.get("problem_statement/problem.pdf")!).toString("utf8"), "%PDF-1.7 streamed");
+      assert.match(Buffer.from(cdp.get("domjudge-problem.ini")!).toString("utf8"), /^short-name="L"$/m);
+      assert.match(Buffer.from(cdp.get("domjudge-problem.ini")!).toString("utf8"), /^color="#E11D48"$/m);
+      assert.match(Buffer.from(cdp.get("problem.yaml")!).toString("utf8"), /validation: custom/);
+      assert.ok(cdp.has("output_validators/checker/run"));
+      assert.ok(cdp.has("submissions/accepted/main.cpp"));
+      assert.ok(cdp.has("submissions/wrong_answer/wa.cpp"));
+
+      // Verify executable permission bit on output_validators/checker/run in the streamed ZIP.
+      const outBuf = Buffer.from(outBytes);
+      const runName = Buffer.from("output_validators/checker/run", "utf8");
+      const cdStart = outBuf.readUInt32LE(outBuf.length - 6);
+      const namePos = outBuf.indexOf(runName, cdStart);
+      assert.ok(namePos > cdStart);
+      const externalAttrs = outBuf.readUInt32LE(namePos - 46 + 38);
+      assert.notEqual((externalAttrs >>> 16) & 0o111, 0);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
