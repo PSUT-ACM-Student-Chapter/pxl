@@ -3,12 +3,7 @@
 import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
 
-const CHROMELESS_JUDGE_RE = /^\/icpc\/[^/]+\/judge(?:\/|$)/;
-
-export function isChromelessArenaRoute(pathname: string | null | undefined): boolean {
-  if (!pathname) return false;
-  return CHROMELESS_JUDGE_RE.test(pathname);
-}
+import { isChromelessArenaRoute } from "@/lib/route-chrome";
 
 /**
  * Hides global Arena chrome (top navbar, banners, footer, mobile tabs) on focused

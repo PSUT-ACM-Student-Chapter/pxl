@@ -136,7 +136,8 @@ import { getContestLockdown } from "@/lib/contest-lockdown";
 import { getActiveLockedIcpcContest, logIcpcLockoutAttempt } from "@/lib/icpc";
 import { isAllowedDuringIcpcContest } from "@/lib/icpc-rules";
 import { IcpcContestLockoutCard, IcpcContestLockoutGuard } from "@/components/IcpcContestLockoutGuard";
-import { ArenaRouteChrome, ArenaRouteMain, isChromelessArenaRoute } from "@/components/RouteChromeShell";
+import { ArenaRouteChrome, ArenaRouteMain } from "@/components/RouteChromeShell";
+import { isChromelessArenaRoute } from "@/lib/route-chrome";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
