@@ -521,5 +521,5 @@ export function Editor({
     openFindPanel(v, searchSignal.mode);
   }, [searchSignal]);
 
-  return <div ref={host} className="relative z-0 isolate h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface" />;
+  return <div ref={host} className="relative z-0 isolate h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface md:min-h-0" />;
 }

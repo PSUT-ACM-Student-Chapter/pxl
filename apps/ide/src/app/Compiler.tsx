@@ -134,7 +134,11 @@ const DEFAULT_PRESENT_SIZE = 24;
 type IoDock = "right" | "bottom";
 
 const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 280), (typeof window === "undefined" ? 1600 : window.innerWidth) * 0.6));
-const clampIoHeight = (h: number) => Math.round(Math.min(Math.max(h, 150), (typeof window === "undefined" ? 900 : window.innerHeight) * 0.6));
+const clampIoHeight = (h: number) => {
+  const vh = typeof window === "undefined" ? 900 : window.innerHeight;
+  const maxH = Math.max(150, Math.min(Math.round(vh * 0.55), vh - 260));
+  return Math.round(Math.min(Math.max(h, 150), maxH));
+};
 const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 190), 380));
 const clampFont = (n: number) => Math.min(Math.max(Math.round(n), 16), 36);
 
@@ -1489,6 +1493,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     window.addEventListener("pointercancel", up);
   };
 
+  useEffect(() => {
+    if (ioDock !== "bottom") return;
+    const onResize = () => setIoHeight((h) => clampIoHeight(h));
+    const raf = requestAnimationFrame(onResize);
+    window.addEventListener("resize", onResize);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [ioDock]);
+
   const startExplorerResize = (e: React.PointerEvent) => {
     e.preventDefault();
     const startX = e.clientX;
@@ -2591,7 +2606,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         ) : (
           <span>
             Press <strong className="text-ink">Run</strong> or{" "}
-            <kbd className="border border-line/35 bg-panel px-1 py-0.5 text-[11px] text-ink">Ctrl/⌘+Enter</kbd> to test with the input above.
+            <kbd className="border border-line/35 bg-panel px-1 py-0.5 text-[11px] text-ink">Ctrl/⌘+Enter</kbd>{" "}
+            {ioDock === "bottom" ? "to test with your input." : "to test with the input above."}
           </span>
         )}
       </div>
@@ -3607,11 +3623,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         )}
 
         {/* Center column: Code Editor + optional Bottom-docked I/O */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Editor with open tabs (closing a tab never deletes the file!) */}
         <section
           aria-label="Editor"
-          className={`flex min-h-[55dvh] min-w-0 flex-1 flex-col md:min-h-0 ${draggingOsFile ? "ring-4 ring-inset ring-acm" : ""}`}
+          className={`flex min-h-[55dvh] min-w-0 flex-1 flex-col overflow-hidden md:min-h-0 ${draggingOsFile ? "ring-4 ring-inset ring-acm" : ""}`}
           onDragOver={(e) => {
             if (!e.dataTransfer.types.includes("Files")) return;
             e.preventDefault();
@@ -3705,7 +3721,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </div>
           )}
 
-          <div className="ph-no-capture ph-mask min-h-0 flex-1">
+          <div className="ph-no-capture ph-mask min-h-0 flex-1 overflow-hidden">
             {file ? (
               <Editor
                 docId={file.id}
@@ -3723,7 +3739,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 onCodeBurst={handleEditorBurst}
               />
             ) : (
-              <div className="grid h-full min-h-[420px] place-items-center bg-[var(--code-bg)] p-6 text-center font-mono text-sm text-ink/75">
+              <div className="grid h-full min-h-[420px] place-items-center bg-[var(--code-bg)] p-6 text-center font-mono text-sm text-ink/75 md:min-h-0">
                 <div className="space-y-3">
                   <p>No file tab is open.</p>
                   <div className="flex flex-wrap justify-center gap-2 text-xs">
@@ -3761,7 +3777,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 role="separator"
                 aria-orientation="horizontal"
                 aria-label="Resize the bottom input and output panel"
-                aria-valuemin={120}
+                aria-valuemin={150}
                 aria-valuemax={600}
                 aria-valuenow={Math.round(ioHeight)}
                 tabIndex={0}
@@ -3775,11 +3791,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     setIoHeight((h) => clampIoHeight(h - 24));
                   }
                 }}
-                className="hidden h-1.5 shrink-0 cursor-row-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
+                className="relative z-10 hidden h-1.5 shrink-0 cursor-row-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
               />
             )}
             {!showIo && (
-              <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-t-2 border-line/40 bg-panel px-2.5">
+              <div className="relative z-10 flex h-8 shrink-0 items-center justify-between gap-2 border-t-2 border-line/40 bg-panel px-2.5">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -3847,7 +3863,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             {showIo && (
               <section
                 aria-label="Input and output"
-                className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:h-[var(--io-h)] md:border-t-0"
+                className="relative z-10 flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t-2 border-line/40 bg-panel md:h-[var(--io-h)] md:border-t-0"
                 style={{ "--io-h": `${ioHeight}px` } as React.CSSProperties}
               >
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/30 px-2.5 py-1.5">
@@ -3925,7 +3941,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
                 <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-line/30 md:grid-cols-2 md:divide-x md:divide-y-0">
                   <div className="flex min-h-0 flex-col gap-1.5 overflow-y-auto p-2">
-                    <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
+                    <label htmlFor="stdin" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">INPUT</label>
                     <textarea
                       id="stdin"
                       value={file?.input ?? ""}
@@ -3938,7 +3954,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     />
                     {showExpected && (
                       <>
-                        <label htmlFor="expected" className="font-pixel text-[8px] tracking-widest text-ink/70">
+                        <label htmlFor="expected" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">
                           EXPECTED
                         </label>
                         <textarea
@@ -3955,9 +3971,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       </>
                     )}
                   </div>
-                  <div aria-live="polite" className="ph-no-capture ph-mask min-h-28 flex-1 space-y-2 overflow-y-auto p-2">
-                    <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
-                    {output}
+                  <div aria-live="polite" className="ph-no-capture ph-mask flex min-h-28 flex-col gap-1.5 overflow-y-auto p-2 md:min-h-0">
+                    <p className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">OUTPUT</p>
+                    <div className="min-h-0 flex-1 space-y-2">{output}</div>
                   </div>
                 </div>
                 {!inContestMode && !duckOpen && cats.active?.spot === "io" && (

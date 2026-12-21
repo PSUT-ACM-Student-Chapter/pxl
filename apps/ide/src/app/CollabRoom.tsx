@@ -56,7 +56,7 @@ import { appendTrashItemToLocalStorage, TRASH_TTL_DAYS, type TrashedRoomItem } f
 
 const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
   ssr: false,
-  loading: () => <div className="h-full min-h-[420px] border-2 border-line bg-[var(--code-bg)]" />,
+  loading: () => <div className="h-full min-h-[420px] border-2 border-line bg-[var(--code-bg)] md:min-h-0" />,
 });
 
 const DEFAULT_RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
@@ -930,7 +930,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
               </button>
             </span>
           </div>
-          <div className="ph-no-capture ph-mask min-h-0 flex-1">
+          <div className="ph-no-capture ph-mask min-h-0 flex-1 overflow-hidden">
             <Editor
               docId={file.id}
               value={file.code}

@@ -1332,6 +1332,68 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
   }
 }
 
+export async function updateIcpcProblemBalloonAction(
+  slug: string,
+  problemId: string,
+  rawColor: string,
+  rawLabel?: string,
+): Promise<ActionResult<{ balloonColor: string; balloonLabel: string }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+
+  const normalizedHex = rawColor.trim().toUpperCase();
+  if (!/^#[0-9A-F]{6}$/.test(normalizedHex)) {
+    return { ok: false, error: "Color must be a 6-digit hex code like #EF4444." };
+  }
+
+  const [problem] = await db
+    .select({
+      id: icpcProblems.id,
+      letter: icpcProblems.letter,
+      balloonLabel: icpcProblems.balloonLabel,
+    })
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found." };
+
+  const cleanedLabel =
+    typeof rawLabel === "string"
+      ? rawLabel.trim().replace(/[\r\n]+/g, " ").slice(0, 40)
+      : "";
+  const balloonLabel = cleanedLabel || problem.balloonLabel;
+
+  await db
+    .update(icpcProblems)
+    .set({
+      balloonColor: normalizedHex,
+      balloonLabel,
+      updatedAt: new Date(),
+    })
+    .where(eq(icpcProblems.id, problem.id));
+
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  revalidatePath(`/icpc/${slug}/judge`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/balloons`);
+  revalidatePath(`/icpc/${slug}/print`);
+  revalidatePath(`/icpc/${slug}/seat-map`);
+  revalidatePath(`/icpc/${slug}/resolver`);
+  return {
+    ok: true,
+    message: `Updated Problem ${problem.letter} color to ${balloonLabel} (${normalizedHex}).`,
+    data: { balloonColor: normalizedHex, balloonLabel },
+  };
+}
+
 export async function setIcpcProblemJudgingModeAction(
   slug: string,
   problemId: string,

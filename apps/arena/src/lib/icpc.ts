@@ -1,7 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { cookies } from "next/headers";
@@ -695,22 +695,54 @@ export async function deleteProblemStorageDir(contestId: string, problemId: stri
   await rm(problemDir(contestId, problemId), { recursive: true, force: true }).catch(() => {});
 }
 
+async function moveFileAtomically(srcPath: string, destPath: string): Promise<void> {
+  try {
+    await rename(srcPath, destPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "EXDEV") {
+      const tmpDest = `${destPath}.tmp-${randomBytes(6).toString("hex")}`;
+      try {
+        await copyFile(srcPath, tmpDest);
+        await rename(tmpDest, destPath);
+      } catch (copyErr) {
+        await rm(tmpDest, { force: true }).catch(() => {});
+        throw copyErr;
+      }
+      await rm(srcPath, { force: true }).catch(() => {});
+    } else {
+      throw err;
+    }
+  }
+}
+
 export async function saveProblemPackageFiles(
   contestId: string,
   problemId: string,
-  files: { cdpZip?: Uint8Array; statementPdf?: Uint8Array | null; statement?: IcpcProblemStatement | null },
+  files: {
+    cdpZip?: Uint8Array;
+    cdpZipPath?: string;
+    statementPdf?: Uint8Array | null;
+    statementPdfPath?: string | null;
+    statement?: IcpcProblemStatement | null;
+  },
 ): Promise<{ packagePath: string | null; statementPath: string | null }> {
   const dir = problemDir(contestId, problemId);
   await mkdir(dir, { recursive: true });
 
   let packagePath: string | null = null;
-  if (files.cdpZip) {
+  if (files.cdpZipPath) {
+    packagePath = path.join(dir, "package.zip");
+    await moveFileAtomically(files.cdpZipPath, packagePath);
+  } else if (files.cdpZip) {
     packagePath = path.join(dir, "package.zip");
     await writeFile(packagePath, files.cdpZip);
   }
 
   let statementPath: string | null = null;
-  if (files.statementPdf) {
+  if (files.statementPdfPath) {
+    statementPath = path.join(dir, "statement.pdf");
+    await moveFileAtomically(files.statementPdfPath, statementPath);
+  } else if (files.statementPdf) {
     statementPath = path.join(dir, "statement.pdf");
     await writeFile(statementPath, files.statementPdf);
   }
@@ -718,7 +750,7 @@ export async function saveProblemPackageFiles(
   const jsonPath = path.join(dir, "statement.json");
   if (files.statement) {
     await writeFile(jsonPath, JSON.stringify(files.statement), "utf8");
-  } else if (files.statement === null || files.statementPdf) {
+  } else if (files.statement === null || files.statementPdf || files.statementPdfPath) {
     // Re-uploading a PDF-only package or swapping the statement PDF via Quick Tweaks invalidates
     // any older text statement so teams never see stale text instead of the updated PDF.
     await rm(jsonPath, { force: true }).catch(() => {});

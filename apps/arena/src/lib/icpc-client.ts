@@ -604,6 +604,10 @@ export class DomjudgeClient {
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const externalSignal = init?.signal ?? undefined;
+      const combinedSignal = externalSignal
+        ? AbortSignal.any([controller.signal, externalSignal])
+        : controller.signal;
 
       try {
         const headers = new Headers(init?.headers);
@@ -615,7 +619,7 @@ export class DomjudgeClient {
         const res = await this.fetchFn(`${this.baseUrl}${path}`, {
           ...init,
           headers,
-          signal: controller.signal,
+          signal: combinedSignal,
         });
 
         if (!res.ok) {
@@ -639,7 +643,7 @@ export class DomjudgeClient {
         }
         return (await res.json()) as T;
       } catch (err) {
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || externalSignal?.aborted) {
           throw err;
         }
         if (err instanceof DomjudgeApiError && !RETRYABLE_HTTP_STATUS.has(err.status)) {
@@ -821,6 +825,31 @@ export class DomjudgeClient {
     const res = await this.request<{ problem_id: string; messages?: unknown }>(
       `/contests/${encodeSegment(contestId)}/problems`,
       { method: "POST", body: form, timeoutMs: opts?.timeoutMs ?? 120_000 },
+    );
+    this.cache.invalidatePrefix(`c:${contestId}:`);
+    return res;
+  }
+
+  /**
+   * Streams a CDP problem `.zip` directly from disk to DOMjudge via `fs.openAsBlob`
+   * so large packages (50–200 MB) do not duplicate archive bytes on the Node.js heap.
+   */
+  async uploadProblemZipFile(
+    contestId: string,
+    zipFilePath: string,
+    opts?: { problemId?: string; filename?: string; timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<{ problem_id: string; messages?: unknown }> {
+    const { openAsBlob } = await import("node:fs");
+    const form = new FormData();
+    const blob = await openAsBlob(zipFilePath, { type: "application/zip" });
+    form.append("zip", blob, opts?.filename ?? "problem.zip");
+    if (opts?.problemId) {
+      form.append("problem", opts.problemId);
+    }
+
+    const res = await this.request<{ problem_id: string; messages?: unknown }>(
+      `/contests/${encodeSegment(contestId)}/problems`,
+      { method: "POST", body: form, timeoutMs: opts?.timeoutMs ?? 180_000, signal: opts?.signal },
     );
     this.cache.invalidatePrefix(`c:${contestId}:`);
     return res;

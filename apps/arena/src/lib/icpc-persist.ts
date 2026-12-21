@@ -4,7 +4,12 @@ import { and, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcProblemSolutions } from "@/db";
 import { saveProblemPackageFiles } from "@/lib/icpc";
 import { DomjudgeApiError, getDomjudgeClient } from "@/lib/icpc-client";
-import { parsePolygonContestOrProblemZip, patchCdpZip, type ParsedProblemPackage } from "@/lib/icpc-package";
+import {
+  parsePolygonContestOrProblemZip,
+  patchCdpZip,
+  type ParsedProblemPackage,
+  type ParsedProblemPackageFile,
+} from "@/lib/icpc-package";
 
 export const VALID_PROBLEM_LETTER_RE = /^[A-Z][A-Z0-9]?$/;
 
@@ -102,6 +107,76 @@ export function formatDomjudgeError(err: DomjudgeApiError, contextSuffix = ""): 
     : `DOMjudge returned HTTP ${err.status} while uploading the problem${contextSuffix}.`;
 }
 
+async function upsertIcpcProblemRow(opts: {
+  contestId: string;
+  userId: string;
+  letter: string;
+  existing: typeof icpcProblems.$inferSelect | undefined;
+  domjudgeProblemId: string | null;
+  effectiveColor: string;
+  balloonLabel: string;
+  hasStatementPdf: boolean;
+  parsed: Pick<
+    ParsedProblemPackage,
+    "title" | "timeLimitMs" | "memoryLimitMb" | "samples" | "modelSolutions"
+  >;
+}): Promise<string> {
+  const { contestId, userId, letter, existing, domjudgeProblemId, effectiveColor, balloonLabel, hasStatementPdf, parsed } = opts;
+
+  return db.transaction(async (tx) => {
+    let id: string;
+    if (existing) {
+      id = existing.id;
+      await tx
+        .update(icpcProblems)
+        .set({
+          title: parsed.title,
+          domjudgeProblemId,
+          balloonColor: effectiveColor,
+          balloonLabel: existing.balloonLabel || balloonLabel,
+          timeLimitMs: parsed.timeLimitMs,
+          memoryLimitMb: parsed.memoryLimitMb,
+          samples: parsed.samples,
+          statementVersion: hasStatementPdf ? existing.statementVersion + 1 : existing.statementVersion,
+          updatedAt: new Date(),
+        })
+        .where(eq(icpcProblems.id, id));
+    } else {
+      const [inserted] = await tx
+        .insert(icpcProblems)
+        .values({
+          contestId,
+          domjudgeProblemId,
+          letter,
+          title: parsed.title,
+          balloonColor: effectiveColor,
+          balloonLabel,
+          timeLimitMs: parsed.timeLimitMs,
+          memoryLimitMb: parsed.memoryLimitMb,
+          samples: parsed.samples,
+        })
+        .returning({ id: icpcProblems.id });
+      id = inserted.id;
+    }
+
+    if (parsed.modelSolutions.length > 0) {
+      await tx.delete(icpcProblemSolutions).where(eq(icpcProblemSolutions.problemId, id));
+      await tx.insert(icpcProblemSolutions).values(
+        parsed.modelSolutions.map((s) => ({
+          problemId: id,
+          name: s.name,
+          language: s.language,
+          sourceCode: s.sourceCode,
+          expectedVerdict: s.expectedVerdict,
+          createdBy: userId,
+        })),
+      );
+    }
+
+    return id;
+  });
+}
+
 /**
  * Upserts a normalized problem package into DOMjudge, Postgres, and local package cache.
  * Preserves `domjudgeProblemId` on updates and increments `statementVersion` when a PDF is present.
@@ -145,62 +220,89 @@ export async function persistIcpcProblem(opts: {
     domjudgeProblemId = uploaded.problem_id;
   }
 
-  const problemId = await db.transaction(async (tx) => {
-    let id: string;
-    if (existing) {
-      id = existing.id;
-      await tx
-        .update(icpcProblems)
-        .set({
-          title: parsed.title,
-          domjudgeProblemId,
-          balloonColor: effectiveColor,
-          balloonLabel: existing.balloonLabel || balloonLabel,
-          timeLimitMs: parsed.timeLimitMs,
-          memoryLimitMb: parsed.memoryLimitMb,
-          samples: parsed.samples,
-          statementVersion: parsed.statementPdf ? existing.statementVersion + 1 : existing.statementVersion,
-          updatedAt: new Date(),
-        })
-        .where(eq(icpcProblems.id, id));
-    } else {
-      const [inserted] = await tx
-        .insert(icpcProblems)
-        .values({
-          contestId,
-          domjudgeProblemId,
-          letter,
-          title: parsed.title,
-          balloonColor: effectiveColor,
-          balloonLabel,
-          timeLimitMs: parsed.timeLimitMs,
-          memoryLimitMb: parsed.memoryLimitMb,
-          samples: parsed.samples,
-        })
-        .returning({ id: icpcProblems.id });
-      id = inserted.id;
-    }
-
-    if (parsed.modelSolutions.length > 0) {
-      await tx.delete(icpcProblemSolutions).where(eq(icpcProblemSolutions.problemId, id));
-      await tx.insert(icpcProblemSolutions).values(
-        parsed.modelSolutions.map((s) => ({
-          problemId: id,
-          name: s.name,
-          language: s.language,
-          sourceCode: s.sourceCode,
-          expectedVerdict: s.expectedVerdict,
-          createdBy: userId,
-        })),
-      );
-    }
-
-    return id;
+  const problemId = await upsertIcpcProblemRow({
+    contestId,
+    userId,
+    letter,
+    existing,
+    domjudgeProblemId,
+    effectiveColor,
+    balloonLabel,
+    hasStatementPdf: Boolean(parsed.statementPdf),
+    parsed,
   });
 
   const saved = await saveProblemPackageFiles(contestId, problemId, {
     cdpZip: normalizedCdpZip,
     statementPdf: parsed.statementPdf,
+    statement: parsed.statement,
+  });
+  await db
+    .update(icpcProblems)
+    .set({
+      packagePath: saved.packagePath,
+      ...(saved.statementPath ? { statementPath: saved.statementPath } : {}),
+    })
+    .where(eq(icpcProblems.id, problemId));
+
+  return { problemId, updated: Boolean(existing) };
+}
+
+/**
+ * Low-RAM disk-backed variant of `persistIcpcProblem`: streams `parsed.cdpZipPath` directly to
+ * DOMjudge via `openAsBlob`, upserts DB rows, and atomically moves CDP & PDF files into storage.
+ */
+export async function persistIcpcProblemFromFile(opts: {
+  contestId: string;
+  domjudgeContestId: string | null;
+  userId: string;
+  letter: string;
+  balloonColor: string;
+  balloonLabel: string;
+  parsed: ParsedProblemPackageFile;
+  signal?: AbortSignal;
+  onStage?: (stage: "syncing_domjudge" | "saving") => void;
+}): Promise<{ problemId: string; updated: boolean }> {
+  const { contestId, domjudgeContestId, userId, letter, balloonColor, balloonLabel, parsed, signal, onStage } = opts;
+
+  const [existing] = await db
+    .select()
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.contestId, contestId), eq(icpcProblems.letter, letter)))
+    .limit(1);
+
+  let domjudgeProblemId = existing?.domjudgeProblemId ?? null;
+  const effectiveColor = parsed.balloonColor || existing?.balloonColor || balloonColor;
+
+  const dj = getDomjudgeClient();
+  if (dj && domjudgeContestId) {
+    onStage?.("syncing_domjudge");
+    const externalId = domjudgeProblemExternalId(domjudgeContestId, letter, domjudgeProblemId);
+    const uploaded = await dj.uploadProblemZipFile(domjudgeContestId, parsed.cdpZipPath, {
+      problemId: domjudgeProblemId ?? undefined,
+      filename: `${externalId}.zip`,
+      signal,
+    });
+    domjudgeProblemId = uploaded.problem_id;
+  }
+
+  onStage?.("saving");
+  const problemId = await upsertIcpcProblemRow({
+    contestId,
+    userId,
+    letter,
+    existing,
+    domjudgeProblemId,
+    effectiveColor,
+    balloonLabel,
+    hasStatementPdf: parsed.hasStatementPdf,
+    parsed,
+  });
+
+  const saved = await saveProblemPackageFiles(contestId, problemId, {
+    cdpZipPath: parsed.cdpZipPath,
+    statementPdf: parsed.statementPdf,
+    statementPdfPath: parsed.statementPdfPath,
     statement: parsed.statement,
   });
   await db

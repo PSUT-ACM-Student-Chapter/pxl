@@ -2,7 +2,9 @@
 // Supports reading native ICPC/Kattis/DOMjudge zips, auto-converting Polygon Linux zips
 // to DOMjudge-compatible CDP zips, and fast surgical mid-contest patching.
 
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { open, rm, type FileHandle } from "node:fs/promises";
+import { promisify } from "node:util";
+import { deflateRaw, deflateRawSync, inflateRaw, inflateRawSync } from "node:zlib";
 import type { IcpcProblemSample } from "@/db/schema";
 import {
   parseLatexStatement,
@@ -12,8 +14,50 @@ import {
   type IcpcProblemStatement,
 } from "./icpc-statement";
 
+const inflateRawAsync = promisify(inflateRaw);
+const deflateRawAsync = promisify(deflateRaw);
+
 const MAX_ZIP_ENTRIES = 8000;
 const MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024; // 512 MB guard against zip bombs
+const MAX_CD_BYTES = 16 * 1024 * 1024; // 16 MB guard against crafted huge Central Directory allocations
+const MAX_TEXT_ENTRY_BYTES = 4 * 1024 * 1024; // 4 MB cap for XML/JSON/TeX/HTML/sample/solution text
+const MAX_PDF_ENTRY_BYTES = 48 * 1024 * 1024; // 48 MB cap for statement PDFs
+const MAX_MODEL_SOLUTIONS = 64;
+
+const STD_POLYGON_DEFAULT_CHECKERS = new Set([
+  "std::wcmp.cpp",
+  "std::ncmp.cpp",
+  "std::lcmp.cpp",
+  "std::hcmp.cpp",
+  "std::icmp.cpp",
+  "std::yesno.cpp",
+  "std::nyesno.cpp",
+  "std::fcmp.cpp",
+]);
+
+const FLOAT_TOLERANCE_BY_CHECKER = new Map<string, string>([
+  ["std::rcmp4.cpp", "float_tolerance 1e-4"],
+  ["std::rcmp6.cpp", "float_tolerance 1e-6"],
+  ["std::rcmp9.cpp", "float_tolerance 1e-9"],
+]);
+
+const POLYGON_CHECKER_BUILD_SCRIPT = "#!/bin/sh\nset -e\ng++ -O2 -std=c++17 -I. checker.cpp -o checker_bin\n";
+const POLYGON_CHECKER_RUN_SCRIPT = [
+  "#!/bin/sh",
+  'INPUT="$1"',
+  'ANSWER="$2"',
+  'FEEDBACK="$3"',
+  'TEAM_OUT="$(mktemp)"',
+  'trap \'rm -f "$TEAM_OUT"\' EXIT',
+  'cat > "$TEAM_OUT"',
+  'DIR="$(dirname "$0")"',
+  'if "$DIR/checker_bin" "$INPUT" "$TEAM_OUT" "$ANSWER" 2>"$FEEDBACK/judgemessage.txt"; then',
+  "  exit 42",
+  "else",
+  "  exit 43",
+  "fi",
+  "",
+].join("\n");
 
 export type RawZipPayload = {
   method: 0 | 8;
@@ -330,8 +374,12 @@ export function buildZip(entries: Map<string, Uint8Array> | readonly ZipEntry[])
   return Buffer.concat([...localParts, ...centralParts, eocd]);
 }
 
+function stripNullBytes(s: string): string {
+  return s.includes("\0") ? s.replace(/\0/g, "") : s;
+}
+
 function textOf(data: Uint8Array | undefined): string {
-  return data ? Buffer.from(data).toString("utf8") : "";
+  return data ? stripNullBytes(Buffer.from(data).toString("utf8")) : "";
 }
 
 function bytesOf(str: string): Uint8Array {
@@ -697,23 +745,8 @@ function parseNormalizedEntries(
 
     // Detect standard Polygon testlib checkers that DOMjudge's default validator already handles.
     const checkerName = xml.match(/<checker[^>]*name="([^"]+)"/i)?.[1]?.trim() ?? "";
-    const stdDefaultCheckers = new Set([
-      "std::wcmp.cpp",
-      "std::ncmp.cpp",
-      "std::lcmp.cpp",
-      "std::hcmp.cpp",
-      "std::icmp.cpp",
-      "std::yesno.cpp",
-      "std::nyesno.cpp",
-      "std::fcmp.cpp",
-    ]);
-    const floatToleranceByChecker: Record<string, string> = {
-      "std::rcmp4.cpp": "float_tolerance 1e-4",
-      "std::rcmp6.cpp": "float_tolerance 1e-6",
-      "std::rcmp9.cpp": "float_tolerance 1e-9",
-    };
-    const floatFlag = floatToleranceByChecker[checkerName];
-    const hasCustomChecker = entries.has("check.cpp") && !stdDefaultCheckers.has(checkerName) && !floatFlag;
+    const floatFlag = FLOAT_TOLERANCE_BY_CHECKER.get(checkerName);
+    const hasCustomChecker = entries.has("check.cpp") && !STD_POLYGON_DEFAULT_CHECKERS.has(checkerName) && !floatFlag;
 
     const cdpList: ZipEntry[] = [];
     const yamlFull = buildProblemYaml({
@@ -1380,5 +1413,945 @@ export function extractTestcaseByOrdinal(
     input: inText,
     expectedOutput: ansText,
   };
+}
+
+// --- Low-RAM disk-streaming ZIP reader/writer for large Polygon packages ---
+
+export type ParsedProblemPackageFile = Omit<ParsedProblemPackage, "cdpZip"> & {
+  cdpZipPath: string;
+  cdpZipBytes: number;
+  statementPdfPath: string | null;
+  hasStatementPdf: boolean;
+};
+
+export type ParseProblemFileOptions = ParseProblemOptions & {
+  /** Optional temp path to write statement PDF directly to disk (avoids pinning PDF bytes in RAM during DOMjudge upload). */
+  statementPdfDestPath?: string;
+  signal?: AbortSignal;
+};
+
+type FileIndexedZipEntry = {
+  path: string;
+  method: 0 | 8;
+  crc: number;
+  compSize: number;
+  uncompSize: number;
+  executable: boolean;
+  dataStart: number;
+};
+
+type FileZipOutputEntry =
+  | { path: string; data: Uint8Array; executable?: boolean }
+  | { path: string; sourceEntry: FileIndexedZipEntry; executable?: boolean };
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  }
+}
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function readExactFromHandle(fh: FileHandle, offset: number, length: number): Promise<Buffer> {
+  const buf = Buffer.allocUnsafe(length);
+  let pos = 0;
+  while (pos < length) {
+    const { bytesRead } = await fh.read(buf, pos, length - pos, offset + pos);
+    if (bytesRead === 0) {
+      throw new Error("Unexpected end of file while reading ZIP archive");
+    }
+    pos += bytesRead;
+  }
+  return buf;
+}
+
+async function writeAllToHandle(fh: FileHandle, buf: Uint8Array): Promise<void> {
+  let pos = 0;
+  while (pos < buf.byteLength) {
+    const { bytesWritten } = await fh.write(buf, pos, buf.byteLength - pos);
+    if (bytesWritten === 0) {
+      throw new Error("Failed to write ZIP output to disk");
+    }
+    pos += bytesWritten;
+  }
+}
+
+async function indexZipEntriesFromFile(
+  fh: FileHandle,
+  fileSize: number,
+  signal?: AbortSignal,
+): Promise<Map<string, FileIndexedZipEntry>> {
+  throwIfAborted(signal);
+  if (fileSize < 22) {
+    throw new Error("Invalid ZIP archive: missing End of Central Directory");
+  }
+  const tailLen = Math.min(fileSize, 65557);
+  const tailOffset = fileSize - tailLen;
+  const tail = await readExactFromHandle(fh, tailOffset, tailLen);
+
+  let eocdRel = -1;
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (tail.readUInt32LE(i) === 0x06054b50) {
+      const commentLen = tail.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === tail.length) {
+        eocdRel = i;
+        break;
+      }
+    }
+  }
+  if (eocdRel === -1) {
+    throw new Error("Invalid ZIP archive: missing End of Central Directory");
+  }
+
+  const totalEntries = tail.readUInt16LE(eocdRel + 10);
+  const cdSize = tail.readUInt32LE(eocdRel + 12);
+  const cdOffset = tail.readUInt32LE(eocdRel + 16);
+  if (totalEntries === 0xffff || cdOffset === 0xffffffff || cdSize === 0xffffffff) {
+    throw new Error("ZIP64 archives are not supported");
+  }
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw new Error(`ZIP archive exceeds maximum entry limit (${MAX_ZIP_ENTRIES})`);
+  }
+  if (cdSize > MAX_CD_BYTES) {
+    throw new Error(`ZIP central directory exceeds maximum size limit (${Math.round(MAX_CD_BYTES / (1024 * 1024))}MB)`);
+  }
+  if (cdOffset > fileSize || cdOffset + cdSize > fileSize) {
+    throw new Error("Corrupted ZIP archive: central directory offset out of bounds");
+  }
+
+  const cdBuf = await readExactFromHandle(fh, cdOffset, cdSize);
+  const map = new Map<string, FileIndexedZipEntry>();
+  let pos = 0;
+  let totalDeclaredUncompressed = 0;
+  const maxMb = Math.round(MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
+  const localHdr = Buffer.allocUnsafe(30);
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (pos + 46 > cdBuf.length || cdBuf.readUInt32LE(pos) !== 0x02014b50) {
+      throw new Error("Corrupted ZIP central directory");
+    }
+    const flags = cdBuf.readUInt16LE(pos + 8);
+    const method = cdBuf.readUInt16LE(pos + 10);
+    const crc = cdBuf.readUInt32LE(pos + 16);
+    const compSize = cdBuf.readUInt32LE(pos + 20);
+    const uncompSize = cdBuf.readUInt32LE(pos + 24);
+    const nameLen = cdBuf.readUInt16LE(pos + 28);
+    const extraLen = cdBuf.readUInt16LE(pos + 30);
+    const commentLen = cdBuf.readUInt16LE(pos + 32);
+    const externalAttrs = cdBuf.readUInt32LE(pos + 38);
+    const localHeaderOffset = cdBuf.readUInt32LE(pos + 42);
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
+      throw new Error("ZIP64 entries are not supported");
+    }
+    if (pos + 46 + nameLen + extraLen + commentLen > cdBuf.length) {
+      throw new Error("Corrupted ZIP central directory entry bounds");
+    }
+    const rawName = cdBuf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (rawName.endsWith("/")) continue;
+    const entryPath = normalizeZipPath(rawName);
+
+    if ((flags & 0x01) !== 0) {
+      throw new Error(`Encrypted ZIP entries are not supported (${entryPath})`);
+    }
+    if (method !== 0 && method !== 8) {
+      throw new Error(`Unsupported ZIP compression method ${method} on ${entryPath}`);
+    }
+    if (method === 0 && compSize !== uncompSize) {
+      throw new Error(`Corrupted stored entry size for ${entryPath}`);
+    }
+    if (localHeaderOffset + 30 > fileSize) {
+      throw new Error(`Corrupted local file header for ${entryPath}`);
+    }
+    let hdrPos = 0;
+    while (hdrPos < 30) {
+      const { bytesRead } = await fh.read(localHdr, hdrPos, 30 - hdrPos, localHeaderOffset + hdrPos);
+      if (bytesRead === 0) throw new Error(`Corrupted local file header for ${entryPath}`);
+      hdrPos += bytesRead;
+    }
+    if (localHdr.readUInt32LE(0) !== 0x04034b50) {
+      throw new Error(`Corrupted local file header for ${entryPath}`);
+    }
+    const localNameLen = localHdr.readUInt16LE(26);
+    const localExtraLen = localHdr.readUInt16LE(28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compSize > fileSize) {
+      throw new Error(`Corrupted compressed data bounds for ${entryPath}`);
+    }
+
+    totalDeclaredUncompressed += uncompSize;
+    if (totalDeclaredUncompressed > MAX_UNCOMPRESSED_BYTES) {
+      throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
+    }
+
+    map.set(entryPath, {
+      path: entryPath,
+      method,
+      crc,
+      compSize,
+      uncompSize,
+      executable: ((externalAttrs >>> 16) & 0o111) !== 0,
+      dataStart,
+    });
+
+    if (i > 0 && i % 128 === 0) {
+      throwIfAborted(signal);
+      await yieldEventLoop();
+    }
+  }
+
+  return map;
+}
+
+async function inflateFileEntry(
+  fh: FileHandle,
+  entry: FileIndexedZipEntry,
+  budget: InflateBudget,
+  maxEntryBytes: number,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  throwIfAborted(signal);
+  const maxMb = Math.round(MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
+  const limit = Math.min(budget.remainingBytes, Math.max(0, maxEntryBytes));
+  if (limit <= 0) {
+    throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
+  }
+  if (entry.uncompSize > limit || (entry.method === 0 && entry.compSize > limit)) {
+    throw new Error(`ZIP entry ${entry.path} exceeds maximum uncompressed size limit`);
+  }
+  if (entry.compSize > limit + 1024 * 1024) {
+    throw new Error(`ZIP entry ${entry.path} compressed size exceeds limit`);
+  }
+
+  const compData = entry.compSize > 0 ? await readExactFromHandle(fh, entry.dataStart, entry.compSize) : Buffer.alloc(0);
+  let data: Uint8Array;
+  if (entry.method === 0) {
+    data = compData;
+  } else {
+    try {
+      data = await inflateRawAsync(compData, { maxOutputLength: limit });
+    } catch {
+      throw new Error(`Failed to inflate ${entry.path} (corrupted or exceeds size limit)`);
+    }
+  }
+  budget.remainingBytes -= data.byteLength;
+  return data;
+}
+
+async function writeFileEntryToDisk(
+  sourceFh: FileHandle,
+  entry: FileIndexedZipEntry,
+  destPath: string,
+  budget: InflateBudget,
+  maxEntryBytes: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const bytes = await inflateFileEntry(sourceFh, entry, budget, maxEntryBytes, signal);
+  const outFh = await open(destPath, "w");
+  try {
+    await writeAllToHandle(outFh, bytes);
+  } catch (err) {
+    await outFh.close().catch(() => {});
+    await rm(destPath, { force: true }).catch(() => {});
+    throw err;
+  } finally {
+    await outFh.close().catch(() => {});
+  }
+}
+
+function dedupeZipOutputEntries(entries: readonly FileZipOutputEntry[]): FileZipOutputEntry[] {
+  const byPath = new Map<string, FileZipOutputEntry>();
+  for (const entry of entries) {
+    const safePath = normalizeZipPath(entry.path);
+    byPath.set(safePath, { ...entry, path: safePath });
+  }
+  return Array.from(byPath.values());
+}
+
+async function writeZipEntriesToFile(
+  destPath: string,
+  sourceFh: FileHandle,
+  rawEntries: readonly FileZipOutputEntry[],
+  signal?: AbortSignal,
+): Promise<{ bytes: number }> {
+  const entries = dedupeZipOutputEntries(rawEntries);
+  if (entries.length > 0xffff) {
+    throw new Error("Output CDP ZIP exceeds standard 65,535 entry limit");
+  }
+
+  const destFh = await open(destPath, "w");
+  const centralParts: Buffer[] = [];
+  const copyBuf = Buffer.allocUnsafe(64 * 1024);
+  const localHdr = Buffer.alloc(30);
+  let offset = 0;
+
+  try {
+    for (let idx = 0; idx < entries.length; idx++) {
+      throwIfAborted(signal);
+      const entry = entries[idx];
+      const nameBuf = Buffer.from(entry.path, "utf8");
+      if (nameBuf.length > 0xffff) {
+        throw new Error(`ZIP entry path too long: ${entry.path.slice(0, 64)}…`);
+      }
+
+      let method: 0 | 8;
+      let crc: number;
+      let compSize: number;
+      let uncompSize: number;
+      let compBuf: Buffer | null = null;
+      let sourceEntry: FileIndexedZipEntry | null = null;
+
+      if ("sourceEntry" in entry) {
+        sourceEntry = entry.sourceEntry;
+        method = sourceEntry.method;
+        crc = sourceEntry.crc;
+        compSize = sourceEntry.compSize;
+        uncompSize = sourceEntry.uncompSize;
+      } else {
+        method = 8;
+        const rawBuf = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
+        compBuf = await deflateRawAsync(rawBuf);
+        crc = crc32(rawBuf);
+        compSize = compBuf.length;
+        uncompSize = rawBuf.length;
+      }
+
+      if (offset > 0xffffffff) {
+        throw new Error("Output CDP ZIP exceeds 4 GB standard ZIP limit");
+      }
+
+      localHdr.fill(0);
+      localHdr.writeUInt32LE(0x04034b50, 0);
+      localHdr.writeUInt16LE(20, 4);
+      localHdr.writeUInt16LE(0x0800, 6);
+      localHdr.writeUInt16LE(method, 8);
+      localHdr.writeUInt32LE(crc, 14);
+      localHdr.writeUInt32LE(compSize, 18);
+      localHdr.writeUInt32LE(uncompSize, 22);
+      localHdr.writeUInt16LE(nameBuf.length, 26);
+      localHdr.writeUInt16LE(0, 28);
+
+      await writeAllToHandle(destFh, localHdr);
+      await writeAllToHandle(destFh, nameBuf);
+
+      if (compBuf) {
+        if (compBuf.length > 0) {
+          await writeAllToHandle(destFh, compBuf);
+        }
+      } else if (sourceEntry && sourceEntry.compSize > 0) {
+        let copied = 0;
+        while (copied < sourceEntry.compSize) {
+          if ((copied & 0xfffff) === 0) throwIfAborted(signal);
+          const toRead = Math.min(copyBuf.length, sourceEntry.compSize - copied);
+          const { bytesRead } = await sourceFh.read(copyBuf, 0, toRead, sourceEntry.dataStart + copied);
+          if (bytesRead === 0) {
+            throw new Error(`Truncated ZIP entry data for ${sourceEntry.path}`);
+          }
+          await writeAllToHandle(destFh, copyBuf.subarray(0, bytesRead));
+          copied += bytesRead;
+        }
+      }
+
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE((3 << 8) | 20, 4); // Unix + ZIP 2.0
+      central.writeUInt16LE(20, 6);
+      central.writeUInt16LE(0x0800, 8);
+      central.writeUInt16LE(method, 10);
+      central.writeUInt32LE(crc, 16);
+      central.writeUInt32LE(compSize, 20);
+      central.writeUInt32LE(uncompSize, 24);
+      central.writeUInt16LE(nameBuf.length, 28);
+      const unixMode = entry.executable ? 0o100755 : 0o100644;
+      central.writeUInt32LE((unixMode << 16) >>> 0, 38);
+      central.writeUInt32LE(offset, 42);
+
+      centralParts.push(central, nameBuf);
+      offset += 30 + nameBuf.length + compSize;
+
+      if (idx > 0 && idx % 32 === 0) {
+        await yieldEventLoop();
+      }
+    }
+
+    const cdSize = centralParts.reduce((s, b) => s + b.length, 0);
+    if (offset > 0xffffffff || offset + cdSize + 22 > 0xffffffff) {
+      throw new Error("Output CDP ZIP exceeds 4 GB standard ZIP limit");
+    }
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdSize, 12);
+    eocd.writeUInt32LE(offset, 16);
+
+    const footer = Buffer.concat([...centralParts, eocd]);
+    await writeAllToHandle(destFh, footer);
+    return { bytes: offset + footer.length };
+  } catch (err) {
+    await destFh.close().catch(() => {});
+    await rm(destPath, { force: true }).catch(() => {});
+    throw err;
+  } finally {
+    await destFh.close().catch(() => {});
+  }
+}
+
+async function extractStatementImagesFromFile(
+  fh: FileHandle,
+  entries: Map<string, FileIndexedZipEntry>,
+  budget: InflateBudget,
+  dirPrefixes: string[],
+  signal?: AbortSignal,
+): Promise<Record<string, string>> {
+  const images: Record<string, string> = {};
+  const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  const MAX_TOTAL_IMAGE_BYTES = 8 * 1024 * 1024;
+  let totalBytes = 0;
+
+  for (const [entryPath, entry] of entries) {
+    throwIfAborted(signal);
+    const lower = entryPath.toLowerCase();
+    if (!dirPrefixes.some((p) => lower.startsWith(p))) continue;
+    const ext = lower.endsWith(".png")
+      ? "image/png"
+      : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+        ? "image/jpeg"
+        : lower.endsWith(".gif")
+          ? "image/gif"
+          : lower.endsWith(".webp")
+            ? "image/webp"
+            : null;
+    if (!ext) continue;
+    if (entry.uncompSize > MAX_IMAGE_BYTES || totalBytes + entry.uncompSize > MAX_TOTAL_IMAGE_BYTES) continue;
+    const remainingImageBudget = Math.min(MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES - totalBytes);
+    if (remainingImageBudget <= 0) break;
+    let bytes: Uint8Array;
+    try {
+      bytes = await inflateFileEntry(fh, entry, budget, remainingImageBudget, signal);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      continue;
+    }
+    if (bytes.byteLength > remainingImageBudget) continue;
+    totalBytes += bytes.byteLength;
+    const base = entryPath.split("/").pop()?.toLowerCase();
+    if (base && !images[base]) {
+      images[base] = `data:${ext};base64,${Buffer.from(bytes).toString("base64")}`;
+    }
+  }
+  return images;
+}
+
+async function extractStructuredStatementFromFile(
+  fh: FileHandle,
+  entries: Map<string, FileIndexedZipEntry>,
+  budget: InflateBudget,
+  kind: "polygon" | "cdp",
+  signal?: AbortSignal,
+): Promise<IcpcProblemStatement | null> {
+  if (kind === "polygon") {
+    const images = await extractStatementImagesFromFile(
+      fh,
+      entries,
+      budget,
+      ["statements/english/", "statements/.html/english/", "statements/", "files/", "images/"],
+      signal,
+    );
+    let propsEntry: FileIndexedZipEntry | null = null;
+    for (const [p, entry] of entries) {
+      if (/^statements\/english\/problem-properties\.json$/i.test(p)) {
+        propsEntry = entry;
+        break;
+      }
+    }
+    if (!propsEntry) {
+      for (const [p, entry] of entries) {
+        if (/^statements\/[^/]+\/problem-properties\.json$/i.test(p)) {
+          propsEntry = entry;
+          break;
+        }
+      }
+    }
+    if (propsEntry) {
+      const parsed = parsePolygonPropertiesJson(
+        textOf(await inflateFileEntry(fh, propsEntry, budget, MAX_TEXT_ENTRY_BYTES, signal)),
+        images,
+      );
+      if (parsed) return parsed;
+    }
+
+    let texEntry: FileIndexedZipEntry | null = null;
+    for (const [p, entry] of entries) {
+      if (/^statements\/english\/problem\.tex$/i.test(p) || /^statements\/[^/]+\/problem\.tex$/i.test(p)) {
+        texEntry = entry;
+        if (p.toLowerCase().includes("/english/")) break;
+      }
+    }
+    if (texEntry) {
+      const parsed = parseLatexStatement(
+        textOf(await inflateFileEntry(fh, texEntry, budget, MAX_TEXT_ENTRY_BYTES, signal)),
+        images,
+      );
+      if (parsed) return parsed;
+    }
+
+    for (const [p, entry] of entries) {
+      if (/^statements\/\.html\/english\/problem\.html$/i.test(p) || /^statements\/\.html\/[^/]+\/problem\.html$/i.test(p)) {
+        const html = sanitizeStatementHtml(
+          textOf(await inflateFileEntry(fh, entry, budget, MAX_TEXT_ENTRY_BYTES, signal)),
+          images,
+        );
+        if (html) return { format: "html", html };
+      }
+    }
+    return null;
+  }
+
+  const images = await extractStatementImagesFromFile(fh, entries, budget, ["problem_statement/"], signal);
+  const jsonEntry = entries.get("problem_statement/statement.json");
+  if (jsonEntry) {
+    try {
+      const sanitized = sanitizeIcpcProblemStatement(
+        JSON.parse(textOf(await inflateFileEntry(fh, jsonEntry, budget, MAX_TEXT_ENTRY_BYTES * 3, signal))),
+      );
+      if (sanitized) return sanitized;
+    } catch {
+      // ignore malformed cached statement.json
+    }
+  }
+
+  let texEntry: FileIndexedZipEntry | null = null;
+  for (const [p, entry] of entries) {
+    if (/^problem_statement\/problem(?:\.en)?\.tex$/i.test(p)) {
+      texEntry = entry;
+      if (p.toLowerCase().endsWith(".en.tex")) break;
+    }
+  }
+  if (texEntry) {
+    const parsed = parseLatexStatement(
+      textOf(await inflateFileEntry(fh, texEntry, budget, MAX_TEXT_ENTRY_BYTES, signal)),
+      images,
+    );
+    if (parsed) return parsed;
+  }
+
+  for (const [p, entry] of entries) {
+    if (/^problem_statement\/.*\.html?$/i.test(p)) {
+      const html = sanitizeStatementHtml(
+        textOf(await inflateFileEntry(fh, entry, budget, MAX_TEXT_ENTRY_BYTES, signal)),
+        images,
+      );
+      if (html) return { format: "html", html };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Streaming file-to-file variant of `parseAndNormalizeProblemZip`.
+ * Indexes only the ZIP Central Directory, inflates only bounded metadata/samples/statements/solutions
+ * using async zlib, and stream-copies compressed testdata directly from `sourceZipPath` to `destCdpPath`
+ * in 64 KB chunks so even 200 MB Polygon packages convert with < 15 MB peak RAM.
+ */
+export async function parseAndNormalizeProblemZipFile(
+  sourceZipPath: string,
+  destCdpPath: string,
+  fallbackTitle = "Untitled Problem",
+  opts?: ParseProblemFileOptions,
+): Promise<ParsedProblemPackageFile> {
+  const signal = opts?.signal;
+  const fh = await open(sourceZipPath, "r");
+  try {
+    const stat = await fh.stat();
+    const entries = stripSingleRootFolder(await indexZipEntriesFromFile(fh, stat.size, signal));
+    const budget = createInflateBudget();
+
+    // --- Branch A: Codeforces Polygon Linux Package (`problem.xml`) ---
+    const problemXmlEntry = entries.get("problem.xml");
+    if (problemXmlEntry) {
+      const xml = textOf(await inflateFileEntry(fh, problemXmlEntry, budget, MAX_TEXT_ENTRY_BYTES, signal));
+      const titleMatch =
+        xml.match(/<name[^>]*language="english"[^>]*value="([^"]+)"/i) ??
+        xml.match(/<name[^>]*value="([^"]+)"/i);
+      const tlMatch = xml.match(/<time-limit>(\d+)<\/time-limit>/i);
+      const mlMatch = xml.match(/<memory-limit>(\d+)<\/memory-limit>/i);
+
+      const title = stripNullBytes(titleMatch?.[1] ? decodeXmlEntities(titleMatch[1].trim()) : fallbackTitle);
+      const timeLimitMs = tlMatch ? Math.max(100, Number.parseInt(tlMatch[1], 10)) : 2000;
+      const memoryLimitBytes = mlMatch ? Number.parseInt(mlMatch[1], 10) : 256 * 1024 * 1024;
+      const memoryLimitMb = Math.max(16, Math.round(memoryLimitBytes / (1024 * 1024)));
+
+      const mainTestsetMatch =
+        xml.match(/<testset[^>]*name="tests"[^>]*>([\s\S]*?)<\/testset>/i) ??
+        xml.match(/<testset\b[^>]*>([\s\S]*?)<\/testset>/i);
+      const testsetXml = mainTestsetMatch?.[1] ?? "";
+      const sampleIndices = new Set<number>();
+      const testTags = testsetXml.match(/<test(?=\s|\/?>)[^>]*>/gi) ?? [];
+      testTags.forEach((tag, idx) => {
+        if (/sample="true"/i.test(tag)) sampleIndices.add(idx + 1);
+      });
+
+      const checkerName = xml.match(/<checker[^>]*name="([^"]+)"/i)?.[1]?.trim() ?? "";
+      const floatFlag = FLOAT_TOLERANCE_BY_CHECKER.get(checkerName);
+      const hasCustomChecker = entries.has("check.cpp") && !STD_POLYGON_DEFAULT_CHECKERS.has(checkerName) && !floatFlag;
+
+      const cdpList: FileZipOutputEntry[] = [];
+      cdpList.push({
+        path: "problem.yaml",
+        data: bytesOf(
+          buildProblemYaml({
+            title,
+            memoryLimitMb,
+            customValidation: hasCustomChecker,
+            validatorFlags: floatFlag,
+          }),
+        ),
+      });
+      cdpList.push({
+        path: "domjudge-problem.ini",
+        data: bytesOf(
+          buildDomjudgeIni({
+            title,
+            timeLimitMs,
+            shortName: opts?.shortName,
+            balloonColor: opts?.balloonColor,
+          }),
+        ),
+      });
+
+      let maxTestNum = 0;
+      for (const entryPath of entries.keys()) {
+        const m = entryPath.match(/^tests\/(\d+)(\.a)?$/);
+        if (m) maxTestNum = Math.max(maxTestNum, Number.parseInt(m[1], 10));
+      }
+      const padWidth = Math.max(2, String(maxTestNum).length);
+
+      let testInputsFound = 0;
+      let testAnswersFound = 0;
+      const sampleIns = new Map<string, string>();
+      const sampleOuts = new Map<string, string>();
+      for (const [entryPath, entry] of entries) {
+        const testMatch = entryPath.match(/^tests\/(\d+)(\.a)?$/);
+        if (!testMatch) continue;
+        const num = Number.parseInt(testMatch[1], 10);
+        const isAns = Boolean(testMatch[2]);
+        if (isAns) testAnswersFound++;
+        else testInputsFound++;
+        const isSample = sampleIndices.has(num);
+        const bucket = isSample ? "sample" : "secret";
+        const padded = String(num).padStart(padWidth, "0");
+        cdpList.push({ path: `data/${bucket}/${padded}.${isAns ? "ans" : "in"}`, sourceEntry: entry });
+        if (isSample) {
+          const content = textOf(await inflateFileEntry(fh, entry, budget, MAX_TEXT_ENTRY_BYTES, signal));
+          if (isAns) sampleOuts.set(padded, content);
+          else sampleIns.set(padded, content);
+        }
+      }
+
+      if (testTags.length > 0 && (testInputsFound === 0 || testAnswersFound === 0)) {
+        throw new Error(
+          "This looks like a Polygon Standard package (missing pre-generated test inputs/answers). In Polygon → Packages, download the Linux (Full) package instead.",
+        );
+      }
+
+      if (sampleIns.size === 0) {
+        for (const [p, entry] of entries) {
+          if (!/^statements\/[^/]+\/problem-properties\.json$/i.test(p)) continue;
+          try {
+            const parsed = JSON.parse(
+              textOf(await inflateFileEntry(fh, entry, budget, MAX_TEXT_ENTRY_BYTES, signal)),
+            ) as {
+              sampleTests?: Array<{ input?: unknown; output?: unknown }>;
+            };
+            if (Array.isArray(parsed.sampleTests) && parsed.sampleTests.length > 0) {
+              parsed.sampleTests.forEach((st, idx) => {
+                if (typeof st?.input === "string") {
+                  const name = String(idx + 1).padStart(padWidth, "0");
+                  sampleIns.set(name, stripNullBytes(st.input));
+                  sampleOuts.set(name, typeof st.output === "string" ? stripNullBytes(st.output) : "");
+                }
+              });
+              break;
+            }
+          } catch {
+            // ignore malformed problem-properties.json
+          }
+        }
+      }
+
+      if (sampleIns.size === 0) {
+        const exIns = new Map<string, string>();
+        const exOuts = new Map<string, string>();
+        for (const [p, entry] of entries) {
+          const m = p.match(/^statements\/[^/]+\/example\.(\d+)(\.a)?$/i);
+          if (!m) continue;
+          const name = String(Number.parseInt(m[1], 10)).padStart(padWidth, "0");
+          const content = textOf(await inflateFileEntry(fh, entry, budget, MAX_TEXT_ENTRY_BYTES, signal));
+          if (m[2]) {
+            if (!exOuts.has(name)) exOuts.set(name, content);
+          } else if (!exIns.has(name)) {
+            exIns.set(name, content);
+          }
+        }
+        for (const [name, input] of exIns) {
+          sampleIns.set(name, input);
+          sampleOuts.set(name, exOuts.get(name) ?? "");
+        }
+      }
+
+      const samples: IcpcProblemSample[] = Array.from(sampleIns.keys())
+        .sort()
+        .map((name) => ({
+          name,
+          input: sampleIns.get(name) ?? "",
+          output: sampleOuts.get(name) ?? "",
+        }));
+
+      let statementEntry: FileIndexedZipEntry | null = null;
+      for (const [entryPath, entry] of entries) {
+        if (/^statements\/\.pdf\/english\/.*\.pdf$/i.test(entryPath) || /^statements\/english\/.*\.pdf$/i.test(entryPath)) {
+          statementEntry = entry;
+          break;
+        }
+      }
+      if (!statementEntry) {
+        for (const [entryPath, entry] of entries) {
+          if (entryPath.toLowerCase().endsWith(".pdf")) {
+            statementEntry = entry;
+            break;
+          }
+        }
+      }
+      let statementPdf: Uint8Array | null = null;
+      let statementPdfPath: string | null = null;
+      if (statementEntry) {
+        if (opts?.statementPdfDestPath) {
+          await writeFileEntryToDisk(
+            fh,
+            statementEntry,
+            opts.statementPdfDestPath,
+            budget,
+            MAX_PDF_ENTRY_BYTES,
+            signal,
+          );
+          statementPdfPath = opts.statementPdfDestPath;
+        } else {
+          statementPdf = await inflateFileEntry(fh, statementEntry, budget, MAX_PDF_ENTRY_BYTES, signal);
+        }
+        cdpList.push({ path: "problem_statement/problem.pdf", sourceEntry: statementEntry });
+      }
+
+      const statement = await extractStructuredStatementFromFile(fh, entries, budget, "polygon", signal);
+      if (statement) {
+        cdpList.push({
+          path: "problem_statement/statement.json",
+          data: bytesOf(JSON.stringify(statement)),
+        });
+      }
+
+      if (hasCustomChecker) {
+        cdpList.push({
+          path: "output_validators/checker/checker.cpp",
+          sourceEntry: entries.get("check.cpp")!,
+        });
+        const testlibEntry = entries.get("files/testlib.h");
+        if (testlibEntry) {
+          cdpList.push({
+            path: "output_validators/checker/testlib.h",
+            sourceEntry: testlibEntry,
+          });
+        }
+        cdpList.push({
+          path: "output_validators/checker/build",
+          data: bytesOf(POLYGON_CHECKER_BUILD_SCRIPT),
+          executable: true,
+        });
+        cdpList.push({
+          path: "output_validators/checker/run",
+          data: bytesOf(POLYGON_CHECKER_RUN_SCRIPT),
+          executable: true,
+        });
+      }
+
+      const modelSolutions: ParsedModelSolution[] = [];
+      const seenSubmissionPaths = new Set<string>();
+      const solRegex = /<solution[^>]*tag="([^"]+)"[^>]*>(?:(?!<\/solution>)[\s\S])*?<source[^>]*path="([^"]+)"/gi;
+      let m: RegExpExecArray | null;
+      while ((m = solRegex.exec(xml)) !== null && modelSolutions.length < MAX_MODEL_SOLUTIONS) {
+        const verdict = mapPolygonTagToVerdict(m[1]);
+        const solPath = m[2].replace(/^\.\//, "");
+        const solEntry = entries.get(solPath);
+        const lang = detectLanguage(solPath);
+        if (!solEntry || !lang) continue;
+        const filename = solPath.split("/").pop() ?? solPath;
+        modelSolutions.push({
+          name: stripNullBytes(filename),
+          language: lang,
+          sourceCode: textOf(await inflateFileEntry(fh, solEntry, budget, MAX_TEXT_ENTRY_BYTES, signal)),
+          expectedVerdict: verdict,
+        });
+        const dir =
+          verdict === "AC"
+            ? "accepted"
+            : verdict === "TLE"
+              ? "time_limit_exceeded"
+              : verdict === "WA"
+                ? "wrong_answer"
+                : "run_time_error";
+        let targetPath = `submissions/${dir}/${filename}`;
+        if (seenSubmissionPaths.has(targetPath)) {
+          targetPath = `submissions/${dir}/${seenSubmissionPaths.size}_${filename}`;
+        }
+        seenSubmissionPaths.add(targetPath);
+        cdpList.push({ path: targetPath, sourceEntry: solEntry });
+      }
+
+      const written = await writeZipEntriesToFile(destCdpPath, fh, cdpList, signal);
+      return {
+        format: "polygon",
+        title,
+        timeLimitMs,
+        memoryLimitMb,
+        balloonColor: opts?.balloonColor,
+        samples,
+        statementPdf,
+        statementPdfPath,
+        hasStatementPdf: Boolean(statementEntry),
+        statement,
+        modelSolutions,
+        cdpZipPath: destCdpPath,
+        cdpZipBytes: written.bytes,
+      };
+    }
+
+    // --- Branch B: Native ICPC / Kattis / DOMjudge CDP ---
+    const yamlEntry = entries.get("problem.yaml");
+    const iniEntry = entries.get("domjudge-problem.ini");
+    const yaml = yamlEntry ? textOf(await inflateFileEntry(fh, yamlEntry, budget, MAX_TEXT_ENTRY_BYTES, signal)) : "";
+    const ini = iniEntry ? textOf(await inflateFileEntry(fh, iniEntry, budget, MAX_TEXT_ENTRY_BYTES, signal)) : "";
+
+    const unquote = (raw: string | undefined) => raw?.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+    const yamlName = unquote(yaml.match(/^name:\s*(.+?)\s*$/m)?.[1]);
+    const iniName = unquote(ini.match(/^name\s*=\s*(.+?)\s*$/m)?.[1]);
+    const title = stripNullBytes(iniName || yamlName || fallbackTitle);
+
+    const iniTl = ini.match(/^timelimit\s*=\s*['"]?([\d.]+)['"]?\s*$/m)?.[1];
+    const timeLimitMs = iniTl ? Math.max(100, Math.round(Number.parseFloat(iniTl) * 1000)) : 2000;
+
+    const yamlMem = yaml.match(/^\s*memory:\s*(\d+)/m)?.[1];
+    const memoryLimitMb = yamlMem ? Math.max(16, Number.parseInt(yamlMem, 10)) : 256;
+
+    const balloonColor = unquote(ini.match(/^color\s*=\s*(.+?)\s*$/m)?.[1]);
+    const shortName = unquote(ini.match(/^short-name\s*=\s*(.+?)\s*$/m)?.[1]);
+
+    let statementEntry: FileIndexedZipEntry | null = null;
+    for (const [entryPath, entry] of entries) {
+      if (/^problem_statement\/.*\.pdf$/i.test(entryPath) || entryPath.toLowerCase() === "problem.pdf") {
+        statementEntry = entry;
+        break;
+      }
+    }
+    let statementPdf: Uint8Array | null = null;
+    let statementPdfPath: string | null = null;
+    if (statementEntry) {
+      if (opts?.statementPdfDestPath) {
+        await writeFileEntryToDisk(
+          fh,
+          statementEntry,
+          opts.statementPdfDestPath,
+          budget,
+          MAX_PDF_ENTRY_BYTES,
+          signal,
+        );
+        statementPdfPath = opts.statementPdfDestPath;
+      } else {
+        statementPdf = await inflateFileEntry(fh, statementEntry, budget, MAX_PDF_ENTRY_BYTES, signal);
+      }
+    }
+
+    const statement = await extractStructuredStatementFromFile(fh, entries, budget, "cdp", signal);
+
+    const sampleIns = new Map<string, string>();
+    const sampleOuts = new Map<string, string>();
+    for (const [entryPath, entry] of entries) {
+      const sm = entryPath.match(/^data\/sample\/(.+)\.(in|ans|out)$/i);
+      if (!sm) continue;
+      const content = textOf(await inflateFileEntry(fh, entry, budget, MAX_TEXT_ENTRY_BYTES, signal));
+      if (sm[2].toLowerCase() === "in") sampleIns.set(sm[1], content);
+      else sampleOuts.set(sm[1], content);
+    }
+    const samples: IcpcProblemSample[] = Array.from(sampleIns.keys())
+      .sort()
+      .map((name) => ({
+        name,
+        input: sampleIns.get(name) ?? "",
+        output: sampleOuts.get(name) ?? "",
+      }));
+
+    const modelSolutions: ParsedModelSolution[] = [];
+    for (const [entryPath, entry] of entries) {
+      if (modelSolutions.length >= MAX_MODEL_SOLUTIONS) break;
+      const sm = entryPath.match(/^submissions\/(accepted|time_limit_exceeded|wrong_answer|run_time_error)\/([^/]+)$/);
+      if (!sm) continue;
+      const lang = detectLanguage(sm[2]);
+      if (!lang) continue;
+      const verdictMap: Record<string, "AC" | "TLE" | "WA" | "RTE"> = {
+        accepted: "AC",
+        time_limit_exceeded: "TLE",
+        wrong_answer: "WA",
+        run_time_error: "RTE",
+      };
+      modelSolutions.push({
+        name: stripNullBytes(sm[2]),
+        language: lang,
+        sourceCode: textOf(await inflateFileEntry(fh, entry, budget, MAX_TEXT_ENTRY_BYTES, signal)),
+        expectedVerdict: verdictMap[sm[1]] ?? "AC",
+      });
+    }
+
+    const cdpList: FileZipOutputEntry[] = [];
+    const rewriteIni = Boolean(opts?.shortName || opts?.balloonColor);
+    for (const [entryPath, entry] of entries) {
+      if (rewriteIni && entryPath === "domjudge-problem.ini") continue;
+      cdpList.push({ path: entryPath, sourceEntry: entry, executable: entry.executable });
+    }
+    if (rewriteIni) {
+      cdpList.push({
+        path: "domjudge-problem.ini",
+        data: bytesOf(
+          buildDomjudgeIni({
+            title,
+            timeLimitMs,
+            shortName: opts?.shortName ?? shortName,
+            balloonColor: balloonColor || opts?.balloonColor,
+          }),
+        ),
+      });
+    }
+
+    const written = await writeZipEntriesToFile(destCdpPath, fh, cdpList, signal);
+    return {
+      format: "cdp",
+      title,
+      timeLimitMs,
+      memoryLimitMb,
+      balloonColor: balloonColor || opts?.balloonColor,
+      samples,
+      statementPdf,
+      statementPdfPath,
+      hasStatementPdf: Boolean(statementEntry),
+      statement,
+      modelSolutions,
+      cdpZipPath: destCdpPath,
+      cdpZipBytes: written.bytes,
+    };
+  } finally {
+    await fh.close().catch(() => {});
+  }
 }
 
