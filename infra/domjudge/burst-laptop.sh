@@ -47,7 +47,7 @@ if ! [[ "$WORKERS" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
-HOST_TAG="$(hostname | tr -cd 'a-zA-Z0-9-' | cut -c1-16)"
+HOST_TAG="$(hostname | cut -d. -f1 | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-' | cut -c1-16 | sed 's/^-*//; s/-*$//')"
 HOST_TAG="${HOST_TAG:-linux}"
 USE_TS=0
 
@@ -74,6 +74,12 @@ if [[ -n "${TS_AUTHKEY:-}" ]]; then
   TS_IP=""
   for _ in $(seq 1 30); do
     sleep 1
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$TS_CONTAINER" 2>/dev/null || true)" != "true" ]]; then
+      echo "ERROR: Tailscale sidecar exited unexpectedly. Recent logs:" >&2
+      docker logs --tail 25 "$TS_CONTAINER" >&2 || true
+      docker rm -f "$TS_CONTAINER" >/dev/null 2>&1 || true
+      exit 1
+    fi
     TS_IP="$(docker exec "$TS_CONTAINER" tailscale --socket "$TS_SOCKET" ip -4 "$TS_DOMSERVER_HOST" 2>/dev/null | head -n1 || true)"
     if [[ "$TS_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
       break
@@ -81,6 +87,7 @@ if [[ -n "${TS_AUTHKEY:-}" ]]; then
   done
   if [[ -z "$TS_IP" ]]; then
     echo "ERROR: Could not resolve '${TS_DOMSERVER_HOST}' on Tailscale within 30s." >&2
+    docker exec "$TS_CONTAINER" tailscale --socket "$TS_SOCKET" status >&2 || true
     docker logs --tail 25 "$TS_CONTAINER" >&2 || true
     exit 1
   fi

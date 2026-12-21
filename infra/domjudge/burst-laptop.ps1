@@ -204,8 +204,9 @@ if ($Workers -lt 1 -or $Workers -gt 64) {
 }
 
 $rawHost = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { "win" }
-$hostTag = ($rawHost -replace '[^a-zA-Z0-9-]', '')
+$hostTag = ($rawHost.ToLowerInvariant() -replace '[^a-z0-9-]', '')
 if ($hostTag.Length -gt 16) { $hostTag = $hostTag.Substring(0, 16) }
+$hostTag = $hostTag.Trim('-')
 if ([string]::IsNullOrWhiteSpace($hostTag)) { $hostTag = "win" }
 
 $useTailscaleContainer = $false
@@ -314,8 +315,10 @@ if (-not [string]::IsNullOrWhiteSpace($TsAuthKey)) {
     Start-Sleep -Seconds 1
   }
   if (-not $probeOk) {
+    Write-Warning "Tailscale status before cleanup:"
+    Invoke-Native -FilePath "docker" -Arguments @("exec", $TsContainerName, "tailscale", "--socket", $TsSocket, "status")
     Stop-TailscaleSidecar | Out-Null
-    Write-Error "Joined Tailscale, but http://${tsTargetIp}/api/v4/info did not respond. Check that domjudge-tailscale is healthy on the VPS."
+    Write-Error "Joined Tailscale, but http://${tsTargetIp}/api/v4/info did not respond. Check that domjudge-tailscale is healthy on the VPS and that your network/firewall is not blocking Tailscale."
     exit 1
   }
 
