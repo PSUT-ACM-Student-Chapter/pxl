@@ -17,9 +17,9 @@ export function StartCheckForm({ current }: { current?: string | null }) {
   const [state, action] = useActionState<FormState, FormData>(startCheck, undefined);
   return (
     <form action={action} className="space-y-3">
-      <label className="label block" htmlFor="handle">Codeforces handle</label>
+      <label className="label block" htmlFor="cf-handle">Codeforces handle</label>
       <div className="flex gap-3">
-        <input id="handle" name="handle" required defaultValue={current ?? ""} className="field" placeholder="tourist" autoComplete="off" />
+        <input id="cf-handle" name="handle" required defaultValue={current ?? ""} className="field" placeholder="tourist" autoComplete="off" />
         <SubmitButton pendingText="…" className="btn shrink-0">NEXT ▶</SubmitButton>
       </div>
       {state?.error && <Flash>{state.error}</Flash>}
@@ -57,7 +57,7 @@ export function SettingsForm({
         <label className="label block" htmlFor="batch">
           Batch (the year you joined PSUT)
         </label>
-        <select id="batch" name="batch" required defaultValue={batch ?? ""} aria-describedby="batch-help" className="field mt-1 max-w-48">
+        <select id="batch" name="batch" required defaultValue={batch ?? ""} aria-describedby="batch-help" className="field mt-1 max-w-48 scroll-mt-28">
           <option value="" disabled>
             Pick your batch
           </option>
@@ -257,7 +257,7 @@ export function NotificationPrefsForm({
       key: "discord",
       label: "Discord DM",
       desc: "Primary alert channel via PXL Bot",
-      note: !hasDiscord ? "Not linked yet (see DISCORD.LNK below)" : undefined,
+      note: !hasDiscord ? "Not linked yet (connect in Accounts tab)" : undefined,
     },
     {
       key: "email",
@@ -351,7 +351,7 @@ export function NotificationPrefsForm({
                 >
                   Join the PSUT ACM Discord server ↗
                 </a>{" "}
-                and link your account in <strong>DISCORD.LNK</strong> below to get instant DMs instead of backup emails.
+                and connect Discord under the <strong>Accounts</strong> tab to get instant DMs instead of backup emails.
               </p>
             )}
           </div>
@@ -547,7 +547,7 @@ export function NotificationPrefsForm({
       <div className="flex flex-wrap items-center gap-3">
         <SubmitButton pending={pending}>SAVE NOTIFICATIONS</SubmitButton>
         {!hasDiscord && mode === "advanced" && (
-          <span className="text-xs text-ink/70">Discord not linked yet (see DISCORD.LNK below).</span>
+          <span className="text-xs text-ink/70">Discord not linked yet (connect in Accounts tab).</span>
         )}
         {!emailReady && mode === "advanced" && (
           <span className="text-xs text-ink/70">Email delivery is currently turned off by the club admins.</span>

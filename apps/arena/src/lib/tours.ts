@@ -114,8 +114,8 @@ export const TOURS: TourDef[] = [
       },
       {
         section: "EVERYWHERE",
-        title: "Five sections",
-        text: "Everything is organized by what you came to do: practice (Daily Gud, HIIT, Gitgud, IDE), learn (training tracks), coach (get coached or coach others), compete (rounds, duels, tournaments, Mini Divs), and community (forms, scoreboards, players, your to-do list). On phones, use the bottom bar and MORE.",
+        title: "Four sections",
+        text: "Everything is organized by what you came to do: practice (Daily Gud, HIIT, Gitgud, IDE), learn (training tracks and 1:1 coaching), compete (rounds, duels, tournaments, Mini Divs, teams), and community (scoreboards, players, forms, your to-do list). Staff also get a dedicated Manage menu. On phones, use the bottom bar and More.",
         targets: ["nav", "tabs", "menu"],
       },
       {
@@ -384,8 +384,8 @@ export const TOURS: TourDef[] = [
         section: "YOU · SETTINGS",
         title: "Private group solves (API key)",
         text: "Codeforces hides private group & training-sheet solves from public data. Connect a read-only Codeforces API key here so those solves count too (their names stay hidden from others).",
-        path: "/me",
-        targets: ["me-apikey", "me-settings"],
+        path: "/me?tab=accounts",
+        targets: ["me-apikey", "me-handle"],
         member: true,
       },
       {
@@ -400,7 +400,7 @@ export const TOURS: TourDef[] = [
         section: "YOU · DISCORD",
         title: "Link your Discord",
         text: "Join the PSUT ACM Discord server and run /link so PXL can send you DM reminders for duels, tournaments, lectures, and coaching — and recognize you for /rank and /profile.",
-        path: "/me",
+        path: "/me?tab=accounts",
         targets: ["me-discord"],
         member: true,
       },

@@ -7,11 +7,10 @@ import { isCurrent, MenuEntry, usePopover } from "./Dropdown";
 import { ThemeToggle } from "./ThemeToggle";
 
 /**
- * Responsive account popover in the top bar:
- * - Sticky profile header + sticky Dark mode / Log out footer.
- * - Single-column for regular members; 2-column on desktop (Account | Committee)
- *   for staff/committee members, collapsing to a viewport-safe scrollable single
- *   column on phones.
+ * Single-column account popover in the top bar:
+ * - Sticky profile header + personal shortcuts (Settings, Trash, Help, Screensaver, Tour).
+ * - Sticky footer with Idle Screensaver toggle, Dark mode, and Log out.
+ * Staff/committee tools live in the unified `⚙ manage` menu.
  */
 export function AccountMenu({
   sections,
@@ -31,10 +30,9 @@ export function AccountMenu({
 }) {
   const { pathname, open, box, panel, id, toggle, close } = usePopover();
 
-  const allItems = [sections.profile, ...sections.personal, ...sections.committee];
+  const allItems = [sections.profile, ...sections.personal];
   const current = allItems.some((i) => !i.external && isCurrent(pathname, i.href, i.match));
   const dot = allItems.some((i) => i.dot || i.badge);
-  const hasCommittee = sections.committee.length > 0;
   const profileCurrent = isCurrent(pathname, sections.profile.href, sections.profile.match);
 
   return (
@@ -62,16 +60,14 @@ export function AccountMenu({
         ref={panel}
         id={id}
         hidden={!open}
-        className={`absolute top-full right-0 z-40 mt-2 flex max-h-[calc(100dvh-5rem)] flex-col border-[3px] border-line bg-panel text-ink shadow-[4px_4px_0_0_var(--color-shadow)] ${
-          hasCommittee ? "w-[min(20rem,calc(100vw-1.5rem))] sm:w-[30rem]" : "w-[min(17rem,calc(100vw-1.5rem))]"
-        }`}
+        className="absolute top-full right-0 z-40 mt-2 flex max-h-[calc(100dvh-5rem)] w-[min(17.5rem,calc(100vw-1.5rem))] flex-col border-[3px] border-line bg-panel text-ink shadow-[4px_4px_0_0_var(--color-shadow)]"
       >
         {/* Sticky profile header */}
         <Link
           href={sections.profile.href}
           aria-current={profileCurrent ? "page" : undefined}
           onClick={close}
-          className={`flex shrink-0 items-center justify-between gap-2 border-b-2 border-ink/15 px-3 py-2.5 transition-colors hover:bg-sky/60 ${
+          className={`flex shrink-0 items-center justify-between gap-2 border-b-2 border-line-soft px-3 py-2.5 transition-colors hover:bg-sky/60 ${
             profileCurrent ? "bg-sky/70" : "bg-surface"
           }`}
         >
@@ -97,73 +93,37 @@ export function AccountMenu({
           </span>
         </Link>
 
-        {/* Scrollable body: 2-column on desktop when committee tools exist, 1-column on mobile */}
-        <div
-          className={`min-h-0 flex-1 overflow-y-auto ${
-            hasCommittee ? "divide-y-2 divide-ink/15 sm:grid sm:grid-cols-2 sm:divide-x-2 sm:divide-y-0" : ""
-          }`}
-        >
-          <div className="py-1">
-            {hasCommittee && (
-              <p className="px-3 pt-1.5 pb-1 font-pixel text-[8px] tracking-widest text-ink/55 uppercase">
-                Account
-              </p>
-            )}
-            <ul>
-              {sections.personal.map((i) => (
-                <li key={`${i.href}-${i.label}`}>
-                  <MenuEntry
-                    item={i}
-                    hideHint={!i.badge}
-                    className="block min-h-11 px-3 py-2.5 hover:bg-sky/60 sm:min-h-0 sm:py-2"
-                    onPick={close}
-                  />
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          {hasCommittee && (
-            <div className="py-1">
-              <p className="px-3 pt-1.5 pb-1 font-pixel text-[8px] tracking-widest text-ink/55 uppercase">
-                Committee
-              </p>
-              <ul>
-                {sections.committee.map((i) => (
-                  <li key={`${i.href}-${i.label}`}>
-                    <MenuEntry
-                      item={i}
-                      className="block min-h-11 px-3 py-2.5 hover:bg-sky/60 sm:min-h-0 sm:py-2"
-                      onPick={close}
-                    />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+        {/* Scrollable personal links */}
+        <div className="min-h-0 flex-1 overflow-y-auto py-1">
+          <ul>
+            {sections.personal.map((i) => (
+              <li key={`${i.href}-${i.label}`}>
+                <MenuEntry
+                  item={i}
+                  hideHint={!i.badge}
+                  className="block min-h-11 px-3 py-2.5 hover:bg-sky/60 sm:min-h-0 sm:py-2"
+                  onPick={close}
+                />
+              </li>
+            ))}
+          </ul>
         </div>
 
         {/* Sticky footer: Idle screensaver + Dark mode + Log out */}
-        <div className="shrink-0 divide-y divide-ink/10 border-t-2 border-ink/15 bg-surface">
+        <div className="shrink-0 divide-y divide-ink/10 border-t-2 border-line-soft bg-surface">
           <IdleScreensaverMenuToggle />
-          <div
-            className={
-              hasCommittee ? "divide-y divide-ink/10 sm:grid sm:grid-cols-2 sm:divide-x-2 sm:divide-y-0 sm:divide-ink/15" : "divide-y divide-ink/10"
-            }
-          >
-            <ThemeToggle initial={theme} variant="menu" />
-            <form action="/auth/logout" method="post">
-              <button
-                type="submit"
-                className="flex min-h-11 w-full items-center gap-2 px-3 py-2 font-sans text-sm font-semibold text-signal hover:bg-sky/60 sm:min-h-0"
-              >
-                <span aria-hidden className="w-4 text-center text-sm leading-none">
-                  ⎋
-                </span>
-                <span>Log out</span>
-              </button>
-            </form>
-          </div>
+          <ThemeToggle initial={theme} variant="menu" />
+          <form action="/auth/logout" method="post">
+            <button
+              type="submit"
+              className="flex min-h-11 w-full items-center gap-2 px-3 py-2 font-sans text-sm font-semibold text-signal hover:bg-sky/60 sm:min-h-0"
+            >
+              <span aria-hidden className="w-4 text-center text-sm leading-none">
+                ⎋
+              </span>
+              <span>Log out</span>
+            </button>
+          </form>
         </div>
       </div>
     </div>

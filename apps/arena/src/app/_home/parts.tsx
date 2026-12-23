@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Meter } from "@/components/Meter";
+import { ButtonLink } from "@/components/ui";
 import type { Today } from "@/lib/today";
 
 // Pieces the three home designs share (the data is the same; the layout differs).
@@ -48,26 +49,26 @@ export function dailyDone(t: Today) {
 export function QuestBox({ t }: { t: Today }) {
   if (!t.quest)
     return (
-      <div className="space-y-2">
-        <p className="text-sm">No gitgud rolled. Pick a rating and PXL finds you a problem you&apos;ve never solved.</p>
-        <Link href="/gitgud" className="btn btn-danger">
-          ▶ ROLL A GITGUD
-        </Link>
+      <div className="space-y-3">
+        <p className="text-sm text-ink/85">No gitgud rolled. Pick a rating and PXL finds you a problem you&apos;ve never solved.</p>
+        <ButtonLink href="/gitgud" variant="primary" size="sm">
+          <span aria-hidden>▶</span> Roll a Gitgud
+        </ButtonLink>
       </div>
     );
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       <p className="text-sm">
-        <span className="font-semibold">
+        <span className="font-semibold text-title">
           {t.quest.key.replace("-", "")} · {t.quest.name}
         </span>{" "}
         {t.quest.rating && <span className="text-ink/75">({t.quest.rating})</span>}
       </p>
       <p className="text-xs text-ink/75">Rolled {ago(t.quest.rolledAt)} ago. Solve it fast for the speed bonus.</p>
       <div className="flex flex-wrap gap-2">
-        <Link href="/gitgud" className="btn">
-          ✔ I SOLVED IT
-        </Link>
+        <ButtonLink href="/gitgud" variant="primary" size="sm">
+          <span aria-hidden>✓</span> I solved it
+        </ButtonLink>
       </div>
     </div>
   );

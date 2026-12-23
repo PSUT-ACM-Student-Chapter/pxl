@@ -1,23 +1,16 @@
 "use client";
 
-import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
+import { useSearchParams } from "next/navigation";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { captureArenaEvent } from "@/components/PostHogAnalytics";
+import { ButtonLink, Card, tabCountClasses, tabItemClasses } from "@/components/ui";
+import { type MeTabId, resolveMeTab, tabFromHash } from "@/lib/me-tabs";
 
-export type MeTabId = "accounts" | "profile" | "notifications";
-
-function tabFromHash(hash: string): { tab: MeTabId; anchor: string } | null {
-  const h = hash.replace(/^#/, "").toLowerCase();
-  if (h === "notifications") return { tab: "notifications", anchor: "notifications" };
-  if (h === "profile" || h === "settings") return { tab: "profile", anchor: h };
-  if (h === "discord" || h === "handle" || h === "apikey" || h === "accounts") return { tab: "accounts", anchor: h };
-  return null;
-}
-
-const PILL_OK =
-  "border border-emerald-600/50 bg-emerald-500/15 text-emerald-900 dark:border-emerald-400/45 dark:bg-emerald-400/15 dark:text-emerald-200";
-const PILL_INFO = "border border-acm/50 bg-acm/12 text-title";
-const PILL_MUTED = "border border-line/30 bg-panel text-ink/75 hover:border-line hover:text-title";
+const PILL_BASE =
+  "inline-flex cursor-pointer items-center gap-1 rounded-[2px] border-2 px-2.5 py-1 font-semibold transition-colors pointer-coarse:min-h-11 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber";
+const PILL_OK = `${PILL_BASE} border-line/45 bg-phosphor/20 text-title hover:border-line`;
+const PILL_INFO = `${PILL_BASE} border-acm/50 bg-acm/12 text-title hover:border-acm`;
+const PILL_MUTED = `${PILL_BASE} border-line-soft bg-panel text-ink/80 hover:border-line hover:text-title`;
 
 export function MeTabs({
   initialTab,
@@ -39,121 +32,176 @@ export function MeTabs({
   profileContent: ReactNode;
   notificationsContent: ReactNode;
 }) {
-  const [tab, setTab] = useState<MeTabId>(initialTab);
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const [tab, setTab] = useState<MeTabId>(() => (tabParam ? resolveMeTab(tabParam) : initialTab));
+  const activeTabRef = useRef<MeTabId>(tab);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const pendingAnchorRef = useRef<string | null>(null);
 
-  // Keep local state in sync when navigating via /me?tab=...
   useEffect(() => {
-    const t = setTimeout(() => setTab(initialTab), 0);
-    return () => clearTimeout(t);
-  }, [initialTab]);
+    activeTabRef.current = tab;
+    const anchor = pendingAnchorRef.current;
+    if (!anchor) return;
+    pendingAnchorRef.current = null;
+    document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [tab]);
 
-  // Sync URL hash (e.g. /me#notifications or /me#discord) and scroll to the anchor.
+  // Keep tab in sync when navigating via /me?tab=... or /me#<hash> (including PXL Tour & soft router.push).
   useEffect(() => {
-    const syncHash = () => {
+    const applyFromLocation = () => {
       const parsed = tabFromHash(window.location.hash);
-      if (!parsed) return;
-      setTab(parsed.tab);
-      requestAnimationFrame(() => {
-        document.getElementById(parsed.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
+      if (parsed) {
+        if (activeTabRef.current === parsed.tab) {
+          document.getElementById(parsed.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        } else {
+          pendingAnchorRef.current = parsed.anchor;
+          setTab(parsed.tab);
+        }
+        return;
+      }
+      const next = tabParam ? resolveMeTab(tabParam) : initialTab;
+      if (activeTabRef.current !== next) setTab(next);
     };
-    const t = setTimeout(syncHash, 0);
-    window.addEventListener("hashchange", syncHash);
+    const t = setTimeout(applyFromLocation, 0);
+    window.addEventListener("hashchange", applyFromLocation);
     return () => {
       clearTimeout(t);
-      window.removeEventListener("hashchange", syncHash);
+      window.removeEventListener("hashchange", applyFromLocation);
     };
-  }, []);
+  }, [tabParam, initialTab]);
 
-  const switchTab = (next: MeTabId) => {
+  const switchTab = (next: MeTabId, anchor?: string) => {
+    if (anchor) {
+      if (activeTabRef.current === next) {
+        document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else {
+        pendingAnchorRef.current = anchor;
+      }
+    }
+    activeTabRef.current = next;
     setTab(next);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (next === "accounts") url.searchParams.delete("tab");
+      else url.searchParams.set("tab", next);
+      url.hash = "";
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
+    }
     captureArenaEvent("me_tab_switched", { tab: next });
   };
 
   const incomplete = !status.cfHandle || !status.hasDiscord;
 
-  const tabs: { id: MeTabId; label: string; badge?: string }[] = [
+  const tabs: { id: MeTabId; icon: string; label: string; badge?: string }[] = [
     {
       id: "accounts",
-      label: "ACCOUNTS",
+      icon: "🔗",
+      label: "Accounts",
       badge: `${Number(Boolean(status.cfHandle)) + Number(status.hasDiscord)}/2`,
     },
-    { id: "profile", label: "PROFILE & PRIVACY" },
-    { id: "notifications", label: "NOTIFICATIONS" },
+    { id: "profile", icon: "⚙", label: "Profile & Preferences" },
+    { id: "notifications", icon: "🔔", label: "Notifications" },
   ];
+
+  function onTabKeyDown(e: KeyboardEvent<HTMLButtonElement>, idx: number) {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = tabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const target = tabs[nextIdx];
+    if (!target) return;
+    switchTab(target.id);
+    tabRefs.current[nextIdx]?.focus();
+  }
 
   return (
     <div className="space-y-5">
-      {/* Compact status overview strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-surface p-3 shadow-[3px_3px_0_var(--color-shadow)]">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      {/* Compact setup status overview strip */}
+      <Card padding="sm" className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
-            onClick={() => switchTab("accounts")}
-            className={`px-2 py-0.5 font-semibold transition-colors ${status.hasDiscord ? PILL_OK : PILL_MUTED}`}
+            onClick={() => switchTab("accounts", "handle")}
+            className={status.cfHandle ? PILL_OK : PILL_MUTED}
           >
-            {status.hasDiscord ? "✓ Discord" : "○ Discord"}
+            <span aria-hidden>{status.cfHandle ? "✓" : "○"}</span>
+            <span>{status.cfHandle ? `CF: ${status.cfHandle}` : "Codeforces"}</span>
           </button>
           <button
             type="button"
-            onClick={() => switchTab("accounts")}
-            className={`px-2 py-0.5 font-semibold transition-colors ${status.cfHandle ? PILL_OK : PILL_MUTED}`}
+            onClick={() => switchTab("accounts", "discord")}
+            className={status.hasDiscord ? PILL_OK : PILL_MUTED}
           >
-            {status.cfHandle ? `✓ CF: ${status.cfHandle}` : "○ Codeforces"}
+            <span aria-hidden>{status.hasDiscord ? "✓" : "○"}</span>
+            <span>Discord</span>
           </button>
           <button
             type="button"
-            onClick={() => switchTab("profile")}
-            className={`px-2 py-0.5 font-semibold transition-colors ${status.batch ? PILL_INFO : PILL_MUTED}`}
+            onClick={() => switchTab("profile", "batch")}
+            className={status.batch ? PILL_INFO : PILL_MUTED}
           >
-            {status.batch ? `Batch ${status.batch}` : "○ Batch"}
+            {status.batch ? (
+              <span>Batch {status.batch}</span>
+            ) : (
+              <>
+                <span aria-hidden>○</span>
+                <span>Batch</span>
+              </>
+            )}
           </button>
           {status.cfHandle && (
             <button
               type="button"
-              onClick={() => switchTab("accounts")}
-              className={`px-2 py-0.5 font-semibold transition-colors ${status.hasApiKey ? PILL_OK : PILL_MUTED}`}
+              onClick={() => switchTab("accounts", "apikey")}
+              className={status.hasApiKey ? PILL_OK : PILL_MUTED}
             >
-              {status.hasApiKey ? "🔑 API Key" : "○ API Key"}
+              <span aria-hidden>{status.hasApiKey ? "🔑" : "○"}</span>
+              <span>API Key</span>
             </button>
           )}
         </div>
 
         {showGuidedSetup && incomplete && (
-          <Link href="/welcome" className="chip text-xs">
-            ▶ GUIDED SETUP
-          </Link>
+          <ButtonLink href="/welcome" variant="secondary" size="sm">
+            <span aria-hidden>▶</span> Guided setup
+          </ButtonLink>
         )}
-      </div>
+      </Card>
 
-      {/* Focused tab bar */}
-      <div role="tablist" aria-label="Settings sections" className="flex flex-wrap gap-2 border-b-2 border-line/20 pb-2">
-        {tabs.map((t) => {
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              id={`me-tab-${t.id}`}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              aria-controls={`me-panel-${t.id}`}
-              onClick={() => switchTab(t.id)}
-              className={`inline-flex items-center gap-1.5 border-2 px-3 py-1.5 font-pixel text-[9px] uppercase transition-colors ${
-                active
-                  ? "border-line bg-acm text-white shadow-[2px_2px_0_var(--color-shadow)]"
-                  : "border-line/30 bg-surface text-ink/80 hover:border-line hover:text-title"
-              }`}
-            >
-              {t.label}
-              {t.badge && (
-                <span className={`px-1 py-0.5 text-[7px] ${active ? "bg-white/20 text-white" : "bg-panel text-ink/75"}`}>
-                  {t.badge}
+      {/* Unified Calm Retro tab bar with WAI-ARIA keyboard navigation */}
+      <div className="overflow-x-auto">
+        <div role="tablist" aria-label="Settings sections" className="flex min-w-max gap-1 border-b-2 border-line-soft">
+          {tabs.map((t, idx) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                id={`me-tab-${t.id}`}
+                type="button"
+                role="tab"
+                tabIndex={active ? 0 : -1}
+                aria-selected={active}
+                aria-controls={`me-panel-${t.id}`}
+                onClick={() => switchTab(t.id)}
+                onKeyDown={(e) => onTabKeyDown(e, idx)}
+                className={tabItemClasses(active)}
+              >
+                <span aria-hidden className="text-base leading-none">
+                  {t.icon}
                 </span>
-              )}
-            </button>
-          );
-        })}
+                <span>{t.label}</span>
+                {t.badge && <span className={tabCountClasses(active)}>{t.badge}</span>}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Active tab panel */}

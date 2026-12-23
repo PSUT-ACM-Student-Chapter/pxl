@@ -197,10 +197,15 @@ export function IdleScreensaverMenuToggle() {
       type="button"
       onClick={() => update({ idleEnabled: !prefs.idleEnabled })}
       aria-pressed={prefs.idleEnabled}
-      className="flex w-full items-center justify-between border-t border-ink/10 px-3 py-2 font-sans text-sm font-semibold first:border-t-0 hover:bg-sky/60"
+      className="flex min-h-11 w-full items-center justify-between border-t border-ink/10 px-3 py-2 font-sans text-sm font-semibold first:border-t-0 hover:bg-sky/60 sm:min-h-0"
     >
-      <span>🖥 Idle screensaver ({prefs.idleMinutes}m)</span>
-      <span className={`text-xs font-normal ${prefs.idleEnabled ? "text-acm-dark font-semibold" : "text-ink/60"}`}>
+      <span className="flex items-center gap-2">
+        <span aria-hidden className="w-4 text-center text-sm leading-none">
+          🖥
+        </span>
+        <span>Idle screensaver ({prefs.idleMinutes}m)</span>
+      </span>
+      <span className={`text-xs font-normal ${prefs.idleEnabled ? "font-semibold text-acm-dark" : "text-ink/60"}`}>
         {prefs.idleEnabled ? "on" : "off"}
       </span>
     </button>

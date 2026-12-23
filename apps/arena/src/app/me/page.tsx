@@ -1,6 +1,5 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { eq } from "drizzle-orm";
-import Link from "next/link";
 import { db, handleChecks } from "@/db";
 import { CatPreferenceToggle } from "@/components/CatCompanions";
 import { ConfirmButton } from "@/components/ConfirmButton";
@@ -11,6 +10,7 @@ import { PushToggle } from "@/components/PushToggle";
 import { Pxl } from "@/components/Pxl";
 import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
+import { Button, buttonClasses, ButtonLink, Card, PageHeader } from "@/components/ui";
 import { getSetupOrder } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
@@ -18,24 +18,19 @@ import { serverNow } from "@/lib/clock";
 import { emailConfigured } from "@/lib/email";
 import { getNotifyConfig, getUserNotifyContext, sanitizeNotifySource, unreadNotificationCount } from "@/lib/notify";
 import { visibleCategoriesForRoles } from "@/lib/notify-rules";
+import { allowedAdminSections, currentPolicy } from "@/lib/policy";
 import { batchFromStudentEmail } from "@/lib/batch";
 import type { SetupBlockId } from "@/lib/setup-blocks";
 import { CHECK_MINUTES } from "@/lib/verify";
 import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
+import { resolveMeTab } from "@/lib/me-tabs";
 import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
 import { ApiKeyForm, ConfirmCheckForm, NotificationPrefsForm, SettingsForm, StartCheckForm } from "./forms";
-import { MeTabs, type MeTabId } from "./MeTabs";
+import { MeTabs } from "./MeTabs";
 import { unlinkDiscord } from "../link/discord/actions";
 
-function resolveInitialTab(raw: string | string[] | undefined): MeTabId {
-  const val = Array.isArray(raw) ? raw[0] : raw;
-  if (val === "profile" || val === "settings") return "profile";
-  if (val === "notifications") return "notifications";
-  return "accounts";
-}
-
 export default async function MePage({ searchParams }: PageProps<"/me">) {
-  const [user, sp, nowMs] = await Promise.all([requireUser(), searchParams, serverNow()]);
+  const [user, policy, sp, nowMs] = await Promise.all([requireUser(), currentPolicy(), searchParams, serverNow()]);
   const [[check], notifyCtx, notifyGlobal, setupOrder, unreadNotifications] = await Promise.all([
     db.select().from(handleChecks).where(eq(handleChecks.userId, user.id)),
     getUserNotifyContext(user),
@@ -50,19 +45,20 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
   const notifySource = sanitizeNotifySource(typeof sp.src === "string" ? sp.src : null, "me");
   const discordBanner = typeof sp.discord === "string" ? sp.discord : null;
   const inferredBatch = user.batch == null ? batchFromStudentEmail(user.email) : null;
-  const initialTab = resolveInitialTab(sp.tab);
+  const initialTab = resolveMeTab(sp.tab);
+  const hasAdminAccess = allowedAdminSections(policy).length > 0;
 
   const accountBlocks: Record<"handle" | "discord" | "apikey", ReactNode> = {
     handle: (
       <div key="handle" id="handle" className="scroll-mt-20">
-        <Window title="LINK_HANDLE.EXE" tour="me-handle">
+        <Window title="Codeforces Handle" tour="me-handle">
           {user.cfHandle && !check ? (
             <div className="space-y-3">
               <p>
                 Linked to <Handle handle={user.cfHandle} rating={user.cfRating} /> on Codeforces. ✓
               </p>
               <details>
-                <summary className="chip">USE A DIFFERENT HANDLE</summary>
+                <summary className="chip">Use a different handle</summary>
                 <div className="mt-3 space-y-2">
                   <p className="text-sm">Your solves and rating history will be replaced by the new handle&apos;s.</p>
                   <StartCheckForm />
@@ -101,7 +97,7 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
               <p className="text-xs text-ink/70">A compilation error doesn&apos;t affect your Codeforces rating or stats.</p>
               <ConfirmCheckForm />
               <form action={cancelCheck}>
-                <ConfirmButton message="Cancel this Codeforces handle check?">CANCEL</ConfirmButton>
+                <ConfirmButton message="Cancel this Codeforces handle check?">Cancel</ConfirmButton>
               </form>
             </div>
           ) : (
@@ -125,7 +121,7 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
     ),
     discord: (
       <div key="discord" id="discord" className="scroll-mt-20">
-        <Window title="DISCORD.LNK" tour="me-discord">
+        <Window title="Discord" tour="me-discord">
           {discordBanner === "linked" && <Flash kind="ok">✓ Discord connected! PXL can now DM you directly.</Flash>}
           {discordBanner === "setup" && <Flash>1-click Discord connect isn&apos;t configured on this server yet. Use /link in #arena on the club Discord server.</Flash>}
           {discordBanner === "error" && <Flash>Couldn&apos;t connect Discord. Try again or run /link in the server.</Flash>}
@@ -137,8 +133,8 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
                 bot knows you for /rank, /profile, and DM alerts.
               </p>
               <form action={unlinkDiscord}>
-                <ConfirmButton message="Disconnect your Discord account from PXL Arena?" confirmLabel="DISCONNECT">
-                  DISCONNECT
+                <ConfirmButton message="Disconnect your Discord account from PXL Arena?" confirmLabel="Disconnect">
+                  Disconnect
                 </ConfirmButton>
               </form>
             </div>
@@ -150,19 +146,20 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
               <div className="flex flex-wrap items-center gap-2">
                 <a
                   href={`/auth/discord?src=${notifySource}&next=${encodeURIComponent("/me#discord")}${notifySource !== "me" ? "&logged=1" : ""}`}
-                  className="btn inline-flex"
+                  className={buttonClasses({ variant: "primary", size: "sm" })}
                 >
-                  💬 CONNECT DISCORD (1 CLICK) ▶
+                  <span aria-hidden>💬</span> Connect Discord (1 click) <span aria-hidden>→</span>
                 </a>
                 {notifyGlobal.discordInviteUrl && (
-                  <a
+                  <ButtonLink
                     href={notifyGlobal.discordInviteUrl}
+                    external
                     target="_blank"
-                    rel="noreferrer noopener"
-                    className="btn btn-ghost inline-flex"
+                    variant="secondary"
+                    size="sm"
                   >
-                    💬 JOIN PSUT ACM DISCORD ↗
-                  </a>
+                    <span aria-hidden>💬</span> Join PSUT ACM Discord <span aria-hidden>↗</span>
+                  </ButtonLink>
                 )}
               </div>
               <p className="text-xs text-ink/70">
@@ -176,17 +173,17 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
     ),
     apikey: user.cfHandle ? (
       <div key="apikey" id="apikey" className="scroll-mt-20">
-        <Window title="PRIVATE_GROUP_SOLVES" tour="me-apikey">
+        <Window title="Private Group Solves" tour="me-apikey">
           {user.cfApiKeyEnc ? (
             <div className="space-y-3">
               <Flash kind="ok">🔑 Key connected. Private group solves are counted (their names are never shown to others).</Flash>
               <form action={disconnectApiKey}>
                 <ConfirmButton
                   message="Remove your Codeforces API key? This also deletes the private group solves it imported."
-                  confirmLabel="REMOVE KEY"
+                  confirmLabel="Remove key"
                   className="btn btn-ghost"
                 >
-                  REMOVE KEY
+                  Remove key
                 </ConfirmButton>
               </form>
               <p className="text-xs text-ink/75">Removing it also deletes the private solves it imported. You can delete the key on Codeforces too.</p>
@@ -199,7 +196,7 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
                     <p className="text-sm font-semibold text-title">Count private ACM group &amp; mashup solves</p>
                     <p className="text-xs text-ink/70">Optional — connect a read-only Codeforces API key.</p>
                   </div>
-                  <span className="chip text-xs">CONNECT KEY ▸</span>
+                  <span className="chip text-xs">Connect key ▸</span>
                 </div>
               </summary>
               <div className="mt-4 space-y-3 border-t-2 border-line/15 pt-3">
@@ -235,45 +232,69 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
 
   const profileContent = (
     <>
-      <Window title="SETTINGS.CFG" tour="me-settings">
-        <div className="space-y-4">
+      <div id="settings" className="scroll-mt-20">
+        <Window title="Profile & Privacy" tour="me-settings">
           <SettingsForm batch={user.batch ?? inferredBatch} batchInferred={inferredBatch != null} hidden={user.hidden} />
-          <TipsPreferenceToggle />
-          <CatPreferenceToggle />
+        </Window>
+      </div>
+
+      <Window title="Playful & Workspace">
+        <div className="space-y-4">
+          <div id="cats" className="scroll-mt-20">
+            <CatPreferenceToggle />
+          </div>
+          <div id="tips" className="scroll-mt-20">
+            <TipsPreferenceToggle />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 border-t border-line-soft pt-3">
+            <ButtonLink href="/screensaver" variant="secondary" size="sm">
+              <span aria-hidden>🖥</span> Screensaver &amp; CRT modes
+            </ButtonLink>
+            <ButtonLink href="/trash" variant="ghost" size="sm">
+              <span aria-hidden>🗑</span> Trash &amp; recovery
+            </ButtonLink>
+          </div>
         </div>
       </Window>
 
-      <div className="flex flex-wrap gap-3">
-        <form action="/auth/logout" method="post">
-          <button className="btn btn-ghost">⏏ LOG OUT</button>
-        </form>
-        <form action={logoutEverywhere}>
-          <button className="btn btn-ghost">⏏ LOG OUT EVERYWHERE</button>
-        </form>
-      </div>
+      <Card padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-ink/75">Signed in on this device as {user.email}.</p>
+        <div className="flex flex-wrap gap-2">
+          <form action="/auth/logout" method="post">
+            <Button type="submit" variant="secondary" size="sm">
+              <span aria-hidden>⎋</span> Log out
+            </Button>
+          </form>
+          <form action={logoutEverywhere}>
+            <Button type="submit" variant="ghost" size="sm">
+              Log out everywhere
+            </Button>
+          </form>
+        </div>
+      </Card>
     </>
   );
 
   const notificationsContent = (
     <div id="notifications" className="scroll-mt-20 space-y-5">
-      <Window title="NOTIFICATIONS.CFG" tour="me-notifications">
+      <Window title="Notifications" tour="me-notifications">
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="min-w-0 flex-1 text-sm text-ink/80">
               Alerts reach you in-app, via browser/phone push, and via Discord DM — email ({user.email}) is only sent as a backup if Discord isn&apos;t working or linked.
             </p>
-            <Link href="/notifications" className="chip shrink-0">
-              🔔 OPEN INBOX{unreadNotifications > 0 ? ` (${unreadNotifications})` : ""} ▶
-            </Link>
+            <ButtonLink href="/notifications" variant="secondary" size="sm" className="shrink-0">
+              <span aria-hidden>🔔</span> Open inbox{unreadNotifications > 0 ? ` (${unreadNotifications})` : ""}
+            </ButtonLink>
           </div>
           {pushPublicKey && (
             <>
               <PushToggle publicKey={pushPublicKey} />
-              <details className="border-2 border-line/25 bg-surface px-3.5 py-2.5 text-xs">
+              <details className="border-2 border-line-soft bg-surface px-3.5 py-2.5 text-xs">
                 <summary className="cursor-pointer font-semibold text-title">
                   📱 How to enable push notifications on iPhone, Android &amp; Desktop
                 </summary>
-                <div className="mt-2 space-y-1.5 border-t border-line/15 pt-2 text-ink/80">
+                <div className="mt-2 space-y-1.5 border-t border-line-soft pt-2 text-ink/80">
                   <p>
                     <strong className="text-title">iPhone / iPad (iOS 16.4+ · Safari):</strong> Tap{" "}
                     <strong>Share</strong> (□↑) → <strong>Add to Home Screen</strong> → open the installed PXL Arena
@@ -303,41 +324,38 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
 
   return (
     <div className="mx-auto max-w-2xl space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex items-end gap-4">
-          <Pxl mood={user.cfHandle ? "happy" : "think"} size={64} />
-          <div>
-            <p className="font-term text-xl text-acm">&gt; player 1</p>
-            <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
-            <p className="text-sm text-ink/85">
-              {user.email} · {user.kind}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Link href="/notifications" className="chip">
-            🔔 INBOX{unreadNotifications > 0 ? ` (${unreadNotifications})` : ""} ▶
-          </Link>
-          {(user.isAdmin || user.isDeveloper) && (
-            <Link href="/admin" className="chip">
-              🛡 ADMIN PANEL ▶
-            </Link>
-          )}
-        </div>
-      </div>
-
-      <MeTabs
-        initialTab={initialTab}
-        status={{
-          cfHandle: user.cfHandle,
-          hasDiscord: Boolean(user.discordId),
-          batch: user.batch ?? inferredBatch,
-          hasApiKey: Boolean(user.cfApiKeyEnc),
-        }}
-        accountsContent={accountsContent}
-        profileContent={profileContent}
-        notificationsContent={notificationsContent}
+      <PageHeader
+        icon={<Pxl mood={user.cfHandle ? "happy" : "think"} size={56} />}
+        title={user.name}
+        subtitle={`${user.email} · ${user.kind}`}
+        actions={
+          <>
+            <ButtonLink href="/notifications" variant="secondary" size="sm">
+              <span aria-hidden>🔔</span> Inbox{unreadNotifications > 0 ? ` (${unreadNotifications})` : ""}
+            </ButtonLink>
+            {hasAdminAccess && (
+              <ButtonLink href="/admin" variant="ghost" size="sm">
+                <span aria-hidden>🛡</span> Admin panel
+              </ButtonLink>
+            )}
+          </>
+        }
       />
+
+      <Suspense fallback={null}>
+        <MeTabs
+          initialTab={initialTab}
+          status={{
+            cfHandle: user.cfHandle,
+            hasDiscord: Boolean(user.discordId),
+            batch: user.batch,
+            hasApiKey: Boolean(user.cfApiKeyEnc),
+          }}
+          accountsContent={accountsContent}
+          profileContent={profileContent}
+          notificationsContent={notificationsContent}
+        />
+      </Suspense>
     </div>
   );
 }
