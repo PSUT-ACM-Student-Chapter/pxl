@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { SeatMapTemplateMeta } from "@/lib/icpc-seat-map";
+import { Button } from "@/components/ui";
+import { Dialog } from "@/components/ui/Dialog";
 import { createIcpcContestAction } from "./actions";
 
 export function CreateContestForm({
@@ -18,31 +20,27 @@ export function CreateContestForm({
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
 
-  if (!open) {
-    return (
-      <button type="button" onClick={() => setOpen(true)} className="btn btn-primary">
-        + NEW ICPC CONTEST
-      </button>
-    );
+  function handleClose() {
+    if (pending) return;
+    setError(null);
+    setJudgeBackend("native");
+    setLinkExistingDj(false);
+    setOpen(false);
   }
 
   return (
-    <div className="border-2 border-line bg-panel p-6 shadow-hard space-y-4">
-      <div className="flex items-center justify-between gap-2 border-b border-line/30 pb-3">
-        <h2 className="font-pixel text-sm text-title">CREATE ICPC CONTEST</h2>
-        <button
-          type="button"
-          onClick={() => {
-            setError(null);
-            setJudgeBackend("native");
-            setLinkExistingDj(false);
-            setOpen(false);
-          }}
-          className="btn btn-ghost text-xs"
-        >
-          CANCEL
-        </button>
-      </div>
+    <>
+      <Button variant="primary" onClick={() => setOpen(true)}>
+        + New ICPC Contest
+      </Button>
+
+      <Dialog
+        open={open}
+        onClose={handleClose}
+        title="Create ICPC Contest"
+        description="Auto-provisions lab login URL, Projector key, and judging backend in one step."
+        size="lg"
+      >
 
       <form
         onSubmit={(e) => {
@@ -74,7 +72,7 @@ export function CreateContestForm({
               setJudgeBackend("native");
               setLinkExistingDj(false);
               setOpen(false);
-              if (res.data?.slug) router.push(`/icpc/${res.data.slug}/admin`);
+              if (res.data?.slug) router.push(`/icpc/${encodeURIComponent(res.data.slug)}/admin`);
               else router.refresh();
             } catch (err) {
               setError(err instanceof Error ? err.message : "Could not create contest.");
@@ -303,11 +301,15 @@ export function CreateContestForm({
         )}
 
         <div className="sm:col-span-2 flex justify-end gap-2 pt-1">
-          <button type="submit" disabled={pending} className="btn btn-primary">
-            {pending ? "PROVISIONING…" : "CREATE & AUTO-PROVISION ▶"}
-          </button>
+          <Button type="button" variant="ghost" disabled={pending} onClick={handleClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={pending}>
+            {pending ? "Provisioning…" : "Create & Auto-Provision ▶"}
+          </Button>
         </div>
       </form>
-    </div>
+      </Dialog>
+    </>
   );
 }

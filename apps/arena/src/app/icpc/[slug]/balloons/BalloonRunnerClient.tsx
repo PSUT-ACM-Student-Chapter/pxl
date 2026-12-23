@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import Link from "next/link";
 import { PushToggle } from "@/components/PushToggle";
 import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
+import { Badge, Button } from "@/components/ui";
 import type { EnrichedBalloon } from "@/lib/icpc-balloons";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import {
@@ -685,27 +686,22 @@ export function BalloonRunnerClient({
   return (
     <div className="mx-auto max-w-2xl space-y-4 pb-10">
       {/* Calm, Mobile-First Runner Header */}
-      <header className="space-y-2.5 border-b-2 border-line/30 pb-3">
+      <header className="space-y-2.5 border-b-2 border-line-soft pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">BALLOON RUNNER</p>
-              <span
-                className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                  liveStatus === "error"
-                    ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
-                    : "border-emerald-600/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
-                }`}
-              >
-                {liveStatus === "error" ? "● RETRYING" : "● LIVE"}
-              </span>
+              <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">Balloon Runner</p>
+              <Badge tone={liveStatus === "error" ? "danger" : "live"} className="uppercase">
+                {liveStatus === "error" ? "● Retrying" : "● Live"}
+              </Badge>
             </div>
             <h1 className="font-pixel text-base text-title truncate">{contest.title}</h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="icon"
               onClick={() => {
                 const next = !soundEnabled;
                 soundEnabledRef.current = next;
@@ -720,71 +716,59 @@ export function BalloonRunnerClient({
               aria-label={soundEnabled ? "Mute chime" : "Enable chime"}
               aria-pressed={soundEnabled}
               title={soundEnabled ? "Mute chime" : "Enable chime"}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center border-2 border-line/50 bg-panel px-2.5 py-2 font-mono text-xs font-bold text-ink hover:border-line"
             >
               {soundEnabled ? "🔊" : "🔇"}
-            </button>
+            </Button>
             {wakeLockSupported && (
-              <button
-                type="button"
+              <Button
+                variant={wakeLockEnabled ? "selected" : "secondary"}
+                size="md"
                 onClick={() => setWakeLockEnabled((v) => !v)}
                 aria-pressed={wakeLockEnabled}
                 title={wakeLockEnabled ? "Screen Wake Lock ON — phone stays awake" : "Keep screen awake while running balloons"}
-                className={`inline-flex min-h-11 items-center justify-center border-2 px-2.5 py-2 font-mono text-xs font-bold ${
-                  wakeLockEnabled
-                    ? "border-line bg-acm text-white"
-                    : "border-line/50 bg-panel text-ink hover:border-line"
-                }`}
               >
                 {wakeLockEnabled ? "☀️ Awake" : "🌙 Awake"}
-              </button>
+              </Button>
             )}
             {pushPublicKey && (
-              <button
-                type="button"
+              <Button
+                variant={showPushSettings ? "selected" : "secondary"}
+                size="icon"
                 onClick={() => setShowPushSettings((v) => !v)}
-                className={`inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-2.5 py-2 font-mono text-xs font-bold ${
-                  showPushSettings
-                    ? "border-line bg-acm text-white"
-                    : "border-line/50 bg-panel text-ink hover:border-line"
-                }`}
                 aria-label="Push notifications"
                 aria-expanded={showPushSettings}
                 title="Push notifications"
               >
                 🔔
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="md"
               disabled={pending}
               onClick={() => runBalloonAction(() => syncBalloonsAction(contest.slug))}
-              className="inline-flex min-h-11 items-center justify-center border-2 border-line/50 bg-panel px-3 py-2 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
             >
               ⟳ Sync
-            </button>
+            </Button>
             {qrCaps.canViewCard && (
-              <button
-                type="button"
+              <Button
+                variant={showRunnerQr ? "selected" : "secondary"}
+                size="md"
                 onClick={() => setShowRunnerQr((v) => !v)}
                 aria-expanded={showRunnerQr}
-                className={`inline-flex min-h-11 items-center justify-center border-2 px-3 py-2 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
-                  showRunnerQr
-                    ? "border-control bg-acm text-white"
-                    : "border-control/70 bg-panel text-ink hover:border-control"
-                }`}
               >
                 {qrCaps.isReadOnlyShare ? "📱 Share QR" : "📱 Runner QR"}
-              </button>
+              </Button>
             )}
             {canManage && (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="md"
+                aria-expanded={showManualForm}
                 onClick={() => setShowManualForm((v) => !v)}
-                className="inline-flex min-h-11 items-center justify-center border-2 border-line bg-acm px-3 py-2 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
               >
                 + Manual
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -801,7 +785,7 @@ export function BalloonRunnerClient({
           >
             <span>Print Queue</span>
             {visiblePrintBadgeCount > 0 && (
-              <span className="border border-amber-500/80 bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none text-slate-950 animate-pulse motion-reduce:animate-none">
+              <span className="rounded-[2px] border border-amber-500/80 bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none text-slate-950 animate-pulse motion-reduce:animate-none">
                 {visiblePrintBadgeCount}
               </span>
             )}

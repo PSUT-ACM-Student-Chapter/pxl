@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { dateTimeFmt } from "@/components/format";
 import { ICPC_TABS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
+import { Badge, ButtonLink, Card, PageHeader, type BadgeTone } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
 import { hasIcpcPermission, listIcpcContests } from "@/lib/icpc";
 import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
@@ -14,12 +14,12 @@ import { SeatMapsTab } from "./SeatMapsTab";
 
 export const metadata: Metadata = { title: "ICPC Contests · PXL Arena" };
 
-const STATUS_STYLE: Record<string, string> = {
-  running: "bg-phosphor text-console border-line",
-  scheduled: "bg-sky text-ink border-line",
-  draft: "bg-surface text-ink/70 border-line/50",
-  ended: "bg-panel text-ink/80 border-line/50",
-  archived: "bg-panel text-ink/50 border-line/30",
+const STATUS_TONE: Record<string, BadgeTone> = {
+  running: "live",
+  scheduled: "info",
+  draft: "neutral",
+  ended: "warning",
+  archived: "neutral",
 };
 
 export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/icpc">) {
@@ -49,61 +49,54 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
   const showTabs = canManage || canAccessDomjudge;
 
   return (
-    <div className="space-y-8">
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1">
-            <p className="font-term text-base uppercase tracking-wider text-ink/70">PXL ARENA / ICPC PLATFORM</p>
-            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">ICPC CONTESTS</h1>
-            <p className="font-term text-lg text-acm-dark">
-              &gt; hosted ICPC team contests powered by PXL Native Judging, PXL IDE, live balloon queues, and optional DOMjudge / PC² backups.
-            </p>
-          </div>
-          {canManage && tab === "contests" && (
-            <CreateContestForm seatMapTemplates={seatMapTemplates} />
-          )}
-        </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="ICPC Contests"
+        subtitle="Hosted ICPC team contests powered by PXL Native Judging, PXL IDE, live balloon queues, and optional DOMjudge / PC² backups."
+        actions={canManage && tab === "contests" ? <CreateContestForm seatMapTemplates={seatMapTemplates} /> : undefined}
+      />
 
-        {showTabs && (
-          <Tabs
-            label="ICPC platform tabs"
-            tabs={[
-              {
-                href: "/icpc",
-                icon: ICPC_TABS.contests.icon,
-                label: ICPC_TABS.contests.label,
-                current: tab === "contests",
-              },
-              ...(canManage
-                ? [
-                    {
-                      href: "/icpc?tab=seat-maps",
-                      icon: ICPC_TABS.seatMaps.icon,
-                      label: `${ICPC_TABS.seatMaps.label}${seatMapTemplates.length > 0 ? ` (${seatMapTemplates.length})` : ""}`,
-                      current: tab === "seat-maps",
-                    },
-                  ]
-                : []),
-              ...(canAccessDomjudge
-                ? [
-                    {
-                      href: "/icpc?tab=domjudge",
-                      icon: ICPC_TABS.domjudge.icon,
-                      label: ICPC_TABS.domjudge.label,
-                      current: tab === "domjudge",
-                    },
-                    {
-                      href: "/icpc?tab=pc2",
-                      icon: ICPC_TABS.pc2.icon,
-                      label: ICPC_TABS.pc2.label,
-                      current: tab === "pc2",
-                    },
-                  ]
-                : []),
-            ]}
-          />
-        )}
-      </div>
+      {showTabs && (
+        <Tabs
+          label="ICPC platform tabs"
+          tabs={[
+            {
+              href: "/icpc",
+              icon: ICPC_TABS.contests.icon,
+              label: ICPC_TABS.contests.label,
+              current: tab === "contests",
+              count: contests.length > 0 ? contests.length : undefined,
+            },
+            ...(canManage
+              ? [
+                  {
+                    href: "/icpc?tab=seat-maps",
+                    icon: ICPC_TABS.seatMaps.icon,
+                    label: ICPC_TABS.seatMaps.label,
+                    current: tab === "seat-maps",
+                    count: seatMapTemplates.length > 0 ? seatMapTemplates.length : undefined,
+                  },
+                ]
+              : []),
+            ...(canAccessDomjudge
+              ? [
+                  {
+                    href: "/icpc?tab=domjudge",
+                    icon: ICPC_TABS.domjudge.icon,
+                    label: ICPC_TABS.domjudge.label,
+                    current: tab === "domjudge",
+                  },
+                  {
+                    href: "/icpc?tab=pc2",
+                    icon: ICPC_TABS.pc2.icon,
+                    label: ICPC_TABS.pc2.label,
+                    current: tab === "pc2",
+                  },
+                ]
+              : []),
+          ]}
+        />
+      )}
 
       {tab === "domjudge" ? (
         <DomjudgeTab
@@ -134,54 +127,54 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
       ) : tab === "seat-maps" ? (
         <SeatMapsTab templates={seatMapTemplates} />
       ) : contests.length === 0 ? (
-        <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
-          <p className="font-pixel text-sm text-title">NO ICPC CONTESTS YET</p>
-          <p className="font-term text-base text-ink/70">
+        <Card padding="none" className="space-y-2 p-6 text-center sm:p-8">
+          <p className="font-pixel text-sm text-title">No ICPC contests yet</p>
+          <p className="text-sm text-ink/75">
             {canManage
               ? "Create your first contest above to import teams, upload Polygon/ICPC problems, and print desk packets."
               : "Check back soon for upcoming chapter ICPC contests."}
           </p>
-        </div>
+        </Card>
       ) : (
         <div className="grid gap-5 md:grid-cols-2">
           {contests.map((c) => (
-            <div key={c.id} className="border-2 border-line bg-panel p-5 shadow-hard flex flex-col justify-between gap-4">
+            <Card key={c.id} padding="md" className="flex flex-col justify-between gap-4 transition-colors hover:border-control">
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className={`border px-2 py-0.5 font-mono text-xs font-bold uppercase ${STATUS_STYLE[c.status] ?? ""}`}>
-                    {c.status}
-                  </span>
-                  <span className="font-mono text-xs text-ink/60">
+                  <Badge tone={STATUS_TONE[c.status] ?? "neutral"} className="uppercase">
+                    {c.status === "running" ? "● LIVE" : c.status}
+                  </Badge>
+                  <span className="font-mono text-xs text-ink/65">
                     /c/{c.shortCode} · {c.idePolicy === "strict_ide" ? "Strict IDE" : "Open IDE"}
                     {canManage && ` · ${c.judgeBackend === "native" ? "Native" : c.judgeBackend === "shadow" ? "Shadow" : "DOMjudge"}`}
                   </span>
                 </div>
-                <h2 className="font-pixel text-base leading-snug text-title">{c.title}</h2>
-                {c.description && <p className="font-term text-base text-ink/75">{c.description}</p>}
-                <p className="font-term text-sm text-ink/65">
+                <h2 className="font-pixel text-sm leading-snug text-title sm:text-base">{c.title}</h2>
+                {c.description && <p className="text-sm text-ink/80">{c.description}</p>}
+                <p className="font-mono text-xs text-ink/65">
                   {dateTimeFmt.format(c.startsAt)} → {dateTimeFmt.format(c.endsAt)}
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 border-t border-line/30 pt-3">
-                <Link href={`/c/${c.shortCode}`} className="btn btn-primary text-xs">
-                  LAB LOGIN
-                </Link>
-                <Link href={`/icpc/${c.slug}`} className="btn btn-ghost text-xs">
-                  CONTEST HUB
-                </Link>
+              <div className="flex flex-wrap items-center gap-2 border-t border-line-soft pt-3">
+                <ButtonLink href={`/c/${encodeURIComponent(c.shortCode)}`} variant="primary" size="sm">
+                  Lab login
+                </ButtonLink>
+                <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}`} variant="secondary" size="sm">
+                  Contest hub
+                </ButtonLink>
                 {canManage && (
                   <>
-                    <Link href={`/icpc/${c.slug}/admin`} className="btn btn-ghost text-xs">
-                      ADMIN STUDIO
-                    </Link>
-                    <Link href={`/icpc/${c.slug}/print`} className="btn btn-ghost text-xs">
-                      PRINT PACKETS
-                    </Link>
+                    <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/admin`} variant="ghost" size="sm">
+                      Admin studio
+                    </ButtonLink>
+                    <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/print`} variant="ghost" size="sm">
+                      Print packets
+                    </ButtonLink>
                   </>
                 )}
               </div>
-            </div>
+            </Card>
           ))}
         </div>
       )}

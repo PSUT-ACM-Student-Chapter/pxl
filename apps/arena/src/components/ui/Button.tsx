@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from "react";
 import { mergeBlankRel, resolveSafeHref } from "./href";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "danger-outline";
+export type ButtonVariant = "primary" | "secondary" | "selected" | "ghost" | "danger" | "danger-outline";
 export type ButtonSize = "sm" | "md" | "icon";
 
 const BASE =
@@ -13,6 +13,8 @@ const VARIANT_CLS: Record<ButtonVariant, string> = {
     "border-2 border-control bg-acm text-white shadow-[var(--shadow-pixel-sm)] hover:bg-acm-hover active:translate-x-[2px] active:translate-y-[2px] active:shadow-none",
   secondary:
     "border-2 border-control bg-surface text-ink shadow-[var(--shadow-pixel-sm)] hover:bg-subtle active:translate-x-[2px] active:translate-y-[2px] active:shadow-none",
+  selected:
+    "border-2 border-acm bg-sky/75 text-title shadow-[var(--shadow-pixel-sm)] hover:bg-sky active:translate-x-[2px] active:translate-y-[2px] active:shadow-none",
   ghost:
     "border-2 border-transparent bg-transparent text-ink/80 hover:bg-subtle hover:text-ink",
   danger:
