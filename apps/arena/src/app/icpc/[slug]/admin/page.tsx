@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { getContestNativeEngineSummary } from "@/lib/icpc-native-judge";
 import { and, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { db, icpcContests, icpcStaff, pushSubscriptions, userRoles } from "@/db";
 import { isTestUser, requireUser } from "@/lib/auth";
@@ -109,6 +110,7 @@ export default async function IcpcAdminStudioPage({
     contestLockdown,
     prodDeployPause,
     roleCountsRows,
+    nativeEngine,
     codeArchiveStats,
   ] =
     await Promise.all([
@@ -164,6 +166,7 @@ export default async function IcpcAdminStudioPage({
             .where(inArray(userRoles.roleSlug, icpcPolicyRoles.map((r) => r.slug)))
             .groupBy(userRoles.roleSlug)
         : Promise.resolve([]),
+      getContestNativeEngineSummary(contest.id).catch(() => null),
       loadContestCodeArchiveStats(contest.id).catch(() => ({
         teamsWithFiles: 0,
         totalWorkspaceFiles: 0,
@@ -233,6 +236,7 @@ export default async function IcpcAdminStudioPage({
       codeArchivePolicy={effective.codeArchivePolicy}
       codeArchiveStats={codeArchiveStats}
       standingsPolicy={effective.standingsPolicy}
+      nativeEngine={nativeEngine}
       auditLog={auditLog.map(({ id, actorName, action, targetType, targetId, summary, createdAt }) => ({
         id,
         actorName,

@@ -6,6 +6,12 @@ import { after } from "next/server";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { clearJudgeSeatCache, judgeInviteKvKey } from "@/lib/icpc-judge-invite";
+import {
+  reindexContestPackagesToCas,
+  switchContestJudgeBackend,
+  switchJudgingModeLive,
+} from "@/lib/icpc-native-judge";
+import { type IcpcJudgeBackend, type IcpcJudgingMode } from "@/lib/icpc-rules";
 import { runnerInviteKvKey } from "@/lib/icpc-runner-invite";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import {
@@ -150,7 +156,12 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const startsAtRaw = startsAtIso || String(formData.get("startsAt") ?? "").trim();
   const durationHours = Math.max(0.5, Math.min(24, Number.parseFloat(String(formData.get("durationHours") ?? "5")) || 5));
   const idePolicy = formData.get("idePolicy") === "open_ide" ? "open_ide" : "strict_ide";
-  const judgingMode = formData.get("judgingMode") === "auto_manual" ? "auto_manual" : "auto";
+  const rawJudgingMode = String(formData.get("judgingMode") ?? "auto");
+  const judgingMode: IcpcJudgingMode =
+    rawJudgingMode === "auto_manual" || rawJudgingMode === "manual" ? rawJudgingMode : "auto";
+  const rawJudgeBackend = String(formData.get("judgeBackend") ?? "domjudge");
+  const judgeBackend: IcpcJudgeBackend =
+    rawJudgeBackend === "native" || rawJudgeBackend === "shadow" ? rawJudgeBackend : "domjudge";
   const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
   const showSubmissionDetails = formData.get("showSubmissionDetails") === "on";
   const rawSeatMapTemplateId = String(formData.get("seatMapTemplateId") ?? "").trim();
@@ -261,6 +272,8 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
         freezeMinutesBeforeEnd,
         idePolicy,
         judgingMode,
+        judgeBackend,
+        shadowDomjudgeEnabled: judgeBackend === "shadow",
         blockPostAcSubmissions,
         showSubmissionDetails,
         createdBy: user.id,
@@ -414,7 +427,7 @@ const ContestSettingsPatchSchema = z.object({
       disablePresent: z.boolean(),
     })
     .optional(),
-  judgingMode: z.enum(["auto", "auto_manual"]).optional(),
+  judgingMode: z.enum(["auto", "auto_manual", "manual"]).optional(),
   blockPostAcSubmissions: z.boolean().optional(),
   showSubmissionDetails: z.boolean().optional(),
   domjudgeContestId: z.string().trim().max(80).nullable().optional(),
@@ -451,7 +464,7 @@ export async function updateIcpcContestSettingsAction(
     isFrozen?: boolean;
     idePolicy?: "strict_ide" | "open_ide";
     ideRestrictions?: IdeContestRestrictions;
-    judgingMode?: "auto" | "auto_manual";
+    judgingMode?: IcpcJudgingMode;
     blockPostAcSubmissions?: boolean;
     showSubmissionDetails?: boolean;
     domjudgeContestId?: string | null;
@@ -696,7 +709,6 @@ export async function updateIcpcContestSettingsAction(
           ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
           ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
           ...(nextIdeRestrictions !== undefined ? { ideRestrictions: nextIdeRestrictions } : {}),
-          ...(clean.judgingMode !== undefined ? { judgingMode: clean.judgingMode } : {}),
           ...(clean.blockPostAcSubmissions !== undefined ? { blockPostAcSubmissions: clean.blockPostAcSubmissions } : {}),
           ...(clean.showSubmissionDetails !== undefined ? { showSubmissionDetails: clean.showSubmissionDetails } : {}),
           ...(nextDjId !== undefined ? { domjudgeContestId: nextDjId } : {}),
@@ -830,6 +842,13 @@ export async function updateIcpcContestSettingsAction(
       ok: false,
       error: formatIcpcContestDbError(err, "Could not update contest settings."),
     };
+  }
+
+  if (clean.judgingMode !== undefined && clean.judgingMode !== contest.judgingMode) {
+    await switchJudgingModeLive({
+      contestId: contest.id,
+      nextMode: clean.judgingMode,
+    });
   }
 
   // Automatically start, sync, or end the linked PXL IDE Contest Mode session with the contest.
@@ -1395,10 +1414,28 @@ export async function updateIcpcProblemBalloonAction(
   };
 }
 
+function judgingModeLabel(mode: IcpcJudgingMode): string {
+  if (mode === "manual") return "Manual Only";
+  if (mode === "auto_manual") return "Auto + Manual Review";
+  return "Autojudge";
+}
+
+function formatLiveSwitchStats(stats: {
+  publishedImmediately: number;
+  queuedForAuto: number;
+  preservedManualLocked: number;
+}): string {
+  const parts: string[] = [];
+  if (stats.publishedImmediately > 0) parts.push(`${stats.publishedImmediately} published immediately`);
+  if (stats.queuedForAuto > 0) parts.push(`${stats.queuedForAuto} queued for auto-judge`);
+  if (stats.preservedManualLocked > 0) parts.push(`${stats.preservedManualLocked} manual verdicts preserved`);
+  return parts.length > 0 ? ` (${parts.join(", ")}).` : ".";
+}
+
 export async function setIcpcProblemJudgingModeAction(
   slug: string,
   problemId: string,
-  judgingMode: "auto" | "auto_manual",
+  judgingMode: IcpcJudgingMode,
 ): Promise<ActionResult> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
@@ -1411,7 +1448,7 @@ export async function setIcpcProblemJudgingModeAction(
     return { ok: false, error: "You need icpc.problems.edit or icpc.manage permission." };
   }
   if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
-  if (judgingMode !== "auto" && judgingMode !== "auto_manual") {
+  if (judgingMode !== "auto" && judgingMode !== "auto_manual" && judgingMode !== "manual") {
     return { ok: false, error: "Invalid judging mode." };
   }
 
@@ -1422,22 +1459,22 @@ export async function setIcpcProblemJudgingModeAction(
     .limit(1);
   if (!problem) return { ok: false, error: "Problem not found." };
 
+  const stats = await switchJudgingModeLive({
+    contestId: contest.id,
+    problemId: problem.id,
+    nextMode: judgingMode,
+  });
+
   const actorName = user.name?.trim() || user.email || "Admin";
-  await db.transaction(async (tx) => {
-    await tx
-      .update(icpcProblems)
-      .set({ judgingMode, updatedAt: new Date() })
-      .where(eq(icpcProblems.id, problem.id));
-    await logIcpcAudit(tx, {
-      contestId: contest.id,
-      actorUserId: user.id,
-      actorName,
-      action: "contest_status",
-      targetType: "contest",
-      targetId: contest.id,
-      summary: `Problem ${problem.letter} judging mode set to ${judgingMode === "auto_manual" ? "Manual Review" : "Autojudge"}.`,
-      details: { problemId: problem.id, letter: problem.letter, judgingMode },
-    });
+  await logIcpcAudit(db, {
+    contestId: contest.id,
+    actorUserId: user.id,
+    actorName,
+    action: "contest_status",
+    targetType: "contest",
+    targetId: contest.id,
+    summary: `Problem ${problem.letter} judging mode set to ${judgingModeLabel(judgingMode)}.`,
+    details: { problemId: problem.id, letter: problem.letter, judgingMode, ...stats },
   });
 
   invalidateIcpcCache();
@@ -1449,13 +1486,13 @@ export async function setIcpcProblemJudgingModeAction(
   revalidatePath(`/icpc/${slug}/balloons`);
   return {
     ok: true,
-    message: `Problem ${problem.letter} set to ${judgingMode === "auto_manual" ? "Manual Review" : "Autojudge"}.`,
+    message: `Problem ${problem.letter} set to ${judgingModeLabel(judgingMode)}${formatLiveSwitchStats(stats)}`,
   };
 }
 
 export async function setAllIcpcProblemsJudgingModeAction(
   slug: string,
-  judgingMode: "auto" | "auto_manual",
+  judgingMode: IcpcJudgingMode,
 ): Promise<ActionResult> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
@@ -1467,31 +1504,26 @@ export async function setAllIcpcProblemsJudgingModeAction(
   if (!canEditProblems && !canManage) {
     return { ok: false, error: "You need icpc.problems.edit or icpc.manage permission." };
   }
-  if (judgingMode !== "auto" && judgingMode !== "auto_manual") {
+  if (judgingMode !== "auto" && judgingMode !== "auto_manual" && judgingMode !== "manual") {
     return { ok: false, error: "Invalid judging mode." };
   }
 
+  const stats = await switchJudgingModeLive({
+    contestId: contest.id,
+    nextMode: judgingMode,
+    applyToAllProblems: true,
+  });
+
   const actorName = user.name?.trim() || user.email || "Admin";
-  const now = new Date();
-  await db.transaction(async (tx) => {
-    await tx
-      .update(icpcContests)
-      .set({ judgingMode, updatedAt: now })
-      .where(eq(icpcContests.id, contest.id));
-    await tx
-      .update(icpcProblems)
-      .set({ judgingMode: null, updatedAt: now })
-      .where(eq(icpcProblems.contestId, contest.id));
-    await logIcpcAudit(tx, {
-      contestId: contest.id,
-      actorUserId: user.id,
-      actorName,
-      action: "contest_status",
-      targetType: "contest",
-      targetId: contest.id,
-      summary: `All problems set to ${judgingMode === "auto_manual" ? "Manual Review" : "Autojudge"} (contest default updated).`,
-      details: { judgingMode, appliedToAllProblems: true },
-    });
+  await logIcpcAudit(db, {
+    contestId: contest.id,
+    actorUserId: user.id,
+    actorName,
+    action: "contest_status",
+    targetType: "contest",
+    targetId: contest.id,
+    summary: `All problems set to ${judgingModeLabel(judgingMode)} (contest default updated).`,
+    details: { judgingMode, appliedToAllProblems: true, ...stats },
   });
 
   invalidateIcpcCache();
@@ -1503,8 +1535,80 @@ export async function setAllIcpcProblemsJudgingModeAction(
   revalidatePath(`/icpc/${slug}/balloons`);
   return {
     ok: true,
-    message: `All problems set to ${judgingMode === "auto_manual" ? "Manual Review" : "Autojudge"}.`,
+    message: `All problems set to ${judgingModeLabel(judgingMode)}${formatLiveSwitchStats(stats)}`,
   };
+}
+
+export async function setIcpcContestJudgeBackendAction(
+  slug: string,
+  judgeBackend: IcpcJudgeBackend,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "You need icpc.manage permission." };
+  }
+  if (judgeBackend !== "domjudge" && judgeBackend !== "native" && judgeBackend !== "shadow") {
+    return { ok: false, error: "Invalid judge engine." };
+  }
+
+  await switchContestJudgeBackend({ contestId: contest.id, judgeBackend });
+  const actorName = user.name?.trim() || user.email || "Admin";
+  const label =
+    judgeBackend === "native" ? "Native PXL Judge" : judgeBackend === "shadow" ? "Shadow Mode (Native + DOMjudge)" : "DOMjudge";
+  await logIcpcAudit(db, {
+    contestId: contest.id,
+    actorUserId: user.id,
+    actorName,
+    action: "contest_status",
+    targetType: "contest",
+    targetId: contest.id,
+    summary: `Contest judge engine switched to ${label}.`,
+    details: { judgeBackend },
+  });
+
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  revalidatePath(`/icpc/${slug}/judge`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  return { ok: true, message: `Judge engine switched to ${label}.` };
+}
+
+export async function reindexIcpcContestCasAction(
+  slug: string,
+): Promise<
+  ActionResult<{
+    indexed: number;
+    unchanged: number;
+    skipped: number;
+    totalIndexed: number;
+    snapshotHash: string | null;
+  }>
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const [canEditProblems, canManage] = await Promise.all([
+    hasIcpcPermission(user, "icpc.problems.edit", contest.id),
+    hasIcpcPermission(user, "icpc.manage", contest.id),
+  ]);
+  if (!canEditProblems && !canManage) {
+    return { ok: false, error: "You need icpc.problems.edit or icpc.manage permission." };
+  }
+
+  const res = await reindexContestPackagesToCas(contest.id, user.id);
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  const msg =
+    res.indexed > 0
+      ? `Synced ${res.indexed} updated package${res.indexed === 1 ? "" : "s"} (${res.totalIndexed} total synced${res.skipped > 0 ? `, ${res.skipped} skipped` : ""}).`
+      : res.unchanged > 0
+        ? `All ${res.totalIndexed} problem package${res.totalIndexed === 1 ? "" : "s"} already up to date.`
+        : "No local problem ZIP packages found to sync yet.";
+  return { ok: true, data: res, message: msg };
 }
 
 export async function previewTimeLimitImpactAction(

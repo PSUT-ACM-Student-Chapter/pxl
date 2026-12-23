@@ -166,7 +166,7 @@ type HubProblem = {
   balloonLabel: string;
   timeLimitMs: number;
   memoryLimitMb: number;
-  judgingMode?: "auto" | "auto_manual";
+  judgingMode?: "auto" | "auto_manual" | "manual";
   sampleCount: number;
   samples?: HubSample[];
   hasStatementPdf: boolean;
@@ -805,7 +805,7 @@ export function ContestHubClient({
             id: string;
             letter: string;
             title?: string;
-            judgingMode?: "auto" | "auto_manual";
+            judgingMode?: "auto" | "auto_manual" | "manual";
             balloonColor?: string;
             balloonLabel?: string;
             timeLimitMs?: number;
@@ -1531,12 +1531,16 @@ export function ContestHubClient({
                 isFrozenCounts={isFrozenCounts}
                 size="sm"
               />
-              {activeReaderProb.judgingMode === "auto_manual" && (
+              {(activeReaderProb.judgingMode === "auto_manual" || activeReaderProb.judgingMode === "manual") && (
                 <span
-                  title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                  title={
+                    activeReaderProb.judgingMode === "manual"
+                      ? "Manual Only: judges review submissions directly and publish the final verdict"
+                      : "Manual Judge Review: judges inspect submissions and publish the final verdict"
+                  }
                   className="border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200"
                 >
-                  MANUAL REVIEW
+                  {activeReaderProb.judgingMode === "manual" ? "MANUAL ONLY" : "MANUAL REVIEW"}
                 </span>
               )}
               {activeReaderBalloonStatus && (
@@ -2423,12 +2427,16 @@ export function ContestHubClient({
                               </p>
                               <p className="font-mono text-[10px] text-ink/65">
                                 {(p.timeLimitMs / 1000).toFixed(1)}s · {p.memoryLimitMb} MB
-                                {p.judgingMode === "auto_manual" ? (
+                                {(p.judgingMode === "auto_manual" || p.judgingMode === "manual") ? (
                                   <span
-                                    title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                    title={
+                                      p.judgingMode === "manual"
+                                        ? "Manual Only: judges review submissions directly and publish the final verdict"
+                                        : "Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                    }
                                     className="ml-1 inline-block border border-amber-500/70 bg-amber-500/15 px-1 font-bold text-amber-900 dark:text-amber-200"
                                   >
-                                    MANUAL
+                                    {p.judgingMode === "manual" ? "MANUAL ONLY" : "MANUAL"}
                                   </span>
                                 ) : null}
                                 {clarCount > 0 ? ` · 📢 ${clarCount}` : ""}
@@ -2536,12 +2544,16 @@ export function ContestHubClient({
                                   ✕ ATTEMPTED
                                 </span>
                               )}
-                              {p.judgingMode === "auto_manual" && (
+                              {(p.judgingMode === "auto_manual" || p.judgingMode === "manual") && (
                                 <span
-                                  title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                  title={
+                                    p.judgingMode === "manual"
+                                      ? "Manual Only: judges review submissions directly and publish the final verdict"
+                                      : "Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                  }
                                   className="border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200"
                                 >
-                                  MANUAL REVIEW
+                                  {p.judgingMode === "manual" ? "MANUAL ONLY" : "MANUAL REVIEW"}
                                 </span>
                               )}
                               {bStatus && (
@@ -2680,12 +2692,16 @@ export function ContestHubClient({
                                     ✕ ATTEMPTED
                                   </span>
                                 )}
-                                {p.judgingMode === "auto_manual" && (
+                                {(p.judgingMode === "auto_manual" || p.judgingMode === "manual") && (
                                   <span
-                                    title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                    title={
+                                      p.judgingMode === "manual"
+                                        ? "Manual Only: judges review submissions directly and publish the final verdict"
+                                        : "Manual Judge Review: judges inspect submissions and publish the final verdict"
+                                    }
                                     className="border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200"
                                   >
-                                    MANUAL REVIEW
+                                    {p.judgingMode === "manual" ? "MANUAL ONLY" : "MANUAL REVIEW"}
                                   </span>
                                 )}
                               </div>
@@ -2942,12 +2958,16 @@ export function ContestHubClient({
                       <span className="truncate">
                         <strong>Problem {activeProb.letter}:</strong> {activeProb.title}
                       </span>
-                      {activeProb.judgingMode === "auto_manual" && (
+                      {(activeProb.judgingMode === "auto_manual" || activeProb.judgingMode === "manual") && (
                         <span
-                          title="Manual Judge Review: judges inspect submissions and publish the final verdict"
+                          title={
+                            activeProb.judgingMode === "manual"
+                              ? "Manual Only: judges review submissions directly and publish the final verdict"
+                              : "Manual Judge Review: judges inspect submissions and publish the final verdict"
+                          }
                           className="shrink-0 border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:text-amber-200"
                         >
-                          MANUAL REVIEW
+                          {activeProb.judgingMode === "manual" ? "MANUAL ONLY" : "MANUAL REVIEW"}
                         </span>
                       )}
                     </span>

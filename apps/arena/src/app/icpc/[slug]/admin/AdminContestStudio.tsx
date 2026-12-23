@@ -19,6 +19,7 @@ import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
+import { NativeEnginePanel, type NativeEngineSummaryData } from "./NativeEnginePanel";
 import {
   createDomjudgeContestAction,
   createWalkInTeamAction,
@@ -143,7 +144,7 @@ type StudioContest = {
   isEffectivelyFrozen?: boolean;
   idePolicy: "strict_ide" | "open_ide";
   ideRestrictions: IdeContestRestrictions;
-  judgingMode: "auto" | "auto_manual";
+  judgingMode: IcpcJudgingMode;
   blockPostAcSubmissions: boolean;
   showSubmissionDetails: boolean;
   contestModeSession: {
@@ -276,6 +277,7 @@ export function AdminContestStudio({
   codeArchivePolicy = DEFAULT_CODE_ARCHIVE_POLICY,
   codeArchiveStats = { teamsWithFiles: 0, totalWorkspaceFiles: 0, archivedSubmissions: 0 },
   standingsPolicy = DEFAULT_STANDINGS_POLICY,
+  nativeEngine = null,
   auditLog = [],
   canGlobalManage,
   canOpenDomjudge = false,
@@ -319,6 +321,7 @@ export function AdminContestStudio({
     archivedSubmissions: number;
   };
   standingsPolicy?: IcpcStandingsPolicy;
+  nativeEngine?: NativeEngineSummaryData | null;
   auditLog?: Array<{
     id: string;
     actorName: string;
@@ -3184,6 +3187,10 @@ export function AdminContestStudio({
               onOpenAuditLog={() => jumpToStudioSection("settings", "studio-audit-log")}
             />
 
+            {nativeEngine && (
+              <NativeEnginePanel slug={contest.slug} summary={nativeEngine} onNotify={notify} />
+            )}
+
             {/* Row 2: Live Announcements + Private Hall Projector */}
             <div className="grid gap-6 xl:grid-cols-2">
               <section className="border-2 border-line bg-panel p-6 space-y-4">
@@ -4188,7 +4195,6 @@ export function AdminContestStudio({
             {problems.map((p) => {
               const isOpen = editingProblemId === p.id;
               const effectiveMode = resolveProblemJudgingMode(contest.judgingMode, p.judgingMode);
-              const isManual = effectiveMode === "auto_manual";
               const probJudgingBusy = pendingJudgingKey === p.id || pendingJudgingKey === "all";
               const judgingDisabled = pendingJudgingKey !== null;
               const solTotal = p.solutions.length;
@@ -4281,15 +4287,15 @@ export function AdminContestStudio({
                         <button
                           type="button"
                           disabled={judgingDisabled}
-                          aria-pressed={!isManual}
-                          title="Autojudge: DOMjudge verdict goes straight to contestants and scoreboard"
+                          aria-pressed={effectiveMode === "auto"}
+                          title="Autojudge: verdicts go straight to contestants and scoreboard"
                           onClick={() => {
-                            if (isManual) {
+                            if (effectiveMode !== "auto") {
                               runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "auto"));
                             }
                           }}
                           className={`min-h-8 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
-                            !isManual
+                            effectiveMode === "auto"
                               ? "cursor-default bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
                               : "text-ink/60 hover:bg-ink/10 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
                           }`}
@@ -4299,15 +4305,33 @@ export function AdminContestStudio({
                         <button
                           type="button"
                           disabled={judgingDisabled}
-                          aria-pressed={isManual}
-                          title="Manual Review: DOMjudge runs autotests, then judges publish the final verdict"
+                          aria-pressed={effectiveMode === "auto_manual"}
+                          title="Hybrid Review: autotests run, then judges publish the final verdict"
                           onClick={() => {
-                            if (!isManual) {
+                            if (effectiveMode !== "auto_manual") {
                               runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "auto_manual"));
                             }
                           }}
                           className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
-                            isManual
+                            effectiveMode === "auto_manual"
+                              ? "cursor-default bg-amber-500/25 text-amber-950 dark:text-amber-200"
+                              : "text-ink/60 hover:bg-ink/10 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                          }`}
+                        >
+                          HYBRID
+                        </button>
+                        <button
+                          type="button"
+                          disabled={judgingDisabled}
+                          aria-pressed={effectiveMode === "manual"}
+                          title="Manual Only: judges grade submissions directly without autotests"
+                          onClick={() => {
+                            if (effectiveMode !== "manual") {
+                              runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "manual"));
+                            }
+                          }}
+                          className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
+                            effectiveMode === "manual"
                               ? "cursor-default bg-amber-500/25 text-amber-950 dark:text-amber-200"
                               : "text-ink/60 hover:bg-ink/10 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
                           }`}
@@ -6972,8 +6996,11 @@ export function AdminContestStudio({
                       <div className="flex flex-wrap gap-2">
                         {problems.map((p) => {
                           const eff = resolveProblemJudgingMode(contest.judgingMode, p.judgingMode);
-                          const isManual = eff === "auto_manual";
-                          const next: IcpcJudgingMode = isManual ? "auto" : "auto_manual";
+                          const isManual = eff === "auto_manual" || eff === "manual";
+                          const next: IcpcJudgingMode =
+                            eff === "auto" ? "auto_manual" : eff === "auto_manual" ? "manual" : "auto";
+                          const modeLabel = eff === "manual" ? "MANUAL ONLY" : eff === "auto_manual" ? "HYBRID" : "AUTO";
+                          const nextLabel = next === "manual" ? "Manual Only" : next === "auto_manual" ? "Hybrid Review" : "Autojudge";
                           const pillBusy = pendingJudgingKey === p.id || bulkBusy;
                           return (
                             <button
@@ -6982,7 +7009,7 @@ export function AdminContestStudio({
                               disabled={judgingDisabled}
                               aria-pressed={isManual}
                               aria-busy={pillBusy}
-                              title={`Problem ${p.letter}: ${p.title} — click to switch to ${isManual ? "Autojudge" : "Manual Review"}`}
+                              title={`Problem ${p.letter}: ${p.title} (${modeLabel}) — click to switch to ${nextLabel}`}
                               onClick={() => runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, next))}
                               className={`inline-flex min-h-8 items-center gap-1.5 border px-2.5 py-1 font-mono text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber disabled:cursor-not-allowed disabled:opacity-50 ${
                                 isManual
@@ -6996,7 +7023,7 @@ export function AdminContestStudio({
                               />
                               <span>{p.letter}</span>
                               <span className="text-[10px] opacity-80">
-                                {pillBusy ? "…" : isManual ? "MANUAL" : "AUTO"}
+                                {pillBusy ? "…" : modeLabel}
                               </span>
                             </button>
                           );

@@ -1,9 +1,12 @@
 import "server-only";
+import { readFile, stat } from "node:fs/promises";
 import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcProblemSolutions } from "@/db";
+import { MAX_CAS_INGEST_ZIP_BYTES } from "@/lib/cas";
 import { saveProblemPackageFiles } from "@/lib/icpc";
 import { DomjudgeApiError, getDomjudgeClient } from "@/lib/icpc-client";
+import { ingestProblemZipRevision } from "@/lib/icpc-native-judge";
 import {
   parsePolygonContestOrProblemZip,
   patchCdpZip,
@@ -245,6 +248,17 @@ export async function persistIcpcProblem(opts: {
     })
     .where(eq(icpcProblems.id, problemId));
 
+  await ingestProblemZipRevision({
+    contestId,
+    problemId,
+    zipBytes: normalizedCdpZip,
+    timeLimitMs: parsed.timeLimitMs,
+    memoryLimitMb: parsed.memoryLimitMb,
+    userId,
+  }).catch((err) => {
+    console.warn("[icpc] CAS Merkle ingest skipped for problem", problemId, err);
+  });
+
   return { problemId, updated: Boolean(existing) };
 }
 
@@ -312,6 +326,31 @@ export async function persistIcpcProblemFromFile(opts: {
       ...(saved.statementPath ? { statementPath: saved.statementPath } : {}),
     })
     .where(eq(icpcProblems.id, problemId));
+
+  if (saved.packagePath) {
+    await stat(saved.packagePath)
+      .then(async (st) => {
+        if (st.size > MAX_CAS_INGEST_ZIP_BYTES) {
+          console.warn(
+            `[icpc] Skipping in-memory CAS ingest for oversized package (${st.size} bytes) on problem`,
+            problemId,
+          );
+          return;
+        }
+        const zipBytes = await readFile(saved.packagePath!);
+        await ingestProblemZipRevision({
+          contestId,
+          problemId,
+          zipBytes,
+          timeLimitMs: parsed.timeLimitMs,
+          memoryLimitMb: parsed.memoryLimitMb,
+          userId,
+        });
+      })
+      .catch((err) => {
+        console.warn("[icpc] CAS Merkle ingest skipped for problem", problemId, err);
+      });
+  }
 
   return { problemId, updated: Boolean(existing) };
 }

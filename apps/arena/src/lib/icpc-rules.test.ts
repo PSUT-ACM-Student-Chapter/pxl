@@ -676,6 +676,7 @@ describe("per-problem judging mode resolution & summary", () => {
     assert.deepEqual(summarizeContestJudgingModes("auto", []), {
       autoCount: 0,
       manualCount: 0,
+      pureManualCount: 0,
       hasAuto: true,
       hasManual: false,
       isMixed: false,
@@ -685,6 +686,7 @@ describe("per-problem judging mode resolution & summary", () => {
     assert.deepEqual(summarizeContestJudgingModes("auto_manual", []), {
       autoCount: 0,
       manualCount: 0,
+      pureManualCount: 0,
       hasAuto: false,
       hasManual: true,
       isMixed: false,
@@ -700,6 +702,7 @@ describe("per-problem judging mode resolution & summary", () => {
       {
         autoCount: 2,
         manualCount: 1,
+        pureManualCount: 0,
         hasAuto: true,
         hasManual: true,
         isMixed: true,
@@ -712,6 +715,7 @@ describe("per-problem judging mode resolution & summary", () => {
       {
         autoCount: 0,
         manualCount: 1,
+        pureManualCount: 0,
         hasAuto: false,
         hasManual: true,
         isMixed: false,
@@ -721,17 +725,26 @@ describe("per-problem judging mode resolution & summary", () => {
     );
     assert.equal(hasAnyManualJudgingProblem("auto", []), false);
     assert.equal(hasAnyManualJudgingProblem("auto_manual", []), true);
+    assert.equal(hasAnyManualJudgingProblem("manual", []), true);
     assert.equal(hasAnyManualJudgingProblem("auto", [{ judgingMode: null }, { judgingMode: "auto" }]), false);
     assert.equal(hasAnyManualJudgingProblem("auto", [{ judgingMode: null }, { judgingMode: "auto_manual" }]), true);
+    assert.equal(hasAnyManualJudgingProblem("auto", [{ judgingMode: null }, { judgingMode: "manual" }]), true);
     assert.equal(hasAnyManualJudgingProblem("auto_manual", [{ judgingMode: "auto" }]), false);
   });
 
-  it("resolves mixed-mode verdicts independently per problem", () => {
+  it("resolves mixed-mode verdicts independently per problem and preserves manual_locked after switching to auto", () => {
     const autoProbMode = resolveProblemJudgingMode("auto", null);
-    const manualProbMode = resolveProblemJudgingMode("auto", "auto_manual");
+    const hybridProbMode = resolveProblemJudgingMode("auto", "auto_manual");
+    const pureManualProbMode = resolveProblemJudgingMode("auto", "manual");
     assert.equal(resolveEffectiveVerdict(autoProbMode, "AC", null), "AC");
-    assert.equal(resolveEffectiveVerdict(manualProbMode, "AC", null), "AWAITING_REVIEW");
-    assert.equal(resolveEffectiveVerdict(manualProbMode, "AC", "WA"), "WA");
+    assert.equal(resolveEffectiveVerdict(hybridProbMode, "AC", null), "AWAITING_REVIEW");
+    assert.equal(resolveEffectiveVerdict(hybridProbMode, "AC", "WA"), "WA");
+    assert.equal(resolveEffectiveVerdict(pureManualProbMode, null, null), "AWAITING_REVIEW");
+    assert.equal(resolveEffectiveVerdict(pureManualProbMode, null, "AC"), "AC");
+    // Live switch back to `auto` keeps finalized human decisions locked, while releasing unlocked auto verdicts:
+    assert.equal(resolveEffectiveVerdict("auto", "WA", "AC", "manual_locked"), "AC");
+    assert.equal(resolveEffectiveVerdict("auto", "AC", null, "auto"), "AC");
   });
 });
+
 
