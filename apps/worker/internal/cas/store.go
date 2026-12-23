@@ -149,6 +149,17 @@ func (s *Store) Get(hash string) ([]byte, error) {
 	return data, nil
 }
 
+// Touch refreshes an existing CAS object's mtime for LRU tracking without reading its bytes
+// (used for stdin `.in` blobs passed by file path directly to the sandbox).
+func (s *Store) Touch(hash string) {
+	p, err := s.ObjectPath(hash)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	_ = os.Chtimes(p, now, now)
+}
+
 // Put writes bytes atomically into tmp/, verifies SHA-256, chmods 0444, and renames into objects/.
 func (s *Store) Put(data []byte, expectedHash string) (string, error) {
 	if int64(len(data)) > MaxObjectBytes {
@@ -287,13 +298,20 @@ type cachedFile struct {
 	mtime time.Time
 }
 
-// PruneLRU evicts oldest CAS objects, oldest compile-cache entries (>25% quota),
-// and orphaned tmp/ staging files older than 1 hour.
+// PruneLRU evicts oldest CAS objects, oldest compile-cache entries, and orphaned tmp/ staging
+// files older than 1 hour. Entries touched within the last 10 minutes are never evicted so
+// active in-flight jobs (max 180s hard cap) never experience use-after-delete races.
 func (s *Store) PruneLRU() (int, error) {
+	return s.pruneLRUWithAge(10 * time.Minute)
+}
+
+func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 	removed := 0
+	now := time.Now()
+	evictCutoff := now.Add(-minEvictAge)
 
 	// 1. Prune orphaned tmp files/dirs older than 1 hour.
-	staleCutoff := time.Now().Add(-1 * time.Hour)
+	staleCutoff := now.Add(-1 * time.Hour)
 	if entries, err := os.ReadDir(s.tmpDir); err == nil {
 		for _, ent := range entries {
 			info, err := ent.Info()
@@ -308,7 +326,7 @@ func (s *Store) PruneLRU() (int, error) {
 		}
 	}
 
-	// 2. Prune objects/sha256 above maxBytes.
+	// 2. Prune objects/sha256 above maxBytes (never evicting recently used blobs).
 	var files []cachedFile
 	var total int64
 
@@ -336,6 +354,13 @@ func (s *Store) PruneLRU() (int, error) {
 			if total <= target {
 				break
 			}
+			if f.mtime.After(evictCutoff) {
+				continue
+			}
+			// Re-stat right before unlink to prevent evicting an object touched during WalkDir.
+			if freshInfo, sErr := os.Stat(f.path); sErr != nil || freshInfo.ModTime().After(evictCutoff) {
+				continue
+			}
 			_ = os.Chmod(f.path, 0o600)
 			if err := os.Remove(f.path); err == nil {
 				total -= f.size
@@ -344,10 +369,13 @@ func (s *Store) PruneLRU() (int, error) {
 		}
 	}
 
-	// 3. Prune compile-cache directories above 25% of maxBytes.
+	// 3. Prune compile-cache directories above 25% of maxBytes (capped cleanly for small quotas).
 	compileBudget := s.maxBytes / 4
-	if compileBudget < 64*1024*1024 {
+	if s.maxBytes >= 256*1024*1024 && compileBudget < 64*1024*1024 {
 		compileBudget = 64 * 1024 * 1024
+	}
+	if compileBudget < 1024 {
+		compileBudget = 1024
 	}
 	var cacheDirs []cachedFile
 	var compileTotal int64
@@ -368,6 +396,9 @@ func (s *Store) PruneLRU() (int, error) {
 				dirPath := filepath.Join(bucketPath, k.Name())
 				var dirSize int64
 				var latest time.Time
+				if info, iErr := k.Info(); iErr == nil {
+					latest = info.ModTime()
+				}
 				_ = filepath.WalkDir(dirPath, func(_ string, d os.DirEntry, wErr error) error {
 					if wErr != nil || d.IsDir() {
 						return nil
@@ -394,7 +425,19 @@ func (s *Store) PruneLRU() (int, error) {
 			if compileTotal <= target {
 				break
 			}
-			if err := os.RemoveAll(d.path); err == nil {
+			if d.mtime.After(evictCutoff) {
+				continue
+			}
+			// Re-stat right before rename so a concurrent readCachedArtifact hit is never evicted.
+			if freshDir, sErr := os.Stat(d.path); sErr != nil || freshDir.ModTime().After(evictCutoff) {
+				continue
+			}
+			// Atomic rename into tmp/ before RemoveAll so concurrent readers never see half-deleted artifacts.
+			var rnd [6]byte
+			_, _ = rand.Read(rnd[:])
+			evictPath := filepath.Join(s.tmpDir, fmt.Sprintf("evict-%s", hex.EncodeToString(rnd[:])))
+			if err := os.Rename(d.path, evictPath); err == nil {
+				_ = os.RemoveAll(evictPath)
 				compileTotal -= d.size
 				removed++
 			}

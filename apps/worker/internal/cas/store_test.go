@@ -5,7 +5,10 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStorePutGetAndBatchUnpack(t *testing.T) {
@@ -106,4 +109,61 @@ func TestEncodeHaveBitset(t *testing.T) {
 		t.Fatalf("expected allPresent=true and [0x07], got all=%v bits=%x", allNow, bitsAll)
 	}
 }
+
+func TestPruneLRUEvictsOldestCompileCacheAndObjects(t *testing.T) {
+	dir := t.TempDir()
+	// 4096B total cap -> 1024B compile-cache budget
+	store, err := Open(dir, 4096)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	oldTime := time.Now().Add(-30 * time.Minute)
+	veryOldTmp := time.Now().Add(-2 * time.Hour)
+
+	// 1. Seed two CAS objects: backdate hOld >10m ago, keep hNew fresh (must never be evicted).
+	hOld, _ := store.Put(bytes.Repeat([]byte("a"), 2800), "")
+	hNew, _ := store.Put(bytes.Repeat([]byte("b"), 2800), "")
+	oldObjPath, _ := store.ObjectPath(hOld)
+	_ = os.Chtimes(oldObjPath, oldTime, oldTime)
+
+	// 2. Seed two compile-cache entries exceeding 1024B budget: backdate kOld >10m, keep kHot fresh.
+	kOld := SHA256Hex([]byte("old-binary"))
+	kHot := SHA256Hex([]byte("hot-binary"))
+	dOld, _ := store.CompileCacheDir(kOld)
+	dHot, _ := store.CompileCacheDir(kHot)
+	_ = os.MkdirAll(dOld, 0o700)
+	_ = os.MkdirAll(dHot, 0o700)
+	oldBin := filepath.Join(dOld, "main")
+	hotBin := filepath.Join(dHot, "main")
+	_ = os.WriteFile(oldBin, bytes.Repeat([]byte("x"), 900), 0o600)
+	_ = os.WriteFile(hotBin, bytes.Repeat([]byte("y"), 900), 0o600)
+	_ = os.Chtimes(oldBin, oldTime, oldTime)
+	_ = os.Chtimes(dOld, oldTime, oldTime)
+
+	// 3. Seed an orphaned stale tmp file (>1h old).
+	staleTmp := filepath.Join(store.TmpDir(), "orphan.tmp")
+	_ = os.WriteFile(staleTmp, []byte("tmp"), 0o600)
+	_ = os.Chtimes(staleTmp, veryOldTmp, veryOldTmp)
+
+	removed, err := store.PruneLRU()
+	if err != nil {
+		t.Fatalf("PruneLRU failed: %v", err)
+	}
+	if removed < 3 {
+		t.Fatalf("expected >=3 removals (old object, old compile-cache, stale tmp), got %d", removed)
+	}
+	if store.Has(hOld) || !store.Has(hNew) {
+		t.Fatalf("unexpected CAS object retention: hasOld=%v hasNew=%v", store.Has(hOld), store.Has(hNew))
+	}
+	if _, err := os.Stat(dOld); !os.IsNotExist(err) {
+		t.Fatalf("expected old compile-cache dir to be evicted")
+	}
+	if _, err := os.Stat(hotBin); err != nil {
+		t.Fatalf("expected hot compile-cache entry to survive grace window: %v", err)
+	}
+	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected stale tmp file to be cleaned")
+	}
+}
+
 

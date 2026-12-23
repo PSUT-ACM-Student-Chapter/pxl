@@ -14,6 +14,7 @@ import {
   icpcTeams,
   judgeJobs,
   judgeWorkers,
+  kv,
 } from "@/db";
 import { canonicalJson, getLocalCasStore, MAX_CAS_INGEST_ZIP_BYTES, sha256Hex } from "./cas";
 import { bumpCasRevisionGen } from "./cas-auth";
@@ -21,6 +22,7 @@ import { invalidateBalloonQueueCache } from "./icpc-balloons";
 import { formatHlc, hlcTick, newUlid, parseHlc, type HlcTimestamp } from "./icpc-cluster-clock";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
+import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
 import {
   type ContestSnapshotRoot,
   ingestCdpZipToCas,
@@ -1591,7 +1593,7 @@ export async function createNativeClarification(params: {
 export async function getContestNativeEngineSummary(contestId: string) {
   const onlineCutoff = new Date(Date.now() - 45_000);
 
-  const [contestRow, problems, workerAgg, pendingJobsRow, nativeSubCountRow] = await Promise.all([
+  const [contestRow, problems, workerAgg, pendingJobsRow, nativeSubCountRow, canonicalKvRow] = await Promise.all([
     db
       .select({
         judgeBackend: icpcContests.judgeBackend,
@@ -1634,8 +1636,15 @@ export async function getContestNativeEngineSummary(contestId: string) {
       .from(icpcSubmissions)
       .where(eq(icpcSubmissions.contestId, contestId))
       .then((r) => r[0]?.count ?? 0),
+    db
+      .select({ value: kv.value })
+      .from(kv)
+      .where(eq(kv.key, canonicalOrderKvKey(contestId)))
+      .limit(1)
+      .then((r) => r[0] ?? null),
   ]);
 
+  const canonicalSet = parseCanonicalOrderIds(canonicalKvRow?.value);
   const indexedProblems = problems.filter((p) => Boolean(p.manifestSha256)).length;
 
   return {
@@ -1654,6 +1663,7 @@ export async function getContestNativeEngineSummary(contestId: string) {
       letter: p.letter,
       title: p.title,
       judgingMode: p.judgingMode as IcpcJudgingMode | null,
+      canonicalCaseOrder: canonicalSet.has(p.id),
       manifestSha256: p.manifestSha256,
       judgeSpecHash: p.judgeSpecHash,
       hasPackage: Boolean(p.packagePath),

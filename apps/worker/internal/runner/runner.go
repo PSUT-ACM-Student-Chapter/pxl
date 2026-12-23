@@ -267,21 +267,76 @@ func (r *Runner) runSubmissionJob(
 		return baseReq
 	}
 
-	ordered := r.orderCasesForFailFast(manifest.ProblemID, cases)
+	canonicalOrder := boolField(job.Payload, "canonicalCaseOrder")
+	ordered := r.orderCasesForFailFast(manifest.ProblemID, cases, canonicalOrder)
 	stageVal.Store("running")
 
-	// Adaptive intra-submission fan-out when queue depth is 0 and worker has spare slots.
+	// Split samples (always run sequentially first for deterministic sanity) from secret cases.
+	sampleEnd := 0
+	for sampleEnd < len(ordered) && strings.EqualFold(ordered[sampleEnd].Group, "sample") {
+		sampleEnd++
+	}
+	samples := ordered[:sampleEnd]
+	secrets := ordered[sampleEnd:]
+
+	var allRuns []client.RunCaseResult
+	maxCpu := 0
+	maxMem := 0
+
+	if len(samples) > 0 {
+		sRuns, sVerdict, sCpu, sMem, sErr := r.executeCases(
+			ctx,
+			manifest.ProblemID,
+			checkerKind,
+			art,
+			samples,
+			timeLimitMs,
+			memLimitMb,
+			1,
+			progressIdx,
+		)
+		if sErr != nil {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = sErr.Error()
+			return baseReq
+		}
+		allRuns = append(allRuns, sRuns...)
+		if sCpu > maxCpu {
+			maxCpu = sCpu
+		}
+		if sMem > maxMem {
+			maxMem = sMem
+		}
+		if sVerdict != "AC" {
+			baseReq.Verdict = sVerdict
+			baseReq.RawCPUMs = maxCpu
+			baseReq.MaxMemoryKb = maxMem
+			baseReq.Runs = allRuns
+			return baseReq
+		}
+	}
+
+	if len(secrets) == 0 {
+		baseReq.Verdict = "AC"
+		baseReq.RawCPUMs = maxCpu
+		baseReq.MaxMemoryKb = maxMem
+		baseReq.Runs = allRuns
+		return baseReq
+	}
+
+	// Adaptive intra-submission fan-out on secret cases only when queue depth is 0, not canonical-order,
+	// and never on `reference` pool tie-breakers (so canonical timings stay noise-free).
 	fanOut := 1
-	if job.QueuedDepth == 0 && r.slots >= 2 && len(ordered) >= 4 {
+	if !canonicalOrder && job.RequiredPool != "reference" && job.QueuedDepth == 0 && r.slots >= 2 && len(secrets) >= 4 {
 		fanOut = 2
 	}
 
-	runs, finalVerdict, maxCpu, maxMem, runErr := r.executeCases(
+	runs, finalVerdict, secCpu, secMem, runErr := r.executeCases(
 		ctx,
 		manifest.ProblemID,
 		checkerKind,
 		art,
-		ordered,
+		secrets,
 		timeLimitMs,
 		memLimitMb,
 		fanOut,
@@ -292,11 +347,18 @@ func (r *Runner) runSubmissionJob(
 		baseReq.InternalError = runErr.Error()
 		return baseReq
 	}
+	allRuns = append(allRuns, runs...)
+	if secCpu > maxCpu {
+		maxCpu = secCpu
+	}
+	if secMem > maxMem {
+		maxMem = secMem
+	}
 
 	baseReq.Verdict = finalVerdict
 	baseReq.RawCPUMs = maxCpu
 	baseReq.MaxMemoryKb = maxMem
-	baseReq.Runs = runs
+	baseReq.Runs = allRuns
 	return baseReq
 }
 
@@ -315,7 +377,7 @@ func (r *Runner) executeCases(
 		var runs []client.RunCaseResult
 		maxCpu := 0
 		maxMem := 0
-		for i, tc := range ordered {
+		for _, tc := range ordered {
 			if runCtx.Err() != nil {
 				return runs, "JUDGE_ERROR", maxCpu, maxMem, runCtx.Err()
 			}
@@ -324,15 +386,15 @@ func (r *Runner) executeCases(
 				return runs, "JUDGE_ERROR", maxCpu, maxMem, err
 			}
 			runs = append(runs, cRes)
-			progressIdx.Store(int32(i + 1))
+			progressIdx.Add(1)
 			if cRes.CPUMs > maxCpu {
 				maxCpu = cRes.CPUMs
 			}
 			if cRes.MemoryKb > maxMem {
 				maxMem = cRes.MemoryKb
 			}
+			r.killTracker.RecordOutcome(problemID, tc.Name, cRes.Verdict != "AC", cRes.CPUMs)
 			if cRes.Verdict != "AC" {
-				r.killTracker.RecordKill(problemID, tc.Name)
 				return runs, cRes.Verdict, maxCpu, maxMem, nil
 			}
 		}
@@ -379,8 +441,8 @@ func (r *Runner) executeCases(
 				results[idx] = &cRes
 				mu.Unlock()
 				progressIdx.Add(1)
+				r.killTracker.RecordOutcome(problemID, tc.Name, cRes.Verdict != "AC", cRes.CPUMs)
 				if cRes.Verdict != "AC" {
-					r.killTracker.RecordKill(problemID, tc.Name)
 					failFastTriggered.Store(true)
 					cancel()
 					return
@@ -390,8 +452,13 @@ func (r *Runner) executeCases(
 	}
 	wg.Wait()
 
-	if firstErr != nil && !failFastTriggered.Load() {
+	// Never swallow a genuine infrastructure error even if a sibling goroutine concurrently triggered fail-fast.
+	if firstErr != nil {
 		return nil, "JUDGE_ERROR", 0, 0, firstErr
+	}
+	// Never return a partial/false AC when the parent job context was canceled or hit hard deadline.
+	if ctx.Err() != nil && !failFastTriggered.Load() {
+		return nil, "JUDGE_ERROR", 0, 0, ctx.Err()
 	}
 
 	var runs []client.RunCaseResult
@@ -413,8 +480,8 @@ func (r *Runner) executeCases(
 			finalVerdict = item.Verdict
 		}
 	}
-	if finalVerdict == "AC" && firstErr != nil {
-		return nil, "JUDGE_ERROR", 0, 0, firstErr
+	if finalVerdict == "AC" && len(runs) != len(ordered) {
+		return nil, "JUDGE_ERROR", 0, 0, errors.New("incomplete parallel testcase execution")
 	}
 	return runs, finalVerdict, maxCpu, maxMem, nil
 }
@@ -430,6 +497,7 @@ func (r *Runner) runOneCase(
 	if err != nil {
 		return client.RunCaseResult{}, err
 	}
+	r.casStore.Touch(tc.InHash)
 	ansBytes, err := r.casStore.Get(tc.AnsHash)
 	if err != nil {
 		return client.RunCaseResult{}, err
@@ -730,7 +798,7 @@ func (r *Runner) fetchMissing(ctx context.Context, contestID string, hashes []st
 	return nil
 }
 
-func (r *Runner) orderCasesForFailFast(problemID string, cases []flattenedCase) []flattenedCase {
+func (r *Runner) orderCasesForFailFast(problemID string, cases []flattenedCase, canonicalOnly bool) []flattenedCase {
 	var samples []flattenedCase
 	var secrets []flattenedCase
 	for _, tc := range cases {
@@ -740,16 +808,36 @@ func (r *Runner) orderCasesForFailFast(problemID string, cases []flattenedCase) 
 			secrets = append(secrets, tc)
 		}
 	}
-	sort.SliceStable(samples, func(i, j int) bool { return samples[i].Ordinal < samples[j].Ordinal })
-	sort.SliceStable(secrets, func(i, j int) bool {
-		si := r.killTracker.Score(problemID, secrets[i].Name)
-		sj := r.killTracker.Score(problemID, secrets[j].Name)
-		if si != sj {
-			return si > sj
+	sort.SliceStable(samples, func(i, j int) bool {
+		if samples[i].Ordinal != samples[j].Ordinal {
+			return samples[i].Ordinal < samples[j].Ordinal
 		}
-		return secrets[i].Ordinal < secrets[j].Ordinal
+		return samples[i].Name < samples[j].Name
 	})
-	return append(samples, secrets...)
+	if canonicalOnly {
+		sort.SliceStable(secrets, func(i, j int) bool {
+			if secrets[i].Ordinal != secrets[j].Ordinal {
+				return secrets[i].Ordinal < secrets[j].Ordinal
+			}
+			return secrets[i].Name < secrets[j].Name
+		})
+		return append(samples, secrets...)
+	}
+
+	items := make([]checker.OrderItem, len(secrets))
+	for i, tc := range secrets {
+		items[i] = checker.OrderItem{
+			Index:   i,
+			Ordinal: tc.Ordinal,
+			Name:    tc.Name,
+		}
+	}
+	orderedIdx := r.killTracker.OrderIndicesBySmithRule(problemID, items)
+	orderedSecrets := make([]flattenedCase, len(orderedIdx))
+	for i, origIdx := range orderedIdx {
+		orderedSecrets[i] = secrets[origIdx]
+	}
+	return append(samples, orderedSecrets...)
 }
 
 func strField(m map[string]any, key string) string {
@@ -757,6 +845,13 @@ func strField(m map[string]any, key string) string {
 		return v
 	}
 	return ""
+}
+
+func boolField(m map[string]any, key string) bool {
+	if v, ok := m[key].(bool); ok {
+		return v
+	}
+	return false
 }
 
 func intField(m map[string]any, key string, fallback int) int {

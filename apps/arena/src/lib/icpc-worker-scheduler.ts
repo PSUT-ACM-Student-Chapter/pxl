@@ -13,6 +13,7 @@ import {
   icpcTestcasePreviews,
   judgeJobs,
   judgeWorkers,
+  kv,
   type NativeJudgementRunSummary,
 } from "@/db";
 import type { CasPrincipal } from "./cas-auth";
@@ -20,6 +21,7 @@ import { invalidateBalloonQueueCache } from "./icpc-balloons";
 import { hashNodeToken, newUlid } from "./icpc-cluster-clock";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
+import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
 import {
   appendClusterEvent,
   awardNativeBalloonIfEligible,
@@ -119,8 +121,102 @@ const ideTokenBucket = (g.__pxlIdeTokenBucket ??= new HierarchicalTokenBucket(10
 const workerLastSeenWrite = (g.__pxlWorkerLastSeenWrite ??= new Map<string, number>());
 const leaseWheel = (g.__pxlLeaseWheel ??= new HashedTimingWheel<{ jobId: string; epoch: number }>(64, 1_000));
 const poolOnlineCountCache = getGlobalTtlCache<number>("icpc:worker-pool-online-count", 128);
+const freeOnlineWorkersCache = getGlobalTtlCache<
+  Array<{ id: string; pool: WorkerPool; scopedContestId: string | null }>
+>("icpc:free-online-workers-v2", 4);
+const canonicalOrderCache = getGlobalTtlCache<Set<string>>("icpc:canonical-case-order", 64);
+
+const FREE_WORKERS_CACHE_TTL_MS = 3_000;
+const CANONICAL_ORDER_CACHE_TTL_MS = 15_000;
 
 export { notifyWorkersOfNewJob };
+
+/**
+ * Load the set of problem IDs in `contestId` that require strict canonical testcase order
+ * (bypassing Smith's Rule killer-test reordering). Cached 15s and invalidated immediately on write.
+ */
+async function getCanonicalOrderProblemIds(contestId: string): Promise<Set<string>> {
+  return canonicalOrderCache.getOrLoad(contestId, CANONICAL_ORDER_CACHE_TTL_MS, async () => {
+    const [row] = await db
+      .select({ value: kv.value })
+      .from(kv)
+      .where(eq(kv.key, canonicalOrderKvKey(contestId)))
+      .limit(1);
+    return parseCanonicalOrderIds(row?.value);
+  });
+}
+
+/** Toggle strict canonical testcase execution order for a single problem in `contestId` (race-free). */
+export async function setProblemCanonicalCaseOrder(
+  contestId: string,
+  problemId: string,
+  canonicalOnly: boolean,
+): Promise<boolean> {
+  const key = canonicalOrderKvKey(contestId);
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    // Seed empty row first so `SELECT ... FOR UPDATE` always locks a real row even on first write.
+    await tx
+      .insert(kv)
+      .values({ key, value: "[]", updatedAt: now })
+      .onConflictDoNothing({ target: kv.key });
+    const [existing] = await tx
+      .select({ value: kv.value })
+      .from(kv)
+      .where(eq(kv.key, key))
+      .for("update")
+      .limit(1);
+    const next = parseCanonicalOrderIds(existing?.value);
+    if (canonicalOnly) {
+      next.add(problemId);
+    } else {
+      next.delete(problemId);
+    }
+    const serialized = JSON.stringify([...next].sort());
+    await tx
+      .update(kv)
+      .set({ value: serialized, updatedAt: now })
+      .where(eq(kv.key, key));
+  });
+  canonicalOrderCache.delete(contestId);
+  return canonicalOnly;
+}
+
+/**
+ * List all active online workers with spare slots across the fleet (single 3s TTL cache entry).
+ * Per-candidate HRW filtering by `(requiredPool, contestId)` ensures global and contest-scoped
+ * workers always agree on the exact same HRW ring and never demote `reference`-only jobs.
+ */
+async function listAllFreeOnlineWorkers(): Promise<
+  Array<{ id: string; pool: WorkerPool; scopedContestId: string | null }>
+> {
+  return freeOnlineWorkersCache.getOrLoad("all", FREE_WORKERS_CACHE_TTL_MS, async () => {
+    const freshCutoffIso = new Date(Date.now() - WORKER_OFFLINE_AFTER_MS).toISOString();
+    const rows = await db
+      .select({
+        id: judgeWorkers.id,
+        pool: judgeWorkers.pool,
+        scopedContestId: clusterNodes.scopedContestId,
+      })
+      .from(judgeWorkers)
+      .innerJoin(clusterNodes, eq(judgeWorkers.nodeId, clusterNodes.nodeId))
+      .where(
+        and(
+          eq(clusterNodes.role, "worker"),
+          eq(clusterNodes.status, "active"),
+          eq(judgeWorkers.status, "online"),
+          sql`${judgeWorkers.activeSlots} < ${judgeWorkers.slots}`,
+          sql`${judgeWorkers.lastSeenAt} >= ${freshCutoffIso}::timestamptz`,
+        ),
+      )
+      .limit(128);
+    return rows.map((r) => ({
+      id: r.id,
+      pool: r.pool,
+      scopedContestId: r.scopedContestId,
+    }));
+  });
+}
 
 function ensureLeaseWheelTicking(): void {
   if (g.__pxlLeaseWheelTimer) return;
@@ -892,6 +988,10 @@ export async function claimNextJudgeJob(
       ? eq(judgeJobs.contestId, principal.scopedContestId)
       : undefined;
 
+    // Pre-fetch global free-worker HRW ring BEFORE opening db.transaction so we never hold a pool
+    // connection + FOR UPDATE locks while awaiting a second connection from the same DB pool.
+    const freeOnlineWorkers = await listAllFreeOnlineWorkers().catch(() => []);
+
     const claimed = await db.transaction(async (tx) => {
       // Lock the worker row first to guarantee `active_slots < slots` under concurrent claims.
       const [lockedWorker] = await tx
@@ -942,20 +1042,22 @@ export async function claimNextJudgeJob(
 
       if (candidates.length === 0) return null;
 
-      // Compute per-team in-flight counts for WFQ fairness across teams in the candidate batch.
-      const teamIds = [...new Set(candidates.map((c) => c.teamId).filter((t): t is string => Boolean(t)))];
+      // Only compute per-team in-flight counts when choosing among >1 candidates.
       const teamInFlight = new Map<string, number>();
-      if (teamIds.length > 0) {
-        const runningByTeam = await tx
-          .select({
-            teamId: judgeJobs.teamId,
-            n: sql<number>`count(*)::int`,
-          })
-          .from(judgeJobs)
-          .where(and(eq(judgeJobs.status, "running"), inArray(judgeJobs.teamId, teamIds)))
-          .groupBy(judgeJobs.teamId);
-        for (const r of runningByTeam) {
-          if (r.teamId) teamInFlight.set(r.teamId, r.n);
+      if (candidates.length > 1) {
+        const teamIds = [...new Set(candidates.map((c) => c.teamId).filter((t): t is string => Boolean(t)))];
+        if (teamIds.length > 0) {
+          const runningByTeam = await tx
+            .select({
+              teamId: judgeJobs.teamId,
+              n: sql<number>`count(*)::int`,
+            })
+            .from(judgeJobs)
+            .where(and(eq(judgeJobs.status, "running"), inArray(judgeJobs.teamId, teamIds)))
+            .groupBy(judgeJobs.teamId);
+          for (const r of runningByTeam) {
+            if (r.teamId) teamInFlight.set(r.teamId, r.n);
+          }
         }
       }
 
@@ -968,9 +1070,16 @@ export async function claimNextJudgeJob(
             teamId: c.teamId,
             manifestSha256: typeof p?.manifestSha256 === "string" ? p.manifestSha256 : null,
             createdAtMs: c.createdAt.getTime(),
+            requiredPool: c.requiredPool,
+            contestId: c.contestId,
           };
         }),
-        { teamInFlightCounts: teamInFlight, warmManifests: warmSet },
+        {
+          teamInFlightCounts: teamInFlight,
+          warmManifests: warmSet,
+          claimingWorkerId: worker.id,
+          freeOnlineWorkers: candidates.length > 1 ? freeOnlineWorkers : undefined,
+        },
       );
 
       if (!best) return null;
@@ -1020,42 +1129,57 @@ export async function claimNextJudgeJob(
     const { chosen, nextEpoch, hardDeadlineAt, queuedDepth } = claimed;
     scheduleLeaseWatch(chosen.id, nextEpoch);
 
-    const payload = (chosen.payloadJson ?? {}) as Record<string, unknown>;
-    let sourceCode: string | undefined;
-    let manifestJson: Record<string, unknown> | null = null;
+    const payload: Record<string, unknown> = { ...((chosen.payloadJson ?? {}) as Record<string, unknown>) };
 
-    if (chosen.submissionId) {
-      const [sub] = await db
-        .select({ sourceCode: icpcSubmissions.sourceCode })
-        .from(icpcSubmissions)
-        .where(eq(icpcSubmissions.id, chosen.submissionId))
-        .limit(1);
-      sourceCode = sub?.sourceCode;
+    // Parallelize post-claim reads (canonical-order policy, submission source, problem manifest).
+    const [canonicalIds, subRow, revRow] = await Promise.all([
+      chosen.kind === "submission" && chosen.contestId && chosen.problemId
+        ? getCanonicalOrderProblemIds(chosen.contestId).catch(() => new Set<string>())
+        : Promise.resolve<Set<string>>(new Set()),
+      chosen.submissionId
+        ? db
+            .select({ sourceCode: icpcSubmissions.sourceCode })
+            .from(icpcSubmissions)
+            .where(eq(icpcSubmissions.id, chosen.submissionId))
+            .limit(1)
+            .then((r) => r[0] ?? null)
+        : Promise.resolve(null),
+      chosen.problemId && typeof payload.manifestSha256 === "string"
+        ? db
+            .select({
+              manifestJson: icpcProblemRevisions.manifestJson,
+              manifestSha256: icpcProblemRevisions.manifestSha256,
+            })
+            .from(icpcProblemRevisions)
+            .where(
+              and(
+                eq(icpcProblemRevisions.problemId, chosen.problemId),
+                eq(icpcProblemRevisions.manifestSha256, payload.manifestSha256),
+              ),
+            )
+            .limit(1)
+            .then((r) => r[0] ?? null)
+        : chosen.problemId
+          ? db
+              .select({
+                manifestJson: icpcProblemRevisions.manifestJson,
+                manifestSha256: icpcProblemRevisions.manifestSha256,
+              })
+              .from(icpcProblemRevisions)
+              .where(and(eq(icpcProblemRevisions.problemId, chosen.problemId), eq(icpcProblemRevisions.status, "published")))
+              .orderBy(desc(icpcProblemRevisions.revision))
+              .limit(1)
+              .then((r) => r[0] ?? null)
+          : Promise.resolve(null),
+    ]);
+
+    if (chosen.problemId && canonicalIds.has(chosen.problemId)) {
+      payload.canonicalCaseOrder = true;
     }
-
-    if (chosen.problemId && typeof payload.manifestSha256 === "string") {
-      const [rev] = await db
-        .select({ manifestJson: icpcProblemRevisions.manifestJson })
-        .from(icpcProblemRevisions)
-        .where(
-          and(
-            eq(icpcProblemRevisions.problemId, chosen.problemId),
-            eq(icpcProblemRevisions.manifestSha256, payload.manifestSha256),
-          ),
-        )
-        .limit(1);
-      manifestJson = (rev?.manifestJson as Record<string, unknown>) ?? null;
-    } else if (chosen.problemId) {
-      const [rev] = await db
-        .select({ manifestJson: icpcProblemRevisions.manifestJson, manifestSha256: icpcProblemRevisions.manifestSha256 })
-        .from(icpcProblemRevisions)
-        .where(and(eq(icpcProblemRevisions.problemId, chosen.problemId), eq(icpcProblemRevisions.status, "published")))
-        .orderBy(desc(icpcProblemRevisions.revision))
-        .limit(1);
-      if (rev) {
-        manifestJson = rev.manifestJson as Record<string, unknown>;
-        payload.manifestSha256 = rev.manifestSha256;
-      }
+    const sourceCode: string | undefined = subRow?.sourceCode;
+    const manifestJson: Record<string, unknown> | null = (revRow?.manifestJson as Record<string, unknown>) ?? null;
+    if (revRow?.manifestSha256 && typeof payload.manifestSha256 !== "string") {
+      payload.manifestSha256 = revRow.manifestSha256;
     }
 
     return {
