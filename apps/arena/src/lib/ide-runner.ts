@@ -220,6 +220,20 @@ export async function runCode(
 
   if (!base) return { ok: false, error: "The IDE runner isn't configured yet (no workers online and IDE_RUNNER_URL is unset)." };
 
+  if (opts?.actorKey) {
+    const { consumeIdeRateLimit } = await import("./icpc-worker-scheduler");
+    const gate = consumeIdeRateLimit({
+      actorKey: opts.actorKey,
+      tier: opts.tier ?? "public_ide",
+    });
+    if (!gate.allowed) {
+      return {
+        ok: false,
+        error: gate.reason ?? "Runner is temporarily busy. Please try again in a few seconds.",
+      };
+    }
+  }
+
   const first = await executeOne(base, language, code, inputs[0]);
   if (first.kind === "error") return { ok: false, error: first.message };
   if (first.kind === "compile-error") {

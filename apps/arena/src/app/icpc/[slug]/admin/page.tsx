@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getContestNativeEngineSummary } from "@/lib/icpc-native-judge";
+import { listContestTestcasePreviews, loadShadowVerdictDiffSummary } from "@/lib/icpc-testcase-preview";
 import { listContestWorkers } from "@/lib/icpc-worker-scheduler";
 import { and, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { db, icpcContests, icpcStaff, pushSubscriptions, userRoles } from "@/db";
@@ -113,6 +114,8 @@ export default async function IcpcAdminStudioPage({
     roleCountsRows,
     nativeEngine,
     workerFleet,
+    testcasePreviews,
+    shadowDiff,
     codeArchiveStats,
   ] =
     await Promise.all([
@@ -170,6 +173,18 @@ export default async function IcpcAdminStudioPage({
         : Promise.resolve([]),
       getContestNativeEngineSummary(contest.id).catch(() => null),
       listContestWorkers(contest.id).catch(() => null),
+      listContestTestcasePreviews(contest.id).catch(() => []),
+      contest.judgeBackend === "shadow"
+        ? loadShadowVerdictDiffSummary(contest.id, contest.domjudgeContestId).catch(() => null)
+        : Promise.resolve({
+            comparedCount: 0,
+            matchedCount: 0,
+            mismatchCount: 0,
+            pendingComparisonCount: 0,
+            mismatchRatePct: 0,
+            parityStatus: "idle" as const,
+            mismatches: [],
+          }),
       loadContestCodeArchiveStats(contest.id).catch(() => ({
         teamsWithFiles: 0,
         totalWorkspaceFiles: 0,
@@ -241,6 +256,8 @@ export default async function IcpcAdminStudioPage({
       standingsPolicy={effective.standingsPolicy}
       nativeEngine={nativeEngine}
       workerFleet={workerFleet}
+      testcasePreviews={testcasePreviews}
+      shadowDiff={shadowDiff}
       auditLog={auditLog.map(({ id, actorName, action, targetType, targetId, summary, createdAt }) => ({
         id,
         actorName,

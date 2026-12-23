@@ -1,11 +1,14 @@
 import "server-only";
-import { and, asc, count, eq } from "drizzle-orm";
+import { and, asc, count, desc, eq, sql } from "drizzle-orm";
 import {
   db,
   icpcBalloons,
   icpcClarificationClaims,
+  icpcClarifications,
+  icpcJudgements,
   icpcProblems,
   icpcSubmissionReviews,
+  icpcSubmissions,
   icpcTeams,
   users,
   type icpcContests,
@@ -18,6 +21,8 @@ import {
 } from "./icpc-clarifications";
 import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { listRealJudgehosts } from "./icpc-health";
+import { isNativeBackedContest } from "./icpc-native-judge";
+import { evaluateNativeOpsAlerts } from "./icpc-native-ops";
 import {
   analyzeProblemHealth,
   countPendingSubmissions,
@@ -27,6 +32,7 @@ import {
   type ProblemHealthRow,
 } from "./icpc-ops-alerts";
 import {
+  formatContestClock,
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
   type IcpcJudgingMode,
@@ -34,6 +40,7 @@ import {
 } from "./icpc-rules";
 import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { notifyIcpcStaffDomjudgeAlert } from "./icpc-staff-notify";
+import { listContestWorkers } from "./icpc-worker-scheduler";
 
 const JUDGE_CONSOLE_TTL_MS = 2_000;
 type CachedJudgeConsoleData = Omit<JudgeConsoleData, "domjudgeError"> & {
@@ -128,7 +135,10 @@ export type JudgeConsoleData = {
 };
 
 export async function loadJudgeConsoleData(
-  contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode">,
+  contest: Pick<
+    typeof icpcContests.$inferSelect,
+    "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode"
+  > & { judgeBackend?: typeof icpcContests.$inferSelect.judgeBackend },
   opts: { canManage: boolean; notifyCritical?: boolean },
 ): Promise<JudgeConsoleData> {
   // Admins and judges share one unified cache entry per contest, halving Postgres + DOMjudge reads.
@@ -144,7 +154,10 @@ export async function loadJudgeConsoleData(
 }
 
 async function loadJudgeConsoleDataUncached(
-  contest: Pick<typeof icpcContests.$inferSelect, "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode">,
+  contest: Pick<
+    typeof icpcContests.$inferSelect,
+    "id" | "slug" | "title" | "status" | "domjudgeContestId" | "judgingMode"
+  > & { judgeBackend?: typeof icpcContests.$inferSelect.judgeBackend },
   opts: { notifyCritical?: boolean },
 ): Promise<CachedJudgeConsoleData> {
   const [problems, teams, claims, balloonRows, manualReviewRows] = await Promise.all([
@@ -187,20 +200,24 @@ async function loadJudgeConsoleDataUncached(
       .select({ n: count() })
       .from(icpcBalloons)
       .where(and(eq(icpcBalloons.contestId, contest.id), eq(icpcBalloons.status, "unclaimed"))),
-    db
-      .select({
-        domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
-        verdict: icpcSubmissionReviews.verdict,
-        note: icpcSubmissionReviews.note,
-        reviewerName: users.name,
-        reviewedByStoredName: icpcSubmissionReviews.reviewedByName,
-      })
-      .from(icpcSubmissionReviews)
-      .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
-      .where(eq(icpcSubmissionReviews.contestId, contest.id)),
+    isNativeBackedContest(contest.judgeBackend)
+      ? Promise.resolve([])
+      : db
+          .select({
+            domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+            verdict: icpcSubmissionReviews.verdict,
+            note: icpcSubmissionReviews.note,
+            reviewerName: users.name,
+            reviewedByStoredName: icpcSubmissionReviews.reviewedByName,
+          })
+          .from(icpcSubmissionReviews)
+          .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
+          .where(eq(icpcSubmissionReviews.contestId, contest.id)),
   ]);
 
   const unclaimedBalloonsCount = Number(balloonRows[0]?.n ?? 0);
+  const teamById = new Map(teams.map((t) => [t.id, t]));
+  const probById = new Map(problems.map((p) => [p.id, p]));
   const teamByDjId = new Map(teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t]));
   const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
   const reviewBySubId = new Map(
@@ -221,6 +238,190 @@ async function loadJudgeConsoleDataUncached(
         },
       ]),
   );
+
+  // Native / Shadow contest path: read directly from Arena's Postgres tables & native worker fleet!
+  if (isNativeBackedContest(contest.judgeBackend)) {
+    const nowMs = Date.now();
+    const [nativeSubs, allSubHealthRows, nativeClars, fleet, judgementStats] = await Promise.all([
+      db
+        .select({
+          id: icpcSubmissions.id,
+          problemId: icpcSubmissions.problemId,
+          teamId: icpcSubmissions.teamId,
+          language: icpcSubmissions.language,
+          submittedAt: icpcSubmissions.submittedAt,
+          contestTimeMs: icpcSubmissions.contestTimeMs,
+          autoVerdict: icpcSubmissions.autoVerdict,
+          manualVerdict: icpcSubmissions.manualVerdict,
+          manualNote: icpcSubmissions.manualNote,
+          manualByName: icpcSubmissions.manualByName,
+          effectiveVerdict: icpcSubmissions.effectiveVerdict,
+          maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+        })
+        .from(icpcSubmissions)
+        .where(eq(icpcSubmissions.contestId, contest.id))
+        .orderBy(desc(icpcSubmissions.submittedAt))
+        .limit(150),
+      // Compact projection across all contest submissions for accurate problem health & oldest pending.
+      db
+        .select({
+          id: icpcSubmissions.id,
+          problemId: icpcSubmissions.problemId,
+          teamId: icpcSubmissions.teamId,
+          effectiveVerdict: icpcSubmissions.effectiveVerdict,
+          submittedAt: icpcSubmissions.submittedAt,
+        })
+        .from(icpcSubmissions)
+        .where(eq(icpcSubmissions.contestId, contest.id)),
+      db
+        .select()
+        .from(icpcClarifications)
+        .where(eq(icpcClarifications.contestId, contest.id))
+        .orderBy(asc(icpcClarifications.createdAt))
+        .limit(500),
+      listContestWorkers(contest.id),
+      db
+        .select({
+          total: sql<number>`count(*)::int`,
+          grayZone: sql<number>`count(*) FILTER (WHERE ${icpcJudgements.needsReferenceVerify} = true)::int`,
+        })
+        .from(icpcJudgements)
+        .where(eq(icpcJudgements.contestId, contest.id))
+        .then((r) => r[0] ?? { total: 0, grayZone: 0 }),
+    ]);
+
+    const rawClars: RawJudgeClarification[] = nativeClars.map((c) => {
+      const prob = c.problemId ? probById.get(c.problemId) : null;
+      const fromTeam = c.fromTeamId ? teamById.get(c.fromTeamId) : null;
+      const toTeam = c.toTeamId ? teamById.get(c.toTeamId) : null;
+      return {
+        id: c.id,
+        fromTeamId: fromTeam?.id ?? null,
+        fromTeamDjId: fromTeam?.domjudgeTeamId ?? fromTeam?.id ?? null,
+        fromTeamName: fromTeam?.name ?? null,
+        fromTeamLab: fromTeam?.lab ?? null,
+        fromTeamSeat: fromTeam?.seat ?? null,
+        toTeamId: toTeam?.id ?? null,
+        toTeamDjId: toTeam?.domjudgeTeamId ?? toTeam?.id ?? null,
+        toTeamName: toTeam?.name ?? null,
+        toTeamLab: toTeam?.lab ?? null,
+        toTeamSeat: toTeam?.seat ?? null,
+        replyToId: c.parentId,
+        problemId: prob?.id ?? null,
+        problemLetter: prob?.letter ?? null,
+        text: c.body,
+        time: c.createdAt.toISOString(),
+        contestTime: c.contestTime,
+        answered: c.answered,
+      };
+    });
+
+    const threads = groupJudgeClarifications(rawClars, claimsByClarId);
+    const problemHealth = analyzeProblemHealth(
+      problems,
+      allSubHealthRows.map((s) => ({
+        problemLetter: probById.get(s.problemId)?.letter ?? "?",
+        teamKey: s.teamId ?? s.id,
+        verdict: s.effectiveVerdict,
+      })),
+    );
+
+    let pendingSubmissions = 0;
+    let oldestPendingSec = 0;
+    let judgeErrorCount = 0;
+
+    for (const s of allSubHealthRows) {
+      const v = s.effectiveVerdict.toUpperCase();
+      if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") {
+        pendingSubmissions += 1;
+        const ageSec = Math.max(0, Math.round((nowMs - s.submittedAt.getTime()) / 1000));
+        if (ageSec > oldestPendingSec) oldestPendingSec = ageSec;
+      } else if (v === "JUDGE_ERROR") {
+        judgeErrorCount += 1;
+      }
+    }
+
+    const submissions: JudgeSubRow[] = nativeSubs.map((s) => {
+      const team = s.teamId ? teamById.get(s.teamId) : null;
+      const prob = probById.get(s.problemId);
+      const problemMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
+      return {
+        id: s.id,
+        problemId: s.problemId,
+        teamId: team?.id ?? null,
+        teamName: team?.name ?? "Staff / Solo",
+        lab: team?.lab ?? null,
+        seat: team?.seat ?? null,
+        problemLetter: prob?.letter ?? "?",
+        judgingMode: problemMode,
+        language: s.language,
+        verdict: s.effectiveVerdict,
+        autoVerdict: s.autoVerdict ?? "PENDING",
+        manualVerdict: (s.manualVerdict as IcpcManualVerdict | null) ?? null,
+        manualNote: s.manualNote ?? null,
+        reviewedByName: s.manualByName ?? null,
+        maxRunTimeMs: s.maxRunTimeMs ?? null,
+        contestTime: formatContestClock(s.contestTimeMs),
+        time: s.submittedAt.toISOString(),
+      };
+    });
+
+    const evalRes = evaluateNativeOpsAlerts({
+      contestStatus: contest.status,
+      onlineWorkers: fleet.onlineCount,
+      totalWorkers: fleet.workers.length,
+      pendingSubmissions,
+      oldestPendingSec,
+      judgeErrorCount,
+      totalJudgedCount: Number(judgementStats.total ?? 0),
+      grayZoneEscalatedCount: Number(judgementStats.grayZone ?? 0),
+    });
+
+    if (opts.notifyCritical && evalRes.alerts.some((a) => a.severity === "critical")) {
+      void notifyIcpcStaffDomjudgeAlert({
+        contestId: contest.id,
+        slug: contest.slug,
+        contestTitle: contest.title,
+        alerts: evalRes.alerts,
+      });
+    }
+
+    return {
+      problems: problems.map((p) => ({
+        id: p.id,
+        letter: p.letter,
+        title: p.title,
+        judgingMode: resolveProblemJudgingMode(contest.judgingMode, p.judgingMode),
+        statementVersion: p.statementVersion,
+      })),
+      teams: teams.map((t) => ({
+        id: t.id,
+        name: t.name,
+        lab: t.lab,
+        seat: t.seat,
+        domjudgeTeamId: t.domjudgeTeamId ?? t.id,
+      })),
+      threads,
+      submissions,
+      problemHealth,
+      domjudgeHealth: {
+        configured: true,
+        ok: true,
+        hostsOk: true,
+        activeJudgehosts: fleet.onlineCount,
+        totalJudgehosts: fleet.workers.length,
+        pendingSubmissions,
+        oldestPendingSec,
+        telemetryError: false,
+        pressure: evalRes.pressure,
+        alerts: evalRes.alerts,
+      },
+      unclaimedBalloonsCount,
+      domjudgeErrorPair: null,
+      clarificationsOk: true,
+      submissionsOk: true,
+    };
+  }
 
   let threads: JudgeClarThread[] = [];
   let submissions: JudgeSubRow[] = [];

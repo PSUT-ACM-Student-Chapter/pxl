@@ -3160,3 +3160,283 @@ export async function manageIcpcWorkerAction(
           : "resumed";
   return { ok: true, message: `Worker marked ${verb}.` };
 }
+
+export async function stageIcpcTestcasePreviewAction(
+  slug: string,
+  input: {
+    problemId: string;
+    testcaseName: string;
+    groupName: "sample" | "secret";
+    inputText: string;
+    answerText: string;
+    targetScope: "models_only" | "models_and_ac" | "all_submissions";
+  },
+): Promise<ActionResult<{ previewId: string; totalTargets: number }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!input || typeof input.problemId !== "string" || !UUID_RE.test(input.problemId)) {
+    return { ok: false, error: "Invalid problem ID." };
+  }
+  if (
+    typeof input.testcaseName !== "string" ||
+    typeof input.inputText !== "string" ||
+    typeof input.answerText !== "string"
+  ) {
+    return { ok: false, error: "Invalid testcase payload." };
+  }
+  const groupName = input.groupName === "sample" ? "sample" : "secret";
+  const targetScope =
+    input.targetScope === "models_only" || input.targetScope === "all_submissions"
+      ? input.targetScope
+      : "models_and_ac";
+
+  try {
+    const { stageTestcasePreview } = await import("@/lib/icpc-testcase-preview");
+    const res = await stageTestcasePreview({
+      contestId: contest.id,
+      problemId: input.problemId,
+      testcaseName: input.testcaseName,
+      groupName,
+      inputText: input.inputText,
+      answerText: input.answerText,
+      targetScope,
+      userId: user.id,
+    });
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return {
+      ok: true,
+      message:
+        res.totalTargets > 0
+          ? `Dry-run started against ${res.totalTargets} target(s). Click Refresh Results in a few seconds.`
+          : "Draft testcase staged (0 existing model solutions or AC submissions matched).",
+      data: res,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not stage testcase preview." };
+  }
+}
+
+export async function commitIcpcTestcasePreviewAction(
+  slug: string,
+  input: { previewId: string; applyMode: "fast_apply" | "full_rejudge" | "new_only" },
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!input || typeof input.previewId !== "string" || !UUID_RE.test(input.previewId)) {
+    return { ok: false, error: "Invalid preview ID." };
+  }
+  const applyMode =
+    input.applyMode === "fast_apply" || input.applyMode === "full_rejudge"
+      ? input.applyMode
+      : "new_only";
+
+  try {
+    const [{ commitTestcasePreview }, { invalidateJudgeConsoleCache }, { invalidateBalloonQueueCache }] =
+      await Promise.all([
+        import("@/lib/icpc-testcase-preview"),
+        import("@/lib/icpc-judge"),
+        import("@/lib/icpc-balloons"),
+      ]);
+    const res = await commitTestcasePreview({
+      contestId: contest.id,
+      previewId: input.previewId,
+      applyMode,
+      userId: user.id,
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name ?? user.email ?? "Admin",
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: res.problemLetter,
+      summary: `Published testcase ${res.testcasePath} to Problem ${res.problemLetter} (v${res.revision}, ${applyMode}: ${res.fastAppliedCount} fast-applied, ${res.requeuedCount} requeued).`,
+      details: {
+        previewId: input.previewId,
+        revision: res.revision,
+        applyMode,
+        fastAppliedCount: res.fastAppliedCount,
+        requeuedCount: res.requeuedCount,
+      },
+    }).catch(() => {});
+
+    invalidateIcpcCache();
+    invalidateContestScoreboardCache(contest.id);
+    invalidateJudgeConsoleCache(contest.id);
+    invalidateBalloonQueueCache(contest.id);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    revalidatePath(`/icpc/${slug}/scoreboard`);
+    revalidatePath(`/icpc/${slug}/judge`);
+    revalidatePath(`/icpc/${slug}/balloons`);
+    return {
+      ok: true,
+      message: `Published revision v${res.revision} (${res.fastAppliedCount} fast-applied, ${res.requeuedCount} queued for rejudge${res.truncated ? "; capped at 500 — run another rejudge batch for remaining" : ""}).`,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not commit testcase preview." };
+  }
+}
+
+export async function discardIcpcTestcasePreviewAction(
+  slug: string,
+  previewId: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (typeof previewId !== "string" || !UUID_RE.test(previewId)) {
+    return { ok: false, error: "Invalid preview ID." };
+  }
+
+  try {
+    const { discardTestcasePreview } = await import("@/lib/icpc-testcase-preview");
+    const res = await discardTestcasePreview({ contestId: contest.id, previewId });
+    if (!res.ok) return { ok: false, error: res.error ?? "Could not discard preview." };
+
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return { ok: true, message: "Draft testcase preview discarded." };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not discard preview." };
+  }
+}
+
+export async function enqueueIcpcSurgicalRejudgeAction(
+  slug: string,
+  input: {
+    problemId?: string | null;
+    verdicts?: string[];
+    language?: string | null;
+    forceFreshRun?: boolean;
+    requiredPool?: "official" | "reference";
+  },
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (input?.problemId && (typeof input.problemId !== "string" || !UUID_RE.test(input.problemId))) {
+    return { ok: false, error: "Invalid problem ID." };
+  }
+  const safeVerdicts = Array.isArray(input?.verdicts)
+    ? input.verdicts.filter((v): v is string => typeof v === "string")
+    : [];
+
+  try {
+    const { enqueueSurgicalRejudge } = await import("@/lib/icpc-testcase-preview");
+    const res = await enqueueSurgicalRejudge({
+      contestId: contest.id,
+      problemId: input?.problemId || null,
+      verdicts: safeVerdicts,
+      language: typeof input?.language === "string" ? input.language : null,
+      forceFreshRun: Boolean(input?.forceFreshRun),
+      requiredPool: input?.requiredPool === "reference" ? "reference" : "official",
+    });
+
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name ?? user.email ?? "Admin",
+      action: "verdict_override",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: `Surgical rejudge: ${res.enqueued} queued, ${res.memoApplied} reused from cache (matched ${res.matched}, skipped ${res.skippedLocked} locked).`,
+      details: {
+        problemId: input?.problemId ?? null,
+        verdicts: safeVerdicts,
+        language: input?.language ?? null,
+        forceFreshRun: Boolean(input?.forceFreshRun),
+        requiredPool: input?.requiredPool === "reference" ? "reference" : "official",
+      },
+    }).catch(() => {});
+
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    revalidatePath(`/icpc/${slug}/judge`);
+    if (res.memoApplied > 0) {
+      invalidateContestScoreboardCache(contest.id);
+      revalidatePath(`/icpc/${slug}/scoreboard`);
+      revalidatePath(`/icpc/${slug}/balloons`);
+    }
+    return {
+      ok: true,
+      message: `Rejudge ready: ${res.enqueued} queued${res.memoApplied > 0 ? `, ${res.memoApplied} applied from cache` : ""} (matched ${res.matched}, skipped ${res.skippedLocked} manually locked${res.truncated ? "; batch capped at 500" : ""}).`,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not enqueue rejudge." };
+  }
+}
+
+export async function cancelIcpcRejudgesAction(slug: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  try {
+    const { cancelQueuedRejudges } = await import("@/lib/icpc-testcase-preview");
+    const canceled = await cancelQueuedRejudges(contest.id);
+    if (canceled > 0) {
+      await logIcpcAudit(db, {
+        contestId: contest.id,
+        actorUserId: user.id,
+        actorName: user.name ?? user.email ?? "Admin",
+        action: "verdict_override",
+        targetType: "contest",
+        targetId: contest.id,
+        summary: `Canceled ${canceled} queued rejudge job(s).`,
+        details: { canceled },
+      }).catch(() => {});
+    }
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return {
+      ok: true,
+      message: canceled > 0 ? `Canceled ${canceled} queued rejudge job(s).` : "No queued rejudge jobs to cancel.",
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not cancel queued rejudges." };
+  }
+}
+
+export async function runIcpcReadinessDrillAction(
+  slug: string,
+): Promise<ActionResult<import("@/lib/icpc-native-ops").ContestReadinessReport>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  try {
+    const { runContestReadinessDrill } = await import("@/lib/icpc-testcase-preview");
+    const report = await runContestReadinessDrill(contest.id);
+    return {
+      ok: true,
+      message:
+        report.overall === "pass"
+          ? "All readiness checks passed — contest is Green Light!"
+          : report.overall === "warn"
+            ? "Readiness check finished with warnings."
+            : "Readiness check found blocking items to fix before start.",
+      data: report,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not run readiness check." };
+  }
+}

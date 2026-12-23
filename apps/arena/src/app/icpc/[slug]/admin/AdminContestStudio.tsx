@@ -20,7 +20,10 @@ import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
 import { NativeEnginePanel, type NativeEngineSummaryData } from "./NativeEnginePanel";
+import { NativeOpsPanel } from "./NativeOpsPanel";
 import { WorkersPanel } from "./WorkersPanel";
+import type { ShadowVerdictDiffSummary } from "@/lib/icpc-native-ops";
+import type { TestcasePreviewSummary } from "@/lib/icpc-testcase-preview";
 import type { WorkerFleetSummary } from "@/lib/icpc-worker-scheduler";
 import {
   createDomjudgeContestAction,
@@ -281,6 +284,8 @@ export function AdminContestStudio({
   standingsPolicy = DEFAULT_STANDINGS_POLICY,
   nativeEngine = null,
   workerFleet = null,
+  testcasePreviews = [],
+  shadowDiff = null,
   auditLog = [],
   canGlobalManage,
   canOpenDomjudge = false,
@@ -326,6 +331,8 @@ export function AdminContestStudio({
   standingsPolicy?: IcpcStandingsPolicy;
   nativeEngine?: NativeEngineSummaryData | null;
   workerFleet?: WorkerFleetSummary | null;
+  testcasePreviews?: TestcasePreviewSummary[];
+  shadowDiff?: ShadowVerdictDiffSummary | null;
   auditLog?: Array<{
     id: string;
     actorName: string;
@@ -855,6 +862,10 @@ export function AdminContestStudio({
     (selectedAdjTeam?.category as "official" | "unofficial" | "guest") ?? "official",
   );
   const [adjDisqualified, setAdjDisqualified] = useState<boolean>(selectedAdjTeam?.isDisqualified ?? false);
+  const nativeOpsProblems = useMemo(
+    () => problems.map((p) => ({ id: p.id, letter: p.letter, title: p.title })),
+    [problems],
+  );
 
   // Problems tweak & confirmation state
   const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
@@ -3191,8 +3202,15 @@ export function AdminContestStudio({
               onOpenAuditLog={() => jumpToStudioSection("settings", "studio-audit-log")}
             />
 
-            {nativeEngine && (
+            {nativeEngine ? (
               <NativeEnginePanel slug={contest.slug} summary={nativeEngine} onNotify={notify} />
+            ) : (
+              <div
+                role="alert"
+                className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-signal"
+              >
+                Could not load Judging Engine &amp; Native Operations telemetry. Refresh the page to retry.
+              </div>
             )}
 
             {workerFleet ? (
@@ -3214,6 +3232,18 @@ export function AdminContestStudio({
                   Could not load Judge Workers &amp; Queue telemetry. Refresh the page to retry.
                 </div>
               )
+            )}
+
+            {nativeEngine && (
+              <NativeOpsPanel
+                slug={contest.slug}
+                judgeBackend={nativeEngine.judgeBackend}
+                problems={nativeOpsProblems}
+                previews={testcasePreviews}
+                shadowDiff={shadowDiff}
+                initialReadiness={null}
+                onNotify={notify}
+              />
             )}
 
             {/* Row 2: Live Announcements + Private Hall Projector */}
