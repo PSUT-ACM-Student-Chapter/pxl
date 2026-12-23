@@ -23,6 +23,8 @@ import type { User } from "./auth";
 import { bustTag, cached } from "./cache";
 import { hmac, safeEqual } from "./crypto";
 import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { upsertIcpcTeamFiles } from "./icpc-code-archive";
+import { sanitizeTeamFilesBatch } from "./icpc-code-policy";
 import {
   classifyEvent,
   compressAuditArchive,
@@ -963,6 +965,37 @@ export async function recordContestEvents(input: {
       })
       .where(eq(ideContestParticipants.id, locked.id));
   });
+
+  // Also upsert latest ICPC workspace files in place so final team code survives past MAX_SNAPSHOTS_PER_PARTICIPANT.
+  if (cachedSession.scope === "icpc" && cachedSession.targetIcpcContestId && incomingSnapshots.length > 0) {
+    const contestId = cachedSession.targetIcpcContestId;
+    try {
+      let resolvedTeamId = icpcTeamId;
+      if (!resolvedTeamId && userId) {
+        const [membership] = await db
+          .select({ teamId: icpcTeamMembers.teamId })
+          .from(icpcTeamMembers)
+          .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+          .where(and(eq(icpcTeams.contestId, contestId), eq(icpcTeamMembers.userId, userId)))
+          .limit(1);
+        resolvedTeamId = membership?.teamId ?? null;
+      }
+      if (resolvedTeamId) {
+        const sanitized = sanitizeTeamFilesBatch(
+          incomingSnapshots.map((s) => ({
+            filePath: s.fileName,
+            language: s.language,
+            code: s.code,
+          })),
+        );
+        if (sanitized.ok && sanitized.files.length > 0) {
+          await upsertIcpcTeamFiles(contestId, resolvedTeamId, sanitized.files);
+        }
+      }
+    } catch {
+      // Best-effort; never fail contest event ingestion.
+    }
+  }
 
   return { ok: true as const, active: true, endsAt: cachedSession.endsAt };
 }

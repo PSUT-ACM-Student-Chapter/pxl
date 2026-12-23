@@ -20,6 +20,7 @@ import { vapidPublicKey } from "@/lib/web-push";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
 import { ContestHubClient } from "./ContestHubClient";
+import { PublicSolutionsPanel } from "./_components/PublicSolutionsPanel";
 
 export const metadata: Metadata = { title: "ICPC Contest · PXL Arena" };
 
@@ -239,15 +240,24 @@ export default async function IcpcContestHubPage({
       )}
 
       {!activeTeam && !effectiveStaff ? (
-        <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
-          <p className="font-pixel text-sm text-title">
-            {contestStarted ? "SIGN IN WITH YOUR TEAM TO PARTICIPATE" : "CONTEST HAS NOT STARTED YET"}
-          </p>
-          <p className="font-term text-base text-ink/70">
-            {contestStarted
-              ? "Use your desk credentials or linked Arena account via Team Login above to view problems, scoreboard, and clarifications."
-              : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
-          </p>
+        <div className="space-y-4">
+          <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
+            <p className="font-pixel text-sm text-title">
+              {effective.publicAcceptedAvailable
+                ? "CONTEST ENDED · PUBLIC ACCEPTED SOLUTIONS"
+                : contestStarted
+                  ? "SIGN IN WITH YOUR TEAM TO PARTICIPATE"
+                  : "CONTEST HAS NOT STARTED YET"}
+            </p>
+            <p className="font-term text-base text-ink/70">
+              {effective.publicAcceptedAvailable
+                ? "Browse Accepted (AC) solutions below, or sign in via Team Login above to view and download your team's private IDE files and submissions."
+                : contestStarted
+                  ? "Use your desk credentials or linked Arena account via Team Login above to view problems, scoreboard, and clarifications."
+                  : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
+            </p>
+          </div>
+          {effective.publicAcceptedAvailable && <PublicSolutionsPanel slug={contest.slug} />}
         </div>
       ) : (
         <ContestHubClient
@@ -257,6 +267,10 @@ export default async function IcpcContestHubPage({
           initialFrozen={effective.isEffectivelyFrozen}
           initialAnnouncements={contest.announcements ?? []}
           initialUpsolving={initialUpsolving}
+          initialCodeArchive={{
+            ownTeamCodeAvailable: effective.ownTeamCodeAvailable,
+            publicAcceptedAvailable: effective.publicAcceptedAvailable,
+          }}
           initialStandingsPolicy={effective.standingsPolicy}
           isStaff={effectiveStaff}
           canSubmit={Boolean(activeTeam)}

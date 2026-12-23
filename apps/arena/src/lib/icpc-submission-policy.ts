@@ -4,7 +4,7 @@ import { resolveEffectiveVerdict, type IcpcJudgingMode, type IcpcManualVerdict }
 // Pure policy + redaction helpers for ICPC submission details.
 // Zero DB/Next.js imports so it can be unit-tested directly with node:test.
 
-export type SubmissionDetailScope = "staff" | "submitter";
+export type SubmissionDetailScope = "staff" | "submitter" | "public_ac";
 
 export type SubmissionAccessDecision =
   | { allowed: true; scope: SubmissionDetailScope }
@@ -12,22 +12,34 @@ export type SubmissionAccessDecision =
 
 /**
  * Determine whether a viewer can open a specific ICPC submission's detail page
- * and at which scope ("staff" vs "submitter").
+ * and at which scope ("staff", "submitter", or "public_ac").
  *
  * - Judges & Admins (`isStaff`) always have full access, regardless of contestant toggles.
- * - Contestants (`isOwner`) require BOTH the per-contest toggle AND the Policy Engine feature.
+ * - Contestants (`isOwner`) require BOTH the per-contest toggle AND the Policy Engine feature,
+ *   OR post-contest own-team code access (`allowOwnPostContest`).
+ * - Any viewer can read Accepted (AC) solutions of non-disqualified teams when `allowPublicAccepted` is active.
  */
 export function resolveSubmissionDetailAccess(input: {
   isStaff: boolean;
   isOwner: boolean;
   policyFeatureVisible: boolean;
   contestShowSubmissionDetails: boolean;
+  allowOwnPostContest?: boolean;
+  allowPublicAccepted?: boolean;
+  isAccepted?: boolean;
+  isTeamDisqualified?: boolean;
 }): SubmissionAccessDecision {
   if (input.isStaff) return { allowed: true, scope: "staff" };
-  if (!input.isOwner) return { allowed: false, reason: "not_owner" };
-  if (!input.contestShowSubmissionDetails) return { allowed: false, reason: "contest_disabled" };
-  if (!input.policyFeatureVisible) return { allowed: false, reason: "policy_disabled" };
-  return { allowed: true, scope: "submitter" };
+  if (input.isOwner) {
+    if (input.allowOwnPostContest) return { allowed: true, scope: "submitter" };
+    if (!input.contestShowSubmissionDetails) return { allowed: false, reason: "contest_disabled" };
+    if (!input.policyFeatureVisible) return { allowed: false, reason: "policy_disabled" };
+    return { allowed: true, scope: "submitter" };
+  }
+  if (input.allowPublicAccepted && input.isAccepted && !input.isTeamDisqualified) {
+    return { allowed: true, scope: "public_ac" };
+  }
+  return { allowed: false, reason: "not_owner" };
 }
 
 /**
@@ -39,9 +51,11 @@ export function canViewerOpenOwnSubmissionDetails(input: {
   hasTeam: boolean;
   policyFeatureVisible: boolean;
   contestShowSubmissionDetails: boolean;
+  allowOwnPostContest?: boolean;
 }): boolean {
   if (input.isStaff) return true;
   if (!input.hasTeam) return false;
+  if (input.allowOwnPostContest) return true;
   return input.contestShowSubmissionDetails && input.policyFeatureVisible;
 }
 
@@ -161,6 +175,7 @@ export function shapeSubmissionDetailForScope(
   opts?: { canJudge?: boolean },
 ): SubmissionDetailPayload {
   const isStaff = scope === "staff";
+  const isPublicAc = scope === "public_ac";
   const canJudge = isStaff && (opts?.canJudge ?? true);
   const sampleOrdinals = new Set(
     raw.packageTestcases.filter((tc) => tc.group === "sample").map((tc) => tc.ordinal),
@@ -175,32 +190,37 @@ export function shapeSubmissionDetailForScope(
   // so partial per-testcase runs cannot leak the verdict before a judge finalizes it.
   const redactedUnreviewed = !isStaff && raw.judgingMode === "auto_manual" && !raw.manualReview;
 
-  const runs: SubmissionRunDetail[] = redactedUnreviewed
-    ? []
-    : raw.runs.map((r) => ({
-        id: r.id,
-        ordinal: r.ordinal,
-        verdict: r.verdict,
-        runTimeMs: r.runTimeMs,
-        memoryKb: r.memoryKb,
-        isSample: sampleOrdinals.has(r.ordinal),
-      }));
+  const runs: SubmissionRunDetail[] =
+    redactedUnreviewed || isPublicAc
+      ? []
+      : raw.runs.map((r) => ({
+          id: r.id,
+          ordinal: r.ordinal,
+          verdict: r.verdict,
+          runTimeMs: r.runTimeMs,
+          memoryKb: r.memoryKb,
+          isSample: sampleOrdinals.has(r.ordinal),
+        }));
 
-  // Submitters NEVER see testcases outside of the sample group.
+  // Submitters NEVER see testcases outside of the sample group; public_ac only exposes source + headline stats.
   const testcases: ExtractedTestcasePreview[] = isStaff
     ? raw.packageTestcases
-    : raw.packageTestcases.filter((tc) => tc.group === "sample");
+    : isPublicAc
+      ? []
+      : raw.packageTestcases.filter((tc) => tc.group === "sample");
 
   const firstFailingRun = runs.find((r) => r.verdict !== "AC" && r.verdict !== "PENDING");
-  const firstFailingOrdinal = redactedUnreviewed
-    ? null
-    : (firstFailingRun?.ordinal ??
-      (effectiveVerdict === "CE" ? (testcases[0]?.ordinal ?? null) : null));
+  const firstFailingOrdinal =
+    redactedUnreviewed || isPublicAc
+      ? null
+      : (firstFailingRun?.ordinal ??
+        (effectiveVerdict === "CE" ? (testcases[0]?.ordinal ?? null) : null));
 
   const passedCount = runs.filter((r) => r.verdict === "AC").length;
-  const totalTestCount = redactedUnreviewed
-    ? 0
-    : Math.max(runs.length, isStaff ? raw.packageTestcases.length : 0);
+  const totalTestCount =
+    redactedUnreviewed || isPublicAc
+      ? 0
+      : Math.max(runs.length, isStaff ? raw.packageTestcases.length : 0);
 
   return {
     scope,
@@ -219,7 +239,7 @@ export function shapeSubmissionDetailForScope(
     autoVerdict: isStaff ? raw.autoVerdict : null,
     maxRunTimeMs: redactedUnreviewed ? null : raw.maxRunTimeMs,
     maxMemoryKb: redactedUnreviewed ? null : raw.maxMemoryKb,
-    compileOutput: redactedUnreviewed ? null : raw.compileOutput,
+    compileOutput: redactedUnreviewed || isPublicAc ? null : raw.compileOutput,
     files: raw.files,
     runs,
     testcases,
@@ -228,7 +248,7 @@ export function shapeSubmissionDetailForScope(
     totalTestCount,
     manualReview: isStaff
       ? raw.manualReview
-      : raw.manualReview
+      : !isPublicAc && raw.manualReview
         ? {
             verdict: raw.manualReview.verdict,
             note: raw.manualReview.note,

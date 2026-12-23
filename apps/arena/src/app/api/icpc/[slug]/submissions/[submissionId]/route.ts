@@ -24,8 +24,6 @@ export async function GET(
   if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
 
   const actor = await resolveIcpcApiActor(request, contest.id);
-  if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
-
   const result = await loadIcpcSubmissionDetail(contest, actor, submissionId);
   if (!result.ok) {
     return reply({ ok: false, error: result.error }, result.status);

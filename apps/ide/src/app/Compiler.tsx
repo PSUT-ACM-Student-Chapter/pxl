@@ -367,6 +367,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const activeContestRef = useRef<ActiveContestSession | null>(null);
   const arenaTokenRef = useRef<string | null>(null);
   const icpcTokenRef = useRef<string | null>(null);
+  const icpcSlugRef = useRef<string | null>(null);
+  const icpcSyncedFileHashRef = useRef<Map<string, string>>(new Map());
+  const icpcFileSyncClosedRef = useRef<boolean>(false);
   const pendingJoinCodeRef = useRef<string | null>(null);
   const pollSeqRef = useRef(0);
   const cloudHydratedForRef = useRef<string | null>(null);
@@ -388,6 +391,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     activeContestRef.current = activeContest;
     arenaTokenRef.current = arenaToken;
     icpcTokenRef.current = icpcSession?.token ?? null;
+    if (icpcSlugRef.current !== (icpcSession?.slug ?? null)) {
+      icpcSlugRef.current = icpcSession?.slug ?? null;
+      icpcSyncedFileHashRef.current.clear();
+      icpcFileSyncClosedRef.current = false;
+    }
     ideRestrictionsRef.current = ideRestrictions;
   }, [activeContest, arenaToken, icpcSession, ideRestrictions]);
 
@@ -877,12 +885,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (!target) return;
       const trimmed = target.code.slice(0, 32_768);
       if (!trimmed.trim()) return;
-      const fileKey = `${target.id}:${target.name}`;
+      const slug = icpcSlugRef.current;
+      const rootPrefix = slug ? `${icpcContestRootFolder(slug)}/` : "";
+      const relFolder =
+        target.folder && rootPrefix && target.folder.startsWith(rootPrefix)
+          ? target.folder.slice(rootPrefix.length)
+          : target.folder;
+      const snapshotName = (relFolder ? `${relFolder}/${target.name}` : target.name || "main.cpp").slice(0, 80);
+      const fileKey = `${target.id}:${snapshotName}`;
       const hash = hashClipboardText(trimmed);
       if (lastSnapshotHashRef.current.get(fileKey) === hash && (reason === "periodic" || reason === "run")) return;
       lastSnapshotHashRef.current.set(fileKey, hash);
       snapshotQueueRef.current.push({
-        fileName: target.name || "main.cpp",
+        fileName: snapshotName,
         language: target.language,
         code: trimmed,
         reason,
@@ -1325,6 +1340,85 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       window.removeEventListener("pagehide", onPageHide);
     };
   }, [activeContest, enqueueContestSnapshot, flushContestEvents]);
+
+  // Sync modified ICPC workspace files to Arena (debounced + on hide/exit) so teams can access all their code after the contest.
+  useEffect(() => {
+    if (!ready || !icpcSession) return;
+    const slug = icpcSession.slug;
+    const token = icpcSession.token;
+    const rootPrefix = `${icpcContestRootFolder(slug)}/`;
+    let cancelled = false;
+
+    const collectDirtyFiles = () => {
+      const dirty: Array<{ filePath: string; language: string; code: string; hash: string }> = [];
+      for (const f of latestWorkspaceRef.current.files) {
+        const trimmed = f.code.trim();
+        if (!trimmed || trimmed === TEMPLATES[f.language].trim()) continue;
+        const relFolder = f.folder?.startsWith(rootPrefix) ? f.folder.slice(rootPrefix.length) : f.folder;
+        const filePath = (relFolder ? `${relFolder}/${f.name}` : f.name).slice(0, 120);
+        const code = f.code.slice(0, 64_000);
+        const hash = `${f.language}:${hashClipboardText(code)}`;
+        if (icpcSyncedFileHashRef.current.get(filePath.toLowerCase()) === hash) continue;
+        dirty.push({ filePath, language: f.language, code, hash });
+        if (dirty.length >= 25) break;
+      }
+      return dirty;
+    };
+
+    const syncDirtyFiles = async (keepalive = false) => {
+      if (cancelled || icpcFileSyncClosedRef.current) return;
+      if (!keepalive && typeof navigator !== "undefined" && navigator.onLine === false) return;
+      const dirty = collectDirtyFiles();
+      if (dirty.length === 0) return;
+
+      const body = JSON.stringify({
+        files: dirty.map(({ filePath, language, code }) => ({ filePath, language, code })),
+      });
+      if (keepalive && body.length > 60_000) return;
+
+      try {
+        const res = await fetch(
+          `${endpointsRef.current.arenaOrigin}/api/icpc/${encodeURIComponent(slug)}/team-files`,
+          {
+            method: "PUT",
+            headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+            body,
+            keepalive,
+          },
+        );
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as { ok?: boolean; active?: boolean } | null;
+          if (data && data.active === false) {
+            icpcFileSyncClosedRef.current = true;
+            return;
+          }
+          for (const item of dirty) {
+            icpcSyncedFileHashRef.current.set(item.filePath.toLowerCase(), item.hash);
+          }
+        }
+      } catch {
+        // Retry automatically on the next debounced change or visibility flush.
+      }
+    };
+
+    const timer = setTimeout(() => {
+      void syncDirtyFiles(false);
+    }, 30_000);
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") void syncDirtyFiles(true);
+    };
+    const onExit = () => {
+      void syncDirtyFiles(true);
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", onExit);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", onExit);
+    };
+  }, [ready, icpcSession, files]);
 
   // Persist workspace to localStorage.
   useEffect(() => {

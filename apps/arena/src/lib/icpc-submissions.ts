@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import {
   db,
   featureUserOverrides,
+  icpcSubmissionArchives,
   icpcSubmissionReviews,
   icpcTeams,
   users,
@@ -18,9 +19,10 @@ import {
   type ClicsSubmission,
   type DomjudgeClient,
 } from "./icpc-client";
+import { getEffectiveContestState } from "./icpc-control-plane";
 import type { IcpcApiActor } from "./icpc-ide-auth";
 import type { ExtractedTestcasePreview } from "./icpc-package";
-import { resolveProblemJudgingMode } from "./icpc-rules";
+import { resolveEffectiveVerdict, resolveProblemJudgingMode } from "./icpc-rules";
 import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import {
   canViewerOpenOwnSubmissionDetails,
@@ -151,7 +153,17 @@ export async function getCachedDomjudgeSubmissionJudgementAndRuns(
 
 type ContestForSubmission = Pick<
   typeof icpcContests.$inferSelect,
-  "id" | "slug" | "title" | "domjudgeContestId" | "judgingMode" | "showSubmissionDetails"
+  | "id"
+  | "slug"
+  | "title"
+  | "domjudgeContestId"
+  | "judgingMode"
+  | "showSubmissionDetails"
+  | "status"
+  | "startsAt"
+  | "endsAt"
+  | "isFrozen"
+  | "freezeMinutesBeforeEnd"
 >;
 
 async function resolvePolicyUser(
@@ -219,15 +231,19 @@ async function isSubmissionDetailsFeatureVisible(
 
 /**
  * Evaluate via the Policy Engine + per-contest setting whether this actor can open
- * submission details (judges/admins always yes; teams require both policy + contest toggle).
+ * submission details (judges/admins always yes; teams require policy + contest toggle,
+ * or post-contest own-team code release).
  */
 export async function canActorViewSubmissionDetails(
   contest: Pick<ContestForSubmission, "showSubmissionDetails">,
   actor: Pick<IcpcApiActor, "isStaff" | "teamId" | "userId">,
   providedUser?: User | null,
+  opts?: { allowOwnPostContest?: boolean },
 ): Promise<boolean> {
   if (actor.isStaff) return true;
-  if (!actor.teamId || !contest.showSubmissionDetails) return false;
+  if (!actor.teamId) return false;
+  if (opts?.allowOwnPostContest) return true;
+  if (!contest.showSubmissionDetails) return false;
   const policyFeatureVisible = await isSubmissionDetailsFeatureVisible(actor, providedUser);
   return canViewerOpenOwnSubmissionDetails({
     isStaff: false,
@@ -242,13 +258,13 @@ export type LoadSubmissionDetailResult =
   | { ok: false; status: number; error: string };
 
 /**
- * Load and authorize a single ICPC submission detail payload for judges, admins, or the submitting team.
- * Authorization runs through the Policy Engine (`icpc_submission_details`) + per-contest toggle +
- * team ownership, and secret testcases are never read from disk for non-staff viewers.
+ * Load and authorize a single ICPC submission detail payload for judges, admins,
+ * the submitting team, or (post-contest when opted in) public viewers of Accepted solutions.
+ * Falls back to Postgres `icpc_submission_archives` when DOMjudge is unavailable.
  */
 export async function loadIcpcSubmissionDetail(
   contest: ContestForSubmission,
-  actor: IcpcApiActor,
+  actor: IcpcApiActor | null,
   submissionId: string,
   opts?: { user?: User | null; canJudge?: boolean },
 ): Promise<LoadSubmissionDetailResult> {
@@ -257,63 +273,209 @@ export async function loadIcpcSubmissionDetail(
     return { ok: false, status: 400, error: "Invalid submission ID." };
   }
 
+  const effective = await getEffectiveContestState(contest);
+  const allowOwnPostContest = effective.ownTeamCodeAvailable;
+  const allowPublicAccepted = effective.publicAcceptedAvailable;
+
+  const isStaff = Boolean(actor?.isStaff);
+  if (!actor && !allowPublicAccepted) {
+    return { ok: false, status: 401, error: "Unauthorized." };
+  }
+
   const dj = getDomjudgeClient();
   const djContestId = contest.domjudgeContestId?.trim() || null;
-  if (!dj || !djContestId) {
-    return { ok: false, status: 503, error: "DOMjudge is not connected for this contest." };
-  }
 
   let subMeta: ClicsSubmission | null = null;
-  try {
-    subMeta = await getCachedDomjudgeSubmissionMeta(dj, contest.id, djContestId, cleanSubId);
-  } catch (err) {
-    if (err instanceof RangeError || (err instanceof DomjudgeApiError && err.status === 400)) {
-      return { ok: false, status: 400, error: "Invalid submission ID." };
-    }
-    if (err instanceof DomjudgeApiError && err.status === 404) {
-      subMeta = null;
-    } else {
-      console.error("[icpc] getSubmission failed:", err);
-      return { ok: false, status: 502, error: "Could not reach DOMjudge to load submission metadata." };
+  let djError: { status: number; error: string } | null = null;
+  if (dj && djContestId) {
+    try {
+      subMeta = await getCachedDomjudgeSubmissionMeta(dj, contest.id, djContestId, cleanSubId);
+    } catch (err) {
+      if (err instanceof RangeError || (err instanceof DomjudgeApiError && err.status === 400)) {
+        return { ok: false, status: 400, error: "Invalid submission ID." };
+      }
+      if (err instanceof DomjudgeApiError && err.status === 404) {
+        subMeta = null;
+      } else {
+        console.error("[icpc] getSubmission failed:", err);
+        djError = { status: 502, error: "Could not reach DOMjudge to load submission metadata." };
+      }
     }
   }
 
+  // Fallback path: serve from Postgres `icpc_submission_archives` if DOMjudge is offline/reset.
   if (!subMeta) {
-    return { ok: false, status: 404, error: "Submission not found." };
+    const [archived] = await db
+      .select()
+      .from(icpcSubmissionArchives)
+      .where(
+        and(
+          eq(icpcSubmissionArchives.contestId, contest.id),
+          eq(icpcSubmissionArchives.domjudgeSubmissionId, cleanSubId),
+        ),
+      )
+      .limit(1);
+
+    if (!archived) {
+      if (djError) return { ok: false, status: djError.status, error: djError.error };
+      if (!dj || !djContestId) {
+        return { ok: false, status: 503, error: "DOMjudge is not connected for this contest." };
+      }
+      return { ok: false, status: 404, error: "Submission not found." };
+    }
+
+    const [teamRows, contestProblems, reviewRows] = await Promise.all([
+      db
+        .select({
+          id: icpcTeams.id,
+          name: icpcTeams.name,
+          lab: icpcTeams.lab,
+          seat: icpcTeams.seat,
+          isDisqualified: icpcTeams.isDisqualified,
+        })
+        .from(icpcTeams)
+        .where(and(eq(icpcTeams.id, archived.teamId), eq(icpcTeams.contestId, contest.id)))
+        .limit(1),
+      getIcpcContestProblemsCached(contest.id),
+      db
+        .select({
+          verdict: icpcSubmissionReviews.verdict,
+          note: icpcSubmissionReviews.note,
+          reviewedAt: icpcSubmissionReviews.reviewedAt,
+          reviewerName: users.name,
+          reviewedByStoredName: icpcSubmissionReviews.reviewedByName,
+        })
+        .from(icpcSubmissionReviews)
+        .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
+        .where(
+          and(
+            eq(icpcSubmissionReviews.contestId, contest.id),
+            eq(icpcSubmissionReviews.domjudgeSubmissionId, cleanSubId),
+          ),
+        )
+        .limit(1),
+    ]);
+
+    const team = teamRows[0] ?? null;
+    const prob = archived.problemId ? contestProblems.find((p) => p.id === archived.problemId) ?? null : null;
+    const rev = reviewRows[0] ?? null;
+    const effectiveJudgingMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
+    const effectiveVerdict = resolveEffectiveVerdict(
+      effectiveJudgingMode,
+      archived.verdict ?? "PENDING",
+      rev?.verdict ?? null,
+    );
+
+    const isOwner = Boolean(actor?.teamId && actor.teamId === archived.teamId);
+    const policyFeatureVisible =
+      isStaff || !isOwner || allowOwnPostContest || !contest.showSubmissionDetails || !actor
+        ? true
+        : await isSubmissionDetailsFeatureVisible(actor, opts?.user);
+
+    const access = resolveSubmissionDetailAccess({
+      isStaff,
+      isOwner,
+      policyFeatureVisible,
+      contestShowSubmissionDetails: contest.showSubmissionDetails,
+      allowOwnPostContest,
+      allowPublicAccepted,
+      isAccepted: effectiveVerdict === "AC",
+      isTeamDisqualified: Boolean(team?.isDisqualified),
+    });
+
+    if (!access.allowed) {
+      if (!actor) return { ok: false, status: 401, error: "Unauthorized." };
+      const error =
+        access.reason === "not_owner"
+          ? "You can only inspect your own team's submissions."
+          : access.reason === "contest_disabled"
+            ? "Submission details are disabled for contestants in this contest."
+            : "Submission details are currently disabled by policy.";
+      return { ok: false, status: 403, error };
+    }
+
+    const payload = shapeSubmissionDetailForScope(
+      {
+        submissionId: cleanSubId,
+        contestSlug: contest.slug,
+        contestTitle: contest.title,
+        judgingMode: effectiveJudgingMode,
+        problem: {
+          id: prob?.id ?? archived.problemId,
+          letter: prob?.letter ?? archived.problemLetter,
+          title: prob?.title ?? `Problem ${archived.problemLetter}`,
+          timeLimitMs: prob?.timeLimitMs ?? null,
+          memoryLimitMb: prob?.memoryLimitMb ?? null,
+        },
+        team: {
+          id: team?.id ?? archived.teamId,
+          name: team?.name ?? "Team",
+          lab: team?.lab ?? null,
+          seat: team?.seat ?? null,
+        },
+        language: archived.language,
+        contestTime: archived.contestTime,
+        submittedAt: archived.submittedAt.toISOString(),
+        autoVerdict: archived.verdict ?? "PENDING",
+        maxRunTimeMs: archived.maxRunTimeMs,
+        maxMemoryKb: null,
+        compileOutput: null,
+        files: [{ id: archived.id, filename: archived.filename, source: archived.code }],
+        runs: [],
+        packageTestcases: [],
+        manualReview:
+          rev && (access.scope === "staff" || effectiveJudgingMode === "auto_manual")
+            ? {
+                verdict: rev.verdict,
+                note: rev.note,
+                reviewedByName: rev.reviewerName ?? rev.reviewedByStoredName ?? null,
+                reviewedAt: rev.reviewedAt.toISOString(),
+              }
+            : null,
+      },
+      access.scope,
+      { canJudge: false },
+    );
+    return { ok: true, data: payload };
   }
 
-  const isOwner = Boolean(actor.domjudgeTeamId && subMeta.team_id === actor.domjudgeTeamId);
+  const isOwner = Boolean(actor?.domjudgeTeamId && subMeta.team_id === actor.domjudgeTeamId);
+
+  // Fast reject when non-staff, non-owner, and public AC browsing is disabled (no extra DOMjudge calls).
+  if (!isStaff && !isOwner && !allowPublicAccepted) {
+    return {
+      ok: false,
+      status: actor ? 403 : 401,
+      error: actor ? "You can only inspect your own team's submissions." : "Unauthorized.",
+    };
+  }
+
   const policyFeatureVisible =
-    actor.isStaff || !isOwner || !contest.showSubmissionDetails
+    isStaff || !isOwner || allowOwnPostContest || !contest.showSubmissionDetails || !actor
       ? true
       : await isSubmissionDetailsFeatureVisible(actor, opts?.user);
 
-  const access = resolveSubmissionDetailAccess({
-    isStaff: actor.isStaff,
-    isOwner,
-    policyFeatureVisible,
-    contestShowSubmissionDetails: contest.showSubmissionDetails,
-  });
-
-  if (!access.allowed) {
-    const error =
-      access.reason === "not_owner"
-        ? "You can only inspect your own team's submissions."
-        : access.reason === "contest_disabled"
+  // If owner or staff, check access before touching DOMjudge source/runs.
+  if (isStaff || isOwner) {
+    const preAccess = resolveSubmissionDetailAccess({
+      isStaff,
+      isOwner,
+      policyFeatureVisible,
+      contestShowSubmissionDetails: contest.showSubmissionDetails,
+      allowOwnPostContest,
+    });
+    if (!preAccess.allowed) {
+      const error =
+        preAccess.reason === "contest_disabled"
           ? "Submission details are disabled for contestants in this contest."
           : "Submission details are currently disabled by policy.";
-    return { ok: false, status: 403, error };
+      return { ok: false, status: 403, error };
+    }
   }
 
   try {
-    const staffUserPromise =
-      access.scope === "staff" && opts?.canJudge === undefined
-        ? resolvePolicyUser(actor, opts?.user)
-        : Promise.resolve(null);
-
-    const [rawFiles, judgAndRuns, contestProblems, teamRows, reviewRows, staffUser] = await Promise.all([
-      getCachedDomjudgeSubmissionSource(dj, contest.id, djContestId, cleanSubId),
-      getCachedDomjudgeSubmissionJudgementAndRuns(dj, contest.id, djContestId, cleanSubId),
+    const [judgAndRuns, contestProblems, teamRows, reviewRows] = await Promise.all([
+      getCachedDomjudgeSubmissionJudgementAndRuns(dj!, contest.id, djContestId!, cleanSubId),
       getIcpcContestProblemsCached(contest.id),
       db
         .select({
@@ -321,6 +483,7 @@ export async function loadIcpcSubmissionDetail(
           name: icpcTeams.name,
           lab: icpcTeams.lab,
           seat: icpcTeams.seat,
+          isDisqualified: icpcTeams.isDisqualified,
         })
         .from(icpcTeams)
         .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeams.domjudgeTeamId, subMeta.team_id)))
@@ -342,6 +505,46 @@ export async function loadIcpcSubmissionDetail(
           ),
         )
         .limit(1),
+    ]);
+
+    const { latest, runs } = judgAndRuns;
+    const prob = contestProblems.find((p) => p.domjudgeProblemId === subMeta.problem_id) ?? null;
+    const team = teamRows[0] ?? null;
+    const rev = reviewRows[0] ?? null;
+
+    const effectiveJudgingMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
+    const effectiveVerdict = resolveEffectiveVerdict(
+      effectiveJudgingMode,
+      latest?.judgement_type_id ?? "PENDING",
+      rev?.verdict ?? null,
+    );
+
+    const access = resolveSubmissionDetailAccess({
+      isStaff,
+      isOwner,
+      policyFeatureVisible,
+      contestShowSubmissionDetails: contest.showSubmissionDetails,
+      allowOwnPostContest,
+      allowPublicAccepted,
+      isAccepted: effectiveVerdict === "AC",
+      isTeamDisqualified: Boolean(team?.isDisqualified),
+    });
+
+    if (!access.allowed) {
+      return {
+        ok: false,
+        status: actor ? 403 : 401,
+        error: actor ? "You can only inspect your own team's submissions." : "Unauthorized.",
+      };
+    }
+
+    const staffUserPromise =
+      access.scope === "staff" && actor && opts?.canJudge === undefined
+        ? resolvePolicyUser(actor, opts?.user)
+        : Promise.resolve(null);
+
+    const [rawFiles, staffUser] = await Promise.all([
+      getCachedDomjudgeSubmissionSource(dj!, contest.id, djContestId!, cleanSubId),
       staffUserPromise,
     ]);
 
@@ -350,7 +553,7 @@ export async function loadIcpcSubmissionDetail(
         ? false
         : opts?.canJudge !== undefined
           ? opts.canJudge
-          : actor.isLabJudgeSeat
+          : actor?.isLabJudgeSeat
             ? true
             : staffUser
               ? await hasIcpcPermission(staffUser, "icpc.judge", contest.id)
@@ -365,14 +568,7 @@ export async function loadIcpcSubmissionDetail(
           : f.source,
     }));
 
-    const { latest, runs } = judgAndRuns;
-
-    const prob = contestProblems.find((p) => p.domjudgeProblemId === subMeta.problem_id) ?? null;
-    const team = teamRows[0] ?? null;
-    const rev = reviewRows[0] ?? null;
-
-    // Defense-in-depth & performance: NEVER read or inflate the problem ZIP (secret testcases) for contestants.
-    // Contestants only ever get cached sample testcases from Postgres.
+    // Defense-in-depth & performance: NEVER read or inflate the problem ZIP (secret testcases) for non-staff.
     let packageTestcases: ExtractedTestcasePreview[] = [];
     if (prob) {
       if (access.scope === "staff") {
@@ -380,7 +576,7 @@ export async function loadIcpcSubmissionDetail(
           maxPreviewChars: 12_000,
           versionKey: prob.statementVersion,
         });
-      } else if (Array.isArray(prob.samples)) {
+      } else if (access.scope === "submitter" && Array.isArray(prob.samples)) {
         packageTestcases = prob.samples.map((s, idx) => {
           const input = String(s.input ?? "");
           const output = String(s.output ?? "");
@@ -404,8 +600,40 @@ export async function loadIcpcSubmissionDetail(
       normalizeDomjudgeMemoryKb(latest?.max_memory) ??
       (runMemoryValues.length > 0 ? Math.max(...runMemoryValues) : null);
 
-    const effectiveJudgingMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
     const includeManualReview = access.scope === "staff" || effectiveJudgingMode === "auto_manual";
+
+    // Best-effort lazy archive into Postgres so finalized submissions survive future DOMjudge resets.
+    if (team?.id && files[0]?.source && effectiveVerdict !== "PENDING" && effectiveVerdict !== "AWAITING_REVIEW") {
+      const firstFile = files[0];
+      const maxRunTimeMs = latest?.max_run_time != null ? Math.round(latest.max_run_time * 1000) : null;
+      const submittedDate = subMeta.time ? new Date(subMeta.time) : new Date();
+      void db
+        .insert(icpcSubmissionArchives)
+        .values({
+          contestId: contest.id,
+          teamId: team.id,
+          problemId: prob?.id ?? null,
+          domjudgeSubmissionId: cleanSubId,
+          problemLetter: prob?.letter ?? "?",
+          language: subMeta.language_id ?? "cpp",
+          filename: firstFile.filename.slice(0, 120) || "solution.cpp",
+          code: firstFile.source.slice(0, 128_000),
+          contestTime: subMeta.contest_time ?? null,
+          verdict: effectiveVerdict,
+          maxRunTimeMs,
+          submittedAt: Number.isFinite(submittedDate.getTime()) ? submittedDate : new Date(),
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: [icpcSubmissionArchives.contestId, icpcSubmissionArchives.domjudgeSubmissionId],
+          set: {
+            verdict: effectiveVerdict,
+            maxRunTimeMs,
+            updatedAt: new Date(),
+          },
+        })
+        .catch(() => {});
+    }
 
     const payload = shapeSubmissionDetailForScope(
       {

@@ -12,6 +12,7 @@ import {
   hasIcpcPermission,
 } from "@/lib/icpc";
 import type { IcpcApiActor } from "@/lib/icpc-ide-auth";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { getActiveIcpcJudgeSeat } from "@/lib/icpc-judge-invite";
 import { loadIcpcSubmissionDetail } from "@/lib/icpc-submissions";
 import { SubmissionDetailClient, SubmissionTokenLoader } from "./SubmissionDetailClient";
@@ -34,10 +35,11 @@ export default async function IcpcSubmissionDetailPage({
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
-  const [user, teamSession, labJudgeSeat] = await Promise.all([
+  const [user, teamSession, labJudgeSeat, effective] = await Promise.all([
     currentUser(),
     getCurrentIcpcTeamSession(),
     getActiveIcpcJudgeSeat(contest.id),
+    getEffectiveContestState(contest),
   ]);
   const [userIsStaff, userCanJudge] = user
     ? await Promise.all([
@@ -102,7 +104,7 @@ export default async function IcpcSubmissionDetailPage({
     }
   }
 
-  if (!actor) {
+  if (!actor && !effective.publicAcceptedAvailable) {
     return (
       <SubmissionTokenLoader
         slug={contest.slug}
@@ -114,7 +116,7 @@ export default async function IcpcSubmissionDetailPage({
 
   const result = await loadIcpcSubmissionDetail(contest, actor, submissionId, {
     user,
-    canJudge: actor.isStaff ? canJudge : false,
+    canJudge: actor?.isStaff ? canJudge : false,
   });
 
   if (!result.ok) {
@@ -125,7 +127,7 @@ export default async function IcpcSubmissionDetailPage({
         </p>
         <p className="font-term text-base text-ink/80">{result.error}</p>
         <div className="flex flex-wrap justify-center gap-2">
-          {actor.isStaff ? (
+          {actor?.isStaff ? (
             <Link href={`/icpc/${contest.slug}/judge`} className="btn btn-primary text-xs">
               ← JUDGE CONSOLE
             </Link>

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { IcpcAnnouncement } from "@/db/schema";
 import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
+import { TeamCodeArchivePanel } from "./_components/TeamCodeArchivePanel";
+import { PublicSolutionsPanel } from "./_components/PublicSolutionsPanel";
 import { groupTeamClarifications } from "@/lib/icpc-clarifications";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestantAccess } from "@/lib/icpc-roles";
 import {
@@ -349,6 +351,7 @@ export function ContestHubClient({
   initialFrozen = false,
   initialAnnouncements = [],
   initialUpsolving = { active: false, codeforcesUrl: null, note: null },
+  initialCodeArchive = { ownTeamCodeAvailable: false, publicAcceptedAvailable: false },
   initialStandingsPolicy = DEFAULT_STANDINGS_POLICY,
   isStaff = false,
   canSubmit,
@@ -365,6 +368,7 @@ export function ContestHubClient({
   initialFrozen?: boolean;
   initialAnnouncements?: IcpcAnnouncement[];
   initialUpsolving?: { active: boolean; codeforcesUrl: string | null; note: string | null };
+  initialCodeArchive?: { ownTeamCodeAvailable: boolean; publicAcceptedAvailable: boolean };
   initialStandingsPolicy?: IcpcStandingsPolicy;
   isStaff?: boolean;
   canSubmit: boolean;
@@ -379,6 +383,7 @@ export function ContestHubClient({
   const [liveFrozen, setLiveFrozen] = useState(initialFrozen);
   const [liveAnnouncements, setLiveAnnouncements] = useState<IcpcAnnouncement[]>(initialAnnouncements);
   const [liveUpsolving, setLiveUpsolving] = useState(initialUpsolving);
+  const [liveCodeArchive, setLiveCodeArchive] = useState(initialCodeArchive);
   const [liveStandingsPolicy, setLiveStandingsPolicy] = useState<IcpcStandingsPolicy>(initialStandingsPolicy);
   const [scoreboardScope, setScoreboardScope] = useState<IcpcStandingsScope>(
     initialStandingsPolicy.hubDefaultScope,
@@ -386,7 +391,9 @@ export function ContestHubClient({
   const [liveAllowScoreboard, setLiveAllowScoreboard] = useState(contestantAccess.allowScoreboard);
   const [liveAllowClarifications, setLiveAllowClarifications] = useState(contestantAccess.allowClarifications);
   const [problems, setProblems] = useState<HubProblem[]>(initialProblems);
-  const [tab, setTab] = useState<"problems" | "submissions" | "scoreboard" | "clarifications" | "submit">("problems");
+  const [tab, setTab] = useState<
+    "problems" | "submissions" | "scoreboard" | "clarifications" | "submit" | "code" | "solutions"
+  >("problems");
   const [probLayout, setProbLayout] = useState<ProblemLayoutMode>("vertical");
   const [probSort, setProbSort] = useState<ProblemSortMode>("letter");
   const [probFilter, setProbFilter] = useState<ProblemFilterMode>("all");
@@ -787,6 +794,10 @@ export function ContestHubClient({
               codeforcesUrl?: string | null;
               note?: string | null;
             };
+            codeArchive?: {
+              ownTeamCodeAvailable?: boolean;
+              publicAcceptedAvailable?: boolean;
+            };
           };
           problems?: Array<{
             id: string;
@@ -959,6 +970,12 @@ export function ContestHubClient({
             active: Boolean(d.contest.upsolving.active),
             codeforcesUrl: d.contest.upsolving.codeforcesUrl ?? null,
             note: d.contest.upsolving.note ?? null,
+          });
+        }
+        if (d.contest?.codeArchive) {
+          setLiveCodeArchive({
+            ownTeamCodeAvailable: Boolean(d.contest.codeArchive.ownTeamCodeAvailable),
+            publicAcceptedAvailable: Boolean(d.contest.codeArchive.publicAcceptedAvailable),
           });
         }
 
@@ -1345,6 +1362,10 @@ export function ContestHubClient({
     canSubmit &&
     (liveStatus === "running" || liveUpsolving.active) &&
     (idePolicy === "open_ide" || liveUpsolving.active || isStaff);
+  const canShowCodeTab = canSubmit && liveCodeArchive.ownTeamCodeAvailable;
+  const canShowSolutionsTab =
+    liveCodeArchive.publicAcceptedAvailable ||
+    (isStaff && (liveStatus === "ended" || liveStatus === "archived"));
   const effectiveTab =
     tab === "scoreboard" && !canSeeSolveCounts
       ? "problems"
@@ -1352,7 +1373,11 @@ export function ContestHubClient({
         ? "problems"
         : tab === "submit" && !canShowSubmitTab
           ? "problems"
-          : tab;
+          : tab === "code" && !canShowCodeTab
+            ? "problems"
+            : tab === "solutions" && !canShowSolutionsTab
+              ? "problems"
+              : tab;
   const effectiveLayout: ProblemLayoutMode =
     probLayout === "split" && !isLgViewport ? "vertical" : probLayout;
   const activeProbSort = useMemo(
@@ -1993,6 +2018,8 @@ export function ContestHubClient({
               ...(canShowSubmitTab
                 ? ([["submit", liveUpsolving.active ? "Submit Code (Upsolving)" : "Submit Code"]] as const)
                 : []),
+              ...(canShowCodeTab ? ([["code", "Our Code"]] as const) : []),
+              ...(canShowSolutionsTab ? ([["solutions", "Accepted Solutions"]] as const) : []),
             ] as const
           ).map(([id, label]) => (
             <button
@@ -2059,6 +2086,14 @@ export function ContestHubClient({
           )}
         </div>
       </div>
+
+      {effectiveTab === "code" && canShowCodeTab && (
+        <TeamCodeArchivePanel slug={slug} isSignedInUser={isSignedInUser} />
+      )}
+
+      {effectiveTab === "solutions" && canShowSolutionsTab && (
+        <PublicSolutionsPanel slug={slug} />
+      )}
 
       {effectiveTab === "submissions" && (
         <div className="border-2 border-line bg-panel p-5 space-y-3">
