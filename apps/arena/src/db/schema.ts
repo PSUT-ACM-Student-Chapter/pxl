@@ -3331,14 +3331,16 @@ export const judgeWorkers = pgTable(
     pool: text("pool", { enum: ["reference", "official", "ide", "emergency"] }).notNull().default("official"),
     arch: text("arch").notNull().default("x86_64"),
     isolationMode: text("isolation_mode", {
-      enum: ["linux_isolate", "wsl2_isolate", "docker_isolate", "untrusted"],
+      enum: ["linux_isolate", "wsl2_isolate", "docker_isolate", "process_dev", "untrusted"],
     })
       .notNull()
       .default("linux_isolate"),
     cpuScaleMilli: integer("cpu_scale_milli").notNull().default(1000),
     slots: integer("slots").notNull().default(1),
     activeSlots: integer("active_slots").notNull().default(0),
-    status: text("status", { enum: ["online", "draining", "quarantined", "offline"] }).notNull().default("online"),
+    status: text("status", { enum: ["online", "draining", "quarantined", "offline", "revoked"] })
+      .notNull()
+      .default("online"),
     consecutiveFailures: integer("consecutive_failures").notNull().default(0),
     warmProblemsJson: jsonb("warm_problems_json").$type<string[]>().notNull().default([]),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
@@ -3361,14 +3363,18 @@ export const judgeJobs = pgTable(
     problemId: uuid("problem_id").references(() => icpcProblems.id, { onDelete: "cascade" }),
     teamId: uuid("team_id").references(() => icpcTeams.id, { onDelete: "set null" }),
     priority: smallint("priority").notNull().default(0), // 0=P0, 1=P1, 2=P2, 3=P3
-    requiredPool: text("required_pool", { enum: ["reference", "official", "ide", "any"] }).notNull().default("official"),
+    requiredPool: text("required_pool", { enum: ["reference", "official", "ide", "emergency", "any"] })
+      .notNull()
+      .default("official"),
     payloadJson: jsonb("payload_json").$type<Record<string, unknown>>().notNull(),
     status: text("status", { enum: ["queued", "running", "completed", "failed", "canceled"] })
       .notNull()
       .default("queued"),
     attemptEpoch: integer("attempt_epoch").notNull().default(0),
     claimedByWorkerId: text("claimed_by_worker_id"),
-    stage: text("stage", { enum: ["queued", "downloading", "compiling", "running", "checking"] })
+    stage: text("stage", {
+      enum: ["queued", "downloading", "compiling", "running", "checking", "finalizing"],
+    })
       .notNull()
       .default("queued"),
     stageStartedAt: timestamp("stage_started_at", { withTimezone: true }),

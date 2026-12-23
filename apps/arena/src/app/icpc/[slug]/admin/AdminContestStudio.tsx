@@ -20,6 +20,8 @@ import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
 import { NativeEnginePanel, type NativeEngineSummaryData } from "./NativeEnginePanel";
+import { WorkersPanel } from "./WorkersPanel";
+import type { WorkerFleetSummary } from "@/lib/icpc-worker-scheduler";
 import {
   createDomjudgeContestAction,
   createWalkInTeamAction,
@@ -278,6 +280,7 @@ export function AdminContestStudio({
   codeArchiveStats = { teamsWithFiles: 0, totalWorkspaceFiles: 0, archivedSubmissions: 0 },
   standingsPolicy = DEFAULT_STANDINGS_POLICY,
   nativeEngine = null,
+  workerFleet = null,
   auditLog = [],
   canGlobalManage,
   canOpenDomjudge = false,
@@ -322,6 +325,7 @@ export function AdminContestStudio({
   };
   standingsPolicy?: IcpcStandingsPolicy;
   nativeEngine?: NativeEngineSummaryData | null;
+  workerFleet?: WorkerFleetSummary | null;
   auditLog?: Array<{
     id: string;
     actorName: string;
@@ -3189,6 +3193,27 @@ export function AdminContestStudio({
 
             {nativeEngine && (
               <NativeEnginePanel slug={contest.slug} summary={nativeEngine} onNotify={notify} />
+            )}
+
+            {workerFleet ? (
+              <WorkersPanel
+                slug={contest.slug}
+                origin={baseUrl}
+                fleet={workerFleet}
+                serverNowMs={effectiveNowMs}
+                canManageGlobal={canGlobalManage}
+                onNotify={notify}
+              />
+            ) : (
+              nativeEngine &&
+              nativeEngine.judgeBackend !== "domjudge" && (
+                <div
+                  role="alert"
+                  className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-signal"
+                >
+                  Could not load Judge Workers &amp; Queue telemetry. Refresh the page to retry.
+                </div>
+              )
             )}
 
             {/* Row 2: Live Announcements + Private Hall Projector */}

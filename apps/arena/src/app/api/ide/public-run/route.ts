@@ -136,11 +136,15 @@ export async function POST(request: Request) {
   const teamSession = bearer ? verifyTeamSessionToken(bearer) : null;
   let visitor = hmac(`public-ide:${today}:${ip}`);
   let authenticatedContestant = false;
+  let activeContestId: string | null = null;
+  let activeTeamId: string | null = null;
 
   if (teamSession) {
     if (await isActiveRunningTeam(teamSession.contestId, teamSession.teamId).catch(() => false)) {
       visitor = hmac(`icpc-team-run:${today}:${teamSession.contestId}:${teamSession.teamId}`);
       authenticatedContestant = true;
+      activeContestId = teamSession.contestId;
+      activeTeamId = teamSession.teamId;
     }
   } else if (bearer) {
     const ideUser = await verifyIdeToken(bearer).catch(() => null);
@@ -150,6 +154,8 @@ export async function POST(request: Request) {
     if (activeTeam) {
       visitor = hmac(`icpc-team-run:${today}:${activeTeam.contestId}:${activeTeam.teamId}`);
       authenticatedContestant = true;
+      activeContestId = activeTeam.contestId;
+      activeTeamId = activeTeam.teamId;
     }
   }
 
@@ -241,6 +247,10 @@ export async function POST(request: Request) {
     const [run] = await db.insert(publicRuns).values({ visitor, language, ok: false, ms: 0 }).returning({ id: publicRuns.id });
     const { result, ok, ms } = await timedRun(language, code, inputs, {
       maxInputConcurrency: priorityActive || authenticatedContestant ? 1 : undefined,
+      tier: authenticatedContestant ? "contest_ide" : "public_ide",
+      actorKey: visitor,
+      contestId: activeContestId,
+      teamId: activeTeamId,
     });
     runResult = result;
     // Defer telemetry update + occasional 30-day pruning so the IDE gets its output immediately.

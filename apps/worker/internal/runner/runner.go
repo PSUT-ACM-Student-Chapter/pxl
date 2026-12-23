@@ -1,0 +1,774 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/checker"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/client"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
+)
+
+type ManifestGroupRef struct {
+	Name     string `json:"name"`
+	TreeHash string `json:"treeHash"`
+}
+
+type CheckerSpec struct {
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Flags      string `json:"flags"`
+	SourceHash string `json:"sourceHash"`
+	Files      []struct {
+		Path   string `json:"path"`
+		Sha256 string `json:"sha256"`
+	} `json:"files"`
+}
+
+type ProblemManifest struct {
+	ProblemID     string             `json:"problemId"`
+	TimeLimitMs   int                `json:"timeLimitMs"`
+	MemoryLimitMb int                `json:"memoryLimitMb"`
+	Checker       CheckerSpec        `json:"checker"`
+	Groups        []ManifestGroupRef `json:"groups"`
+}
+
+type TestcaseLeaf struct {
+	Ordinal  int    `json:"ordinal"`
+	Name     string `json:"name"`
+	InHash   string `json:"inHash"`
+	InBytes  int64  `json:"inBytes"`
+	AnsHash  string `json:"ansHash"`
+	AnsBytes int64  `json:"ansBytes"`
+}
+
+type TestcaseGroupNode struct {
+	Cases []TestcaseLeaf `json:"cases"`
+}
+
+type flattenedCase struct {
+	Group   string
+	Ordinal int
+	Name    string
+	InHash  string
+	AnsHash string
+	AnsSize int64
+}
+
+// Runner executes claimed jobs (`submission`, `ide_run`, `shadow_testcase`) using
+// local CAS, sandbox, kill-rate ordering, and background progress heartbeats.
+type Runner struct {
+	cli           *client.MultiArenaClient
+	casStore      *cas.Store
+	engine        *sandbox.Engine
+	killTracker   *checker.KillRateTracker
+	cpuScaleMilli int
+	slots         int
+}
+
+func New(cli *client.MultiArenaClient, store *cas.Store, eng *sandbox.Engine, cpuScaleMilli, slots int) *Runner {
+	return &Runner{
+		cli:           cli,
+		casStore:      store,
+		engine:        eng,
+		killTracker:   checker.NewKillRateTracker(),
+		cpuScaleMilli: cpuScaleMilli,
+		slots:         slots,
+	}
+}
+
+// Execute runs a single claimed job with automatic progress-coupled heartbeats,
+// hard-deadline capping, 409 lease cancellation, and transient PostResult retries.
+func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
+	var jobCtx context.Context
+	var cancel context.CancelFunc
+	if dl, err := time.Parse(time.RFC3339, job.HardDeadlineAt); err == nil && time.Until(dl) > 0 {
+		jobCtx, cancel = context.WithDeadline(parentCtx, dl)
+	} else {
+		jobCtx, cancel = context.WithTimeout(parentCtx, 3*time.Minute)
+	}
+	defer cancel()
+
+	var stageVal atomic.Value
+	stageVal.Store("downloading")
+	var progressIdx atomic.Int32
+	var totalCases atomic.Int32
+
+	// Background progress-coupled heartbeat loop (every 3s; cancels jobCtx immediately on 409).
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-jobCtx.Done():
+				return
+			case <-ticker.C:
+				stage, _ := stageVal.Load().(string)
+				err := r.cli.Heartbeat(jobCtx, client.HeartbeatRequest{
+					JobID:         job.JobID,
+					AttemptEpoch:  job.AttemptEpoch,
+					Stage:         stage,
+					ProgressIndex: int(progressIdx.Load()),
+					TotalCases:    int(totalCases.Load()),
+				})
+				if errors.Is(err, client.ErrStaleEpoch) {
+					log.Printf("[job %s] lease revoked (409), canceling local execution", job.JobID)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	var resReq client.ResultRequest
+	switch job.Kind {
+	case "ide_run":
+		resReq = r.runIdeJob(jobCtx, job, &stageVal, &progressIdx, &totalCases)
+	case "shadow_testcase":
+		resReq = r.runShadowTestcaseJob(jobCtx, job, &stageVal)
+	default:
+		resReq = r.runSubmissionJob(jobCtx, job, &stageVal, &progressIdx, &totalCases)
+	}
+
+	cancel()
+	<-hbDone
+
+	if parentCtx.Err() != nil && resReq.InternalError != "" {
+		return
+	}
+
+	if len(resReq.Runs) > 256 {
+		resReq.Runs = resReq.Runs[:256]
+	}
+	if len(resReq.InternalError) > 480 {
+		resReq.InternalError = resReq.InternalError[:480]
+	}
+
+	// Retry PostResult up to 3 times on transient network/5xx errors (never retry 409 stale epoch).
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		postCtx, postCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		status, err := r.cli.PostResult(postCtx, resReq)
+		postCancel()
+		if err == nil {
+			log.Printf("[job %s] kind=%s verdict=%s status=%s", job.JobID, job.Kind, resReq.Verdict, status)
+			return
+		}
+		if errors.Is(err, client.ErrStaleEpoch) {
+			log.Printf("[job %s] result discarded (stale epoch %d)", job.JobID, job.AttemptEpoch)
+			return
+		}
+		lastErr = err
+		time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+	}
+	log.Printf("[job %s] failed posting result after retries: %v", job.JobID, lastErr)
+}
+
+func resolveCheckerKind(spec CheckerSpec) (string, error) {
+	kind := strings.ToLower(strings.TrimSpace(spec.Kind))
+	if kind == "custom" || (len(spec.Files) > 0 && kind != "default" && kind != "standard") {
+		return "", errors.New("custom output validator / testlib checker is not yet enabled on this worker")
+	}
+	if spec.Name != "" {
+		return spec.Name, nil
+	}
+	// Honor common DOMjudge/Kattis validator_flags (e.g. "float_tolerance 1e-6").
+	flags := strings.ToLower(spec.Flags)
+	if strings.Contains(flags, "1e-9") {
+		return "rcmp9", nil
+	}
+	if strings.Contains(flags, "1e-6") {
+		return "rcmp6", nil
+	}
+	if strings.Contains(flags, "1e-4") {
+		return "rcmp4", nil
+	}
+	return "wcmp", nil
+}
+
+func (r *Runner) runSubmissionJob(
+	ctx context.Context,
+	job *client.ClaimedJob,
+	stageVal *atomic.Value,
+	progressIdx *atomic.Int32,
+	totalCases *atomic.Int32,
+) client.ResultRequest {
+	baseReq := client.ResultRequest{
+		JobID:         job.JobID,
+		AttemptEpoch:  job.AttemptEpoch,
+		ToolchainHash: r.engine.ToolchainHash(),
+	}
+
+	lang := strField(job.Payload, "language")
+	manifestHash := strField(job.Payload, "manifestSha256")
+	manifest, err := r.loadManifest(job)
+	if err != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "manifest parse failed: " + err.Error()
+		return baseReq
+	}
+
+	checkerKind, chkErr := resolveCheckerKind(manifest.Checker)
+	if chkErr != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = chkErr.Error()
+		return baseReq
+	}
+
+	timeLimitMs := manifest.TimeLimitMs
+	if timeLimitMs <= 0 {
+		timeLimitMs = intField(job.Payload, "timeLimitMs", 2000)
+	}
+	memLimitMb := manifest.MemoryLimitMb
+	if memLimitMb <= 0 {
+		memLimitMb = intField(job.Payload, "memoryLimitMb", 256)
+	}
+
+	// Stage 1: Fetch missing Merkle group nodes + testcase blobs from Arena CAS in 1 batched round-trip.
+	stageVal.Store("downloading")
+	cases, err := r.ensureTestcasesInCas(ctx, job.ContestID, manifest)
+	if err != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "cas sync failed: " + err.Error()
+		return baseReq
+	}
+	if manifestHash != "" {
+		r.casStore.MarkWarmManifest(manifestHash)
+	}
+	totalCases.Store(int32(len(cases)))
+
+	// Stage 2: Compile (with local CAS compile cache + PCH/CDS/py_compile fast-lane).
+	stageVal.Store("compiling")
+	art, err := r.engine.Compile(ctx, lang, job.SourceCode)
+	if err != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "compile failed: " + err.Error()
+		return baseReq
+	}
+	baseReq.CompileOutput = art.CompileOutput
+	if art.CompileError {
+		baseReq.Verdict = "CE"
+		return baseReq
+	}
+
+	if len(cases) == 0 {
+		baseReq.Verdict = "AC"
+		return baseReq
+	}
+
+	ordered := r.orderCasesForFailFast(manifest.ProblemID, cases)
+	stageVal.Store("running")
+
+	// Adaptive intra-submission fan-out when queue depth is 0 and worker has spare slots.
+	fanOut := 1
+	if job.QueuedDepth == 0 && r.slots >= 2 && len(ordered) >= 4 {
+		fanOut = 2
+	}
+
+	runs, finalVerdict, maxCpu, maxMem, runErr := r.executeCases(
+		ctx,
+		manifest.ProblemID,
+		checkerKind,
+		art,
+		ordered,
+		timeLimitMs,
+		memLimitMb,
+		fanOut,
+		progressIdx,
+	)
+	if runErr != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = runErr.Error()
+		return baseReq
+	}
+
+	baseReq.Verdict = finalVerdict
+	baseReq.RawCPUMs = maxCpu
+	baseReq.MaxMemoryKb = maxMem
+	baseReq.Runs = runs
+	return baseReq
+}
+
+func (r *Runner) executeCases(
+	ctx context.Context,
+	problemID, checkerKind string,
+	art *sandbox.CompiledArtifact,
+	ordered []flattenedCase,
+	timeLimitMs, memLimitMb, fanOut int,
+	progressIdx *atomic.Int32,
+) ([]client.RunCaseResult, string, int, int, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	if fanOut <= 1 {
+		var runs []client.RunCaseResult
+		maxCpu := 0
+		maxMem := 0
+		for i, tc := range ordered {
+			if runCtx.Err() != nil {
+				return runs, "JUDGE_ERROR", maxCpu, maxMem, runCtx.Err()
+			}
+			cRes, err := r.runOneCase(runCtx, art, tc, checkerKind, timeLimitMs, memLimitMb)
+			if err != nil {
+				return runs, "JUDGE_ERROR", maxCpu, maxMem, err
+			}
+			runs = append(runs, cRes)
+			progressIdx.Store(int32(i + 1))
+			if cRes.CPUMs > maxCpu {
+				maxCpu = cRes.CPUMs
+			}
+			if cRes.MemoryKb > maxMem {
+				maxMem = cRes.MemoryKb
+			}
+			if cRes.Verdict != "AC" {
+				r.killTracker.RecordKill(problemID, tc.Name)
+				return runs, cRes.Verdict, maxCpu, maxMem, nil
+			}
+		}
+		return runs, "AC", maxCpu, maxMem, nil
+	}
+
+	// Parallel fan-out with fail-fast cancellation on first non-AC case.
+	tasks := make(chan int, len(ordered))
+	for i := range ordered {
+		tasks <- i
+	}
+	close(tasks)
+
+	results := make([]*client.RunCaseResult, len(ordered))
+	var firstErr error
+	var failFastTriggered atomic.Bool
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
+	for w := 0; w < fanOut; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range tasks {
+				if runCtx.Err() != nil {
+					return
+				}
+				tc := ordered[idx]
+				cRes, err := r.runOneCase(runCtx, art, tc, checkerKind, timeLimitMs, memLimitMb)
+				if err != nil {
+					// Ignore self-initiated fail-fast cancellation from a sibling goroutine!
+					if errors.Is(err, context.Canceled) && ctx.Err() == nil && failFastTriggered.Load() {
+						return
+					}
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					cancel()
+					return
+				}
+				mu.Lock()
+				results[idx] = &cRes
+				mu.Unlock()
+				progressIdx.Add(1)
+				if cRes.Verdict != "AC" {
+					r.killTracker.RecordKill(problemID, tc.Name)
+					failFastTriggered.Store(true)
+					cancel()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil && !failFastTriggered.Load() {
+		return nil, "JUDGE_ERROR", 0, 0, firstErr
+	}
+
+	var runs []client.RunCaseResult
+	finalVerdict := "AC"
+	maxCpu := 0
+	maxMem := 0
+	for _, item := range results {
+		if item == nil {
+			continue
+		}
+		runs = append(runs, *item)
+		if item.CPUMs > maxCpu {
+			maxCpu = item.CPUMs
+		}
+		if item.MemoryKb > maxMem {
+			maxMem = item.MemoryKb
+		}
+		if finalVerdict == "AC" && item.Verdict != "AC" {
+			finalVerdict = item.Verdict
+		}
+	}
+	if finalVerdict == "AC" && firstErr != nil {
+		return nil, "JUDGE_ERROR", 0, 0, firstErr
+	}
+	return runs, finalVerdict, maxCpu, maxMem, nil
+}
+
+func (r *Runner) runOneCase(
+	ctx context.Context,
+	art *sandbox.CompiledArtifact,
+	tc flattenedCase,
+	checkerKind string,
+	timeLimitMs, memLimitMb int,
+) (client.RunCaseResult, error) {
+	inPath, err := r.casStore.ObjectPath(tc.InHash)
+	if err != nil {
+		return client.RunCaseResult{}, err
+	}
+	ansBytes, err := r.casStore.Get(tc.AnsHash)
+	if err != nil {
+		return client.RunCaseResult{}, err
+	}
+
+	// Bound OLE cap between 1 MiB and 64 MiB (2x expected answer + 64 KiB headroom).
+	const minOutCap int64 = 1 * 1024 * 1024
+	outCap := tc.AnsSize*2 + 64*1024
+	if outCap < minOutCap {
+		outCap = minOutCap
+	}
+	if outCap > sandbox.DefaultOutputCapBytes {
+		outCap = sandbox.DefaultOutputCapBytes
+	}
+
+	runRes, err := r.engine.Run(ctx, sandbox.RunSpec{
+		Artifact:       art,
+		StdinPath:      inPath,
+		TimeLimitMs:    timeLimitMs,
+		MemoryLimitMb:  memLimitMb,
+		OutputCapBytes: outCap,
+		CPUScaleMilli:  r.cpuScaleMilli,
+	})
+	if err != nil {
+		return client.RunCaseResult{}, err
+	}
+
+	caseRes := client.RunCaseResult{
+		Ordinal:  tc.Ordinal,
+		Name:     tc.Name,
+		CPUMs:    runRes.CPUMs,
+		WallMs:   runRes.WallMs,
+		MemoryKb: runRes.MemoryKb,
+	}
+
+	if runRes.Verdict != "OK" {
+		caseRes.Verdict = runRes.Verdict
+		return caseRes, nil
+	}
+
+	chk := checker.CheckStandard(checkerKind, string(ansBytes), runRes.Stdout)
+	if chk.OK {
+		caseRes.Verdict = "AC"
+	} else {
+		caseRes.Verdict = "WA"
+	}
+	caseRes.CheckerMessage = chk.Message
+	return caseRes, nil
+}
+
+func (r *Runner) runIdeJob(
+	ctx context.Context,
+	job *client.ClaimedJob,
+	stageVal *atomic.Value,
+	progressIdx *atomic.Int32,
+	totalCases *atomic.Int32,
+) client.ResultRequest {
+	baseReq := client.ResultRequest{
+		JobID:         job.JobID,
+		AttemptEpoch:  job.AttemptEpoch,
+		ToolchainHash: r.engine.ToolchainHash(),
+	}
+
+	lang := strField(job.Payload, "language")
+	code := strField(job.Payload, "code")
+	timeLimitMs := intField(job.Payload, "timeLimitMs", 3000)
+	memLimitMb := intField(job.Payload, "memoryLimitMb", 256)
+
+	var inputs []struct {
+		Input    string `json:"input"`
+		Expected string `json:"expected,omitempty"`
+	}
+	if rawInputs, ok := job.Payload["inputs"]; ok {
+		b, _ := json.Marshal(rawInputs)
+		_ = json.Unmarshal(b, &inputs)
+	}
+	totalCases.Store(int32(len(inputs)))
+
+	stageVal.Store("compiling")
+	art, err := r.engine.Compile(ctx, lang, code)
+	if err != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.IdeResult = &client.IdeJobResult{
+			Runs:  []client.IdeRunItem{},
+			Error: "Compilation failed to start: " + err.Error(),
+		}
+		return baseReq
+	}
+	if art.CompileError {
+		baseReq.Verdict = "CE"
+		baseReq.CompileOutput = art.CompileOutput
+		baseReq.IdeResult = &client.IdeJobResult{
+			CompileOutput: art.CompileOutput,
+			CompileError:  true,
+			Runs:          []client.IdeRunItem{},
+		}
+		return baseReq
+	}
+
+	stageVal.Store("running")
+	items := make([]client.IdeRunItem, 0, len(inputs))
+	for i, t := range inputs {
+		runRes, err := r.engine.Run(ctx, sandbox.RunSpec{
+			Artifact:       art,
+			StdinBytes:     []byte(t.Input),
+			TimeLimitMs:    timeLimitMs,
+			MemoryLimitMb:  memLimitMb,
+			OutputCapBytes: 128 * 1024,
+			CPUScaleMilli:  r.cpuScaleMilli,
+		})
+		if err != nil {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.IdeResult = &client.IdeJobResult{
+				Runs:  []client.IdeRunItem{},
+				Error: err.Error(),
+			}
+			return baseReq
+		}
+		verdict := "ok"
+		switch runRes.Verdict {
+		case "TLE":
+			verdict = "time-limit"
+		case "RTE", "MLE", "OLE":
+			verdict = "runtime-error"
+		}
+		items = append(items, client.IdeRunItem{
+			Stdout:    runRes.Stdout,
+			Stderr:    runRes.Stderr,
+			ExitCode:  runRes.ExitCode,
+			Ms:        runRes.WallMs,
+			Verdict:   verdict,
+			Truncated: runRes.Truncated,
+		})
+		progressIdx.Store(int32(i + 1))
+	}
+
+	baseReq.Verdict = "OK"
+	baseReq.IdeResult = &client.IdeJobResult{
+		CompileOutput: art.CompileOutput,
+		CompileError:  false,
+		Runs:          items,
+	}
+	return baseReq
+}
+
+func (r *Runner) runShadowTestcaseJob(
+	ctx context.Context,
+	job *client.ClaimedJob,
+	stageVal *atomic.Value,
+) client.ResultRequest {
+	baseReq := client.ResultRequest{
+		JobID:         job.JobID,
+		AttemptEpoch:  job.AttemptEpoch,
+		ToolchainHash: r.engine.ToolchainHash(),
+	}
+
+	inHash := strField(job.Payload, "inSha256")
+	ansHash := strField(job.Payload, "ansSha256")
+	lang := strField(job.Payload, "language")
+	checkerKind := strField(job.Payload, "checkerKind")
+	timeLimitMs := intField(job.Payload, "timeLimitMs", 2000)
+	memLimitMb := intField(job.Payload, "memoryLimitMb", 256)
+	source := job.SourceCode
+	if source == "" {
+		source = strField(job.Payload, "sourceCode")
+	}
+
+	stageVal.Store("downloading")
+	missing := r.casStore.Missing([]string{inHash, ansHash})
+	if len(missing) > 0 {
+		body, enc, err := r.cli.FetchCasBatch(ctx, job.ContestID, missing)
+		if err != nil {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = "fetch preview testcase failed: " + err.Error()
+			return baseReq
+		}
+		if _, err := r.casStore.UnpackBatch(body, enc); err != nil {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = "unpack preview testcase failed: " + err.Error()
+			return baseReq
+		}
+	}
+
+	stageVal.Store("compiling")
+	art, err := r.engine.Compile(ctx, lang, source)
+	if err != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = err.Error()
+		return baseReq
+	}
+
+	newVerdict := "CE"
+	runMs := 0
+	memKb := 0
+	chkMsg := ""
+	if !art.CompileError {
+		stageVal.Store("running")
+		cRes, err := r.runOneCase(ctx, art, flattenedCase{
+			Ordinal: 1,
+			Name:    "preview",
+			InHash:  inHash,
+			AnsHash: ansHash,
+		}, checkerKind, timeLimitMs, memLimitMb)
+		if err != nil {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = err.Error()
+			return baseReq
+		}
+		newVerdict = cRes.Verdict
+		runMs = cRes.CPUMs
+		memKb = cRes.MemoryKb
+		chkMsg = cRes.CheckerMessage
+	}
+
+	baseReq.Verdict = newVerdict
+	baseReq.PreviewResult = &client.PreviewResult{
+		NewVerdict:     newVerdict,
+		RunTimeMs:      runMs,
+		MemoryKb:       memKb,
+		CheckerMessage: chkMsg,
+	}
+	return baseReq
+}
+
+func (r *Runner) loadManifest(job *client.ClaimedJob) (*ProblemManifest, error) {
+	if job.ManifestJSON == nil {
+		return nil, errors.New("job has no problem manifestJson")
+	}
+	raw, err := json.Marshal(job.ManifestJSON)
+	if err != nil {
+		return nil, err
+	}
+	var m ProblemManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (r *Runner) ensureTestcasesInCas(ctx context.Context, contestID string, m *ProblemManifest) ([]flattenedCase, error) {
+	groupHashes := make([]string, 0, len(m.Groups))
+	for _, g := range m.Groups {
+		groupHashes = append(groupHashes, g.TreeHash)
+	}
+	if err := r.fetchMissing(ctx, contestID, groupHashes); err != nil {
+		return nil, err
+	}
+
+	var leafHashes []string
+	var cases []flattenedCase
+	for _, g := range m.Groups {
+		raw, err := r.casStore.Get(g.TreeHash)
+		if err != nil {
+			return nil, fmt.Errorf("read group %s: %w", g.Name, err)
+		}
+		var node TestcaseGroupNode
+		if err := json.Unmarshal(raw, &node); err != nil {
+			return nil, fmt.Errorf("decode group %s: %w", g.Name, err)
+		}
+		for _, tc := range node.Cases {
+			leafHashes = append(leafHashes, tc.InHash, tc.AnsHash)
+			cases = append(cases, flattenedCase{
+				Group:   g.Name,
+				Ordinal: tc.Ordinal,
+				Name:    tc.Name,
+				InHash:  tc.InHash,
+				AnsHash: tc.AnsHash,
+				AnsSize: tc.AnsBytes,
+			})
+		}
+	}
+
+	if err := r.fetchMissing(ctx, contestID, leafHashes); err != nil {
+		return nil, err
+	}
+	return cases, nil
+}
+
+func (r *Runner) fetchMissing(ctx context.Context, contestID string, hashes []string) error {
+	missing := r.casStore.Missing(hashes)
+	if len(missing) == 0 {
+		return nil
+	}
+	const batchSize = 128
+	for i := 0; i < len(missing); i += batchSize {
+		end := i + batchSize
+		if end > len(missing) {
+			end = len(missing)
+		}
+		body, enc, err := r.cli.FetchCasBatch(ctx, contestID, missing[i:end])
+		if err != nil {
+			return err
+		}
+		if _, err := r.casStore.UnpackBatch(body, enc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runner) orderCasesForFailFast(problemID string, cases []flattenedCase) []flattenedCase {
+	var samples []flattenedCase
+	var secrets []flattenedCase
+	for _, tc := range cases {
+		if strings.EqualFold(tc.Group, "sample") {
+			samples = append(samples, tc)
+		} else {
+			secrets = append(secrets, tc)
+		}
+	}
+	sort.SliceStable(samples, func(i, j int) bool { return samples[i].Ordinal < samples[j].Ordinal })
+	sort.SliceStable(secrets, func(i, j int) bool {
+		si := r.killTracker.Score(problemID, secrets[i].Name)
+		sj := r.killTracker.Score(problemID, secrets[j].Name)
+		if si != sj {
+			return si > sj
+		}
+		return secrets[i].Ordinal < secrets[j].Ordinal
+	})
+	return append(samples, secrets...)
+}
+
+func strField(m map[string]any, key string) string {
+	if v, ok := m[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func intField(m map[string]any, key string, fallback int) int {
+	switch v := m[key].(type) {
+	case float64:
+		if v > 0 {
+			return int(v)
+		}
+	case int:
+		if v > 0 {
+			return v
+		}
+	}
+	return fallback
+}

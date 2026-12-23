@@ -190,11 +190,35 @@ export async function runCode(
   language: Language,
   code: string,
   inputs: { input: string; expected?: string }[],
-  opts?: { maxInputConcurrency?: number },
+  opts?: {
+    maxInputConcurrency?: number;
+    tier?: "contest_ide" | "public_ide";
+    actorKey?: string;
+    contestId?: string | null;
+    teamId?: string | null;
+  },
 ): Promise<RunResult> {
   const started = Date.now();
   const base = runnerUrl();
-  if (!base) return { ok: false, error: "The IDE runner isn't configured yet (IDE_RUNNER_URL is unset)." };
+
+  // Opt-in native worker fleet execution (default in Phase 5): shares the horizontally
+  // scalable pxl-worker pool with P2/P3 backpressure and falls back cleanly to Piston if configured.
+  if (process.env.IDE_NATIVE_WORKER_POOL === "1" || !base) {
+    const { hasOnlineIdeWorkers, runIdeCodeOnNativeWorkers } = await import("./icpc-worker-scheduler");
+    if (await hasOnlineIdeWorkers(opts?.contestId ?? null)) {
+      return runIdeCodeOnNativeWorkers({
+        language,
+        code,
+        inputs,
+        tier: opts?.tier ?? "public_ide",
+        actorKey: opts?.actorKey ?? "public:default",
+        contestId: opts?.contestId ?? null,
+        teamId: opts?.teamId ?? null,
+      });
+    }
+  }
+
+  if (!base) return { ok: false, error: "The IDE runner isn't configured yet (no workers online and IDE_RUNNER_URL is unset)." };
 
   const first = await executeOne(base, language, code, inputs[0]);
   if (first.kind === "error") return { ok: false, error: first.message };
@@ -314,7 +338,13 @@ export async function timedRun(
   language: Language,
   code: string,
   inputs: { input: string; expected?: string }[],
-  opts?: { maxInputConcurrency?: number },
+  opts?: {
+    maxInputConcurrency?: number;
+    tier?: "contest_ide" | "public_ide";
+    actorKey?: string;
+    contestId?: string | null;
+    teamId?: string | null;
+  },
 ) {
   const started = Date.now();
   const result = localRunner ? await runLocally(language, code, inputs) : await runCode(language, code, inputs, opts);

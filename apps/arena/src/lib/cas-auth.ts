@@ -81,6 +81,48 @@ function touchNodeLastSeen(nodeId: string): void {
 export { isNodeAccessPermitted, type ClusterNodeRole };
 
 /**
+ * Authenticate a `pxl-worker` node for `/api/judge-workers/*` endpoints.
+ * Unlike CAS endpoints (which require a caller-supplied `contestId` for contest-scoped nodes),
+ * worker control-plane endpoints authenticate the active `role = 'worker'` token directly and
+ * return `scopedContestId` so the scheduler enforces contest scope internally on every claim,
+ * heartbeat, and result commit.
+ */
+export async function resolveWorkerPrincipal(
+  request: Request,
+): Promise<Extract<CasPrincipal, { kind: "node" }> | null> {
+  const bearer = extractBearerToken(request);
+  if (!bearer) return null;
+  const tokenHash = hashNodeToken(bearer);
+  const [node] = await db
+    .select({
+      nodeId: clusterNodes.nodeId,
+      role: clusterNodes.role,
+      scopedContestId: clusterNodes.scopedContestId,
+      status: clusterNodes.status,
+    })
+    .from(clusterNodes)
+    .where(
+      and(
+        eq(clusterNodes.tokenHash, tokenHash),
+        eq(clusterNodes.role, "worker"),
+        eq(clusterNodes.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (!node) return null;
+  touchNodeLastSeen(node.nodeId);
+  return {
+    kind: "node",
+    nodeId: node.nodeId,
+    role: node.role,
+    scopedContestId: node.scopedContestId,
+    isGlobal: node.scopedContestId === null,
+    canWrite: false,
+  };
+}
+
+/**
  * Authenticate a CAS or Cluster API caller with strict CSRF and scope enforcement:
  * - Cookie-authenticated POST requests MUST pass `isSameOriginPost(request)`.
  * - Contest-scoped `cluster_nodes` (`scopedContestId != null`) are DENIED if `contestId` is omitted or mismatched.

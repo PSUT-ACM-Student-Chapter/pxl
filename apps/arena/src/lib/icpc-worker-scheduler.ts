@@ -1,0 +1,1929 @@
+import "server-only";
+import { randomBytes } from "node:crypto";
+import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  clusterNodes,
+  db,
+  icpcBalloons,
+  icpcContests,
+  icpcJudgements,
+  icpcProblemRevisions,
+  icpcProblems,
+  icpcSubmissions,
+  icpcTeams,
+  icpcTestcasePreviewResults,
+  icpcTestcasePreviews,
+  judgeJobs,
+  judgeWorkers,
+  type NativeJudgementRunSummary,
+} from "@/db";
+import type { CasPrincipal } from "./cas-auth";
+import { hashNodeToken, newUlid } from "./icpc-cluster-clock";
+import { publishIcpcContestantEvent } from "./icpc-contestant-events";
+import { publishIcpcJudgeEvent } from "./icpc-judge-events";
+import { appendClusterEvent } from "./icpc-native-judge";
+import {
+  computeBalloonAward,
+  resolveEffectiveVerdict,
+  resolveProblemJudgingMode,
+} from "./icpc-rules";
+import { bumpIcpcCacheGen, getGlobalTtlCache } from "./icpc-runtime-cache";
+import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
+import {
+  clampCpuScaleMilli,
+  computeJobHardCapMs,
+  detectStuckRunningJob,
+  eligibleJobPoolsForWorker,
+  evaluateTimingHomogeneity,
+  HashedTimingWheel,
+  HierarchicalTokenBucket,
+  JOB_POISON_PILL_FAILURES,
+  pickBestCandidateJob,
+  WORKER_AUTO_QUARANTINE_FAILURES,
+  WORKER_LEASE_TTL_MS,
+  WORKER_OFFLINE_AFTER_MS,
+  type JobPoolRequirement,
+  type JudgeJobKind,
+  type JudgeJobStage,
+  type WorkerPool,
+  type WorkerStatus,
+} from "./icpc-worker-policy";
+import { notifyWorkersOfNewJob, waitForJobNotification } from "./icpc-worker-wakeups";
+import type { Language, RunOutput, RunResult } from "./ide";
+import { sameOutput } from "./ide";
+
+const REAP_THROTTLE_MS = 3_000;
+const WORKER_HEARTBEAT_WRITE_THROTTLE_MS = 10_000;
+const POOL_COUNT_CACHE_TTL_MS = 5_000;
+const MAX_IDE_WAITERS = 256;
+const MAX_WARM_PROBLEMS = 64;
+const MAX_CLAIM_CANDIDATES = 32;
+const MAX_RUNS_JSON_ITEMS = 256;
+const REFERENCE_STRANDED_GRACE_MS = 60_000;
+const IDE_DB_POLL_INTERVAL_MS = 1_500;
+
+export type WorkerIsolationMode =
+  | "linux_isolate"
+  | "wsl2_isolate"
+  | "docker_isolate"
+  | "process_dev"
+  | "untrusted";
+
+const ALLOWED_ISOLATION_MODES = new Set<WorkerIsolationMode>([
+  "linux_isolate",
+  "wsl2_isolate",
+  "docker_isolate",
+  "process_dev",
+  "untrusted",
+]);
+
+function normalizeIsolationMode(raw: string | undefined): WorkerIsolationMode {
+  if (raw && ALLOWED_ISOLATION_MODES.has(raw as WorkerIsolationMode)) {
+    return raw as WorkerIsolationMode;
+  }
+  return "untrusted";
+}
+
+function isTrustedIsolateMode(mode: WorkerIsolationMode): boolean {
+  return mode === "linux_isolate" || mode === "wsl2_isolate" || mode === "docker_isolate";
+}
+
+export type IdeJobCompletionPayload = {
+  compileOutput: string;
+  compileError: boolean;
+  runs: Array<{
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    ms: number;
+    verdict: RunOutput["verdict"];
+    truncated: boolean;
+  }>;
+  error?: string;
+};
+
+type GlobalSchedulerState = {
+  __pxlLastReapAtMs?: number;
+  __pxlReapInFlight?: Promise<number> | null;
+  __pxlIdeWaiters?: Map<string, (result: IdeJobCompletionPayload) => void>;
+  __pxlIdeTokenBucket?: HierarchicalTokenBucket;
+  __pxlWorkerLastSeenWrite?: Map<string, number>;
+  __pxlLeaseWheel?: HashedTimingWheel<{ jobId: string; epoch: number }>;
+  __pxlLeaseWheelTimer?: ReturnType<typeof setInterval> | null;
+};
+
+const g = globalThis as typeof globalThis & GlobalSchedulerState;
+const ideWaiters = (g.__pxlIdeWaiters ??= new Map<string, (result: IdeJobCompletionPayload) => void>());
+const ideTokenBucket = (g.__pxlIdeTokenBucket ??= new HierarchicalTokenBucket(1024));
+const workerLastSeenWrite = (g.__pxlWorkerLastSeenWrite ??= new Map<string, number>());
+const leaseWheel = (g.__pxlLeaseWheel ??= new HashedTimingWheel<{ jobId: string; epoch: number }>(64, 1_000));
+const poolOnlineCountCache = getGlobalTtlCache<number>("icpc:worker-pool-online-count", 128);
+
+export { notifyWorkersOfNewJob };
+
+function ensureLeaseWheelTicking(): void {
+  if (g.__pxlLeaseWheelTimer) return;
+  const timer = setInterval(() => {
+    const expired = leaseWheel.tick();
+    if (expired.length > 0) {
+      void maybeReapStaleLeases().catch(() => {});
+    }
+    if (leaseWheel.size === 0 && g.__pxlLeaseWheelTimer) {
+      clearInterval(g.__pxlLeaseWheelTimer);
+      g.__pxlLeaseWheelTimer = null;
+    }
+  }, 1_000);
+  timer.unref?.();
+  g.__pxlLeaseWheelTimer = timer;
+}
+
+function scheduleLeaseWatch(jobId: string, epoch: number): void {
+  leaseWheel.schedule(jobId, { jobId, epoch }, WORKER_LEASE_TTL_MS + 1_000);
+  ensureLeaseWheelTicking();
+}
+
+function shouldTouchWorkerLastSeen(workerId: string, nowMs: number): boolean {
+  const prev = workerLastSeenWrite.get(workerId) ?? 0;
+  if (nowMs - prev < WORKER_HEARTBEAT_WRITE_THROTTLE_MS) return false;
+  workerLastSeenWrite.delete(workerId);
+  workerLastSeenWrite.set(workerId, nowMs);
+  while (workerLastSeenWrite.size > 512) {
+    const oldest = workerLastSeenWrite.keys().next().value;
+    if (oldest === undefined) break;
+    workerLastSeenWrite.delete(oldest);
+  }
+  return true;
+}
+
+/**
+ * Count online active workers in given pools that are authorized to serve `targetContestId`:
+ * - When `targetContestId` is a UUID: includes global (`scoped_contest_id IS NULL`) + that contest's workers.
+ * - When `targetContestId` is null (e.g. public IDE runs): includes ONLY global workers (`scoped_contest_id IS NULL`).
+ */
+async function countEligibleOnlineWorkers(
+  pools: readonly WorkerPool[],
+  targetContestId: string | null,
+): Promise<number> {
+  const cacheKey = `${pools.join(",")}:${targetContestId ?? "global"}`;
+  return poolOnlineCountCache.getOrLoad(cacheKey, POOL_COUNT_CACHE_TTL_MS, async () => {
+    const freshCutoffIso = new Date(Date.now() - WORKER_OFFLINE_AFTER_MS).toISOString();
+    const scopeClause = targetContestId
+      ? or(isNull(clusterNodes.scopedContestId), eq(clusterNodes.scopedContestId, targetContestId))
+      : isNull(clusterNodes.scopedContestId);
+
+    const [row] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(judgeWorkers)
+      .innerJoin(clusterNodes, eq(judgeWorkers.nodeId, clusterNodes.nodeId))
+      .where(
+        and(
+          eq(clusterNodes.role, "worker"),
+          eq(clusterNodes.status, "active"),
+          eq(judgeWorkers.status, "online"),
+          inArray(judgeWorkers.pool, [...pools]),
+          sql`${judgeWorkers.lastSeenAt} >= ${freshCutoffIso}::timestamptz`,
+          scopeClause,
+        ),
+      );
+    return row?.n ?? 0;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Admin Fleet Management & Token Minting
+// ---------------------------------------------------------------------------
+
+export type WorkerFleetItem = {
+  id: string;
+  nodeId: string;
+  name: string;
+  pool: WorkerPool;
+  arch: string;
+  isolationMode: string;
+  cpuScaleMilli: number;
+  slots: number;
+  activeSlots: number;
+  status: WorkerStatus;
+  effectiveOnline: boolean;
+  consecutiveFailures: number;
+  warmProblemCount: number;
+  scopedContestId: string | null;
+  lastSeenAtIso: string;
+};
+
+export type WorkerFleetSummary = {
+  workers: WorkerFleetItem[];
+  onlineCount: number;
+  referenceOnlineCount: number;
+  officialOnlineCount: number;
+  ideOnlineCount: number;
+  totalOnlineSlots: number;
+  activeSlots: number;
+  queue: {
+    p0: number;
+    p1: number;
+    p2: number;
+    p3: number;
+    running: number;
+  };
+};
+
+export async function mintWorkerJoinToken(params: {
+  contestId: string | null;
+  name: string;
+  pool: WorkerPool;
+  createdBy: string | null;
+}): Promise<{ nodeId: string; token: string; name: string; pool: WorkerPool; scopedContestId: string | null }> {
+  const cleanName = params.name.trim().slice(0, 64) || "PXL Worker";
+  const slugPart =
+    cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24) || "worker";
+  const suffix = randomBytes(4).toString("hex");
+  const nodeId = `wrk-${slugPart}-${suffix}`;
+  const token = `pxl_wrk_${randomBytes(24).toString("base64url")}`;
+  const tokenHash = hashNodeToken(token);
+
+  await db.transaction(async (tx) => {
+    await tx.insert(clusterNodes).values({
+      nodeId,
+      name: cleanName,
+      role: "worker",
+      tokenHash,
+      scopedContestId: params.contestId,
+      status: "active",
+      createdBy: params.createdBy,
+    });
+
+    await tx.insert(judgeWorkers).values({
+      id: nodeId,
+      nodeId,
+      name: cleanName,
+      pool: params.pool,
+      arch: "x86_64",
+      isolationMode: "linux_isolate",
+      cpuScaleMilli: 1000,
+      slots: 1,
+      activeSlots: 0,
+      status: "offline",
+      consecutiveFailures: 0,
+      warmProblemsJson: [],
+      lastSeenAt: new Date(0),
+    });
+  });
+
+  return { nodeId, token, name: cleanName, pool: params.pool, scopedContestId: params.contestId };
+}
+
+export async function listContestWorkers(contestId: string): Promise<WorkerFleetSummary> {
+  const nowMs = Date.now();
+  const [rows, queueRows] = await Promise.all([
+    db
+      .select({
+        id: judgeWorkers.id,
+        nodeId: judgeWorkers.nodeId,
+        name: judgeWorkers.name,
+        pool: judgeWorkers.pool,
+        arch: judgeWorkers.arch,
+        isolationMode: judgeWorkers.isolationMode,
+        cpuScaleMilli: judgeWorkers.cpuScaleMilli,
+        slots: judgeWorkers.slots,
+        activeSlots: judgeWorkers.activeSlots,
+        status: judgeWorkers.status,
+        consecutiveFailures: judgeWorkers.consecutiveFailures,
+        warmProblemsJson: judgeWorkers.warmProblemsJson,
+        lastSeenAt: judgeWorkers.lastSeenAt,
+        scopedContestId: clusterNodes.scopedContestId,
+        nodeStatus: clusterNodes.status,
+      })
+      .from(judgeWorkers)
+      .innerJoin(clusterNodes, eq(judgeWorkers.nodeId, clusterNodes.nodeId))
+      .where(
+        and(
+          eq(clusterNodes.role, "worker"),
+          or(isNull(clusterNodes.scopedContestId), eq(clusterNodes.scopedContestId, contestId)),
+        ),
+      )
+      .orderBy(desc(judgeWorkers.lastSeenAt), asc(judgeWorkers.name))
+      .limit(100),
+    db
+      .select({
+        status: judgeJobs.status,
+        priority: judgeJobs.priority,
+        n: sql<number>`count(*)::int`,
+      })
+      .from(judgeJobs)
+      .where(
+        and(
+          inArray(judgeJobs.status, ["queued", "running"]),
+          or(eq(judgeJobs.contestId, contestId), isNull(judgeJobs.contestId)),
+        ),
+      )
+      .groupBy(judgeJobs.status, judgeJobs.priority),
+  ]);
+
+  let onlineCount = 0;
+  let referenceOnlineCount = 0;
+  let officialOnlineCount = 0;
+  let ideOnlineCount = 0;
+  let totalOnlineSlots = 0;
+  let activeSlots = 0;
+
+  const workers: WorkerFleetItem[] = rows.map((r) => {
+    const lastSeenMs = r.lastSeenAt.getTime();
+    const isFresh = lastSeenMs > 0 && nowMs - lastSeenMs <= WORKER_OFFLINE_AFTER_MS;
+    const rawStatus: WorkerStatus =
+      r.nodeStatus === "revoked"
+        ? "revoked"
+        : r.status === "quarantined" || r.status === "draining" || r.status === "revoked"
+          ? r.status
+          : isFresh
+            ? "online"
+            : "offline";
+    const effectiveOnline = rawStatus === "online" && isFresh;
+    if (effectiveOnline) {
+      onlineCount += 1;
+      totalOnlineSlots += r.slots;
+      activeSlots += r.activeSlots;
+      if (r.pool === "reference") referenceOnlineCount += 1;
+      else if (r.pool === "official") officialOnlineCount += 1;
+      else if (r.pool === "ide") ideOnlineCount += 1;
+    }
+
+    const warmList = Array.isArray(r.warmProblemsJson) ? r.warmProblemsJson : [];
+    return {
+      id: r.id,
+      nodeId: r.nodeId,
+      name: r.name,
+      pool: r.pool,
+      arch: r.arch,
+      isolationMode: r.isolationMode,
+      cpuScaleMilli: r.cpuScaleMilli,
+      slots: r.slots,
+      activeSlots: r.activeSlots,
+      status: rawStatus,
+      effectiveOnline,
+      consecutiveFailures: r.consecutiveFailures,
+      warmProblemCount: warmList.length,
+      scopedContestId: r.scopedContestId,
+      lastSeenAtIso: r.lastSeenAt.toISOString(),
+    };
+  });
+
+  const queue = { p0: 0, p1: 0, p2: 0, p3: 0, running: 0 };
+  for (const q of queueRows) {
+    if (q.status === "running") {
+      queue.running += q.n;
+    } else if (q.priority <= 0) {
+      queue.p0 += q.n;
+    } else if (q.priority === 1) {
+      queue.p1 += q.n;
+    } else if (q.priority === 2) {
+      queue.p2 += q.n;
+    } else {
+      queue.p3 += q.n;
+    }
+  }
+
+  return {
+    workers,
+    onlineCount,
+    referenceOnlineCount,
+    officialOnlineCount,
+    ideOnlineCount,
+    totalOnlineSlots,
+    activeSlots,
+    queue,
+  };
+}
+
+export async function manageWorkerStatus(params: {
+  workerId: string;
+  contestId: string;
+  isGlobalManager: boolean;
+  action: "drain" | "online" | "quarantine" | "revoke";
+}): Promise<{ ok: boolean; error?: string }> {
+  const [worker] = await db
+    .select({
+      id: judgeWorkers.id,
+      nodeId: judgeWorkers.nodeId,
+      scopedContestId: clusterNodes.scopedContestId,
+      nodeStatus: clusterNodes.status,
+      workerStatus: judgeWorkers.status,
+    })
+    .from(judgeWorkers)
+    .innerJoin(clusterNodes, eq(judgeWorkers.nodeId, clusterNodes.nodeId))
+    .where(eq(judgeWorkers.id, params.workerId))
+    .limit(1);
+
+  if (!worker) return { ok: false, error: "Worker not found." };
+  if (!params.isGlobalManager && worker.scopedContestId !== params.contestId) {
+    return { ok: false, error: "Only global admins can modify global fleet workers." };
+  }
+  if ((worker.nodeStatus === "revoked" || worker.workerStatus === "revoked") && params.action !== "revoke") {
+    return { ok: false, error: "Revoked workers cannot be resumed. Generate a fresh join token instead." };
+  }
+
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    if (params.action === "revoke") {
+      await tx
+        .update(clusterNodes)
+        .set({ status: "revoked", revokedAt: now })
+        .where(eq(clusterNodes.nodeId, worker.nodeId));
+      await tx
+        .update(judgeWorkers)
+        .set({ status: "revoked", activeSlots: 0 })
+        .where(eq(judgeWorkers.id, worker.id));
+    } else if (params.action === "drain") {
+      await tx.update(judgeWorkers).set({ status: "draining" }).where(eq(judgeWorkers.id, worker.id));
+    } else if (params.action === "quarantine") {
+      await tx.update(judgeWorkers).set({ status: "quarantined" }).where(eq(judgeWorkers.id, worker.id));
+    } else {
+      await tx
+        .update(judgeWorkers)
+        .set({ status: "online", consecutiveFailures: 0 })
+        .where(eq(judgeWorkers.id, worker.id));
+    }
+  });
+
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Worker Registration & Stale Lease Reaper (Anti-Zombie Watchdog)
+// ---------------------------------------------------------------------------
+
+export async function registerWorkerNode(
+  principal: Extract<CasPrincipal, { kind: "node" }>,
+  input: {
+    name?: string;
+    pool?: WorkerPool;
+    arch?: string;
+    isolationMode?: string;
+    cpuScaleMilli?: number;
+    slots?: number;
+    warmProblems?: string[];
+  },
+): Promise<
+  | {
+      ok: true;
+      worker: {
+        workerId: string;
+        pool: WorkerPool;
+        status: WorkerStatus;
+        cpuScaleMilli: number;
+        leaseTtlMs: number;
+      };
+    }
+  | { ok: false; error: string }
+> {
+  const now = new Date();
+  const workerId = principal.nodeId;
+  const [existing] = await db
+    .select()
+    .from(judgeWorkers)
+    .where(eq(judgeWorkers.id, workerId))
+    .limit(1);
+
+  const safeSlots = Math.max(1, Math.min(32, Math.round(input.slots ?? existing?.slots ?? 1)));
+  // Bound reported CPU scale tightly on official/reference pools to reduce calibration spoofing risk.
+  const rawScale = clampCpuScaleMilli(input.cpuScaleMilli ?? existing?.cpuScaleMilli ?? 1000);
+  const safeArch = (input.arch ?? existing?.arch ?? "x86_64").slice(0, 32);
+  const safeIso = normalizeIsolationMode(input.isolationMode ?? existing?.isolationMode);
+  const safeWarm = (input.warmProblems ?? []).filter((h) => /^[a-f0-9]{64}$/.test(h)).slice(0, MAX_WARM_PROBLEMS);
+
+  // Never allow an unprovisioned worker to self-assign to `reference` or `official` pools.
+  const assignedPool: WorkerPool = existing ? existing.pool : "ide";
+  if ((assignedPool === "reference" || assignedPool === "official") && !isTrustedIsolateMode(safeIso)) {
+    return {
+      ok: false,
+      error: `Pool "${assignedPool}" requires ioi/isolate sandboxing; received isolationMode="${safeIso}".`,
+    };
+  }
+
+  const safeCpuScale =
+    assignedPool === "reference" ? 1000 : Math.max(500, Math.min(2_500, rawScale));
+
+  // Never allow a quarantined, draining, or revoked worker to self-clear its status via register.
+  const nextStatus: WorkerStatus =
+    existing && (existing.status === "quarantined" || existing.status === "draining" || existing.status === "revoked")
+      ? existing.status
+      : "online";
+
+  if (existing) {
+    await db
+      .update(judgeWorkers)
+      .set({
+        name: input.name?.trim().slice(0, 64) || existing.name,
+        arch: safeArch,
+        isolationMode: safeIso,
+        cpuScaleMilli: safeCpuScale,
+        slots: safeSlots,
+        status: nextStatus,
+        warmProblemsJson: safeWarm.length > 0 ? safeWarm : existing.warmProblemsJson,
+        lastSeenAt: now,
+      })
+      .where(eq(judgeWorkers.id, workerId));
+  } else {
+    await db.insert(judgeWorkers).values({
+      id: workerId,
+      nodeId: workerId,
+      name: input.name?.trim().slice(0, 64) || workerId,
+      pool: assignedPool,
+      arch: safeArch,
+      isolationMode: safeIso,
+      cpuScaleMilli: safeCpuScale,
+      slots: safeSlots,
+      activeSlots: 0,
+      status: "online",
+      consecutiveFailures: 0,
+      warmProblemsJson: safeWarm,
+      lastSeenAt: now,
+    });
+  }
+
+  workerLastSeenWrite.set(workerId, now.getTime());
+
+  return {
+    ok: true,
+    worker: {
+      workerId,
+      pool: assignedPool,
+      status: nextStatus,
+      cpuScaleMilli: safeCpuScale,
+      leaseTtlMs: WORKER_LEASE_TTL_MS,
+    },
+  };
+}
+
+/**
+ * Throttled anti-zombie watchdog: reaps expired leases, hard-deadline violations, and
+ * stuck-stage jobs (even if the worker is still pinging!), reconciles `active_slots`,
+ * auto-quarantines flaky workers, and marks poison-pill submissions as `JUDGE_ERROR` after 3 failures.
+ */
+export async function maybeReapStaleLeases(): Promise<number> {
+  const nowMs = Date.now();
+  if (nowMs - (g.__pxlLastReapAtMs ?? 0) < REAP_THROTTLE_MS) return 0;
+  if (g.__pxlReapInFlight) return g.__pxlReapInFlight;
+
+  g.__pxlLastReapAtMs = nowMs;
+  const run = reapStaleLeasesNow(nowMs).finally(() => {
+    g.__pxlReapInFlight = null;
+  });
+  g.__pxlReapInFlight = run;
+  return run;
+}
+
+async function reapStaleLeasesNow(nowMs: number): Promise<number> {
+  const now = new Date(nowMs);
+  const nowIso = now.toISOString();
+  const offlineCutoff = new Date(nowMs - WORKER_OFFLINE_AFTER_MS);
+  const stageCandidateCutoffIso = new Date(nowMs - 8_000).toISOString();
+
+  // Mark silent online workers as offline.
+  await db
+    .update(judgeWorkers)
+    .set({ status: "offline", activeSlots: 0 })
+    .where(and(eq(judgeWorkers.status, "online"), lte(judgeWorkers.lastSeenAt, offlineCutoff)));
+
+  // SQL-filtered lightweight candidate query (avoids fetching full source/input payloadJson blobs).
+  const runningJobs = await db
+    .select({
+      id: judgeJobs.id,
+      kind: judgeJobs.kind,
+      contestId: judgeJobs.contestId,
+      submissionId: judgeJobs.submissionId,
+      attemptEpoch: judgeJobs.attemptEpoch,
+      claimedByWorkerId: judgeJobs.claimedByWorkerId,
+      stage: judgeJobs.stage,
+      stageStartedAt: judgeJobs.stageStartedAt,
+      leaseExpiresAt: judgeJobs.leaseExpiresAt,
+      hardDeadlineAt: judgeJobs.hardDeadlineAt,
+      failureCount: judgeJobs.failureCount,
+      timeLimitMs: sql<number | null>`(${judgeJobs.payloadJson}->>'timeLimitMs')::int`,
+      workerCpuScale: judgeWorkers.cpuScaleMilli,
+    })
+    .from(judgeJobs)
+    .leftJoin(judgeWorkers, eq(judgeJobs.claimedByWorkerId, judgeWorkers.id))
+    .where(
+      and(
+        eq(judgeJobs.status, "running"),
+        or(
+          lte(judgeJobs.leaseExpiresAt, now),
+          lte(judgeJobs.hardDeadlineAt, now),
+          sql`${judgeJobs.stageStartedAt} <= ${stageCandidateCutoffIso}::timestamptz`,
+        ),
+      ),
+    )
+    .orderBy(asc(judgeJobs.leaseExpiresAt))
+    .limit(128);
+
+  let reaped = 0;
+  for (const job of runningJobs) {
+    const timeLimitMs = typeof job.timeLimitMs === "number" && job.timeLimitMs > 0 ? job.timeLimitMs : 2_000;
+    const reason = detectStuckRunningJob({
+      nowMs,
+      leaseExpiresAtMs: job.leaseExpiresAt ? job.leaseExpiresAt.getTime() : null,
+      hardDeadlineAtMs: job.hardDeadlineAt ? job.hardDeadlineAt.getTime() : null,
+      stage: (job.stage as JudgeJobStage) || "running",
+      stageStartedAtMs: job.stageStartedAt ? job.stageStartedAt.getTime() : null,
+      timeLimitMs,
+      cpuScaleMilli: job.workerCpuScale ?? 1000,
+    });
+    if (!reason) continue;
+
+    if (await revokeAndHandleStuckJob(job, reason, now)) {
+      reaped += 1;
+    }
+  }
+
+  // Reconcile any drifted active_slots counts against true running jobs in 1 fast SQL statement.
+  await db.execute(sql`
+    UPDATE judge_workers w
+    SET active_slots = COALESCE((
+      SELECT count(*)::int FROM judge_jobs j
+      WHERE j.status = 'running' AND j.claimed_by_worker_id = w.id
+    ), 0)
+    WHERE w.active_slots <> COALESCE((
+      SELECT count(*)::int FROM judge_jobs j
+      WHERE j.status = 'running' AND j.claimed_by_worker_id = w.id
+    ), 0)
+  `);
+
+  // Prevent permanently stranded reference-pool escalations if all reference workers drop offline
+  // for > 60s while official workers are available: fall back to `official` so judging never stalls.
+  const strandedCutoffIso = new Date(nowMs - REFERENCE_STRANDED_GRACE_MS).toISOString();
+  const strandedRef = await db
+    .select({ id: judgeJobs.id, contestId: judgeJobs.contestId })
+    .from(judgeJobs)
+    .where(
+      and(
+        eq(judgeJobs.status, "queued"),
+        eq(judgeJobs.requiredPool, "reference"),
+        sql`${judgeJobs.createdAt} <= ${strandedCutoffIso}::timestamptz`,
+      ),
+    )
+    .limit(32);
+
+  if (strandedRef.length > 0) {
+    const byContest = new Map<string | null, string[]>();
+    for (const s of strandedRef) {
+      const list = byContest.get(s.contestId) ?? [];
+      list.push(s.id);
+      byContest.set(s.contestId, list);
+    }
+    for (const [cid, ids] of byContest.entries()) {
+      const refOnline = await countEligibleOnlineWorkers(["reference"], cid);
+      if (refOnline > 0) continue;
+      const offOnline = await countEligibleOnlineWorkers(["official"], cid);
+      if (offOnline <= 0) continue;
+      await db
+        .update(judgeJobs)
+        .set({
+          requiredPool: "official",
+          lastError: `Fallback from reference pool (0 reference workers online at ${nowIso})`,
+          updatedAt: now,
+        })
+        .where(and(inArray(judgeJobs.id, ids), eq(judgeJobs.status, "queued")));
+      reaped += ids.length;
+    }
+  }
+
+  if (reaped > 0) notifyWorkersOfNewJob();
+  return reaped;
+}
+
+async function revokeAndHandleStuckJob(
+  job: {
+    id: string;
+    kind: JudgeJobKind;
+    contestId: string | null;
+    submissionId: string | null;
+    attemptEpoch: number;
+    claimedByWorkerId: string | null;
+    failureCount: number;
+  },
+  reason: string,
+  now: Date,
+): Promise<boolean> {
+  const nextFailures = job.failureCount + 1;
+  const isPoisonPill = job.kind === "submission" && nextFailures >= JOB_POISON_PILL_FAILURES;
+
+  const didUpdate = await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(judgeJobs)
+      .set(
+        isPoisonPill || job.kind === "ide_run"
+          ? {
+              status: "failed",
+              stage: "queued",
+              claimedByWorkerId: null,
+              leaseExpiresAt: null,
+              failureCount: nextFailures,
+              lastError: `Revoked (${reason})`,
+              updatedAt: now,
+            }
+          : {
+              status: "queued",
+              stage: "queued",
+              claimedByWorkerId: null,
+              leaseExpiresAt: null,
+              hardDeadlineAt: null,
+              stageStartedAt: null,
+              failureCount: nextFailures,
+              lastError: `Re-queued after ${reason}`,
+              updatedAt: now,
+            },
+      )
+      .where(
+        and(
+          eq(judgeJobs.id, job.id),
+          eq(judgeJobs.status, "running"),
+          eq(judgeJobs.attemptEpoch, job.attemptEpoch),
+        ),
+      )
+      .returning({ id: judgeJobs.id });
+
+    if (updated.length === 0) return false;
+
+    if (job.claimedByWorkerId) {
+      const [wrk] = await tx
+        .update(judgeWorkers)
+        .set({
+          activeSlots: sql`GREATEST(0, ${judgeWorkers.activeSlots} - 1)`,
+          consecutiveFailures: sql`${judgeWorkers.consecutiveFailures} + 1`,
+        })
+        .where(eq(judgeWorkers.id, job.claimedByWorkerId))
+        .returning({ consecutiveFailures: judgeWorkers.consecutiveFailures });
+
+      if (wrk && wrk.consecutiveFailures >= WORKER_AUTO_QUARANTINE_FAILURES) {
+        await tx
+          .update(judgeWorkers)
+          .set({ status: "quarantined" })
+          .where(eq(judgeWorkers.id, job.claimedByWorkerId));
+      }
+    }
+
+    if (isPoisonPill && job.submissionId && job.contestId) {
+      await tx
+        .update(icpcSubmissions)
+        .set({
+          autoVerdict: "JUDGE_ERROR",
+          effectiveVerdict: sql`CASE WHEN ${icpcSubmissions.verdictSource} = 'manual_locked' THEN ${icpcSubmissions.effectiveVerdict} ELSE 'JUDGE_ERROR' END`,
+        })
+        .where(eq(icpcSubmissions.id, job.submissionId));
+    }
+
+    return true;
+  });
+
+  if (!didUpdate) return false;
+  leaseWheel.cancel(job.id);
+
+  if (job.kind === "ide_run") {
+    const waiter = ideWaiters.get(job.id);
+    if (waiter) {
+      ideWaiters.delete(job.id);
+      waiter({
+        compileOutput: "",
+        compileError: false,
+        runs: [],
+        error: "Code runner timed out while executing your run. Please try again.",
+      });
+    }
+  } else if (isPoisonPill && job.contestId && job.submissionId) {
+    bumpIcpcCacheGen();
+    publishIcpcJudgeEvent({
+      type: "verdict",
+      contestId: job.contestId,
+      submissionId: job.submissionId,
+      verdict: "JUDGE_ERROR",
+    });
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Job Claim (WFQ Fairness + Warm Affinity + FOR UPDATE SKIP LOCKED)
+// ---------------------------------------------------------------------------
+
+export type ClaimedWorkerJob = {
+  jobId: string;
+  kind: JudgeJobKind;
+  attemptEpoch: number;
+  contestId: string | null;
+  submissionId: string | null;
+  problemId: string | null;
+  priority: number;
+  requiredPool: JobPoolRequirement;
+  leaseTtlMs: number;
+  hardDeadlineAtIso: string;
+  payload: Record<string, unknown>;
+  /** Included for submission/shadow jobs so the worker compiles without an extra round-trip. */
+  sourceCode?: string;
+  manifestJson?: Record<string, unknown> | null;
+  /** Number of currently queued jobs so workers can decide adaptive intra-submission fan-out. */
+  queuedDepth: number;
+};
+
+export async function claimNextJudgeJob(
+  principal: Extract<CasPrincipal, { kind: "node" }>,
+  input: {
+    warmProblems?: string[];
+    waitMs?: number;
+  },
+  signal?: AbortSignal,
+): Promise<{ job: ClaimedWorkerJob | null; workerStatus: WorkerStatus }> {
+  await maybeReapStaleLeases();
+
+  const warmList = (input.warmProblems ?? [])
+    .filter((h) => /^[a-f0-9]{64}$/.test(h))
+    .slice(0, MAX_WARM_PROBLEMS);
+  const warmSet = new Set(warmList);
+
+  const attemptClaim = async (): Promise<{ job: ClaimedWorkerJob | null; workerStatus: WorkerStatus }> => {
+    const nowMs = Date.now();
+    const now = new Date(nowMs);
+    const [worker] = await db
+      .select()
+      .from(judgeWorkers)
+      .where(eq(judgeWorkers.id, principal.nodeId))
+      .limit(1);
+
+    if (!worker) {
+      return { job: null, workerStatus: "offline" };
+    }
+    if (worker.status === "quarantined" || worker.status === "draining" || worker.status === "revoked") {
+      return { job: null, workerStatus: worker.status };
+    }
+
+    // Throttle idle heartbeat DB writes (10s window) and only rewrite warmProblemsJson when changed.
+    const warmChanged =
+      warmList.length > 0 &&
+      (warmList.length !== worker.warmProblemsJson.length ||
+        warmList.some((h, i) => worker.warmProblemsJson[i] !== h));
+    if (worker.status !== "online" || warmChanged || shouldTouchWorkerLastSeen(worker.id, nowMs)) {
+      await db
+        .update(judgeWorkers)
+        .set({
+          status: "online",
+          lastSeenAt: now,
+          ...(warmChanged ? { warmProblemsJson: warmList } : {}),
+        })
+        .where(eq(judgeWorkers.id, worker.id));
+    }
+
+    if (worker.activeSlots >= worker.slots) {
+      return { job: null, workerStatus: "online" };
+    }
+
+    // Only `ide`/`emergency` workers need the official/reference online count check.
+    const officialOrRefOnlineCount =
+      worker.pool === "reference" || worker.pool === "official"
+        ? 1
+        : await countEligibleOnlineWorkers(["reference", "official"], principal.scopedContestId);
+
+    const pools = eligibleJobPoolsForWorker(worker.pool, { officialOrRefOnlineCount });
+    const contestScopeFilter = principal.scopedContestId
+      ? eq(judgeJobs.contestId, principal.scopedContestId)
+      : undefined;
+
+    const claimed = await db.transaction(async (tx) => {
+      // Lock the worker row first to guarantee `active_slots < slots` under concurrent claims.
+      const [lockedWorker] = await tx
+        .select({
+          id: judgeWorkers.id,
+          slots: judgeWorkers.slots,
+          activeSlots: judgeWorkers.activeSlots,
+          status: judgeWorkers.status,
+        })
+        .from(judgeWorkers)
+        .where(eq(judgeWorkers.id, worker.id))
+        .for("update");
+
+      if (
+        !lockedWorker ||
+        lockedWorker.status !== "online" ||
+        lockedWorker.activeSlots >= lockedWorker.slots
+      ) {
+        return null;
+      }
+
+      // Pull a small candidate batch with SKIP LOCKED so concurrent workers never block on row locks.
+      const candidates = await tx
+        .select({
+          id: judgeJobs.id,
+          kind: judgeJobs.kind,
+          contestId: judgeJobs.contestId,
+          submissionId: judgeJobs.submissionId,
+          problemId: judgeJobs.problemId,
+          teamId: judgeJobs.teamId,
+          priority: judgeJobs.priority,
+          requiredPool: judgeJobs.requiredPool,
+          attemptEpoch: judgeJobs.attemptEpoch,
+          payloadJson: judgeJobs.payloadJson,
+          createdAt: judgeJobs.createdAt,
+        })
+        .from(judgeJobs)
+        .where(
+          and(
+            eq(judgeJobs.status, "queued"),
+            inArray(judgeJobs.requiredPool, pools),
+            contestScopeFilter,
+          ),
+        )
+        .orderBy(asc(judgeJobs.priority), asc(judgeJobs.createdAt))
+        .limit(MAX_CLAIM_CANDIDATES)
+        .for("update", { skipLocked: true });
+
+      if (candidates.length === 0) return null;
+
+      // Compute per-team in-flight counts for WFQ fairness across teams in the candidate batch.
+      const teamIds = [...new Set(candidates.map((c) => c.teamId).filter((t): t is string => Boolean(t)))];
+      const teamInFlight = new Map<string, number>();
+      if (teamIds.length > 0) {
+        const runningByTeam = await tx
+          .select({
+            teamId: judgeJobs.teamId,
+            n: sql<number>`count(*)::int`,
+          })
+          .from(judgeJobs)
+          .where(and(eq(judgeJobs.status, "running"), inArray(judgeJobs.teamId, teamIds)))
+          .groupBy(judgeJobs.teamId);
+        for (const r of runningByTeam) {
+          if (r.teamId) teamInFlight.set(r.teamId, r.n);
+        }
+      }
+
+      const best = pickBestCandidateJob(
+        candidates.map((c) => {
+          const p = c.payloadJson as Record<string, unknown>;
+          return {
+            id: c.id,
+            priority: c.priority,
+            teamId: c.teamId,
+            manifestSha256: typeof p?.manifestSha256 === "string" ? p.manifestSha256 : null,
+            createdAtMs: c.createdAt.getTime(),
+          };
+        }),
+        { teamInFlightCounts: teamInFlight, warmManifests: warmSet },
+      );
+
+      if (!best) return null;
+      const chosen = candidates.find((c) => c.id === best.id);
+      if (!chosen) return null;
+
+      const payload = (chosen.payloadJson ?? {}) as Record<string, unknown>;
+      const timeLimitMs = typeof payload.timeLimitMs === "number" ? payload.timeLimitMs : 2_000;
+      const testcaseCount = typeof payload.testcaseCount === "number" ? payload.testcaseCount : 40;
+      const hardCapMs = computeJobHardCapMs(testcaseCount, timeLimitMs);
+      const leaseExpiresAt = new Date(nowMs + WORKER_LEASE_TTL_MS);
+      const hardDeadlineAt = new Date(nowMs + hardCapMs);
+      const nextEpoch = chosen.attemptEpoch + 1;
+
+      await tx
+        .update(judgeJobs)
+        .set({
+          status: "running",
+          attemptEpoch: nextEpoch,
+          claimedByWorkerId: worker.id,
+          stage: "downloading",
+          stageStartedAt: now,
+          progressIndex: 0,
+          leaseExpiresAt,
+          hardDeadlineAt,
+          updatedAt: now,
+        })
+        .where(eq(judgeJobs.id, chosen.id));
+
+      await tx
+        .update(judgeWorkers)
+        .set({ activeSlots: lockedWorker.activeSlots + 1, lastSeenAt: now })
+        .where(eq(judgeWorkers.id, worker.id));
+
+      return {
+        chosen,
+        nextEpoch,
+        hardDeadlineAt,
+        queuedDepth: Math.max(0, candidates.length - 1),
+      };
+    });
+
+    if (!claimed) {
+      return { job: null, workerStatus: "online" };
+    }
+
+    const { chosen, nextEpoch, hardDeadlineAt, queuedDepth } = claimed;
+    scheduleLeaseWatch(chosen.id, nextEpoch);
+
+    const payload = (chosen.payloadJson ?? {}) as Record<string, unknown>;
+    let sourceCode: string | undefined;
+    let manifestJson: Record<string, unknown> | null = null;
+
+    if (chosen.submissionId) {
+      const [sub] = await db
+        .select({ sourceCode: icpcSubmissions.sourceCode })
+        .from(icpcSubmissions)
+        .where(eq(icpcSubmissions.id, chosen.submissionId))
+        .limit(1);
+      sourceCode = sub?.sourceCode;
+    }
+
+    if (chosen.problemId && typeof payload.manifestSha256 === "string") {
+      const [rev] = await db
+        .select({ manifestJson: icpcProblemRevisions.manifestJson })
+        .from(icpcProblemRevisions)
+        .where(
+          and(
+            eq(icpcProblemRevisions.problemId, chosen.problemId),
+            eq(icpcProblemRevisions.manifestSha256, payload.manifestSha256),
+          ),
+        )
+        .limit(1);
+      manifestJson = (rev?.manifestJson as Record<string, unknown>) ?? null;
+    } else if (chosen.problemId) {
+      const [rev] = await db
+        .select({ manifestJson: icpcProblemRevisions.manifestJson, manifestSha256: icpcProblemRevisions.manifestSha256 })
+        .from(icpcProblemRevisions)
+        .where(and(eq(icpcProblemRevisions.problemId, chosen.problemId), eq(icpcProblemRevisions.status, "published")))
+        .orderBy(desc(icpcProblemRevisions.revision))
+        .limit(1);
+      if (rev) {
+        manifestJson = rev.manifestJson as Record<string, unknown>;
+        payload.manifestSha256 = rev.manifestSha256;
+      }
+    }
+
+    return {
+      workerStatus: "online",
+      job: {
+        jobId: chosen.id,
+        kind: chosen.kind,
+        attemptEpoch: nextEpoch,
+        contestId: chosen.contestId,
+        submissionId: chosen.submissionId,
+        problemId: chosen.problemId,
+        priority: chosen.priority,
+        requiredPool: chosen.requiredPool,
+        leaseTtlMs: WORKER_LEASE_TTL_MS,
+        hardDeadlineAtIso: hardDeadlineAt.toISOString(),
+        payload,
+        sourceCode,
+        manifestJson,
+        queuedDepth,
+      },
+    };
+  };
+
+  const first = await attemptClaim();
+  if (first.job || first.workerStatus !== "online" || !input.waitMs || input.waitMs <= 0) {
+    return first;
+  }
+
+  const woken = await waitForJobNotification(input.waitMs, signal);
+  if (!woken || signal?.aborted) return { job: null, workerStatus: "online" };
+  return attemptClaim();
+}
+
+// ---------------------------------------------------------------------------
+// Progress-Coupled Heartbeat
+// ---------------------------------------------------------------------------
+
+export async function heartbeatJudgeJob(
+  principal: Extract<CasPrincipal, { kind: "node" }>,
+  input: {
+    jobId: string;
+    attemptEpoch: number;
+    stage: JudgeJobStage;
+    progressIndex: number;
+    totalCases?: number;
+  },
+): Promise<{ ok: true; leaseExpiresAtIso: string } | { ok: false; stale: true; reason: string }> {
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+
+  // Single joined query for job + worker + submission userId (for solo contestant SSE ticks).
+  const [row] = await db
+    .select({
+      id: judgeJobs.id,
+      kind: judgeJobs.kind,
+      contestId: judgeJobs.contestId,
+      submissionId: judgeJobs.submissionId,
+      teamId: judgeJobs.teamId,
+      problemId: judgeJobs.problemId,
+      status: judgeJobs.status,
+      attemptEpoch: judgeJobs.attemptEpoch,
+      claimedByWorkerId: judgeJobs.claimedByWorkerId,
+      stage: judgeJobs.stage,
+      stageStartedAt: judgeJobs.stageStartedAt,
+      progressIndex: judgeJobs.progressIndex,
+      leaseExpiresAt: judgeJobs.leaseExpiresAt,
+      hardDeadlineAt: judgeJobs.hardDeadlineAt,
+      failureCount: judgeJobs.failureCount,
+      timeLimitMs: sql<number | null>`(${judgeJobs.payloadJson}->>'timeLimitMs')::int`,
+      workerCpuScale: judgeWorkers.cpuScaleMilli,
+      workerStatus: judgeWorkers.status,
+      submissionUserId: icpcSubmissions.userId,
+    })
+    .from(judgeJobs)
+    .leftJoin(judgeWorkers, eq(judgeJobs.claimedByWorkerId, judgeWorkers.id))
+    .leftJoin(icpcSubmissions, eq(judgeJobs.submissionId, icpcSubmissions.id))
+    .where(eq(judgeJobs.id, input.jobId))
+    .limit(1);
+
+  if (
+    !row ||
+    row.status !== "running" ||
+    row.claimedByWorkerId !== principal.nodeId ||
+    row.attemptEpoch !== input.attemptEpoch
+  ) {
+    return { ok: false, stale: true, reason: "Job lease expired or was reassigned to another worker." };
+  }
+
+  if (principal.scopedContestId && row.contestId !== principal.scopedContestId) {
+    return { ok: false, stale: true, reason: "Worker is not authorized for this contest." };
+  }
+
+  if (row.workerStatus === "quarantined" || row.workerStatus === "revoked") {
+    return { ok: false, stale: true, reason: "Worker has been quarantined or revoked." };
+  }
+
+  const progressed = input.stage !== row.stage || input.progressIndex > row.progressIndex;
+  const timeLimitMs = typeof row.timeLimitMs === "number" && row.timeLimitMs > 0 ? row.timeLimitMs : 2_000;
+
+  // Enforce non-extendable stage & hard deadline caps even while heartbeating!
+  const stuckReason = detectStuckRunningJob({
+    nowMs,
+    leaseExpiresAtMs: row.leaseExpiresAt ? row.leaseExpiresAt.getTime() : null,
+    hardDeadlineAtMs: row.hardDeadlineAt ? row.hardDeadlineAt.getTime() : null,
+    stage: progressed ? input.stage : ((row.stage as JudgeJobStage) || "running"),
+    stageStartedAtMs: progressed ? nowMs : (row.stageStartedAt ? row.stageStartedAt.getTime() : null),
+    timeLimitMs,
+    cpuScaleMilli: row.workerCpuScale ?? 1000,
+  });
+
+  if (stuckReason) {
+    await revokeAndHandleStuckJob(row, stuckReason, now);
+    return { ok: false, stale: true, reason: `Job exceeded ${stuckReason} ceiling and was revoked.` };
+  }
+
+  const nextLease = new Date(nowMs + WORKER_LEASE_TTL_MS);
+  const updated = await db
+    .update(judgeJobs)
+    .set({
+      stage: input.stage,
+      progressIndex: Math.max(row.progressIndex, input.progressIndex),
+      ...(typeof input.totalCases === "number" && input.totalCases >= 0
+        ? { totalCases: input.totalCases }
+        : {}),
+      ...(progressed ? { stageStartedAt: now } : {}),
+      leaseExpiresAt: nextLease,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(judgeJobs.id, row.id),
+        eq(judgeJobs.status, "running"),
+        eq(judgeJobs.attemptEpoch, input.attemptEpoch),
+        eq(judgeJobs.claimedByWorkerId, principal.nodeId),
+      ),
+    )
+    .returning({ id: judgeJobs.id });
+
+  if (updated.length === 0) {
+    return { ok: false, stale: true, reason: "Job state changed concurrently." };
+  }
+
+  scheduleLeaseWatch(row.id, input.attemptEpoch);
+
+  if (shouldTouchWorkerLastSeen(principal.nodeId, nowMs)) {
+    await db
+      .update(judgeWorkers)
+      .set({ lastSeenAt: now })
+      .where(eq(judgeWorkers.id, principal.nodeId));
+  }
+
+  if (row.kind === "submission" && row.contestId && row.submissionId) {
+    publishIcpcContestantEvent({
+      type: "submission_progress",
+      contestId: row.contestId,
+      teamId: row.teamId,
+      userId: row.submissionUserId,
+      submissionId: row.submissionId,
+      problemId: row.problemId ?? undefined,
+      stage: input.stage,
+      progressIndex: Math.max(row.progressIndex, input.progressIndex),
+      totalCases: input.totalCases,
+    });
+  }
+
+  return { ok: true, leaseExpiresAtIso: nextLease.toISOString() };
+}
+
+// ---------------------------------------------------------------------------
+// Fenced Verdict Completion (1 Atomic DB Write + Gray-Zone Re-Verify + SSE)
+// ---------------------------------------------------------------------------
+
+export type WorkerRunCaseInput = {
+  ordinal: number;
+  name: string;
+  verdict: string;
+  cpuMs: number;
+  wallMs?: number;
+  memoryKb?: number;
+  checkerMessage?: string;
+};
+
+export type CompleteJudgeJobInput = {
+  jobId: string;
+  attemptEpoch: number;
+  verdict: string;
+  rawCpuMs?: number;
+  maxMemoryKb?: number;
+  toolchainHash?: string;
+  compileOutput?: string;
+  runs?: WorkerRunCaseInput[];
+  internalError?: string;
+  ideResult?: IdeJobCompletionPayload;
+  previewResult?: {
+    newVerdict: string;
+    runTimeMs?: number;
+    memoryKb?: number;
+    checkerMessage?: string;
+  };
+};
+
+export async function completeJudgeJob(
+  principal: Extract<CasPrincipal, { kind: "node" }>,
+  input: CompleteJudgeJobInput,
+): Promise<
+  | { ok: true; status: "committed" | "requeued_reference" | "requeued_error" | "poison_pill" }
+  | { ok: false; stale: true; error: string }
+> {
+  const now = new Date();
+  const [job] = await db
+    .select()
+    .from(judgeJobs)
+    .where(eq(judgeJobs.id, input.jobId))
+    .limit(1);
+
+  if (
+    !job ||
+    job.status !== "running" ||
+    job.claimedByWorkerId !== principal.nodeId ||
+    job.attemptEpoch !== input.attemptEpoch
+  ) {
+    return { ok: false, stale: true, error: "Stale attempt_epoch or job already completed/reassigned." };
+  }
+
+  if (principal.scopedContestId && job.contestId !== principal.scopedContestId) {
+    return { ok: false, stale: true, error: "Worker is not authorized for this contest." };
+  }
+
+  const [worker] = await db
+    .select({
+      id: judgeWorkers.id,
+      pool: judgeWorkers.pool,
+      cpuScaleMilli: judgeWorkers.cpuScaleMilli,
+    })
+    .from(judgeWorkers)
+    .where(eq(judgeWorkers.id, principal.nodeId))
+    .limit(1);
+
+  if (!worker) {
+    return { ok: false, stale: true, error: "Worker record not found." };
+  }
+
+  // Handle worker-reported internal errors with strict epoch fencing + poison-pill guard.
+  if (input.internalError) {
+    const revoked = await revokeAndHandleStuckJob(
+      job,
+      `worker_error: ${input.internalError.slice(0, 120)}`,
+      now,
+    );
+    if (!revoked) {
+      return { ok: false, stale: true, error: "Stale attempt_epoch on internalError report." };
+    }
+    const isPoison = job.kind === "submission" && job.failureCount + 1 >= JOB_POISON_PILL_FAILURES;
+    return { ok: true, status: isPoison ? "poison_pill" : "requeued_error" };
+  }
+
+  // -------------------------------------------------------------------------
+  // Case 1: IDE sample run completion (`ide_run`)
+  // -------------------------------------------------------------------------
+  if (job.kind === "ide_run") {
+    const idePayload: IdeJobCompletionPayload = input.ideResult ?? {
+      compileOutput: (input.compileOutput ?? "").slice(0, 20_000),
+      compileError: input.verdict.toUpperCase() === "CE",
+      runs: [],
+    };
+    const committed = await db.transaction(async (tx) => {
+      const updated = await tx
+        .update(judgeJobs)
+        .set({
+          status: "completed",
+          stage: "finalizing",
+          leaseExpiresAt: null,
+          payloadJson: { ...(job.payloadJson as Record<string, unknown>), result: idePayload },
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(judgeJobs.id, job.id),
+            eq(judgeJobs.status, "running"),
+            eq(judgeJobs.attemptEpoch, input.attemptEpoch),
+            eq(judgeJobs.claimedByWorkerId, worker.id),
+          ),
+        )
+        .returning({ id: judgeJobs.id });
+      if (updated.length === 0) return false;
+
+      await tx
+        .update(judgeWorkers)
+        .set({
+          activeSlots: sql`GREATEST(0, ${judgeWorkers.activeSlots} - 1)`,
+          consecutiveFailures: 0,
+          lastSeenAt: now,
+        })
+        .where(eq(judgeWorkers.id, worker.id));
+      return true;
+    });
+
+    if (!committed) return { ok: false, stale: true, error: "Stale epoch on IDE job commit." };
+    leaseWheel.cancel(job.id);
+    const waiter = ideWaiters.get(job.id);
+    if (waiter) {
+      ideWaiters.delete(job.id);
+      waiter(idePayload);
+    }
+    return { ok: true, status: "committed" };
+  }
+
+  // -------------------------------------------------------------------------
+  // Case 2: Shadow testcase impact preview (`shadow_testcase`)
+  // Source ALL target metadata (previewId, targetKind, submissionId, modelSolutionId,
+  // label, oldVerdict) exclusively from server-owned `job.payloadJson` to prevent IDOR!
+  // -------------------------------------------------------------------------
+  if (job.kind === "shadow_testcase") {
+    const payload = (job.payloadJson ?? {}) as Record<string, unknown>;
+    const previewId = typeof payload.previewId === "string" ? payload.previewId : null;
+    const targetKind =
+      payload.targetKind === "model_solution" || payload.targetKind === "submission"
+        ? payload.targetKind
+        : null;
+    const label = typeof payload.label === "string" ? payload.label : "Target";
+    const oldVerdict = typeof payload.oldVerdict === "string" ? payload.oldVerdict : "PENDING";
+    const submissionId = typeof payload.submissionId === "string" ? payload.submissionId : null;
+    const modelSolutionId = typeof payload.modelSolutionId === "string" ? payload.modelSolutionId : null;
+    const newVerdict = (input.previewResult?.newVerdict ?? input.verdict).trim().toUpperCase().slice(0, 24);
+
+    const committed = await db.transaction(async (tx) => {
+      const updated = await tx
+        .update(judgeJobs)
+        .set({
+          status: "completed",
+          stage: "finalizing",
+          leaseExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(judgeJobs.id, job.id),
+            eq(judgeJobs.status, "running"),
+            eq(judgeJobs.attemptEpoch, input.attemptEpoch),
+            eq(judgeJobs.claimedByWorkerId, worker.id),
+          ),
+        )
+        .returning({ id: judgeJobs.id });
+      if (updated.length === 0) return false;
+
+      await tx
+        .update(judgeWorkers)
+        .set({
+          activeSlots: sql`GREATEST(0, ${judgeWorkers.activeSlots} - 1)`,
+          consecutiveFailures: 0,
+          lastSeenAt: now,
+        })
+        .where(eq(judgeWorkers.id, worker.id));
+
+      if (previewId && targetKind && job.contestId) {
+        const [previewRow] = await tx
+          .select({ id: icpcTestcasePreviews.id })
+          .from(icpcTestcasePreviews)
+          .where(
+            and(
+              eq(icpcTestcasePreviews.id, previewId),
+              eq(icpcTestcasePreviews.contestId, job.contestId),
+            ),
+          )
+          .limit(1);
+
+        if (previewRow) {
+          const changed = oldVerdict.toUpperCase() !== newVerdict;
+          await tx.insert(icpcTestcasePreviewResults).values({
+            previewId,
+            targetKind,
+            submissionId,
+            modelSolutionId,
+            label: label.slice(0, 120),
+            oldVerdict: oldVerdict.toUpperCase(),
+            newVerdict,
+            verdictChanged: changed,
+            runTimeMs: input.previewResult?.runTimeMs ?? null,
+            memoryKb: input.previewResult?.memoryKb ?? null,
+            checkerMessage: input.previewResult?.checkerMessage?.slice(0, 500) ?? null,
+          });
+
+          await tx
+            .update(icpcTestcasePreviews)
+            .set({
+              completedTargets: sql`${icpcTestcasePreviews.completedTargets} + 1`,
+              flippedCount: changed
+                ? sql`${icpcTestcasePreviews.flippedCount} + 1`
+                : icpcTestcasePreviews.flippedCount,
+              status: sql`CASE WHEN ${icpcTestcasePreviews.completedTargets} + 1 >= ${icpcTestcasePreviews.totalTargets} THEN 'ready' ELSE ${icpcTestcasePreviews.status} END`,
+              updatedAt: now,
+            })
+            .where(eq(icpcTestcasePreviews.id, previewId));
+        }
+      }
+
+      return true;
+    });
+
+    if (!committed) return { ok: false, stale: true, error: "Stale epoch on preview job commit." };
+    leaseWheel.cancel(job.id);
+    return { ok: true, status: "committed" };
+  }
+
+  // -------------------------------------------------------------------------
+  // Case 3: Official Contest Submission (`submission`)
+  // -------------------------------------------------------------------------
+  if (!job.submissionId || !job.contestId || !job.problemId) {
+    return { ok: false, stale: true, error: "Submission job missing contest/problem/submission metadata." };
+  }
+
+  const payload = (job.payloadJson ?? {}) as Record<string, unknown>;
+  const timeLimitMs = typeof payload.timeLimitMs === "number" ? payload.timeLimitMs : 2_000;
+  const rawCpuMs = Math.max(0, Math.round(input.rawCpuMs ?? 0));
+  const verdict = input.verdict.trim().toUpperCase().slice(0, 24) || "JUDGE_ERROR";
+  const runsJson: NativeJudgementRunSummary[] = (input.runs ?? [])
+    .slice(0, MAX_RUNS_JSON_ITEMS)
+    .map((r) => {
+      const cpuMs = Math.max(0, Math.round(r.cpuMs));
+      return {
+        ordinal: r.ordinal,
+        name: r.name.slice(0, 64),
+        verdict: r.verdict.toUpperCase().slice(0, 24),
+        runTimeMs: cpuMs,
+        memoryKb: r.memoryKb !== undefined ? Math.max(0, Math.round(r.memoryKb)) : null,
+        checkerMessage: r.checkerMessage ? r.checkerMessage.slice(0, 300) : null,
+      };
+    });
+
+  const homogeneity = evaluateTimingHomogeneity({
+    rawCpuMs,
+    cpuScaleMilli: worker.cpuScaleMilli,
+    timeLimitMs,
+    workerPool: worker.pool,
+    verdict,
+  });
+
+  // Scope reference worker count strictly to global + THIS contest so another contest's
+  // scoped reference worker can never strand this contest's submission in `queued`.
+  let shouldEscalateToReference = false;
+  if (homogeneity.needsReferenceVerify && job.requiredPool !== "reference") {
+    const eligibleRefCount = await countEligibleOnlineWorkers(["reference"], job.contestId);
+    shouldEscalateToReference = eligibleRefCount > 0;
+  }
+
+  const judgementId = newUlid(now.getTime());
+  const txResult = await db.transaction(async (tx) => {
+    const updatedJob = await tx
+      .update(judgeJobs)
+      .set({
+        status: "completed",
+        stage: "finalizing",
+        leaseExpiresAt: null,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(judgeJobs.id, job.id),
+          eq(judgeJobs.status, "running"),
+          eq(judgeJobs.attemptEpoch, input.attemptEpoch),
+          eq(judgeJobs.claimedByWorkerId, worker.id),
+        ),
+      )
+      .returning({ id: judgeJobs.id });
+
+    if (updatedJob.length === 0) return { stale: true as const };
+
+    await tx
+      .update(judgeWorkers)
+      .set({
+        activeSlots: sql`GREATEST(0, ${judgeWorkers.activeSlots} - 1)`,
+        consecutiveFailures: 0,
+        lastSeenAt: now,
+      })
+      .where(eq(judgeWorkers.id, worker.id));
+
+    const [subRow, contestRow, probRow] = await Promise.all([
+      tx
+        .select({
+          id: icpcSubmissions.id,
+          teamId: icpcSubmissions.teamId,
+          userId: icpcSubmissions.userId,
+          submittedAt: icpcSubmissions.submittedAt,
+          manualVerdict: icpcSubmissions.manualVerdict,
+          verdictSource: icpcSubmissions.verdictSource,
+        })
+        .from(icpcSubmissions)
+        .where(eq(icpcSubmissions.id, job.submissionId!))
+        .limit(1)
+        .then((r) => r[0] ?? null),
+      tx
+        .select({
+          judgingMode: icpcContests.judgingMode,
+          balloonRules: icpcContests.balloonRules,
+        })
+        .from(icpcContests)
+        .where(eq(icpcContests.id, job.contestId!))
+        .limit(1)
+        .then((r) => r[0] ?? null),
+      tx
+        .select({
+          letter: icpcProblems.letter,
+          judgingMode: icpcProblems.judgingMode,
+          activeRevisionId: icpcProblems.activeRevisionId,
+          judgeSpecHash: icpcProblems.judgeSpecHash,
+        })
+        .from(icpcProblems)
+        .where(eq(icpcProblems.id, job.problemId!))
+        .limit(1)
+        .then((r) => r[0] ?? null),
+    ]);
+
+    if (!subRow || !contestRow || !probRow) return { stale: true as const };
+
+    // Record the immutable judgement row (1 compact DB write per submission).
+    await tx.insert(icpcJudgements).values({
+      id: judgementId,
+      submissionId: subRow.id,
+      contestId: job.contestId!,
+      problemRevisionId: probRow.activeRevisionId,
+      judgeSpecHash:
+        (typeof payload.judgeSpecHash === "string" ? payload.judgeSpecHash : probRow.judgeSpecHash) ?? null,
+      attemptEpoch: input.attemptEpoch,
+      workerId: worker.id,
+      isReferenceVerified: worker.pool === "reference",
+      needsReferenceVerify: shouldEscalateToReference,
+      verdict,
+      maxCpuMs: homogeneity.normalizedCpuMs,
+      rawCpuMs,
+      maxMemoryKb: input.maxMemoryKb !== undefined ? Math.max(0, Math.round(input.maxMemoryKb)) : null,
+      toolchainHash: input.toolchainHash?.slice(0, 64) ?? null,
+      compileOutput: input.compileOutput?.slice(0, 20_000) ?? null,
+      runsJson,
+    });
+
+    if (shouldEscalateToReference) {
+      const [insertedEscalation] = await tx
+        .insert(judgeJobs)
+        .values({
+          id: newUlid(now.getTime()),
+          kind: "submission",
+          contestId: job.contestId,
+          submissionId: subRow.id,
+          problemId: job.problemId,
+          teamId: subRow.teamId,
+          priority: 0,
+          requiredPool: "reference",
+          payloadJson: {
+            ...payload,
+            escalatedFromWorkerId: worker.id,
+            preliminaryVerdict: verdict,
+            preliminaryCpuMs: homogeneity.normalizedCpuMs,
+          },
+          status: "queued",
+          stage: "queued",
+        })
+        .onConflictDoNothing()
+        .returning({ id: judgeJobs.id });
+
+      if (insertedEscalation) {
+        return {
+          stale: false as const,
+          escalated: true as const,
+          subRow,
+          probLetter: probRow.letter,
+          effectiveVerdict: "PENDING",
+        };
+      }
+      // If another active job already existed on this submission, fall through and publish cleanly.
+    }
+
+    const effectiveMode = resolveProblemJudgingMode(
+      contestRow.judgingMode ?? "auto",
+      probRow.judgingMode,
+    );
+    const effectiveVerdict = resolveEffectiveVerdict(
+      effectiveMode,
+      verdict,
+      subRow.manualVerdict,
+      subRow.verdictSource,
+    );
+
+    await tx
+      .update(icpcSubmissions)
+      .set({
+        autoVerdict: verdict,
+        autoJudgementId: judgementId,
+        maxRunTimeMs: homogeneity.normalizedCpuMs,
+        effectiveVerdict,
+      })
+      .where(eq(icpcSubmissions.id, subRow.id));
+
+    await appendClusterEvent(tx, {
+      contestId: job.contestId,
+      eventType: "judgement_completed",
+      payload: {
+        judgementId,
+        submissionId: subRow.id,
+        problemId: job.problemId,
+        workerId: worker.id,
+        attemptEpoch: input.attemptEpoch,
+        isReferenceVerified: worker.pool === "reference",
+        verdict,
+        effectiveVerdict,
+        maxCpuMs: homogeneity.normalizedCpuMs,
+        rawCpuMs,
+        maxMemoryKb: input.maxMemoryKb ?? null,
+      },
+    });
+
+    // Trigger balloon on AC using a single 1-row SQL aggregate under the contest advisory lock.
+    if (effectiveVerdict === "AC" && subRow.teamId) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${job.contestId!}))`);
+      const [teamRow, balloonStats] = await Promise.all([
+        tx
+          .select({ category: icpcTeams.category, isDisqualified: icpcTeams.isDisqualified })
+          .from(icpcTeams)
+          .where(eq(icpcTeams.id, subRow.teamId))
+          .limit(1)
+          .then((r) => r[0] ?? null),
+        tx
+          .select({
+            alreadyAwarded: sql<boolean>`COALESCE(bool_or(NOT ${icpcBalloons.isManual} AND ${icpcBalloons.teamId} = ${subRow.teamId}::uuid AND ${icpcBalloons.problemId} = ${job.problemId!}::uuid), false)`,
+            hasFirstEver: sql<boolean>`COALESCE(bool_or(${icpcBalloons.isFirstEverSolve}), false)`,
+            hasFirstForProb: sql<boolean>`COALESCE(bool_or(${icpcBalloons.isFirstSolve} AND ${icpcBalloons.problemId} = ${job.problemId!}::uuid), false)`,
+          })
+          .from(icpcBalloons)
+          .where(eq(icpcBalloons.contestId, job.contestId!))
+          .then((r) => r[0] ?? { alreadyAwarded: false, hasFirstEver: false, hasFirstForProb: false }),
+      ]);
+
+      if (teamRow && !teamRow.isDisqualified && !balloonStats.alreadyAwarded) {
+        const isOfficial = isEligibleForFirstSolveBonus(teamRow.category);
+        const isFirstEverSolve = isOfficial && !balloonStats.hasFirstEver;
+        const isFirstSolve = isOfficial && !balloonStats.hasFirstForProb;
+        const award = computeBalloonAward(contestRow.balloonRules, { isFirstSolve, isFirstEverSolve });
+
+        await tx
+          .insert(icpcBalloons)
+          .values({
+            contestId: job.contestId!,
+            teamId: subRow.teamId,
+            problemId: job.problemId!,
+            domjudgeSubmissionId: `native:${subRow.id}`,
+            solvedAt: subRow.submittedAt,
+            isFirstSolve,
+            isFirstEverSolve,
+            balloonCount: award.balloonCount,
+            prizeLabel: award.prizeLabel,
+            isManual: false,
+            status: "unclaimed",
+          })
+          .onConflictDoNothing();
+      }
+    }
+
+    return {
+      stale: false as const,
+      escalated: false as const,
+      subRow,
+      probLetter: probRow.letter,
+      effectiveVerdict,
+    };
+  });
+
+  if (txResult.stale) {
+    return { ok: false, stale: true, error: "Stale attempt_epoch or submission not found." };
+  }
+
+  leaseWheel.cancel(job.id);
+
+  if (txResult.escalated) {
+    notifyWorkersOfNewJob();
+    publishIcpcContestantEvent({
+      type: "submission_progress",
+      contestId: job.contestId,
+      teamId: txResult.subRow.teamId,
+      userId: txResult.subRow.userId,
+      submissionId: txResult.subRow.id,
+      problemId: job.problemId,
+      problemLetter: txResult.probLetter,
+      stage: "verifying",
+    });
+    return { ok: true, status: "requeued_reference" };
+  }
+
+  bumpIcpcCacheGen();
+  publishIcpcJudgeEvent({
+    type: "verdict",
+    contestId: job.contestId,
+    submissionId: txResult.subRow.id,
+    problemLetter: txResult.probLetter,
+    verdict: txResult.effectiveVerdict,
+  });
+  publishIcpcContestantEvent({
+    type: "submission_verdict",
+    contestId: job.contestId,
+    teamId: txResult.subRow.teamId,
+    userId: txResult.subRow.userId,
+    submissionId: txResult.subRow.id,
+    problemId: job.problemId,
+    problemLetter: txResult.probLetter,
+    verdict: txResult.effectiveVerdict,
+    maxRunTimeMs: homogeneity.normalizedCpuMs,
+  });
+
+  return { ok: true, status: "committed" };
+}
+
+// ---------------------------------------------------------------------------
+// Shared IDE Sample Runs on Native pxl-worker Fleet (P2 / P3 + Backpressure)
+// ---------------------------------------------------------------------------
+
+export async function hasOnlineIdeWorkers(contestId: string | null = null): Promise<boolean> {
+  const n = await countEligibleOnlineWorkers(["ide", "official", "reference"], contestId);
+  return n > 0;
+}
+
+export async function runIdeCodeOnNativeWorkers(params: {
+  language: Language;
+  code: string;
+  inputs: Array<{ input: string; expected?: string }>;
+  tier: "contest_ide" | "public_ide";
+  actorKey: string;
+  contestId?: string | null;
+  teamId?: string | null;
+  timeoutMs?: number;
+}): Promise<RunResult> {
+  const [p0Row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(judgeJobs)
+    .where(and(eq(judgeJobs.status, "queued"), eq(judgeJobs.priority, 0)));
+
+  const gate = ideTokenBucket.consume({
+    actorKey: params.actorKey,
+    tier: params.tier,
+    p0QueueDepth: p0Row?.n ?? 0,
+  });
+  if (!gate.allowed) {
+    return {
+      ok: false,
+      error: gate.reason ?? "Runner is temporarily busy. Please try again in a few seconds.",
+    };
+  }
+
+  if (ideWaiters.size >= MAX_IDE_WAITERS) {
+    return { ok: false, error: "Too many concurrent IDE runs right now. Please try again shortly." };
+  }
+
+  const jobId = newUlid();
+  const priority = params.tier === "contest_ide" ? 2 : 3;
+  const timeoutMs = Math.max(5_000, Math.min(45_000, params.timeoutMs ?? 25_000));
+
+  let cancelWait = () => {};
+  // Wait on instant in-process callback AND periodic Postgres fallback poll (supports multi-node replicas).
+  const waitPromise = new Promise<IdeJobCompletionPayload | null>((resolve) => {
+    let settled = false;
+    const finish = (res: IdeJobCompletionPayload | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      clearInterval(dbPollTimer);
+      ideWaiters.delete(jobId);
+      resolve(res);
+    };
+    cancelWait = () => finish(null);
+
+    const deadlineTimer = setTimeout(() => finish(null), timeoutMs);
+    const dbPollTimer = setInterval(() => {
+      void db
+        .select({ status: judgeJobs.status, payloadJson: judgeJobs.payloadJson, lastError: judgeJobs.lastError })
+        .from(judgeJobs)
+        .where(eq(judgeJobs.id, jobId))
+        .limit(1)
+        .then(([row]) => {
+          if (!row) return;
+          if (row.status === "completed") {
+            const result = (row.payloadJson as { result?: IdeJobCompletionPayload } | null)?.result;
+            if (result) finish(result);
+          } else if (row.status === "failed" || row.status === "canceled") {
+            finish({
+              compileOutput: "",
+              compileError: false,
+              runs: [],
+              error: row.lastError ?? "IDE execution failed.",
+            });
+          }
+        })
+        .catch(() => {});
+    }, IDE_DB_POLL_INTERVAL_MS);
+
+    ideWaiters.set(jobId, (payload) => finish(payload));
+  });
+
+  try {
+    await db.insert(judgeJobs).values({
+      id: jobId,
+      kind: "ide_run",
+      contestId: params.contestId ?? null,
+      teamId: params.teamId ?? null,
+      priority,
+      requiredPool: "ide",
+      payloadJson: {
+        language: params.language,
+        code: params.code,
+        inputs: params.inputs.map((t) => ({ input: t.input, expected: t.expected })),
+        timeLimitMs: 3_000,
+        memoryLimitMb: params.language === "java" ? 512 : 256,
+      },
+      status: "queued",
+      stage: "queued",
+    });
+  } catch (err) {
+    cancelWait();
+    throw err;
+  }
+
+  notifyWorkersOfNewJob();
+
+  const payload = await waitPromise;
+  if (!payload) {
+    // Clean up unclaimed job if no worker picked it up in time.
+    await db
+      .update(judgeJobs)
+      .set({ status: "canceled", lastError: "IDE waiter timed out", updatedAt: new Date() })
+      .where(and(eq(judgeJobs.id, jobId), eq(judgeJobs.status, "queued")));
+    return { ok: false, error: "No judge worker completed the run in time. Try again in a moment." };
+  }
+
+  if (payload.error) {
+    return { ok: false, error: payload.error };
+  }
+
+  if (payload.compileError) {
+    return {
+      ok: true,
+      compile: payload.compileOutput || "Compilation failed.",
+      runs: [
+        {
+          stdout: "",
+          stderr: "",
+          exitCode: 1,
+          ms: 0,
+          verdict: "compile-error",
+          truncated: false,
+        },
+      ],
+    };
+  }
+
+  const runs: Array<RunOutput & { expected?: string }> = params.inputs.map((t, idx) => {
+    const r = payload.runs[idx];
+    if (!r) {
+      return {
+        stdout: "",
+        stderr: "No output returned for this input.",
+        exitCode: 1,
+        ms: 0,
+        verdict: "runtime-error",
+        truncated: false,
+        expected: t.expected,
+      };
+    }
+    let verdict: RunOutput["verdict"] = r.verdict;
+    if (verdict === "ok" && t.expected !== undefined) {
+      verdict = sameOutput(r.stdout, t.expected) ? "accepted" : "wrong-answer";
+    }
+    return { ...r, verdict, expected: t.expected };
+  });
+
+  return { ok: true, compile: payload.compileOutput, runs };
+}
