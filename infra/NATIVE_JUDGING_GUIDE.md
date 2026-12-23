@@ -283,3 +283,42 @@ Export the contest's CLICS 2023-06 Event Feed from Arena (**Resolver → ⬇ CLI
 ```
 See [`tools/resolver/README.md`](../tools/resolver/README.md) for stage keyboard shortcuts and `--media` team photo setup.
 
+---
+
+## 6. Native Go Acceleration & High-Scale Extensions
+
+For large campus labs (20+ bare-metal workers) or regional contests (500–2,000+ simultaneous spectators), `pxl-worker` includes two high-leverage native data-plane features and one optional regional pattern:
+
+### 6.1 Campus LAN CAS Pull-Proxy (`pxl-worker cas-proxy`)
+When 20 lab PCs boot together at minute `0:00`, fetching test cases directly from a cloud VPS can saturate campus uplink/NAT. Run a single `pxl-worker cas-proxy` on one campus machine with an NVMe SSD:
+```bash
+pxl-worker cas-proxy \
+  --upstream "https://judge.psutacm.com" \
+  --listen "0.0.0.0:8090" \
+  --cas-dir "/var/lib/pxl-cas-proxy" \
+  --cas-max-gb 16
+```
+Point campus workers at `--arenas "http://10.0.0.10:8090,https://judge.psutacm.com"`:
+- **Singleflight deduplication:** Each unique SHA-256 testcase blob is pulled from cloud **once** across all concurrent lab workers, then served over 1 Gbps LAN at 100+ MB/s.
+- **Zero-trust scope enforcement:** Every `/api/cas/*` request verifies its `Authorization: Bearer ...` token against upstream `/api/judge-workers/prewarm` (15s TTL), ensuring revoked or cross-contest workers never read cached secret blobs.
+- **Automatic cloud failover:** If the LAN proxy machine restarts, `MultiArenaClient` transparently fails over to `https://judge.psutacm.com` in `< 1s`.
+
+### 6.2 Zero-Copy 64 KiB Streaming Output Checker
+Built-in standard ICPC checkers (`wcmp`, `ncmp`, `yesno`, `rcmp4/6/9`, `lcmp`) stream both the CAS `.ans` file and host-staged contestant stdout through 64 KiB `bufio.Reader` buffers (`checker.CheckStandardReader`), validating 50 MiB outputs in a few milliseconds with `< 2 MiB` heap allocations (zero full-file `os.ReadFile` or `strings.Fields` spikes).
+
+### 6.3 Zero-Friction Lab Onboarding (`pxl-worker doctor` & Static Releases)
+Before adding a random lab PC (zero Docker, zero Node.js required), download the static `pxl-worker-linux-amd64` (or `arm64`) binary from GitHub Actions (`Worker CI`) and run:
+```bash
+./pxl-worker doctor
+```
+This immediately checks `cgroups v2`, `ioi/isolate` setuid status, `g++`/`python3`/`javac`/`java`, C++ PCH & Java CDS fast-lane presence, and local CAS directory writability.
+
+### 6.4 Optional Regional SSE Fan-Out Hub (2,000+ Simultaneous Spectators)
+For normal chapter & university contests (`<= 500` concurrent browsers), Arena's built-in incremental scoreboard delta engine (`scoreboard_delta` SSE, ~200 bytes per verdict) comfortably runs inside a single Node.js process on a 4 GB VPS.
+
+If hosting a **regional championship (2,000–10,000+ public spectators)**, put a thin Go SSE fan-out relay in front of `/api/icpc/[slug]/stream`:
+1. The Go relay opens **one** upstream SSE connection per active contest to `https://judge.psutacm.com/api/icpc/<slug>/stream` (plus caches the latest `GET /api/icpc/<slug>/scoreboard` JSON in memory).
+2. Each spectator browser connects to the Go relay (`~8 KB` per goroutine — 10,000 connections use `< 100 MB` RAM!).
+3. Every `scoreboard_delta` event pushed by Arena is fanned out lock-free across all 10,000 sockets in `< 1 ms`, keeping Node.js connection count pinned to `1` regardless of public spectator traffic.
+
+

@@ -32,7 +32,24 @@ jobs:
           go-version: "1.24"
       - name: Vet
         run: go vet ./...
-      - name: Test
+      - name: Test (with race detector)
         run: go test -race -v ./...
-      - name: Build static binary
-        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/pxl-worker ./cmd/pxl-worker
+      - name: Streaming 50 MiB Checker Benchmark
+        run: go test -run=^$ -bench=BenchmarkCheckStandardReader50MB -benchtime=1x -benchmem ./internal/checker
+      - name: Build static Linux binaries (amd64 & arm64)
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/pxl-worker-linux-amd64 ./cmd/pxl-worker
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/pxl-worker-linux-arm64 ./cmd/pxl-worker
+          (cd dist && sha256sum pxl-worker-linux-amd64 pxl-worker-linux-arm64 > SHA256SUMS.txt)
+      - name: Smoke test static Linux amd64 binary (zero Node/Docker)
+        run: |
+          ./dist/pxl-worker-linux-amd64 version
+          ./dist/pxl-worker-linux-amd64 doctor --cas-dir /tmp/pxl-ci-cas --json
+          ./dist/pxl-worker-linux-amd64 calibrate
+      - name: Upload static release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pxl-worker-linux-binaries
+          path: apps/worker/dist/
+          retention-days: 30
