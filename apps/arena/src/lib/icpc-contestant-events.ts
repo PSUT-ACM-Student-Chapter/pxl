@@ -5,6 +5,7 @@
 export type IcpcContestantEventType =
   | "submission_progress"
   | "submission_verdict"
+  | "scoreboard_delta"
   | "clarification"
   | "contest_update";
 
@@ -24,6 +25,12 @@ export type IcpcContestantEvent = {
   totalCases?: number;
   verdict?: string | null;
   maxRunTimeMs?: number | null;
+  /** Compact incremental scoreboard delta patch (~200 bytes) emitted when warm engine is active. */
+  scoreboardPatch?: {
+    seq: number;
+    changedTeamIds: string[];
+    rankChanges: Array<{ teamId: string; oldRank: number; newRank: number }>;
+  };
 };
 
 type Listener = (event: IcpcContestantEvent) => void;

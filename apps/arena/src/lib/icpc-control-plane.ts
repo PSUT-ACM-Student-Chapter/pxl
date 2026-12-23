@@ -34,6 +34,13 @@ import {
 import { computeProblemSolveStats, type ProblemBalloonStatus, type ProblemSolveStats } from "./icpc-hub-problems";
 import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import {
+  evictIncrementalScoreboardView,
+  getIncrementalScoreboard,
+  IncrementalScoreboardState,
+  invalidateIncrementalScoreboard,
+  setIncrementalScoreboard,
+} from "./icpc-scoreboard-delta";
+import {
   isUnofficialCategory,
   parseStandingsPolicy,
   standingsPolicyKvKey,
@@ -279,6 +286,7 @@ export function invalidateContestScoreboardCache(contestId: string): void {
   contestPoliciesCache.deletePrefix(prefix);
   contestBalloonsByTeamCache.deletePrefix(prefix);
   contestReviewsBySubCache.deletePrefix(prefix);
+  invalidateIncrementalScoreboard(contestId);
 }
 
 export function invalidateContestDomjudgeCaches(domjudgeContestId: string | null | undefined): void {
@@ -402,37 +410,121 @@ export async function computeCachedContestScoreboard(
 }> {
   const freezeCutoffMs = effective.isEffectivelyFrozen ? effective.effectiveFreezeCutoffMs : null;
   const ttlMs = opts.ttlMs ?? SCOREBOARD_CACHE_TTL_MS;
-  const cacheKey = `${contest.id}:g${getIcpcCacheGen()}:${opts.publicOnly ? "pub" : "staff"}:${freezeCutoffMs ?? "none"}:${effective.endsAtMs}`;
+  const viewKey = opts.publicOnly ? "public" : "staff";
+  const isNative = isNativeBackedContest(contest.judgeBackend);
+
+  // Fast path for native contests: serve directly from the warm in-memory incremental scoreboard
+  // engine (updated in O(subs_on_cell + T log T) per verdict) with ZERO SQL queries!
+  const currentCacheGen = getIcpcCacheGen();
+  if (isNative) {
+    const warm = getIncrementalScoreboard(contest.id, viewKey);
+    if (warm) {
+      if (
+        warm.isFresh(currentCacheGen, effective.nowMs) &&
+        warm.matchesWindow(effective.startsAtMs, effective.endsAtMs, freezeCutoffMs)
+      ) {
+        const view = warm.getMemoizedView();
+        const scopedRows = opts.scope === "official" ? view.officialRows : view.rows;
+        const solveStatsByProblemId =
+          opts.scope === "official" ? view.officialSolveStatsByProblemId : view.solveStatsByProblemId;
+        return {
+          problems: warm.problemHeaders,
+          rows: opts.actorTeamId
+            ? scopedRows.map((r) => (r.teamId === opts.actorTeamId ? { ...r, isMe: true } : r))
+            : scopedRows,
+          hasUnofficialTeams: warm.hasUnofficialTeams,
+          solveStatsByProblemId,
+          domjudgeConnected: true,
+        };
+      }
+      // Immediately evict expired or window-mismatched warm engine so verdict bursts never reuse it.
+      evictIncrementalScoreboardView(contest.id, viewKey);
+    }
+  }
+
+  // Bound the warm snapshot's lifetime to the next automatic freeze/end transition so public SSE
+  // deltas can never leak frozen verdicts when wall-clock time crosses `freezeStartsAtMs`.
+  const validUntilMs =
+    !effective.isEffectivelyFrozen &&
+    effective.freezeStartsAtMs !== null &&
+    effective.freezeStartsAtMs > effective.nowMs
+      ? effective.freezeStartsAtMs
+      : effective.isEffectivelyFrozen && effective.endsAtMs > effective.nowMs
+        ? effective.endsAtMs
+        : null;
+
+  const cacheKey = `${contest.id}:g${currentCacheGen}:${opts.publicOnly ? "pub" : "staff"}:${freezeCutoffMs ?? "none"}:${effective.endsAtMs}`;
   const base = await scoreboardCache.getOrLoad(cacheKey, ttlMs, async () => {
+    const loadGen = getIcpcCacheGen();
     const inputs = await loadRawScoreboardInputs(contest);
     const hasUnofficialTeams = inputs.teams.some(
       (t) => (!opts.publicOnly || !t.isDisqualified) && isUnofficialCategory(t.category),
     );
-    const rows = inputs.domjudgeConnected
-      ? computeContestScoreboard({
-          submissions: inputs.submissions,
-          verdicts: inputs.verdicts,
-          problems: inputs.problems,
-          teams: inputs.teams,
-          contestStartsAtMs: effective.startsAtMs,
-          contestEndsAtMs: effective.endsAtMs,
-          freezeCutoffMs,
-          publicOnly: opts.publicOnly,
-          actorTeamId: null,
-          scope: "all",
-        })
-      : [];
-    const officialRows = hasUnofficialTeams
-      ? rows.filter((r) => !isUnofficialCategory(r.category))
-      : rows;
-    const solveStatsByProblemId = inputs.domjudgeConnected
-      ? computeProblemSolveStats(rows, inputs.problems)
-      : null;
-    const officialSolveStatsByProblemId = inputs.domjudgeConnected
-      ? hasUnofficialTeams
-        ? computeProblemSolveStats(officialRows, inputs.problems)
-        : solveStatsByProblemId
-      : null;
+    const problemHeaders = inputs.problems.map((p) => ({
+      id: p.id,
+      letter: p.letter,
+      title: p.title,
+      balloonColor: p.balloonColor,
+    }));
+
+    let rows: ComputedScoreboardRow[];
+    let officialRows: ComputedScoreboardRow[];
+    let solveStatsByProblemId: Record<string, ProblemSolveStats> | null;
+    let officialSolveStatsByProblemId: Record<string, ProblemSolveStats> | null;
+
+    if (isNative && inputs.domjudgeConnected) {
+      const engine = new IncrementalScoreboardState({
+        contestId: contest.id,
+        problems: inputs.problems,
+        problemHeaders,
+        teams: inputs.teams,
+        submissions: inputs.submissions,
+        verdicts: inputs.verdicts,
+        contestStartsAtMs: effective.startsAtMs,
+        contestEndsAtMs: effective.endsAtMs,
+        freezeCutoffMs,
+        publicOnly: opts.publicOnly,
+        scope: "all",
+        syncedCacheGen: loadGen,
+        loadedAtMs: Date.now(),
+        validUntilMs,
+      });
+      // Only install the warm engine if no mutation committed while Postgres was loading inputs.
+      if (getIcpcCacheGen() === loadGen) {
+        setIncrementalScoreboard(contest.id, viewKey, engine);
+      }
+      const view = engine.getMemoizedView();
+      rows = view.rows;
+      officialRows = view.officialRows;
+      solveStatsByProblemId = view.solveStatsByProblemId;
+      officialSolveStatsByProblemId = view.officialSolveStatsByProblemId;
+    } else {
+      rows = inputs.domjudgeConnected
+        ? computeContestScoreboard({
+            submissions: inputs.submissions,
+            verdicts: inputs.verdicts,
+            problems: inputs.problems,
+            teams: inputs.teams,
+            contestStartsAtMs: effective.startsAtMs,
+            contestEndsAtMs: effective.endsAtMs,
+            freezeCutoffMs,
+            publicOnly: opts.publicOnly,
+            actorTeamId: null,
+            scope: "all",
+          })
+        : [];
+      officialRows = hasUnofficialTeams
+        ? rows.filter((r) => !isUnofficialCategory(r.category))
+        : rows;
+      solveStatsByProblemId = inputs.domjudgeConnected
+        ? computeProblemSolveStats(rows, inputs.problems)
+        : null;
+      officialSolveStatsByProblemId = inputs.domjudgeConnected
+        ? hasUnofficialTeams
+          ? computeProblemSolveStats(officialRows, inputs.problems)
+          : solveStatsByProblemId
+        : null;
+    }
     return {
       problems: inputs.problems,
       rows,
