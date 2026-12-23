@@ -8,6 +8,7 @@ import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-c
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
+import { ButtonLink } from "@/components/ui";
 import {
   computeEffectiveFreezeMinutes,
   evaluateFreezeChangeImpact,
@@ -2522,6 +2523,7 @@ export function AdminContestStudio({
           slug={contest.slug}
           shortCode={contest.shortCode}
           contestStatus={contest.status}
+          judgeBackend={nativeEngine?.judgeBackend}
           activeTab={tab}
           onSelectTab={selectTab}
           flowReport={flowReport}
@@ -6850,12 +6852,19 @@ export function AdminContestStudio({
 
           {/* Judge & Contest Policy */}
           {settingsView === "policy" && (
-          <section className="border-2 border-line bg-panel p-6 space-y-5">
-            <div>
-              <h2 className="font-pixel text-sm text-title">JUDGE LINK &amp; CONTEST POLICY</h2>
-              <p className="font-term text-base text-ink/70">
-                Link this contest to DOMjudge, choose IDE proctoring mode, and tune submission cooldown.
-              </p>
+          <section className="rounded-[2px] border-2 border-line-soft bg-panel p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-pixel text-sm text-title">Judge Link &amp; Contest Policy</h2>
+                <p className="font-term text-base text-ink/70">
+                  Link this contest to DOMjudge, choose IDE proctoring mode, and tune submission cooldown.
+                </p>
+              </div>
+              {canOpenDomjudge && (
+                <ButtonLink href="/api/judge-auth/login?next=/jury" external variant="secondary" size="sm">
+                  🏛️ DOMjudge Jury UI ↗
+                </ButtonLink>
+              )}
             </div>
 
             <div id="studio-domjudge-link" className="scroll-mt-24 space-y-2">

@@ -10,6 +10,7 @@ import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { PushToggle } from "@/components/PushToggle";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
+import { Badge, Button, ButtonLink, buttonClasses } from "@/components/ui";
 import type { JudgeClarThread } from "@/lib/icpc-clarifications";
 import type { IcpcAuditEntry } from "@/lib/icpc-control-plane";
 import { playHubChime } from "@/lib/icpc-hub-alerts";
@@ -2026,37 +2027,32 @@ export function JudgeConsoleClient({
   return (
     <div className="space-y-3">
       {/* Slim, Role-Isolated Judge Command Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5 shadow-pixel">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border-2 border-line-soft bg-panel px-4 py-2.5 shadow-pixel">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           {!isLabJudgePass && (
             <a
               href={canManage ? `/icpc/${encodeURIComponent(contest.slug)}/admin` : "/icpc"}
               title={canManage ? "Back to Admin Studio" : "Back to PXL Arena"}
-              className="inline-flex min-h-8 shrink-0 items-center border-2 border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink/85 hover:border-line hover:text-ink"
+              className={buttonClasses({ variant: "secondary", size: "sm", className: "shrink-0" })}
             >
               ← {canManage ? "Studio" : "Arena"}
             </a>
           )}
           <h1 className="font-pixel text-xs sm:text-sm text-title truncate">{contest.title}</h1>
-          <span
-            className={`border px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${
-              judgingSummary.isMixed
-                ? "border-sky-500/70 bg-sky-500/15 text-sky-900 dark:text-sky-200"
-                : judgingSummary.allManual
-                  ? "border-amber-500/70 bg-amber-500/15 text-amber-900 dark:text-amber-200"
-                  : "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
-            }`}
+          <Badge
+            tone={judgingSummary.isMixed ? "info" : judgingSummary.allManual ? "warning" : "success"}
+            className="uppercase"
           >
             {judgingSummary.isMixed
               ? `Mixed (${judgingSummary.autoCount} Auto · ${judgingSummary.manualCount} Manual)`
               : judgingSummary.allManual
                 ? "Manual Review"
                 : "Autojudge"}
-          </span>
+          </Badge>
           {isLabJudgePass && (
-            <span className="border border-sky-500/70 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:text-sky-200">
+            <Badge tone="info">
               🖥️ Lab Pass{judgeDisplayName ? `: ${judgeDisplayName}` : ""}
-            </span>
+            </Badge>
           )}
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink/70">
             <span
@@ -2080,81 +2076,68 @@ export function JudgeConsoleClient({
 
         <div className="flex flex-wrap items-center gap-1.5">
           {(canDelegateLive || canApproveLive) && !isLabJudgePass && (
-            <button
-              type="button"
-              onClick={() => setShowSharePanel(true)}
-              className="inline-flex items-center gap-1.5 border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-title shadow-[2px_2px_0_0_var(--color-shadow)] hover:border-acm hover:text-acm"
-            >
+            <Button variant="secondary" size="sm" onClick={() => setShowSharePanel(true)}>
               <span>Share &amp; Delegate</span>
               {pendingJudgeReqs.length > 0 && (
-                <span className="bg-amber-400 px-1.5 py-0.5 text-[10px] font-black leading-none text-slate-950">
+                <span className="rounded-[2px] bg-amber-400 px-1.5 py-0.5 text-[10px] font-black leading-none text-slate-950">
                   {pendingJudgeReqs.length}
                 </span>
               )}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
-            onClick={() => setShowComposeModal(true)}
-            className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
-          >
+          <Button variant="primary" size="sm" onClick={() => setShowComposeModal(true)} className="uppercase">
             + Broadcast
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant={showAnalytics ? "selected" : "secondary"}
+            size="sm"
             aria-expanded={showAnalytics}
             onClick={() => setShowAnalytics((v) => !v)}
-            className={`inline-flex items-center border-2 px-2.5 py-1.5 font-mono text-xs font-bold transition-colors ${
-              showAnalytics
-                ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
-                : "border-line/60 bg-surface text-ink hover:border-line"
-            }`}
           >
             📊 Analytics
-          </button>
+          </Button>
           {canOpenDomjudge && (
-            <a
-              href="/api/judge-auth/login?next=/jury"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center border-2 border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
-            >
+            <ButtonLink href="/api/judge-auth/login?next=/jury" external variant="secondary" size="sm">
               🏛️ DOMjudge ↗
-            </a>
+            </ButtonLink>
           )}
           {isLabJudgePass &&
             (confirmEndLab ? (
               <div className="inline-flex items-center gap-1.5">
-                <button
-                  type="button"
+                <Button
+                  variant="danger"
+                  size="sm"
                   disabled={endingLabSession}
                   onClick={() => void handleEndLabSession()}
-                  className="inline-flex min-h-9 items-center border-2 border-signal bg-signal px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-white hover:opacity-90 disabled:opacity-50"
+                  className="uppercase"
                 >
                   {endingLabSession ? "Signing out…" : "Confirm Sign Out"}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={endingLabSession}
                   onClick={() => setConfirmEndLab(false)}
-                  className="inline-flex min-h-9 items-center border-2 border-line/50 bg-surface px-2 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line disabled:opacity-50"
+                  className="uppercase"
                 >
                   Cancel
-                </button>
+                </Button>
               </div>
             ) : (
-              <button
-                type="button"
+              <Button
+                variant="danger-outline"
+                size="sm"
                 disabled={endingLabSession}
                 onClick={() => setConfirmEndLab(true)}
-                className="inline-flex min-h-9 items-center border-2 border-signal/70 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-rose-800 dark:text-rose-200 hover:bg-signal/10 disabled:opacity-50"
+                className="uppercase"
               >
                 End Lab Session
-              </button>
+              </Button>
             ))}
           <ThemeToggle initial={initialTheme} />
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="icon"
             onClick={() => {
               const next = !soundEnabled;
               soundEnabledRef.current = next;
@@ -2169,33 +2152,32 @@ export function JudgeConsoleClient({
             aria-label={soundEnabled ? "Mute new-item chime" : "Enable new-item chime"}
             aria-pressed={soundEnabled}
             title={soundEnabled ? "Mute new-item chime" : "Enable new-item chime"}
-            className="inline-flex items-center border-2 border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
           >
             {soundEnabled ? "🔊" : "🔇"}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => void fetchLive()}
             disabled={syncing}
-            className="inline-flex items-center border-2 border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
           >
             {syncing ? "Syncing…" : "⟳ Sync"}
-          </button>
+          </Button>
 
           <div className="relative">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               aria-expanded={showToolsMenu}
               onClick={() => setShowToolsMenu((v) => !v)}
-              className="inline-flex items-center gap-1.5 border-2 border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
             >
               <span>Tools ▾</span>
               {(unclaimedBalloons > 0 || activeProblemAlerts.length > 0) && (
                 <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" />
               )}
-            </button>
+            </Button>
             {showToolsMenu && (
-              <div className="absolute right-0 z-30 mt-1.5 w-52 border-2 border-line bg-surface p-1.5 shadow-pixel space-y-0.5 font-mono text-xs">
+              <div className="absolute right-0 z-30 mt-1.5 w-52 rounded-[2px] border-2 border-control bg-surface p-1.5 shadow-pixel space-y-0.5 font-mono text-xs">
                 {canManage && (
                   <button
                     type="button"
