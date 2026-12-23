@@ -3,6 +3,7 @@ import Link from "next/link";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
+import { ButtonLink, PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
 import { allHiitEditions, canManageHiit, hiitEditionView } from "@/lib/hiit";
 import { checkFeature } from "@/lib/policy";
@@ -33,31 +34,25 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
   return (
     <div className="space-y-6">
       <FeatureReadOnlyBanner title="HIIT" decision={gate} />
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex items-end gap-4">
-          <Pxl mood="happy" size={56} />
-          <div>
-            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
-              🌙 {edition ? edition.name.toUpperCase() : "HIIT · QUESTION A DAY"}
-            </h1>
-            <p className="font-term text-xl text-acm-dark">
-              &gt; {edition?.subtitle ?? "a question a day keeps the moon away."}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {!user && (
-            <Link href="/login" className="btn btn-danger">
-              SIGN IN TO JOIN ▶
-            </Link>
-          )}
-          {manager && (
-            <Link href="/hiit/manage" className="btn btn-ghost">
-              ✎ MANAGE HIIT
-            </Link>
-          )}
-        </div>
-      </div>
+      <PageHeader
+        icon={<Pxl mood="happy" size={56} />}
+        title={edition ? `🌙 ${edition.name}` : "🌙 HIIT · Question a Day"}
+        subtitle={edition?.subtitle ?? "A question a day keeps the moon away."}
+        actions={
+          <>
+            {!user && (
+              <ButtonLink href="/login" variant="primary" size="sm">
+                <span aria-hidden>▶</span> Sign in to join
+              </ButtonLink>
+            )}
+            {manager && (
+              <ButtonLink href="/hiit/manage" variant="secondary" size="sm">
+                <span aria-hidden>✎</span> Manage HIIT
+              </ButtonLink>
+            )}
+          </>
+        }
+      />
 
       {editions.length > 1 && (
         <nav aria-label="HIIT editions" className="flex flex-wrap items-center gap-2">
@@ -67,8 +62,8 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
               key={e.id}
               href={e.status === "active" ? "/hiit" : `/hiit?edition=${encodeURIComponent(e.slug)}`}
               aria-current={edition?.id === e.id ? "page" : undefined}
-              className={`border-2 border-line px-2.5 py-1 text-xs font-semibold ${
-                edition?.id === e.id ? "bg-acm text-white" : "bg-surface hover:bg-sky/60"
+              className={`rounded-[2px] border-2 px-2.5 py-1 text-xs font-semibold transition-colors ${
+                edition?.id === e.id ? "border-line bg-acm text-white" : "border-line-soft bg-surface hover:border-line hover:bg-panel"
               }`}
             >
               {e.name}
@@ -79,15 +74,15 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
       )}
 
       {!edition || !view ? (
-        <Window title="HIIT.EXE" tour="hiit-today">
+        <Window title="HIIT Campaign" tour="hiit-today">
           <div className="space-y-3">
             <p className="font-term text-xl text-ink/80">
               &gt; no HIIT edition is live right now. the next &ldquo;question a day keeps the moon away&rdquo; campaign will appear here!
             </p>
             {manager && (
-              <Link href="/hiit/manage" className="btn">
-                + CREATE FIRST EDITION
-              </Link>
+              <ButtonLink href="/hiit/manage" variant="primary" size="sm">
+                + Create first edition
+              </ButtonLink>
             )}
           </div>
         </Window>
@@ -104,24 +99,24 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
           {/* Personal stats strip for signed-in members */}
           {user && view.unlockedCount > 0 && (
             <div className="grid grid-cols-3 gap-3">
-              <div className="border-2 border-line bg-surface p-3 text-center">
+              <div className="border-2 border-line-soft bg-surface p-3 text-center">
                 <p className="font-pixel text-[8px] text-ink/70">SOLVED</p>
                 <p className="mt-1 font-pixel text-base text-title">
                   {view.myStats.solved}/{view.unlockedCount}
                 </p>
               </div>
-              <div className="border-2 border-line bg-phosphor/25 p-3 text-center">
+              <div className="border-2 border-line-soft bg-phosphor/20 p-3 text-center">
                 <p className="font-pixel text-[8px] text-ink/70">ON TIME</p>
                 <p className="mt-1 font-pixel text-base text-title">{view.myStats.onTime}</p>
               </div>
-              <div className="border-2 border-line bg-amber/25 p-3 text-center">
+              <div className="border-2 border-line-soft bg-amber/20 p-3 text-center">
                 <p className="font-pixel text-[8px] text-ink/70">BEST STREAK</p>
                 <p className="mt-1 font-pixel text-base text-title">🔥 {view.myStats.streak}d</p>
               </div>
             </div>
           )}
 
-          <Window title={`${edition.slug.toUpperCase()}.HIIT · ${edition.startsOn} → ${edition.endsOn}`} tour="hiit-today">
+          <Window title={`${edition.name} · ${edition.startsOn} → ${edition.endsOn}`} tour="hiit-today">
             <HiitBoard
               days={view.days}
               today={view.today}
@@ -130,7 +125,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
             />
           </Window>
 
-          <Window title={`LEADERBOARD (${view.leaderboard.length})`} tour="hiit-board">
+          <Window title={`Leaderboard (${view.leaderboard.length})`} tour="hiit-board">
             {view.leaderboard.length === 0 ? (
               <p className="font-term text-xl text-ink/70">&gt; nobody has solved a problem in this edition yet. be the first!</p>
             ) : (

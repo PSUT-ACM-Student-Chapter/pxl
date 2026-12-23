@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { GitGud } from "@/components/GitGud";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
+import { Badge, type BadgeTone, ButtonLink, PageHeader, ProblemRow } from "@/components/ui";
 import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
@@ -31,7 +31,12 @@ const MENU: MenuGroup[] = [{ title: "PLAY", items: GIT_GUD_SECTIONS }];
 // Old ?tab= links (Discord messages, bookmarks) go where those sections live now.
 const MOVED: Record<string, string> = { daily: "/daily", training: "/gitgud", retry: "/gitgud?tab=upsolve" };
 
-const STATUS: Record<string, string> = { solved: "bg-phosphor", abandoned: "bg-signal text-white", expired: "bg-beige", void: "bg-sky" };
+const STATUS_TONE: Record<string, BadgeTone> = {
+  solved: "success",
+  abandoned: "danger",
+  expired: "neutral",
+  void: "info",
+};
 
 export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">) {
   const sp = await searchParams;
@@ -50,15 +55,11 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <Pxl mood="wow" size={56} />
-          <div>
-            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">GIT GUD</h1>
-            <p className="font-term text-xl text-acm-dark">&gt; roll a gitgud, or find practice that fits you.</p>
-          </div>
-        </div>
-      </div>
+      <PageHeader
+        icon={<Pxl mood="wow" size={56} />}
+        title="Git Gud"
+        subtitle="Roll a quest at your rating, filter with Gimme, clear Upsolve leftovers, or work through the CP-31 sheet."
+      />
 
       <WithSideMenu
         menu={
@@ -79,9 +80,12 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
               {current.label}: {current.hint}
             </h2>
             {!me.cfHandle ? (
-              <Window title="NO_HANDLE.ERR">
+              <Window title="Link Your Handle">
                 <p className="flex flex-wrap items-center gap-3">
-                  <Link href="/me" className="btn">LINK YOUR HANDLE ▶</Link> to play.
+                  <ButtonLink href="/me" variant="primary" size="sm">
+                    <span aria-hidden>▶</span> Link your handle
+                  </ButtonLink>
+                  <span>to start rolling Gitgud quests.</span>
                 </p>
               </Window>
             ) : tab === "quest" ? (
@@ -116,7 +120,7 @@ function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: n
   return (
     <div className="min-w-0">
       <h2 className="mb-1.5 font-pixel text-[8px] tracking-widest text-ink/70">YOUR STATS</h2>
-      <div className="border-[3px] border-line bg-surface p-2.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+      <div className="border-2 border-line-soft bg-surface p-2.5 shadow-[2px_2px_0_0_var(--color-shadow)]">
         <dl className="space-y-1">
           {stats.map((s) => (
             <div key={s.label} title={s.hint} className="flex flex-wrap items-baseline justify-between gap-x-2">
@@ -163,14 +167,14 @@ async function QuestTab({
     <div className="space-y-6">
       {wake && (
         // A gentle nudge, not a whole window: one line and a warm-up problem.
-        <div className="flex flex-wrap items-center gap-3 border-[3px] border-line bg-amber/30 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-3 border-2 border-line bg-amber/25 px-3 py-2">
           <Pxl mood="sleep" size={36} animate={false} />
           <p className="min-w-0 flex-1 font-term text-lg leading-snug">
             zzz… {wake.days == null ? "you haven't solved anything yet." : `${wake.days} days since your last solve.`} PXL missed you.
             {wake.problem && (
               <>
                 {" "}Warm-up:{" "}
-                <a href={problemUrl(wake.problem.key)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                <a href={problemUrl(wake.problem.key)} target="_blank" rel="noreferrer noopener" className="font-semibold text-acm-dark underline">
                   {wake.problem.key.replace("-", "")} · {wake.problem.name}
                 </a>{" "}
                 ({wake.problem.rating})
@@ -180,7 +184,7 @@ async function QuestTab({
           {wake.problem && <QuestThis problemKey={wake.problem.key} compact />}
         </div>
       )}
-      <Window title="GIT_GUD.EXE" tour="gg-roll">
+      <Window title="Gitgud Quest" tour="gg-roll">
         <GitGud
           quest={
             active && {
@@ -203,20 +207,27 @@ async function QuestTab({
           serverNow={now}
         />
       </Window>
-      <Window title="GITGUD_LOG.TXT" tour="gg-log">
+      <Window title="Recent Gitguds" tour="gg-log">
         {recent.length === 0 ? (
           <Empty>no finished gitguds yet. roll one above and solve it on Codeforces.</Empty>
         ) : (
-          <ul className="divide-y-2 divide-ink/10">
+          <ul className="divide-y divide-line-soft">
             {recent.map((q) => (
-              <li key={q.id} className="flex items-center gap-2 py-1.5 text-sm">
-                <span className={`w-16 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${STATUS[q.status] ?? ""}`}>{q.status.toUpperCase()}</span>
-                <a href={problemUrl(q.problemKey)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
-                  {q.problemKey.replace("-", "")} · {q.problemName}
-                </a>
-                <span className="shrink-0 font-term text-lg">{q.problemRating}</span>
-                <span className="w-12 shrink-0 text-right font-pixel text-[9px] text-acm-dark">{q.gp ? `+${q.gp}` : ""}</span>
-              </li>
+              <ProblemRow
+                key={q.id}
+                code={q.problemKey.replace("-", "")}
+                name={q.problemName}
+                href={problemUrl(q.problemKey)}
+                rating={q.problemRating}
+                leading={
+                  <Badge tone={STATUS_TONE[q.status] ?? "neutral"} className="w-20 justify-center">
+                    {q.status}
+                  </Badge>
+                }
+                actions={
+                  q.gp ? <span className="font-pixel text-[9px] text-acm-dark">+{q.gp} GP</span> : undefined
+                }
+              />
             ))}
           </ul>
         )}

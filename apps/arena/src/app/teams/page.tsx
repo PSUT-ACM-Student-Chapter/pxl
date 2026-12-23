@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
+import { Tabs } from "@/components/Tabs";
+import { Badge, Button, ButtonLink, FilterBar, PageHeader } from "@/components/ui";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { checkFeature } from "@/lib/policy";
@@ -10,7 +12,8 @@ import {
   listPublicTeams,
   type TeamSummary,
 } from "@/lib/teams";
-import { CreateTeamForm, InviteResponseButtons, JoinByCodeForm } from "./_components/TeamForms";
+import { InviteResponseButtons } from "./_components/TeamForms";
+import { TeamModals } from "./_components/TeamModals";
 
 export const metadata = {
   title: "Teams · PXL Arena",
@@ -23,45 +26,29 @@ function TeamCard({ team }: { team: TeamSummary }) {
   return (
     <Link
       href={`/teams/${team.slug}`}
-      className="group block border-[3px] border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)] transition-transform hover:-translate-y-0.5"
+      className="group block rounded-[2px] border-2 border-line-soft bg-surface p-4 shadow-[var(--shadow-pixel-sm)] transition-[transform,border-color] hover:-translate-y-0.5 hover:border-control"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="font-pixel text-xs text-title group-hover:underline">{team.name}</h3>
-            {team.contestLabel && (
-              <span className="border-2 border-line bg-amber px-1.5 py-0.5 font-pixel text-[8px] text-console">
-                {team.contestLabel}
-              </span>
-            )}
-            {team.visibility === "private" && (
-              <span className="border-2 border-line bg-console px-1.5 py-0.5 font-pixel text-[8px] text-paper">
-                PRIVATE
-              </span>
-            )}
-            {team.archivedAt && (
-              <span className="border-2 border-line bg-beige px-1.5 py-0.5 font-pixel text-[8px] text-console">
-                ARCHIVED
-              </span>
-            )}
+            {team.contestLabel && <Badge tone="warning">{team.contestLabel}</Badge>}
+            {team.visibility === "private" && <Badge tone="neutral">Private</Badge>}
+            {team.archivedAt && <Badge tone="neutral">Archived</Badge>}
           </div>
         </div>
-        <span
-          className={`shrink-0 border-2 border-line px-2 py-0.5 font-pixel text-[9px] ${
-            full ? "bg-phosphor text-console" : "bg-acm text-white"
-          }`}
-        >
+        <Badge tone={full ? "success" : "info"}>
           {totalMembers}/{team.maxSize}
-        </span>
+        </Badge>
       </div>
 
-      {team.bio && <p className="mt-2 line-clamp-2 text-sm text-ink/85">{team.bio}</p>}
+      {team.bio && <p className="mt-2 line-clamp-2 text-sm text-ink/80">{team.bio}</p>}
 
       <div className="mt-3 flex flex-wrap gap-1.5">
         {team.members.map((m) => (
           <span
             key={m.userId}
-            className="inline-flex items-center gap-1 border-2 border-line bg-panel px-2 py-0.5 text-xs text-ink"
+            className="inline-flex items-center gap-1 rounded-[2px] border border-line-soft bg-subtle px-2 py-0.5 text-xs text-ink"
           >
             {m.role === "captain" && (
               <span title="Captain" aria-label="Captain">
@@ -76,7 +63,7 @@ function TeamCard({ team }: { team: TeamSummary }) {
           <span
             key={`ext:${m.id}`}
             title="External teammate (not on Arena yet)"
-            className="inline-flex items-center gap-1 border-2 border-dashed border-line/70 bg-panel/70 px-2 py-0.5 text-xs text-ink/85"
+            className="inline-flex items-center gap-1 rounded-[2px] border border-dashed border-line-soft bg-subtle/70 px-2 py-0.5 text-xs text-ink/80"
           >
             {m.role === "captain" && (
               <span title="Captain" aria-label="Captain">
@@ -85,7 +72,7 @@ function TeamCard({ team }: { team: TeamSummary }) {
             )}
             <span className="font-medium">{m.name}</span>
             {m.cfHandle && <span className="font-mono text-[11px] text-acm-dark">@{m.cfHandle}</span>}
-            <span className="border border-line/50 bg-surface px-1 py-px font-pixel text-[7px] text-ink/75">
+            <span className="rounded-[2px] border border-line-soft bg-surface px-1 py-px font-mono text-[10px] text-ink/70">
               EXT
             </span>
           </span>
@@ -98,7 +85,7 @@ function TeamCard({ team }: { team: TeamSummary }) {
 export default async function TeamsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{ q?: string; tab?: string }>;
 }) {
   const gate = await checkFeature("teams");
   if (!gate.visible) return <FeatureUnavailable title="Teams" decision={gate} />;
@@ -107,42 +94,88 @@ export default async function TeamsPage({
   const query = sp.q?.trim() ?? "";
   const user = await currentUser();
   const isManager = await canManageTeams(user);
+  const activeTab: "mine" | "directory" =
+    !user || sp.tab === "directory" || (query.length > 0 && sp.tab !== "mine") ? "directory" : "mine";
 
   const [myTeams, pendingInvites, publicTeams] = await Promise.all([
-    user ? listMyTeams(user.id) : Promise.resolve([]),
+    user && activeTab === "mine" ? listMyTeams(user.id) : Promise.resolve([]),
     user ? listPendingInvitesForUser(user.id) : Promise.resolve([]),
-    listPublicTeams(query || undefined),
+    activeTab === "directory" ? listPublicTeams(query || undefined) : Promise.resolve([]),
   ]);
 
   const activeMyTeams = myTeams.filter((t) => !t.archivedAt);
   const archivedMyTeams = myTeams.filter((t) => t.archivedAt);
 
+  const directorySection = (
+    <Window title={`Public Teams Directory (${publicTeams.length})`}>
+      <form method="GET" action="/teams" className="mb-4">
+        <input type="hidden" name="tab" value="directory" />
+        <FilterBar>
+          <input
+            type="search"
+            name="q"
+            defaultValue={query}
+            aria-label="Filter public teams"
+            placeholder="Filter by team name or contest label (e.g. PCPC)..."
+            className="field min-w-48 flex-1 text-sm"
+          />
+          <Button type="submit" variant="primary" size="sm">
+            Filter
+          </Button>
+          {query && (
+            <ButtonLink href="/teams?tab=directory" variant="ghost" size="sm">
+              Clear
+            </ButtonLink>
+          )}
+        </FilterBar>
+      </form>
+
+      {publicTeams.length === 0 ? (
+        <p className="text-sm text-ink/75">
+          {query ? `No public teams match "${query}".` : "No public teams yet — be the first to form one!"}
+        </p>
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2">
+          {publicTeams.map((t) => (
+            <TeamCard key={t.id} team={t} />
+          ))}
+        </div>
+      )}
+    </Window>
+  );
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-pixel text-base text-title sm:text-lg">TEAMS</h1>
-          <p className="mt-1 font-term text-xl text-acm-dark">
-            &gt; form competition teams, keep verified PSUT rosters ready, and practice in shared PXL IDE rooms.
-          </p>
-        </div>
-        {isManager && (
-          <Link href="/teams/manage" className="btn">
-            TEAMS MANAGER &amp; CSV ↗
-          </Link>
-        )}
-      </div>
+      <PageHeader
+        title="Teams"
+        subtitle="Form competition teams, keep verified PSUT rosters ready, and practice in shared PXL IDE rooms."
+        actions={
+          <>
+            {isManager && (
+              <ButtonLink href="/teams/manage" variant="ghost" size="sm">
+                Manage &amp; CSV ↗
+              </ButtonLink>
+            )}
+            {user ? (
+              gate.access === "full" && <TeamModals />
+            ) : (
+              <ButtonLink href="/login?next=/teams" variant="primary" size="sm">
+                Sign in
+              </ButtonLink>
+            )}
+          </>
+        }
+      />
 
-      {!(gate.access === "full") && <FeatureReadOnlyBanner title="Teams" decision={gate} />}
+      {gate.access !== "full" && <FeatureReadOnlyBanner title="Teams" decision={gate} />}
 
-      {/* Pending invites */}
       {user && pendingInvites.length > 0 && (
-        <Window title={`PENDING TEAM INVITES (${pendingInvites.length})`} barProps={{ className: "bg-amber text-console" }}>
+        <Window title={`Pending Team Invites (${pendingInvites.length})`} barProps={{ className: "bg-amber text-console" }}>
           <div className="space-y-3">
             {pendingInvites.map((inv) => (
               <div
                 key={inv.id}
-                className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-surface p-3"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border-2 border-line-soft bg-surface p-3"
               >
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -153,19 +186,11 @@ export default async function TeamsPage({
                         {inv.teamName}
                       </Link>
                     )}
-                    {inv.visibility === "private" && (
-                      <span className="border-2 border-line bg-console px-1.5 py-0.5 font-pixel text-[8px] text-paper">
-                        PRIVATE
-                      </span>
-                    )}
-                    {inv.contestLabel && (
-                      <span className="border-2 border-line bg-amber px-1.5 py-0.5 font-pixel text-[8px] text-console">
-                        {inv.contestLabel}
-                      </span>
-                    )}
-                    <span className="border-2 border-line bg-panel px-1.5 py-0.5 font-pixel text-[8px] text-ink">
-                      {inv.memberCount}/{inv.maxSize} MEMBERS
-                    </span>
+                    {inv.visibility === "private" && <Badge tone="neutral">Private</Badge>}
+                    {inv.contestLabel && <Badge tone="warning">{inv.contestLabel}</Badge>}
+                    <Badge tone="info">
+                      {inv.memberCount}/{inv.maxSize} members
+                    </Badge>
                   </div>
                   <p className="mt-1 text-sm text-ink/80">
                     Invited by{" "}
@@ -182,17 +207,42 @@ export default async function TeamsPage({
         </Window>
       )}
 
-      {/* Signed-in workspace: My Teams + Create / Join */}
       {user ? (
-        <div className="grid gap-6 lg:grid-cols-12">
-          <div className="space-y-6 lg:col-span-7">
-            <Window title={`MY TEAMS (${activeMyTeams.length})`}>
+        <div className="space-y-4">
+          <Tabs
+            label="Team views"
+            tabs={[
+              {
+                icon: "👥",
+                label: "My Teams",
+                href: "/teams",
+                current: activeTab === "mine",
+                count: activeTab === "mine" ? activeMyTeams.length : undefined,
+              },
+              {
+                icon: "🌐",
+                label: "Public Directory",
+                href: query ? `/teams?tab=directory&q=${encodeURIComponent(query)}` : "/teams?tab=directory",
+                current: activeTab === "directory",
+                count: activeTab === "directory" ? publicTeams.length : undefined,
+              },
+            ]}
+          />
+
+          {activeTab === "mine" ? (
+            <Window title={`My Teams (${activeMyTeams.length})`}>
               {activeMyTeams.length === 0 ? (
-                <p className="font-term text-lg text-ink/80">
-                  You aren&apos;t on any active team yet. Create one on the right or join with a teammate&apos;s code.
+                <p className="text-sm text-ink/80">
+                  You aren&apos;t on any active team yet.
+                  {gate.access === "full" && (
+                    <>
+                      {" "}
+                      Use <strong>+ New team</strong> or <strong>Join with code</strong> in the header above to get started.
+                    </>
+                  )}
                 </p>
               ) : (
-                <div className="grid gap-3">
+                <div className="grid gap-3 md:grid-cols-2">
                   {activeMyTeams.map((t) => (
                     <TeamCard key={t.id} team={t} />
                   ))}
@@ -200,11 +250,11 @@ export default async function TeamsPage({
               )}
 
               {archivedMyTeams.length > 0 && (
-                <details className="mt-4 border-t-2 border-line/30 pt-3">
-                  <summary className="cursor-pointer font-pixel text-[9px] text-ink/75 hover:text-title">
-                    ARCHIVED TEAMS ({archivedMyTeams.length})
+                <details className="mt-4 border-t border-line-soft pt-3">
+                  <summary className="cursor-pointer font-mono text-xs font-semibold text-ink/75 hover:text-title">
+                    Archived teams ({archivedMyTeams.length})
                   </summary>
-                  <div className="mt-3 grid gap-3 opacity-80">
+                  <div className="mt-3 grid gap-3 opacity-80 md:grid-cols-2">
                     {archivedMyTeams.map((t) => (
                       <TeamCard key={t.id} team={t} />
                     ))}
@@ -212,64 +262,25 @@ export default async function TeamsPage({
                 </details>
               )}
             </Window>
-          </div>
-
-          {(gate.access === "full") && (
-            <div className="space-y-6 lg:col-span-5">
-              <Window title="JOIN WITH A CODE">
-                <JoinByCodeForm />
-              </Window>
-              <Window title="FORM A NEW TEAM">
-                <CreateTeamForm />
-              </Window>
-            </div>
+          ) : (
+            directorySection
           )}
         </div>
       ) : (
-        <Window title="SIGN IN TO FORM OR JOIN A TEAM">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="font-term text-lg text-ink">
-              Sign in with your PSUT Google account to create teams, accept invites, and launch shared PXL IDE rooms.
-            </p>
-            <Link href="/login?next=/teams" className="btn !px-4 !py-2.5 !text-[10px]">
-              SIGN IN ▶
-            </Link>
-          </div>
-        </Window>
+        <div className="space-y-6">
+          <Window title="Form or Join a Team">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-ink/85">
+                Sign in with your PSUT Google account to create teams, accept invites, and launch shared PXL IDE rooms.
+              </p>
+              <ButtonLink href="/login?next=/teams" variant="primary" size="sm">
+                Sign in
+              </ButtonLink>
+            </div>
+          </Window>
+          {directorySection}
+        </div>
       )}
-
-      {/* Public directory */}
-      <Window title={`PUBLIC TEAMS DIRECTORY (${publicTeams.length})`}>
-        <form method="GET" action="/teams" className="mb-4 flex flex-wrap items-stretch gap-2">
-          <input
-            type="search"
-            name="q"
-            defaultValue={query}
-            placeholder="Filter by team name or contest label (e.g. PCPC)..."
-            className="field min-w-48 flex-1 text-sm"
-          />
-          <button type="submit" className="btn !px-4 !py-2 !text-[10px]">
-            FILTER
-          </button>
-          {query && (
-            <Link href="/teams" className="chip">
-              Clear
-            </Link>
-          )}
-        </form>
-
-        {publicTeams.length === 0 ? (
-          <p className="font-term text-lg text-ink/75">
-            {query ? `No public teams match "${query}".` : "No public teams yet — be the first to form one!"}
-          </p>
-        ) : (
-          <div className="grid gap-3 md:grid-cols-2">
-            {publicTeams.map((t) => (
-              <TeamCard key={t.id} team={t} />
-            ))}
-          </div>
-        )}
-      </Window>
     </div>
   );
 }

@@ -3,17 +3,19 @@ import Link from "next/link";
 import { after } from "next/server";
 import { db, problems, users } from "@/db";
 import { ConfirmButton } from "@/components/ConfirmButton";
-import { FeatureUnavailable } from "@/components/FeatureGate";
+import { Empty } from "@/components/Empty";
+import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
+import { Badge, Button, ButtonLink, PageHeader } from "@/components/ui";
+import { ClientTabs } from "@/components/ui/ClientTabs";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { DURATIONS, duelsFor, expireStale, pollAbandoned, recentDuels } from "@/lib/duels";
 import { checkFeature } from "@/lib/policy";
-import { cancelDuel, declineDuel, acceptDuel } from "./actions";
-import { ChallengeForm } from "./ChallengeForm";
-import { Empty } from "@/components/Empty";
+import { acceptDuel, cancelDuel, declineDuel } from "./actions";
+import { NewChallengeButton } from "./NewChallengeButton";
 
 export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const me = await requireUser();
@@ -22,11 +24,15 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const { vs, problem } = await searchParams;
   if (!me.cfHandle) {
     return (
-      <div className="flex flex-col items-center gap-6 text-center">
-        <Pxl mood="think" size={120} />
-        <Window title="NO_HANDLE.ERR" className="max-w-md">
-          <p>Link your Codeforces handle before you can duel.</p>
-          <Link href="/me" className="btn mt-4">▶ LINK HANDLE</Link>
+      <div className="flex flex-col items-center gap-6 py-4 text-center">
+        <Pxl mood="think" size={112} />
+        <Window title="Link Codeforces Handle" className="max-w-md">
+          <p className="text-sm text-ink/85">Link your Codeforces handle before you can duel other members.</p>
+          <div className="mt-4 flex justify-center">
+            <ButtonLink href="/me?tab=accounts" variant="primary">
+              Link handle
+            </ButtonLink>
+          </div>
         </Window>
       </div>
     );
@@ -34,7 +40,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
 
   await expireStale();
   after(() => pollAbandoned().catch((e) => console.error("[duels] background poll failed", e)));
-  const [mine, feed, members] = await Promise.all([
+  const [mine, feed, members, fixedProblemRows] = await Promise.all([
     duelsFor(me.id, 30),
     recentDuels(8),
     db
@@ -42,11 +48,15 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
       .from(users)
       .where(and(isNotNull(users.cfHandle), ne(users.id, me.id), eq(users.banned, false)))
       .orderBy(asc(users.cfHandleLower)),
-  ]);
-  const fixedProblem =
     typeof problem === "string"
-      ? ((await db.select().from(problems).where(eq(problems.key, problem)))[0] ?? null)
-      : null;
+      ? db
+          .select({ key: problems.key, name: problems.name, rating: problems.rating })
+          .from(problems)
+          .where(eq(problems.key, problem))
+          .limit(1)
+      : Promise.resolve([]),
+  ]);
+  const fixedProblem = fixedProblemRows[0] ?? null;
   const byId = new Map(members.map((m) => [m.id, m]));
   byId.set(me.id, { id: me.id, handle: me.cfHandle, name: me.name, rating: me.cfRating });
   const other = (d: (typeof mine)[number]) => byId.get(d.challengerId === me.id ? d.opponentId : d.challengerId);
@@ -56,45 +66,74 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const outgoing = mine.filter((d) => d.status === "pending" && d.challengerId === me.id);
   const history = mine.filter((d) => d.status === "finished").slice(0, 10);
   const defaultRating = Math.min(3500, Math.max(800, Math.round(((me.cfRating || 800) + 100) / 100) * 100));
+  const defaultOpponent = typeof vs === "string" ? vs : undefined;
+  const fixedProblemInfo = fixedProblem?.rating
+    ? { key: fixedProblem.key, name: fixedProblem.name, rating: fixedProblem.rating }
+    : null;
+  const memberOptions = members.filter((m) => m.handle).map((m) => ({ handle: m.handle!, name: m.name }));
 
   return (
     <div className="space-y-6">
-      <div className="flex items-end gap-4">
-        <Pxl mood="wow" size={64} />
-        <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">DUEL ARENA</h1>
-          <p className="font-term text-xl text-acm-dark">
-            &gt; same problem, same clock. CPC rules: time + 20 min per wrong try. compile errors are free.
-          </p>
-        </div>
-      </div>
+      <FeatureReadOnlyBanner title="1v1 Duels" decision={gate} />
+      <PageHeader
+        icon={<Pxl mood="wow" size={56} />}
+        title="1v1 Duels"
+        subtitle="Same problem, same clock. CPC rules: solve time + 20 min per wrong try; compile errors are free."
+        actions={
+          gate.writable ? (
+            <NewChallengeButton
+              key={`${defaultOpponent ?? ""}:${fixedProblemInfo?.key ?? ""}`}
+              members={memberOptions}
+              defaultOpponent={defaultOpponent}
+              defaultRating={defaultRating}
+              durations={DURATIONS}
+              fixedProblem={fixedProblemInfo}
+              defaultOpen={Boolean(defaultOpponent || fixedProblemInfo)}
+            />
+          ) : undefined
+        }
+      />
 
       {active && (
         <Flash kind="info">
-          ⚔ You&apos;re in a duel vs {other(active)?.handle}.{" "}
-          <Link href={`/duels/${active.id}`} className="chip ml-1 align-middle">GO TO THE DUEL ▶</Link>
+          ⚔ You&apos;re in an active duel vs {other(active)?.handle}.{" "}
+          <ButtonLink href={`/duels/${active.id}`} variant="primary" size="sm" className="ml-2 align-middle">
+            Open duel ▶
+          </ButtonLink>
         </Flash>
       )}
 
       {incoming.length > 0 && (
-        <Window title="INCOMING_CHALLENGES!">
-          <ul className="space-y-3">
+        <Window title={`Incoming Challenges (${incoming.length})`}>
+          <ul className="divide-y divide-line-soft">
             {incoming.map((d) => {
               const o = other(d);
               return (
-                <li key={d.id} className="flex flex-wrap items-center gap-3">
-                  <span className="flex-1">
-                    {o?.handle && <Handle handle={o.handle} rating={o.rating} />} challenges you: {d.targetRating} · {d.durationMin} min
-                    {d.rated ? " · rated" : " · unrated"}
-                  </span>
-                  <form action={acceptDuel}>
-                    <input type="hidden" name="id" value={d.id} />
-                    <button className="btn">ACCEPT</button>
-                  </form>
-                  <form action={declineDuel}>
-                    <input type="hidden" name="id" value={d.id} />
-                    <button className="btn btn-ghost">DECLINE</button>
-                  </form>
+                <li key={d.id} className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                  <div className="min-w-0 flex-1 text-sm">
+                    {o?.handle && <Handle handle={o.handle} rating={o.rating} />} challenged you
+                    <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 align-middle">
+                      <Badge tone="info">{d.targetRating}</Badge>
+                      <Badge tone="neutral">{d.durationMin} min</Badge>
+                      <Badge tone={d.rated ? "accent" : "neutral"}>{d.rated ? "Rated" : "Unrated"}</Badge>
+                    </span>
+                  </div>
+                  {gate.writable && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <form action={acceptDuel}>
+                        <input type="hidden" name="id" value={d.id} />
+                        <Button type="submit" variant="primary" size="sm">
+                          Accept
+                        </Button>
+                      </form>
+                      <form action={declineDuel}>
+                        <input type="hidden" name="id" value={d.id} />
+                        <Button type="submit" variant="ghost" size="sm">
+                          Decline
+                        </Button>
+                      </form>
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -102,94 +141,127 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
         </Window>
       )}
 
-      <div className="grid gap-6 md:grid-cols-2">
-        <Window title="NEW_CHALLENGE.EXE" tour="duel-new">
-          <ChallengeForm
-            members={members.filter((m) => m.handle).map((m) => ({ handle: m.handle!, name: m.name }))}
-            defaultOpponent={typeof vs === "string" ? vs : undefined}
-            defaultRating={defaultRating}
-            durations={DURATIONS}
-            fixedProblem={fixedProblem?.rating ? { key: fixedProblem.key, name: fixedProblem.name, rating: fixedProblem.rating } : null}
-          />
-          <p className="mt-4 text-xs text-ink/70">
-            The problem is picked at random from Codeforces at that rating, one neither of you has ever tried. Challenges
-            expire after 15 minutes, so send them when you&apos;re both ready. Duels are blocked while an official
-            Codeforces round is running.
-          </p>
-        </Window>
+      <ClientTabs
+        label="Duel views"
+        defaultId="mine"
+        panels={[
+          {
+            id: "mine",
+            label: "My Duels",
+            icon: "⚔",
+            count: outgoing.length + history.length,
+            content: (
+              <div className="space-y-6">
+                {outgoing.length > 0 && (
+                  <Window title={`Waiting for Answer (${outgoing.length})`}>
+                    <ul className="divide-y divide-line-soft">
+                      {outgoing.map((d) => {
+                        const o = other(d);
+                        return (
+                          <li key={d.id} className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0 text-sm">
+                            <div className="min-w-0 flex-1">
+                              vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />}{" "}
+                              <span className="ml-1.5 inline-flex items-center gap-1.5 align-middle">
+                                <Badge tone="info">{d.targetRating}</Badge>
+                                <Badge tone="neutral">{d.durationMin} min</Badge>
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <ButtonLink href={`/duels/${d.id}`} variant="secondary" size="sm">
+                                Open
+                              </ButtonLink>
+                              {gate.writable && (
+                                <form action={cancelDuel}>
+                                  <input type="hidden" name="id" value={d.id} />
+                                  <ConfirmButton message="Cancel this duel challenge?">Cancel</ConfirmButton>
+                                </form>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </Window>
+                )}
 
-        <div className="space-y-6">
-          {outgoing.length > 0 && (
-            <Window title="WAITING_FOR_ANSWER">
-              <ul className="space-y-2">
-                {outgoing.map((d) => {
-                  const o = other(d);
-                  return (
-                    <li key={d.id} className="flex items-center gap-3">
-                      <span className="flex-1">
-                        vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />} · {d.targetRating} · {d.durationMin} min
-                      </span>
-                      <Link href={`/duels/${d.id}`} className="chip">OPEN ▶</Link>
-                      <form action={cancelDuel}>
-                        <input type="hidden" name="id" value={d.id} />
-                        <ConfirmButton message="Cancel this duel challenge?">CANCEL</ConfirmButton>
-                      </form>
-                    </li>
-                  );
-                })}
-              </ul>
-            </Window>
-          )}
-
-          <Window title="MY_DUELS.LOG" tour="duel-mine">
-            {history.length === 0 ? (
-              <Empty action={{ href: "/leaderboard?view=rating", label: "FIND SOMEONE AT YOUR RATING ▶" }}>no duels yet. challenge someone near your rating!</Empty>
-            ) : (
-              <ul className="divide-y-2 divide-ink/10">
-                {history.map((d) => {
-                  const o = other(d);
-                  const won = d.winnerId === me.id;
-                  const delta = d.challengerId === me.id ? d.challengerDelta : d.opponentDelta;
-                  return (
-                    <li key={d.id} className="flex items-center gap-3 py-1.5 text-sm">
-                      <span className={`w-14 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${won ? "bg-phosphor" : d.winnerId ? "bg-signal text-white" : "bg-beige"}`}>
-                        {won ? "WIN" : d.winnerId ? "LOSS" : "DRAW"}
-                      </span>
-                      <span className="flex-1 truncate">
-                        vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />} · {d.problemRating ?? d.targetRating}
-                      </span>
-                      {d.rated && delta != null && <span className="font-term text-lg">{delta > 0 ? `+${delta}` : delta}</span>}
-                      <Link href={`/duels/${d.id}`} className="chip">REPLAY ▶</Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </Window>
-
-          <Window title="ARENA_FEED.LOG" bodyClassName="p-0">
-            <div className="crt px-4 py-3 text-lg">
-              {feed.length === 0 ? (
-                <p>&gt; no duels finished yet<span className="blink">_</span></p>
-              ) : (
-                <ul>
-                  {feed.map(({ duel, a, b }) => {
-                    const [w, l] = duel.winnerId === duel.opponentId ? [b!, a!] : [a!, b!];
-                    return (
-                      <li key={duel.id} className="truncate">
-                        &gt; <Link href={`/duels/${duel.id}`} className="hover:underline">
-                          {duel.winnerId ? `${w.handle} beat ${l.handle}` : `${a!.handle} drew ${b!.handle}`}
-                        </Link>{" "}
-                        <span className="opacity-60">[{duel.problemRating}]</span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </Window>
-        </div>
-      </div>
+                <Window title="Duel History" tour="duel-mine">
+                  {history.length === 0 ? (
+                    <Empty action={{ href: "/leaderboard?view=rating", label: "Find someone at your rating" }}>
+                      No finished duels yet. Challenge someone near your rating!
+                    </Empty>
+                  ) : (
+                    <ul className="divide-y divide-line-soft">
+                      {history.map((d) => {
+                        const o = other(d);
+                        const won = d.winnerId === me.id;
+                        const delta = d.challengerId === me.id ? d.challengerDelta : d.opponentDelta;
+                        return (
+                          <li key={d.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                            <Badge
+                              tone={won ? "success" : d.winnerId ? "danger" : "neutral"}
+                              className="w-14 justify-center"
+                            >
+                              {won ? "WIN" : d.winnerId ? "LOSS" : "DRAW"}
+                            </Badge>
+                            <span className="min-w-0 flex-1 truncate">
+                              vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />}{" "}
+                              <span className="font-mono text-xs text-ink/65">· {d.problemRating ?? d.targetRating}</span>
+                            </span>
+                            {d.rated && delta != null && (
+                              <span
+                                className={`font-mono text-xs font-semibold tabular-nums ${
+                                  delta > 0 ? "text-title" : delta < 0 ? "text-signal" : "text-ink/70"
+                                }`}
+                              >
+                                {delta > 0 ? `+${delta}` : delta}
+                              </span>
+                            )}
+                            <ButtonLink href={`/duels/${d.id}`} variant="secondary" size="sm">
+                              Replay
+                            </ButtonLink>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </Window>
+              </div>
+            ),
+          },
+          {
+            id: "feed",
+            label: "Arena Feed",
+            icon: "📡",
+            count: feed.length,
+            content: (
+              <Window title="Recent Arena Duels" bodyClassName="p-0">
+                <div className="crt px-4 py-3 text-lg">
+                  {feed.length === 0 ? (
+                    <p>
+                      &gt; no duels finished yet<span className="blink">_</span>
+                    </p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {feed.map(({ duel, a, b }) => {
+                        const [w, l] = duel.winnerId === duel.opponentId ? [b!, a!] : [a!, b!];
+                        return (
+                          <li key={duel.id} className="truncate">
+                            &gt;{" "}
+                            <Link href={`/duels/${duel.id}`} className="hover:underline">
+                              {duel.winnerId ? `${w.handle} beat ${l.handle}` : `${a!.handle} drew ${b!.handle}`}
+                            </Link>{" "}
+                            <span className="opacity-60">[{duel.problemRating}]</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </Window>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }

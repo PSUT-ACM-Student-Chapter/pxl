@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { QuestThis } from "@/components/QuestThis";
 import { Window } from "@/components/Window";
+import { ProblemRow, buttonClasses } from "@/components/ui";
 import { problemUrl } from "@/lib/cf";
 import { sheetBoard, sheetPick, sheetProgress, suggestedLevel } from "@/lib/sheet";
 import { rankInk } from "@/lib/scoring";
@@ -36,7 +37,7 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
   return (
     <div className="space-y-6">
       {typeof sp.show === "string" && (
-        <Window title="TLE_PICK.TXT">
+        <Window title="Sheet Pick">
           {!pick ? (
             <p className="font-term text-xl text-acm-dark">&gt; {lo === hi ? `you cleared every ${lo} on the sheet. move up a level!` : `you cleared every sheet problem from ${lo} to ${hi}. move up!`}</p>
           ) : (
@@ -58,12 +59,14 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
         </Window>
       )}
 
-      <Window title="CP31_SHEET.EXE">
+      <Window title="CP-31 Sheet">
         <div className="space-y-4">
-          <p className="font-term text-xl text-acm-dark">
-            &gt; the{" "}
-            <a href={SHEET_URL} target="_blank" rel="noreferrer" className="underline">TLE Eliminators CP-31 sheet</a>: 31 hand-picked problems at every rating from 800 to 1900.
-            your solves tick themselves off after the sync.
+          <p className="text-sm text-ink/80">
+            The{" "}
+            <a href={SHEET_URL} target="_blank" rel="noreferrer noopener" className="font-semibold text-acm-dark underline">
+              TLE Eliminators CP-31 sheet
+            </a>
+            : 31 hand-picked problems at every rating from 800 to 1900. Your solves tick themselves off after the sync.
           </p>
           <div>
             <div className="flex items-baseline justify-between font-pixel text-[9px]">
@@ -80,7 +83,7 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
                 key={l.rating}
                 href={href(l.rating)}
                 aria-current={l.rating === rating ? "page" : undefined}
-                className={`border-2 border-line px-2 py-1 text-center ${l.rating === rating ? "bg-acm text-white" : l.done === l.problems.length ? "bg-phosphor" : "bg-surface hover:bg-beige"}`}
+                className={`rounded-[2px] border-2 px-2 py-1 text-center transition-colors ${l.rating === rating ? "border-line bg-acm text-white" : l.done === l.problems.length ? "border-line bg-phosphor text-console" : "border-line-soft bg-surface hover:border-line hover:bg-panel"}`}
               >
                 <span className="block font-pixel text-[9px]">{l.rating}</span>
                 <span className="block font-term text-base">{l.done === l.problems.length ? "✓ done" : `${l.done}/${l.problems.length}`}</span>
@@ -88,31 +91,42 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
             ))}
           </nav>
           <div className="flex flex-wrap items-center gap-3">
-            <Link href={href(rating, "&pick=1")} className="btn btn-danger">▶ PICK A {rating} FOR ME</Link>
-            <span className="font-term text-lg text-ink/75">make it your gitgud to earn GP for it.</span>
+            <a href={href(rating, "&pick=1")} className={buttonClasses({ variant: "primary", size: "sm" })}>
+              <span aria-hidden>▶</span> Pick a {rating} for me
+            </a>
+            <span className="text-xs text-ink/75">Make it your gitgud to earn GP for it.</span>
           </div>
           <SheetRange ratings={SHEET_RATINGS} rating={rating} from={range?.[0]} to={range?.[1]} />
         </div>
       </Window>
 
-      <Window title={`SHEET_${rating}.TXT`}>
-        <ol className="divide-y-2 divide-ink/10">
+      <Window title={`Sheet · ${rating}`}>
+        <ol className="divide-y divide-line-soft">
           {level.problems.map((p, i) => (
-            <li key={p.key} className="flex flex-wrap items-center gap-3 py-2 text-sm">
-              <span className="w-6 shrink-0 text-right font-term text-lg text-ink/60">{i + 1}</span>
-              <span aria-label={p.solved ? "solved" : "not solved"} className={`grid size-5 shrink-0 place-items-center border-2 border-line font-pixel text-[8px] ${p.solved ? "bg-phosphor" : "bg-surface"}`}>
-                {p.solved ? "✓" : ""}
-              </span>
-              <a href={problemUrl(p.key)} target="_blank" rel="noreferrer" className={`min-w-0 flex-1 truncate font-semibold hover:underline ${p.solved ? "text-ink/60 line-through decoration-2" : ""}`}>
-                {p.key.replace("-", "")} · {p.name}
-              </a>
-              {!p.solved && <QuestThis problemKey={p.key} compact />}
-            </li>
+            <ProblemRow
+              key={p.key}
+              code={p.key.replace("-", "")}
+              name={p.name}
+              href={problemUrl(p.key)}
+              solved={p.solved}
+              leading={
+                <>
+                  <span className="w-6 text-right font-mono text-xs text-ink/60">{i + 1}</span>
+                  <span
+                    aria-label={p.solved ? "solved" : "not solved"}
+                    className={`grid size-5 place-items-center border-2 border-line font-pixel text-[8px] ${p.solved ? "bg-phosphor text-console" : "bg-surface"}`}
+                  >
+                    {p.solved ? "✓" : ""}
+                  </span>
+                </>
+              }
+              actions={!p.solved ? <QuestThis problemKey={p.key} compact /> : undefined}
+            />
           ))}
         </ol>
       </Window>
 
-      <Window title="SHEET_BOARD.TXT">
+      <Window title="Sheet Leaderboard">
         {board.length === 0 ? (
           <p className="font-term text-xl text-acm-dark">&gt; nobody has a sheet problem yet. be the first!</p>
         ) : (

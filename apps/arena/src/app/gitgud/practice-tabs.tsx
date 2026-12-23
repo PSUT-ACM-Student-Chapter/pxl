@@ -1,5 +1,6 @@
 import { QuestThis } from "@/components/QuestThis";
 import { Window } from "@/components/Window";
+import { Button, ProblemRow } from "@/components/ui";
 import { problemUrl } from "@/lib/cf";
 import { LETTERS, MAX_POSITIONS, parsePositions, positionLabel } from "@/lib/gitgud";
 import { allTags, cachedRetryList, DIVISIONS, type DivisionId, gimme, type RetryRow, upsolveList } from "@/lib/practice";
@@ -42,7 +43,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
     <div className="space-y-6">
       {/* The pick goes first: after pressing GIMME the page reloads at the top. */}
       {asked && (
-        <Window title="SUGGESTION.TXT">
+        <Window title="Suggestion">
           {!pick ? (
             <p className="font-term text-xl text-signal">
               &gt; {byLetter && !positions.length ? "pick at least one division and letter." : "nothing unsolved matches those filters. loosen them up!"}
@@ -65,7 +66,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
           )}
         </Window>
       )}
-      <Window title="GIMME.EXE">
+      <Window title="Gimme Picker">
         {/* BY RATING or BY LETTER is a radio in the form: CSS (`group-has`) shows that part, no JavaScript. */}
         <form method="get" action="/gitgud" className="group space-y-4">
           <input type="hidden" name="tab" value="gimme" />
@@ -140,7 +141,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             <legend className="label">Must have tags (+)</legend>
             <div className="mt-2 flex flex-wrap gap-2">
               {tags.slice(0, 24).map((t) => (
-                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-line bg-surface px-2 py-0.5 text-sm has-[:checked]:bg-acm has-[:checked]:text-white">
+                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-line-soft bg-surface px-2 py-0.5 text-sm has-[:checked]:border-line has-[:checked]:bg-acm has-[:checked]:text-white">
                   <input type="checkbox" name="t" value={t} defaultChecked={want.includes(t)} className="sr-only" />
                   {t}
                 </label>
@@ -148,17 +149,19 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             </div>
           </fieldset>
           <details open={ban.length > 0}>
-            <summary className="chip">EXCLUDE TAGS (~)</summary>
+            <summary className="chip">Exclude tags (~)</summary>
             <div className="mt-2 flex flex-wrap gap-2">
               {tags.slice(0, 24).map((t) => (
-                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-line bg-surface px-2 py-0.5 text-sm has-[:checked]:bg-signal has-[:checked]:text-white">
+                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-line-soft bg-surface px-2 py-0.5 text-sm has-[:checked]:border-line has-[:checked]:bg-signal has-[:checked]:text-white">
                   <input type="checkbox" name="x" value={t} defaultChecked={ban.includes(t)} className="sr-only" />
                   {t}
                 </label>
               ))}
             </div>
           </details>
-          <button className="btn btn-danger">▶ GIMME</button>
+          <Button type="submit" variant="primary">
+            <span aria-hidden>▶</span> Gimme a problem
+          </Button>
         </form>
       </Window>
 
@@ -169,8 +172,8 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
 export async function Upsolve({ userId }: { userId: string }) {
   const rows = await upsolveList(userId);
   return (
-    <Window title="UPSOLVE.LOG">
-      <p className="mb-3 font-term text-xl text-acm-dark">&gt; problems from rated contests you entered that you still haven&apos;t solved, easiest first.</p>
+    <Window title="Upsolve">
+      <p className="mb-3 text-sm text-ink/75">Problems from rated contests you entered that you still haven&apos;t solved, easiest first.</p>
       {rows.length === 0 ? (
         <Empty action={{ href: "/contests", label: "NEXT ROUNDS ▶" }}>nothing to upsolve. either you cleared everything or you haven&apos;t played a rated round yet.</Empty>
       ) : (
@@ -180,11 +183,11 @@ export async function Upsolve({ userId }: { userId: string }) {
   );
 }
 
-/** What RETRY.LOG shows while Codeforces answers (the rest of the tab is already there). */
+/** What Retry shows while Codeforces answers (the rest of the tab is already there). */
 export function RetryLoading() {
   return (
-    <Window title="RETRY.LOG">
-      <p className="mb-3 font-term text-xl text-acm-dark">&gt; unfinished business: problems from your last 500 submissions that never got accepted.</p>
+    <Window title="Retry">
+      <p className="mb-3 text-sm text-ink/75">Unfinished business: problems from your last 500 submissions that never got accepted.</p>
       <p className="animate-pulse font-term text-xl text-ink/70" role="status">&gt; asking Codeforces…</p>
     </Window>
   );
@@ -199,8 +202,8 @@ export async function Retry({ userId, handle }: { userId: string; handle: string
     failed = true;
   }
   return (
-    <Window title="RETRY.LOG">
-      <p className="mb-3 font-term text-xl text-acm-dark">&gt; unfinished business: problems from your last 500 submissions that never got accepted.</p>
+    <Window title="Retry">
+      <p className="mb-3 text-sm text-ink/75">Unfinished business: problems from your last 500 submissions that never got accepted.</p>
       {failed ? (
         <p className="font-term text-xl text-signal">&gt; Codeforces didn&apos;t answer. try again in a minute.</p>
       ) : rows.length === 0 ? (
@@ -214,18 +217,17 @@ export async function Retry({ userId, handle }: { userId: string; handle: string
 
 function ProblemTable({ rows }: { rows: { key: string; name: string; rating: number | null; note: string }[] }) {
   return (
-    <ul className="divide-y-2 divide-ink/10">
+    <ul className="divide-y divide-line-soft">
       {rows.map((r) => (
-        <li key={r.key} className="flex flex-wrap items-center gap-3 py-2 text-sm">
-          <span className="w-12 shrink-0 font-term text-lg">{r.rating ?? "?"}</span>
-          <span className="min-w-0 flex-1">
-            <a href={problemUrl(r.key)} target="_blank" rel="noreferrer" className="font-semibold hover:underline">
-              {r.key.replace("-", "")} · {r.name}
-            </a>
-            <span className="block truncate text-xs text-ink/75">{r.note}</span>
-          </span>
-          {r.rating != null && <QuestThis problemKey={r.key} compact />}
-        </li>
+        <ProblemRow
+          key={r.key}
+          code={r.key.replace("-", "")}
+          name={r.name}
+          href={problemUrl(r.key)}
+          rating={r.rating}
+          meta={r.note}
+          actions={r.rating != null ? <QuestThis problemKey={r.key} compact /> : undefined}
+        />
       ))}
     </ul>
   );
