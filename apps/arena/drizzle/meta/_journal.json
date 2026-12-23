@@ -645,6 +645,13 @@
       "when": 1799088000000,
       "tag": "0091_icpc_problem_judging_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1799174400000,
+      "tag": "0092_icpc_team_code_archive",
+      "breakpoints": true
     }
   ]
 }

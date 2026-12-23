@@ -42,6 +42,7 @@ import {
   setProjectorKeyAction,
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
+  updateIcpcCodeArchivePolicyAction,
   updateIcpcContestSettingsAction,
   updateIcpcExportPolicyAction,
   updateIcpcProblemBalloonAction,
@@ -61,6 +62,7 @@ import {
   type IcpcExportPolicy,
 } from "@/lib/icpc-export-formats";
 import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
+import { DEFAULT_CODE_ARCHIVE_POLICY, type IcpcCodeArchivePolicy } from "@/lib/icpc-code-policy";
 import { DEFAULT_STANDINGS_POLICY, type IcpcStandingsPolicy } from "@/lib/icpc-standings-policy";
 import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
 import { evaluateStudioFlow, parseStudioTab, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
@@ -271,6 +273,8 @@ export function AdminContestStudio({
   baseUrl = "https://arena.psutacm.com",
   globalPolicyRoles = [],
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
+  codeArchivePolicy = DEFAULT_CODE_ARCHIVE_POLICY,
+  codeArchiveStats = { teamsWithFiles: 0, totalWorkspaceFiles: 0, archivedSubmissions: 0 },
   standingsPolicy = DEFAULT_STANDINGS_POLICY,
   auditLog = [],
   canGlobalManage,
@@ -308,6 +312,12 @@ export function AdminContestStudio({
   baseUrl?: string;
   globalPolicyRoles?: GlobalIcpcPolicyRoleSummary[];
   upsolvingPolicy?: IcpcUpsolvingPolicy;
+  codeArchivePolicy?: IcpcCodeArchivePolicy;
+  codeArchiveStats?: {
+    teamsWithFiles: number;
+    totalWorkspaceFiles: number;
+    archivedSubmissions: number;
+  };
   standingsPolicy?: IcpcStandingsPolicy;
   auditLog?: Array<{
     id: string;
@@ -6031,6 +6041,102 @@ export function AdminContestStudio({
                 <button type="submit" disabled={pending} className="btn btn-primary text-xs">
                   SAVE UPSOLVING SETTINGS
                 </button>
+              </form>
+            </section>
+
+            {/* Post-Contest Team Code & Public Accepted Solutions */}
+            <section className="border-2 border-line bg-panel p-6 sm:p-7 space-y-5 lg:col-span-2">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4">
+                <div className="space-y-1">
+                  <h2 className="font-pixel text-sm text-title">📦 POST-CONTEST CODE &amp; SOLUTIONS</h2>
+                  <p className="font-term text-base text-ink/75 max-w-2xl">
+                    Control whether teams can view, download (.zip), and import their own IDE workspace files &amp; submissions after the contest ends, and optionally publish Accepted (AC) solutions for learning.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 font-mono text-xs shrink-0">
+                  <span className="border border-control/75 bg-surface px-3 py-1 text-ink/85">
+                    <strong>{codeArchiveStats.teamsWithFiles}</strong> teams ·{" "}
+                    <strong>{codeArchiveStats.totalWorkspaceFiles}</strong> IDE files
+                  </span>
+                  <span className="border border-control/75 bg-surface px-3 py-1 text-ink/85">
+                    <strong>{codeArchiveStats.archivedSubmissions}</strong> archived submissions
+                  </span>
+                </div>
+              </div>
+              <form
+                key={`${codeArchivePolicy.allowOwnTeamCode}-${codeArchivePolicy.allowPublicAccepted}`}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const fd = new FormData(e.currentTarget);
+                  runAction(() => updateIcpcCodeArchivePolicyAction(contest.slug, fd));
+                }}
+                className="space-y-4 font-mono text-xs"
+              >
+                <div className="grid gap-3 md:grid-cols-2">
+                  <label className="flex items-start gap-3 border border-control bg-surface p-4 cursor-pointer hover:border-line transition">
+                    <input
+                      type="checkbox"
+                      name="allowOwnTeamCode"
+                      defaultChecked={codeArchivePolicy.allowOwnTeamCode}
+                      className="mt-1 shrink-0"
+                    />
+                    <span className="space-y-1.5">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <strong className="text-xs text-title">
+                          Release each team&apos;s own contest code
+                        </strong>
+                        <span className="border border-control/75 bg-panel px-1.5 py-0.5 text-[10px] font-bold text-ink/80">
+                          {codeArchivePolicy.allowOwnTeamCode
+                            ? contest.status === "ended" || contest.status === "archived"
+                              ? "LIVE NOW"
+                              : "AFTER CONTEST END"
+                            : "OFF"}
+                        </span>
+                      </span>
+                      <span className="block text-[11px] leading-relaxed text-ink/70">
+                        Unlocks the &ldquo;Our Code&rdquo; tab in Contest Hub with their IDE workspace files (including unsubmitted drafts and past snapshots), all submitted solutions, .zip download, and 1-click import to PXL IDE.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-3 border border-control bg-surface p-4 cursor-pointer hover:border-line transition">
+                    <input
+                      type="checkbox"
+                      name="allowPublicAccepted"
+                      defaultChecked={codeArchivePolicy.allowPublicAccepted}
+                      className="mt-1 shrink-0"
+                    />
+                    <span className="space-y-1.5">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <strong className="text-xs text-title">
+                          Publish Accepted (AC) solutions publicly
+                        </strong>
+                        <span
+                          className={`border px-1.5 py-0.5 text-[10px] font-bold ${
+                            codeArchivePolicy.allowPublicAccepted
+                              ? contest.status === "ended" || contest.status === "archived"
+                                ? "border-emerald-600/80 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                                : "border-amber bg-amber/20 text-ink"
+                              : "border-control/75 bg-panel text-ink/75"
+                          }`}
+                        >
+                          {codeArchivePolicy.allowPublicAccepted
+                            ? contest.status === "ended" || contest.status === "archived"
+                              ? "PUBLIC LIVE"
+                              : "PUBLIC AFTER END"
+                            : "PRIVATE"}
+                        </span>
+                      </span>
+                      <span className="block text-[11px] leading-relaxed text-ink/70">
+                        Lets anyone browse Accepted submissions from non-disqualified teams for post-contest learning. Unsubmitted IDE drafts and non-AC attempts remain strictly private to each team.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+                <div className="pt-1">
+                  <button type="submit" disabled={pending} className="btn btn-primary text-xs px-4 py-2 min-h-9">
+                    SAVE CODE ACCESS SETTINGS
+                  </button>
+                </div>
               </form>
             </section>
           </div>

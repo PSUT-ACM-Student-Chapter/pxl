@@ -2852,6 +2852,61 @@ export const icpcJudgeAuditLog = pgTable(
     index("icpc_judge_audit_log_target_idx").on(t.contestId, t.targetType, t.targetId, t.createdAt),
   ],
 );
+
+/** Latest IDE workspace files per ICPC team (upserted in place during contest so final code is never lost to the anti-cheat snapshot cap). */
+export const icpcTeamFiles = pgTable(
+  "icpc_team_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => icpcTeams.id, { onDelete: "cascade" }),
+    filePath: text("file_path").notNull(),
+    language: text("language").notNull().default("cpp"),
+    code: text("code").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_team_files_contest_team_path_lower_uniq").on(
+      t.contestId,
+      t.teamId,
+      sql`lower(${t.filePath})`,
+    ),
+  ],
+);
+
+/** Permanent Postgres archive of submitted ICPC source code & verdicts so past contests survive DOMjudge resets. */
+export const icpcSubmissionArchives = pgTable(
+  "icpc_submission_archives",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => icpcTeams.id, { onDelete: "cascade" }),
+    problemId: uuid("problem_id").references(() => icpcProblems.id, { onDelete: "set null" }),
+    domjudgeSubmissionId: text("domjudge_submission_id").notNull(),
+    problemLetter: text("problem_letter").notNull(),
+    language: text("language").notNull(),
+    filename: text("filename").notNull(),
+    code: text("code").notNull(),
+    contestTime: text("contest_time"),
+    verdict: text("verdict"),
+    maxRunTimeMs: integer("max_run_time_ms"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_submission_archives_contest_sub_uniq").on(t.contestId, t.domjudgeSubmissionId),
+    index("icpc_submission_archives_contest_team_idx").on(t.contestId, t.teamId, t.submittedAt),
+    index("icpc_submission_archives_contest_verdict_idx").on(t.contestId, t.verdict),
+  ],
+);
 // Teams: competition teams formed on Arena (ICPC / PCPC / JCPC / practice),
 // with auto-derived verified member details (PSUT student ID from email, CF
 // handle/rating, batch), direct invites + join links, named PXL IDE rooms,

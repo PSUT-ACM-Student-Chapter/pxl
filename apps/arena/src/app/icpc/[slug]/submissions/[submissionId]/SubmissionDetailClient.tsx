@@ -161,8 +161,9 @@ export function SubmissionDetailClient({
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
 
   const isStaff = data.scope === "staff";
+  const isPublicAc = data.scope === "public_ac";
   const isHybrid = data.judgingMode === "auto_manual";
-  const isUnreviewedHybrid = !isStaff && isHybrid && !data.manualReview;
+  const isUnreviewedHybrid = !isStaff && !isPublicAc && isHybrid && !data.manualReview;
 
   const tcByOrdinal = useMemo(
     () => new Map(data.testcases.map((tc) => [tc.ordinal, tc])),
@@ -305,6 +306,11 @@ export function SubmissionDetailClient({
             {isStaff && (
               <span className="border border-acm bg-acm/15 px-2 py-0.5 font-mono text-[11px] font-bold text-acm">
                 STAFF VIEW
+              </span>
+            )}
+            {isPublicAc && (
+              <span className="border border-emerald-600/70 bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+                PUBLIC ACCEPTED SOLUTION
               </span>
             )}
           </div>
