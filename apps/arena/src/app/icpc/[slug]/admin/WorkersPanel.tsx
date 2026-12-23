@@ -2,7 +2,13 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
-import { manageIcpcWorkerAction, mintIcpcWorkerTokenAction } from "@/app/icpc/actions";
+import {
+  manageIcpcWorkerAction,
+  mintIcpcWorkerTokenAction,
+  runCasGarbageCollectionAction,
+  triggerIcpcPrewarmAction,
+} from "@/app/icpc/actions";
+import type { CasGcReport, ContestPrewarmStatus } from "@/lib/cas-packfile";
 import {
   buildWorkerJoinCommands,
   type WorkerPool,
@@ -77,10 +83,17 @@ function formatIsolationLabel(mode: string): string {
   return mode;
 }
 
+function formatBytesMb(bytes: number): string {
+  if (bytes <= 0) return "0.00 MB";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function WorkersPanel({
   slug,
   origin,
   fleet,
+  prewarmStatus: initialPrewarmStatus = null,
   serverNowMs,
   canManageGlobal,
   onNotify,
@@ -88,6 +101,7 @@ export function WorkersPanel({
   slug: string;
   origin: string;
   fleet: WorkerFleetSummary;
+  prewarmStatus?: ContestPrewarmStatus | null;
   serverNowMs: number;
   canManageGlobal: boolean;
   onNotify?: (res: { ok: boolean; message?: string; error?: string }) => void;
@@ -102,6 +116,17 @@ export function WorkersPanel({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [prewarmOverride, setPrewarmOverride] = useState<{
+    base: ContestPrewarmStatus | null;
+    value: ContestPrewarmStatus;
+  } | null>(null);
+  const prewarmStatus =
+    prewarmOverride && prewarmOverride.base === initialPrewarmStatus
+      ? prewarmOverride.value
+      : initialPrewarmStatus;
+  const [gcGraceDays, setGcGraceDays] = useState<number>(14);
+  const [gcReport, setGcReport] = useState<CasGcReport | null>(null);
+  const [confirmGcSweep, setConfirmGcSweep] = useState(false);
 
   const [minted, setMinted] = useState<{
     name: string;
@@ -112,8 +137,20 @@ export function WorkersPanel({
   const [joinTab, setJoinTab] = useState<JoinTab>("linux");
   const [copiedCmd, setCopiedCmd] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sweepTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const gcCancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const restoreSweepFocusRef = useRef(false);
 
   const busy = busyKey !== null;
+
+  useEffect(() => {
+    if (confirmGcSweep) {
+      gcCancelBtnRef.current?.focus();
+    } else if (restoreSweepFocusRef.current) {
+      restoreSweepFocusRef.current = false;
+      sweepTriggerRef.current?.focus();
+    }
+  }, [confirmGcSweep]);
 
   useEffect(() => {
     return () => {
@@ -121,15 +158,21 @@ export function WorkersPanel({
     };
   }, []);
 
-  // Allow Escape to cancel an open revoke confirmation when idle.
+  // Allow Escape to cancel open inline confirmation dialogs when idle.
   useEffect(() => {
-    if (!confirmRevokeId) return;
+    if (!confirmRevokeId && !confirmGcSweep) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) setConfirmRevokeId(null);
+      if (e.key === "Escape" && !busy) {
+        setConfirmRevokeId(null);
+        if (confirmGcSweep) {
+          restoreSweepFocusRef.current = true;
+          setConfirmGcSweep(false);
+        }
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmRevokeId, busy]);
+  }, [confirmRevokeId, confirmGcSweep, busy]);
 
   const report = (res: { ok: boolean; message?: string; error?: string }) => {
     setFeedback({
@@ -193,6 +236,50 @@ export function WorkersPanel({
     startTransition(() => {
       router.refresh();
       setBusyKey(null);
+    });
+  };
+
+  const handlePrewarm = () => {
+    if (busy) return;
+    setBusyKey("prewarm");
+    startTransition(async () => {
+      try {
+        const res = await triggerIcpcPrewarmAction(slug);
+        report(res);
+        if (res.ok && res.data) {
+          setPrewarmOverride({ base: initialPrewarmStatus, value: res.data });
+          router.refresh();
+        }
+      } finally {
+        setBusyKey(null);
+      }
+    });
+  };
+
+  const handleCasGc = (dryRun: boolean) => {
+    if (busy) return;
+    restoreSweepFocusRef.current = false;
+    if (dryRun) setConfirmGcSweep(false);
+    setBusyKey(dryRun ? "gc-scan" : "gc-sweep");
+    startTransition(async () => {
+      try {
+        const graceDaysToUse =
+          !dryRun && gcReport
+            ? Math.max(1, Math.round(gcReport.gracePeriodMs / 86_400_000))
+            : gcGraceDays;
+        const res = await runCasGarbageCollectionAction(slug, {
+          dryRun,
+          graceDays: graceDaysToUse,
+        });
+        report(res);
+        if (res.ok && res.data) {
+          setGcReport(res.data);
+          if (!dryRun) router.refresh();
+        }
+      } finally {
+        if (!dryRun) setConfirmGcSweep(false);
+        setBusyKey(null);
+      }
     });
   };
 
@@ -616,6 +703,191 @@ export function WorkersPanel({
           })}
         </div>
       )}
+      {/* CAS Storage Pre-Warm & Safe Garbage Collection */}
+      <div className="border-t border-control/60 pt-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-pixel text-xs text-title">CAS PRE-WARM &amp; STORAGE</h3>
+              {prewarmStatus ? (
+                <span
+                  className={`border px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
+                    prewarmStatus.totalProblems > 0 &&
+                    prewarmStatus.onlineWorkers > 0 &&
+                    prewarmStatus.warmWorkers >= prewarmStatus.onlineWorkers
+                      ? "border-emerald-600/60 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                      : "border-control bg-surface text-ink"
+                  }`}
+                >
+                  {prewarmStatus.warmWorkers}/{prewarmStatus.onlineWorkers} WORKERS WARM ·{" "}
+                  {prewarmStatus.totalProblems} PROBLEM{prewarmStatus.totalProblems === 1 ? "" : "S"}
+                </span>
+              ) : null}
+            </div>
+            <p className="font-term text-sm text-ink/80">
+              Prefetch missing testcases to every connected contest worker before minute 0:00.
+              {prewarmStatus?.triggeredAtIso
+                ? ` Last signal: ${formatHeartbeatAge(prewarmStatus.triggeredAtIso, serverNowMs)}.`
+                : ""}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handlePrewarm}
+              className="min-h-8 border-2 border-acm-dark bg-acm-dark px-3 py-1.5 font-mono text-xs font-bold text-white dark:text-console hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed transition-opacity"
+            >
+              {busyKey === "prewarm" ? "Signaling…" : "Pre-Warm Workers"}
+            </button>
+
+            {canManageGlobal && (
+              <div className="flex flex-wrap items-center gap-2 border-l border-control pl-2">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-wide text-ink/80">
+                  Global CAS
+                </span>
+                <label className="flex items-center">
+                  <span className="sr-only">Global CAS GC grace period</span>
+                  <select
+                    value={gcGraceDays}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setGcGraceDays(Number(e.target.value));
+                      setConfirmGcSweep(false);
+                      setGcReport(null);
+                    }}
+                    className="min-h-8 border-2 border-control bg-surface px-2 py-1 font-mono text-xs text-ink focus:border-acm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <option value={7}>7d grace</option>
+                    <option value={14}>14d grace</option>
+                    <option value={30}>30d grace</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleCasGc(true)}
+                  className="min-h-8 border-2 border-control bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-acm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  {busyKey === "gc-scan" ? "Scanning…" : "Scan CAS GC"}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {canManageGlobal && gcReport && (() => {
+          const reportGraceDays = Math.max(1, Math.round(gcReport.gracePeriodMs / 86_400_000));
+          const hasReclaimable = gcReport.eligibleObjects > 0 || gcReport.cleanedTmpFiles > 0;
+          const objectCount = gcReport.dryRun ? gcReport.eligibleObjects : gcReport.deletedObjects;
+          const sweepButtonLabel =
+            gcReport.eligibleObjects > 0
+              ? "Sweep Unreferenced Blobs…"
+              : "Clean Stale Temp Files…";
+
+          return (
+            <div
+              role="region"
+              aria-label="Global CAS garbage collection report"
+              className="border border-control bg-surface p-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-ink tabular-nums">
+                  <span className="border border-control bg-panel px-1.5 py-0.5 text-[10px] font-bold uppercase text-ink">
+                    Global CAS · {reportGraceDays}d grace
+                  </span>
+                  <span>
+                    <strong className="text-title">{gcReport.scannedObjects}</strong> scanned
+                  </span>
+                  <span>
+                    <strong className="text-title">{gcReport.referencedObjects}</strong> live refs
+                  </span>
+                  <span>
+                    <strong className="text-title">{objectCount}</strong>{" "}
+                    {gcReport.dryRun ? "reclaimable" : "swept"} ({formatBytesMb(gcReport.reclaimedBytes)})
+                  </span>
+                  <span>
+                    <strong className="text-title">{gcReport.skippedRecentObjects}</strong> recent protected
+                  </span>
+                  {gcReport.cleanedTmpFiles > 0 && (
+                    <span>
+                      <strong className="text-title">{gcReport.cleanedTmpFiles}</strong>{" "}
+                      {gcReport.dryRun ? "stale tmp" : "stale tmp cleaned"}
+                    </span>
+                  )}
+                </div>
+
+                {gcReport.dryRun && !hasReclaimable && (
+                  <span className="border border-emerald-600/60 bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                    STORAGE CLEAN
+                  </span>
+                )}
+
+                {gcReport.dryRun && hasReclaimable && !confirmGcSweep && (
+                  <button
+                    ref={sweepTriggerRef}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setConfirmGcSweep(true)}
+                    className="min-h-8 border-2 border-rose-600/70 bg-panel px-2.5 py-1 font-mono text-xs font-bold text-rose-800 dark:text-rose-300 hover:border-rose-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {sweepButtonLabel}
+                  </button>
+                )}
+              </div>
+
+              {confirmGcSweep && gcReport.dryRun && hasReclaimable && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 px-3 py-2"
+                >
+                  <p className="font-mono text-xs text-signal">
+                    {gcReport.eligibleObjects > 0 ? (
+                      <>
+                        Permanently delete <strong className="font-bold">{gcReport.eligibleObjects}</strong>{" "}
+                        unreferenced blob(s) ({formatBytesMb(gcReport.reclaimedBytes)}) older than {reportGraceDays}{" "}
+                        day(s)
+                        {gcReport.cleanedTmpFiles > 0
+                          ? ` and ${gcReport.cleanedTmpFiles} stale temp file(s)`
+                          : ""}{" "}
+                        from the global CAS store? Live contests, revisions, previews, and submissions remain untouched.
+                      </>
+                    ) : (
+                      <>
+                        Permanently delete <strong className="font-bold">{gcReport.cleanedTmpFiles}</strong> orphaned
+                        temp staging file(s) older than 1 hour from the global CAS store?
+                      </>
+                    )}
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleCasGc(false)}
+                      className="min-h-8 border-2 border-signal bg-signal px-2.5 py-1 font-mono text-xs font-bold text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {busyKey === "gc-sweep" ? "Sweeping…" : "Confirm Sweep"}
+                    </button>
+                    <button
+                      ref={gcCancelBtnRef}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        restoreSweepFocusRef.current = true;
+                        setConfirmGcSweep(false);
+                      }}
+                      className="min-h-8 border-2 border-control bg-panel px-2.5 py-1 font-mono text-xs font-bold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </div>
     </section>
   );
 }

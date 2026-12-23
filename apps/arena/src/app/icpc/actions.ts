@@ -3161,6 +3161,66 @@ export async function manageIcpcWorkerAction(
   return { ok: true, message: `Worker marked ${verb}.` };
 }
 
+export async function triggerIcpcPrewarmAction(
+  slug: string,
+): Promise<ActionResult<import("@/lib/cas-packfile").ContestPrewarmStatus>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const { getContestPrewarmStatus, triggerContestPrewarm } = await import("@/lib/cas-gc");
+  await triggerContestPrewarm(contest.id);
+  const status = await getContestPrewarmStatus(contest.id);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  return {
+    ok: true,
+    message:
+      status.totalProblems > 0
+        ? `Pre-warm signal recorded for ${status.totalProblems} problem(s). Connected workers sync missing CAS blobs automatically.`
+        : "Pre-warm signal recorded. Upload at least one problem package so workers have manifests to prefetch.",
+    data: status,
+  };
+}
+
+export async function runCasGarbageCollectionAction(
+  slug: string,
+  input: { dryRun: boolean; graceDays?: number },
+): Promise<ActionResult<import("@/lib/cas-packfile").CasGcReport>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  // CAS volume is shared globally across all contests, so GC requires global icpc.manage.
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return { ok: false, error: "Global ICPC admin permission is required to run CAS garbage collection." };
+  }
+
+  const dryRun = input?.dryRun !== false;
+  const rawDays = Number(input?.graceDays ?? 14);
+  const graceDays = Number.isFinite(rawDays) ? Math.max(1, Math.min(365, Math.floor(rawDays))) : 14;
+
+  const { runCasGarbageCollection } = await import("@/lib/cas-gc");
+  try {
+    const report = await runCasGarbageCollection({ dryRun, graceDays });
+    const reclaimedMb = (report.reclaimedBytes / (1024 * 1024)).toFixed(2);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return {
+      ok: true,
+      message: dryRun
+        ? `Dry-run scanned ${report.scannedObjects} CAS object(s): ${report.eligibleObjects} eligible (${reclaimedMb} MB reclaimable), ${report.skippedRecentObjects} protected by ${graceDays}d grace window.`
+        : `Swept ${report.deletedObjects} unreferenced CAS object(s) (${reclaimedMb} MB reclaimed) and ${report.cleanedTmpFiles} stale temp file(s).`,
+      data: report,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "CAS garbage collection failed.",
+    };
+  }
+}
+
 export async function stageIcpcTestcasePreviewAction(
   slug: string,
   input: {

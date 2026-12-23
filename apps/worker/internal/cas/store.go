@@ -115,6 +115,25 @@ func (s *Store) Missing(hashes []string) []string {
 	return out
 }
 
+// EncodeHaveBitset builds the compact LSB-first ceil(N/8)-byte bitset indicating which hashes
+// in orderedHashes already exist locally (matching Arena's cas-packfile.ts encodeHaveBitset).
+// Returns (bitset, allPresent) where allPresent is true iff every entry in orderedHashes is cached locally.
+func (s *Store) EncodeHaveBitset(orderedHashes []string) ([]byte, bool) {
+	if len(orderedHashes) == 0 {
+		return nil, true
+	}
+	bits := make([]byte, (len(orderedHashes)+7)/8)
+	allPresent := true
+	for i, h := range orderedHashes {
+		if s.Has(h) {
+			bits[i>>3] |= 1 << (uint(i) & 7)
+		} else {
+			allPresent = false
+		}
+	}
+	return bits, allPresent
+}
+
 // Get reads and returns the raw bytes of an object, touching mtime for LRU tracking.
 func (s *Store) Get(hash string) ([]byte, error) {
 	p, err := s.ObjectPath(hash)

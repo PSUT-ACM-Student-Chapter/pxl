@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -147,8 +149,32 @@ func runJoin(args []string) error {
 
 	jobRunner := runner.New(cli, store, eng, effectiveScale, slots)
 
-	// Periodic LRU disk quota cleanup in background.
+	var workerStatus atomic.Value
+	workerStatus.Store(regResp.Worker.Status)
+	var bgWg sync.WaitGroup
+
+	// Background CAS pre-warming: downloads missing contest testcases via compact bitset packfiles
+	// so every worker is 100% warm before minute 0:00 (and after staff clicks Pre-Warm Workers).
+	bgWg.Add(1)
 	go func() {
+		defer bgWg.Done()
+		runPrewarmPass(ctx, cli, store, &workerStatus)
+		ticker := time.NewTicker(90 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runPrewarmPass(ctx, cli, store, &workerStatus)
+			}
+		}
+	}()
+
+	// Periodic LRU disk quota cleanup in background.
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -198,6 +224,9 @@ claimLoop:
 			continue
 		}
 		backoff = 500 * time.Millisecond
+		if claimResp.WorkerStatus != "" {
+			workerStatus.Store(claimResp.WorkerStatus)
+		}
 
 		if claimResp.WorkerStatus == "draining" || claimResp.WorkerStatus == "quarantined" || claimResp.WorkerStatus == "revoked" {
 			<-slotSem
@@ -227,10 +256,85 @@ claimLoop:
 		}()
 	}
 
-	log.Printf("Shutdown signal received — draining in-flight job(s) cleanly...")
+	log.Printf("Shutdown signal received — draining in-flight job(s) and background tasks cleanly...")
 	wg.Wait()
+	bgWg.Wait()
 	log.Printf("All in-flight jobs finished cleanly. Exiting.")
 	return nil
+}
+
+func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *cas.Store, statusVal *atomic.Value) {
+	if s, ok := statusVal.Load().(string); ok && (s == "draining" || s == "quarantined" || s == "revoked") {
+		return
+	}
+	prewarmCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	resp, err := cli.FetchPrewarmTargets(prewarmCtx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[prewarm] fetch targets skipped: %v", err)
+		}
+		return
+	}
+	warmedNow := 0
+	blobsFetched := 0
+	const maxChunksPerProblem = 16
+
+	for _, target := range resp.Targets {
+		if ctx.Err() != nil {
+			return
+		}
+		if !cas.ValidHash(target.ManifestSha256) || len(target.OrderedHashes) == 0 {
+			continue
+		}
+		for chunk := 0; chunk < maxChunksPerProblem; chunk++ {
+			bitset, allPresent := store.EncodeHaveBitset(target.OrderedHashes)
+			if allPresent {
+				store.MarkWarmManifest(target.ManifestSha256)
+				if chunk > 0 {
+					warmedNow++
+				}
+				break
+			}
+			b64 := base64.StdEncoding.EncodeToString(bitset)
+			body, enc, status, err := cli.FetchManifestPack(prewarmCtx, target.ContestID, target.ManifestSha256, b64)
+			if err != nil {
+				log.Printf("[prewarm] problem %s manifest pack error: %v", target.Letter, err)
+				break
+			}
+			if status == 204 {
+				// Verify local completeness before marking warm.
+				if _, verified := store.EncodeHaveBitset(target.OrderedHashes); verified {
+					store.MarkWarmManifest(target.ManifestSha256)
+					if chunk > 0 {
+						warmedNow++
+					}
+				}
+				break
+			}
+			if len(body) == 0 {
+				break
+			}
+			n, unpackErr := store.UnpackBatch(body, enc)
+			if unpackErr != nil {
+				log.Printf("[prewarm] problem %s unpack error: %v", target.Letter, unpackErr)
+				break
+			}
+			blobsFetched += n
+			if n == 0 {
+				break
+			}
+			if _, nowComplete := store.EncodeHaveBitset(target.OrderedHashes); nowComplete {
+				store.MarkWarmManifest(target.ManifestSha256)
+				warmedNow++
+				break
+			}
+		}
+	}
+	if warmedNow > 0 || blobsFetched > 0 {
+		log.Printf("[prewarm] warmed %d problem manifest(s), synced %d missing CAS blob(s)", warmedNow, blobsFetched)
+	}
 }
 
 func defaultCasDir() string {

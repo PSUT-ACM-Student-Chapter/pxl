@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getContestNativeEngineSummary } from "@/lib/icpc-native-judge";
+import { getContestPrewarmStatus } from "@/lib/cas-gc";
 import { listClusterTopology } from "@/lib/icpc-cluster-sync";
 import { listContestTestcasePreviews, loadShadowVerdictDiffSummary } from "@/lib/icpc-testcase-preview";
 import { listContestWorkers } from "@/lib/icpc-worker-scheduler";
@@ -115,6 +116,7 @@ export default async function IcpcAdminStudioPage({
     roleCountsRows,
     nativeEngine,
     workerFleet,
+    casPrewarmStatus,
     testcasePreviews,
     shadowDiff,
     clusterTopology,
@@ -176,6 +178,7 @@ export default async function IcpcAdminStudioPage({
         : Promise.resolve([]),
       getContestNativeEngineSummary(contest.id).catch(() => null),
       listContestWorkers(contest.id).catch(() => null),
+      getContestPrewarmStatus(contest.id).catch(() => null),
       listContestTestcasePreviews(contest.id).catch(() => []),
       contest.judgeBackend === "shadow"
         ? loadShadowVerdictDiffSummary(contest.id, contest.domjudgeContestId).catch(() => null)
@@ -261,6 +264,7 @@ export default async function IcpcAdminStudioPage({
       standingsPolicy={effective.standingsPolicy}
       nativeEngine={nativeEngine}
       workerFleet={workerFleet}
+      casPrewarmStatus={casPrewarmStatus}
       testcasePreviews={testcasePreviews}
       shadowDiff={shadowDiff}
       clusterTopology={clusterTopology}
