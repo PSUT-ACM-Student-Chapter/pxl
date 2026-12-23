@@ -69,3 +69,41 @@ func TestStorePutGetAndBatchUnpack(t *testing.T) {
 		t.Fatalf("UnpackBatch none failed: n=%d err=%v", nNone, err)
 	}
 }
+
+func TestEncodeHaveBitset(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 1024*1024)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	h0, _ := store.Put([]byte("blob-0"), "")
+	h1 := SHA256Hex([]byte("blob-1-missing"))
+	h2, _ := store.Put([]byte("blob-2"), "")
+	h3 := SHA256Hex([]byte("blob-3-missing"))
+	h4 := SHA256Hex([]byte("blob-4-missing"))
+	h5 := SHA256Hex([]byte("blob-5-missing"))
+	h6 := SHA256Hex([]byte("blob-6-missing"))
+	h7 := SHA256Hex([]byte("blob-7-missing"))
+	h8, _ := store.Put([]byte("blob-8"), "")
+
+	ordered := []string{h0, h1, h2, h3, h4, h5, h6, h7, h8}
+	bits, allPresent := store.EncodeHaveBitset(ordered)
+	if allPresent {
+		t.Fatal("expected allPresent=false when blobs are missing")
+	}
+	if len(bits) != 2 {
+		t.Fatalf("expected 2 bitset bytes for 9 hashes, got %d", len(bits))
+	}
+	// Bit 0 (h0) + bit 2 (h2) => 0b00000101 = 5; bit 8 => byte[1] bit 0 => 1
+	if bits[0] != 0x05 || bits[1] != 0x01 {
+		t.Fatalf("unexpected bitset bytes: got [%#x, %#x], want [0x05, 0x01]", bits[0], bits[1])
+	}
+
+	// Only cached hashes -> allPresent=true
+	bitsAll, allNow := store.EncodeHaveBitset([]string{h0, h2, h8})
+	if !allNow || len(bitsAll) != 1 || bitsAll[0] != 0x07 {
+		t.Fatalf("expected allPresent=true and [0x07], got all=%v bits=%x", allNow, bitsAll)
+	}
+}
+

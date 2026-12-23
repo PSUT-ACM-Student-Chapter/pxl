@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { access, chmod, mkdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import * as zlib from "node:zlib";
@@ -254,6 +254,8 @@ export class LocalCasStore {
 
     const target = this.objectPath(hash);
     if (await this.has(hash)) {
+      const now = new Date();
+      await utimes(target, now, now).catch(() => {});
       return { hash, bytes: bytes.byteLength, existed: true };
     }
 
@@ -268,9 +270,22 @@ export class LocalCasStore {
     } catch (err) {
       await rm(tmpPath, { force: true }).catch(() => {});
       if (await this.has(hash)) {
+        const now = new Date();
+        await utimes(target, now, now).catch(() => {});
         return { hash, bytes: bytes.byteLength, existed: true };
       }
       throw err;
+    }
+  }
+
+  /** Return byte length of an existing CAS object without reading its body, or `null` if missing. */
+  async objectSize(hash: string): Promise<number | null> {
+    if (!isValidSha256(hash)) return null;
+    try {
+      const st = await stat(this.objectPath(hash));
+      return st.isFile() ? st.size : null;
+    } catch {
+      return null;
     }
   }
 

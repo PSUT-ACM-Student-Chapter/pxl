@@ -23,6 +23,7 @@ import { ClusterTopologyPanel } from "./ClusterTopologyPanel";
 import { NativeEnginePanel, type NativeEngineSummaryData } from "./NativeEnginePanel";
 import { NativeOpsPanel } from "./NativeOpsPanel";
 import { WorkersPanel } from "./WorkersPanel";
+import type { ContestPrewarmStatus } from "@/lib/cas-packfile";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
 import type { ShadowVerdictDiffSummary } from "@/lib/icpc-native-ops";
 import type { TestcasePreviewSummary } from "@/lib/icpc-testcase-preview";
@@ -286,6 +287,7 @@ export function AdminContestStudio({
   standingsPolicy = DEFAULT_STANDINGS_POLICY,
   nativeEngine = null,
   workerFleet = null,
+  casPrewarmStatus = null,
   testcasePreviews = [],
   shadowDiff = null,
   clusterTopology = null,
@@ -335,6 +337,7 @@ export function AdminContestStudio({
   standingsPolicy?: IcpcStandingsPolicy;
   nativeEngine?: NativeEngineSummaryData | null;
   workerFleet?: WorkerFleetSummary | null;
+  casPrewarmStatus?: ContestPrewarmStatus | null;
   testcasePreviews?: TestcasePreviewSummary[];
   shadowDiff?: ShadowVerdictDiffSummary | null;
   clusterTopology?: ClusterTopologySummary | null;
@@ -3224,6 +3227,7 @@ export function AdminContestStudio({
                 slug={contest.slug}
                 origin={baseUrl}
                 fleet={workerFleet}
+                prewarmStatus={casPrewarmStatus}
                 serverNowMs={effectiveNowMs}
                 canManageGlobal={canGlobalManage}
                 onNotify={notify}
