@@ -336,7 +336,7 @@ export async function POST(
           problemLetter: problem.letter,
           language: parsed.data.language,
           verdict: nativeSub.verdict,
-          maxRunTimeMs: null,
+          maxRunTimeMs: nativeSub.maxRunTimeMs,
           contestTime: nativeSub.contestTime,
           time: nativeSub.submittedAtIso,
         },

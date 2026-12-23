@@ -4,6 +4,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import {
   clusterEvents,
   db,
+  icpcBalloons,
   icpcClarifications,
   icpcContests,
   icpcJudgements,
@@ -16,14 +17,18 @@ import {
 } from "@/db";
 import { canonicalJson, getLocalCasStore, MAX_CAS_INGEST_ZIP_BYTES, sha256Hex } from "./cas";
 import { bumpCasRevisionGen } from "./cas-auth";
+import { invalidateBalloonQueueCache } from "./icpc-balloons";
 import { formatHlc, hlcTick, newUlid, parseHlc, type HlcTimestamp } from "./icpc-cluster-clock";
+import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
 import {
   type ContestSnapshotRoot,
   ingestCdpZipToCas,
   type ProblemRevisionManifest,
 } from "./icpc-merkle";
+import { DEFAULT_ICPC_BALLOON_RULES, type IcpcBalloonRules } from "@/db/schema";
 import {
+  computeBalloonAward,
   formatContestClock,
   resolveEffectiveVerdict,
   type IcpcJudgeBackend,
@@ -34,9 +39,128 @@ import {
   type ManualScoreboardTeam,
 } from "./icpc-rules";
 import { bumpIcpcCacheGen } from "./icpc-runtime-cache";
+import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
 import { notifyWorkersOfNewJob } from "./icpc-worker-wakeups";
 
 type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db;
+
+/**
+ * Shared transactional helper: award an automatic balloon for a native AC submission under
+ * the contest advisory lock if the team is not disqualified and has not already earned one.
+ */
+export async function awardNativeBalloonIfEligible(
+  tx: DbTx,
+  params: {
+    contestId: string;
+    teamId: string;
+    problemId: string;
+    submissionId: string;
+    solvedAt: Date;
+    balloonRules?: IcpcBalloonRules | null;
+  },
+): Promise<boolean> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${params.contestId}))`);
+  const [teamRow, balloonStats, rulesRow] = await Promise.all([
+    tx
+      .select({ category: icpcTeams.category, isDisqualified: icpcTeams.isDisqualified })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.id, params.teamId))
+      .limit(1)
+      .then((r) => r[0] ?? null),
+    tx
+      .select({
+        alreadyAwarded: sql<boolean>`COALESCE(bool_or(NOT ${icpcBalloons.isManual} AND ${icpcBalloons.teamId} = ${params.teamId}::uuid AND ${icpcBalloons.problemId} = ${params.problemId}::uuid), false)`,
+        hasFirstEver: sql<boolean>`COALESCE(bool_or(${icpcBalloons.isFirstEverSolve}), false)`,
+        hasFirstForProb: sql<boolean>`COALESCE(bool_or(${icpcBalloons.isFirstSolve} AND ${icpcBalloons.problemId} = ${params.problemId}::uuid), false)`,
+      })
+      .from(icpcBalloons)
+      .where(eq(icpcBalloons.contestId, params.contestId))
+      .then((r) => r[0] ?? { alreadyAwarded: false, hasFirstEver: false, hasFirstForProb: false }),
+    params.balloonRules !== undefined
+      ? Promise.resolve({ balloonRules: params.balloonRules })
+      : tx
+          .select({ balloonRules: icpcContests.balloonRules })
+          .from(icpcContests)
+          .where(eq(icpcContests.id, params.contestId))
+          .limit(1)
+          .then((r) => r[0] ?? { balloonRules: null }),
+  ]);
+
+  if (!teamRow || teamRow.isDisqualified || balloonStats.alreadyAwarded) return false;
+  const isOfficial = isEligibleForFirstSolveBonus(teamRow.category);
+  const isFirstEverSolve = isOfficial && !balloonStats.hasFirstEver;
+  const isFirstSolve = isOfficial && !balloonStats.hasFirstForProb;
+  const award = computeBalloonAward(rulesRow.balloonRules ?? DEFAULT_ICPC_BALLOON_RULES, {
+    isFirstSolve,
+    isFirstEverSolve,
+  });
+
+  const inserted = await tx
+    .insert(icpcBalloons)
+    .values({
+      contestId: params.contestId,
+      teamId: params.teamId,
+      problemId: params.problemId,
+      domjudgeSubmissionId: `native:${params.submissionId}`,
+      solvedAt: params.solvedAt,
+      isFirstSolve,
+      isFirstEverSolve,
+      balloonCount: award.balloonCount,
+      prizeLabel: award.prizeLabel,
+      isManual: false,
+      status: "unclaimed",
+    })
+    .onConflictDoNothing()
+    .returning({ id: icpcBalloons.id });
+
+  return inserted.length > 0;
+}
+
+/**
+ * Shared transactional helper: revoke an undelivered automatic balloon when a submission
+ * is downgraded away from AC and the team has no other AC submission on that problem.
+ */
+export async function revokeNativeUndeliveredBalloonIfNeeded(
+  tx: DbTx,
+  params: {
+    contestId: string;
+    teamId: string;
+    problemId: string;
+    excludeSubmissionId?: string;
+  },
+): Promise<boolean> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${params.contestId}))`);
+  const [otherAc] = await tx
+    .select({ id: icpcSubmissions.id })
+    .from(icpcSubmissions)
+    .where(
+      and(
+        eq(icpcSubmissions.contestId, params.contestId),
+        eq(icpcSubmissions.teamId, params.teamId),
+        eq(icpcSubmissions.problemId, params.problemId),
+        eq(icpcSubmissions.effectiveVerdict, "AC"),
+        ...(params.excludeSubmissionId ? [sql`${icpcSubmissions.id} <> ${params.excludeSubmissionId}`] : []),
+      ),
+    )
+    .limit(1);
+
+  if (otherAc) return false;
+
+  const deleted = await tx
+    .delete(icpcBalloons)
+    .where(
+      and(
+        eq(icpcBalloons.contestId, params.contestId),
+        eq(icpcBalloons.teamId, params.teamId),
+        eq(icpcBalloons.problemId, params.problemId),
+        eq(icpcBalloons.isManual, false),
+        sql`${icpcBalloons.status} <> 'delivered'`,
+      ),
+    )
+    .returning({ id: icpcBalloons.id });
+
+  return deleted.length > 0;
+}
 
 const BULK_SQL_CHUNK = 500;
 const globalForHlc = globalThis as typeof globalThis & { __pxlLocalHlc?: HlcTimestamp | null };
@@ -402,6 +526,7 @@ export async function findNativeSubmissionByDedupKey(params: {
   verdict: string;
   submittedAtIso: string;
   contestTime: string;
+  maxRunTimeMs: number | null;
 } | null> {
   const [existing] = await db
     .select({
@@ -411,6 +536,7 @@ export async function findNativeSubmissionByDedupKey(params: {
       effectiveVerdict: icpcSubmissions.effectiveVerdict,
       submittedAt: icpcSubmissions.submittedAt,
       contestTimeMs: icpcSubmissions.contestTimeMs,
+      maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
     })
     .from(icpcSubmissions)
     .where(
@@ -430,7 +556,72 @@ export async function findNativeSubmissionByDedupKey(params: {
     verdict: existing.effectiveVerdict,
     submittedAtIso: existing.submittedAt.toISOString(),
     contestTime: formatContestClock(existing.contestTimeMs),
+    maxRunTimeMs: existing.maxRunTimeMs ?? null,
   };
+}
+
+export type ReusableMemoJudgement = {
+  verdict: string;
+  maxCpuMs: number | null;
+  rawCpuMs: number | null;
+  maxMemoryKb: number | null;
+  toolchainHash: string | null;
+  compileOutput: string | null;
+  runsJson: typeof icpcJudgements.$inferSelect.runsJson;
+  problemRevisionId: string | null;
+  isReferenceVerified: boolean;
+};
+
+/**
+ * Find the newest verified judgement matching identical (contestId, problemId, sourceSha256,
+ * language, judgeSpecHash). Rejects non-reference borderline timing runs (`> 70% TL` or `TLE`)
+ * so unverified gray-zone runs never poison future submissions.
+ */
+export async function findReusableMemoJudgement(params: {
+  contestId: string;
+  problemId: string;
+  sourceSha256: string;
+  language: "cpp" | "java" | "python";
+  judgeSpecHash: string;
+  timeLimitMs: number;
+}): Promise<ReusableMemoJudgement | null> {
+  const [cached] = await db
+    .select({
+      verdict: icpcJudgements.verdict,
+      maxCpuMs: icpcJudgements.maxCpuMs,
+      rawCpuMs: icpcJudgements.rawCpuMs,
+      maxMemoryKb: icpcJudgements.maxMemoryKb,
+      toolchainHash: icpcJudgements.toolchainHash,
+      compileOutput: icpcJudgements.compileOutput,
+      runsJson: icpcJudgements.runsJson,
+      problemRevisionId: icpcJudgements.problemRevisionId,
+      isReferenceVerified: icpcJudgements.isReferenceVerified,
+    })
+    .from(icpcJudgements)
+    .innerJoin(icpcSubmissions, eq(icpcJudgements.submissionId, icpcSubmissions.id))
+    .where(
+      and(
+        eq(icpcSubmissions.contestId, params.contestId),
+        eq(icpcSubmissions.problemId, params.problemId),
+        eq(icpcSubmissions.sourceSha256, params.sourceSha256),
+        eq(icpcSubmissions.language, params.language),
+        eq(icpcJudgements.judgeSpecHash, params.judgeSpecHash),
+        eq(icpcJudgements.needsReferenceVerify, false),
+        sql`${icpcJudgements.verdict} NOT IN ('PENDING', 'JUDGE_ERROR')`,
+      ),
+    )
+    .orderBy(desc(icpcJudgements.createdAt))
+    .limit(1);
+
+  if (!cached) return null;
+  const safeTimingThresholdMs = Math.floor(Math.max(100, params.timeLimitMs) * 0.7);
+  if (
+    !cached.isReferenceVerified &&
+    (cached.verdict === "TLE" || (cached.maxCpuMs != null && cached.maxCpuMs > safeTimingThresholdMs))
+  ) {
+    return null;
+  }
+  return cached;
 }
 
 /**
@@ -457,6 +648,7 @@ export async function submitNativeSolution(params: {
 }): Promise<{
   id: string;
   verdict: string;
+  maxRunTimeMs: number | null;
   submittedAtIso: string;
   contestTime: string;
   deduplicated: boolean;
@@ -475,6 +667,7 @@ export async function submitNativeSolution(params: {
       return {
         id: existing.id,
         verdict: existing.verdict,
+        maxRunTimeMs: existing.maxRunTimeMs,
         submittedAtIso: existing.submittedAtIso,
         contestTime: existing.contestTime,
         deduplicated: true,
@@ -493,9 +686,30 @@ export async function submitNativeSolution(params: {
   const contestTimeMs = Math.max(0, now.getTime() - params.contestStartsAtMs);
   const submissionId = newUlid(now.getTime());
   const isPureManual = params.problemJudgingMode === "manual";
-  const initialVerdict = isPureManual ? "AWAITING_REVIEW" : "PENDING";
+
+  // Verdict Memoization: reuse an existing verified judgement on identical (problemId, sourceSha256,
+  // language, judgeSpecHash) within this contest so statement-PDF-only edits cost 0 worker CPU.
+  const memoized: ReusableMemoJudgement | null =
+    !isPureManual && params.judgeSpecHash
+      ? await findReusableMemoJudgement({
+          contestId: params.contestId,
+          problemId: params.problemId,
+          sourceSha256,
+          language: params.language,
+          judgeSpecHash: params.judgeSpecHash,
+          timeLimitMs: params.timeLimitMs,
+        })
+      : null;
+
+  const initialAutoVerdict = isPureManual ? null : (memoized?.verdict ?? "PENDING");
+  const initialVerdict = memoized
+    ? resolveEffectiveVerdict(params.problemJudgingMode, memoized.verdict, null, "auto")
+    : isPureManual
+      ? "AWAITING_REVIEW"
+      : "PENDING";
 
   const created = await db.transaction(async (tx) => {
+    const memoJudgementId = memoized ? newUlid(now.getTime()) : null;
     const [inserted] = await tx
       .insert(icpcSubmissions)
       .values({
@@ -511,7 +725,9 @@ export async function submitNativeSolution(params: {
         clientDedupKey: params.teamId ? dedupKey : null,
         submittedAt: now,
         contestTimeMs,
-        autoVerdict: isPureManual ? null : "PENDING",
+        autoVerdict: initialAutoVerdict,
+        autoJudgementId: memoJudgementId,
+        maxRunTimeMs: memoized?.maxCpuMs ?? null,
         verdictSource: "auto",
         effectiveVerdict: initialVerdict,
       })
@@ -520,6 +736,7 @@ export async function submitNativeSolution(params: {
         id: icpcSubmissions.id,
         problemId: icpcSubmissions.problemId,
         effectiveVerdict: icpcSubmissions.effectiveVerdict,
+        maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
         submittedAt: icpcSubmissions.submittedAt,
         contestTimeMs: icpcSubmissions.contestTimeMs,
       });
@@ -531,6 +748,7 @@ export async function submitNativeSolution(params: {
             id: icpcSubmissions.id,
             problemId: icpcSubmissions.problemId,
             effectiveVerdict: icpcSubmissions.effectiveVerdict,
+            maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
             submittedAt: icpcSubmissions.submittedAt,
             contestTimeMs: icpcSubmissions.contestTimeMs,
           })
@@ -547,14 +765,45 @@ export async function submitNativeSolution(params: {
           if (winner.problemId !== params.problemId) {
             throw new ClientDedupConflictError();
           }
-          return { row: winner, deduplicated: true };
+          return { row: winner, deduplicated: true, usedMemo: false, balloonChanged: false };
         }
       }
       throw new Error("Could not persist native submission due to an unexpected conflict.");
     }
 
     const row = inserted;
-    if (!isPureManual) {
+    let balloonChanged = false;
+
+    if (memoized && memoJudgementId) {
+      await tx.insert(icpcJudgements).values({
+        id: memoJudgementId,
+        submissionId: row.id,
+        contestId: params.contestId,
+        problemRevisionId: memoized.problemRevisionId,
+        judgeSpecHash: params.judgeSpecHash,
+        attemptEpoch: 0,
+        workerId: "memo-cache",
+        isReferenceVerified: memoized.isReferenceVerified,
+        needsReferenceVerify: false,
+        verdict: memoized.verdict,
+        maxCpuMs: memoized.maxCpuMs,
+        rawCpuMs: memoized.rawCpuMs,
+        maxMemoryKb: memoized.maxMemoryKb,
+        toolchainHash: memoized.toolchainHash,
+        compileOutput: memoized.compileOutput,
+        runsJson: memoized.runsJson,
+      });
+
+      if (row.effectiveVerdict === "AC" && params.teamId) {
+        balloonChanged = await awardNativeBalloonIfEligible(tx, {
+          contestId: params.contestId,
+          teamId: params.teamId,
+          problemId: params.problemId,
+          submissionId: row.id,
+          solvedAt: row.submittedAt,
+        });
+      }
+    } else if (!isPureManual) {
       await tx
         .insert(judgeJobs)
         .values({
@@ -596,27 +845,64 @@ export async function submitNativeSolution(params: {
         submittedAt: row.submittedAt.toISOString(),
         contestTimeMs: row.contestTimeMs,
         effectiveVerdict: row.effectiveVerdict,
+        memoized: Boolean(memoized),
       },
     });
 
-    return { row, deduplicated: false };
+    if (memoized && memoJudgementId) {
+      await appendClusterEvent(tx, {
+        contestId: params.contestId,
+        eventType: "judgement_completed",
+        payload: {
+          judgementId: memoJudgementId,
+          submissionId: row.id,
+          problemId: params.problemId,
+          workerId: "memo-cache",
+          attemptEpoch: 0,
+          isReferenceVerified: memoized.isReferenceVerified,
+          verdict: memoized.verdict,
+          effectiveVerdict: row.effectiveVerdict,
+          maxCpuMs: memoized.maxCpuMs,
+          rawCpuMs: memoized.rawCpuMs,
+          maxMemoryKb: memoized.maxMemoryKb,
+        },
+      });
+    }
+
+    return { row, deduplicated: false, usedMemo: Boolean(memoized), balloonChanged };
   });
 
   if (!created.deduplicated) {
-    if (!isPureManual) notifyWorkersOfNewJob();
+    if (!isPureManual && !created.usedMemo) notifyWorkersOfNewJob();
     bumpIcpcCacheGen();
+    if (created.balloonChanged) invalidateBalloonQueueCache(params.contestId);
     publishIcpcJudgeEvent({
-      type: "submission",
+      type: created.usedMemo ? "verdict" : "submission",
       contestId: params.contestId,
       submissionId: created.row.id,
       problemLetter: params.problemLetter,
       teamName: params.teamName,
+      ...(created.usedMemo ? { verdict: created.row.effectiveVerdict } : {}),
     });
+    if (created.usedMemo) {
+      publishIcpcContestantEvent({
+        type: "submission_verdict",
+        contestId: params.contestId,
+        teamId: params.teamId,
+        userId: params.userId,
+        submissionId: created.row.id,
+        problemId: params.problemId,
+        problemLetter: params.problemLetter,
+        verdict: created.row.effectiveVerdict,
+        maxRunTimeMs: created.row.maxRunTimeMs ?? null,
+      });
+    }
   }
 
   return {
     id: created.row.id,
     verdict: created.row.effectiveVerdict,
+    maxRunTimeMs: created.row.maxRunTimeMs ?? null,
     submittedAtIso: created.row.submittedAt.toISOString(),
     contestTime: formatContestClock(created.row.contestTimeMs),
     deduplicated: created.deduplicated,
@@ -909,24 +1195,87 @@ export async function recordNativeManualVerdict(params: {
   note?: string | null;
   reviewerUserId?: string | null;
   reviewerName?: string | null;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
+  expectedReviewedAt?: string | null;
+  problemLetter?: string | null;
+}): Promise<
+  | {
+      ok: true;
+      wasOverride: boolean;
+      previousVerdict: string;
+      reviewedAtIso: string;
+    }
+  | { ok: false; error: string; conflict?: boolean }
+> {
   const now = new Date();
-  const updated = await db.transaction(async (tx) => {
-    const [row] = await tx
+  const txRes = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM icpc_submissions WHERE id = ${params.submissionId} AND contest_id = ${params.contestId}::uuid FOR UPDATE`);
+
+    const [existing] = await tx
+      .select({
+        id: icpcSubmissions.id,
+        problemId: icpcSubmissions.problemId,
+        teamId: icpcSubmissions.teamId,
+        userId: icpcSubmissions.userId,
+        submittedAt: icpcSubmissions.submittedAt,
+        manualVerdict: icpcSubmissions.manualVerdict,
+        manualAt: icpcSubmissions.manualAt,
+        manualByName: icpcSubmissions.manualByName,
+        effectiveVerdict: icpcSubmissions.effectiveVerdict,
+        maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+      })
+      .from(icpcSubmissions)
+      .where(and(eq(icpcSubmissions.id, params.submissionId), eq(icpcSubmissions.contestId, params.contestId)))
+      .limit(1);
+
+    if (!existing) return { status: "not_found" as const };
+
+    const currentReviewedAtIso = existing.manualAt ? existing.manualAt.toISOString() : null;
+    if (params.expectedReviewedAt !== undefined) {
+      const expected = params.expectedReviewedAt ? params.expectedReviewedAt.trim() : null;
+      if (currentReviewedAtIso !== expected) {
+        return {
+          status: "conflict" as const,
+          byName: existing.manualByName ?? "another judge",
+          existingVerdict: existing.manualVerdict ?? existing.effectiveVerdict,
+        };
+      }
+    }
+
+    const cleanNote = params.note?.trim().slice(0, 1000) || null;
+    const wasOverride = existing.manualVerdict !== null;
+
+    await tx
       .update(icpcSubmissions)
       .set({
         manualVerdict: params.verdict,
-        manualNote: params.note?.trim().slice(0, 1000) || null,
+        manualNote: cleanNote,
         manualByUserId: params.reviewerUserId ?? null,
         manualByName: params.reviewerName ?? null,
         manualAt: now,
         verdictSource: "manual_locked",
         effectiveVerdict: params.verdict,
       })
-      .where(and(eq(icpcSubmissions.id, params.submissionId), eq(icpcSubmissions.contestId, params.contestId)))
-      .returning({ id: icpcSubmissions.id });
+      .where(eq(icpcSubmissions.id, existing.id));
 
-    if (!row) return null;
+    let balloonChanged = false;
+    if (existing.teamId) {
+      if (params.verdict === "AC") {
+        balloonChanged = await awardNativeBalloonIfEligible(tx, {
+          contestId: params.contestId,
+          teamId: existing.teamId,
+          problemId: existing.problemId,
+          submissionId: existing.id,
+          solvedAt: existing.submittedAt,
+        });
+      } else if (existing.effectiveVerdict === "AC") {
+        balloonChanged = await revokeNativeUndeliveredBalloonIfNeeded(tx, {
+          contestId: params.contestId,
+          teamId: existing.teamId,
+          problemId: existing.problemId,
+          excludeSubmissionId: existing.id,
+        });
+      }
+    }
 
     await appendClusterEvent(tx, {
       contestId: params.contestId,
@@ -934,22 +1283,55 @@ export async function recordNativeManualVerdict(params: {
       payload: {
         submissionId: params.submissionId,
         verdict: params.verdict,
-        note: params.note?.trim().slice(0, 1000) || null,
+        note: cleanNote,
         reviewerName: params.reviewerName ?? null,
+        wasOverride,
       },
     });
-    return row;
+
+    return {
+      status: "ok" as const,
+      existing,
+      wasOverride,
+      balloonChanged,
+    };
   });
 
-  if (!updated) return { ok: false, error: "Submission not found." };
+  if (txRes.status === "not_found") return { ok: false, error: "Submission not found." };
+  if (txRes.status === "conflict") {
+    return {
+      ok: false,
+      conflict: true,
+      error: `Updated by ${txRes.byName} (${txRes.existingVerdict}) while you were reviewing. Reload to review the latest decision.`,
+    };
+  }
+
   bumpIcpcCacheGen();
+  if (txRes.balloonChanged) invalidateBalloonQueueCache(params.contestId);
   publishIcpcJudgeEvent({
     type: "verdict",
     contestId: params.contestId,
     submissionId: params.submissionId,
+    ...(params.problemLetter ? { problemLetter: params.problemLetter } : {}),
     verdict: params.verdict,
   });
-  return { ok: true };
+  publishIcpcContestantEvent({
+    type: "submission_verdict",
+    contestId: params.contestId,
+    teamId: txRes.existing.teamId,
+    userId: txRes.existing.userId,
+    submissionId: txRes.existing.id,
+    problemId: txRes.existing.problemId,
+    problemLetter: params.problemLetter ?? "?",
+    verdict: params.verdict,
+    maxRunTimeMs: txRes.existing.maxRunTimeMs ?? null,
+  });
+  return {
+    ok: true,
+    wasOverride: txRes.wasOverride,
+    previousVerdict: txRes.existing.effectiveVerdict,
+    reviewedAtIso: now.toISOString(),
+  };
 }
 
 /** Load native scoreboard inputs in the exact shape expected by `computeContestScoreboard`. */

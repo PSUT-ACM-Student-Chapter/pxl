@@ -4,13 +4,11 @@ import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import {
   clusterNodes,
   db,
-  icpcBalloons,
   icpcContests,
   icpcJudgements,
   icpcProblemRevisions,
   icpcProblems,
   icpcSubmissions,
-  icpcTeams,
   icpcTestcasePreviewResults,
   icpcTestcasePreviews,
   judgeJobs,
@@ -18,17 +16,20 @@ import {
   type NativeJudgementRunSummary,
 } from "@/db";
 import type { CasPrincipal } from "./cas-auth";
+import { invalidateBalloonQueueCache } from "./icpc-balloons";
 import { hashNodeToken, newUlid } from "./icpc-cluster-clock";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
-import { appendClusterEvent } from "./icpc-native-judge";
 import {
-  computeBalloonAward,
+  appendClusterEvent,
+  awardNativeBalloonIfEligible,
+  revokeNativeUndeliveredBalloonIfNeeded,
+} from "./icpc-native-judge";
+import {
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
 } from "./icpc-rules";
 import { bumpIcpcCacheGen, getGlobalTtlCache } from "./icpc-runtime-cache";
-import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
 import {
   clampCpuScaleMilli,
   computeJobHardCapMs,
@@ -1410,19 +1411,27 @@ export async function completeJudgeJob(
         .where(eq(judgeWorkers.id, worker.id));
 
       if (previewId && targetKind && job.contestId) {
-        const [previewRow] = await tx
-          .select({ id: icpcTestcasePreviews.id })
-          .from(icpcTestcasePreviews)
+        const changed = oldVerdict.toUpperCase() !== newVerdict;
+        const updatedPreview = await tx
+          .update(icpcTestcasePreviews)
+          .set({
+            completedTargets: sql`${icpcTestcasePreviews.completedTargets} + 1`,
+            flippedCount: changed
+              ? sql`${icpcTestcasePreviews.flippedCount} + 1`
+              : icpcTestcasePreviews.flippedCount,
+            status: sql`CASE WHEN ${icpcTestcasePreviews.status} = 'running' AND ${icpcTestcasePreviews.completedTargets} + 1 >= ${icpcTestcasePreviews.totalTargets} THEN 'ready' ELSE ${icpcTestcasePreviews.status} END`,
+            updatedAt: now,
+          })
           .where(
             and(
               eq(icpcTestcasePreviews.id, previewId),
               eq(icpcTestcasePreviews.contestId, job.contestId),
+              eq(icpcTestcasePreviews.status, "running"),
             ),
           )
-          .limit(1);
+          .returning({ id: icpcTestcasePreviews.id });
 
-        if (previewRow) {
-          const changed = oldVerdict.toUpperCase() !== newVerdict;
+        if (updatedPreview.length > 0) {
           await tx.insert(icpcTestcasePreviewResults).values({
             previewId,
             targetKind,
@@ -1436,18 +1445,6 @@ export async function completeJudgeJob(
             memoryKb: input.previewResult?.memoryKb ?? null,
             checkerMessage: input.previewResult?.checkerMessage?.slice(0, 500) ?? null,
           });
-
-          await tx
-            .update(icpcTestcasePreviews)
-            .set({
-              completedTargets: sql`${icpcTestcasePreviews.completedTargets} + 1`,
-              flippedCount: changed
-                ? sql`${icpcTestcasePreviews.flippedCount} + 1`
-                : icpcTestcasePreviews.flippedCount,
-              status: sql`CASE WHEN ${icpcTestcasePreviews.completedTargets} + 1 >= ${icpcTestcasePreviews.totalTargets} THEN 'ready' ELSE ${icpcTestcasePreviews.status} END`,
-              updatedAt: now,
-            })
-            .where(eq(icpcTestcasePreviews.id, previewId));
         }
       }
 
@@ -1531,6 +1528,9 @@ export async function completeJudgeJob(
       })
       .where(eq(judgeWorkers.id, worker.id));
 
+    // Serialize against concurrent manual verdict locking (keeps icpc_submissions -> advisory lock 73419 order).
+    await tx.execute(sql`SELECT id FROM icpc_submissions WHERE id = ${job.submissionId!} FOR UPDATE`);
+
     const [subRow, contestRow, probRow] = await Promise.all([
       tx
         .select({
@@ -1538,6 +1538,7 @@ export async function completeJudgeJob(
           teamId: icpcSubmissions.teamId,
           userId: icpcSubmissions.userId,
           submittedAt: icpcSubmissions.submittedAt,
+          effectiveVerdict: icpcSubmissions.effectiveVerdict,
           manualVerdict: icpcSubmissions.manualVerdict,
           verdictSource: icpcSubmissions.verdictSource,
         })
@@ -1665,49 +1666,25 @@ export async function completeJudgeJob(
       },
     });
 
-    // Trigger balloon on AC using a single 1-row SQL aggregate under the contest advisory lock.
-    if (effectiveVerdict === "AC" && subRow.teamId) {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${job.contestId!}))`);
-      const [teamRow, balloonStats] = await Promise.all([
-        tx
-          .select({ category: icpcTeams.category, isDisqualified: icpcTeams.isDisqualified })
-          .from(icpcTeams)
-          .where(eq(icpcTeams.id, subRow.teamId))
-          .limit(1)
-          .then((r) => r[0] ?? null),
-        tx
-          .select({
-            alreadyAwarded: sql<boolean>`COALESCE(bool_or(NOT ${icpcBalloons.isManual} AND ${icpcBalloons.teamId} = ${subRow.teamId}::uuid AND ${icpcBalloons.problemId} = ${job.problemId!}::uuid), false)`,
-            hasFirstEver: sql<boolean>`COALESCE(bool_or(${icpcBalloons.isFirstEverSolve}), false)`,
-            hasFirstForProb: sql<boolean>`COALESCE(bool_or(${icpcBalloons.isFirstSolve} AND ${icpcBalloons.problemId} = ${job.problemId!}::uuid), false)`,
-          })
-          .from(icpcBalloons)
-          .where(eq(icpcBalloons.contestId, job.contestId!))
-          .then((r) => r[0] ?? { alreadyAwarded: false, hasFirstEver: false, hasFirstForProb: false }),
-      ]);
-
-      if (teamRow && !teamRow.isDisqualified && !balloonStats.alreadyAwarded) {
-        const isOfficial = isEligibleForFirstSolveBonus(teamRow.category);
-        const isFirstEverSolve = isOfficial && !balloonStats.hasFirstEver;
-        const isFirstSolve = isOfficial && !balloonStats.hasFirstForProb;
-        const award = computeBalloonAward(contestRow.balloonRules, { isFirstSolve, isFirstEverSolve });
-
-        await tx
-          .insert(icpcBalloons)
-          .values({
-            contestId: job.contestId!,
-            teamId: subRow.teamId,
-            problemId: job.problemId!,
-            domjudgeSubmissionId: `native:${subRow.id}`,
-            solvedAt: subRow.submittedAt,
-            isFirstSolve,
-            isFirstEverSolve,
-            balloonCount: award.balloonCount,
-            prizeLabel: award.prizeLabel,
-            isManual: false,
-            status: "unclaimed",
-          })
-          .onConflictDoNothing();
+    // Award balloon on AC or revoke undelivered auto-balloon if a rejudge downgraded AC → non-AC.
+    let balloonChanged = false;
+    if (subRow.teamId) {
+      if (effectiveVerdict === "AC") {
+        balloonChanged = await awardNativeBalloonIfEligible(tx, {
+          contestId: job.contestId!,
+          teamId: subRow.teamId,
+          problemId: job.problemId!,
+          submissionId: subRow.id,
+          solvedAt: subRow.submittedAt,
+          balloonRules: contestRow.balloonRules,
+        });
+      } else if (subRow.effectiveVerdict === "AC") {
+        balloonChanged = await revokeNativeUndeliveredBalloonIfNeeded(tx, {
+          contestId: job.contestId!,
+          teamId: subRow.teamId,
+          problemId: job.problemId!,
+          excludeSubmissionId: subRow.id,
+        });
       }
     }
 
@@ -1717,6 +1694,7 @@ export async function completeJudgeJob(
       subRow,
       probLetter: probRow.letter,
       effectiveVerdict,
+      balloonChanged,
     };
   });
 
@@ -1742,6 +1720,7 @@ export async function completeJudgeJob(
   }
 
   bumpIcpcCacheGen();
+  if (txResult.balloonChanged) invalidateBalloonQueueCache(job.contestId);
   publishIcpcJudgeEvent({
     type: "verdict",
     contestId: job.contestId,
@@ -1762,6 +1741,22 @@ export async function completeJudgeJob(
   });
 
   return { ok: true, status: "committed" };
+}
+
+/**
+ * Consume a rate-limit token from the shared IDE hierarchical token bucket (used by
+ * both native worker IDE runs and Piston-fallback custom-input runs).
+ */
+export function consumeIdeRateLimit(params: {
+  actorKey: string;
+  tier: "contest_ide" | "public_ide";
+  p0QueueDepth?: number;
+}): { allowed: boolean; reason?: string } {
+  return ideTokenBucket.consume({
+    actorKey: params.actorKey,
+    tier: params.tier,
+    p0QueueDepth: params.p0QueueDepth ?? 0,
+  });
 }
 
 // ---------------------------------------------------------------------------
