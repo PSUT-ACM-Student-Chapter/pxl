@@ -264,4 +264,22 @@ npm --prefix apps/ide run build
 
 # Go Worker
 (cd apps/worker && go vet ./... && go test -race ./... && go build ./cmd/pxl-worker)
+
+# Standalone Offline Resolver
+node --test tools/resolver/resolver.test.mjs
 ```
+
+### 5.7 Standalone Offline Stage Resolver (`tools/resolver`)
+Export the contest's CLICS 2023-06 Event Feed from Arena (**Resolver → ⬇ CLICS Feed (.ndjson)** or `/icpc?tab=domjudge`), then run the zero-dependency offline resolver script on the auditorium laptop:
+```bash
+# Rehearse immediately with built-in demo contest
+./tools/resolver/pxl-resolver.sh --demo
+
+# Run on exported CLICS .ndjson (or PXL .json / Ghost .dat)
+./tools/resolver/pxl-resolver.sh --feed ./contest-event-feed.ndjson --gold 1 --silver 2 --bronze 3
+
+# Or generate official awards.json / a single portable offline .html bundle
+./tools/resolver/pxl-resolver.sh --feed ./contest-event-feed.ndjson --awards-out ./awards.json --bundle ./stage-resolver.html
+```
+See [`tools/resolver/README.md`](../tools/resolver/README.md) for stage keyboard shortcuts and `--media` team photo setup.
+

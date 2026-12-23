@@ -384,3 +384,79 @@ export async function loadIcpcExportBundle(
     },
   };
 }
+
+/**
+ * Build an authoritative ICPC CLICS 2023-06 Event Feed (`.ndjson`) directly from Arena Postgres
+ * for Native & Shadow contests (compatible with official ICPC Tools Resolver and `tools/resolver/`).
+ */
+export async function loadNativeClicsEventFeed(
+  contest: ContestRow,
+  filters: ExportFilterOptions,
+): Promise<string> {
+  const { buildClicsEventFeedNdjson } = await import("./icpc-clics-export");
+  const [effective, problems, rawTeams, rawSubs] = await Promise.all([
+    getEffectiveContestState(contest),
+    db
+      .select({
+        id: icpcProblems.id,
+        letter: icpcProblems.letter,
+        title: icpcProblems.title,
+        balloonColor: icpcProblems.balloonColor,
+        timeLimitMs: icpcProblems.timeLimitMs,
+      })
+      .from(icpcProblems)
+      .where(eq(icpcProblems.contestId, contest.id))
+      .orderBy(asc(icpcProblems.letter)),
+    db
+      .select({
+        id: icpcTeams.id,
+        name: icpcTeams.name,
+        affiliation: icpcTeams.affiliation,
+        category: icpcTeams.category,
+        isDisqualified: icpcTeams.isDisqualified,
+      })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.contestId, contest.id)),
+    db
+      .select({
+        id: icpcSubmissions.id,
+        teamId: icpcSubmissions.teamId,
+        problemId: icpcSubmissions.problemId,
+        language: icpcSubmissions.language,
+        submittedAt: icpcSubmissions.submittedAt,
+        effectiveVerdict: icpcSubmissions.effectiveVerdict,
+        maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+        manualAt: icpcSubmissions.manualAt,
+      })
+      .from(icpcSubmissions)
+      .where(eq(icpcSubmissions.contestId, contest.id))
+      .orderBy(asc(icpcSubmissions.submittedAt)),
+  ]);
+
+  const filteredTeams = filterExportTeams(rawTeams, filters);
+  return buildClicsEventFeedNdjson({
+    contestId: contest.id,
+    contestSlug: contest.slug,
+    contestTitle: contest.title,
+    status: effective.status,
+    startsAtMs: effective.startsAtMs,
+    endsAtMs: effective.endsAtMs,
+    freezeStartsAtMs: effective.freezeStartsAtMs,
+    isFrozen: effective.isEffectivelyFrozen,
+    penaltyTimeMin: 20,
+    problems,
+    teams: filteredTeams,
+    submissions: rawSubs
+      .filter((s): s is typeof s & { teamId: string } => Boolean(s.teamId))
+      .map((s) => ({
+        id: s.id,
+        teamId: s.teamId,
+        problemId: s.problemId,
+        language: s.language,
+        submittedAtMs: s.submittedAt.getTime(),
+        verdict: s.effectiveVerdict,
+        judgedAtMs: s.manualAt ? s.manualAt.getTime() : null,
+        maxRunTimeMs: s.maxRunTimeMs,
+      })),
+  });
+}

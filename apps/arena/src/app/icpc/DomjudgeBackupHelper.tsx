@@ -116,14 +116,19 @@ export function DomjudgeBackupHelper({
     }
   }
 
-  const canDownloadEventFeed = Boolean(selected?.domjudgeContestId && domjudgeApiConfigured && domjudgeApiOnline);
+  const isNativeOrShadow = selected?.judgeBackend === "native" || selected?.judgeBackend === "shadow";
+  const showEventFeed = Boolean(selected && (isNativeOrShadow || selected.domjudgeContestId));
+  const canDownloadEventFeed = Boolean(
+    selected && (isNativeOrShadow || (selected.domjudgeContestId && domjudgeApiConfigured && domjudgeApiOnline)),
+  );
 
   return (
     <div className="space-y-4">
       <p className="text-sm text-ink/80">
-        Export portable contest bundles directly from Arena&apos;s authoritative database (works even while DOMjudge is
-        offline), or switch a contest into <strong>Shadow Mode</strong> in Admin Studio so DOMjudge stays warm without
-        ever blocking live native judging.
+        Export portable contest bundles and official CLICS Event Feeds (<code className="font-mono text-xs">.ndjson</code>,
+        ready for <code className="font-mono text-xs">tools/resolver/pxl-resolver.sh</code> or ICPC Tools) directly from
+        Arena&apos;s authoritative database even while DOMjudge is offline, or switch a contest into{" "}
+        <strong>Shadow Mode</strong> in Admin Studio.
       </p>
 
       <div className="space-y-1">
@@ -200,18 +205,21 @@ export function DomjudgeBackupHelper({
             >
               {downloading === "ghost" ? "EXPORTING…" : "DOWNLOAD GHOST .DAT"}
             </button>
-            {selected.domjudgeContestId && (
+            {showEventFeed && (
               <button
                 type="button"
                 disabled={downloading !== null || !canDownloadEventFeed}
                 aria-busy={downloading === "event-feed"}
+                aria-describedby={!canDownloadEventFeed ? "dj-event-feed-hint" : undefined}
                 title={
                   canDownloadEventFeed
-                    ? "Download raw CLICS event feed from DOMjudge"
-                    : "Requires DOMjudge API to be configured and online"
+                    ? "Download official ICPC CLICS 2023-06 Event Feed (.ndjson) for offline pxl-resolver or ICPC Tools"
+                    : "Requires DOMjudge API to be configured and online for legacy DOMjudge contests"
                 }
                 onClick={() => void handleExport("event-feed")}
-                className="btn btn-ghost min-h-8 text-xs disabled:opacity-50"
+                className={`btn btn-ghost min-h-8 text-xs disabled:opacity-50 ${
+                  !canDownloadEventFeed ? "disabled:cursor-not-allowed" : ""
+                }`}
               >
                 {downloading === "event-feed"
                   ? "EXPORTING…"
@@ -221,6 +229,11 @@ export function DomjudgeBackupHelper({
               </button>
             )}
           </div>
+          {showEventFeed && !canDownloadEventFeed && (
+            <p id="dj-event-feed-hint" className="font-mono text-[11px] text-ink/70">
+              Legacy DOMjudge contests require the DOMjudge API to be configured and online to export the CLICS feed.
+            </p>
+          )}
         </div>
       )}
 

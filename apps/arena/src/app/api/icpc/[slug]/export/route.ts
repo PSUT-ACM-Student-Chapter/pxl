@@ -1,6 +1,10 @@
 import { getIcpcContestBySlug } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
-import { authorizeIcpcExport, loadIcpcExportBundle } from "@/lib/icpc-export-access";
+import {
+  authorizeIcpcExport,
+  loadIcpcExportBundle,
+  loadNativeClicsEventFeed,
+} from "@/lib/icpc-export-access";
 import {
   buildJsonContestExport,
   buildXmlContestExport,
@@ -8,6 +12,7 @@ import {
   type IcpcExportFormat,
 } from "@/lib/icpc-export-formats";
 import { buildGhostDatExport } from "@/lib/icpc-ghost-export";
+import { isNativeBackedContest } from "@/lib/icpc-native-judge";
 
 export const dynamic = "force-dynamic";
 
@@ -39,11 +44,38 @@ export async function GET(
       : "ghost";
 
   const safeSlug = contest.slug.replace(/[^a-zA-Z0-9_-]/g, "") || "contest";
+  const rawFilters = resolveFilterOptions(url.searchParams, policy);
+  const filters = isStaff ? rawFilters : { ...rawFilters, includeDisqualified: false };
 
   if (format === "event-feed") {
-    // Raw DOMjudge admin event-feed contains private clarifications & hidden/internal runs — staff only.
+    // Raw event-feed contains unfrozen/private timing data — staff only.
     if (!isStaff) {
       return Response.json({ ok: false, error: "Forbidden." }, { status: 403 });
+    }
+    if (isNativeBackedContest(contest.judgeBackend)) {
+      try {
+        const ndjson = await loadNativeClicsEventFeed(contest, {
+          ...filters,
+          includeUnofficial: true,
+          includeGuests: true,
+          includeDisqualified: true,
+        });
+        return new Response(ndjson, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/x-ndjson; charset=utf-8",
+            "Content-Disposition": `attachment; filename="${safeSlug}-event-feed.ndjson"`,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      } catch (err) {
+        console.error("[icpc/export] native event-feed error:", (err as Error).message);
+        return Response.json(
+          { ok: false, error: "Could not build native CLICS event feed." },
+          { status: 500 },
+        );
+      }
     }
     const dj = getDomjudgeClient();
     if (!dj || !contest.domjudgeContestId) {
@@ -60,6 +92,7 @@ export async function GET(
           "Content-Type": "application/x-ndjson; charset=utf-8",
           "Content-Disposition": `attachment; filename="${safeSlug}-event-feed.ndjson"`,
           "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
         },
       });
     } catch (err) {
@@ -71,8 +104,6 @@ export async function GET(
     }
   }
 
-  const rawFilters = resolveFilterOptions(url.searchParams, policy);
-  const filters = isStaff ? rawFilters : { ...rawFilters, includeDisqualified: false };
   const bundle = await loadIcpcExportBundle(contest, filters);
   if (!bundle.ok) {
     return Response.json({ ok: false, error: bundle.error }, { status: 502 });
