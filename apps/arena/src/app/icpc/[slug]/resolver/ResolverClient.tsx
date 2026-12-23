@@ -292,6 +292,40 @@ export function ResolverClient({
   const [autoPlay, setAutoPlay] = useState(false);
   const [speed, setSpeed] = useState<AutoSpeed>("normal");
   const [soundOn, setSoundOn] = useState(true);
+  const [downloadingFeed, setDownloadingFeed] = useState(false);
+
+  const handleDownloadClicsFeed = useCallback(async () => {
+    if (downloadingFeed) return;
+    setDownloadingFeed(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/icpc/${encodeURIComponent(slug)}/export?format=event-feed`,
+      );
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setError(data?.error ?? `CLICS Event Feed export failed (HTTP ${res.status}).`);
+        return;
+      }
+      const blob = await res.blob();
+      const safeSlug = slug.replace(/[^a-zA-Z0-9_-]/g, "") || "contest";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      try {
+        a.href = url;
+        a.download = `${safeSlug}-event-feed.ndjson`;
+        document.body.appendChild(a);
+        a.click();
+      } finally {
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      }
+    } catch {
+      setError("Network error while downloading CLICS Event Feed.");
+    } finally {
+      setDownloadingFeed(false);
+    }
+  }, [downloadingFeed, slug]);
 
   const { state, history } = timeline;
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
@@ -802,6 +836,8 @@ export function ResolverClient({
             <button
               type="button"
               onClick={() => setSoundOn((v) => !v)}
+              aria-label={soundOn ? "Mute sound effects" : "Enable sound effects"}
+              aria-pressed={soundOn}
               className={`rounded border px-2.5 py-2 font-mono text-xs font-semibold ${
                 soundOn
                   ? "border-sky-400/60 bg-sky-500/15 text-sky-200"
@@ -929,7 +965,7 @@ export function ResolverClient({
                 >
                   {simulateFreeze
                     ? hasRealFrozenPending
-                      ? "Use Real DOMjudge Freeze"
+                      ? "Use Real Contest Freeze"
                       : "Show Unfrozen"
                     : `Simulate Last-${freezeMinutes}m Freeze`}
                 </button>
@@ -947,6 +983,20 @@ export function ResolverClient({
                 </button>
               </>
             )}
+            {!demoMode && (
+              <>
+                <span className="text-slate-600">·</span>
+                <button
+                  type="button"
+                  disabled={downloadingFeed}
+                  aria-busy={downloadingFeed}
+                  onClick={() => void handleDownloadClicsFeed()}
+                  className="text-emerald-300 hover:text-emerald-200 underline disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+                >
+                  {downloadingFeed ? "Exporting CLICS Feed…" : "⬇ CLICS Feed (.ndjson)"}
+                </button>
+              </>
+            )}
             <span className="text-slate-600">·</span>
             <button
               type="button"
@@ -961,14 +1011,21 @@ export function ResolverClient({
 
         {/* Live Stage Event Callout */}
         {banner && (
-          <div className={`mt-3 rounded border px-4 py-2 font-mono text-sm font-bold ${banner.tone}`}>
+          <div
+            role="status"
+            aria-live="polite"
+            className={`mt-3 rounded border px-4 py-2 font-mono text-sm font-bold ${banner.tone}`}
+          >
             {banner.text}
           </div>
         )}
       </header>
 
       {error && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-rose-400/60 bg-rose-500/15 px-4 py-3 font-mono text-sm text-rose-200">
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-rose-400/60 bg-rose-500/15 px-4 py-3 font-mono text-sm text-rose-200"
+        >
           <span>{error}</span>
           <button
             type="button"
