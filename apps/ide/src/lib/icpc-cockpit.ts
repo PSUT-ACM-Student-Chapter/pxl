@@ -543,23 +543,45 @@ export async function submitIcpcSolution(
     code: string;
     filename?: string;
     allowDuplicate?: boolean;
+    clientDedupKey?: string;
   },
 ): Promise<
-  | { ok: true; submission: IcpcSubmissionInfo; cooldownSec?: number }
-  | { ok: false; error: string; retryAfterSec?: number }
+  | { ok: true; submission: IcpcSubmissionInfo; cooldownSec?: number; deduplicated?: boolean }
+  | { ok: false; error: string; retryAfterSec?: number; networkError?: boolean }
 > {
+  const clientDedupKey =
+    payload.clientDedupKey ||
+    (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `ide-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/submit`, {
       method: "POST",
       headers: authHeaders(creds.token, true),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, clientDedupKey }),
     });
-    const data = (await res.json().catch(() => ({ ok: false, error: `Server returned ${res.status}.` }))) as
-      | { ok: true; submission: IcpcSubmissionInfo; cooldownSec?: number }
-      | { ok: false; error: string; retryAfterSec?: number };
+    const data = (await res.json().catch(() => null)) as
+      | { ok: true; submission: IcpcSubmissionInfo; cooldownSec?: number; deduplicated?: boolean }
+      | { ok: false; error?: string; retryAfterSec?: number }
+      | null;
+    if (!res.ok || !data || !data.ok) {
+      const isGatewayErr = res.status >= 502 && res.status <= 504;
+      return {
+        ok: false,
+        error:
+          (data && !data.ok && typeof data.error === "string" && data.error) ||
+          `Server returned ${res.status}.`,
+        ...(data && !data.ok && data.retryAfterSec !== undefined ? { retryAfterSec: data.retryAfterSec } : {}),
+        ...(isGatewayErr ? { networkError: true } : {}),
+      };
+    }
     return data;
   } catch {
-    return { ok: false, error: "Network error — could not reach Arena to submit." };
+    return {
+      ok: false,
+      networkError: true,
+      error: "Network error — could not reach Arena to submit.",
+    };
   }
 }
 

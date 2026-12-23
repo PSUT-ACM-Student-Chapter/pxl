@@ -3,6 +3,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
+import {
+  enqueueRunnerAction,
+  generateClientDedupKey,
+  readRunnerQueue,
+  removeRunnerAction,
+  withCrossTabLock,
+} from "@/lib/icpc-offline-client";
 import { computeWaitUrgency } from "@/lib/icpc-runner-utils";
 import {
   cancelPrintJobAction,
@@ -234,8 +241,70 @@ export function PrintQueueClient({
     });
   }
 
+  const loadQueueRef = useRef(loadQueue);
+  useEffect(() => {
+    loadQueueRef.current = loadQueue;
+  }, [loadQueue]);
+
+  useEffect(() => {
+    const scopeKey = `print:${contest.slug}`;
+    let cancelled = false;
+    const flush = async () => {
+      if (cancelled || readRunnerQueue(scopeKey).length === 0) return;
+      await withCrossTabLock(`runner:${scopeKey}`, 15_000, async () => {
+        const queued = readRunnerQueue(scopeKey);
+        if (queued.length === 0 || cancelled) return;
+        let synced = 0;
+        let failed = 0;
+        for (const act of queued) {
+          if (cancelled) break;
+          if (act.kind !== "print_done") {
+            removeRunnerAction(scopeKey, act.id);
+            continue;
+          }
+          try {
+            const res = await deliverPrintJobAction(contest.slug, act.targetId);
+            removeRunnerAction(scopeKey, act.id);
+            if (res.ok) synced += 1;
+            else failed += 1;
+          } catch {
+            break;
+          }
+        }
+        if (cancelled) return;
+        if (synced > 0) {
+          setFlash({
+            kind: "ok",
+            text: `Reconnected! Synced ${synced} queued print update${synced === 1 ? "" : "s"}${failed > 0 ? ` (${failed} already handled)` : ""}.`,
+          });
+          await loadQueueRef.current();
+        } else if (failed > 0) {
+          setFlash({
+            kind: "err",
+            text: `${failed} queued offline print update${failed === 1 ? "" : "s"} could not be applied (already handled or changed).`,
+          });
+          await loadQueueRef.current();
+        }
+      });
+    };
+    void flush();
+    const onOnline = () => {
+      void flush();
+    };
+    window.addEventListener("online", onOnline);
+    const timer = window.setInterval(() => {
+      if (typeof navigator === "undefined" || navigator.onLine) void flush();
+    }, 15_000);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+      window.clearInterval(timer);
+    };
+  }, [contest.slug]);
+
   function runJobAction(
     fn: () => Promise<{ ok: true; message: string } | { ok: false; error: string }>,
+    offlineMeta?: { kind: "print_done"; targetId: string },
   ) {
     startTransition(async () => {
       try {
@@ -247,6 +316,21 @@ export function PrintQueueClient({
           setFlash({ kind: "err", text: res.error });
         }
       } catch {
+        if (offlineMeta) {
+          const saved = enqueueRunnerAction(`print:${contest.slug}`, {
+            id: generateClientDedupKey(),
+            kind: offlineMeta.kind,
+            targetId: offlineMeta.targetId,
+            queuedAtMs: Date.now(),
+          });
+          if (saved.ok) {
+            setFlash({
+              kind: "ok",
+              text: "Offline — update queued locally and will sync when Wi-Fi returns.",
+            });
+            return;
+          }
+        }
         setFlash({ kind: "err", text: "Network error updating print job." });
       }
     });
@@ -526,7 +610,10 @@ export function PrintQueueClient({
                             type="button"
                             disabled={pending}
                             onClick={() =>
-                              runJobAction(() => deliverPrintJobAction(contest.slug, job.id))
+                              runJobAction(
+                                () => deliverPrintJobAction(contest.slug, job.id),
+                                { kind: "print_done", targetId: job.id },
+                              )
                             }
                             className="btn btn-primary min-h-11 text-xs"
                           >

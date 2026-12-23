@@ -1560,9 +1560,11 @@ export async function completeJudgeJob(
           letter: icpcProblems.letter,
           judgingMode: icpcProblems.judgingMode,
           activeRevisionId: icpcProblems.activeRevisionId,
+          activeRevision: icpcProblemRevisions.revision,
           judgeSpecHash: icpcProblems.judgeSpecHash,
         })
         .from(icpcProblems)
+        .leftJoin(icpcProblemRevisions, eq(icpcProblems.activeRevisionId, icpcProblemRevisions.id))
         .where(eq(icpcProblems.id, job.problemId!))
         .limit(1)
         .then((r) => r[0] ?? null),
@@ -1655,6 +1657,8 @@ export async function completeJudgeJob(
         judgementId,
         submissionId: subRow.id,
         problemId: job.problemId,
+        problemRevisionId: probRow.activeRevisionId ?? null,
+        problemRevision: probRow.activeRevision ?? 0,
         workerId: worker.id,
         attemptEpoch: input.attemptEpoch,
         isReferenceVerified: worker.pool === "reference",

@@ -1,0 +1,33 @@
+# Caddyfile for Slim LAN Arena (`ARENA_PROFILE=lan-contest`)
+# Supports either:
+# - Local campus HTTPS with internal CA (`tls internal`, works 100% offline with zero internet)
+# - Or public DNS-01 Let's Encrypt cert for `lan.arena.psutacm.com` (replace `tls internal` with your DNS plugin).
+
+{$LAN_DOMAIN:arena-lan.local} {
+	tls internal
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Keep SSE streams unbuffered for instant submission verdicts & judge live updates.
+	@sse {
+		path /api/icpc/*/stream /api/icpc/*/judge/stream /api/ide/contest/events
+	}
+	handle @sse {
+		reverse_proxy arena-lan:3000 {
+			flush_interval -1
+			transport http {
+				read_timeout 0
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy arena-lan:3000
+	}
+}

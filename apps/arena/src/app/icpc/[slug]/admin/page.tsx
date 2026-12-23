@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getContestNativeEngineSummary } from "@/lib/icpc-native-judge";
+import { listClusterTopology } from "@/lib/icpc-cluster-sync";
 import { listContestTestcasePreviews, loadShadowVerdictDiffSummary } from "@/lib/icpc-testcase-preview";
 import { listContestWorkers } from "@/lib/icpc-worker-scheduler";
 import { and, count, desc, eq, inArray, ne } from "drizzle-orm";
@@ -30,7 +31,7 @@ import {
 } from "@/lib/icpc-runner-invite";
 import { parseStudioAnchor, parseStudioTab, type StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
-import { getContestLockdown } from "@/lib/contest-lockdown";
+import { getContestLockdown, getContestProtectionMode } from "@/lib/contest-lockdown";
 import { getPolicySnapshot, policyForUser } from "@/lib/policy";
 import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { vapidPublicKey } from "@/lib/web-push";
@@ -116,6 +117,8 @@ export default async function IcpcAdminStudioPage({
     workerFleet,
     testcasePreviews,
     shadowDiff,
+    clusterTopology,
+    contestProtectionMode,
     codeArchiveStats,
   ] =
     await Promise.all([
@@ -185,6 +188,8 @@ export default async function IcpcAdminStudioPage({
             parityStatus: "idle" as const,
             mismatches: [],
           }),
+      listClusterTopology(contest.id, { includeGlobal: canGlobalManage }).catch(() => null),
+      getContestProtectionMode().catch(() => false),
       loadContestCodeArchiveStats(contest.id).catch(() => ({
         teamsWithFiles: 0,
         totalWorkspaceFiles: 0,
@@ -258,6 +263,8 @@ export default async function IcpcAdminStudioPage({
       workerFleet={workerFleet}
       testcasePreviews={testcasePreviews}
       shadowDiff={shadowDiff}
+      clusterTopology={clusterTopology}
+      initialProtectionMode={contestProtectionMode}
       auditLog={auditLog.map(({ id, actorName, action, targetType, targetId, summary, createdAt }) => ({
         id,
         actorName,

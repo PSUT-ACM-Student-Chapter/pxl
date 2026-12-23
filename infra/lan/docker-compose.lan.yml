@@ -1,0 +1,90 @@
+# Slim & Secure LAN Arena Deployment (`ARENA_PROFILE=lan-contest`)
+# Runs ONLY Postgres 16 + Arena (contest-essential routes only) + Caddy TLS.
+# Zero Tailscale, zero Discord/Codeforces sync, zero DOMjudge required.
+#
+# Usage:
+#   ./infra/lan/start-lan.sh --primary https://arena.psutacm.com --contest <slug> --token <pxl_node_...>
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pxl_lan}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.lan}
+      POSTGRES_DB: ${POSTGRES_DB:-pxl_lan}
+    volumes:
+      - lan_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pxl_lan} -d ${POSTGRES_DB:-pxl_lan}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  arena-lan:
+    build:
+      context: ../../apps/arena
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1536m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      ARENA_PROFILE: lan-contest
+      LAN_CONTEST_SLUG: ${LAN_CONTEST_SLUG:-}
+      PXL_NODE_ID: ${PXL_NODE_ID:-lan-arena-1}
+      PXL_PRIMARY_URL: ${PXL_PRIMARY_URL:-}
+      PXL_NODE_TOKEN: ${PXL_NODE_TOKEN:-}
+      DATABASE_URL: postgres://${POSTGRES_USER:-pxl_lan}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pxl_lan}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env.lan}
+      PXL_CAS_DIR: /app/data/cas
+      ICPC_STORAGE_DIR: /app/.icpc-data
+      IDE_NATIVE_WORKER_POOL: "1"
+    volumes:
+      # Mount onto directories already owned by uid 1001 (`nextjs`) in apps/arena/Dockerfile.
+      - lan_cas:/app/data
+      - lan_icpc:/app/.icpc-data
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    depends_on:
+      arena-lan:
+        condition: service_healthy
+    environment:
+      LAN_DOMAIN: ${LAN_DOMAIN:-arena-lan.local}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.lan:/etc/caddy/Caddyfile:ro
+      - lan_caddy_data:/data
+      - lan_caddy_config:/config
+
+volumes:
+  lan_pgdata:
+  lan_cas:
+  lan_icpc:
+  lan_caddy_data:
+  lan_caddy_config:

@@ -392,7 +392,7 @@ async function loadRawScoreboardInputs(
 export async function computeCachedContestScoreboard(
   contest: ContestControlSlice,
   effective: EffectiveContestState,
-  opts: { publicOnly: boolean; actorTeamId: string | null; scope?: IcpcStandingsScope },
+  opts: { publicOnly: boolean; actorTeamId: string | null; scope?: IcpcStandingsScope; ttlMs?: number },
 ): Promise<{
   problems: Array<{ id: string; letter: string; title: string; balloonColor: string }>;
   rows: ComputedScoreboardRow[];
@@ -401,8 +401,9 @@ export async function computeCachedContestScoreboard(
   domjudgeConnected: boolean;
 }> {
   const freezeCutoffMs = effective.isEffectivelyFrozen ? effective.effectiveFreezeCutoffMs : null;
+  const ttlMs = opts.ttlMs ?? SCOREBOARD_CACHE_TTL_MS;
   const cacheKey = `${contest.id}:g${getIcpcCacheGen()}:${opts.publicOnly ? "pub" : "staff"}:${freezeCutoffMs ?? "none"}:${effective.endsAtMs}`;
-  const base = await scoreboardCache.getOrLoad(cacheKey, SCOREBOARD_CACHE_TTL_MS, async () => {
+  const base = await scoreboardCache.getOrLoad(cacheKey, ttlMs, async () => {
     const inputs = await loadRawScoreboardInputs(contest);
     const hasUnofficialTeams = inputs.teams.some(
       (t) => (!opts.publicOnly || !t.isDisqualified) && isUnofficialCategory(t.category),
