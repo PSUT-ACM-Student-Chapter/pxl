@@ -7,6 +7,16 @@ import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { TeamCodeArchivePanel } from "./_components/TeamCodeArchivePanel";
 import { PublicSolutionsPanel } from "./_components/PublicSolutionsPanel";
 import { groupTeamClarifications } from "@/lib/icpc-clarifications";
+import {
+  enqueueSubmissionOutbox,
+  generateClientDedupKey,
+  outboxStorageKey,
+  readSubmissionOutbox,
+  removeSubmissionOutboxItem,
+  subscribeSharedSse,
+  withCrossTabLock,
+  type OfflineQueuedSubmission,
+} from "@/lib/icpc-offline-client";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestantAccess } from "@/lib/icpc-roles";
 import {
   DEFAULT_STANDINGS_POLICY,
@@ -1299,14 +1309,196 @@ export function ContestHubClient({
     if (subFileInputRef.current) subFileInputRef.current.value = "";
   }
 
+  const [queuedOutbox, setQueuedOutbox] = useState<OfflineQueuedSubmission[]>([]);
+
+  // Auto-flush offline-queued submissions when connectivity returns (guarded by cross-tab lock),
+  // and keep queuedOutbox synced across tabs via storage events.
+  useEffect(() => {
+    let cancelled = false;
+    const syncLocalOutbox = () => {
+      if (!cancelled) setQueuedOutbox(readSubmissionOutbox(slug));
+    };
+    const initTimer = window.setTimeout(syncLocalOutbox, 0);
+
+    const flushOutbox = async () => {
+      if (cancelled || !canSubmit || readSubmissionOutbox(slug).length === 0) return;
+      await withCrossTabLock(`outbox:${slug}`, 20_000, async () => {
+        const queued = readSubmissionOutbox(slug);
+        if (queued.length === 0 || cancelled) return;
+        for (const item of queued) {
+          if (cancelled) break;
+          try {
+            const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/submit`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                problemId: item.problemId,
+                language: item.language,
+                code: item.code,
+                ...(item.filename ? { filename: item.filename } : {}),
+                ...(item.allowDuplicate ? { allowDuplicate: true } : {}),
+                clientDedupKey: item.clientDedupKey,
+              }),
+            });
+            // Server cooldown or gateway/5xx outage: stop flushing and retry later.
+            if (res.status === 429 || res.status >= 500) {
+              break;
+            }
+            const data = (await res.json().catch(() => ({ ok: false, error: `Server returned ${res.status}.` }))) as {
+              ok?: boolean;
+              error?: string;
+              submission?: { id: string; problemLetter: string };
+            };
+            if (data.ok) {
+              const remaining = removeSubmissionOutboxItem(slug, item.clientDedupKey);
+              if (cancelled) break;
+              setQueuedOutbox(remaining);
+              setLastSubmittedByProb((prev) => ({
+                ...prev,
+                [item.problemId]: { code: item.code, lang: item.language },
+              }));
+              if (knownVerdictsRef.current && data.submission?.id) {
+                knownVerdictsRef.current.set(data.submission.id, "PENDING");
+              }
+              hasPendingRef.current = true;
+              setSubBanner({
+                ok: true,
+                tone: "pending",
+                submissionId: data.submission?.id,
+                problemLetter: data.submission?.problemLetter ?? item.problemLetter,
+                language: item.language.toUpperCase(),
+                text: `Reconnected! Submitted queued Problem ${item.problemLetter} (${item.language.toUpperCase()}) — judging…`,
+              });
+              kickStatePollRef.current?.(800, true);
+            } else if (res.status >= 400 && res.status < 500) {
+              const remaining = removeSubmissionOutboxItem(slug, item.clientDedupKey);
+              if (cancelled) break;
+              setQueuedOutbox(remaining);
+              setSubBanner({
+                ok: false,
+                tone: "error",
+                text: `Queued Problem ${item.problemLetter} rejected: ${data.error ?? `HTTP ${res.status}`}`,
+              });
+            }
+          } catch {
+            // Still offline — keep remaining items in outbox for the next reconnect.
+            break;
+          }
+        }
+      });
+    };
+
+    void flushOutbox();
+    const onOnline = () => {
+      void flushOutbox();
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === outboxStorageKey(slug)) syncLocalOutbox();
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("storage", onStorage);
+    const retryTimer = window.setInterval(() => {
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        void flushOutbox();
+      }
+    }, 15_000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initTimer);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("storage", onStorage);
+      window.clearInterval(retryTimer);
+    };
+  }, [slug, canSubmit]);
+
+  useEffect(() => {
+    if (!canSubmit) return;
+    return subscribeSharedSse<{
+      type?: string;
+      submissionId?: string;
+      problemLetter?: string;
+      verdict?: string;
+    }>({
+      channelName: `pxl:icpc:sse:${slug}`,
+      url: `/api/icpc/${encodeURIComponent(slug)}/stream`,
+      eventNames: ["submission_verdict", "clarification", "contest_update"],
+      onEvent: (eventName) => {
+        if (
+          eventName === "submission_verdict" ||
+          eventName === "clarification" ||
+          eventName === "contest_update"
+        ) {
+          kickStatePollRef.current?.(150, true);
+        }
+      },
+    });
+  }, [slug, canSubmit]);
+
+  function handleRestoreQueued(item: OfflineQueuedSubmission) {
+    setSubProbId(item.problemId);
+    setSubLang(item.language);
+    setSubCode(item.code);
+    setSubFileName(item.filename ?? null);
+    setQueuedOutbox(removeSubmissionOutboxItem(slug, item.clientDedupKey));
+    setSubBanner({
+      ok: true,
+      tone: "pending",
+      text: `Restored queued Problem ${item.problemLetter} back into the editor.`,
+    });
+  }
+
+  function handleCancelQueued(item: OfflineQueuedSubmission) {
+    setQueuedOutbox(removeSubmissionOutboxItem(slug, item.clientDedupKey));
+    setSubBanner({
+      ok: true,
+      tone: "pending",
+      text: `Canceled queued offline submission for Problem ${item.problemLetter}.`,
+    });
+  }
+
   async function handleOpenIdeSubmit(opts?: { allowDuplicate?: boolean }) {
     if (!effectiveSubProbId || !subCode.trim() || submitting) return;
     const submittedCode = subCode;
     const submittedLang = subLang;
     const submittedProbId = effectiveSubProbId;
+    const probLetterFallback = problems.find((p) => p.id === submittedProbId)?.letter ?? "?";
+    const clientDedupKey = generateClientDedupKey();
     setSubmitting(true);
     setConfirmPreSubmitKey(null);
     setSubBanner(null);
+
+    const queueOffline = (reasonText: string) => {
+      const saved = enqueueSubmissionOutbox({
+        clientDedupKey,
+        slug,
+        problemId: submittedProbId,
+        problemLetter: probLetterFallback,
+        language: submittedLang,
+        code: submittedCode,
+        filename: subFileName ?? undefined,
+        allowDuplicate: opts?.allowDuplicate,
+        queuedAtMs: Date.now(),
+      });
+      if (saved.ok) {
+        setQueuedOutbox(saved.items);
+        clearSubmissionFile();
+        setSubBanner({
+          ok: true,
+          tone: "pending",
+          problemLetter: probLetterFallback,
+          language: submittedLang.toUpperCase(),
+          text: `${reasonText} Problem ${probLetterFallback} queued locally and will auto-submit on reconnect.`,
+        });
+      } else {
+        setSubBanner({
+          ok: false,
+          tone: "error",
+          text: `${reasonText} Could not save to browser storage — keep this tab open and click Submit again once connected.`,
+        });
+      }
+    };
+
     try {
       const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/submit`, {
         method: "POST",
@@ -1317,8 +1509,13 @@ export function ContestHubClient({
           code: submittedCode,
           ...(subFileName ? { filename: subFileName } : {}),
           ...(opts?.allowDuplicate ? { allowDuplicate: true } : {}),
+          clientDedupKey,
         }),
       });
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        queueOffline("Server switching over —");
+        return;
+      }
       const data = (await res.json().catch(() => ({ ok: false, error: "Invalid response." }))) as {
         ok: boolean;
         error?: string;
@@ -1330,8 +1527,7 @@ export function ContestHubClient({
           [submittedProbId]: { code: submittedCode, lang: submittedLang },
         }));
         clearSubmissionFile();
-        const probLetter =
-          data.submission?.problemLetter ?? problems.find((p) => p.id === submittedProbId)?.letter ?? "?";
+        const probLetter = data.submission?.problemLetter ?? probLetterFallback;
         if (knownVerdictsRef.current && data.submission?.id) {
           knownVerdictsRef.current.set(data.submission.id, "PENDING");
         }
@@ -1349,7 +1545,7 @@ export function ContestHubClient({
         setSubBanner({ ok: false, tone: "error", text: data.error ?? "Submission failed." });
       }
     } catch {
-      setSubBanner({ ok: false, tone: "error", text: "Network error — check your connection and try again." });
+      queueOffline("Offline —");
     } finally {
       setSubmitting(false);
     }
@@ -3233,9 +3429,60 @@ export function ContestHubClient({
               </div>
             )}
 
+            {/* Offline Queued Submissions Strip */}
+            {queuedOutbox.length > 0 && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="border-2 border-amber bg-amber/15 px-3.5 py-2.5 space-y-2 text-ink"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-mono text-xs font-bold text-title">
+                    QUEUED OFFLINE ({queuedOutbox.length}) — WILL AUTO-SUBMIT WHEN RECONNECTED
+                  </p>
+                  <span className="font-mono text-[11px] text-ink/75">
+                    Saved in this browser
+                  </span>
+                </div>
+                <ul className="space-y-1.5">
+                  {queuedOutbox.map((item) => (
+                    <li
+                      key={item.clientDedupKey}
+                      className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface/80 px-2.5 py-1.5 font-mono text-xs"
+                    >
+                      <span className="text-ink">
+                        <strong className="text-title">Problem {item.problemLetter}</strong> · {item.language}
+                        {item.filename ? ` · ${item.filename}` : ""}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreQueued(item)}
+                          aria-label={`Restore queued Problem ${item.problemLetter}`}
+                          className="inline-flex min-h-8 items-center border border-control/70 bg-panel px-2.5 py-1 font-mono text-[11px] font-bold text-acm-dark hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                        >
+                          Restore
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCancelQueued(item)}
+                          aria-label={`Cancel queued Problem ${item.problemLetter}`}
+                          className="inline-flex min-h-8 items-center border border-signal/70 bg-panel px-2.5 py-1 font-mono text-[11px] font-bold text-signal hover:bg-signal/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {/* Live Submit / Verdict Banner */}
             {subBanner && (
               <div
+                role={subBanner.tone === "error" ? "alert" : "status"}
+                aria-live={subBanner.tone === "error" ? "assertive" : "polite"}
                 className={`flex items-center justify-between gap-2 border-2 px-3 py-2 font-mono text-xs font-bold ${
                   subBanner.tone === "ac"
                     ? "border-acm bg-acm/15 text-acm-dark"

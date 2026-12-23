@@ -102,6 +102,19 @@ export async function GET(
 
   const scoreboardVary = "Origin, Authorization, Cookie, X-Projector-Key";
 
+  const protectionMode = !isStaff
+    ? await import("@/lib/contest-lockdown")
+        .then((m) => m.getContestProtectionMode())
+        .catch(() => false)
+    : false;
+
+  const applyProtectionCache = (resp: Response): Response => {
+    if (protectionMode) {
+      resp.headers.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+    }
+    return resp;
+  };
+
   if (!isStaff && !effective.statementsOpen) {
     const hashPayload = {
       ok: true,
@@ -111,10 +124,12 @@ export async function GET(
       problems: [],
       rows: [],
     };
-    return jsonWithEtag(
-      request,
-      { ...hashPayload, serverNowMs: effective.nowMs },
-      { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
+    return applyProtectionCache(
+      jsonWithEtag(
+        request,
+        { ...hashPayload, serverNowMs: effective.nowMs },
+        { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
+      ),
     );
   }
 
@@ -126,6 +141,7 @@ export async function GET(
       publicOnly,
       actorTeamId,
       scope: effectiveScope,
+      ttlMs: protectionMode ? 15_000 : undefined,
     });
     const hashPayload = {
       ok: true,
@@ -136,10 +152,12 @@ export async function GET(
       problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: board.rows,
     };
-    return jsonWithEtag(
-      request,
-      { ...hashPayload, serverNowMs: effective.nowMs },
-      { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
+    return applyProtectionCache(
+      jsonWithEtag(
+        request,
+        { ...hashPayload, serverNowMs: effective.nowMs },
+        { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
+      ),
     );
   } catch {
     return reply({

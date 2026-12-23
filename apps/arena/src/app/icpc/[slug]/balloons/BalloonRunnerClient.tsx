@@ -6,6 +6,13 @@ import { PushToggle } from "@/components/PushToggle";
 import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
 import type { EnrichedBalloon } from "@/lib/icpc-balloons";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
+import {
+  enqueueRunnerAction,
+  generateClientDedupKey,
+  readRunnerQueue,
+  removeRunnerAction,
+  withCrossTabLock,
+} from "@/lib/icpc-offline-client";
 import { formatDeskLabel } from "@/lib/icpc-ops-alerts";
 import {
   computeWaitUrgency,
@@ -565,7 +572,70 @@ export function BalloonRunnerClient({
     setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Done.") : (res.error ?? "Failed.") });
   }
 
-  function runBalloonAction(fn: () => Promise<{ ok: boolean; message?: string; error?: string }>, onOk?: () => void) {
+  useEffect(() => {
+    const scopeKey = `balloons:${contest.slug}`;
+    let cancelled = false;
+    const flush = async () => {
+      if (cancelled || readRunnerQueue(scopeKey).length === 0) return;
+      await withCrossTabLock(`runner:${scopeKey}`, 15_000, async () => {
+        const queued = readRunnerQueue(scopeKey);
+        if (queued.length === 0 || cancelled) return;
+        let synced = 0;
+        let failed = 0;
+        for (const act of queued) {
+          if (cancelled) break;
+          if (act.kind !== "balloon_claim" && act.kind !== "balloon_deliver") {
+            removeRunnerAction(scopeKey, act.id);
+            continue;
+          }
+          try {
+            const res =
+              act.kind === "balloon_claim"
+                ? await claimBalloonAction(contest.slug, act.targetId)
+                : await deliverBalloonAction(contest.slug, act.targetId);
+            removeRunnerAction(scopeKey, act.id);
+            if (res.ok) synced += 1;
+            else failed += 1;
+          } catch {
+            break;
+          }
+        }
+        if (cancelled) return;
+        if (synced > 0) {
+          setFlash({
+            ok: true,
+            text: `Reconnected! Synced ${synced} queued balloon update${synced === 1 ? "" : "s"}${failed > 0 ? ` (${failed} already handled)` : ""}.`,
+          });
+          await fetchLive();
+        } else if (failed > 0) {
+          setFlash({
+            ok: false,
+            text: `${failed} queued offline balloon update${failed === 1 ? "" : "s"} could not be applied (already handled or changed).`,
+          });
+          await fetchLive();
+        }
+      });
+    };
+    void flush();
+    const onOnline = () => {
+      void flush();
+    };
+    window.addEventListener("online", onOnline);
+    const timer = window.setInterval(() => {
+      if (typeof navigator === "undefined" || navigator.onLine) void flush();
+    }, 15_000);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+      window.clearInterval(timer);
+    };
+  }, [contest.slug, fetchLive]);
+
+  function runBalloonAction(
+    fn: () => Promise<{ ok: boolean; message?: string; error?: string }>,
+    onOk?: () => void,
+    offlineMeta?: { kind: "balloon_claim" | "balloon_deliver"; targetId: string },
+  ) {
     start(async () => {
       try {
         const res = await fn();
@@ -573,6 +643,22 @@ export function BalloonRunnerClient({
         if (res.ok) onOk?.();
         await fetchLive();
       } catch (err) {
+        if (offlineMeta) {
+          const saved = enqueueRunnerAction(`balloons:${contest.slug}`, {
+            id: generateClientDedupKey(),
+            kind: offlineMeta.kind,
+            targetId: offlineMeta.targetId,
+            queuedAtMs: Date.now(),
+          });
+          if (saved.ok) {
+            if (offlineMeta.kind === "balloon_deliver") onOk?.();
+            notify({
+              ok: true,
+              message: "Offline — action saved locally and will sync automatically when Wi-Fi returns.",
+            });
+            return;
+          }
+        }
         notify({ ok: false, error: err instanceof Error ? err.message : "Network error — please retry." });
       }
     });
@@ -828,7 +914,13 @@ export function BalloonRunnerClient({
                   <button
                     type="button"
                     disabled={pending}
-                    onClick={() => runBalloonAction(() => deliverBalloonAction(contest.slug, b.id))}
+                    onClick={() =>
+                      runBalloonAction(
+                        () => deliverBalloonAction(contest.slug, b.id),
+                        undefined,
+                        { kind: "balloon_deliver", targetId: b.id },
+                      )
+                    }
                     className="inline-flex min-h-11 items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
                   >
                     ✓ CONFIRM DELIVERY
@@ -1352,6 +1444,7 @@ export function BalloonRunnerClient({
                       runBalloonAction(
                         () => claimBalloonAction(contest.slug, b.id),
                         () => setTab("mine"),
+                        { kind: "balloon_claim", targetId: b.id },
                       )
                     }
                     className="btn btn-primary min-h-12 w-full py-3 text-base"
@@ -1414,6 +1507,7 @@ export function BalloonRunnerClient({
                                 runBalloonAction(
                                   () => deliverBalloonAction(contest.slug, b.id),
                                   () => setConfirmDeliverId(null),
+                                  { kind: "balloon_deliver", targetId: b.id },
                                 )
                               }
                               className="min-h-11 border-2 border-line bg-emerald-700 px-3 py-2 font-bold text-white hover:brightness-110 disabled:opacity-50"

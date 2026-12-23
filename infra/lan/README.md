@@ -1,0 +1,23 @@
+# PXL Slim & Secure LAN Arena (`ARENA_PROFILE=lan-contest`)
+
+Run a self-contained, zero-internet-required Arena node on any campus machine so a contest continues seamlessly even if campus internet drops or the Cloud VPS goes offline.
+
+## What Makes LAN Mode Slim & Secure?
+- **Strict route allowlist (`ARENA_PROFILE=lan-contest`):** Next.js `proxy.ts` immediately returns `404` for all non-contest pages and APIs (`/duels`, `/wrapped`, `/shop`, `/training`, `/forms`, `/api/discord/*`, `/api/cron/*`, etc.).
+- **Optional single-contest lock (`LAN_CONTEST_SLUG`):** Locks the LAN box strictly to one contest slug.
+- **No Tailscale, no Raft, no inbound firewall holes:** Syncs with Cloud Primary purely over outbound HTTPS using a scoped `lan_contest` node token minted in **Admin Studio → Cluster Topology & LAN Sync**. `PXL_PRIMARY_URL` and `PXL_NODE_TOKEN` authenticate against `/api/cluster/{snapshot,watermarks,merkle,events}` (exposed on both Cloud and LAN nodes for bidirectional or primary-to-replica event sync).
+- **Works 100% offline:** Team QR codes (`/c/<shortCode>`), team username/password login, IDE Cockpit, live judging via local `pxl-worker` binaries, Judge Console, Scoreboard, and Balloon/Print runners all operate locally with zero external OAuth or internet dependency.
+
+## Quick Start (5 Minutes Before Contest)
+1. In Cloud Admin Studio → **Cluster Topology & LAN Sync**, click **Mint Node Token** (`Role: LAN Contest Node`).
+2. On your campus LAN machine:
+   ```bash
+   chmod +x infra/lan/start-lan.sh
+   ./infra/lan/start-lan.sh \
+     --primary https://arena.psutacm.com \
+     --contest <your-contest-slug> \
+     --token pxl_node_<your-token> \
+     --domain arena-lan.local
+   ```
+3. Point lab PC `pxl-worker` nodes at `--arena https://arena-lan.local` (or run dual-target workers against both Cloud and LAN).
+4. Optional HA: deploy a second LAN box with `keepalived.conf.sample` for automatic 2-second Virtual IP failover.

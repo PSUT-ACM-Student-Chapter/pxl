@@ -1,0 +1,40 @@
+# Optional Keepalived VRRP config for active-standby LAN Arena VIP failover (2 campus machines).
+# Copy to /etc/keepalived/keepalived.conf on both LAN boxes:
+# - Box 1 (Primary): state MASTER, priority 110
+# - Box 2 (Standby): state BACKUP, priority 100
+# Point campus DNS (`arena-lan.psutacm.com`) at the Virtual IP (e.g., 10.10.20.50).
+# If Box 1 loses power or Arena fails /api/health, Box 2 claims the VIP in ~2 seconds!
+
+global_defs {
+    enable_script_security
+    script_user nobody
+}
+
+vrrp_script chk_pxl_arena {
+    script "/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:3000/api/health"
+    interval 2
+    fall 2
+    rise 2
+}
+
+vrrp_instance PXL_LAN_ARENA {
+    state MASTER
+    interface eth0
+    virtual_router_id 51
+    priority 110
+    advert_int 1
+
+    authentication {
+        auth_type PASS
+        # VRRP PASS auth uses up to 8 ASCII characters — change before deploying!
+        auth_pass PXL_LAN1
+    }
+
+    virtual_ipaddress {
+        10.10.20.50/24
+    }
+
+    track_script {
+        chk_pxl_arena
+    }
+}

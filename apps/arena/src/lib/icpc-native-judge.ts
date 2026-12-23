@@ -175,7 +175,7 @@ export class ClientDedupConflictError extends Error {
 export function localClusterNodeId(): string {
   const configured = process.env.PXL_NODE_ID?.trim();
   if (configured) return configured;
-  return process.env.ARENA_PROFILE === "lan-contest" ? "lan-arena-1" : "cloud-primary";
+  return process.env.ARENA_PROFILE?.trim().toLowerCase() === "lan-contest" ? "lan-arena-1" : "cloud-primary";
 }
 
 export function nextLocalHlc(): string {
@@ -569,6 +569,7 @@ export type ReusableMemoJudgement = {
   compileOutput: string | null;
   runsJson: typeof icpcJudgements.$inferSelect.runsJson;
   problemRevisionId: string | null;
+  problemRevision: number;
   isReferenceVerified: boolean;
 };
 
@@ -595,10 +596,12 @@ export async function findReusableMemoJudgement(params: {
       compileOutput: icpcJudgements.compileOutput,
       runsJson: icpcJudgements.runsJson,
       problemRevisionId: icpcJudgements.problemRevisionId,
+      problemRevision: icpcProblemRevisions.revision,
       isReferenceVerified: icpcJudgements.isReferenceVerified,
     })
     .from(icpcJudgements)
     .innerJoin(icpcSubmissions, eq(icpcJudgements.submissionId, icpcSubmissions.id))
+    .leftJoin(icpcProblemRevisions, eq(icpcJudgements.problemRevisionId, icpcProblemRevisions.id))
     .where(
       and(
         eq(icpcSubmissions.contestId, params.contestId),
@@ -621,7 +624,10 @@ export async function findReusableMemoJudgement(params: {
   ) {
     return null;
   }
-  return cached;
+  return {
+    ...cached,
+    problemRevision: cached.problemRevision ?? 0,
+  };
 }
 
 /**
@@ -857,6 +863,8 @@ export async function submitNativeSolution(params: {
           judgementId: memoJudgementId,
           submissionId: row.id,
           problemId: params.problemId,
+          problemRevisionId: memoized.problemRevisionId ?? null,
+          problemRevision: memoized.problemRevision,
           workerId: "memo-cache",
           attemptEpoch: 0,
           isReferenceVerified: memoized.isReferenceVerified,
@@ -1566,6 +1574,8 @@ export async function createNativeClarification(params: {
         fromTeamId: params.fromTeamId,
         toTeamId: params.toTeamId ?? null,
         parentId: params.parentId ?? null,
+        body: params.body,
+        answered: params.authorRole === "judge",
         isBroadcast,
         authorRole: params.authorRole,
         contestTime,

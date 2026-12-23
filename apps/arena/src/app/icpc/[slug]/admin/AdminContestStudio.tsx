@@ -19,9 +19,11 @@ import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
+import { ClusterTopologyPanel } from "./ClusterTopologyPanel";
 import { NativeEnginePanel, type NativeEngineSummaryData } from "./NativeEnginePanel";
 import { NativeOpsPanel } from "./NativeOpsPanel";
 import { WorkersPanel } from "./WorkersPanel";
+import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
 import type { ShadowVerdictDiffSummary } from "@/lib/icpc-native-ops";
 import type { TestcasePreviewSummary } from "@/lib/icpc-testcase-preview";
 import type { WorkerFleetSummary } from "@/lib/icpc-worker-scheduler";
@@ -286,6 +288,8 @@ export function AdminContestStudio({
   workerFleet = null,
   testcasePreviews = [],
   shadowDiff = null,
+  clusterTopology = null,
+  initialProtectionMode = false,
   auditLog = [],
   canGlobalManage,
   canOpenDomjudge = false,
@@ -333,6 +337,8 @@ export function AdminContestStudio({
   workerFleet?: WorkerFleetSummary | null;
   testcasePreviews?: TestcasePreviewSummary[];
   shadowDiff?: ShadowVerdictDiffSummary | null;
+  clusterTopology?: ClusterTopologySummary | null;
+  initialProtectionMode?: boolean;
   auditLog?: Array<{
     id: string;
     actorName: string;
@@ -3244,6 +3250,25 @@ export function AdminContestStudio({
                 initialReadiness={null}
                 onNotify={notify}
               />
+            )}
+
+            {clusterTopology ? (
+              <ClusterTopologyPanel
+                slug={contest.slug}
+                origin={baseUrl}
+                topology={clusterTopology}
+                serverNowMs={effectiveNowMs}
+                canManageGlobal={canGlobalManage}
+                initialProtectionMode={initialProtectionMode}
+                onNotify={notify}
+              />
+            ) : (
+              <div
+                role="alert"
+                className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-signal"
+              >
+                Could not load Cluster Topology &amp; LAN Sync telemetry. Refresh the page to retry.
+              </div>
             )}
 
             {/* Row 2: Live Announcements + Private Hall Projector */}

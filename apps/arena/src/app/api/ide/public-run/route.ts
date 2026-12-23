@@ -119,9 +119,6 @@ export async function POST(request: Request) {
     });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
-  const parsed = body.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return reply({ ok: false, error: "That code or input is too big, or something's missing." }, 400);
-
   // The visitor: their network address mixed with the day and the app secret, one way.
   // Prefer headers set by Cloudflare/Traefik (x-forwarded-for is appended to on the right).
   const ip = (
@@ -158,6 +155,39 @@ export async function POST(request: Request) {
       activeTeamId = activeTeam.teamId;
     }
   }
+
+  // Enforce Slim LAN Profile & Contest Protection Mode BEFORE parsing the request body so
+  // unauthenticated or invalid-bearer traffic is shed with near-zero CPU/RAM overhead.
+  if (!authenticatedContestant) {
+    const [{ getContestProtectionMode }, { isLanContestProfile }] = await Promise.all([
+      import("@/lib/contest-lockdown"),
+      import("@/lib/lan-profile"),
+    ]);
+    if (isLanContestProfile()) {
+      return reply(
+        {
+          ok: false,
+          error: "Public IDE runs are disabled on this LAN Contest Arena. Sign in as a contest team to run code.",
+        },
+        403,
+      );
+    }
+    if (await getContestProtectionMode().catch(() => false)) {
+      return reply(
+        {
+          ok: false,
+          error:
+            "Contest Protection Mode is active while a live ICPC contest is running. Public IDE execution is temporarily paused.",
+          retryAfterSec: 60,
+        },
+        503,
+        { "Retry-After": "60" },
+      );
+    }
+  }
+
+  const parsed = body.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return reply({ ok: false, error: "That code or input is too big, or something's missing." }, 400);
 
   // Enforce per-team 1-in-flight / 2s cooldown / 3x-TLE backoff only on authenticated contest teams,
   // never on unauthenticated shared-NAT IP buckets (which already use tighter Contest Priority hourly caps).

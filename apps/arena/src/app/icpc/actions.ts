@@ -3440,3 +3440,139 @@ export async function runIcpcReadinessDrillAction(
     return { ok: false, error: err instanceof Error ? err.message : "Could not run readiness check." };
   }
 }
+
+export async function mintIcpcClusterNodeAction(
+  slug: string,
+  input: { name: string; role: "lan_contest" | "cloud_replica"; globalScope?: boolean },
+): Promise<
+  ActionResult<{
+    nodeId: string;
+    name: string;
+    role: "lan_contest" | "cloud_replica";
+    rawToken: string;
+  }>
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  const canGlobal = await hasIcpcPermission(user, "icpc.manage");
+  if (input?.globalScope && !canGlobal) {
+    return { ok: false, error: "Global cluster scope requires global icpc.manage permission." };
+  }
+  const role = input?.role === "cloud_replica" ? "cloud_replica" : "lan_contest";
+  const name = typeof input?.name === "string" ? input.name.trim() : "";
+  if (!name) return { ok: false, error: "Node name is required." };
+
+  try {
+    const { mintClusterPeerToken } = await import("@/lib/icpc-cluster-sync");
+    const minted = await mintClusterPeerToken({
+      name,
+      role,
+      scopedContestId: input?.globalScope && canGlobal ? null : contest.id,
+      createdBy: user.id,
+    });
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name ?? user.email ?? "Admin",
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: minted.nodeId,
+      summary: `Minted ${role} cluster node token for "${minted.name}" (${minted.nodeId}).`,
+      details: { nodeId: minted.nodeId, role, globalScope: Boolean(input?.globalScope && canGlobal) },
+    }).catch(() => {});
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return {
+      ok: true,
+      message: `Minted one-time join token for ${minted.name}.`,
+      data: minted,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not mint cluster node token." };
+  }
+}
+
+export async function revokeIcpcClusterNodeAction(
+  slug: string,
+  nodeId: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  const cleanNodeId = typeof nodeId === "string" ? nodeId.trim() : "";
+  if (!cleanNodeId || cleanNodeId.length > 64) {
+    return { ok: false, error: "Invalid node ID." };
+  }
+  const canGlobal = await hasIcpcPermission(user, "icpc.manage");
+
+  try {
+    const { revokeClusterPeerNode } = await import("@/lib/icpc-cluster-sync");
+    const res = await revokeClusterPeerNode({
+      nodeId: cleanNodeId,
+      contestId: contest.id,
+      allowGlobal: canGlobal,
+    });
+    if (!res.ok) return { ok: false, error: res.error ?? "Could not revoke cluster node." };
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name ?? user.email ?? "Admin",
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: cleanNodeId,
+      summary: `Revoked cluster peer node "${cleanNodeId}".`,
+      details: { nodeId: cleanNodeId },
+    }).catch(() => {});
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return { ok: true, message: `Revoked cluster node ${cleanNodeId}.` };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not revoke cluster node." };
+  }
+}
+
+export async function toggleContestProtectionModeAction(
+  slug: string,
+  enabled: boolean,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return {
+      ok: false,
+      error: "Contest Protection Mode affects the entire site and requires global icpc.manage permission.",
+    };
+  }
+
+  try {
+    const { setContestProtectionMode } = await import("@/lib/contest-lockdown");
+    await setContestProtectionMode(Boolean(enabled));
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name ?? user.email ?? "Admin",
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: enabled
+        ? "Enabled Contest Protection Mode (shedding public IDE traffic & extending spectator caches)."
+        : "Disabled Contest Protection Mode.",
+      details: { protectionMode: Boolean(enabled) },
+    }).catch(() => {});
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return {
+      ok: true,
+      message: enabled
+        ? "Contest Protection Mode enabled — public IDE paused and spectator scoreboard cached 15s."
+        : "Contest Protection Mode disabled — normal public traffic restored.",
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not update Contest Protection Mode." };
+  }
+}
