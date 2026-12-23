@@ -381,6 +381,8 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
 
 export async function setFormStatusAction(formData: FormData) {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return;
   const id = uuid.parse(formData.get("id"));
   const status = z.enum(FORM_STATUSES).parse(formData.get("status"));
   const [updated] = await db
@@ -418,6 +420,8 @@ export async function setFormStatusAction(formData: FormData) {
 /** Manually trigger Arena Team creation/sync from a closed form's responses (idempotent). */
 export async function syncFormArenaTeamsAction(formId: string): Promise<FormArenaTeamsSyncResult> {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return { ok: false, error: fg.error };
   const idParsed = uuid.safeParse(formId);
   if (!idParsed.success) return { ok: false, error: "Invalid form." };
 
@@ -438,6 +442,8 @@ export async function syncFormArenaTeamsAction(formId: string): Promise<FormAren
 
 export async function duplicateFormAction(formData: FormData) {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return;
   const id = uuid.parse(formData.get("id"));
   const [orig] = await db.select().from(forms).where(and(eq(forms.id, id), isNull(forms.deletedAt)));
   if (!orig) return;
@@ -469,6 +475,8 @@ export async function duplicateFormAction(formData: FormData) {
 /** Soft-delete a form by moving it to Trash (restorable for 1 year). */
 export async function deleteFormAction(formData: FormData) {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return;
   const id = uuid.parse(formData.get("id"));
   const now = new Date();
   const [trashed] = await db
@@ -494,6 +502,8 @@ export async function deleteFormAction(formData: FormData) {
 /** Restore a trashed form back to active forms with its original link and responses. */
 export async function restoreFormAction(formData: FormData) {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return;
   const id = uuid.parse(formData.get("id"));
   const [restored] = await db
     .update(forms)
@@ -513,6 +523,8 @@ export async function restoreFormAction(formData: FormData) {
 /** Permanently delete a single trashed form and all of its responses. */
 export async function permanentlyDeleteFormAction(formData: FormData) {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return;
   const id = uuid.parse(formData.get("id"));
   const [removed] = await db
     .delete(forms)
@@ -531,6 +543,8 @@ export async function permanentlyDeleteFormAction(formData: FormData) {
 /** Permanently delete all forms currently in Trash. */
 export async function emptyFormTrashAction() {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return;
   const removed = await db
     .delete(forms)
     .where(isNotNull(forms.deletedAt))
@@ -1861,6 +1875,8 @@ export async function saveFormTemplateAction(
 
 export async function saveExistingFormAsTemplateAction(formData: FormData) {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return;
   const id = uuid.parse(formData.get("id"));
   const [form] = await db.select().from(forms).where(and(eq(forms.id, id), isNull(forms.deletedAt)));
   if (!form) return;
@@ -1886,6 +1902,8 @@ export async function saveExistingFormAsTemplateAction(formData: FormData) {
 
 export async function deleteFormTemplateAction(formData: FormData) {
   const actor = await requireFormManager();
+  const fg = await guardFeatureWrite("forms");
+  if (!fg.ok) return;
   const id = uuid.parse(formData.get("id"));
   const [removed] = await db
     .delete(formTemplates)

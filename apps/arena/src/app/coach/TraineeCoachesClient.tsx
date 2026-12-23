@@ -28,7 +28,7 @@ const pill = (active: boolean) =>
 /**
  * Searchable, sortable directory of coaches with open slots for students in the pool.
  */
-export function TraineeCoachesClient({ coaches }: { coaches: OpenCoachItem[] }) {
+export function TraineeCoachesClient({ coaches, writable = true }: { coaches: OpenCoachItem[]; writable?: boolean }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("starred");
   const [query, setQuery] = useState("");
@@ -115,18 +115,24 @@ export function TraineeCoachesClient({ coaches }: { coaches: OpenCoachItem[] }) 
                       </div>
                       <p className="text-xs text-ink/65">{c.name}</p>
                     </div>
-                    <form action={starAction}>
-                      <input type="hidden" name="coach" value={c.id} />
-                      <input type="hidden" name="on" value={c.starred ? "0" : "1"} />
-                      <button
-                        className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] cursor-pointer ${
-                          c.starred ? "bg-amber text-console" : "bg-panel text-ink hover:bg-sky/50"
-                        }`}
-                        aria-pressed={c.starred}
-                      >
-                        {c.starred ? "★ STARRED" : "☆ STAR"}
-                      </button>
-                    </form>
+                    {writable ? (
+                      <form action={starAction}>
+                        <input type="hidden" name="coach" value={c.id} />
+                        <input type="hidden" name="on" value={c.starred ? "0" : "1"} />
+                        <button
+                          className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] cursor-pointer ${
+                            c.starred ? "bg-amber text-console" : "bg-panel text-ink hover:bg-sky/50"
+                          }`}
+                          aria-pressed={c.starred}
+                        >
+                          {c.starred ? "★ STARRED" : "☆ STAR"}
+                        </button>
+                      </form>
+                    ) : c.starred ? (
+                      <span className="border-2 border-line bg-amber px-2.5 py-1 font-pixel text-[8px] text-console">
+                        ★ STARRED
+                      </span>
+                    ) : null}
                   </div>
 
                   <Meter label="Open capacity" value={c.trainees} max={c.capacity} color="bg-acm">
