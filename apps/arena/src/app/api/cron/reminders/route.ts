@@ -3,6 +3,7 @@ import { checkRoundReminders } from "@/lib/discord";
 import { syncClosedFormsArenaTeams } from "@/lib/form-auto-teams-server";
 import { isIcpcContestPriorityActive } from "@/lib/icpc";
 import { syncDueIcpcContests } from "@/lib/ide-contest";
+import { getArenaRuntimeProfile } from "@/lib/lan-profile";
 import { policyForUser } from "@/lib/policy";
 import { todoReminders } from "@/lib/todo";
 import { processDueTournamentSlots } from "@/lib/tournaments";
@@ -17,6 +18,14 @@ export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   const auth = request.headers.get("authorization") ?? "";
   if (!secret || !safeEqual(auth, `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
+
+  // Dedicated Judge Portal (isolated or colocated) & LAN profiles tick ICPC contest lifecycle only.
+  const profile = getArenaRuntimeProfile();
+  const isPortalReq = request.headers.get("x-pxl-portal") === "judge";
+  if (profile !== "full" || isPortalReq) {
+    await syncDueIcpcContests().catch((e) => console.error("[cron] icpc lifecycle failed", e));
+    return Response.json({ ok: true, mode: isPortalReq ? "judge-portal" : profile });
+  }
 
   // Contest Priority Mode: keep ICPC lifecycle ticking while deferring non-contest DB queries.
   if (await isIcpcContestPriorityActive().catch(() => false)) {

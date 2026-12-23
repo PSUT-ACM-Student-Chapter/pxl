@@ -1,18 +1,21 @@
 // Per-tab Arena target selection so developers can use the live IDE against
-// dev-arena.psutacm.com without a UI toggle or mixing prod/dev workspaces.
+// dev-arena.psutacm.com and contestants can target judge.psutacm.com cleanly
+// without mixing prod/dev/judge workspaces.
 
 import { ARENA_TOKEN_KEY, arenaOriginFromRunUrl } from "./contest-mode";
 
 export const DEV_ARENA_ORIGIN = "https://dev-arena.psutacm.com";
+export const JUDGE_ARENA_ORIGIN = "https://judge.psutacm.com";
 export const ARENA_TARGET_SESSION_KEY = "pxl-ide:arena-target";
 
-export type ArenaTarget = "default" | "dev";
+export type ArenaTarget = "default" | "dev" | "judge";
 
 export type ArenaEndpoints = {
   target: ArenaTarget;
   arenaOrigin: string;
   runUrl: string;
   isDevArena: boolean;
+  isJudgePortal: boolean;
 };
 
 export type WorkspaceStorageKeys = {
@@ -25,13 +28,14 @@ export type WorkspaceStorageKeys = {
   arenaToken: string;
 };
 
-/** Parse an explicit `arena=dev` or `arena=prod|default` flag from URL search or hash. */
+/** Parse an explicit `arena=dev`, `arena=judge`, or `arena=prod|default` flag from URL search or hash. */
 export function parseArenaTargetParam(search: string, hash: string): ArenaTarget | null {
   const fromRaw = (raw: string): ArenaTarget | null => {
     const clean = raw.replace(/^[?#]/, "");
     if (!clean) return null;
     const val = new URLSearchParams(clean).get("arena")?.trim().toLowerCase();
     if (val === "dev") return "dev";
+    if (val === "judge") return "judge";
     if (val === "prod" || val === "default") return "default";
     return null;
   };
@@ -42,7 +46,9 @@ export function parseArenaTargetParam(search: string, hash: string): ArenaTarget
 export function resolveInitialArenaTarget(search: string, hash: string, storedSessionValue: string | null): ArenaTarget {
   const explicit = parseArenaTargetParam(search, hash);
   if (explicit) return explicit;
-  return storedSessionValue === "dev" ? "dev" : "default";
+  if (storedSessionValue === "dev") return "dev";
+  if (storedSessionValue === "judge") return "judge";
+  return "default";
 }
 
 /** Resolve Arena origin + runner URL from a target and build-time default run URL. */
@@ -53,6 +59,16 @@ export function resolveArenaEndpoints(target: ArenaTarget, defaultRunUrl: string
       arenaOrigin: DEV_ARENA_ORIGIN,
       runUrl: `${DEV_ARENA_ORIGIN}/api/ide/public-run`,
       isDevArena: true,
+      isJudgePortal: false,
+    };
+  }
+  if (target === "judge") {
+    return {
+      target: "judge",
+      arenaOrigin: JUDGE_ARENA_ORIGIN,
+      runUrl: `${JUDGE_ARENA_ORIGIN}/api/ide/public-run`,
+      isDevArena: false,
+      isJudgePortal: true,
     };
   }
   const arenaOrigin = arenaOriginFromRunUrl(defaultRunUrl);
@@ -61,10 +77,11 @@ export function resolveArenaEndpoints(target: ArenaTarget, defaultRunUrl: string
     arenaOrigin,
     runUrl: defaultRunUrl,
     isDevArena: arenaOrigin === DEV_ARENA_ORIGIN,
+    isJudgePortal: arenaOrigin === JUDGE_ARENA_ORIGIN,
   };
 }
 
-/** Namespace local workspace + auth keys when targeting dev-arena so prod files never mix. */
+/** Namespace local workspace + auth keys when targeting dev-arena or judge portal so files never mix. */
 export function storageKeysForTarget(target: ArenaTarget): WorkspaceStorageKeys {
   if (target === "dev") {
     return {
@@ -75,6 +92,17 @@ export function storageKeysForTarget(target: ArenaTarget): WorkspaceStorageKeys 
       active: "pxl-ide:dev:active",
       templates: "pxl-ide:dev:templates",
       arenaToken: "pxl-ide:dev:arena-token",
+    };
+  }
+  if (target === "judge") {
+    return {
+      files: "pxl-ide:judge:files",
+      folders: "pxl-ide:judge:folders",
+      openTabs: "pxl-ide:judge:open-tabs",
+      trash: "pxl-ide:judge:trash",
+      active: "pxl-ide:judge:active",
+      templates: "pxl-ide:judge:templates",
+      arenaToken: "pxl-ide:judge:arena-token",
     };
   }
   return {
@@ -88,7 +116,7 @@ export function storageKeysForTarget(target: ArenaTarget): WorkspaceStorageKeys 
   };
 }
 
-/** Remove `arena` from a query string so copied URLs don't leak dev-arena mode. */
+/** Remove `arena` from a query string so copied URLs don't leak dev/judge target flags. */
 export function stripArenaSearchParam(search: string): string {
   const clean = search.replace(/^\?/, "");
   if (!clean) return "";
@@ -109,7 +137,7 @@ export function readSessionArenaTarget(): string | null {
 
 export function writeSessionArenaTarget(target: ArenaTarget): void {
   try {
-    if (target === "dev") sessionStorage.setItem(ARENA_TARGET_SESSION_KEY, "dev");
+    if (target === "dev" || target === "judge") sessionStorage.setItem(ARENA_TARGET_SESSION_KEY, target);
     else sessionStorage.removeItem(ARENA_TARGET_SESSION_KEY);
   } catch {}
 }

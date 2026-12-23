@@ -18,7 +18,13 @@ const subscribe = (onChange: () => void) => {
  * Until a member presses it the site follows their device; after that, their
  * choice is kept in a cookie so pages render in the right colors.
  */
-export function ThemeToggle({ initial, variant = "icon" }: { initial: Theme; variant?: "icon" | "menu" }) {
+export function ThemeToggle({
+  initial,
+  variant = "icon",
+}: {
+  initial: Theme;
+  variant?: "icon" | "menu" | "chip";
+}) {
   const [theme, setTheme] = useState<Theme>(initial);
   const deviceDark = useSyncExternalStore(subscribe, () => query().matches, () => false);
   const dark = theme === "dark" || (theme === "system" && deviceDark);
@@ -62,6 +68,22 @@ export function ThemeToggle({ initial, variant = "icon" }: { initial: Theme; var
         >
           {dark ? "ON" : "OFF"}
         </span>
+      </button>
+    );
+  }
+  if (variant === "chip") {
+    return (
+      <button
+        type="button"
+        onClick={toggle}
+        data-tour="theme"
+        aria-pressed={dark}
+        className="chip min-h-8 px-2.5 text-xs"
+        aria-label={label}
+        title={label}
+      >
+        <span aria-hidden>{dark ? "☀" : "☾"}</span>
+        <span className="sr-only sm:not-sr-only">{dark ? "Light" : "Dark"}</span>
       </button>
     );
   }

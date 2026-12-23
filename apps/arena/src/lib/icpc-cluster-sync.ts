@@ -177,7 +177,7 @@ export type ClusterTopologyPeer = {
 
 export type ClusterTopologySummary = {
   localNodeId: string;
-  runtimeProfile: "full" | "lan-contest";
+  runtimeProfile: "full" | "lan-contest" | "judge-portal";
   contestSnapshotHash: string | null;
   localMaxSeq: number;
   totalContestEvents: number;

@@ -1,5 +1,12 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { getLanContestSlug, isLanContestProfile, isPathAllowedInLanProfile } from "@/lib/lan-profile";
+import {
+  getLanContestSlug,
+  isJudgePortalRequest,
+  isLanContestProfile,
+  isPathAllowedInJudgePortal,
+  isPathAllowedInLanProfile,
+  resolveRequestHost,
+} from "@/lib/lan-profile";
 
 // Content-Security-Policy with a fresh nonce per page view: only scripts Next.js
 // itself renders (which carry the nonce) can run, so injected markup can't
@@ -24,9 +31,24 @@ export function proxy(request: NextRequest) {
     }
   }
 
+  // Dual-Mode Dedicated Judge Portal (`ARENA_PROFILE=judge-portal` OR `JUDGE_PORTAL_HOSTS=judge.psutacm.com`):
+  // Deny community routes with 404 and rewrite `/` cleanly to `/portal` while keeping the URL at `/`.
+  const hostHeader = resolveRequestHost(request.headers);
+  const judgePortal = isJudgePortalRequest(hostHeader);
+  if (judgePortal && !isPathAllowedInJudgePortal(pathname)) {
+    return new NextResponse("Not Found", { status: 404 });
+  }
+
+  // Always strip client-supplied `x-pxl-portal` before setting our authoritative value.
+  const baseHeaders = new Headers(request.headers);
+  baseHeaders.delete("x-pxl-portal");
+  if (judgePortal) {
+    baseHeaders.set("x-pxl-portal", "judge");
+  }
+
   // API and analytics ingest routes do not render HTML pages and skip per-request CSP nonces.
   if (pathname.startsWith("/api/") || pathname === "/api" || pathname.startsWith("/ingest/")) {
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers: baseHeaders } });
   }
 
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
@@ -47,11 +69,14 @@ export function proxy(request: NextRequest) {
     ...(dev ? [] : ["upgrade-insecure-requests"]),
   ].join("; ");
 
-  const requestHeaders = new Headers(request.headers);
-  requestHeaders.set("x-nonce", nonce);
-  requestHeaders.set("x-pathname", pathname);
-  requestHeaders.set("Content-Security-Policy", csp);
-  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  baseHeaders.set("x-nonce", nonce);
+  baseHeaders.set("x-pathname", pathname);
+  baseHeaders.set("Content-Security-Policy", csp);
+
+  const response =
+    judgePortal && pathname === "/"
+      ? NextResponse.rewrite(new URL("/portal", request.url), { request: { headers: baseHeaders } })
+      : NextResponse.next({ request: { headers: baseHeaders } });
   response.headers.set("Content-Security-Policy", csp);
   return response;
 }

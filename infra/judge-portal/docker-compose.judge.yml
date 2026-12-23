@@ -1,0 +1,95 @@
+# Dedicated Judge Portal Stack (`judge.psutacm.com`, `ARENA_PROFILE=judge-portal`)
+# Runs the exact same `apps/arena` Docker image in isolated Judge Portal mode with:
+#   - Dedicated Postgres 16 tuned for high-churn ICPC judging queues
+#   - Dedicated persistent NVMe volumes for CAS (`/app/data`), ICPC assets (`/app/.icpc-data`), and DB
+#   - Zero community routes or Codeforces/Discord background crons
+#
+# Quick start:
+#   cp .env.judge.example .env.judge   # fill in POSTGRES_PASSWORD, APP_SECRET, PXL_JUDGE_SSO_SECRET
+#   docker compose -f infra/judge-portal/docker-compose.judge.yml --env-file .env.judge up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1536m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=384MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - max_connections=100
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.05
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pxl_judge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.judge}
+      POSTGRES_DB: ${POSTGRES_DB:-pxl_judge}
+    volumes:
+      - judge_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pxl_judge} -d ${POSTGRES_DB:-pxl_judge}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  judge-portal:
+    build:
+      context: ../../apps/arena
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://arena.psutacm.com}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1536m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=1024"
+      PORT: "3000"
+      ARENA_PROFILE: judge-portal
+      ARENA_URL: ${NEXT_PUBLIC_APP_URL:-https://arena.psutacm.com}
+      JUDGE_URL: ${NEXT_PUBLIC_JUDGE_URL:-https://judge.psutacm.com}
+      IDE_URL: ${NEXT_PUBLIC_IDE_URL:-https://ide.psutacm.com}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://arena.psutacm.com}
+      NEXT_PUBLIC_JUDGE_URL: ${NEXT_PUBLIC_JUDGE_URL:-https://judge.psutacm.com}
+      NEXT_PUBLIC_IDE_URL: ${NEXT_PUBLIC_IDE_URL:-https://ide.psutacm.com}
+      DATABASE_URL: postgres://${POSTGRES_USER:-pxl_judge}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pxl_judge}
+      # Use an alphanumeric URL-safe POSTGRES_PASSWORD (e.g. `openssl rand -hex 24`) to avoid URI encoding issues.
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-20}
+      APP_SECRET: ${APP_SECRET:?Set APP_SECRET (32+ random chars) in .env.judge}
+      PXL_JUDGE_SSO_SECRET: ${PXL_JUDGE_SSO_SECRET:?Set dedicated PXL_JUDGE_SSO_SECRET (matching arena.psutacm.com) in .env.judge}
+      CRON_SECRET: ${CRON_SECRET:-}
+      PXL_NODE_ID: ${PXL_NODE_ID:-judge-prod-1}
+      PXL_NODE_TOKEN: ${PXL_NODE_TOKEN:-}
+      PXL_CAS_DIR: /app/data/cas
+      ICPC_STORAGE_DIR: /app/.icpc-data
+      IDE_NATIVE_WORKER_POOL: "1"
+    volumes:
+      # Named volumes inherit uid=1001 (`nextjs`) ownership pre-created in apps/arena/Dockerfile.
+      # For host bind mounts on NVMe SSDs, run `chown -R 1001:1001 <dir>` and mount with `noatime`.
+      - judge_cas:/app/data
+      - judge_icpc:/app/.icpc-data
+    ports:
+      - "127.0.0.1:3005:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  judge_pgdata:
+  judge_cas:
+  judge_icpc:

@@ -18,6 +18,7 @@ import { archiveExpiredContestSessions } from "@/lib/ide-contest";
 import { autoSyncActiveWrapped } from "@/lib/wrapped";
 import { isIcpcContestPriorityActive } from "@/lib/icpc";
 import { syncJudgeAccessBestEffort } from "@/lib/judge-access";
+import { getArenaRuntimeProfile } from "@/lib/lan-profile";
 
 export const maxDuration = 120;
 
@@ -27,6 +28,12 @@ export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   const auth = request.headers.get("authorization") ?? "";
   if (!secret || !safeEqual(auth, `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
+
+  // Dedicated Judge Portal & LAN profiles skip community syncs completely.
+  const profile = getArenaRuntimeProfile();
+  if (profile !== "full") {
+    return Response.json({ ok: true, skipped: profile });
+  }
 
   // Contest Priority Mode: defer heavy background syncs while an ICPC contest is live.
   if (await isIcpcContestPriorityActive().catch(() => false)) {
