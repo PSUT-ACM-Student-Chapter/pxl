@@ -5,27 +5,30 @@ Rules every committee member (and every Claude session) follows, for every app. 
 
 ## Where things are
 - `apps/arena` (arena.psutacm.com), `apps/reviews` (reviews.psutacm.com), `apps/site` (psutacm.com),
-  `apps/ide` (ide.psutacm.com). Each is its own Next.js project: run `npm` commands **inside its folder**.
-- CI and deploys: `.github/workflows/<app>.yml` (plus `arena-prod`, `arena-sync`).
+  `apps/ide` (ide.psutacm.com), plus `apps/worker` (zero-Docker Go `pxl-worker` judging & IDE runner binary).
+  Each web app is its own Next.js project: run `npm` commands **inside its folder**; run `go test ./...` inside `apps/worker`.
+- CI and deploys: `.github/workflows/<app>.yml` (plus `arena-prod`, `arena-sync`, `worker.yml`).
 
 ## Architecture
-Four separate Next.js 16 / React 19 apps self-hosted on Coolify. They share no database, logins or packages; the only link between
-them is HTTP: the IDE runs code on the Arena's `/api/ide/public-run`, and the site reads the Arena's contest
-calendar (`/api/contests.ics`).
+Four separate Next.js 16 / React 19 apps self-hosted on Coolify, plus a horizontally scalable Go `pxl-worker` fleet.
+The web apps share no database, logins or packages; the only link between them is HTTP: the IDE runs code on the Arena's
+`/api/ide/public-run`, and the site reads the Arena's contest calendar (`/api/contests.ics`).
 
-- **Arena** (~27k lines, the big one): Postgres via Drizzle (`src/db/schema.ts`, migrations in `drizzle/`).
+- **Arena** (~35k+ lines, the big one): Postgres via Drizzle (`src/db/schema.ts`, migrations in `drizzle/`).
   - `src/lib/` holds the logic, one module per job (its README lists them):
     - `sync.ts`: Codeforces data in.
     - `kv.ts`: the `kv` table for settings, caches, "posted once" markers and locks.
     - `scoring.ts`: pure rules and Amman time.
     - `filters.ts`: who is public, which problems count.
     - `discord*.ts`: the PXL bot.
-    - `ide.ts`, `ide-runner.ts`: the code runner behind `ide.psutacm.com`'s `/api/ide/public-run`.
+    - `ide.ts`, `ide-runner.ts`: code execution behind `ide.psutacm.com`'s `/api/ide/public-run` (routes to native `pxl-worker` fleet by default; optional Piston fallback via `IDE_RUNNER_URL` or `IDE_NATIVE_WORKER_POOL=0`).
+    - `icpc-native-*.ts`, `icpc-worker-scheduler.ts`, `icpc-cluster-sync*.ts`, `cas*.ts`, `lan-profile.ts`: PXL Native Judging Platform (default engine for new ICPC contests), content-addressable storage (CAS) + 4-level Merkle DAG, live Manual↔Auto switching, Shadow Testcase Impact Preview, Slim LAN profile (`ARENA_PROFILE=lan-contest`), and multi-node HLC/Merkle cluster sync. DOMjudge and PC² remain isolated optional backups.
     - `boards.ts`, `badges.ts`, `duels.ts`, `minidiv.ts`, `training.ts`, `shop.ts`: the rest.
   - Pages live in `src/app/`; shared UI in `src/components/`. That includes `Tabs`, `Window` and `Flash`/`FormResult`,
     plus `format.ts` for the Amman date formatters.
   - Background work: Coolify Scheduled Tasks on `arena-prod` call `/api/cron/sync` (every 30 min, plus daily at 01:00 UTC
     with `?daily=1`) and `/api/cron/reminders` (every 5 min for 1-hour round reminders and tournament slots).
+- **Worker (`apps/worker`)**: single-binary Go 1.24 judging & IDE runner using `ioi/isolate`, local CAS cache, PCH/compile caching, and outbound HTTPS claim/heartbeat/result loops (zero Docker, zero Tailscale required).
 - **Reviews**: Postgres via Drizzle. Anonymous lecture reviews, a trainer portal, an admin dashboard, and comment
   moderation (`src/lib/moderation*.ts`).
 - **Site**: static. Content is data in `src/data/`.

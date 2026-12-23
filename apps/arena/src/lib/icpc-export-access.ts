@@ -1,13 +1,15 @@
 import "server-only";
 import { asc, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcSubmissionReviews, icpcTeams, type icpcContests } from "@/db";
+import { db, icpcProblems, icpcSubmissionReviews, icpcSubmissions, icpcTeams, type icpcContests } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { isNativeBackedContest } from "@/lib/icpc-native-judge";
 import {
   computeContestScoreboard,
+  isAutoPendingVerdict,
   resolveProblemJudgingMode,
   summarizeContestJudgingModes,
 } from "@/lib/icpc-rules";
@@ -115,6 +117,7 @@ export async function loadIcpcExportBundle(
   contest: ContestRow,
   filters: ExportFilterOptions,
 ): Promise<{ ok: true; data: StructuredExportInput } | { ok: false; error: string }> {
+  const nativeBacked = isNativeBackedContest(contest.judgeBackend);
   const [effective, problems, rawTeams] = await Promise.all([
     getEffectiveContestState(contest),
     db
@@ -145,7 +148,7 @@ export async function loadIcpcExportBundle(
   const filteredRawTeams = filterExportTeams(rawTeams, filters);
   const filteredTeams: ExportTeamInput[] = filteredRawTeams.map((t) => ({
     id: t.id,
-    teamKey: t.domjudgeTeamId ?? t.id,
+    teamKey: nativeBacked ? t.id : (t.domjudgeTeamId ?? t.id),
     name: t.name,
     affiliation: t.affiliation,
     category: t.category,
@@ -153,7 +156,9 @@ export async function loadIcpcExportBundle(
     penaltyAdjustmentMin: t.penaltyAdjustmentMin,
   }));
 
+  const teamById = new Map(filteredTeams.map((t) => [t.id, t]));
   const teamByKey = new Map(filteredTeams.map((t) => [t.teamKey, t]));
+  const problemLetterById = new Map(problems.map((p) => [p.id, p.letter]));
   const problemLetterByDjId = new Map(
     problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p.letter]),
   );
@@ -171,106 +176,193 @@ export async function loadIcpcExportBundle(
   let submissions: GhostSubmissionInput[] = [];
   let standings: ExportStandingRow[] = [];
 
-  const dj = getDomjudgeClient();
-  if (dj && contest.domjudgeContestId) {
-    try {
-      // Honor Arena's per-problem judging mode (`auto_manual` uses published judge reviews; `auto` uses DOMjudge judgements)
-      const modeSummary = summarizeContestJudgingModes(contest.judgingMode, problems);
-      const needManual = modeSummary.hasManual || contest.judgingMode === "auto_manual";
-      const needAuto = modeSummary.hasAuto || contest.judgingMode === "auto";
-      const manualVerdicts = new Map<string, string>();
-      const autoVerdicts = new Map<string, string>();
-      const [djSubs] = await Promise.all([
-        dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
-        needManual
-          ? db
-              .select({
-                domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
-                verdict: icpcSubmissionReviews.verdict,
-              })
-              .from(icpcSubmissionReviews)
-              .where(eq(icpcSubmissionReviews.contestId, contest.id))
-              .then((rows) => {
-                for (const r of rows) manualVerdicts.set(r.domjudgeSubmissionId, r.verdict);
-              })
-          : Promise.resolve(),
-        needAuto
-          ? dj.listJudgementsCached(contest.domjudgeContestId, 10_000).then((djJudgements) => {
-              const latest = latestJudgementsBySubmission(djJudgements);
-              for (const [subId, j] of latest) autoVerdicts.set(subId, j.verdict);
-            })
-          : Promise.resolve(),
-      ]);
+  if (nativeBacked) {
+    const rawSubs = await db
+      .select({
+        id: icpcSubmissions.id,
+        teamId: icpcSubmissions.teamId,
+        problemId: icpcSubmissions.problemId,
+        submittedAt: icpcSubmissions.submittedAt,
+        effectiveVerdict: icpcSubmissions.effectiveVerdict,
+      })
+      .from(icpcSubmissions)
+      .where(eq(icpcSubmissions.contestId, contest.id))
+      .orderBy(asc(icpcSubmissions.submittedAt));
 
-      const verdicts = new Map<string, string>();
-      for (const sub of djSubs) {
-        const mode = problemModeByDjId.get(sub.problem_id) ?? contest.judgingMode;
-        const v = mode === "auto_manual" ? manualVerdicts.get(sub.id) : autoVerdicts.get(sub.id);
-        if (v) verdicts.set(sub.id, v);
+    const verdicts = new Map<string, string>();
+    const inWindowBoardSubs: Array<{
+      id: string;
+      teamDjId: string;
+      problemDjId: string;
+      timeIso: string;
+    }> = [];
+
+    for (const sub of rawSubs) {
+      if (!sub.teamId) continue;
+      const letter = problemLetterById.get(sub.problemId);
+      const team = teamById.get(sub.teamId);
+      if (!letter || !team) continue;
+      const subTimeMs = sub.submittedAt.getTime();
+      if (!Number.isFinite(subTimeMs) || subTimeMs < effective.startsAtMs || subTimeMs >= effective.endsAtMs) {
+        continue;
       }
+      const normVerdict = sub.effectiveVerdict?.trim().toUpperCase() ?? "";
+      const isPending = !normVerdict || isAutoPendingVerdict(normVerdict) || normVerdict === "AWAITING_REVIEW";
+      const finalVerdict = isPending ? null : normVerdict;
+      if (finalVerdict) verdicts.set(sub.id, finalVerdict);
 
-      submissions = djSubs
-        .map((sub) => {
-          const letter = problemLetterByDjId.get(sub.problem_id);
-          const timeSec = parseContestTimeSec(sub.contest_time);
-          if (!letter || timeSec === null || !teamByKey.has(sub.team_id)) return null;
-          // Restrict to Arena's authoritative [startsAtMs, endsAtMs] window (excluding pre-contest & headroom runs)
-          const subTimeMs = Date.parse(sub.time);
-          if (!Number.isFinite(subTimeMs) || subTimeMs < effective.startsAtMs || subTimeMs > effective.endsAtMs) {
-            return null;
-          }
-          const v = verdicts.get(sub.id) ?? null;
-          return {
-            id: sub.id,
-            teamKey: sub.team_id,
-            problemLetter: letter,
-            timeSec,
-            verdict: v && v !== "PENDING" ? v : null,
-          };
-        })
-        .filter((s): s is GhostSubmissionInput => s !== null);
-
-      const computedRows = computeContestScoreboard({
-        submissions: djSubs.map((s) => ({
-          id: s.id,
-          teamDjId: s.team_id,
-          problemDjId: s.problem_id,
-          timeIso: s.time,
-        })),
-        verdicts,
-        problems: problems.map((p) => ({
-          id: p.id,
-          letter: p.letter,
-          domjudgeProblemId: p.domjudgeProblemId,
-        })),
-        teams: filteredRawTeams,
-        contestStartsAtMs: effective.startsAtMs,
-        contestEndsAtMs: effective.endsAtMs,
-        freezeCutoffMs: null,
-        publicOnly: false,
-        actorTeamId: null,
+      const timeSec = Math.max(0, Math.floor((subTimeMs - effective.startsAtMs) / 1000));
+      submissions.push({
+        id: sub.id,
+        teamKey: team.teamKey,
+        problemLetter: letter,
+        timeSec,
+        verdict: finalVerdict,
       });
+      inWindowBoardSubs.push({
+        id: sub.id,
+        teamDjId: sub.teamId,
+        problemDjId: sub.problemId,
+        timeIso: sub.submittedAt.toISOString(),
+      });
+    }
 
-      const teamById = new Map(filteredTeams.map((t) => [t.id, t]));
-      standings = computedRows
-        .map((r): ExportStandingRow | null => {
-          const team = teamById.get(r.teamId);
-          if (!team) return null;
-          return {
-            rank: r.isDisqualified ? 0 : r.rank,
-            teamKey: team.teamKey,
-            teamName: team.name,
-            affiliation: team.affiliation,
-            category: team.category,
-            isDisqualified: team.isDisqualified,
-            solved: r.solved,
-            penalty: r.penalty,
-          };
-        })
-        .filter((row): row is ExportStandingRow => row !== null);
-    } catch (err) {
-      console.error("[icpc/export] failed to fetch DOMjudge data:", (err as Error).message);
-      return { ok: false, error: "Could not load submissions & standings from DOMjudge." };
+    const computedRows = computeContestScoreboard({
+      submissions: inWindowBoardSubs,
+      verdicts,
+      problems: problems.map((p) => ({
+        id: p.id,
+        letter: p.letter,
+        domjudgeProblemId: p.id,
+      })),
+      teams: filteredRawTeams.map((t) => ({
+        ...t,
+        domjudgeTeamId: t.id,
+      })),
+      contestStartsAtMs: effective.startsAtMs,
+      contestEndsAtMs: effective.endsAtMs,
+      freezeCutoffMs: null,
+      publicOnly: false,
+      actorTeamId: null,
+    });
+
+    standings = computedRows
+      .map((r): ExportStandingRow | null => {
+        const team = teamById.get(r.teamId);
+        if (!team) return null;
+        return {
+          rank: r.isDisqualified ? 0 : r.rank,
+          teamKey: team.teamKey,
+          teamName: team.name,
+          affiliation: team.affiliation,
+          category: team.category,
+          isDisqualified: team.isDisqualified,
+          solved: r.solved,
+          penalty: r.penalty,
+        };
+      })
+      .filter((row): row is ExportStandingRow => row !== null);
+  } else {
+    const dj = getDomjudgeClient();
+    if (dj && contest.domjudgeContestId) {
+      try {
+        // Honor Arena's per-problem judging mode (`auto_manual` uses published judge reviews; `auto` uses DOMjudge judgements)
+        const modeSummary = summarizeContestJudgingModes(contest.judgingMode, problems);
+        const needManual = modeSummary.hasManual || contest.judgingMode === "auto_manual";
+        const needAuto = modeSummary.hasAuto || contest.judgingMode === "auto";
+        const manualVerdicts = new Map<string, string>();
+        const autoVerdicts = new Map<string, string>();
+        const [djSubs] = await Promise.all([
+          dj.listSubmissionsCached(contest.domjudgeContestId, 10_000),
+          needManual
+            ? db
+                .select({
+                  domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId,
+                  verdict: icpcSubmissionReviews.verdict,
+                })
+                .from(icpcSubmissionReviews)
+                .where(eq(icpcSubmissionReviews.contestId, contest.id))
+                .then((rows) => {
+                  for (const r of rows) manualVerdicts.set(r.domjudgeSubmissionId, r.verdict);
+                })
+            : Promise.resolve(),
+          needAuto
+            ? dj.listJudgementsCached(contest.domjudgeContestId, 10_000).then((djJudgements) => {
+                const latest = latestJudgementsBySubmission(djJudgements);
+                for (const [subId, j] of latest) autoVerdicts.set(subId, j.verdict);
+              })
+            : Promise.resolve(),
+        ]);
+
+        const verdicts = new Map<string, string>();
+        for (const sub of djSubs) {
+          const mode = problemModeByDjId.get(sub.problem_id) ?? contest.judgingMode;
+          const v = mode === "auto_manual" ? manualVerdicts.get(sub.id) : autoVerdicts.get(sub.id);
+          if (v) verdicts.set(sub.id, v);
+        }
+
+        submissions = djSubs
+          .map((sub) => {
+            const letter = problemLetterByDjId.get(sub.problem_id);
+            const timeSec = parseContestTimeSec(sub.contest_time);
+            if (!letter || timeSec === null || !teamByKey.has(sub.team_id)) return null;
+            // Restrict to Arena's authoritative [startsAtMs, endsAtMs] window (excluding pre-contest & headroom runs)
+            const subTimeMs = Date.parse(sub.time);
+            if (!Number.isFinite(subTimeMs) || subTimeMs < effective.startsAtMs || subTimeMs > effective.endsAtMs) {
+              return null;
+            }
+            const v = verdicts.get(sub.id) ?? null;
+            return {
+              id: sub.id,
+              teamKey: sub.team_id,
+              problemLetter: letter,
+              timeSec,
+              verdict: v && v !== "PENDING" ? v : null,
+            };
+          })
+          .filter((s): s is GhostSubmissionInput => s !== null);
+
+        const computedRows = computeContestScoreboard({
+          submissions: djSubs.map((s) => ({
+            id: s.id,
+            teamDjId: s.team_id,
+            problemDjId: s.problem_id,
+            timeIso: s.time,
+          })),
+          verdicts,
+          problems: problems.map((p) => ({
+            id: p.id,
+            letter: p.letter,
+            domjudgeProblemId: p.domjudgeProblemId,
+          })),
+          teams: filteredRawTeams,
+          contestStartsAtMs: effective.startsAtMs,
+          contestEndsAtMs: effective.endsAtMs,
+          freezeCutoffMs: null,
+          publicOnly: false,
+          actorTeamId: null,
+        });
+
+        standings = computedRows
+          .map((r): ExportStandingRow | null => {
+            const team = teamById.get(r.teamId);
+            if (!team) return null;
+            return {
+              rank: r.isDisqualified ? 0 : r.rank,
+              teamKey: team.teamKey,
+              teamName: team.name,
+              affiliation: team.affiliation,
+              category: team.category,
+              isDisqualified: team.isDisqualified,
+              solved: r.solved,
+              penalty: r.penalty,
+            };
+          })
+          .filter((row): row is ExportStandingRow => row !== null);
+      } catch (err) {
+        console.error("[icpc/export] failed to fetch DOMjudge data:", (err as Error).message);
+        return { ok: false, error: "Could not load submissions & standings from DOMjudge." };
+      }
     }
   }
 

@@ -24,11 +24,11 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Files live in the browser's localStorage; nothing about visitors or their code is stored on a server. Keep it that way.
 
 ## It depends on PXL Arena
-- Code runs on the Arena's `POST /api/ide/public-run` (sandbox, CORS to this site, only an anti-abuse cap of 400 runs an hour per network; usage shows in the Arena's /admin → IDE).
+- Code runs on the Arena's `POST /api/ide/public-run`, which routes to the native `pxl-worker` fleet by default (falling back to Piston if 0 workers are online or `IDE_NATIVE_WORKER_POOL=0` is set; usage & fleet status show in Arena's `/admin → IDE`).
   Changes to what's sent or returned change `apps/arena` too: do both in one PR.
 - `src/lib/ide.ts` is a copy of the Arena's `src/lib/ide.ts` (only the header comment differs): change both together.
-- Every run spends the club's shared sandbox allowance (the same one members' Arena IDE uses). That cap, and any
-  tighter run limits, live in `apps/arena`'s `public-run` route.
+- Contest Cockpit submissions (`src/lib/icpc-cockpit.ts`) send an idempotent `clientDedupKey` so offline retries never double-submit.
+- Every public run shares the club's anti-abuse caps (400 runs/hour per network, plus Contest Protection Mode load shedding during live ICPC contests), enforced in `apps/arena`'s `public-run` route.
 
 ## Commits, secrets, dependencies
 - Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`).

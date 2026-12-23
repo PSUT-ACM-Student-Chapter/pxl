@@ -56,7 +56,7 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
             <p className="font-term text-base uppercase tracking-wider text-ink/70">PXL ARENA / ICPC PLATFORM</p>
             <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">ICPC CONTESTS</h1>
             <p className="font-term text-lg text-acm-dark">
-              &gt; hosted ICPC-style team contests backed by DOMjudge, PXL IDE, and live balloon queues.
+              &gt; hosted ICPC team contests powered by PXL Native Judging, PXL IDE, live balloon queues, and optional DOMjudge / PC² backups.
             </p>
           </div>
           {canManage && tab === "contests" && (
@@ -106,7 +106,22 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
       </div>
 
       {tab === "domjudge" ? (
-        <DomjudgeTab canManagePolicy={canManagePolicy} err={err} />
+        <DomjudgeTab
+          canManagePolicy={canManagePolicy}
+          canManage={canManage}
+          contests={
+            canManage
+              ? allContests.map((c) => ({
+                  slug: c.slug,
+                  title: c.title,
+                  status: c.status,
+                  judgeBackend: c.judgeBackend,
+                  domjudgeContestId: c.domjudgeContestId,
+                }))
+              : []
+          }
+          err={err}
+        />
       ) : tab === "pc2" ? (
         <Pc2Tab
           canManage={canManage || canManagePolicy}
@@ -138,6 +153,7 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
                   </span>
                   <span className="font-mono text-xs text-ink/60">
                     /c/{c.shortCode} · {c.idePolicy === "strict_ide" ? "Strict IDE" : "Open IDE"}
+                    {canManage && ` · ${c.judgeBackend === "native" ? "Native" : c.judgeBackend === "shadow" ? "Shadow" : "DOMjudge"}`}
                   </span>
                 </div>
                 <h2 className="font-pixel text-base leading-snug text-title">{c.title}</h2>

@@ -41,9 +41,11 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 * `DATABASE_URL` — `postgres://arena_prod:<pass>@<postgres-host>:5432/arena_prod` (use `arena_dev` on `arena-dev`)
 * `DATABASE_POOL_MAX` — `25` on `arena-prod` (code default is `20`; keep `5` on `arena-dev`)
 * `NODE_OPTIONS` — `--max-old-space-size=2048` on `arena-prod` (recommended for 100+ concurrent ICPC users)
-* `IDE_RUNNER_URL` — `http://pxl-piston:2000`
+* `IDE_NATIVE_WORKER_POOL` — enabled by default (`!= 0`): routes `ide.psutacm.com` and Contest IDE runs to online native `pxl-worker` nodes first, falling back to `IDE_RUNNER_URL` (Piston) if 0 workers are online. Set to `0` to temporarily pin Piston during rollback/soak testing.
+* `IDE_RUNNER_URL` — *(optional fallback)* `http://pxl-piston:2000`
+* `ARENA_PROFILE` — omit on Cloud Primary (`full`); set `lan-contest` on campus LAN nodes (`infra/lan/`) to enforce the strict contest-only route allowlist (404 on non-contest pages/APIs). Optional `LAN_CONTEST_SLUG=<slug>` locks a LAN node to one contest.
 * `IDE_CONTEST_TEAM_RUNS_PER_HOUR` — optional per-team hourly IDE sample-run quota during live ICPC contests (default `90`)
-* `IDE_CONTEST_GLOBAL_RUNS_PER_HOUR` — optional global hourly IDE sample-run cap during live ICPC contests (default `3600`; set `2400` on a 4-core VPS with `piston` capped at `1.0` CPU)
+* `IDE_CONTEST_GLOBAL_RUNS_PER_HOUR` — optional global hourly IDE sample-run cap during live ICPC contests (default `3600`; set `2400` on a 4-core VPS if falling back to a `1.0`-CPU `piston` container)
 * `APP_SECRET` — keep separate secrets for `arena-prod` and `arena-dev` (32+ random characters)
 * `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev-arena.psutacm.com` on `arena-dev`)
 * `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com`
@@ -180,7 +182,9 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
 
 ---
 
-## 10. DOMjudge (ICPC Contest Judge) Setup on Coolify & VPS
+## 10. DOMjudge (Optional Emergency Backup Judge) Setup on Coolify & VPS
+
+> **Backup role:** New Arena contests default to the **PXL Native Judging Platform** (Section 11 below). Keep DOMjudge as an optional isolated backup alongside PC² — live Native contests never depend on DOMjudge being online.
 
 1. **Verify cgroup v2 & memory accounting on the VPS (one-time check):**
    ```bash
@@ -258,3 +262,45 @@ To surface the live status launchpad, `pc2v9.ini` editor, and `accounts.tsv` / C
 * `PC2_WTI_URL=https://pc2.psutacm.com`
 * `PC2_ADMIN_URL=https://pc2-admin.psutacm.com`
 * `PC2_FILES_URL=https://pc2-files.psutacm.com`
+
+---
+
+## 11. PXL Native Judging Platform (Primary Engine, Zero-Docker Workers & Slim LAN)
+
+New ICPC contests default to **`judge_backend = 'native'`**. Judging, testcases (CAS + 4-level Merkle DAG), live Manual↔Auto switching, Shadow Testcase Impact Preview, and `ide.psutacm.com` execution all run directly on PXL Arena + the Go `pxl-worker` fleet — with **zero Tailscale**, **zero Raft**, and **zero DOMjudge dependency** on the live judging path.
+
+### A. Adding Judging & IDE Capacity (`pxl-worker` — Zero Docker Required)
+Any Linux host, lab PC (Ubuntu/WSL2), or temporary cloud VM can join the worker fleet over outbound HTTPS with no inbound firewall ports:
+1. In Arena **Admin Studio → Judge Workers & Queue**, mint a worker token (choose pool: `official`, `reference` for CPU-calibrated tie-breaking, or `ide` for public IDE traffic). **Important:** workers serving public `ide.psutacm.com` traffic must be minted as **global (unscoped)** tokens by a global `icpc.manage` admin (contest-scoped workers only serve that contest).
+2. On the worker machine (from a repo checkout, or with a prebuilt `pxl-worker` binary in `PATH`), run [`infra/worker/install-linux.sh`](worker/install-linux.sh):
+   ```bash
+   sudo PXL_WORKER_TOKEN="pxl_wrk_<token>" ./infra/worker/install-linux.sh \
+     --arenas "https://arena.psutacm.com" \
+     --name "Lab-301-PC01" \
+     --pool "official" \
+     --slots 4
+   ```
+   * Full Linux, systemd, Docker, and Windows WSL2 instructions live in [`apps/worker/README.md`](../apps/worker/README.md).
+   * Workers calibrate CPU speed on boot, verify `ioi/isolate` sandboxing, and cache compiled binaries + CAS testcases locally. Stale/stuck workers are automatically reclaimed by the Hashed Timing Wheel lease manager without losing submissions.
+
+### B. Slim & Secure LAN Arena (`ARENA_PROFILE=lan-contest`)
+For hybrid or on-campus contests where campus internet might drop:
+1. In Cloud Admin Studio → **Cluster Topology & LAN Sync**, mint a scoped `lan_contest` node token.
+2. On a campus Linux machine, launch the Slim LAN Arena (`ARENA_PROFILE=lan-contest` blocks all non-contest routes with `404` before touching Postgres):
+   ```bash
+   ./infra/lan/start-lan.sh \
+     --primary https://arena.psutacm.com \
+     --contest <your-contest-slug> \
+     --token pxl_node_<token> \
+     --domain arena-lan.local
+   ```
+3. Full LAN deployment, optional `keepalived` Virtual IP HA failover, and outbound HTTPS cluster sync details live in [`infra/lan/README.md`](lan/README.md).
+
+### C. Contest Day Protection & IDE Cutover
+* **Contest Protection Mode:** Toggle in Admin Studio → **Cluster Topology & LAN Sync** before contest start to shed anonymous `ide.psutacm.com` traffic pre-body (`503` + `Retry-After`) and cache non-staff scoreboard reads for 15 seconds while keeping 100% of workers available for live teams.
+* **IDE Runner (`ide.psutacm.com`):** Routes to online global `pxl-worker` nodes by default, falling back automatically to `IDE_RUNNER_URL` (Piston) if 0 workers are online. To force Piston temporarily during a soak rollback, set `IDE_NATIVE_WORKER_POOL=0` on `arena-prod`. Monitor both pools in `/admin → IDE` and `/api/health/deps` (when retiring `IDE_RUNNER_URL` completely, alert on `nativeWorkers.ok === false` in `/api/health/deps`).
+
+### D. Emergency Backup Drills (DOMjudge / PC²)
+* **DOMjudge Backup (`/icpc?tab=domjudge`):** Keep DOMjudge optional/detached by default. To warm it for a high-stakes contest without putting it in the critical path, switch the contest to **Shadow Mode** in Admin Studio (async non-blocking mirror) or download portable JSON/XML/Ghost exports from `/icpc?tab=domjudge`.
+* **PC² Backup (`/icpc?tab=pc2`):** Download `accounts.tsv` and a full CDP `.zip` bundle in one click from `/icpc?tab=pc2`.
+

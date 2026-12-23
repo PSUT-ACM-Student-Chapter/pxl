@@ -2,12 +2,16 @@ import Link from "next/link";
 import { Window } from "@/components/Window";
 import { LIMITS } from "@/lib/ide";
 import { activeContestCount } from "@/lib/ide-contest";
-import { ideUsage, runnerStatus } from "@/lib/ide-runner";
+import { ideRunnerFleetStatus, ideUsage } from "@/lib/ide-runner";
 import { PrepareRunnerForm } from "../forms";
 
-/** The PXL IDE (ide.psutacm.com): the self-hosted code runner (Piston) and how much it's used. */
+/** The PXL IDE (ide.psutacm.com): primary native pxl-worker fleet, optional Piston fallback, and usage. */
 export async function Ide() {
-  const [status, usage, activeContests] = await Promise.all([runnerStatus(), ideUsage(), activeContestCount().catch(() => 0)]);
+  const [fleet, usage, activeContests] = await Promise.all([
+    ideRunnerFleetStatus(),
+    ideUsage(),
+    activeContestCount().catch(() => 0),
+  ]);
   const { today, last30, langs } = usage;
   return (
     <div className="space-y-6">
@@ -29,23 +33,135 @@ export async function Ide() {
         </div>
       </Window>
       <Window title="RUNNER">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <span
+            className={`border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${
+              fleet.activeBackend === "native_workers"
+                ? "bg-phosphor text-console"
+                : fleet.activeBackend === "piston_fallback"
+                  ? "bg-amber text-console"
+                  : "bg-signal text-white"
+            }`}
+          >
+            {fleet.activeBackend === "native_workers"
+              ? "ACTIVE: PXL NATIVE WORKERS"
+              : fleet.activeBackend === "piston_fallback"
+                ? "ACTIVE: PISTON FALLBACK"
+                : "NOT READY"}
+          </span>
+          <span className="font-mono text-xs text-ink/75">
+            {fleet.nativePoolEnabled
+              ? `${fleet.nativeWorkersOnline} native worker${fleet.nativeWorkersOnline === 1 ? "" : "s"} online`
+              : "Native worker pool disabled (IDE_NATIVE_WORKER_POOL=0)"}
+          </span>
+        </div>
+
         <p className="mb-3 text-sm">
           Code from{" "}
-          <a href="https://ide.psutacm.com" target="_blank" rel="noreferrer" className="underline">
+          <a
+            href="https://ide.psutacm.com"
+            target="_blank"
+            rel="noreferrer"
+            className="text-acm-dark underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+          >
             ide.psutacm.com
           </a>{" "}
-          runs in a self-hosted Piston sandbox (isolated container, no internet, per-run CPU/memory limits).
-          Prepare it once to install g++, Java and Python; press again if the compilers ever need reinstalling.
+          and Arena runs on your horizontally scalable{" "}
+          <strong>native <code className="font-mono text-xs">pxl-worker</code> fleet</strong> by default (CAS compile
+          cache + <code className="font-mono text-xs">ioi/isolate</code> sandbox + Token Bucket backpressure), falling
+          back automatically to Piston when zero workers are online or{" "}
+          <code className="font-mono text-xs">IDE_NATIVE_WORKER_POOL=0</code> is set.
         </p>
-        {status ? (
-          <p className="mb-3 font-term text-lg">
-            &gt; runner online
-            <span className="block whitespace-pre-line text-base text-ink/75">{status.versions}</span>
-          </p>
-        ) : (
-          <p className="mb-3 font-term text-xl text-signal">&gt; not set up yet: the IDE can&apos;t run code until you prepare it.</p>
-        )}
-        <PrepareRunnerForm ready={Boolean(status)} />
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="space-y-2 border-[3px] border-line bg-surface p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-pixel text-[9px] tracking-wider text-title">PRIMARY · NATIVE PXL WORKERS</span>
+              <span
+                className={`border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${
+                  !fleet.nativePoolEnabled
+                    ? "bg-panel text-ink/70"
+                    : fleet.nativeWorkersOnline > 0
+                      ? "bg-phosphor text-console"
+                      : fleet.activeBackend === "piston_fallback"
+                        ? "bg-amber text-console"
+                        : "bg-signal text-white"
+                }`}
+              >
+                {!fleet.nativePoolEnabled
+                  ? "DISABLED"
+                  : fleet.nativeWorkersOnline > 0
+                    ? `${fleet.nativeWorkersOnline} ONLINE`
+                    : "0 ONLINE"}
+              </span>
+            </div>
+            <p className="text-xs text-ink/80">
+              Any online <strong>global (unscoped)</strong> <code className="font-mono text-[11px]">pxl-worker</code> in
+              the <code className="font-mono text-[11px]">ide</code>,{" "}
+              <code className="font-mono text-[11px]">official</code>, or{" "}
+              <code className="font-mono text-[11px]">reference</code> pool handles public{" "}
+              <code className="font-mono text-[11px]">ide.psutacm.com</code> runs automatically.
+            </p>
+            <Link href="/icpc" className="chip inline-flex items-center font-mono text-xs font-bold text-acm-dark">
+              Manage worker tokens in ICPC Contests →
+            </Link>
+          </div>
+
+          <div className="space-y-2 border-[3px] border-line bg-surface p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-pixel text-[9px] tracking-wider text-title">OPTIONAL FALLBACK · PISTON</span>
+              <span
+                className={`border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${
+                  fleet.pistonState === "ready"
+                    ? "bg-phosphor text-console"
+                    : fleet.pistonState === "not_prepared"
+                      ? "bg-amber text-console"
+                      : fleet.pistonState === "unreachable"
+                        ? fleet.activeBackend === "native_workers"
+                          ? "bg-amber text-console"
+                          : "bg-signal text-white"
+                        : "bg-panel text-ink/70"
+                }`}
+              >
+                {fleet.pistonState === "ready"
+                  ? "READY"
+                  : fleet.pistonState === "not_prepared"
+                    ? "NOT PREPARED"
+                    : fleet.pistonState === "unreachable"
+                      ? fleet.activeBackend === "native_workers"
+                        ? "OFFLINE (NON-BLOCKING)"
+                        : "UNREACHABLE"
+                      : "UNCONFIGURED"}
+              </span>
+            </div>
+            {fleet.piston ? (
+              <p className="font-term text-base text-ink/85">
+                <span className="block whitespace-pre-line">{fleet.piston.versions}</span>
+              </p>
+            ) : fleet.pistonState === "unreachable" ? (
+              <p
+                className={`font-term text-base ${
+                  fleet.activeBackend === "native_workers" ? "text-ink/80" : "text-signal"
+                }`}
+              >
+                &gt; IDE_RUNNER_URL is unreachable (container stopped or offline
+                {fleet.activeBackend === "native_workers" ? " — native workers are serving traffic" : ""}).
+              </p>
+            ) : fleet.pistonState === "not_prepared" ? (
+              <p className="font-term text-base text-ink/85">
+                &gt; IDE_RUNNER_URL is reachable, but compilers are not prepared yet.
+              </p>
+            ) : (
+              <p className="text-xs text-ink/75">
+                Piston is optional when native workers are running. Set <code className="font-mono text-[11px]">IDE_RUNNER_URL</code>{" "}
+                only if you want a local Piston fallback container.
+              </p>
+            )}
+            {fleet.pistonConfigured && fleet.pistonState !== "unreachable" && (
+              <PrepareRunnerForm ready={Boolean(fleet.piston)} />
+            )}
+          </div>
+        </div>
       </Window>
       <Window title="USAGE">
         <ul className="grid grid-cols-2 gap-3 md:grid-cols-3">
