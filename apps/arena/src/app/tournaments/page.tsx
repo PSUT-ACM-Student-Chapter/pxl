@@ -12,7 +12,7 @@ import { Window } from "@/components/Window";
 import { weekdayTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
 import { getNotifyConfig, previewScopeReach } from "@/lib/notify";
-import { checkFeature } from "@/lib/policy";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import {
   canCreateTournament,
   getTournamentCreatorRoles,
@@ -116,11 +116,11 @@ export default async function TournamentsPage({
   const gate = await checkFeature("tournaments");
   if (!gate.visible) return <FeatureUnavailable title="Tournaments" decision={gate} />;
   const sp = await searchParams;
-  const me = await currentUser();
-  const isAdmin = Boolean(me?.isAdmin);
+  const [me, policy] = await Promise.all([currentUser(), currentPolicy()]);
+  const canManageAll = policy.can("tournaments.manage");
   const [canCreate, creatorRoles, all] = await Promise.all([
-    canCreateTournament(me),
-    isAdmin ? getTournamentCreatorRoles() : Promise.resolve([]),
+    canManageAll ? Promise.resolve(true) : canCreateTournament(me),
+    canManageAll ? getTournamentCreatorRoles() : Promise.resolve([]),
     listTournaments(),
   ]);
 
@@ -170,7 +170,7 @@ export default async function TournamentsPage({
             ) : (
               <div className="grid gap-4 md:grid-cols-2">
                 {active.map((t) => (
-                  <TournamentCard key={t.id} t={t} canManage={Boolean(me && (me.isAdmin || t.createdBy === me.id))} />
+                  <TournamentCard key={t.id} t={t} canManage={Boolean(me && (canManageAll || t.createdBy === me.id))} />
                 ))}
               </div>
             )}
@@ -180,13 +180,13 @@ export default async function TournamentsPage({
             <Window title="HALL_OF_FAME.LOG">
               <div className="grid gap-4 md:grid-cols-2">
                 {past.map((t) => (
-                  <TournamentCard key={t.id} t={t} canManage={Boolean(me && (me.isAdmin || t.createdBy === me.id))} />
+                  <TournamentCard key={t.id} t={t} canManage={Boolean(me && (canManageAll || t.createdBy === me.id))} />
                 ))}
               </div>
             </Window>
           )}
 
-          {isAdmin && (
+          {canManageAll && (
             <Window title="CREATOR_PERMISSIONS.CFG">
               <form action={saveCreatorRolesAction} className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">

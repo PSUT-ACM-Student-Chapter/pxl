@@ -7,7 +7,6 @@ import { currentUser, requireUser, type User } from "./auth";
 import { getGlobalTtlCache } from "./icpc-runtime-cache";
 import { bustTag, cached } from "./cache";
 import {
-  ADMIN_SECTION_CAPABILITY,
   ARENA_CAPABILITIES,
   ARENA_CAPABILITY_KEYS,
   ARENA_FEATURES,
@@ -15,6 +14,7 @@ import {
   DEFAULT_ARENA_ROLES,
   isArenaCapability,
   isArenaFeatureKey,
+  validateRoleChange,
   type ArenaCapability,
   type ArenaFeatureKey,
 } from "./policy-catalog";
@@ -175,13 +175,37 @@ export const currentPolicy = cache(async function currentPolicy(): Promise<Arena
   return policyForUser(user);
 });
 
-/** Check a capability for any userId (for callers that only hold `{ id, isAdmin }`). */
+/** Check a capability for any userId (honors roles, legacy booleans, bootstrap admins, and semester head). */
 export async function hasCapabilityByUserId(
-  user: { id: string; isAdmin?: boolean },
+  user: { id: string; isAdmin?: boolean; isDeveloper?: boolean; isCommittee?: boolean; email?: string },
   cap: ArenaCapability,
 ): Promise<boolean> {
   if (user.isAdmin) return true;
-  const [snapshot, facts] = await Promise.all([getPolicySnapshot(), userPolicyFacts(user.id)]);
+  const needDbFlags =
+    user.isAdmin === undefined ||
+    user.isDeveloper === undefined ||
+    user.isCommittee === undefined ||
+    user.email === undefined;
+  const [snapshot, facts, dbRow] = await Promise.all([
+    getPolicySnapshot(),
+    userPolicyFacts(user.id),
+    needDbFlags
+      ? db
+          .select({ isAdmin: users.isAdmin, isDeveloper: users.isDeveloper, isCommittee: users.isCommittee, email: users.email })
+          .from(users)
+          .where(eq(users.id, user.id))
+          .limit(1)
+          .then((r) => r[0] ?? null)
+      : Promise.resolve(null),
+  ]);
+  const isAdmin = Boolean(user.isAdmin || dbRow?.isAdmin);
+  if (isAdmin) return true;
+  const email = (user.email ?? dbRow?.email ?? "").trim().toLowerCase();
+  const isBootstrapSuper = Boolean(email && bootstrapAdminEmails().includes(email));
+  const roleSlugs = new Set(facts.roleSlugs);
+  if (user.isDeveloper ?? dbRow?.isDeveloper) roleSlugs.add("developer");
+  if (user.isCommittee ?? dbRow?.isCommittee) roleSlugs.add("committee");
+
   const extraCapabilities: Record<string, string> = {};
   if (facts.isCurrentHead) {
     extraCapabilities["training.manage_all"] = "semester_head";
@@ -193,11 +217,26 @@ export async function hasCapabilityByUserId(
   const policy = evaluatePolicy<ArenaCapability, ArenaFeatureKey>(snapshot, ARENA_FEATURES, {
     signedIn: true,
     id: user.id,
-    roles: facts.roleSlugs,
+    roles: [...roleSlugs],
     extraCapabilities,
+    isBootstrapSuper,
     featureOverrides: facts.featureOverrides,
   });
   return policy.can(cap);
+}
+
+/** Check whether a target user holds super-admin status via legacy flag, bootstrap email, or super role. */
+export async function isTargetUserSuper(targetUserId: string): Promise<boolean> {
+  const [snapshot, [target], assigned] = await Promise.all([
+    getPolicySnapshot(),
+    db.select({ isAdmin: users.isAdmin, email: users.email }).from(users).where(eq(users.id, targetUserId)).limit(1),
+    db.select({ slug: userRoles.roleSlug }).from(userRoles).where(eq(userRoles.userId, targetUserId)),
+  ]);
+  if (!target) return false;
+  if (target.isAdmin) return true;
+  if (bootstrapAdminEmails().includes(target.email.trim().toLowerCase())) return true;
+  const superSlugs = new Set(snapshot.roles.filter((r) => r.isSuper || r.capabilities.includes("*")).map((r) => r.slug));
+  return assigned.some((r) => superSlugs.has(r.slug));
 }
 
 /** Simulate policy for a synthetic actor (used by the Admin Policy Inspector). */
@@ -224,20 +263,14 @@ export async function simulatePolicy(params: {
   );
 }
 
-/** Every /admin?section=<id> this policy grants access to. */
-export function allowedAdminSections(policy: ArenaPolicy): string[] {
-  return Object.entries(ADMIN_SECTION_CAPABILITY)
-    .filter(([, cap]) => policy.can(cap))
-    .map(([section]) => section);
-}
+export { adminPanelLabel, allowedAdminSections, allowedAdminTabMap, allowedAdminTabs } from "./policy-catalog";
 
-/** Human-readable subtitle for the account menu's Admin Panel link, or null if no admin sections. */
-export function adminPanelLabel(policy: ArenaPolicy): string | null {
-  const sections = allowedAdminSections(policy);
-  if (sections.length === 0) return null;
-  if (policy.isSuper) return "committee tools";
-  const top = policy.roles[0];
-  return top ? `${top.name.toLowerCase()} tools` : "admin tools";
+/** Require a signed-in super-admin (bootstrap admin or super role); otherwise redirect home. */
+export async function requireSuperAdmin(): Promise<{ user: User; policy: ArenaPolicy }> {
+  const user = await requireUser();
+  const policy = await currentPolicy();
+  if (!policy.isSuper) redirect("/");
+  return { user, policy };
 }
 
 /** Require a signed-in user with a specific capability; otherwise redirect home. */
@@ -374,52 +407,96 @@ export async function deleteCustomRole(slug: string): Promise<{ ok: true } | { o
   return { ok: true };
 }
 
+/** Insert any built-in chapter role presets that are not yet present in `roles` (never overwrites existing roles). */
+export async function installMissingPresetRoles(): Promise<string[]> {
+  const existing = await db.select({ slug: roles.slug }).from(roles);
+  const existingSet = new Set(existing.map((r) => r.slug));
+  const missing = DEFAULT_ARENA_ROLES.filter((r) => !existingSet.has(r.slug));
+  if (missing.length === 0) return [];
+
+  const inserted = await db
+    .insert(roles)
+    .values(
+      missing.map((r) => ({
+        slug: r.slug,
+        name: r.name,
+        description: r.description,
+        color: r.color,
+        isSystem: r.isSystem,
+        isSuper: r.isSuper,
+        priority: r.priority,
+        capabilities: r.capabilities,
+      })),
+    )
+    .onConflictDoNothing()
+    .returning({ slug: roles.slug });
+
+  if (inserted.length > 0) invalidatePolicyCache();
+  return inserted.map((r) => r.slug);
+}
+
 /**
- * Set a user's exact role list, keeping legacy boolean columns in sync
- * and preventing an admin from removing their own super-admin access.
+ * Set a user's exact role list transactionally, keeping legacy boolean columns in sync
+ * and preventing an admin from removing their own super-admin access or a non-super
+ * role manager from modifying or assigning super-admin roles (including legacy/bootstrap admins).
  */
 export async function setUserRoles(
   actorId: string,
   targetUserId: string,
   nextSlugs: string[],
+  actorIsSuper = true,
 ): Promise<{ ok: true; added: string[]; removed: string[] } | { ok: false; error: string }> {
-  const validRoles = await db.select({ slug: roles.slug, isSuper: roles.isSuper }).from(roles);
+  const [validRoles, currentRows, [targetRow]] = await Promise.all([
+    db.select({ slug: roles.slug, isSuper: roles.isSuper, capabilities: roles.capabilities }).from(roles),
+    db.select({ slug: userRoles.roleSlug }).from(userRoles).where(eq(userRoles.userId, targetUserId)),
+    db.select({ isAdmin: users.isAdmin, email: users.email }).from(users).where(eq(users.id, targetUserId)).limit(1),
+  ]);
+  if (!targetRow) return { ok: false, error: "Member not found." };
+
   const validSet = new Set(validRoles.map((r) => r.slug));
-  const superSet = new Set(validRoles.filter((r) => r.isSuper).map((r) => r.slug));
+  const superSet = new Set(validRoles.filter((r) => r.isSuper || r.capabilities.includes("*")).map((r) => r.slug));
 
   const cleanNext = [...new Set(nextSlugs.filter((s) => validSet.has(s)))];
-  const currentRows = await db.select({ slug: userRoles.roleSlug }).from(userRoles).where(eq(userRoles.userId, targetUserId));
   const currentSet = new Set(currentRows.map((r) => r.slug));
 
-  const hadSuper = [...currentSet].some((s) => superSet.has(s));
-  const hasSuper = cleanNext.some((s) => superSet.has(s));
-  if (actorId === targetUserId && hadSuper && !hasSuper) {
-    return { ok: false, error: "You cannot remove your own admin role." };
-  }
+  const isBootstrapSuper = bootstrapAdminEmails().includes(targetRow.email.trim().toLowerCase());
+  const targetHadSuper = targetRow.isAdmin || isBootstrapSuper || [...currentSet].some((s) => superSet.has(s));
+  const targetWillHaveSuper = cleanNext.some((s) => superSet.has(s));
+
+  const check = validateRoleChange({
+    actorId,
+    actorIsSuper,
+    targetUserId,
+    targetHadSuper,
+    targetWillHaveSuper,
+  });
+  if (!check.ok) return check;
 
   const nextSet = new Set(cleanNext);
   const added = cleanNext.filter((s) => !currentSet.has(s));
   const removed = [...currentSet].filter((s) => !nextSet.has(s));
 
-  if (removed.length) {
-    await db.delete(userRoles).where(and(eq(userRoles.userId, targetUserId), inArray(userRoles.roleSlug, removed)));
-  }
-  if (added.length) {
-    await db
-      .insert(userRoles)
-      .values(added.map((roleSlug) => ({ userId: targetUserId, roleSlug, assignedBy: actorId })))
-      .onConflictDoNothing();
-  }
+  await db.transaction(async (tx) => {
+    if (removed.length) {
+      await tx.delete(userRoles).where(and(eq(userRoles.userId, targetUserId), inArray(userRoles.roleSlug, removed)));
+    }
+    if (added.length) {
+      await tx
+        .insert(userRoles)
+        .values(added.map((roleSlug) => ({ userId: targetUserId, roleSlug, assignedBy: actorId })))
+        .onConflictDoNothing();
+    }
 
-  // Keep legacy boolean flags in sync during transition.
-  await db
-    .update(users)
-    .set({
-      isAdmin: hasSuper,
-      isDeveloper: nextSet.has("developer"),
-      isCommittee: nextSet.has("committee"),
-    })
-    .where(eq(users.id, targetUserId));
+    // Keep legacy boolean flags in sync during transition.
+    await tx
+      .update(users)
+      .set({
+        isAdmin: targetWillHaveSuper,
+        isDeveloper: nextSet.has("developer"),
+        isCommittee: nextSet.has("committee"),
+      })
+      .where(eq(users.id, targetUserId));
+  });
 
   invalidatePolicyCache();
   return { ok: true, added, removed };

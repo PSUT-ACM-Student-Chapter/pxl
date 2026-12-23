@@ -12,6 +12,7 @@ import { Window } from "@/components/Window";
 import { weekdayTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
 import { canManageIdeContest, findSessionForTarget } from "@/lib/ide-contest";
+import { currentPolicy } from "@/lib/policy";
 import { getTournamentTitle, getTournamentView, processDueTournamentSlots } from "@/lib/tournaments";
 import {
   cancelTournamentAction,
@@ -44,15 +45,16 @@ export default async function TournamentDetailPage({
   const me = await currentUser();
   after(() => processDueTournamentSlots(id).catch((e) => console.error("[tournaments] tick failed", e)));
 
-  const [view, canProctor, contestSession] = await Promise.all([
+  const [view, canProctor, contestSession, policy] = await Promise.all([
     getTournamentView(id, me),
     canManageIdeContest(me),
     findSessionForTarget({ tournamentId: id }),
+    currentPolicy(),
   ]);
   if (!view) notFound();
 
   const t = view.tournament;
-  const isManager = Boolean(me && (me.isAdmin || t.createdBy === me.id));
+  const isManager = Boolean(me && (policy.can("tournaments.manage") || t.createdBy === me.id));
   const tab = isManager && (sp.tab === "bank" || sp.tab === "manage") ? sp.tab : "bracket";
 
   const gateLabel =

@@ -78,7 +78,7 @@ export async function canCreateTournament(
   user: { id: string; isAdmin: boolean; cfHandle: string | null } | null,
 ): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin) return true;
+  if (await hasCapabilityByUserId(user, "tournaments.manage")) return true;
   const roles = await getTournamentCreatorRoles();
   if (roles.includes("members") && Boolean(user.cfHandle)) return true;
   if (roles.includes("training_managers")) {

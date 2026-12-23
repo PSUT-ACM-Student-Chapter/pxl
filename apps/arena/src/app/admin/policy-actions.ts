@@ -9,6 +9,7 @@ import { isTestUser } from "@/lib/auth";
 import {
   deleteCustomRole,
   getPolicySnapshot,
+  installMissingPresetRoles,
   removeFeatureUserOverride,
   requireCapability,
   resetFeaturePolicy,
@@ -57,6 +58,20 @@ export async function saveRoleAction(form: FormData) {
   revalidatePath("/", "layout");
 }
 
+/** Install any missing built-in chapter role presets without overwriting existing roles. */
+export async function installPresetRolesAction() {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
+  const added = await installMissingPresetRoles();
+  if (added.length > 0) {
+    clearJudgeAuthCache();
+    await logAdmin(admin, "policy.role.presets", null, `installed: ${added.join(", ")}`);
+    after(() => syncJudgeAccessBestEffort());
+    revalidatePath("/admin");
+    revalidatePath("/", "layout");
+  }
+}
+
 /** Delete a custom (non-system) role. */
 export async function deleteRoleAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
@@ -75,7 +90,7 @@ export async function deleteRoleAction(form: FormData) {
 
 /** Replace a member's assigned roles (keeps legacy flags synced). */
 export async function updateMemberRolesAction(form: FormData) {
-  const { user: admin } = await requireCapability("admin.members.roles");
+  const { user: admin, policy } = await requireCapability("admin.members.roles");
   if (isTestUser(admin)) return;
   const targetUserId = str(form, "userId");
   if (!targetUserId) return;
@@ -84,7 +99,7 @@ export async function updateMemberRolesAction(form: FormData) {
   const [target] = await db.select({ id: users.id, email: users.email, cfHandle: users.cfHandle }).from(users).where(eq(users.id, targetUserId));
   if (!target) return;
 
-  const res = await setUserRoles(admin.id, target.id, nextSlugs);
+  const res = await setUserRoles(admin.id, target.id, nextSlugs, policy.isSuper);
   if (res.ok && (res.added.length || res.removed.length)) {
     clearJudgeAuthCache();
     const parts = [
@@ -101,6 +116,7 @@ export async function updateMemberRolesAction(form: FormData) {
 /** Save mode, audience targeting, schedule window, and experience copy for a feature. */
 export async function saveFeaturePolicyAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
   const key = str(form, "key");
   const modeRaw = str(form, "mode");
   if (!isArenaFeatureKey(key) || !isFeatureMode(modeRaw)) return;
@@ -145,6 +161,7 @@ export async function saveFeaturePolicyAction(form: FormData) {
 /** One-click mode toggle (LIVE / READ-ONLY / OFF) preserving existing audience, schedule, and message. */
 export async function quickSetFeatureModeAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
   const key = str(form, "key");
   const modeRaw = str(form, "mode");
   if (!isArenaFeatureKey(key) || !isFeatureMode(modeRaw)) return;
@@ -173,6 +190,7 @@ export async function quickSetFeatureModeAction(form: FormData) {
 /** Reset a feature policy back to its code-defined default. */
 export async function resetFeaturePolicyAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
   const key = str(form, "key");
   if (!isArenaFeatureKey(key)) return;
   await resetFeaturePolicy(key);
@@ -184,6 +202,7 @@ export async function resetFeaturePolicyAction(form: FormData) {
 /** Add or update a per-user feature allow/deny override (lookup by CF handle or email). */
 export async function setFeatureOverrideAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
   const featureKey = str(form, "featureKey");
   const query = str(form, "who").toLowerCase();
   const effectRaw = str(form, "effect");
@@ -212,6 +231,7 @@ export async function setFeatureOverrideAction(form: FormData) {
 /** Remove a per-user feature override. */
 export async function removeFeatureOverrideAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
   const userId = str(form, "userId");
   const featureKey = str(form, "featureKey");
   if (!userId || !featureKey) return;

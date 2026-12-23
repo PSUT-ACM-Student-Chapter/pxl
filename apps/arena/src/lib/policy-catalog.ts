@@ -55,35 +55,71 @@ export const ARENA_CAPABILITIES = [
 export type ArenaCapability = (typeof ARENA_CAPABILITIES)[number]["key"];
 export const ARENA_CAPABILITY_KEYS: readonly ArenaCapability[] = ARENA_CAPABILITIES.map((c) => c.key);
 
-/** Required capability for each /admin?section=<id>. */
-export const ADMIN_SECTION_CAPABILITY: Record<string, ArenaCapability> = {
-  overview: "admin.overview",
-  policy: "policy.manage",
-  roles: "policy.manage",
-  features: "policy.manage",
-  inspector: "policy.manage",
-  people: "admin.members",
-  members: "admin.members",
-  access: "admin.access",
-  kinds: "admin.kinds",
+/** Required capability for each consolidated /admin?section=<id>&tab=<tab>. */
+export const ADMIN_TAB_CAPABILITY: Record<string, Record<string, ArenaCapability>> = {
+  overview: {
+    summary: "admin.overview",
+    growth: "admin.overview",
+    links: "admin.overview",
+  },
+  people: {
+    members: "admin.members",
+    access: "admin.access",
+    kinds: "admin.kinds",
+    tle: "admin.members",
+  },
+  club: {
+    announce: "club.announcements",
+    home: "club.home_layout",
+    badges: "club.badges",
+    contests: "club.games",
+    games: "club.games",
+  },
+  comms: {
+    notifications: "notifications.broadcast",
+    discord: "admin.discord",
+  },
+  policy: {
+    features: "policy.manage",
+    roles: "policy.manage",
+    inspector: "policy.manage",
+  },
+  system: {
+    data: "admin.data",
+    ide: "admin.ide",
+    "test-accounts": "admin.test_accounts",
+    log: "admin.log",
+  },
+};
+
+/** Tabless canonical sections rendered in /admin's sidebar. */
+export const TABLESS_ADMIN_SECTION_CAPABILITY: Record<string, ArenaCapability> = {
   feedback: "admin.feedback",
   training: "training.manage_all",
   wrapped: "club.wrapped",
-  club: "club.announcements",
-  badges: "club.badges",
-  announce: "club.announcements",
-  home: "club.home_layout",
-  comms: "notifications.broadcast",
-  notifications: "notifications.broadcast",
-  games: "club.games",
-  icpc: "icpc.manage",
-  discord: "admin.discord",
-  system: "admin.overview",
-  "test-accounts": "admin.test_accounts",
-  data: "admin.data",
-  ide: "admin.ide",
-  log: "admin.log",
 };
+
+/**
+ * Pure privilege-escalation & self-lockout guard for role updates.
+ * Rejects non-super actors touching any super-admin (via role, legacy flag, or bootstrap email)
+ * and prevents a super-admin from removing their own super-admin access.
+ */
+export function validateRoleChange(params: {
+  actorId: string;
+  actorIsSuper: boolean;
+  targetUserId: string;
+  targetHadSuper: boolean;
+  targetWillHaveSuper: boolean;
+}): { ok: true } | { ok: false; error: string } {
+  const { actorId, actorIsSuper, targetUserId, targetHadSuper, targetWillHaveSuper } = params;
+  if (!actorIsSuper && (targetHadSuper || targetWillHaveSuper)) {
+    return { ok: false, error: "Only a super-admin can modify or assign admin roles." };
+  }
+  if (actorId === targetUserId && targetHadSuper && !targetWillHaveSuper) {
+    return { ok: false, error: "You cannot remove your own admin role." };
+  }
+  return { ok: true };
+}
 
 export const ARENA_FEATURES = [
   { key: "daily", label: "Daily Gud", group: "PRACTICE", description: "4 daily problems shared by everyone", defaultMode: "enabled", supportsReadOnly: true },
@@ -138,14 +174,90 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
     priority: 100,
   },
   {
+    slug: "head-of-training",
+    name: "Head of Training",
+    description: "Leads semester tracks, coaching, HIIT campaigns, tournaments, and training announcements.",
+    color: "bg-phosphor text-console",
+    isSystem: false,
+    isSuper: false,
+    capabilities: [
+      "admin.overview",
+      "training.manage_all",
+      "coaching.manage",
+      "team_coaching.manage",
+      "hiit.manage",
+      "forms.manage",
+      "club.announcements",
+      "tournaments.manage",
+    ],
+    priority: 70,
+  },
+  {
     slug: "committee",
     name: "Committee",
-    description: "Organizes chapter events, forms, and announcements.",
+    description: "Organizes chapter events, forms, announcements, badges, teams, and member broadcasts.",
     color: "bg-grape text-white",
     isSystem: true,
     isSuper: false,
-    capabilities: ["forms.manage"],
-    priority: 50,
+    capabilities: [
+      "admin.overview",
+      "forms.manage",
+      "club.announcements",
+      "club.badges",
+      "tournaments.manage",
+      "teams.manage",
+      "notifications.broadcast",
+    ],
+    priority: 60,
+  },
+  {
+    slug: "moderator",
+    name: "Moderator",
+    description: "Moderates members, Daily Gud/duels/Mini Divs, and feedback reports without full system access.",
+    color: "bg-sky text-console",
+    isSystem: false,
+    isSuper: false,
+    capabilities: ["admin.overview", "admin.members", "admin.feedback", "club.games"],
+    priority: 55,
+  },
+  {
+    slug: "icpc-director",
+    name: "ICPC Director",
+    description: "Runs onsite ICPC contests end-to-end: studio, problems, teams, judges, and balloons.",
+    color: "bg-acm text-white",
+    isSystem: false,
+    isSuper: false,
+    capabilities: [
+      "icpc.manage",
+      "icpc.problems.edit",
+      "icpc.judge",
+      "icpc.judge.delegate",
+      "icpc.balloons.manage",
+      "icpc.balloons.run",
+      "judge.access",
+      "teams.manage",
+    ],
+    priority: 55,
+  },
+  {
+    slug: "icpc-judge",
+    name: "ICPC Judge",
+    description: "Inspects submissions, answers clarifications, manages problem packages, and triggers rejudges.",
+    color: "bg-signal text-white",
+    isSystem: false,
+    isSuper: false,
+    capabilities: ["icpc.judge", "icpc.problems.edit"],
+    priority: 45,
+  },
+  {
+    slug: "team-coach",
+    name: "Team Coach",
+    description: "Coaches assigned competition teams with practice sets, goals, notes, and shared IDE rooms.",
+    color: "bg-amber text-console",
+    isSystem: false,
+    isSuper: false,
+    capabilities: ["team_coaching.coach"],
+    priority: 40,
   },
   {
     slug: "developer",
@@ -157,6 +269,16 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
     capabilities: ["admin.overview", "admin.test_accounts", "admin.data", "admin.ide", "admin.log", "admin.feedback"],
     priority: 40,
   },
+  {
+    slug: "balloon-runner",
+    name: "Balloon Runner",
+    description: "Uses the mobile balloon queue to claim and deliver contest balloons and prizes.",
+    color: "bg-panel text-ink",
+    isSystem: false,
+    isSuper: false,
+    capabilities: ["icpc.balloons.run"],
+    priority: 30,
+  },
 ];
 
 export function isArenaCapability(value: string): value is ArenaCapability {
@@ -165,4 +287,50 @@ export function isArenaCapability(value: string): value is ArenaCapability {
 
 export function isArenaFeatureKey(value: string): value is ArenaFeatureKey {
   return (ARENA_FEATURE_KEYS as readonly string[]).includes(value);
+}
+
+type AdminPolicyLike = {
+  can: (cap: ArenaCapability) => boolean;
+  isSuper: boolean;
+  roles: readonly { name: string }[];
+};
+
+/** Allowed tab IDs inside a consolidated /admin?section=<section>, or null for tabless sections. */
+export function allowedAdminTabs(policy: AdminPolicyLike, section: string): string[] | null {
+  const tabMap = Object.hasOwn(ADMIN_TAB_CAPABILITY, section) ? ADMIN_TAB_CAPABILITY[section] : undefined;
+  if (!tabMap) return null;
+  return Object.entries(tabMap)
+    .filter(([, cap]) => policy.can(cap))
+    .map(([tab]) => tab);
+}
+
+/** Map of consolidated /admin section -> allowed tab IDs (only includes sections with >=1 allowed tab). */
+export function allowedAdminTabMap(policy: AdminPolicyLike): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const section of Object.keys(ADMIN_TAB_CAPABILITY)) {
+    const tabs = allowedAdminTabs(policy, section);
+    if (tabs && tabs.length > 0) out[section] = tabs;
+  }
+  return out;
+}
+
+/** Every canonical /admin?section=<id> (in ADMIN_GROUPS) this policy grants access to. */
+export function allowedAdminSections(policy: AdminPolicyLike): string[] {
+  const allowed = new Set<string>();
+  for (const [section, tabs] of Object.entries(allowedAdminTabMap(policy))) {
+    if (tabs.length > 0) allowed.add(section);
+  }
+  for (const [section, cap] of Object.entries(TABLESS_ADMIN_SECTION_CAPABILITY)) {
+    if (policy.can(cap)) allowed.add(section);
+  }
+  return [...allowed];
+}
+
+/** Human-readable subtitle for the staff menu's Admin Panel link, or null if no admin sections. */
+export function adminPanelLabel(policy: AdminPolicyLike): string | null {
+  const sections = allowedAdminSections(policy);
+  if (sections.length === 0) return null;
+  if (policy.isSuper) return "committee tools";
+  const top = policy.roles[0];
+  return top ? `${top.name.toLowerCase()} tools` : "admin tools";
 }

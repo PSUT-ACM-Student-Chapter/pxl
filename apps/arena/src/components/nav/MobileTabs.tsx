@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { isStaffRoute } from "@/lib/nav";
 import { isCurrent } from "./Dropdown";
 
 export type Tab = { href: string; label: string; icon: string; match: string[]; dot?: boolean };
@@ -23,9 +24,18 @@ function Dot() {
  * Phones: the main sections as a bottom tab bar, like an app, then MORE: the
  * sheet with every page (<MoreSheet>). MORE is lit on any page no tab covers.
  */
-export function MobileTabs({ tabs, moreDot = false }: { tabs: Tab[]; moreDot?: boolean }) {
+export function MobileTabs({
+  tabs,
+  moreDot = false,
+  icpcIsStaff = false,
+}: {
+  tabs: Tab[];
+  moreDot?: boolean;
+  icpcIsStaff?: boolean;
+}) {
   const pathname = usePathname();
-  const lit = tabs.map((t) => t.match.some((m) => isCurrent(pathname, m)));
+  const onStaffRoute = isStaffRoute(pathname, icpcIsStaff);
+  const lit = tabs.map((t) => !onStaffRoute && t.match.some((m) => isCurrent(pathname, m)));
   return (
     <nav
       aria-label="Sections"

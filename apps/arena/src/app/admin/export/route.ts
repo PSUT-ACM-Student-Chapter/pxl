@@ -1,7 +1,8 @@
 import { logAdmin, MEMBER_STATUSES, type MemberStatus, searchMembers } from "@/lib/admin";
-import { requireAdmin } from "@/lib/auth";
+import { currentUser, isTestUser } from "@/lib/auth";
+import { policyForUser } from "@/lib/policy";
 
-// GET /admin/export: members as CSV (same filters as the Members search). Admins only.
+// GET /admin/export: members as CSV (same filters as the Members search). Requires admin.export.
 
 /** One CSV cell: quoted, and with a leading ' when it could run as a spreadsheet formula. */
 function cell(v: unknown) {
@@ -11,7 +12,15 @@ function cell(v: unknown) {
 }
 
 export async function GET(request: Request) {
-  const admin = await requireAdmin();
+  const admin = await currentUser();
+  if (!admin) return Response.json({ error: "Unauthorized" }, { status: 401, headers: { "cache-control": "no-store" } });
+  if (isTestUser(admin)) {
+    return Response.json({ error: "Forbidden for test accounts" }, { status: 403, headers: { "cache-control": "no-store" } });
+  }
+  const policy = await policyForUser(admin);
+  if (!policy.can("admin.export")) {
+    return Response.json({ error: "Forbidden" }, { status: 403, headers: { "cache-control": "no-store" } });
+  }
   const p = new URL(request.url).searchParams;
   const status = (MEMBER_STATUSES as readonly string[]).includes(p.get("status") ?? "") ? (p.get("status") as MemberStatus) : "all";
   const filters = { q: (p.get("q") ?? "").slice(0, 80), kind: p.get("kind") ?? "", status };

@@ -5,7 +5,8 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db, users } from "@/db";
-import { currentUser, isTestUser, requireDeveloper, restoreReturnSession, startTestSession } from "@/lib/auth";
+import { currentUser, isTestUser, restoreReturnSession, returnSessionUser, startTestSession } from "@/lib/auth";
+import { currentPolicy, isTargetUserSuper, requireCapability } from "@/lib/policy";
 import {
   clearTestReactions,
   createTestAccount,
@@ -21,18 +22,22 @@ export type TestActionState = { error?: string; ok?: string } | undefined;
 const uuid = z.string().uuid();
 const devQuickLoginAllowed = () => process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
 
-async function requireTestManager() {
+async function requireTestManager(): Promise<{ isSuper: boolean }> {
   if (devQuickLoginAllowed()) {
     const me = await currentUser();
-    if (!me) return null;
+    if (!me) return { isSuper: true };
   }
-  return requireDeveloper();
+  const { policy } = await requireCapability("admin.test_accounts");
+  return { isSuper: policy.isSuper };
 }
 
 /** Create a customized ephemeral test account and optionally sign straight into it. */
 export async function createTestAccountAction(_prev: TestActionState, form: FormData): Promise<TestActionState> {
-  await requireTestManager();
+  const { isSuper } = await requireTestManager();
   const config = parseTestConfig(form);
+  if (config.isAdmin && !isSuper) {
+    return { error: "Only super-admins can create admin test accounts." };
+  }
   const switchNow = form.get("switchNow") !== "0";
 
   let created;
@@ -52,7 +57,7 @@ export async function createTestAccountAction(_prev: TestActionState, form: Form
 
 /** Switch into an existing active test account (stashes the real session in a return cookie). */
 export async function switchToTestAccount(form: FormData) {
-  await requireDeveloper();
+  const { policy } = await requireCapability("admin.test_accounts");
   const id = uuid.safeParse(form.get("id"));
   if (!id.success) return;
   const [target] = await db
@@ -60,6 +65,7 @@ export async function switchToTestAccount(form: FormData) {
     .from(users)
     .where(and(eq(users.id, id.data), isNotNull(users.testExpiresAt)));
   if (!target || (target.testExpiresAt && target.testExpiresAt <= new Date())) return;
+  if (!policy.isSuper && (target.isAdmin || (await isTargetUserSuper(target.id)))) return;
   await startTestSession(target);
   revalidatePath("/", "layout");
   redirect("/");
@@ -72,7 +78,10 @@ export async function deleteTestAccountAction(form: FormData) {
   const groupId = uuid.safeParse(form.get("groupId"));
   if (!groupId.success) return;
   const isSelf = isTestUser(me) && (me.testGroupId ?? me.id) === groupId.data;
-  if (!isSelf && !me.isAdmin && !me.isDeveloper) redirect("/");
+  if (!isSelf) {
+    const policy = await currentPolicy();
+    if (!policy.can("admin.test_accounts")) redirect("/");
+  }
 
   await deleteTestGroup(groupId.data);
   if (isSelf) {
@@ -85,7 +94,7 @@ export async function deleteTestAccountAction(form: FormData) {
 
 /** Purge all expired test accounts immediately. */
 export async function purgeExpiredAction(): Promise<TestActionState> {
-  await requireDeveloper();
+  await requireCapability("admin.test_accounts");
   const n = await purgeExpiredTestAccounts();
   revalidatePath("/admin");
   return { ok: n ? `Purged ${n} expired test account(s).` : "No expired test accounts found." };
@@ -116,6 +125,12 @@ export async function runLiveMutation(_prev: TestActionState, form: FormData): P
   if (!me || !isTestUser(me)) return { error: "Only available while signed into a test account." };
   const raw = String(form.get("mutation") ?? "") as LiveMutation;
   if (!MUTATIONS.has(raw)) return { error: "Unknown test mutation." };
+  if (raw === "toggle-admin" && !devQuickLoginAllowed()) {
+    const realActor = await returnSessionUser();
+    if (!realActor || !(await isTargetUserSuper(realActor.id))) {
+      return { error: "Only super-admins can toggle admin status on a test account." };
+    }
+  }
   try {
     const msg = await mutateTestAccount(me, raw);
     revalidatePath("/", "layout");

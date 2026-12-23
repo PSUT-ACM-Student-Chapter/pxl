@@ -144,6 +144,15 @@ export async function hasReturnSession() {
   return Boolean(verifyToken((await cookies()).get(RETURN_COOKIE)?.value));
 }
 
+/** Resolve the verified real user stashed in the return cookie (null if none, expired, or revoked). */
+export async function returnSessionUser() {
+  const parsed = verifyToken((await cookies()).get(RETURN_COOKIE)?.value);
+  if (!parsed) return null;
+  const [user] = await db.select().from(users).where(eq(users.id, parsed.id)).limit(1);
+  if (!user || user.banned || user.sessionVersion !== parsed.version || isTestUser(user)) return null;
+  return user;
+}
+
 /** Restore the stashed real session cookie (returns false if none/expired). */
 export async function restoreReturnSession() {
   const jar = await cookies();

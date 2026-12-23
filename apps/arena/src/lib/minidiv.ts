@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, desc, eq, gte, inArray, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { contests, db, minidivEvents, minidivPlayers, minidivProblems, minidivs, problems, solves, users } from "@/db";
 import * as cf from "./cf";
+import { hasCapabilityByUserId } from "./policy";
 import { isFreeVerdict, PENALTY_SEC, UNRATED_BASE } from "./scoring";
 import { NEWEST_POOL, normalProblem, pickRandom, shuffle } from "./filters";
 import { DIVISIONS } from "./gitgud";
@@ -95,7 +96,9 @@ export async function cancelMinidiv(id: string, userId: string) {
 export async function forceStartMinidiv(id: string, by: { id: string; isAdmin: boolean }): Promise<Result> {
   const [md] = await db.select().from(minidivs).where(eq(minidivs.id, id));
   if (!md || md.status !== "lobby") return { ok: false, error: "This Mini Div isn't in the lobby anymore." };
-  if (md.hostId !== by.id && !by.isAdmin) return { ok: false, error: "Only the host or an admin can start it early." };
+  if (md.hostId !== by.id && !(await hasCapabilityByUserId(by, "club.games"))) {
+    return { ok: false, error: "Only the host or a game moderator can start it early." };
+  }
   const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(minidivPlayers).where(eq(minidivPlayers.minidivId, id));
   if (n < 1) return { ok: false, error: "Nobody is in the lobby." };
   const now = new Date();

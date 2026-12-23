@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ADMIN_GROUPS, ADMIN_TABS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
-import { accountItems, accountSections, loadsPage, matchPages, navGroups, searchEntries, type Viewer } from "./nav";
+import { accountItems, accountSections, isStaffRoute, loadsPage, matchPages, navGroups, searchEntries, staffGroup, type Viewer } from "./nav";
 
 const member: Viewer = {
   signedIn: true,
@@ -25,7 +25,7 @@ const hrefs = (v: Viewer) => new Set(searchEntries(v).map((e) => e.href));
 test("search lists every menu item (but external links)", () => {
   for (const v of [member, admin, { ...member, signedIn: false, handle: null }]) {
     const found = hrefs(v);
-    for (const item of [...navGroups(v).flatMap((g) => g.items), ...accountItems(v)]) {
+    for (const item of [...navGroups(v).flatMap((g) => g.items), ...(staffGroup(v)?.items ?? []), ...accountItems(v)]) {
       if (!item.external) assert.ok(found.has(item.href), `${item.label} (${item.href}) is missing from search`);
     }
   }
@@ -42,15 +42,17 @@ test("search lists every tab of every page, for someone who may open them all", 
     }
 });
 
-test("search only offers what the viewer can open", () => {
+test("search only offers what the viewer can open (including per-tab adminTabs gating)", () => {
   const found = [...hrefs(member)];
   assert.ok(!found.some((h) => h.startsWith("/admin")), "a member gets no admin sections");
   assert.ok(!found.some((h) => h.startsWith("/coach/manage")), "a member gets no coaching manager");
-  const dev = [...hrefs({ ...member, adminSections: ["overview", "system"], adminLabel: "developer tools" })].filter((h) => h.startsWith("/admin?"));
+  const dev = [...hrefs({ ...member, adminSections: ["overview", "system"], adminTabs: { overview: ["summary", "growth", "links"], system: ["ide", "log"] }, adminLabel: "developer tools" })].filter((h) => h.startsWith("/admin?"));
   assert.ok(dev.includes("/admin?section=overview"));
   assert.ok(dev.includes("/admin?section=overview&tab=growth"));
   assert.ok(dev.includes("/admin?section=system"));
+  assert.ok(dev.includes("/admin?section=system&tab=ide"));
   assert.ok(dev.includes("/admin?section=system&tab=log"));
+  assert.ok(!dev.includes("/admin?section=system&tab=data"), "per-tab gating excludes ungranted system tabs");
   assert.ok(!dev.some((h) => h.includes("section=people")), "developer cannot see people section");
   const out = [...hrefs({ ...member, signedIn: false, handle: null, coaching: { hasCoach: false, trainees: [], manager: false } })];
   assert.ok(!out.some((h) => h.startsWith("/coach")), "signed out: no coaching");
@@ -60,13 +62,13 @@ test("search only offers what the viewer can open", () => {
   assert.ok(hrefs({ ...member, icpcStaff: true, icpcManager: true }).has("/icpc?tab=seat-maps"), "ICPC manager can open seat maps");
 });
 
-test("LEARN includes Coaching for signed-in members with pending badge and compact trainees", () => {
+test("LEARN includes student/coach Coaching without staff manager clutter", () => {
   assert.deepEqual(navGroups(member).map((g) => g.label), ["practice", "learn", "compete", "community"]);
   assert.deepEqual(navGroups({ ...member, signedIn: false }).map((g) => g.label), ["practice", "learn", "compete", "community"]);
   const learnAdmin = navGroups(admin).find((g) => g.label === "learn")!;
   assert.deepEqual(
     learnAdmin.items.filter((i) => i.href.startsWith("/coach")).map((i) => i.href),
-    ["/coach", "/coach/tourist", "/coach/petr", "/coach/manage"],
+    ["/coach", "/coach/tourist", "/coach/petr"],
   );
   assert.ok(learnAdmin.match.includes("/coach"), "LEARN lights up on /coach pages");
   const learnOut = navGroups({ ...member, signedIn: false }).find((g) => g.label === "learn")!;
@@ -103,14 +105,16 @@ test("loadsPage: only same-site links to another page or query start the loading
   assert.equal(loadsPage("https://arena.psutacm.com/api/contests.ics?id=1", here), false);
 });
 
-test("accountSections separates personal and committee tools without duplicates", () => {
+test("accountSections is single-column personal and staffGroup unifies role-gated staff tools", () => {
   assert.equal(accountSections({ ...member, signedIn: false }), null);
+  assert.equal(staffGroup(member), null, "regular student sees no Manage staff menu");
+  assert.equal(staffGroup({ ...admin, signedIn: false }), null, "signed out sees no Manage staff menu");
 
   const regular = accountSections(member)!;
   assert.equal(regular.profile.href, "/u/tourist");
   assert.deepEqual(
     regular.personal.map((i) => i.href),
-    ["/teams", "/me", "/trash", "/help", "/screensaver", "#tour"],
+    ["/me", "/trash", "/help", "/screensaver", "#tour"],
   );
   assert.deepEqual(regular.committee, []);
   const community = navGroups(member).find((g) => g.label === "community")!;
@@ -119,16 +123,18 @@ test("accountSections separates personal and committee tools without duplicates"
   assert.ok(!community.items.some((i) => i.href === "/screensaver"), "Screensaver is not in the community dropdown");
   assert.ok(hrefs(member).has("/trash"), "Trash stays searchable via command palette");
   assert.ok(!hrefs({ ...member, signedIn: false, handle: null }).has("/trash"), "signed out: no Trash in search");
-  assert.ok(hrefs({ ...member, signedIn: false, handle: null }).has("/screensaver"), "signed out: Screensaver stays searchable");
+  assert.ok(hrefs({ ...member, signedIn: false, handle: null }).has("/screensaver"), "Screensaver stays searchable");
   assert.ok(hrefs(member).has("/notifications"), "Notifications stays searchable via command palette");
 
-  const staffViewer: Viewer = { ...admin, formsManager: true, icpcStaff: true, judgeAccess: true, contestModeManager: true, activeContestModes: 2 };
-  const staff = accountSections(staffViewer)!;
+  const staffViewer: Viewer = { ...admin, hiitManager: true, formsManager: true, teamsManager: true, icpcStaff: true, judgeAccess: true, contestModeManager: true, activeContestModes: 2 };
+  const staff = staffGroup(staffViewer)!;
+  assert.equal(staff.label, "manage");
   assert.deepEqual(
-    staff.committee.map((i) => i.href),
-    ["/admin", "/icpc", "/contest-mode", "/forms/new"],
+    staff.items.map((i) => i.href),
+    ["/admin", "/coach/manage", "/hiit/manage", "/teams/manage", "/forms/new", "/icpc", "/contest-mode"],
   );
-  assert.equal(staff.committee.find((i) => i.href === "/contest-mode")?.badge, 2);
+  assert.equal(staff.items.find((i) => i.href === "/contest-mode")?.badge, 2);
+  assert.deepEqual(accountSections(staffViewer)!.committee, [], "staff tools are not duplicated in AccountMenu");
   const compete = navGroups(staffViewer).find((g) => g.label === "compete")!;
   assert.ok(!compete.items.some((i) => i.href === "/contest-mode"), "IDE Contest Mode is not duplicated in compete");
   assert.ok(!compete.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in compete for staff");
@@ -136,4 +142,15 @@ test("accountSections separates personal and committee tools without duplicates"
   assert.ok(!hrefs(member).has("/icpc?tab=domjudge"), "regular member does not see DOMjudge tab in search");
   assert.ok(hrefs(staffViewer).has("/icpc?tab=pc2"), "PC² tab is searchable for judge staff");
   assert.ok(!hrefs(member).has("/icpc?tab=pc2"), "regular member does not see PC² tab in search");
+});
+
+test("isStaffRoute distinguishes staff management paths from student routes", () => {
+  for (const path of ["/admin", "/admin?section=people", "/coach/manage", "/teams/manage", "/hiit/manage", "/training/announce", "/training/beginner/manage", "/training/advanced/manage/lectures", "/contest-mode", "/forms/new"]) {
+    assert.equal(isStaffRoute(path), true, `expected ${path} to be a staff route`);
+  }
+  for (const path of ["/", "/training", "/training/beginner", "/coach", "/coach/tourist", "/teams", "/hiit", "/forms", "/forms/spring-camp", "/icpc"]) {
+    assert.equal(isStaffRoute(path), false, `expected ${path} NOT to be a staff route by default`);
+  }
+  assert.equal(isStaffRoute("/icpc", true), true, "/icpc counts as staff route when viewer is ICPC staff");
+  assert.equal(isStaffRoute("/icpc/contest-1", true), true);
 });

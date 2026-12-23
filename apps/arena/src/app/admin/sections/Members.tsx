@@ -7,7 +7,7 @@ import { Window } from "@/components/Window";
 import { MEMBER_STATUSES, type MemberStatus, memberKindsWithUsage, memberStatusCounts, searchMembers } from "@/lib/admin";
 import { pct } from "@/lib/analytics-math";
 import { serverNow } from "@/lib/clock";
-import { getPolicySnapshot, rolesForUsers } from "@/lib/policy";
+import { bootstrapAdminEmails, getPolicySnapshot, rolesForUsers } from "@/lib/policy";
 import { setMemberBatch, setMemberKind, updateMember } from "../actions";
 import { ConfirmButton, DeleteMemberForm } from "../forms";
 import { updateMemberRolesAction } from "../policy-actions";
@@ -17,7 +17,25 @@ const STATUS_LABEL: Record<MemberStatus, string> = { all: "Everyone", visible: "
 type Me = { id: string; cfHandle: string | null; email: string };
 
 /** Searchable member directory with summary quick-filters and collapsible per-member management drawers. */
-export async function Members({ me, canEditRoles = true, q, kind, status, page }: { me: Me; canEditRoles?: boolean; q: string; kind: string; status: MemberStatus; page: number }) {
+export async function Members({
+  me,
+  canEditRoles = true,
+  canExport = false,
+  isSuper = false,
+  q,
+  kind,
+  status,
+  page,
+}: {
+  me: Me;
+  canEditRoles?: boolean;
+  canExport?: boolean;
+  isSuper?: boolean;
+  q: string;
+  kind: string;
+  status: MemberStatus;
+  page: number;
+}) {
   const [kinds, stats, now, snapshot] = await Promise.all([memberKindsWithUsage(), memberStatusCounts(), serverNow(), getPolicySnapshot()]);
   const validKind = kinds.some((k) => k.slug === kind) ? kind : "";
   const { rows, total, pages } = await searchMembers({ q, kind: validKind, status, page });
@@ -110,9 +128,11 @@ export async function Members({ me, canEditRoles = true, q, kind, status, page }
               CLEAR FILTERS
             </Link>
           )}
-          <a href={`/admin/export?${new URLSearchParams({ q, kind: validKind, status })}`} className="chip ml-auto">
-            ⇩ EXPORT CSV
-          </a>
+          {canExport && (
+            <a href={`/admin/export?${new URLSearchParams({ q, kind: validKind, status })}`} className="chip ml-auto">
+              ⇩ EXPORT CSV
+            </a>
+          )}
         </div>
 
         {rows.length === 0 ? (
@@ -128,6 +148,10 @@ export async function Members({ me, canEditRoles = true, q, kind, status, page }
                 .map((s) => roleBySlug.get(s))
                 .filter((r): r is NonNullable<typeof r> => Boolean(r))
                 .sort((a, b) => b.priority - a.priority);
+              const targetIsSuper =
+                m.isAdmin ||
+                bootstrapAdminEmails().includes(m.email.trim().toLowerCase()) ||
+                memberRoles.some((r) => r.isSuper || r.capabilities.includes("*"));
 
               return (
                 <li key={m.id} className="py-3">
@@ -218,24 +242,27 @@ export async function Members({ me, canEditRoles = true, q, kind, status, page }
                       {/* Column 2: Roles */}
                       <div className="space-y-2.5">
                         <p className="font-pixel text-[7px] tracking-widest text-ink/70">ROLES &amp; PERMISSIONS</p>
-                        {canEditRoles ? (
+                        {canEditRoles && (isSuper || !targetIsSuper) ? (
                           <form action={updateMemberRolesAction} className="space-y-2">
                             <input type="hidden" name="userId" value={m.id} />
                             <div className="flex flex-wrap gap-1.5">
                               {snapshot.roles.map((r) => {
                                 const checked = memberRoleSlugs.has(r.slug);
-                                const lockedSelfAdmin = m.id === me.id && r.isSuper && checked;
+                                const roleIsSuper = r.isSuper || r.capabilities.includes("*");
+                                const lockedSelfAdmin = m.id === me.id && roleIsSuper && checked;
+                                const lockedNonSuper = !isSuper && roleIsSuper;
+                                const disabled = lockedSelfAdmin || lockedNonSuper;
                                 return (
                                   <label
                                     key={r.slug}
-                                    className={`inline-flex cursor-pointer items-center gap-1.5 border-2 border-line px-2 py-0.5 text-xs ${checked ? r.color : "bg-surface text-ink"}`}
+                                    className={`inline-flex items-center gap-1.5 border-2 border-line px-2 py-0.5 text-xs ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"} ${checked ? r.color : "bg-surface text-ink"}`}
                                   >
                                     <input
                                       type="checkbox"
                                       name="roles"
                                       value={r.slug}
                                       defaultChecked={checked}
-                                      disabled={lockedSelfAdmin}
+                                      disabled={disabled}
                                       className="accent-acm"
                                     />
                                     {lockedSelfAdmin && <input type="hidden" name="roles" value={r.slug} />}
@@ -247,7 +274,9 @@ export async function Members({ me, canEditRoles = true, q, kind, status, page }
                             <button className="chip">SAVE ROLES</button>
                           </form>
                         ) : (
-                          <p className="font-term text-base text-ink/70">&gt; role editing requires admin.members.roles</p>
+                          <p className="font-term text-base text-ink/70">
+                            {canEditRoles ? "> only super-admins can change a super-admin's roles" : "> role editing requires admin.members.roles"}
+                          </p>
                         )}
                       </div>
 
@@ -257,13 +286,17 @@ export async function Members({ me, canEditRoles = true, q, kind, status, page }
                         <div className="flex flex-wrap gap-2">
                           <MemberAction id={m.id} action={m.hidden ? "unhide" : "hide"} label={m.hidden ? "UNHIDE" : "HIDE"} />
                           {m.cfHandle && <MemberAction id={m.id} action="resync" label="↻ RE-SYNC" />}
-                          {m.id !== me.id && <MemberAction id={m.id} action="sign-out" label="SIGN OUT" confirm={`Sign ${m.cfHandle ?? m.email} out on every device?`} />}
+                          {(isSuper || !targetIsSuper) && m.id !== me.id && (
+                            <MemberAction id={m.id} action="sign-out" label="SIGN OUT" confirm={`Sign ${m.cfHandle ?? m.email} out on every device?`} />
+                          )}
                           {m.banned
                             ? <MemberAction id={m.id} action="unban" label="UNBAN" />
-                            : m.id !== me.id && <MemberAction id={m.id} action="ban" label="BAN" confirm={`Ban ${m.cfHandle ?? m.email}? They're signed out and can't sign back in.`} danger />}
-                          {m.cfHandle && <MemberAction id={m.id} action="unlink" label="UNLINK HANDLE" confirm={`Unlink ${m.cfHandle}? Their solves and rating history are removed until they link again.`} danger />}
+                            : (isSuper || !targetIsSuper) && m.id !== me.id && <MemberAction id={m.id} action="ban" label="BAN" confirm={`Ban ${m.cfHandle ?? m.email}? They're signed out and can't sign back in.`} danger />}
+                          {(isSuper || !targetIsSuper) && m.cfHandle && (
+                            <MemberAction id={m.id} action="unlink" label="UNLINK HANDLE" confirm={`Unlink ${m.cfHandle}? Their solves and rating history are removed until they link again.`} danger />
+                          )}
                         </div>
-                        {m.id !== me.id && (
+                        {(isSuper || !targetIsSuper) && m.id !== me.id && (
                           <details className="pt-1">
                             <summary className="chip chip-danger cursor-pointer">DELETE ACCOUNT…</summary>
                             <div className="mt-2">

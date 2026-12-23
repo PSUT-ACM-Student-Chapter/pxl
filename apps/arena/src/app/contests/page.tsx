@@ -11,7 +11,7 @@ import { db, minidivs } from "@/db";
 import { atcoderUpcoming } from "@/lib/atcoder";
 import { baseUrl } from "@/lib/base-url";
 import { serverNow } from "@/lib/clock";
-import { currentUser } from "@/lib/auth";
+import { currentPolicy } from "@/lib/policy";
 import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
 import { setLiveRoundHidden } from "../admin/actions";
 import { ConfirmButton } from "../admin/forms";
@@ -212,10 +212,10 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
   );
 }
 
-/** Admins only: hide a round the unrated-name check missed (e.g. a 7-day one), so nothing treats it as live. */
+/** Moderators/admins with club.games: hide a round the unrated-name check missed (e.g. a 7-day one), so nothing treats it as live. */
 async function LiveOverride({ running }: { running: { id: number; name: string }[] }) {
-  const user = await currentUser();
-  if (!user?.isAdmin) return null;
+  const policy = await currentPolicy();
+  if (!policy.can("club.games")) return null;
   const hidden = await hiddenRounds();
   if (!running.length && !hidden.length) return null;
   return (
