@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"container/heap"
 	"fmt"
 	"math"
 	"strconv"
@@ -141,42 +142,178 @@ func truncate(s string, max int) string {
 	return s[:max] + "..."
 }
 
-// KillRateTracker maintains per-problem, per-testcase failure counts so ICPC fail-fast
-// judging runs samples first, then highest-kill-rate secret testcases first (3x-5x less CPU).
+// KillRateTracker maintains per-problem, per-testcase EWMA failure probability and runtime
+// so ICPC fail-fast judging runs samples first, then highest Smith's Rule ratio
+// (failRate / max(avgRuntimeMs, 1ms)) secret testcases first via a binary max-heap.
 type KillRateTracker struct {
-	mu     sync.RWMutex
-	counts map[string]map[string]int
+	mu       sync.RWMutex
+	alpha    float64
+	seq      uint64
+	stats    map[string]map[string]*caseStats
+	lastUsed map[string]uint64
+}
+
+type caseStats struct {
+	failRate     float64
+	avgRuntimeMs float64
+	observations int
+	kills        int
 }
 
 func NewKillRateTracker() *KillRateTracker {
-	return &KillRateTracker{counts: make(map[string]map[string]int)}
+	return &KillRateTracker{
+		alpha:    0.25,
+		stats:    make(map[string]map[string]*caseStats),
+		lastUsed: make(map[string]uint64),
+	}
 }
 
-// RecordKill increments the kill counter for (problemKey, caseName).
-func (k *KillRateTracker) RecordKill(problemKey, caseName string) {
+// RecordOutcome updates the EWMA failure rate and average runtime (ms) for (problemKey, caseName).
+// Initializes failRate conservatively (`alpha * failSample`) so a single lucky failure does not
+// outrank proven high-kill-rate testcases.
+func (k *KillRateTracker) RecordOutcome(problemKey, caseName string, failed bool, runtimeMs int) {
+	if problemKey == "" || caseName == "" {
+		return
+	}
+	ms := float64(runtimeMs)
+	if ms < 1.0 {
+		ms = 1.0
+	}
+	failSample := 0.0
+	if failed {
+		failSample = 1.0
+	}
+
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	m := k.counts[problemKey]
+	k.seq++
+	m := k.stats[problemKey]
 	if m == nil {
-		if len(k.counts) >= 128 {
-			// Bound memory across long-running worker lifetimes.
-			for oldKey := range k.counts {
-				delete(k.counts, oldKey)
-				break
+		if len(k.stats) >= 128 {
+			// Evict least-recently-used problem so active contest problems stay warm.
+			var oldestKey string
+			var oldestSeq uint64 = ^uint64(0)
+			for key, usedSeq := range k.lastUsed {
+				if usedSeq < oldestSeq {
+					oldestSeq = usedSeq
+					oldestKey = key
+				}
+			}
+			if oldestKey != "" {
+				delete(k.stats, oldestKey)
+				delete(k.lastUsed, oldestKey)
 			}
 		}
-		m = make(map[string]int)
-		k.counts[problemKey] = m
+		m = make(map[string]*caseStats)
+		k.stats[problemKey] = m
 	}
-	m[caseName]++
+	k.lastUsed[problemKey] = k.seq
+
+	st := m[caseName]
+	if st == nil {
+		st = &caseStats{
+			failRate:     k.alpha * failSample,
+			avgRuntimeMs: ms,
+			observations: 1,
+		}
+		if failed {
+			st.kills = 1
+		}
+		m[caseName] = st
+		return
+	}
+	st.failRate = k.alpha*failSample + (1.0-k.alpha)*st.failRate
+	st.avgRuntimeMs = k.alpha*ms + (1.0-k.alpha)*st.avgRuntimeMs
+	st.observations++
+	if failed {
+		st.kills++
+	}
 }
 
-// Score returns the historical kill count for a testcase.
-func (k *KillRateTracker) Score(problemKey, caseName string) int {
+// RecordKill records a failing testcase observation with default 10ms runtime (backwards-compatible helper).
+func (k *KillRateTracker) RecordKill(problemKey, caseName string) {
+	k.RecordOutcome(problemKey, caseName, true, 10)
+}
+
+const minActiveFailRate = 1e-4
+
+// Score returns the Smith's Rule priority ratio: failRate / max(avgRuntimeMs, 1.0).
+// Returns 0 when the testcase has never killed a submission or has decayed below 1e-4.
+func (k *KillRateTracker) Score(problemKey, caseName string) float64 {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
-	if m := k.counts[problemKey]; m != nil {
-		return m[caseName]
+	m := k.stats[problemKey]
+	if m == nil {
+		return 0
 	}
-	return 0
+	st := m[caseName]
+	if st == nil || st.kills == 0 || st.failRate < minActiveFailRate {
+		return 0
+	}
+	denom := st.avgRuntimeMs
+	if denom < 1.0 {
+		denom = 1.0
+	}
+	return st.failRate / denom
+}
+
+// OrderItem is a minimal descriptor used by Smith's Rule max-heap ordering.
+type OrderItem struct {
+	Index   int
+	Ordinal int
+	Name    string
+	Score   float64
+}
+
+type smithMaxHeap []OrderItem
+
+func (h smithMaxHeap) Len() int { return len(h) }
+func (h smithMaxHeap) Less(i, j int) bool {
+	if h[i].Score != h[j].Score {
+		return h[i].Score > h[j].Score
+	}
+	if h[i].Ordinal != h[j].Ordinal {
+		return h[i].Ordinal < h[j].Ordinal
+	}
+	return h[i].Name < h[j].Name
+}
+func (h smithMaxHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *smithMaxHeap) Push(x any)   { *h = append(*h, x.(OrderItem)) }
+func (h *smithMaxHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+// OrderIndicesBySmithRule builds a binary max-heap over items and returns their original indices
+// sorted by descending Smith's Rule score (ties broken by ascending Ordinal, then Name).
+func (k *KillRateTracker) OrderIndicesBySmithRule(problemKey string, items []OrderItem) []int {
+	h := make(smithMaxHeap, len(items))
+	k.mu.RLock()
+	m := k.stats[problemKey]
+	for i, it := range items {
+		score := 0.0
+		if m != nil {
+			if st := m[it.Name]; st != nil && st.kills > 0 && st.failRate >= minActiveFailRate {
+				denom := st.avgRuntimeMs
+				if denom < 1.0 {
+					denom = 1.0
+				}
+				score = st.failRate / denom
+			}
+		}
+		it.Score = score
+		h[i] = it
+	}
+	k.mu.RUnlock()
+
+	heap.Init(&h)
+	out := make([]int, 0, len(items))
+	for h.Len() > 0 {
+		top := heap.Pop(&h).(OrderItem)
+		out = append(out, top.Index)
+	}
+	return out
 }

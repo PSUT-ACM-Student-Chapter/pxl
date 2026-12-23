@@ -20,14 +20,17 @@ func TestCompileAndRunPythonInProcessDev(t *testing.T) {
 
 	ctx := context.Background()
 	art, err := eng.Compile(ctx, "python", "a, b = map(int, input().split())\nprint(a + b)\n")
-	if err != nil || art.CompileError {
-		t.Fatalf("Compile python failed: err=%v ce=%v out=%s", err, art.CompileError, art.CompileOutput)
+	if err != nil || art.CompileError || art.CacheHit {
+		t.Fatalf("Compile python failed: err=%v ce=%v hit=%v out=%s", err, art.CompileError, art.CacheHit, art.CompileOutput)
 	}
 
-	// Second compile should hit cache cleanly.
+	// Second compile should hit cache cleanly with 0ms compile overhead.
 	art2, err := eng.Compile(ctx, "python", "a, b = map(int, input().split())\nprint(a + b)\n")
-	if err != nil || art2.CompileError || art2.CompileKey != art.CompileKey {
-		t.Fatalf("Compile cache hit failed: err=%v", err)
+	if err != nil || art2.CompileError || !art2.CacheHit || art2.CompileKey != art.CompileKey {
+		t.Fatalf("Compile cache hit failed: err=%v hit=%v", err, art2.CacheHit)
+	}
+	if hits, misses := eng.CompileCacheStats(); hits != 1 || misses != 1 {
+		t.Fatalf("unexpected compile cache stats: hits=%d misses=%d", hits, misses)
 	}
 
 	res, err := eng.Run(ctx, RunSpec{

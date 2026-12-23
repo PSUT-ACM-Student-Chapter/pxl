@@ -6,6 +6,7 @@ import {
   reindexIcpcContestCasAction,
   setAllIcpcProblemsJudgingModeAction,
   setIcpcContestJudgeBackendAction,
+  setIcpcProblemCanonicalOrderAction,
   setIcpcProblemJudgingModeAction,
 } from "@/app/icpc/actions";
 import { resolveProblemJudgingMode, type IcpcJudgeBackend, type IcpcJudgingMode } from "@/lib/icpc-rules";
@@ -26,6 +27,7 @@ export type NativeEngineSummaryData = {
     letter: string;
     title: string;
     judgingMode: IcpcJudgingMode | null;
+    canonicalCaseOrder?: boolean;
     manifestSha256: string | null;
     judgeSpecHash: string | null;
     hasPackage: boolean;
@@ -100,6 +102,7 @@ export function NativeEnginePanel({
 
   const busy = pendingKey !== null;
   const hasMixedOverrides = problems.some((p) => p.judgingMode !== null);
+  const canonicalCount = problems.filter((p) => Boolean(p.canonicalCaseOrder)).length;
 
   const report = (res: { ok: boolean; message?: string; error?: string }) => {
     setFeedback({
@@ -154,12 +157,32 @@ export function NativeEnginePanel({
     const current = problems.find((p) => p.id === problemId);
     const currentEff = resolveProblemJudgingMode(defaultMode, current?.judgingMode);
     if (busy || currentEff === next) return;
-    setPendingKey(`mode-prob:${problemId}`);
+    setPendingKey(`mode-prob:${problemId}:${next}`);
     startTransition(async () => {
       try {
         const res = await setIcpcProblemJudgingModeAction(slug, problemId, next);
         if (res.ok) {
           setProblems((prev) => prev.map((p) => (p.id === problemId ? { ...p, judgingMode: next } : p)));
+          router.refresh();
+        }
+        report(res);
+      } finally {
+        setPendingKey(null);
+      }
+    });
+  };
+
+  const handleProblemCanonicalOrderToggle = (problemId: string, nextCanonical: boolean) => {
+    const current = problems.find((p) => p.id === problemId);
+    if (busy || Boolean(current?.canonicalCaseOrder) === nextCanonical) return;
+    setPendingKey(`order-prob:${problemId}:${nextCanonical ? "canonical" : "fast"}`);
+    startTransition(async () => {
+      try {
+        const res = await setIcpcProblemCanonicalOrderAction(slug, problemId, nextCanonical);
+        if (res.ok) {
+          setProblems((prev) =>
+            prev.map((p) => (p.id === problemId ? { ...p, canonicalCaseOrder: nextCanonical } : p)),
+          );
           router.refresh();
         }
         report(res);
@@ -329,15 +352,20 @@ export function NativeEnginePanel({
           )}
         </div>
 
-        <div className="border border-control/70 bg-surface p-3.5 space-y-2.5">
+        <div className="border border-control bg-surface p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs font-bold uppercase text-ink/80">
                 Live Judging Mode (All Problems)
               </span>
               {hasMixedOverrides && (
-                <span className="border border-amber-500/70 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-950 dark:text-amber-200">
+                <span className="border border-amber-700 dark:border-amber-400 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-950 dark:text-amber-200">
                   Mixed
+                </span>
+              )}
+              {canonicalCount > 0 && (
+                <span className="border border-amber-700 dark:border-amber-400 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-950 dark:text-amber-200 tabular-nums">
+                  {canonicalCount} Canonical
                 </span>
               )}
             </div>
@@ -345,8 +373,9 @@ export function NativeEnginePanel({
               <button
                 type="button"
                 aria-expanded={showPerProblem}
+                aria-controls="icpc-per-problem-controls"
                 onClick={() => setShowPerProblem((v) => !v)}
-                className="font-mono text-[11px] font-bold text-acm-dark underline hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm"
+                className="min-h-8 px-1.5 py-1 font-mono text-[11px] font-bold text-acm-dark underline hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm"
               >
                 {showPerProblem ? "Hide per-problem" : `Per-problem (${problems.length})`}
               </button>
@@ -361,12 +390,13 @@ export function NativeEnginePanel({
                   key={opt.value}
                   type="button"
                   aria-pressed={active}
+                  aria-busy={isSaving}
                   disabled={busy}
                   onClick={() => handleAllModeChange(opt.value)}
                   className={`min-h-10 border-2 px-3 py-2 font-mono text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm disabled:opacity-60 ${
                     active
                       ? "border-acm bg-acm text-white"
-                      : "border-control/70 bg-panel text-ink/90 hover:border-acm"
+                      : "border-control bg-panel text-ink/90 hover:border-acm"
                   }`}
                 >
                   {isSaving ? "Saving…" : opt.label}
@@ -381,49 +411,103 @@ export function NativeEnginePanel({
         </div>
       </div>
 
-      {/* Collapsible Per-Problem Mode Switcher */}
+      {/* Collapsible Per-Problem Mode & Testcase Order Switcher */}
       {showPerProblem && problems.length > 0 && (
-        <div className="border border-control/70 bg-surface p-3.5 space-y-2">
-          <div className="font-mono text-xs font-bold uppercase text-ink/80">Per-Problem Live Mode</div>
+        <div
+          id="icpc-per-problem-controls"
+          className="border border-control bg-surface p-3.5 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-mono text-xs font-bold uppercase text-ink/85">
+              Per-Problem Live Mode &amp; Testcase Order
+            </div>
+            <span className="font-term text-xs text-ink/80">
+              Fast runs likely-failing tests first (same AC/penalty; failing verdict may differ). Canonical runs tests in numbered order.
+              {backend === "domjudge" ? " (Applies when Native PXL or Shadow mode is active.)" : ""}
+            </span>
+          </div>
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {problems.map((p) => {
               const eff = resolveProblemJudgingMode(defaultMode, p.judgingMode);
-              const probBusy = pendingKey === `mode-prob:${p.id}`;
+              const isCanonical = Boolean(p.canonicalCaseOrder);
+              const fastSaving = pendingKey === `order-prob:${p.id}:fast`;
+              const canonSaving = pendingKey === `order-prob:${p.id}:canonical`;
               return (
                 <div
                   key={p.id}
-                  className="flex flex-wrap items-center justify-between gap-2 border border-control/60 bg-panel px-2.5 py-2"
+                  className="flex flex-col gap-2 border border-control bg-panel px-2.5 py-2"
                 >
-                  <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                    <span className="shrink-0 font-mono text-xs font-black text-title">{p.letter}</span>
-                    <span className="block truncate font-term text-sm text-ink/80" title={p.title}>
-                      {p.title}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                      <span className="shrink-0 font-mono text-xs font-black text-title">{p.letter}</span>
+                      <span className="block truncate font-term text-sm text-ink/85" title={p.title}>
+                        {p.title}
+                      </span>
+                    </div>
+                    <div
+                      className="flex shrink-0 gap-1"
+                      role="group"
+                      aria-label={`Judging mode for Problem ${p.letter}`}
+                    >
+                      {MODE_OPTIONS.map((opt) => {
+                        const active = eff === opt.value;
+                        const modeSaving = pendingKey === `mode-prob:${p.id}:${opt.value}`;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={active}
+                            aria-busy={modeSaving}
+                            disabled={busy}
+                            onClick={() => handleProblemModeChange(p.id, opt.value)}
+                            className={`min-h-8 border px-2 py-1 font-mono text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed ${
+                              active
+                                ? "border-acm-dark bg-acm-dark text-white dark:text-console"
+                                : "border-control bg-surface text-ink hover:border-acm"
+                            }`}
+                          >
+                            {modeSaving ? `${opt.short}…` : opt.short}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div
-                    className="flex shrink-0 gap-1"
-                    role="group"
-                    aria-label={`Judging mode for Problem ${p.letter}`}
-                  >
-                    {MODE_OPTIONS.map((opt) => {
-                      const active = eff === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          aria-pressed={active}
-                          disabled={busy}
-                          onClick={() => handleProblemModeChange(p.id, opt.value)}
-                          className={`min-h-8 border px-2 py-1 font-mono text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-acm disabled:opacity-60 ${
-                            active
-                              ? "border-acm bg-acm text-white"
-                              : "border-control/70 bg-surface text-ink/85 hover:border-acm"
-                          }`}
-                        >
-                          {probBusy && active ? "…" : opt.short}
-                        </button>
-                      );
-                    })}
+                  <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2">
+                    <span className="font-mono text-[11px] uppercase text-ink/80">Testcase Order</span>
+                    <div
+                      className="flex shrink-0 gap-1.5"
+                      role="group"
+                      aria-label={`Testcase order for Problem ${p.letter}`}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={!isCanonical}
+                        aria-busy={fastSaving}
+                        disabled={busy}
+                        onClick={() => handleProblemCanonicalOrderToggle(p.id, false)}
+                        className={`min-h-8 border-2 px-2 py-1 font-mono text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed ${
+                          !isCanonical
+                            ? "border-emerald-700 dark:border-emerald-400 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                            : "border-control bg-surface text-ink hover:border-acm"
+                        }`}
+                      >
+                        {fastSaving ? "Fast…" : "Fast"}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={isCanonical}
+                        aria-busy={canonSaving}
+                        disabled={busy}
+                        onClick={() => handleProblemCanonicalOrderToggle(p.id, true)}
+                        className={`min-h-8 border-2 px-2 py-1 font-mono text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-acm disabled:opacity-50 disabled:cursor-not-allowed ${
+                          isCanonical
+                            ? "border-amber-700 dark:border-amber-400 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                            : "border-control bg-surface text-ink hover:border-acm"
+                        }`}
+                      >
+                        {canonSaving ? "Canonical…" : "Canonical"}
+                      </button>
+                    </div>
                   </div>
                 </div>
               );

@@ -69,3 +69,33 @@ func TestRunnerExecutesIdeJobEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected IDE runs: %+v", gotResult.IdeResult)
 	}
 }
+
+func TestOrderCasesSmithRuleVsCanonical(t *testing.T) {
+	r := New(nil, nil, nil, 1000, 2)
+	r.killTracker.RecordOutcome("prob-1", "secret-3", true, 8)
+	r.killTracker.RecordOutcome("prob-1", "secret-2", true, 900)
+
+	cases := []flattenedCase{
+		{Group: "secret", Ordinal: 1, Name: "secret-1"},
+		{Group: "sample", Ordinal: 1, Name: "sample-1"},
+		{Group: "secret", Ordinal: 2, Name: "secret-2"},
+		{Group: "secret", Ordinal: 3, Name: "secret-3"},
+	}
+
+	fast := r.orderCasesForFailFast("prob-1", cases, false)
+	wantFast := []string{"sample-1", "secret-3", "secret-2", "secret-1"}
+	for i, w := range wantFast {
+		if fast[i].Name != w {
+			t.Fatalf("fast order[%d] = %s, want %s (full=%v)", i, fast[i].Name, w, fast)
+		}
+	}
+
+	canon := r.orderCasesForFailFast("prob-1", cases, true)
+	wantCanon := []string{"sample-1", "secret-1", "secret-2", "secret-3"}
+	for i, w := range wantCanon {
+		if canon[i].Name != w {
+			t.Fatalf("canonical order[%d] = %s, want %s (full=%v)", i, canon[i].Name, w, canon)
+		}
+	}
+}
+

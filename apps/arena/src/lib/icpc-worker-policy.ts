@@ -1,5 +1,6 @@
 // Pure, DB-free scheduling, homogeneity calibration, lease watchdog,
 // Hashed Timing Wheel, and Hierarchical Token Bucket primitives for PXL Native Judging.
+import { pickHrwPreferredWorker } from "./icpc-hrw";
 
 export type WorkerPool = "reference" | "official" | "ide" | "emergency";
 export type WorkerStatus = "online" | "draining" | "quarantined" | "offline" | "revoked";
@@ -175,30 +176,69 @@ export type CandidateJob = {
   teamId: string | null;
   manifestSha256: string | null;
   createdAtMs: number;
+  requiredPool?: JobPoolRequirement;
+  contestId?: string | null;
 };
 
+export type FreeWorkerDescriptor = {
+  id: string;
+  pool: WorkerPool;
+  scopedContestId: string | null;
+};
+
+function canWorkerServeJobPool(
+  workerPool: WorkerPool,
+  requiredPool: JobPoolRequirement | undefined,
+  hasOfficialOrRefForContest: boolean,
+): boolean {
+  if (!requiredPool || requiredPool === "any") return true;
+  switch (requiredPool) {
+    case "reference":
+      return workerPool === "reference";
+    case "official":
+      return workerPool === "reference" || workerPool === "official";
+    case "emergency":
+      if (workerPool === "reference" || workerPool === "official") return true;
+      return !hasOfficialOrRefForContest;
+    case "ide":
+      return true;
+    default:
+      return true;
+  }
+}
+
 /**
- * Weighted Fair Queueing (WFQ / DRR) + Warm-Worker Affinity job selector:
+ * Weighted Fair Queueing (WFQ / DRR) + Rendezvous Hashing (HRW) Affinity + Work-Stealing selector:
  * 1. Strict priority order (`P0 < P1 < P2 < P3`) — live contest submissions always preempt IDE/previews.
  * 2. Within the same priority tier, prefer teams with fewer active/in-flight jobs so one spamming team
  *    cannot starve other teams.
- * 3. Within equal priority & fairness load, prefer jobs whose problem manifest is already warm in the
- *    claiming worker's local CAS/RAM page cache (zero-copy hit), then FIFO `createdAtMs`.
+ * 3. Within equal priority & fairness load, rank affinity for `manifestSha256` computed strictly over
+ *    free online workers eligible for `(candidate.requiredPool, candidate.contestId)`:
+ *    - `0`: This worker IS the HRW-preferred eligible free worker (`argmax_w hrwScore(w, manifestSha256)`) and warm.
+ *    - `1`: This worker IS the HRW-preferred eligible free worker (even if cold) OR manifest is already warm here.
+ *    - `2`: Work-stealing lane — no other eligible free worker owns this manifest, or manifest is absent.
+ *    - `3`: Another eligible free worker is the HRW-preferred owner (still stolen immediately if no better
+ *           job exists for this worker, guaranteeing queues NEVER stall!).
+ * 4. FIFO `createdAtMs` tie-breaker.
  */
 export function pickBestCandidateJob(
   candidates: readonly CandidateJob[],
   opts: {
     teamInFlightCounts: ReadonlyMap<string, number>;
     warmManifests: ReadonlySet<string>;
+    claimingWorkerId?: string;
+    freeOnlineWorkerIds?: readonly string[];
+    freeOnlineWorkers?: readonly FreeWorkerDescriptor[];
   },
 ): CandidateJob | null {
   if (candidates.length === 0) return null;
+  const preferredCache = new Map<string, string | null>();
   let best = candidates[0];
-  let bestScore = scoreCandidate(best, opts);
+  let bestScore = scoreCandidate(best, opts, preferredCache);
 
   for (let i = 1; i < candidates.length; i++) {
     const c = candidates[i];
-    const score = scoreCandidate(c, opts);
+    const score = scoreCandidate(c, opts, preferredCache);
     if (compareCandidateScore(score, bestScore) < 0) {
       best = c;
       bestScore = score;
@@ -207,18 +247,84 @@ export function pickBestCandidateJob(
   return best;
 }
 
-type CandidateScore = [priority: number, teamLoad: number, coldPenalty: number, createdAtMs: number];
+type CandidateScore = [priority: number, teamLoad: number, affinityRank: number, createdAtMs: number];
+
+function resolveHrwOwnerForCandidate(
+  c: CandidateJob,
+  opts: {
+    claimingWorkerId?: string;
+    freeOnlineWorkerIds?: readonly string[];
+    freeOnlineWorkers?: readonly FreeWorkerDescriptor[];
+  },
+  preferredCache: Map<string, string | null>,
+): string | null {
+  if (!c.manifestSha256 || !opts.claimingWorkerId) return null;
+  const cacheKey = `${c.manifestSha256}|${c.requiredPool ?? "any"}|${c.contestId ?? "*"}`;
+  if (preferredCache.has(cacheKey)) {
+    return preferredCache.get(cacheKey) ?? null;
+  }
+
+  let eligibleIds: readonly string[];
+  if (opts.freeOnlineWorkers && opts.freeOnlineWorkers.length > 0) {
+    let hasOfficialOrRef = false;
+    if (c.requiredPool === "emergency") {
+      for (let i = 0; i < opts.freeOnlineWorkers.length; i++) {
+        const w = opts.freeOnlineWorkers[i]!;
+        if (w.scopedContestId !== null && w.scopedContestId !== c.contestId) continue;
+        if (w.pool === "reference" || w.pool === "official") {
+          hasOfficialOrRef = true;
+          break;
+        }
+      }
+    }
+    const filtered: string[] = [];
+    for (let i = 0; i < opts.freeOnlineWorkers.length; i++) {
+      const w = opts.freeOnlineWorkers[i]!;
+      if (w.scopedContestId !== null && w.scopedContestId !== c.contestId) continue;
+      if (!canWorkerServeJobPool(w.pool, c.requiredPool, hasOfficialOrRef)) continue;
+      filtered.push(w.id);
+    }
+    if (!filtered.includes(opts.claimingWorkerId)) {
+      filtered.push(opts.claimingWorkerId);
+    }
+    eligibleIds = filtered;
+  } else if (opts.freeOnlineWorkerIds && opts.freeOnlineWorkerIds.length > 0) {
+    eligibleIds = opts.freeOnlineWorkerIds;
+  } else {
+    preferredCache.set(cacheKey, null);
+    return null;
+  }
+
+  const owner = pickHrwPreferredWorker(c.manifestSha256, eligibleIds);
+  preferredCache.set(cacheKey, owner);
+  return owner;
+}
 
 function scoreCandidate(
   c: CandidateJob,
   opts: {
     teamInFlightCounts: ReadonlyMap<string, number>;
     warmManifests: ReadonlySet<string>;
+    claimingWorkerId?: string;
+    freeOnlineWorkerIds?: readonly string[];
+    freeOnlineWorkers?: readonly FreeWorkerDescriptor[];
   },
+  preferredCache: Map<string, string | null>,
 ): CandidateScore {
   const teamLoad = c.teamId ? (opts.teamInFlightCounts.get(c.teamId) ?? 0) : 0;
-  const coldPenalty = c.manifestSha256 && opts.warmManifests.has(c.manifestSha256) ? 0 : 1;
-  return [c.priority, teamLoad, coldPenalty, c.createdAtMs];
+  const isWarm = Boolean(c.manifestSha256 && opts.warmManifests.has(c.manifestSha256));
+
+  let affinityRank = isWarm ? 1 : 2;
+  const preferred = resolveHrwOwnerForCandidate(c, opts, preferredCache);
+  if (preferred) {
+    if (preferred === opts.claimingWorkerId) {
+      affinityRank = isWarm ? 0 : 1;
+    } else if (!isWarm) {
+      // Another eligible free worker is the HRW owner — prefer our own jobs first, steal this if nothing else.
+      affinityRank = 3;
+    }
+  }
+  return [c.priority, teamLoad, affinityRank, c.createdAtMs];
 }
 
 function compareCandidateScore(a: CandidateScore, b: CandidateScore): number {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,6 +33,7 @@ type CompiledArtifact struct {
 	EntryPath     string // ./main for cpp, Main for java, main.py for python
 	CompileOutput string
 	CompileError  bool
+	CacheHit      bool
 }
 
 // RunSpec configures a single isolated execution.
@@ -57,6 +59,11 @@ type RunResult struct {
 	Truncated bool
 }
 
+type compileLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Engine abstracts Linux ioi/isolate and non-root process_dev execution.
 type Engine struct {
 	casStore      *cas.Store
@@ -68,9 +75,13 @@ type Engine struct {
 
 	freeBox chan int
 
-	// Per-compileKey singleflight lock map so concurrent slots never race compiling the same key.
+	// Ref-counted per-compileKey singleflight lock map so concurrent slots never race compiling the same key
+	// and completed entries are freed cleanly without map-reset races.
 	compileMu    sync.Mutex
-	compileLocks map[string]*sync.Mutex
+	compileLocks map[string]*compileLockEntry
+
+	compileHits   atomic.Uint64
+	compileMisses atomic.Uint64
 }
 
 // NewEngine detects ioi/isolate (when mode == "auto" or "isolate") and prepares a pre-warmed box pool.
@@ -118,7 +129,7 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 		pchIncludeDir: pchDir,
 		javaCDSPath:   cdsPath,
 		freeBox:       make(chan int, boxCount),
-		compileLocks:  make(map[string]*sync.Mutex),
+		compileLocks:  make(map[string]*compileLockEntry),
 	}
 	for i := 0; i < boxCount; i++ {
 		boxID := i + 1
@@ -134,6 +145,11 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 func (e *Engine) IsolationMode() string { return e.mode }
 func (e *Engine) ToolchainHash() string { return e.toolchainHash }
 
+// CompileCacheStats returns cumulative compile cache hits and misses for telemetry and tests.
+func (e *Engine) CompileCacheStats() (hits, misses uint64) {
+	return e.compileHits.Load(), e.compileMisses.Load()
+}
+
 func (e *Engine) acquireBox(ctx context.Context) (int, error) {
 	select {
 	case id := <-e.freeBox:
@@ -145,17 +161,37 @@ func (e *Engine) acquireBox(ctx context.Context) (int, error) {
 
 func (e *Engine) lockCompileKey(key string) func() {
 	e.compileMu.Lock()
-	if len(e.compileLocks) > 1024 {
-		e.compileLocks = make(map[string]*sync.Mutex)
-	}
-	mu, ok := e.compileLocks[key]
+	entry, ok := e.compileLocks[key]
 	if !ok {
-		mu = &sync.Mutex{}
-		e.compileLocks[key] = mu
+		entry = &compileLockEntry{}
+		e.compileLocks[key] = entry
 	}
+	entry.refs++
 	e.compileMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		e.compileMu.Lock()
+		entry.refs--
+		if entry.refs <= 0 && e.compileLocks[key] == entry {
+			delete(e.compileLocks, key)
+		}
+		e.compileMu.Unlock()
+	}
+}
+
+func compilerFlagsKey(lang, pchDir string) string {
+	switch lang {
+	case "cpp":
+		return "g++ -std=gnu++20 -O2 -pipe|pch=" + pchDir
+	case "java":
+		return "javac -encoding UTF-8"
+	case "python":
+		return "python3 -m py_compile"
+	default:
+		return lang
+	}
 }
 
 func computeToolchainHash() string {
@@ -180,7 +216,8 @@ func computeToolchainHash() string {
 func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*CompiledArtifact, error) {
 	lang := normalizeLanguage(language)
 	srcHash := cas.SHA256Hex([]byte(sourceCode))
-	compileKey := cas.SHA256Hex([]byte(fmt.Sprintf("%s|%s|%s|%s", e.toolchainHash, lang, e.pchIncludeDir, srcHash)))
+	flagsKey := compilerFlagsKey(lang, e.pchIncludeDir)
+	compileKey := cas.SHA256Hex([]byte(fmt.Sprintf("%s|%s|%s|%s|%s", e.toolchainHash, e.mode, lang, flagsKey, srcHash)))
 	cacheDir, err := e.casStore.CompileCacheDir(compileKey)
 	if err != nil {
 		return nil, err
@@ -190,6 +227,7 @@ func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*Com
 	defer unlock()
 
 	if cached := readCachedArtifact(lang, compileKey, cacheDir); cached != nil {
+		e.compileHits.Add(1)
 		return cached, nil
 	}
 
@@ -212,19 +250,26 @@ func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*Com
 		return nil, err
 	}
 
+	markerName := ".pxl-ok"
 	if isCE {
-		_ = os.WriteFile(filepath.Join(stageDir, ".pxl-ce"), []byte(compileOut), 0o600)
-	} else {
-		_ = os.WriteFile(filepath.Join(stageDir, ".pxl-ok"), []byte(compileOut), 0o600)
+		markerName = ".pxl-ce"
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, markerName), []byte(compileOut), 0o600); err != nil {
+		return nil, fmt.Errorf("write compile cache marker: %w", err)
 	}
 
+	// Clean any corrupt markerless leftover directory under our exclusive key lock so rename never
+	// fails permanently with ENOTEMPTY.
+	_ = os.RemoveAll(cacheDir)
 	if renameErr := os.Rename(stageDir, cacheDir); renameErr != nil {
 		if cached := readCachedArtifact(lang, compileKey, cacheDir); cached != nil {
+			e.compileHits.Add(1)
 			return cached, nil
 		}
 		return nil, renameErr
 	}
 
+	e.compileMisses.Add(1)
 	return &CompiledArtifact{
 		Language:      lang,
 		CompileKey:    compileKey,
@@ -232,12 +277,16 @@ func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*Com
 		EntryPath:     entryPathFor(lang, cacheDir),
 		CompileOutput: compileOut,
 		CompileError:  isCE,
+		CacheHit:      false,
 	}, nil
 }
 
 func readCachedArtifact(lang, compileKey, cacheDir string) *CompiledArtifact {
 	okMarker := filepath.Join(cacheDir, ".pxl-ok")
 	if out, err := os.ReadFile(okMarker); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(okMarker, now, now)
+		_ = os.Chtimes(cacheDir, now, now)
 		return &CompiledArtifact{
 			Language:      lang,
 			CompileKey:    compileKey,
@@ -245,16 +294,21 @@ func readCachedArtifact(lang, compileKey, cacheDir string) *CompiledArtifact {
 			EntryPath:     entryPathFor(lang, cacheDir),
 			CompileOutput: string(out),
 			CompileError:  false,
+			CacheHit:      true,
 		}
 	}
 	errMarker := filepath.Join(cacheDir, ".pxl-ce")
 	if out, err := os.ReadFile(errMarker); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(errMarker, now, now)
+		_ = os.Chtimes(cacheDir, now, now)
 		return &CompiledArtifact{
 			Language:      lang,
 			CompileKey:    compileKey,
 			Dir:           cacheDir,
 			CompileOutput: string(out),
 			CompileError:  true,
+			CacheHit:      true,
 		}
 	}
 	return nil

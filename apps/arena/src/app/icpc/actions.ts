@@ -1490,6 +1490,56 @@ export async function setIcpcProblemJudgingModeAction(
   };
 }
 
+export async function setIcpcProblemCanonicalOrderAction(
+  slug: string,
+  problemId: string,
+  canonicalOnly: boolean,
+): Promise<ActionResult<{ problemId: string; canonicalCaseOrder: boolean }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const [canEditProblems, canManage] = await Promise.all([
+    hasIcpcPermission(user, "icpc.problems.edit", contest.id),
+    hasIcpcPermission(user, "icpc.manage", contest.id),
+  ]);
+  if (!canEditProblems && !canManage) {
+    return { ok: false, error: "You need icpc.problems.edit or icpc.manage permission." };
+  }
+  if (!UUID_RE.test(problemId)) return { ok: false, error: "Invalid problem ID." };
+
+  const [problem] = await db
+    .select({ id: icpcProblems.id, letter: icpcProblems.letter })
+    .from(icpcProblems)
+    .where(and(eq(icpcProblems.id, problemId), eq(icpcProblems.contestId, contest.id)))
+    .limit(1);
+  if (!problem) return { ok: false, error: "Problem not found." };
+
+  const enabled = Boolean(canonicalOnly);
+  const { setProblemCanonicalCaseOrder } = await import("@/lib/icpc-worker-scheduler");
+  await setProblemCanonicalCaseOrder(contest.id, problem.id, enabled);
+
+  const actorName = user.name?.trim() || user.email || "Admin";
+  await logIcpcAudit(db, {
+    contestId: contest.id,
+    actorUserId: user.id,
+    actorName,
+    action: "contest_status",
+    targetType: "contest",
+    targetId: contest.id,
+    summary: `Problem ${problem.letter} testcase order set to ${enabled ? "strict canonical" : "Smith's Rule fast fail"}.`,
+    details: { problemId: problem.id, letter: problem.letter, canonicalCaseOrder: enabled },
+  });
+
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  return {
+    ok: true,
+    message: enabled
+      ? `Problem ${problem.letter}: Canonical testcase order enabled (runs tests in numbered order).`
+      : `Problem ${problem.letter}: Fast testcase order enabled (runs highest-failure tests first).`,
+    data: { problemId: problem.id, canonicalCaseOrder: enabled },
+  };
+}
+
 export async function setAllIcpcProblemsJudgingModeAction(
   slug: string,
   judgingMode: IcpcJudgingMode,
