@@ -4,21 +4,22 @@ import Link from "next/link";
 import { CopyButton } from "@/components/CopyButton";
 import { dayMonthFmt } from "@/components/format";
 import { Pxl } from "@/components/Pxl";
+import { RoundAnalysisView } from "@/components/RoundAnalysisView";
 import { CONTEST_TABS as TABS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
+import { Badge, ButtonLink, FilterBar, PageHeader, buttonClasses, resolveSafeHref, type BadgeTone } from "@/components/ui";
 import { Window } from "@/components/Window";
 import { db, minidivs } from "@/db";
 import { atcoderUpcoming } from "@/lib/atcoder";
 import { baseUrl } from "@/lib/base-url";
 import { serverNow } from "@/lib/clock";
-import { currentPolicy } from "@/lib/policy";
 import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
+import { currentPolicy } from "@/lib/policy";
+import { roundAnalysis } from "@/lib/rated-rounds";
+import type { AnalysisWindow } from "@/lib/round-analysis";
 import { setLiveRoundHidden } from "../admin/actions";
 import { ConfirmButton } from "../admin/forms";
 import { LiveTerminal } from "../live/LiveTerminal";
-import { RoundAnalysisView } from "@/components/RoundAnalysisView";
-import { roundAnalysis } from "@/lib/rated-rounds";
-import type { AnalysisWindow } from "@/lib/round-analysis";
 import { RoundResultsView } from "./RoundResultsView";
 
 export const metadata: Metadata = { title: "Rounds · PXL Arena" };
@@ -33,20 +34,19 @@ type SiteFilter = "all" | "codeforces" | "atcoder" | "minidivs";
 
 const LEGACY_SITE_TABS = new Set<SiteFilter>(["codeforces", "atcoder", "minidivs"]);
 
-// AtCoder's own series colours: ABC blue, ARC orange, AGC red, AHC green.
-const ATCODER_KIND: Record<string, string> = {
-  ABC: "bg-acm text-white",
-  ARC: "bg-amber",
-  AGC: "bg-signal text-white",
-  AHC: "bg-phosphor",
-  other: "bg-beige",
+const ATCODER_TONE: Record<string, BadgeTone> = {
+  ABC: "info",
+  ARC: "warning",
+  AGC: "danger",
+  AHC: "success",
+  other: "neutral",
 };
 
 const TAB_SUBTITLE: Record<Tab, string> = {
-  upcoming: "upcoming Codeforces rounds, AtCoder contests and PSUT Mini Divs. never miss a start.",
-  live: "follow every PSUT submission, live standings and round awards in real time.",
-  results: "after every rated round: who climbed, who slipped, and who ranked up.",
-  analysis: "club-wide round trends, division splits, upsolve follow-through and problem walls.",
+  upcoming: "Upcoming Codeforces rounds, AtCoder contests, and PSUT Mini Divs — never miss a start.",
+  live: "Follow every PSUT submission, live standings, and round awards in real time.",
+  results: "After every rated round: who climbed, who slipped, and who ranked up.",
+  analysis: "Club-wide round trends, division splits, upsolve follow-through, and problem walls.",
 };
 
 function length(sec: number) {
@@ -65,10 +65,14 @@ function until(ms: number) {
 /** The date block on the left of each row: weekday, day + month and the Amman time. */
 function When({ at, live }: { at: Date | number; live: boolean }) {
   return (
-    <div className={`w-20 shrink-0 border-2 border-line px-1 py-1 text-center leading-tight ${live ? "bg-signal text-white" : "bg-sky/50"}`}>
+    <div
+      className={`w-20 shrink-0 rounded-[2px] border-2 px-1 py-1 text-center leading-tight ${
+        live ? "border-signal bg-signal text-white" : "border-line-soft bg-sky/50 text-ink"
+      }`}
+    >
       <div className="font-pixel text-[8px]">{live ? "LIVE" : dayFmt.format(at).toUpperCase()}</div>
       <div className="text-sm font-semibold">{dayMonthFmt.format(at)}</div>
-      <div className="font-term text-lg">{timeFmt.format(at)}</div>
+      <div className="font-mono text-xs font-semibold tabular-nums">{timeFmt.format(at)}</div>
     </div>
   );
 }
@@ -79,7 +83,7 @@ type TimelineItem = {
   startMs: number;
   live: boolean;
   badge: string;
-  badgeClass: string;
+  badgeTone: BadgeTone;
   title: string;
   href: string;
   external: boolean;
@@ -91,7 +95,8 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
   const sp = await searchParams;
   const [state, now] = await Promise.all([contestsState({ backgroundRefresh: true }), serverNow()]);
   const cfRounds = [...state.live, ...state.upcoming].filter((c) => c.start + c.durationSec * 1000 > now);
-  const isLive = cfRounds.some((c) => c.start <= now);
+  const liveRounds = cfRounds.filter((c) => c.start <= now);
+  const isLive = liveRounds.length > 0;
   const rawTab = typeof sp.tab === "string" ? sp.tab : undefined;
   const rawSite = typeof sp.site === "string" ? sp.site : undefined;
   const roundParam = typeof sp.round === "string" ? sp.round : undefined;
@@ -124,10 +129,18 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
           baseUrl(),
           atcoderUpcoming({ backgroundRefresh: true }),
           db
-            .select()
+            .select({
+              id: minidivs.id,
+              title: minidivs.title,
+              status: minidivs.status,
+              startsAt: minidivs.startsAt,
+              problemCount: minidivs.problemCount,
+              durationMin: minidivs.durationMin,
+            })
             .from(minidivs)
             .where(inArray(minidivs.status, ["lobby", "running"]))
-            .orderBy(asc(minidivs.startsAt)),
+            .orderBy(asc(minidivs.startsAt))
+            .limit(50),
         ])
       : null,
     tab === "live"
@@ -141,38 +154,34 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex items-end gap-4">
-          <Pxl mood={isLive ? "wow" : "happy"} size={60} />
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">ROUNDS</h1>
-              {isLive && (
-                <Link
-                  href="/contests?tab=live"
-                  className="border-2 border-signal bg-signal px-2 py-0.5 font-pixel text-[8px] text-white hover:brightness-110"
-                >
-                  <span className="blink">●</span> {state.live.length} LIVE NOW
-                </Link>
-              )}
-            </div>
-            <p className="font-term text-xl text-acm-dark">&gt; {TAB_SUBTITLE[tab]}</p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          {isLive && tab !== "live" && (
-            <Link href="/contests?tab=live" className="btn btn-danger">
-              ● WATCH PSUT LIVE ▶
+      <PageHeader
+        icon={<Pxl mood={isLive ? "wow" : "happy"} size={56} />}
+        title="Rounds"
+        badge={
+          isLive ? (
+            <Link href="/contests?tab=live" className="hover:brightness-110">
+              <Badge tone="danger">
+                <span className="blink">●</span> {liveRounds.length} live now
+              </Badge>
             </Link>
-          )}
-          {tab === "upcoming" && (
-            <Link href="/minidiv?tab=host" className="btn btn-ghost">
-              ✚ HOST MINI DIV
-            </Link>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+        subtitle={TAB_SUBTITLE[tab]}
+        actions={
+          <>
+            {isLive && tab !== "live" && (
+              <ButtonLink href="/contests?tab=live" variant="danger" size="sm">
+                ● Watch PSUT live
+              </ButtonLink>
+            )}
+            {tab === "upcoming" && (
+              <ButtonLink href="/minidiv?tab=host" variant="secondary" size="sm">
+                + Host Mini Div
+              </ButtonLink>
+            )}
+          </>
+        }
+      />
 
       <Tabs
         label="Rounds sections"
@@ -198,7 +207,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
 
       {tab === "live" && liveData && (
         <div data-tour="live" className="space-y-6">
-          <LiveOverride running={cfRounds.filter((c) => c.start <= now)} />
+          <LiveOverride running={liveRounds} />
           <LiveTerminal initial={liveData} />
         </div>
       )}
@@ -219,9 +228,9 @@ async function LiveOverride({ running }: { running: { id: number; name: string }
   const hidden = await hiddenRounds();
   if (!running.length && !hidden.length) return null;
   return (
-    <div className="border-[3px] border-signal bg-signal/10 p-3">
-      <p className="font-pixel text-[9px] leading-relaxed text-signal">⚠ ADMIN OVERRIDE</p>
-      <p className="mb-2 text-sm">
+    <div className="rounded-[2px] border-2 border-signal bg-signal/10 p-3">
+      <p className="font-mono text-xs font-bold uppercase text-signal">⚠ Admin Override</p>
+      <p className="mb-2 text-sm text-ink/85">
         Hiding a round takes it off Live, the banner, Discord and the calendar, and duels stop waiting for it. Only do this
         for an unrated round that slipped through.
       </p>
@@ -233,7 +242,7 @@ async function LiveOverride({ running }: { running: { id: number; name: string }
               <input type="hidden" name="hide" value="1" />
               <input type="hidden" name="id" value={c.id} />
               <input type="hidden" name="name" value={c.name} />
-              <ConfirmButton message={`Hide "${c.name}" everywhere? Everyone stops seeing it as live.`}>HIDE THIS ROUND</ConfirmButton>
+              <ConfirmButton message={`Hide "${c.name}" everywhere? Everyone stops seeing it as live.`}>Hide this round</ConfirmButton>
             </form>
           </li>
         ))}
@@ -243,7 +252,9 @@ async function LiveOverride({ running }: { running: { id: number; name: string }
             <form action={setLiveRoundHidden}>
               <input type="hidden" name="id" value={c.id} />
               <input type="hidden" name="name" value={c.name} />
-              <button className="chip">SHOW AGAIN</button>
+              <button type="submit" className={buttonClasses({ variant: "secondary", size: "sm" })}>
+                Show again
+              </button>
             </form>
           </li>
         ))}
@@ -265,7 +276,7 @@ function UpcomingView({
   base: string;
   cfRounds: Awaited<ReturnType<typeof contestsState>>["upcoming"];
   atcoder: Awaited<ReturnType<typeof atcoderUpcoming>>;
-  divs: (typeof minidivs.$inferSelect)[];
+  divs: Pick<typeof minidivs.$inferSelect, "id" | "title" | "status" | "startsAt" | "problemCount" | "durationMin">[];
 }) {
   const feed = `${base}/api/contests.ics`;
   const webcal = feed.replace(/^https?:/, "webcal:");
@@ -280,49 +291,60 @@ function UpcomingView({
       startMs: c.start,
       live: running,
       badge: "CF",
-      badgeClass: "bg-navy text-paper",
+      badgeTone: "info",
       title: c.name,
       href: `https://codeforces.com/contests/${c.id}`,
       external: true,
-      meta: `${length(c.durationSec)}`,
+      meta: length(c.durationSec),
       actions: running ? (
-        <Link href="/contests?tab=live" className="btn btn-danger">
-          ● WATCH PSUT LIVE
-        </Link>
+        <ButtonLink href="/contests?tab=live" variant="danger" size="sm">
+          ● Watch PSUT live
+        </ButtonLink>
       ) : (
         <>
-          <a href={`https://codeforces.com/contestRegistration/${c.id}`} target="_blank" rel="noreferrer" className="btn btn-ghost">
-            REGISTER ↗
-          </a>
-          <a href={`/api/contests.ics?id=${c.id}`} className="btn btn-ghost" aria-label={`Add ${c.name} to your calendar`}>
-            + CALENDAR
+          <ButtonLink href={`https://codeforces.com/contestRegistration/${c.id}`} external variant="secondary" size="sm">
+            Register ↗
+          </ButtonLink>
+          <a
+            href={`/api/contests.ics?id=${c.id}`}
+            className={buttonClasses({ variant: "ghost", size: "sm" })}
+            aria-label={`Add ${c.name} to your calendar`}
+          >
+            + Calendar
           </a>
         </>
       ),
     };
   });
 
-  const acItems: TimelineItem[] = atcoder.map((c) => {
+  const acItems: TimelineItem[] = atcoder
+    .filter((c) => c.start + c.durationSec * 1000 > now)
+    .map((c) => {
     const running = c.start <= now;
+    const encodedId = encodeURIComponent(c.id);
     return {
       key: `ac-${c.id}`,
       site: "atcoder",
       startMs: c.start,
       live: running,
       badge: c.kind === "other" ? "AC" : c.kind,
-      badgeClass: ATCODER_KIND[c.kind] ?? "bg-beige",
+      badgeTone: ATCODER_TONE[c.kind] ?? "neutral",
       title: c.name,
-      href: `https://atcoder.jp/contests/${c.id}`,
+      href: `https://atcoder.jp/contests/${encodedId}`,
       external: true,
       meta: `${length(c.durationSec)} · rated: ${c.rated || "-"}`,
       actions: (
         <>
-          <a href={`https://atcoder.jp/contests/${c.id}`} target="_blank" rel="noreferrer" className="btn btn-ghost">
-            ATCODER ↗
-          </a>
+          <ButtonLink href={`https://atcoder.jp/contests/${encodedId}`} external variant="secondary" size="sm">
+            AtCoder ↗
+          </ButtonLink>
           {!running && (
-            <a href={`/api/contests.ics?atcoder=${c.id}`} className="btn btn-ghost" aria-label={`Add ${c.name} to your calendar`}>
-              + CALENDAR
+            <a
+              href={`/api/contests.ics?atcoder=${encodedId}`}
+              className={buttonClasses({ variant: "ghost", size: "sm" })}
+              aria-label={`Add ${c.name} to your calendar`}
+            >
+              + Calendar
             </a>
           )}
         </>
@@ -337,16 +359,16 @@ function UpcomingView({
       site: "minidivs",
       startMs: d.startsAt ? d.startsAt.getTime() : Number.MAX_SAFE_INTEGER,
       live: running,
-      badge: "MINI DIV",
-      badgeClass: "bg-grape text-white",
+      badge: "Mini Div",
+      badgeTone: "accent",
       title: d.title,
       href: `/minidiv/${d.id}`,
       external: false,
       meta: `${d.problemCount} problems · ${d.durationMin} min`,
       actions: (
-        <Link href={`/minidiv/${d.id}`} className={running ? "btn btn-ghost" : "btn"}>
-          {running ? "STANDINGS ▶" : "JOIN ▶"}
-        </Link>
+        <ButtonLink href={`/minidiv/${d.id}`} variant={running ? "secondary" : "primary"} size="sm">
+          {running ? "Standings ▶" : "Join ▶"}
+        </ButtonLink>
       ),
     };
   });
@@ -359,135 +381,154 @@ function UpcomingView({
   const visible = site === "all" ? allItems : allItems.filter((i) => i.site === site);
 
   const filters: { id: SiteFilter; label: string; count: number; live: boolean }[] = [
-    { id: "all", label: "ALL", count: allItems.length, live: allItems.some((i) => i.live) },
-    { id: "codeforces", label: "CODEFORCES", count: cfItems.length, live: cfItems.some((i) => i.live) },
-    { id: "atcoder", label: "ATCODER", count: acItems.length, live: acItems.some((i) => i.live) },
-    { id: "minidivs", label: "MINI DIVS", count: divItems.length, live: divItems.some((i) => i.live) },
+    { id: "all", label: "All", count: allItems.length, live: allItems.some((i) => i.live) },
+    { id: "codeforces", label: "Codeforces", count: cfItems.length, live: cfItems.some((i) => i.live) },
+    { id: "atcoder", label: "AtCoder", count: acItems.length, live: acItems.some((i) => i.live) },
+    { id: "minidivs", label: "Mini Divs", count: divItems.length, live: divItems.some((i) => i.live) },
   ];
 
   const filterHref = (s: SiteFilter) => (s === "all" ? "/contests?tab=upcoming" : `/contests?tab=upcoming&site=${s}`);
 
   const windowTitle =
     site === "all"
-      ? "UPCOMING.SCHEDULE"
+      ? "Upcoming Schedule"
       : site === "codeforces"
-        ? "CODEFORCES.ROUNDS"
+        ? "Codeforces Rounds"
         : site === "atcoder"
-          ? "ATCODER.CONTESTS"
-          : "PSUT_MINI_DIVS";
+          ? "AtCoder Contests"
+          : "PSUT Mini Divs";
 
   return (
     <div className="space-y-6">
       <Window title={windowTitle} tour="contests-cf">
-        <div role="group" aria-label="Filter by platform" className="mb-4 flex flex-wrap items-center gap-2 border-b-2 border-ink/10 pb-3">
-          {filters.map((f) => {
-            const active = f.id === site;
-            return (
-              <Link
-                key={f.id}
-                href={filterHref(f.id)}
-                aria-current={active ? "page" : undefined}
-                className={`inline-flex items-center gap-1.5 border-2 border-line px-2.5 py-1 text-xs font-semibold ${
-                  active ? "bg-acm text-white" : "bg-surface text-ink hover:bg-sky/60"
-                }`}
-              >
-                <span>{f.label}</span>
-                <span className={`font-term text-base leading-none ${active ? "text-white/90" : "text-ink/70"}`}>({f.count})</span>
-                {f.live && <span className="h-2 w-2 bg-signal" aria-label="live" />}
-              </Link>
-            );
-          })}
-        </div>
+        <FilterBar className="mb-4 items-center">
+          <div role="group" aria-label="Filter by platform" className="flex flex-wrap items-center gap-2">
+            {filters.map((f) => {
+              const active = f.id === site;
+              return (
+                <Link
+                  key={f.id}
+                  href={filterHref(f.id)}
+                  aria-current={active ? "page" : undefined}
+                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-[2px] border-2 px-2.5 py-1 font-mono text-xs font-semibold transition-colors pointer-coarse:min-h-11 ${
+                    active
+                      ? "border-control bg-acm text-white"
+                      : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
+                  }`}
+                >
+                  <span>{f.label}</span>
+                  <span className={`tabular-nums ${active ? "text-white/85" : "text-ink/65"}`}>({f.count})</span>
+                  {f.live && (
+                    <>
+                      <span className={`h-2 w-2 rounded-full ${active ? "bg-white" : "bg-signal"}`} aria-hidden />
+                      <span className="sr-only">(live)</span>
+                    </>
+                  )}
+                </Link>
+              );
+            })}
+          </div>
+        </FilterBar>
 
         {visible.length === 0 ? (
-          <p className="font-term text-xl text-ink/70">
-            &gt; {site === "minidivs" ? "no Mini Divs scheduled right now." : "no rounds announced for the next two weeks."}
+          <p className="text-sm text-ink/75">
+            {site === "minidivs" ? "No Mini Divs scheduled right now." : "No rounds announced for the next two weeks."}
           </p>
         ) : (
-          <ul className="divide-y-2 divide-ink/10">
-            {visible.map((item) => (
-              <li key={item.key} className="flex flex-wrap items-center gap-3 py-3">
-                {item.startMs !== Number.MAX_SAFE_INTEGER ? (
-                  <When at={item.startMs} live={item.live} />
-                ) : (
-                  <div className="w-20 shrink-0 border-2 border-dashed border-ink/30 px-1 py-2 text-center text-xs text-ink/70">
-                    time TBA
+          <ul className="divide-y divide-line-soft">
+            {visible.map((item) => {
+              const safe = resolveSafeHref(item.href);
+              return (
+                <li key={item.key} className="flex flex-wrap items-center gap-3 py-3">
+                  {item.startMs !== Number.MAX_SAFE_INTEGER ? (
+                    <When at={item.startMs} live={item.live} />
+                  ) : (
+                    <div className="w-20 shrink-0 rounded-[2px] border-2 border-dashed border-line-soft px-1 py-2 text-center text-xs text-ink/70">
+                      Time TBA
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={item.badgeTone}>{item.badge}</Badge>
+                      {safe ? (
+                        item.external || safe.external ? (
+                          <a
+                            href={safe.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-title hover:underline"
+                          >
+                            {item.title}
+                          </a>
+                        ) : (
+                          <Link href={safe.href} className="font-semibold text-title hover:underline">
+                            {item.title}
+                          </Link>
+                        )
+                      ) : (
+                        <span className="font-semibold text-title">{item.title}</span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-sm text-ink/75">
+                      {item.meta} ·{" "}
+                      {item.live ? (
+                        <span className="font-semibold text-signal">running now</span>
+                      ) : item.startMs !== Number.MAX_SAFE_INTEGER ? (
+                        until(item.startMs - now)
+                      ) : (
+                        "lobby open"
+                      )}
+                    </div>
                   </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={`inline-block shrink-0 border-2 border-line px-1.5 font-pixel text-[8px] leading-relaxed ${item.badgeClass}`}>
-                      {item.badge}
-                    </span>
-                    {item.external ? (
-                      <a href={item.href} target="_blank" rel="noreferrer" className="font-semibold hover:underline">
-                        {item.title}
-                      </a>
-                    ) : (
-                      <Link href={item.href} className="font-semibold hover:underline">
-                        {item.title}
-                      </Link>
-                    )}
-                  </div>
-                  <div className="mt-0.5 text-sm text-ink/75">
-                    {item.meta} ·{" "}
-                    {item.live ? (
-                      <span className="font-semibold text-signal">running now</span>
-                    ) : item.startMs !== Number.MAX_SAFE_INTEGER ? (
-                      until(item.startMs - now)
-                    ) : (
-                      "lobby open"
-                    )}
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">{item.actions}</div>
-              </li>
-            ))}
+                  <div className="flex flex-wrap items-center gap-2">{item.actions}</div>
+                </li>
+              );
+            })}
           </ul>
         )}
 
-        <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-ink/80">
-          Times are Amman time.
+        <p className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink/75">
+          <span>Times are shown in Amman time.</span>
           {site === "codeforces" && (
-            <a href={only("codeforces")} className="chip">
-              📅 CODEFORCES CALENDAR
+            <a href={only("codeforces")} className={buttonClasses({ variant: "ghost", size: "sm" })}>
+              📅 Codeforces calendar
             </a>
           )}
           {site === "atcoder" && (
-            <a href={only("atcoder")} className="chip">
-              📅 ATCODER CALENDAR
+            <a href={only("atcoder")} className={buttonClasses({ variant: "ghost", size: "sm" })}>
+              📅 AtCoder calendar
             </a>
           )}
           {site === "minidivs" && (
-            <Link href="/minidiv?tab=host" className="chip">
-              HOST A MINI DIV ▶
-            </Link>
+            <ButtonLink href="/minidiv?tab=host" variant="ghost" size="sm">
+              Host a Mini Div ▶
+            </ButtonLink>
           )}
         </p>
       </Window>
 
-      <Window title="REMINDERS.CFG" tour="contests-cal">
-        <p className="mb-3">
+      <Window title="Calendar Reminders" tour="contests-cal">
+        <p className="mb-3 text-sm text-ink/85">
           Subscribe once and your phone&apos;s calendar reminds you <strong>1 hour</strong> and <strong>10 minutes</strong> before
-          every <strong>Codeforces</strong> round, <strong>AtCoder</strong> contest and PSUT Mini Div. New contests appear
+          every <strong>Codeforces</strong> round, <strong>AtCoder</strong> contest, and PSUT Mini Div. New contests appear
           automatically.
         </p>
-        <div className="flex flex-wrap gap-3">
-          <a href={webcal} className="btn">
-            📅 SUBSCRIBE TO ALL (APPLE / OUTLOOK)
+        <div className="flex flex-wrap items-center gap-2.5">
+          <a href={webcal} className={buttonClasses({ variant: "primary", size: "sm" })}>
+            📅 Subscribe to all (Apple / Outlook)
           </a>
-          <a href={google} target="_blank" rel="noreferrer" className="btn btn-ghost">
-            GOOGLE CALENDAR ↗
-          </a>
-          <CopyButton text={feed} label="COPY FEED URL" />
+          <ButtonLink href={google} external variant="secondary" size="sm">
+            Google Calendar ↗
+          </ButtonLink>
+          <CopyButton text={feed} label="Copy feed URL" />
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink/75">
           <span>One site only:</span>
-          <a href={only("codeforces")} className="chip">
-            CODEFORCES
+          <a href={only("codeforces")} className={buttonClasses({ variant: "ghost", size: "sm" })}>
+            Codeforces
           </a>
-          <a href={only("atcoder")} className="chip">
-            ATCODER
+          <a href={only("atcoder")} className={buttonClasses({ variant: "ghost", size: "sm" })}>
+            AtCoder
           </a>
         </div>
       </Window>

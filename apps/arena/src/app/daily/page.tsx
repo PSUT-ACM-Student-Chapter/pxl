@@ -5,6 +5,7 @@ import { FeatureUnavailable } from "@/components/FeatureGate";
 import { monthLabel, MonthNav } from "@/components/MonthNav";
 import { RouteDialog } from "@/components/RouteDialog";
 import { Window } from "@/components/Window";
+import { PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
 import { dailyMonth, dailyView, ensureDaily } from "@/lib/daily";
 import { checkFeature } from "@/lib/policy";
@@ -37,13 +38,16 @@ export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
 
   return (
     <div className="space-y-6">
-      <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">DAILY GUD</h1>
+      <PageHeader
+        title="Daily Gud"
+        subtitle="Four unseen problems for all of PSUT, refreshed at midnight Amman time."
+      />
 
-      <Window title={`TODAY · DAILY_GUD #${now.number}`} tour="daily-today">
+      <Window title={`Today · Daily Gud #${now.number}`} tour="daily-today">
         <DailyGud view={now} signedIn={Boolean(user?.cfHandle)} serverNow={now.serverNow} />
       </Window>
 
-      <Window title={`DAILY_GUD.CAL · ${monthLabel(shown)}`} bodyClassName="space-y-4 p-3 sm:p-4" tour="daily-cal">
+      <Window title={`Calendar · ${monthLabel(shown)}`} bodyClassName="space-y-4 p-3 sm:p-4" tour="daily-cal">
         <MonthNav month={shown} first={firstMonth} last={thisMonth} path="/daily" />
         <DailyCalendar month={shown} rounds={rounds} today={today} />
         <p className="font-term text-lg text-ink/75">&gt; each day shows who took FIRST BLOOD on the 800 · 1200 · 1600 · 2000 problems. open a day for the full results.</p>
@@ -56,7 +60,7 @@ export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
 
       {view && (
         <RouteDialog key={view.day} closeHref={monthHref(shown)} label={`Daily Gud #${view.number} results`}>
-          <Window title={`DAILY_GUD #${view.number} · ${view.day}`} className="max-h-[85vh] overflow-y-auto">
+          <Window title={`Daily Gud #${view.number} · ${view.day}`} className="max-h-[85vh] overflow-y-auto">
             <DailyGud view={view} signedIn={Boolean(user?.cfHandle)} serverNow={view.serverNow} full />
           </Window>
         </RouteDialog>

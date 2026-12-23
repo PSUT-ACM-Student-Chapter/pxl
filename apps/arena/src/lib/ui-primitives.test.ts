@@ -89,4 +89,12 @@ describe("Calm Retro @pxl/ui primitives", () => {
     }
     assert.ok(css.includes("@layer components"), "expected .btn/.chip/.window inside @layer components");
   });
+
+  it("exports ProblemRow from the server-safe @/components/ui barrel", () => {
+    const barrel = readFileSync(path.join(process.cwd(), "src/components/ui/index.ts"), "utf8");
+    const problemRow = readFileSync(path.join(process.cwd(), "src/components/ui/ProblemRow.tsx"), "utf8");
+    assert.ok(barrel.includes('export { ProblemRow, type ProblemRowProps } from "./ProblemRow";'));
+    assert.ok(!barrel.includes('"use client"'), "server-safe barrel must not include a client directive");
+    assert.ok(!problemRow.includes('"use client"'), "ProblemRow must remain a server-safe component");
+  });
 });
