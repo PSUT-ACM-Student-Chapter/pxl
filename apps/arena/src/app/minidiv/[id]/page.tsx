@@ -4,6 +4,7 @@ import { Flash } from "@/components/Flash";
 import { currentUser } from "@/lib/auth";
 import { canManageIdeContest, findSessionForTarget } from "@/lib/ide-contest";
 import { minidivView, pollMinidiv } from "@/lib/minidiv";
+import { currentPolicy } from "@/lib/policy";
 import { cancel, forceStart, join, leave } from "../actions";
 import { MinidivRoom } from "./MinidivRoom";
 
@@ -13,10 +14,11 @@ export default async function MinidivRoomPage({ params, searchParams }: PageProp
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
   const user = await currentUser();
   await pollMinidiv(id).catch(() => {});
-  const [view, canProctor, contestSession] = await Promise.all([
+  const [view, canProctor, contestSession, policy] = await Promise.all([
     minidivView(id, user?.id),
     canManageIdeContest(user),
     findSessionForTarget({ minidivId: id }),
+    currentPolicy(),
   ]);
   if (!view) notFound();
   return (
@@ -51,7 +53,7 @@ export default async function MinidivRoomPage({ params, searchParams }: PageProp
           )}
         </div>
       </div>
-      <MinidivRoom initial={view} canJoin={Boolean(user?.cfHandle)} canStart={view.isHost || Boolean(user?.isAdmin)} actions={{ join, leave, cancel, forceStart }} />
+      <MinidivRoom initial={view} canJoin={Boolean(user?.cfHandle)} canStart={view.isHost || policy.can("club.games")} actions={{ join, leave, cancel, forceStart }} />
     </div>
   );
 }

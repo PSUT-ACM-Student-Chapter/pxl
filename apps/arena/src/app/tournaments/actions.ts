@@ -5,16 +5,17 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { db, tournamentPlayers, tournaments } from "@/db";
-import { requireAdmin, requireMember, requireUser } from "@/lib/auth";
+import { isTestUser, requireMember, requireUser } from "@/lib/auth";
+import { currentPolicy, guardFeatureWrite, requireCapability } from "@/lib/policy";
 import { trackServer } from "@/lib/posthog-server";
 import { logAdmin } from "@/lib/admin";
 import { notifyMany, resolveAudienceIds } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
+import { recordTestReaction } from "@/lib/test-accounts";
 import {
   addBankProblem,
   cancelTournament,
   canCreateTournament,
-  canManageTournament,
   CREATOR_ROLES,
   createTournament,
   forceMatchWinner,
@@ -61,19 +62,29 @@ function flashUrl(path: string, msg: string, isError = false) {
 
 async function requireTournamentManager(tournamentId: string) {
   if (!tournamentId) redirect(flashUrl("/tournaments", "Invalid tournament ID.", true));
-  const user = await requireUser();
-  if (!(await canManageTournament(tournamentId, user))) {
-    redirect(flashUrl(`/tournaments/${tournamentId}`, "Only the bracket creator or an admin can do that.", true));
+  const write = await guardFeatureWrite("tournaments");
+  if (!write.ok) redirect(flashUrl(`/tournaments/${tournamentId}`, write.error, true));
+  const [user, policy] = await Promise.all([requireUser(), currentPolicy()]);
+  const isStaff = policy.can("tournaments.manage");
+  if (!isStaff) {
+    const [t] = await db.select({ createdBy: tournaments.createdBy }).from(tournaments).where(eq(tournaments.id, tournamentId));
+    if (!t || t.createdBy !== user.id) {
+      redirect(flashUrl(`/tournaments/${tournamentId}`, "Only the bracket creator or a tournament manager can do that.", true));
+    }
   }
-  return user;
+  return { user, isStaff };
 }
 
 export async function saveCreatorRolesAction(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("tournaments.manage");
   const picked = form
     .getAll("roles")
     .map((v) => String(v))
     .filter((v): v is CreatorRole => (CREATOR_ROLES as readonly string[]).includes(v));
+  if (isTestUser(admin)) {
+    await recordTestReaction(admin, "admin", "tournament.permissions", `Update tournament creator roles: ${picked.join(",")}`, { picked });
+    redirect(flashUrl("/tournaments", "[TEST MODE] Simulated updating tournament creator roles."));
+  }
   const saved = await setTournamentCreatorRoles(picked);
   await logAdmin(admin, "tournament.permissions", "creators", saved.join(","));
   revalidatePath("/tournaments");
@@ -81,8 +92,11 @@ export async function saveCreatorRolesAction(form: FormData) {
 }
 
 export async function createTournamentAction(form: FormData) {
-  const user = await requireUser();
-  if (!(await canCreateTournament(user))) {
+  const write = await guardFeatureWrite("tournaments");
+  if (!write.ok) redirect(flashUrl("/tournaments", write.error, true));
+  const [user, policy] = await Promise.all([requireUser(), currentPolicy()]);
+  const isStaff = policy.can("tournaments.manage");
+  if (!isStaff && !(await canCreateTournament(user))) {
     redirect(flashUrl("/tournaments", "You don't have permission to create tournaments right now.", true));
   }
   const format: TournamentFormat = form.get("format") === "swiss" ? "swiss" : "knockout";
@@ -112,7 +126,9 @@ export async function createTournamentAction(form: FormData) {
   if (!res.ok) redirect(flashUrl("/tournaments?tab=create", res.error, true));
   const title = String(form.get("title") ?? "").trim();
   const description = String(form.get("description") ?? "").trim();
-  if (user.isAdmin) await logAdmin(user, "tournament.create", res.id, title);
+  if (isStaff) {
+    await logAdmin(user, "tournament.create", res.id, title);
+  }
   const overrides = readNotifyOverrides(form);
   if (form.get("notifyMembers") === "on") {
     after(async () => {
@@ -134,9 +150,11 @@ export async function createTournamentAction(form: FormData) {
 }
 
 export async function registerAction(form: FormData) {
-  const me = await requireMember();
   const id = uuidOrEmpty(form.get("tournamentId"));
   if (!id) redirect(flashUrl("/tournaments", "Invalid tournament ID.", true));
+  const write = await guardFeatureWrite("tournaments");
+  if (!write.ok) redirect(flashUrl(`/tournaments/${id}`, write.error, true));
+  const me = await requireMember();
   const res = await registerPlayer(id, me.id);
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
@@ -146,9 +164,11 @@ export async function registerAction(form: FormData) {
 }
 
 export async function withdrawAction(form: FormData) {
-  const me = await requireMember();
   const id = uuidOrEmpty(form.get("tournamentId"));
   if (!id) redirect(flashUrl("/tournaments", "Invalid tournament ID.", true));
+  const write = await guardFeatureWrite("tournaments");
+  if (!write.ok) redirect(flashUrl(`/tournaments/${id}`, write.error, true));
+  const me = await requireMember();
   const res = await withdrawPlayer(id, me.id);
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
@@ -157,6 +177,8 @@ export async function withdrawAction(form: FormData) {
 }
 
 export async function registerInlineAction(form: FormData): Promise<{ ok?: boolean; error?: string }> {
+  const write = await guardFeatureWrite("tournaments");
+  if (!write.ok) return { error: write.error };
   const me = await requireMember();
   const id = uuidOrEmpty(form.get("tournamentId"));
   if (!id) return { error: "Invalid tournament ID." };
@@ -170,6 +192,8 @@ export async function registerInlineAction(form: FormData): Promise<{ ok?: boole
 }
 
 export async function withdrawInlineAction(form: FormData): Promise<{ ok?: boolean; error?: string }> {
+  const write = await guardFeatureWrite("tournaments");
+  if (!write.ok) return { error: write.error };
   const me = await requireMember();
   const id = uuidOrEmpty(form.get("tournamentId"));
   if (!id) return { error: "Invalid tournament ID." };
@@ -181,7 +205,7 @@ export async function withdrawInlineAction(form: FormData): Promise<{ ok?: boole
 
 export async function addProblemAction(form: FormData) {
   const tournamentId = uuidOrEmpty(form.get("tournamentId"));
-  const manager = await requireTournamentManager(tournamentId);
+  const { user: manager, isStaff } = await requireTournamentManager(tournamentId);
   const difficultyRaw = String(form.get("difficulty") ?? "medium");
   const difficulty: TournamentDifficulty =
     difficultyRaw === "easy" || difficultyRaw === "hard" ? difficultyRaw : "medium";
@@ -213,7 +237,7 @@ export async function addProblemAction(form: FormData) {
   revalidatePath(`/tournaments/${tournamentId}`);
   revalidatePath("/tournaments");
   if (added === 0) redirect(flashUrl(back, errors[0] ?? "Could not add problems.", true));
-  if (manager.isAdmin) await logAdmin(manager, "tournament.problem.add", tournamentId, `${difficulty} x${added}`);
+  if (isStaff) await logAdmin(manager, "tournament.problem.add", tournamentId, `${difficulty} x${added}`);
   const msg = errors.length
     ? `Added ${added} ${difficulty.toUpperCase()} problem(s) (${errors.length} skipped: ${errors[0]})`
     : `Added ${added} ${difficulty.toUpperCase()} problem${added === 1 ? "" : "s"} to this bracket's bank.`;
@@ -223,23 +247,23 @@ export async function addProblemAction(form: FormData) {
 export async function removeProblemAction(form: FormData) {
   const tournamentId = uuidOrEmpty(form.get("tournamentId"));
   const problemId = uuidOrEmpty(form.get("problemId"));
-  const manager = await requireTournamentManager(tournamentId);
+  const { user: manager, isStaff } = await requireTournamentManager(tournamentId);
   const back = `/tournaments/${tournamentId}?tab=bank`;
   if (!problemId) redirect(flashUrl(back, "Invalid problem ID.", true));
   await removeBankProblem(tournamentId, problemId);
-  if (manager.isAdmin) await logAdmin(manager, "tournament.problem.remove", tournamentId, problemId);
+  if (isStaff) await logAdmin(manager, "tournament.problem.remove", tournamentId, problemId);
   revalidatePath(back);
   redirect(flashUrl(back, "Removed problem from bracket bank."));
 }
 
 export async function lockBracketAction(form: FormData) {
   const id = uuidOrEmpty(form.get("tournamentId"));
-  const manager = await requireTournamentManager(id);
+  const { user: manager, isStaff } = await requireTournamentManager(id);
   const res = await lockAndSeedTournament(id);
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
-  if (manager.isAdmin) await logAdmin(manager, "tournament.lock", id);
+  if (isStaff) await logAdmin(manager, "tournament.lock", id);
   after(async () => {
     const [[t], players] = await Promise.all([
       db.select({ title: tournaments.title }).from(tournaments).where(eq(tournaments.id, id)),
@@ -264,12 +288,12 @@ export async function lockBracketAction(form: FormData) {
 
 export async function spawnRoundAction(form: FormData) {
   const id = uuidOrEmpty(form.get("tournamentId"));
-  const manager = await requireTournamentManager(id);
+  const { user: manager, isStaff } = await requireTournamentManager(id);
   const round = intOrNull(form.get("round")) ?? 1;
   const res = await spawnRoundDuels(id, round);
   revalidatePath(`/tournaments/${id}`);
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
-  if (manager.isAdmin) await logAdmin(manager, "tournament.spawn_round", id, `round=${round} spawned=${res.spawned}`);
+  if (isStaff) await logAdmin(manager, "tournament.spawn_round", id, `round=${round} spawned=${res.spawned}`);
   const msg = res.errors.length
     ? `Spawned ${res.spawned} duel(s), ${res.errors.length} failed: ${res.errors[0]}`
     : `Spawned ${res.spawned} Arena duel${res.spawned === 1 ? "" : "s"} for Round ${round}!`;
@@ -279,24 +303,24 @@ export async function spawnRoundAction(form: FormData) {
 export async function spawnMatchAction(form: FormData) {
   const id = uuidOrEmpty(form.get("tournamentId"));
   const matchId = uuidOrEmpty(form.get("matchId"));
-  const manager = await requireTournamentManager(id);
+  const { user: manager, isStaff } = await requireTournamentManager(id);
   if (!matchId) redirect(flashUrl(`/tournaments/${id}`, "Invalid match ID.", true));
   const res = await spawnMatchDuel(matchId, id);
   revalidatePath(`/tournaments/${id}`);
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
-  if (manager.isAdmin) await logAdmin(manager, "tournament.spawn_match", matchId, res.duelId);
+  if (isStaff) await logAdmin(manager, "tournament.spawn_match", matchId, res.duelId);
   redirect(flashUrl(`/tournaments/${id}`, "Duel spawned!"));
 }
 
 export async function respawnMatchAction(form: FormData) {
   const id = uuidOrEmpty(form.get("tournamentId"));
   const matchId = uuidOrEmpty(form.get("matchId"));
-  const manager = await requireTournamentManager(id);
+  const { user: manager, isStaff } = await requireTournamentManager(id);
   if (!matchId) redirect(flashUrl(`/tournaments/${id}`, "Invalid match ID.", true));
   const res = await respawnMatchDuel(id, matchId);
   revalidatePath(`/tournaments/${id}`);
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
-  if (manager.isAdmin) await logAdmin(manager, "tournament.respawn_match", matchId, res.duelId);
+  if (isStaff) await logAdmin(manager, "tournament.respawn_match", matchId, res.duelId);
   redirect(flashUrl(`/tournaments/${id}`, "Respawned duel with a fresh problem."));
 }
 
@@ -304,20 +328,20 @@ export async function forceWinnerAction(form: FormData) {
   const id = uuidOrEmpty(form.get("tournamentId"));
   const matchId = uuidOrEmpty(form.get("matchId"));
   const winnerId = uuidOrEmpty(form.get("winnerId"));
-  const manager = await requireTournamentManager(id);
+  const { user: manager, isStaff } = await requireTournamentManager(id);
   if (!matchId || !winnerId) redirect(flashUrl(`/tournaments/${id}`, "Invalid match or player ID.", true));
   const res = await forceMatchWinner(id, matchId, winnerId);
   revalidatePath(`/tournaments/${id}`);
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
-  if (manager.isAdmin) await logAdmin(manager, "tournament.force_winner", matchId, winnerId);
+  if (isStaff) await logAdmin(manager, "tournament.force_winner", matchId, winnerId);
   redirect(flashUrl(`/tournaments/${id}`, "Match winner recorded."));
 }
 
 export async function cancelTournamentAction(form: FormData) {
   const id = uuidOrEmpty(form.get("tournamentId"));
-  const manager = await requireTournamentManager(id);
+  const { user: manager, isStaff } = await requireTournamentManager(id);
   await cancelTournament(id);
-  if (manager.isAdmin) await logAdmin(manager, "tournament.cancel", id);
+  if (isStaff) await logAdmin(manager, "tournament.cancel", id);
   after(async () => {
     const [[t], players] = await Promise.all([
       db.select({ title: tournaments.title }).from(tournaments).where(eq(tournaments.id, id)),

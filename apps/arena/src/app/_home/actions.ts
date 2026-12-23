@@ -4,8 +4,9 @@ import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db, users } from "@/db";
 import { getGlobalHomeLayout, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
-import { isTestUser, requireAdmin, requireUser } from "@/lib/auth";
+import { isTestUser, requireUser } from "@/lib/auth";
 import { type HomeLayoutConfig, parseHomeLayout } from "@/lib/home-blocks";
+import { requireCapability } from "@/lib/policy";
 import { trackServer } from "@/lib/posthog-server";
 import { recordTestReaction } from "@/lib/test-accounts";
 
@@ -37,9 +38,9 @@ export async function resetMyHomeLayout(): Promise<HomeLayoutResult> {
   return { ok: true, layout };
 }
 
-/** Set the global default home-page block order & visibility (committee / admins only). */
+/** Set the global default home-page block order & visibility (requires club.home_layout). */
 export async function setGlobalHomeLayout(layout: unknown): Promise<HomeLayoutResult> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.home_layout");
   const parsed = parseHomeLayout(layout);
   if (!parsed) return { ok: false, error: "Invalid home layout." };
   if (isTestUser(admin)) {

@@ -27,7 +27,7 @@ import {
   syncArenaRoleForLinkedMembers,
   syncTrackedDiscordInvites,
 } from "@/lib/discord";
-import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
+import { isTestUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
@@ -46,11 +46,11 @@ import { autoMatchTle, claimTle, importTleRows } from "@/lib/tle-legacy";
 import { parseTleExport } from "@/lib/tle-legacy-rules";
 import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/test-accounts";
 import { ammanDateTime, handleList } from "@/lib/track-input";
-import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
+import { currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
 import { emailReplyTo, sendEmail } from "@/lib/email";
 import { getNotifyConfig, notifyUser, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
-import { requireCapability } from "@/lib/policy";
+import { isTargetUserSuper, requireCapability, requireSuperAdmin, rolesForUsers, setUserRoles } from "@/lib/policy";
 import { setProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import {
   ACTIVE_NOTIFY_CATEGORY_KEYS,
@@ -131,7 +131,7 @@ async function allowlistEntry(form: FormData): Promise<{ kind: string; note: str
 
 /** Add one or many emails (pasted, separated by spaces, commas or new lines). Existing entries are updated. */
 export async function addToAllowlist(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.access");
   const emails = [...new Set(emailList(form.get("emails")))];
   if (!emails.length) return { error: "Enter at least one email." };
   const bad = emails.filter((e) => !emailSchema.safeParse(e).success);
@@ -154,7 +154,7 @@ export async function addToAllowlist(_prev: AdminState, form: FormData): Promise
 
 /** Change an entry's type, note or end date. */
 export async function updateAllowlist(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.access");
   const email = String(form.get("email") ?? "").toLowerCase();
   const entry = await allowlistEntry(form);
   if ("error" in entry) return entry;
@@ -171,10 +171,11 @@ export async function updateAllowlist(_prev: AdminState, form: FormData): Promis
 
 /** Remove access. If they already joined, they are signed out everywhere and can't sign back in. */
 export async function removeFromAllowlist(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.access");
   const email = String(form.get("email") ?? "").toLowerCase();
   if (await testIntercept(admin, "admin", "allowlist.remove", `Remove ${email} from allowlist`, { email })) return;
-  await db.delete(allowlist).where(eq(allowlist.email, email));
+  const deleted = await db.delete(allowlist).where(eq(allowlist.email, email)).returning({ email: allowlist.email });
+  if (deleted.length === 0) return;
   await db
     .update(users)
     .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
@@ -190,7 +191,7 @@ export async function removeFromAllowlist(form: FormData) {
 
 /** Create a shareable invite link that allowlists visitors when they sign in with Google. */
 export async function createAllowlistInvite(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.access");
   const label = String(form.get("label") ?? "").trim().slice(0, 80);
   if (label.length < 2) return { error: "Give the invite link a clear label (2+ characters)." };
 
@@ -250,7 +251,7 @@ export async function createAllowlistInvite(_prev: AdminState, form: FormData): 
 
 /** Revoke or reactivate an invite link without losing its redemption history. */
 export async function toggleAllowlistInvite(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.access");
   const id = String(form.get("id") ?? "");
   const revoke = form.get("revoke") === "1";
   if (!uuid.safeParse(id).success) return;
@@ -277,7 +278,7 @@ export async function toggleAllowlistInvite(form: FormData) {
 
 /** Permanently delete an invite link record. Already-allowlisted members keep their access. */
 export async function deleteAllowlistInvite(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.access");
   const id = String(form.get("id") ?? "");
   if (!uuid.safeParse(id).success) return;
   const [inv] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.id, id));
@@ -298,7 +299,7 @@ const kindSchema = z.object({
 });
 
 export async function createKind(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.kinds");
   const parsed = kindSchema.safeParse({ label: form.get("label"), description: form.get("description") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
   const slug = parsed.data.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30);
@@ -313,7 +314,7 @@ export async function createKind(_prev: AdminState, form: FormData): Promise<Adm
 }
 
 export async function updateKind(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.kinds");
   const slug = String(form.get("slug") ?? "");
   const parsed = kindSchema.safeParse({ label: form.get("label"), description: form.get("description") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
@@ -327,7 +328,7 @@ export async function updateKind(_prev: AdminState, form: FormData): Promise<Adm
 
 /** Delete a custom type nobody uses (built-in types can't be deleted). */
 export async function deleteKind(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.kinds");
   const slug = String(form.get("slug") ?? "");
   const [k] = await db.select().from(memberKinds).where(eq(memberKinds.slug, slug));
   if (!k) return { error: "That type no longer exists." };
@@ -370,13 +371,40 @@ const memberAction = z.enum([
   "resync",
 ]);
 
+const ROLE_MUTATION_ACTIONS = new Set([
+  "make-admin",
+  "remove-admin",
+  "make-developer",
+  "remove-developer",
+  "make-committee",
+  "remove-committee",
+]);
+
 export async function updateMember(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin, policy } = await requireCapability("admin.members");
   const id = uuid.parse(form.get("id"));
   const action = memberAction.parse(form.get("action"));
+  if (ROLE_MUTATION_ACTIONS.has(action)) {
+    if (!policy.can("admin.members.roles")) return;
+    if ((action === "make-admin" || action === "remove-admin") && !policy.isSuper) return;
+  }
   if (id === admin.id && (action === "ban" || action === "remove-admin")) return;
-  const [m] = await db.select({ handle: users.cfHandle, email: users.email }).from(users).where(eq(users.id, id));
+  const [m] = await db
+    .select({
+      handle: users.cfHandle,
+      email: users.email,
+      isAdmin: users.isAdmin,
+      isDeveloper: users.isDeveloper,
+      isCommittee: users.isCommittee,
+    })
+    .from(users)
+    .where(eq(users.id, id));
   if (!m) return;
+  const restrictedOnSuper =
+    action === "ban" || action === "unlink" || action === "sign-out" || ROLE_MUTATION_ACTIONS.has(action);
+  if (!policy.isSuper && restrictedOnSuper && (await isTargetUserSuper(id))) {
+    return;
+  }
   const label = m.handle ?? m.email;
   if (await testIntercept(admin, "admin", `member.${action}`, `Member action ${action} on ${label}`, { id, action })) return;
 
@@ -398,6 +426,22 @@ export async function updateMember(form: FormData) {
       done();
       return;
     }
+  } else if (ROLE_MUTATION_ACTIONS.has(action)) {
+    const currentMap = await rolesForUsers([id]);
+    const nextSlugs = new Set(currentMap.get(id) ?? []);
+    if (m.isAdmin) nextSlugs.add("admin");
+    if (m.isDeveloper) nextSlugs.add("developer");
+    if (m.isCommittee) nextSlugs.add("committee");
+    if (action === "make-admin") nextSlugs.add("admin");
+    else if (action === "remove-admin") nextSlugs.delete("admin");
+    else if (action === "make-developer") nextSlugs.add("developer");
+    else if (action === "remove-developer") nextSlugs.delete("developer");
+    else if (action === "make-committee") nextSlugs.add("committee");
+    else if (action === "remove-committee") nextSlugs.delete("committee");
+    const res = await setUserRoles(admin.id, id, [...nextSlugs], policy.isSuper);
+    if (!res.ok) return;
+    clearJudgeAuthCache();
+    after(() => syncJudgeAccessBestEffort());
   } else {
     const bump = { sessionVersion: sql`${users.sessionVersion} + 1` };
     const patch = {
@@ -406,27 +450,11 @@ export async function updateMember(form: FormData) {
       unban: { banned: false },
       hide: { hidden: true },
       unhide: { hidden: false },
-      "make-admin": { isAdmin: true },
-      "remove-admin": { isAdmin: false },
-      "make-developer": { isDeveloper: true },
-      "remove-developer": { isDeveloper: false },
-      "make-committee": { isCommittee: true },
-      "remove-committee": { isCommittee: false },
       "sign-out": bump,
-    }[action];
+    }[action as "ban" | "unban" | "hide" | "unhide" | "sign-out"];
     await db.update(users).set(patch).where(eq(users.id, id));
     if (action === "ban" || action === "unban" || action === "hide" || action === "unhide") bustTag("boards");
-    if (
-      action === "ban" ||
-      action === "unban" ||
-      action === "sign-out" ||
-      action === "make-admin" ||
-      action === "remove-admin" ||
-      action === "make-developer" ||
-      action === "remove-developer" ||
-      action === "make-committee" ||
-      action === "remove-committee"
-    ) {
+    if (action === "ban" || action === "unban" || action === "sign-out") {
       clearJudgeAuthCache();
       if (action !== "sign-out") after(() => syncJudgeAccessBestEffort());
     }
@@ -436,7 +464,7 @@ export async function updateMember(form: FormData) {
 }
 
 export async function setMemberKind(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.members");
   const id = uuid.parse(form.get("id"));
   const kind = String(form.get("kind") ?? "");
   if (!(await kindExists(kind))) return;
@@ -447,7 +475,7 @@ export async function setMemberKind(form: FormData) {
 }
 
 export async function setMemberBatch(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.members");
   const id = uuid.parse(form.get("id"));
   const raw = String(form.get("batch") ?? "");
   const year = new Date().getFullYear();
@@ -462,11 +490,12 @@ export async function setMemberBatch(form: FormData) {
 
 /** Delete an account and everything tied to it (for privacy requests). The admin types the email to confirm. */
 export async function deleteMember(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin, policy } = await requireCapability("admin.members");
   const id = uuid.parse(form.get("id"));
   const [m] = await db.select().from(users).where(eq(users.id, id));
   if (!m) return { error: "That account no longer exists." };
   if (m.id === admin.id) return { error: "You can't delete your own account here." };
+  if (!policy.isSuper && (await isTargetUserSuper(id))) return { error: "Only a super-admin can delete a super-admin account." };
   if (String(form.get("confirm") ?? "").trim().toLowerCase() !== m.email) return { error: `Type ${m.email} to confirm.` };
   const sim = await testIntercept(admin, "admin", "member.delete", `Delete member ${m.cfHandle ?? m.email}`, { id, email: m.email });
   if (sim) return sim;
@@ -485,7 +514,7 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
 // ---------------------------------------------------------------------------
 
 export async function importTle(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.members");
   const parsed = parseTleExport(String(form.get("json") ?? ""));
   if (!parsed.ok) return { error: parsed.error };
   const sim = await testIntercept(admin, "admin", "tle.import", `Import ${parsed.rows.length} old-bot rows`);
@@ -500,7 +529,7 @@ export async function importTle(_prev: AdminState, form: FormData): Promise<Admi
 }
 
 export async function autoMatchTleNow(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.members");
   const sim = await testIntercept(admin, "admin", "tle.match", "Match old-bot GP to members");
   if (sim) return sim;
   const claimed = await autoMatchTle();
@@ -510,7 +539,7 @@ export async function autoMatchTleNow(): Promise<AdminState> {
 }
 
 export async function assignTle(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.members");
   const discordId = String(form.get("discordId") ?? "");
   const handle = String(form.get("handle") ?? "").trim().toLowerCase();
   if (!handle) return { error: "Type the member's Codeforces handle." };
@@ -530,7 +559,7 @@ export async function assignTle(_prev: AdminState, form: FormData): Promise<Admi
 // ---------------------------------------------------------------------------
 
 export async function setSeasonStart(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireDeveloper();
+  const { user: admin } = await requireCapability("admin.data");
   const raw = String(form.get("date") ?? "");
   const sim = await testIntercept(admin, "admin", raw ? "season.set" : "season.reset", raw ? `Set season start to ${raw}` : "Reset season start");
   if (sim) return sim;
@@ -549,7 +578,7 @@ export async function setSeasonStart(_prev: AdminState, form: FormData): Promise
 }
 
 export async function setProdDeployPaused(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireSuperAdmin();
   const paused = String(form.get("paused") ?? "") === "1";
   const reason = String(form.get("reason") ?? "").trim() || null;
   const sim = await testIntercept(
@@ -578,7 +607,7 @@ export async function setProdDeployPaused(_prev: AdminState, form: FormData): Pr
 }
 
 export async function syncNow(): Promise<AdminState> {
-  const admin = await requireDeveloper();
+  const { user: admin } = await requireCapability("admin.data");
   const sim = await testIntercept(admin, "admin", "sync.run", "Run full Codeforces sync");
   if (sim) return sim;
   try {
@@ -600,10 +629,9 @@ const announcementSchema = z.object({
   link: z.union([z.literal(""), z.string().trim().url("The link must be a full URL (https://…).").startsWith("https://", "Use an https:// link.")]),
 });
 
-/** The site-wide banner (and optional Discord post): admins, and this semester's head(s) of training. */
+/** The site-wide banner (and optional Discord post): anyone with club.announcements (admins, committee, head of training). */
 export async function setAnnouncement(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireUser();
-  if (!(await canAnnounce(admin))) return { error: "Only admins and the head of training can post announcements." };
+  const { user: admin } = await requireCapability("club.announcements");
   if (form.get("clear") === "1") {
     const sim = await testIntercept(admin, "admin", "announcement.clear", "Clear site-wide announcement");
     if (sim) return sim;
@@ -653,7 +681,7 @@ export async function setAnnouncement(_prev: AdminState, form: FormData): Promis
 
 /** Replace today's problem for one tier (e.g. a broken or leaked problem). Its solves so far are removed. */
 export async function rerollDaily(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.games");
   const tier = Number(form.get("tier"));
   if (!(DAILY_TIERS as readonly number[]).includes(tier)) return { error: "Pick a tier." };
   const sim = await testIntercept(admin, "admin", "daily.reroll", `Reroll today's Daily Gud tier ${tier}`, { tier });
@@ -671,7 +699,7 @@ export async function rerollDaily(_prev: AdminState, form: FormData): Promise<Ad
 
 /** Stop a pending or running duel without a result (no rating change). */
 export async function cancelDuelAsAdmin(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.games");
   const id = uuid.parse(form.get("id"));
   if (await testIntercept(admin, "admin", "duel.cancel", `Cancel duel ${id}`, { id })) return;
   const [d] = await db
@@ -685,7 +713,7 @@ export async function cancelDuelAsAdmin(form: FormData) {
 
 /** Stop a Mini Div in its lobby or while running. */
 export async function cancelMinidivAsAdmin(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.games");
   const id = uuid.parse(form.get("id"));
   if (await testIntercept(admin, "admin", "minidiv.cancel", `Cancel Mini Div ${id}`, { id })) return;
   const [m] = await db
@@ -699,7 +727,7 @@ export async function cancelMinidivAsAdmin(form: FormData) {
 
 /** Hide a Codeforces round everywhere (an unrated round the name check missed), or show it again. From the Live tab. */
 export async function setLiveRoundHidden(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.games");
   const hide = form.get("hide") === "1";
   const round = { id: z.coerce.number().int().positive().parse(form.get("id")), name: z.string().trim().min(1).max(200).parse(form.get("name")) };
   const action = hide ? "round.hide" : "round.show";
@@ -721,7 +749,7 @@ const clubSchema = z.object({
 
 /** Create a badge, or update the icon and description of the one with that name. */
 export async function createClubBadge(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.badges");
   const parsed = clubSchema.safeParse({ name: form.get("name"), icon: form.get("icon"), description: form.get("description") });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
   const slug = parsed.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -739,7 +767,7 @@ export async function createClubBadge(_prev: AdminState, form: FormData): Promis
 }
 
 export async function awardClubBadge(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.badges");
   const slug = z.string().min(1).parse(form.get("slug"));
   const handles = String(form.get("handles") ?? "")
     .split(/[\s,;]+/)
@@ -768,7 +796,7 @@ export async function awardClubBadge(_prev: AdminState, form: FormData): Promise
 }
 
 export async function revokeClubBadge(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.badges");
   const slug = z.string().min(1).parse(form.get("slug"));
   const userId = uuid.parse(form.get("userId"));
   if (await testIntercept(admin, "admin", "badge.revoke", `Revoke club badge "${slug}" from ${userId}`, { slug, userId })) return;
@@ -779,7 +807,7 @@ export async function revokeClubBadge(form: FormData) {
 }
 
 export async function deleteClubBadge(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.badges");
   const slug = z.string().min(1).parse(form.get("slug"));
   if (await testIntercept(admin, "admin", "badge.delete", `Delete club badge "${slug}"`, { slug })) return;
   await db.delete(userBadges).where(eq(userBadges.badgeId, `club:${slug}`));
@@ -795,7 +823,7 @@ export async function deleteClubBadge(form: FormData) {
 
 /** Pick the server the bot posts in (from the servers it has been invited to). */
 export async function setDiscordGuild(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.discord");
   const id = String(form.get("guild") ?? "");
   const sim = await testIntercept(admin, "discord", "discord.server", `Set Discord server to ${id}`, { guildId: id });
   if (sim) return sim;
@@ -810,7 +838,7 @@ export async function setDiscordGuild(_prev: AdminState, form: FormData): Promis
 
 /** Create or repair the PXL ARENA channels and their permissions. */
 export async function setupDiscordChannels(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.discord");
   const sim = await testIntercept(admin, "discord", "discord.channels", "Create/repair Discord channels and permissions");
   if (sim) return sim;
   const config = await getDiscordConfig();
@@ -826,7 +854,7 @@ export async function setupDiscordChannels(): Promise<AdminState> {
 }
 
 export async function saveDiscordEvents(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.discord");
   const events = Object.fromEntries((Object.keys(DISCORD_EVENTS) as DiscordEvent[]).map((k) => [k, form.get(k) === "on"])) as Record<DiscordEvent, boolean>;
   const pings = Object.fromEntries((Object.keys(DISCORD_PINGS) as DiscordPing[]).map((k) => [k, form.get(`ping-${k}`) === "on"])) as Record<DiscordPing, boolean>;
   const sim = await testIntercept(admin, "discord", "discord.events", "Save Discord event & ping preferences", { events, pings });
@@ -838,7 +866,7 @@ export async function saveDiscordEvents(_prev: AdminState, form: FormData): Prom
 }
 
 export async function sendDiscordTest(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.discord");
   const raw = form.get("where");
   const where = raw === "announce" ? "announce" : raw === "contests" ? "contests" : "arena";
   const sim = await testIntercept(admin, "discord", "discord.test", `Send test message to #${where}`, { where });
@@ -849,7 +877,7 @@ export async function sendDiscordTest(_prev: AdminState, form: FormData): Promis
 
 /** Register (or update) the bot's slash commands on the club server. */
 export async function registerDiscordCommands(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.discord");
   const sim = await testIntercept(admin, "discord", "discord.commands", "Register Discord slash commands");
   if (sim) return sim;
   try {
@@ -863,7 +891,7 @@ export async function registerDiscordCommands(): Promise<AdminState> {
 
 /** Post (or update) the commands guide in #arena-commands and pin it. */
 export async function publishDiscordGuide(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.discord");
   const sim = await testIntercept(admin, "discord", "discord.guide", "Publish & pin Discord commands guide");
   if (sim) return sim;
   try {
@@ -877,7 +905,7 @@ export async function publishDiscordGuide(): Promise<AdminState> {
 
 /** Post (or update) the welcome announcement with the 🔔 pings button in #arena-announcements and pin it. */
 export async function publishDiscordWelcome(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.discord");
   const sim = await testIntercept(admin, "discord", "discord.welcome", "Publish & pin Discord welcome message");
   if (sim) return sim;
   try {
@@ -891,7 +919,7 @@ export async function publishDiscordWelcome(): Promise<AdminState> {
 
 /** Grant the @Arena role to all currently linked members on demand. */
 export async function syncDiscordArenaRole(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("admin.discord");
   const sim = await testIntercept(admin, "discord", "discord.arena-role", "Sync @Arena role to linked members");
   if (sim) return sim;
   if (!discordConfigured()) return { error: "DISCORD_BOT_TOKEN is not set." };
@@ -918,7 +946,7 @@ export async function syncDiscordArenaRole(): Promise<AdminState> {
 
 /** Set a help report's status and the reply its sender sees. */
 export async function saveFeedback(form: FormData) {
-  const me = await requireDeveloper();
+  const { user: me } = await requireCapability("admin.feedback");
   const id = uuid.parse(form.get("id"));
   const status = form.get("status");
   if (!isFeedbackStatus(status)) return;
@@ -944,9 +972,9 @@ export async function saveFeedback(form: FormData) {
   done();
 }
 
-/** Open a help report as a GitHub issue (admins only). Claims the report first so a double press makes one issue. */
+/** Open a help report as a GitHub issue (super-admins only). Claims the report first so a double press makes one issue. */
 export async function openFeedbackIssue(_: AdminState, form: FormData): Promise<AdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireSuperAdmin();
   const id = uuid.parse(form.get("id"));
   const sim = await testIntercept(me, "github", "github.openIssue", `Open GitHub issue for feedback ${id}`, { id });
   if (sim) return sim;
@@ -974,7 +1002,7 @@ export async function openFeedbackIssue(_: AdminState, form: FormData): Promise<
 
 /** One-time (or repair): create the IDE runner sandbox and install the compilers. Takes a minute or two. */
 export async function prepareIdeRunner(): Promise<AdminState> {
-  const admin = await requireDeveloper();
+  const { user: admin } = await requireCapability("admin.ide");
   const sim = await testIntercept(admin, "admin", "ide.prepare", "Prepare PXL IDE sandbox runner");
   if (sim) return sim;
   try {
@@ -994,7 +1022,7 @@ const trackSlug = z.string().regex(/^[a-z0-9-]{1,40}$/);
 
 /** Make members trainers of a track this semester (by Codeforces handle). Students become the "trainer" type; alumni keep theirs. */
 export async function assignTrainers(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("training.manage_all");
   const slug = trackSlug.safeParse(form.get("track"));
   const track = slug.success ? await getTrack(slug.data) : null;
   if (!track) return { error: "Pick a track." };
@@ -1016,7 +1044,7 @@ export async function assignTrainers(_prev: AdminState, form: FormData): Promise
 }
 
 export async function removeTrainer(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("training.manage_all");
   const slug = trackSlug.safeParse(form.get("track"));
   const id = uuid.safeParse(form.get("user"));
   if (!slug.success || !id.success) return;
@@ -1037,7 +1065,7 @@ const trackSettings = z.object({
 
 /** A track's description and the Discord channel its new lectures go to. */
 export async function saveTrackSettings(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("training.manage_all");
   const slug = trackSlug.safeParse(form.get("track"));
   const track = slug.success ? await getTrack(slug.data) : null;
   if (!track) return { error: "Pick a track." };
@@ -1059,7 +1087,7 @@ export async function saveTrackSettings(_prev: AdminState, form: FormData): Prom
 
 /** Make members head of training this semester: trainer powers on every track, and the site announcement. */
 export async function addHeadOfTraining(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("training.manage_all");
   const handles = handleList(String(form.get("handles") ?? "")).slice(0, 5);
   if (!handles.length) return { error: "Enter a Codeforces handle." };
   const sim = await testIntercept(admin, "training", "training.head.add", `Add head(s) of training: ${handles.join(", ")}`, { handles });
@@ -1079,7 +1107,7 @@ export async function addHeadOfTraining(_prev: AdminState, form: FormData): Prom
 }
 
 export async function removeHeadOfTraining(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("training.manage_all");
   const id = uuid.safeParse(form.get("user"));
   if (!id.success) return;
   if (await testIntercept(admin, "training", "training.head.remove", `Remove head of training ${id.data}`, { userId: id.data })) return;
@@ -1100,7 +1128,7 @@ const newSemesterSchema = z.object({
  * deleted); trainers and heads carry over if ticked; students don't.
  */
 export async function startNewSemester(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("training.manage_all");
   const parsed = newSemesterSchema.safeParse({ name: form.get("name"), starts: form.get("starts") });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
   if (String(form.get("confirm") ?? "").trim().toLowerCase() !== parsed.data.name.toLowerCase()) {
@@ -1269,7 +1297,7 @@ export async function deleteTrackedDiscordInviteAction(form: FormData) {
 
 /** 1-click Resend diagnostic: send a test email directly to the signed-in admin's email address. */
 export async function sendTestEmailAction(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("notifications.broadcast");
   if (admin.testExpiresAt) return { error: "Test accounts use synthetic emails and cannot receive real emails." };
   if (!admin.email) return { error: "Your account has no email address on file." };
   const config = await getNotifyConfig();
@@ -1299,7 +1327,7 @@ const broadcastSchema = z.object({
 });
 
 export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("notifications.broadcast");
   const parsed = broadcastSchema.safeParse({
     scope: form.get("scope") ?? "all",
     category: form.get("category") ?? "events",
@@ -1326,6 +1354,15 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
   const testOnly = form.get("mode") === "test";
 
   const overrides = readNotifyOverrides(form);
+
+  const sim = await testIntercept(
+    admin,
+    "admin",
+    "notifications.broadcast",
+    `${testOnly ? "Test broadcast" : "Broadcast"} "${parsed.data.title}" to ${parsed.data.scope}`,
+    { scope: parsed.data.scope, category: parsed.data.category, channels: onlyChannels, testOnly },
+  );
+  if (sim) return sim;
 
   const res = await sendBroadcast(admin.id, {
     scope: parsed.data.scope,
@@ -1365,7 +1402,7 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
 
 /** Save the committee's global default order and visibility for home-page blocks. */
 export async function saveHomeLayout(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.home_layout");
   let raw: unknown;
   try {
     raw = JSON.parse(String(form.get("layout") ?? ""));
@@ -1384,7 +1421,7 @@ export async function saveHomeLayout(_prev: AdminState, form: FormData): Promise
 
 /** Save the committee's order for setup sections on /me (admin-only). */
 export async function saveSetupOrder(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.home_layout");
   let raw: unknown;
   try {
     raw = JSON.parse(String(form.get("order") ?? ""));
@@ -1403,7 +1440,7 @@ export async function saveSetupOrder(_prev: AdminState, form: FormData): Promise
 
 /** Save the contest hide rules (max duration in hours + title patterns to ignore). */
 export async function saveContestFilterAction(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.games");
   const rawHours = String(form.get("maxDurationHours") ?? "").trim();
   let maxDurationHours: number | null = null;
   if (rawHours) {
@@ -1424,7 +1461,7 @@ export async function saveContestFilterAction(_prev: AdminState, form: FormData)
 
 /** Override the contest filter for one specific contest (show it anyway, or remove the override). */
 export async function setContestFilterOverrideAction(form: FormData) {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("club.games");
   const key = z.string().regex(CONTEST_KEY_RE).parse(form.get("key"));
   const name = z.string().trim().min(1).transform((s) => s.slice(0, 200)).parse(form.get("name"));
   const allow = form.get("allow") === "1";

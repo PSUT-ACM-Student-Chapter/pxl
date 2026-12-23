@@ -15,7 +15,7 @@ import { serverNow } from "@/lib/clock";
 import { normalizeHomeLayout } from "@/lib/home-blocks";
 import { LOOKS } from "@/lib/looks";
 import { listNotifications, unreadNotificationCount } from "@/lib/notify";
-import { checkFeature } from "@/lib/policy";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { syncIfStale } from "@/lib/sync";
 import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
@@ -61,13 +61,14 @@ export default async function Home() {
   const user = await currentUser();
   const isVerifiedMember = Boolean(user?.cfHandle);
 
-  const [look, globalLayout, todoGate, wrappedGate, liveWrappedYear, nowMs] = await Promise.all([
+  const [look, globalLayout, todoGate, wrappedGate, liveWrappedYear, nowMs, policy] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
     isVerifiedMember ? checkFeature("todo") : null,
     checkFeature("wrapped"),
     latestLiveWrappedYear().catch(() => null),
     serverNow(),
+    currentPolicy(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
@@ -121,7 +122,7 @@ export default async function Home() {
           wrappedYear={wrappedYear}
           globalLayout={globalLayout}
           userLayout={user.homeLayout}
-          isAdmin={user.isAdmin}
+          isAdmin={policy.can("club.home_layout")}
           todoBlock={
             todoGate?.visible
               ? {

@@ -1,6 +1,8 @@
 import { eq, or } from "drizzle-orm";
 import Link from "next/link";
+import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
+import { buttonClasses, Card } from "@/components/ui";
 import { db, users } from "@/db";
 import { memberKindsWithUsage } from "@/lib/admin";
 import {
@@ -14,11 +16,12 @@ import {
   rolesWithUsage,
   simulatePolicy,
 } from "@/lib/policy";
-import { ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
+import { DEFAULT_ARENA_ROLES, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
 import { FEATURE_MODES, type FeatureMode } from "@/lib/policy-engine";
 import { ConfirmButton } from "../forms";
 import {
   deleteRoleAction,
+  installPresetRolesAction,
   quickSetFeatureModeAction,
   removeFeatureOverrideAction,
   resetFeaturePolicyAction,
@@ -384,6 +387,8 @@ function QuickModeButton({
 
 export async function RolesSection() {
   const roleRows = await rolesWithUsage();
+  const existingSlugs = new Set(roleRows.map((r) => r.slug));
+  const missingPresets = DEFAULT_ARENA_ROLES.filter((r) => !existingSlugs.has(r.slug));
 
   return (
     <div className="space-y-5">
@@ -397,10 +402,31 @@ export async function RolesSection() {
         </p>
       </div>
 
+      {missingPresets.length > 0 && (
+        <Card tone="highlight" className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="font-semibold text-title">
+              {missingPresets.length} built-in chapter role preset{missingPresets.length === 1 ? "" : "s"} available
+            </p>
+            <p className="text-xs text-ink/75">
+              Missing: {missingPresets.map((r) => r.name).join(", ")}. Installing adds only missing presets and never modifies existing roles.
+            </p>
+          </div>
+          <form action={installPresetRolesAction} className="shrink-0">
+            <SubmitButton
+              pendingText="Installing…"
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
+            >
+              Install presets
+            </SubmitButton>
+          </form>
+        </Card>
+      )}
+
       <details>
         <summary className="btn inline-flex cursor-pointer">✚ NEW CUSTOM ROLE</summary>
         <div className="mt-3">
-          <Window title="NEW_ROLE.EXE">
+          <Window title="NEW ROLE">
             <form action={saveRoleAction} className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div>

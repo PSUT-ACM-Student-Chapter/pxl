@@ -13,11 +13,14 @@ export type Viewer = {
   handle: string | null;
   /** The /admin sections they may open (none for most members). */
   adminSections: readonly string[];
+  /** Allowed /admin sub-tabs per section (omitted falls back to all tabs of allowed sections). */
+  adminTabs?: Record<string, readonly string[]>;
   adminLabel: string | null;
   /** Feature nav visibility resolved by the policy engine (omitted keys default to visible). */
   features?: Partial<Record<ArenaFeatureKey, boolean>>;
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean; pending?: number };
+  hiitManager?: boolean;
   formsManager?: boolean;
   teamsManager?: boolean;
   teamInvites?: number;
@@ -81,8 +84,6 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(featOn(v, "training")
       ? [
           ...(v.training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: v.training!.semester })),
-          ...(v.training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
-          ...(v.training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
           { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
         ]
       : []),
@@ -142,6 +143,82 @@ export function navGroups(v: Viewer): NavGroup[] {
   return groups;
 }
 
+const STAFF_ROUTE_PREFIXES = [
+  "/admin",
+  "/coach/manage",
+  "/teams/manage",
+  "/hiit/manage",
+  "/training/announce",
+  "/contest-mode",
+  "/forms/new",
+] as const;
+
+const TRAINING_MANAGE_RE = /^\/training\/[^/]+\/manage(?:\/|$)/;
+
+/** True when `pathname` is a staff/management workspace route. */
+export function isStaffRoute(pathname: string, includeIcpc = false): boolean {
+  const path = pathname.split("?")[0];
+  if (TRAINING_MANAGE_RE.test(path)) return true;
+  if (includeIcpc && (path === "/icpc" || path.startsWith("/icpc/"))) return true;
+  return STAFF_ROUTE_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
+
+/**
+ * Unified role-gated Staff Workspace menu (`⚙ manage`).
+ * Returns null for regular members so students never see staff clutter;
+ * staff see only the management tools granted by their capabilities.
+ */
+export function staffGroup(v: Viewer): NavGroup | null {
+  if (!v.signedIn) return null;
+  const items: NavItem[] = [
+    ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel, icon: "🛡" }] : []),
+    ...(featOn(v, "training")
+      ? [
+          ...(v.training?.trains ?? []).map((t) => ({
+            href: `/training/${t.slug}/manage`,
+            label: `Trainer panel: ${t.name}`,
+            hint: "post lectures, manage students",
+            icon: "✎",
+          })),
+          ...(v.training?.head
+            ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page", icon: "📣" }]
+            : []),
+        ]
+      : []),
+    ...(v.coaching.manager && featOn(v, "coaching")
+      ? [{ href: "/coach/manage", label: "Coaching manager", hint: "approve coaches, pair members, red flags", icon: "🎯" }]
+      : []),
+    ...(v.hiitManager && featOn(v, "hiit")
+      ? [{ href: "/hiit/manage", label: "HIIT manager", hint: "create editions, days and editorials", icon: "🌙" }]
+      : []),
+    ...(v.teamsManager && featOn(v, "teams")
+      ? [{ href: "/teams/manage", label: "Teams manager", hint: "all teams, student IDs & CSV exports", icon: "👥" }]
+      : []),
+    ...(v.formsManager && featOn(v, "forms")
+      ? [{ href: "/forms/new", label: "Create a form", hint: "registration, contest or membership", icon: "📝" }]
+      : []),
+    ...(v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "contest studio, judging & balloons", icon: "🎈" }] : []),
+    ...(v.contestModeManager
+      ? [
+          {
+            href: "/contest-mode",
+            label: "IDE Contest Mode",
+            hint: "proctor sessions & view audits",
+            badge: v.activeContestModes || undefined,
+            icon: "🔒",
+          },
+        ]
+      : []),
+  ];
+  if (items.length === 0) return null;
+  return {
+    label: "manage",
+    icon: "⚙",
+    match: [...STAFF_ROUTE_PREFIXES, ...(v.icpcStaff ? ["/icpc"] : [])],
+    items,
+  };
+}
+
 function coachItems(v: Viewer): NavItem[] {
   const c = v.coaching;
   const pending = c.pending ?? 0;
@@ -159,7 +236,6 @@ function coachItems(v: Viewer): NavItem[] {
     },
     ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My coaching plan", hint: "problems, topics and goals from your coach" }] : []),
     ...traineeItems,
-    ...(c.manager ? [{ href: "/coach/manage", label: "Coaching manager", hint: "approve coaches, pair members, red flags" }] : []),
   ];
 }
 
@@ -168,54 +244,24 @@ export type AccountSections = {
   profile: NavItem;
   /** Personal account & support shortcuts. */
   personal: NavItem[];
-  /** Committee / staff tools (empty for regular members). */
+  /** Committee / staff tools (kept empty now that staff tools live in the unified `⚙ manage` menu). */
   committee: NavItem[];
 };
 
-/** The account menu grouped into profile, personal, and committee sections (signed in only). */
+/** The account menu for signed-in users (clean single-column personal menu; staff tools live in `staffGroup`). */
 export function accountSections(v: Viewer): AccountSections | null {
   if (!v.signedIn) return null;
   const profile: NavItem = v.handle
     ? { href: `/u/${v.handle}`, label: "Your profile", hint: v.handle, icon: "☺" }
     : { href: "/me", label: "Link your handle", hint: "to get on the scoreboards", icon: "🔗", match: "never" };
   const personal: NavItem[] = [
-    ...(featOn(v, "teams")
-      ? [
-          {
-            href: "/teams",
-            label: "Teams",
-            hint: v.teamInvites ? "you have a pending team invite" : "your competition teams & shared IDE rooms",
-            badge: v.teamInvites || undefined,
-            icon: "👥",
-          },
-        ]
-      : []),
     { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key", icon: "⚙", match: "exact" },
     { href: "/trash", label: "Trash", hint: "recover deleted to-dos, forms, training, HIIT, coach & IDE items", icon: "🗑" },
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies, icon: "?" },
     { href: "/screensaver", label: "Screensaver", hint: "PXL, cats, Panda Bo, and retro CRT modes", icon: "🖥" },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour", icon: "🗺" },
   ];
-  const committee: NavItem[] = [
-    ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel, icon: "🛡" }] : []),
-    ...(v.teamsManager && featOn(v, "teams") ? [{ href: "/teams/manage", label: "Teams manager", hint: "all teams, student IDs & CSV exports", icon: "👥" }] : []),
-    ...(v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "contest studio, judging & balloons", icon: "🎈" }] : []),
-    ...(v.contestModeManager
-      ? [
-          {
-            href: "/contest-mode",
-            label: "IDE Contest Mode",
-            hint: "proctor sessions & view audits",
-            badge: v.activeContestModes || undefined,
-            icon: "🔒",
-          },
-        ]
-      : []),
-    ...(v.formsManager && featOn(v, "forms")
-      ? [{ href: "/forms/new", label: "Create a form", hint: "registration, contest or membership", icon: "📝" }]
-      : []),
-  ];
-  return { profile, personal, committee };
+  return { profile, personal, committee: [] };
 }
 
 /** The account menu as a flat list (signed in only). */
@@ -229,7 +275,8 @@ export function searchEntries(v: Viewer): SearchEntry[] {
   // Each tab by its own ?tab= (even the default one), so it's listed beside the page's own menu entry.
   const tab = (base: string, label: string, list: Record<string, { label: string; hint: string }>) =>
     Object.entries(list).map(([id, t]) => ({ href: `${base}?tab=${id}`, label: `${label} · ${t.label}`, hint: t.hint }));
-  const menu = [...navGroups(v).flatMap((g) => g.items), ...accountItems(v)]
+  const staff = staffGroup(v);
+  const menu = [...navGroups(v).flatMap((g) => g.items), ...(staff?.items ?? []), ...accountItems(v)]
     .filter((i) => !i.external)
     .map((i) => ({ href: i.href, label: i.label, hint: i.hint ?? "" }));
   const unread = v.unreadNotifications ?? 0;
@@ -274,14 +321,18 @@ export function searchEntries(v: Viewer): SearchEntry[] {
       : []),
     ...ADMIN_GROUPS.flatMap((g) => g.items)
       .filter((s) => v.adminSections.includes(s.id))
-      .flatMap((s) => [
-        { href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint },
-        ...(ADMIN_TABS[s.id] ?? []).map((t) => ({
-          href: `/admin?section=${s.id}&tab=${t.id}`,
-          label: `Admin · ${s.label} · ${t.label}`,
-          hint: t.hint,
-        })),
-      ]),
+      .flatMap((s) => {
+        const allowedTabs = v.adminTabs?.[s.id];
+        const tabs = (ADMIN_TABS[s.id] ?? []).filter((t) => !allowedTabs || allowedTabs.includes(t.id));
+        return [
+          { href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint },
+          ...tabs.map((t) => ({
+            href: `/admin?section=${s.id}&tab=${t.id}`,
+            label: `Admin · ${s.label} · ${t.label}`,
+            hint: t.hint,
+          })),
+        ];
+      }),
   ];
   // The same page can be in two places (e.g. a menu item and a tab); keep the first.
   const seen = new Set<string>();

@@ -216,8 +216,8 @@ export function SearchButton() {
       aria-label="Search (Ctrl or Command + K)"
     >
       <span aria-hidden>⌕</span>
-      <span className="hidden lg:inline">Search</span>
-      <kbd aria-hidden className="hidden border border-current/40 px-1 text-xs lg:inline">
+      <span className="hidden xl:inline">Search</span>
+      <kbd aria-hidden className="hidden border border-current/40 px-1 text-xs xl:inline">
         ⌘K
       </kbd>
     </button>

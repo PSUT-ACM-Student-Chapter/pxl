@@ -7,7 +7,7 @@ import { MEMBER_STATUSES, type MemberStatus } from "@/lib/admin";
 import { parseAnalyticsRange } from "@/lib/analytics-math";
 import { requireUser } from "@/lib/auth";
 import { FEEDBACK_KINDS, type FeedbackKind, type FeedbackStatus, isFeedbackStatus, newFeedbackCount } from "@/lib/feedback";
-import { allowedAdminSections, currentPolicy } from "@/lib/policy";
+import { allowedAdminSections, allowedAdminTabs, currentPolicy } from "@/lib/policy";
 import { Access, Kinds } from "./sections/Access";
 import { Announce, Badges, Contests, Games, HomeLayout } from "./sections/Club";
 import { Data } from "./sections/Data";
@@ -31,12 +31,12 @@ export const metadata: Metadata = { title: "Admin · PXL Arena" };
 export const maxDuration = 300;
 
 // The admin panel, consolidated into task-oriented sections with sub-tabs (?section=&tab=).
-// Legacy ?section=<old> URLs resolve via ADMIN_LEGACY_SECTION. Every section is gated by
-// its capability in ADMIN_SECTION_CAPABILITY (src/lib/policy-catalog.ts).
+// Legacy ?section=<old> URLs resolve via ADMIN_LEGACY_SECTION. Every tab is gated by
+// ADMIN_TAB_CAPABILITY / TABLESS_ADMIN_SECTION_CAPABILITY (src/lib/policy-catalog.ts).
 
 export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   const me = await requireUser();
-  const [policy, sp, openFeedback] = await Promise.all([currentPolicy(), searchParams, newFeedbackCount()]);
+  const [policy, sp] = await Promise.all([currentPolicy(), searchParams]);
   const str = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
   if (str(sp.section) === "judge") {
     const err = str(sp.err);
@@ -44,9 +44,16 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   }
   const allowedSet = new Set(allowedAdminSections(policy));
   if (allowedSet.size === 0) redirect("/");
-  const allowed = (id: string) => allowedSet.has(id);
+  const openFeedback = allowedSet.has("overview") || allowedSet.has("feedback") ? await newFeedbackCount() : 0;
+  const allowed = (id: string, tabId?: string | null) => {
+    if (!allowedSet.has(id)) return false;
+    if (!tabId) return true;
+    const tabs = allowedAdminTabs(policy, id);
+    return tabs ? tabs.includes(tabId) : true;
+  };
   const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((s) => allowed(s.id)) })).filter((g) => g.items.length);
   const sections = groups.flatMap((g) => g.items);
+  if (sections.length === 0) redirect("/");
 
   const rawSection = str(sp.section);
   const legacy = Object.hasOwn(ADMIN_LEGACY_SECTION, rawSection) ? ADMIN_LEGACY_SECTION[rawSection] : undefined;
@@ -54,9 +61,10 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   const section = sections.find((s) => s.id === requestedSection)?.id ?? sections[0].id;
   const current = sections.find((s) => s.id === section)!;
 
-  const sectionTabs = ADMIN_TABS[section];
+  const allowedTabIds = allowedAdminTabs(policy, section);
+  const sectionTabs = ADMIN_TABS[section]?.filter((t) => !allowedTabIds || allowedTabIds.includes(t.id));
   const requestedTab = str(sp.tab) || legacy?.tab || "";
-  const tab = sectionTabs ? (sectionTabs.find((t) => t.id === requestedTab)?.id ?? sectionTabs[0].id) : "";
+  const tab = sectionTabs && sectionTabs.length > 0 ? (sectionTabs.find((t) => t.id === requestedTab)?.id ?? sectionTabs[0].id) : "";
   const activeTab = sectionTabs?.find((t) => t.id === tab);
 
   const status = (MEMBER_STATUSES as readonly string[]).includes(str(sp.status)) ? (str(sp.status) as MemberStatus) : "all";
@@ -91,7 +99,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <h2 id="admin-section" className="font-pixel text-[11px] text-title">
               {current.label} <span className="font-term text-lg text-ink/75">· {activeTab?.hint ?? current.hint}</span>
             </h2>
-            {sectionTabs && (
+            {sectionTabs && sectionTabs.length > 1 && (
               <Tabs
                 label={`${current.label} tabs`}
                 wrap
@@ -121,7 +129,16 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             ) : tab === "tle" ? (
               <TlePoints />
             ) : (
-              <Members me={me} canEditRoles={policy.can("admin.members.roles")} q={str(sp.q).slice(0, 80)} kind={str(sp.kind)} status={status} page={page} />
+              <Members
+                me={me}
+                canEditRoles={policy.can("admin.members.roles")}
+                canExport={policy.can("admin.export")}
+                isSuper={policy.isSuper}
+                q={str(sp.q).slice(0, 80)}
+                kind={str(sp.kind)}
+                status={status}
+                page={page}
+              />
             )
           ) : section === "training" ? (
             <Training />

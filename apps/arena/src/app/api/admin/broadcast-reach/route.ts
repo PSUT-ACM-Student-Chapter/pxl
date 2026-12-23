@@ -1,6 +1,7 @@
 import { currentUser } from "@/lib/auth";
 import { previewScopeReach } from "@/lib/notify";
 import { isNotifyCategory, type NotifyChannel } from "@/lib/notify-rules";
+import { policyForUser } from "@/lib/policy";
 
 const VALID_CHANNELS = new Set<NotifyChannel>(["in_app", "discord", "email"]);
 const ZERO_REACH = { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
@@ -11,7 +12,8 @@ export async function GET(request: Request) {
   if (!user) {
     return Response.json({ error: "Unauthorized" }, { status: 401, headers: { "cache-control": "no-store" } });
   }
-  if (!user.isAdmin) {
+  const policy = await policyForUser(user);
+  if (!policy.can("notifications.broadcast")) {
     return Response.json({ error: "Forbidden" }, { status: 403, headers: { "cache-control": "no-store" } });
   }
 

@@ -26,7 +26,7 @@ import { TestModeBanner } from "@/components/TestModeBanner";
 import { UndoToastHost } from "@/components/UndoToast";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser, hasReturnSession } from "@/lib/auth";
-import { adminPanelLabel, allowedAdminSections, ARENA_FEATURE_KEYS, currentPolicy } from "@/lib/policy";
+import { adminPanelLabel, allowedAdminSections, allowedAdminTabMap, ARENA_FEATURE_KEYS, currentPolicy } from "@/lib/policy";
 import type { ArenaFeatureKey } from "@/lib/policy-catalog";
 import { serverNow } from "@/lib/clock";
 import { dailyWindow } from "@/lib/scoring";
@@ -45,7 +45,7 @@ import { activeFormBanner } from "@/lib/forms";
 import { getNotifyConfig, listNotifications } from "@/lib/notify";
 import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
 import { isDevSite } from "@/lib/env";
-import { accountSections, navGroups, searchEntries, type Viewer } from "@/lib/nav";
+import { accountSections, navGroups, searchEntries, staffGroup, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
 import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
@@ -278,7 +278,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user && !isContestLockedForUser ? coachingMenu(user.id) : null,
     !isContestLockedForUser ? hiitSpotlight(user?.id) : null,
     member && !user?.discordId && !discordOAuthReady && !isContestLockedForUser ? getNotifyConfig().catch(() => null) : null,
-    user && !user.isAdmin && !isContestLockedForUser ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
+    user && !policy.can("tournaments.manage") && !isContestLockedForUser ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
     user && !isContestLockedForUser ? listNotifications(user.id, { limit: 5 }) : [],
     !isContestLockedForUser ? latestLiveWrappedYear().catch(() => null) : null,
     isTest ? serverNow() : 0,
@@ -306,10 +306,12 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     signedIn: Boolean(user),
     handle: member?.cfHandle ?? null,
     adminSections: allowedAdminSections(policy),
+    adminTabs: allowedAdminTabMap(policy),
     adminLabel: adminPanelLabel(policy),
     features: featureNav,
     training,
     coaching: { hasCoach: false, trainees: [], pending: 0, ...coaching, manager: policy.can("coaching.manage") },
+    hiitManager: Boolean(policy.can("hiit.manage") || isTrainerOrHead),
     formsManager: policy.can("forms.manage"),
     teamsManager: policy.can("teams.manage"),
     teamInvites: pendingTeamInvites,
@@ -344,11 +346,11 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     signedIn: Boolean(user),
     member: Boolean(member),
     profile: member ? `/u/${encodeURIComponent(member.cfHandle)}` : null,
-    isAdmin: Boolean(user?.isAdmin),
-    isDeveloper: Boolean(user?.isDeveloper),
+    isAdmin: Boolean(policy.isSuper),
+    isDeveloper: Boolean(user?.isDeveloper || policy.can("admin.ide")),
     isHeadOfTraining: Boolean(training?.head),
     trainerTracks: training?.trains ?? [],
-    hiitManager: Boolean(user?.isAdmin || isTrainerOrHead),
+    hiitManager: Boolean(viewer.hiitManager),
     formsManager: Boolean(viewer.formsManager),
     contestModeManager,
     tournamentCreator,
@@ -360,6 +362,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     discordOAuthReady,
   };
   const allGroups = navGroups(viewer);
+  const staff = !isContestLockedForUser ? staffGroup(viewer) : null;
   const isServerBlockedByIcpc = Boolean(lockedIcpcContest && !isAllowedDuringIcpcContest(reqPathname));
   if (isServerBlockedByIcpc && lockedIcpcContest) {
     await logIcpcLockoutAttempt(lockedIcpcContest, {
@@ -438,7 +441,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           <header
             className={`site-header print:hidden sticky top-0 z-30 border-b-[3px] border-line bg-navy pt-[env(safe-area-inset-top)] text-paper${dev ? " border-t-4 border-t-amber" : ""}`}
           >
-            <div className="mx-auto flex max-w-7xl items-center gap-x-3 px-3 py-2 sm:gap-x-5 sm:px-4 sm:py-2.5 lg:gap-x-7">
+            <div className="mx-auto flex max-w-7xl items-center gap-x-3 px-3 py-2 sm:gap-x-5 sm:px-4 sm:py-2.5 lg:gap-x-4 xl:gap-x-7">
               <Link href={isContestLockedForUser ? "/icpc" : "/"} className="flex shrink-0 items-center gap-2.5" aria-label={dev ? "PXL Arena DEV home" : "PXL Arena home"}>
                 <span
                   className={`grid h-8 w-8 rotate-45 place-items-center border-2 ${dev ? "border-amber bg-white" : "border-line bg-acm"}`}
@@ -457,23 +460,48 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   </span>
                 )}
               </Link>
-              {/* Medium screens (768–1023px): single compact menu; laptops & desktops (1024px+): 4 clean sections. */}
+              {/* Medium screens (768–1023px): single compact menu; laptops & desktops (1024px+): 4 clean sections + role-gated Manage. */}
               <nav aria-label="Site" className="hidden font-term text-xl md:block lg:hidden">
                 <Dropdown
-                  label="☰ menu"
+                  icon="☰"
+                  label="menu"
                   tour="menu"
+                  match={[...groups.flatMap((g) => g.match), ...(staff?.match ?? [])]}
                   items={[
                     ...groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` }))),
+                    ...(staff ? staff.items.map((i) => ({ ...i, hint: `manage · ${i.hint ?? ""}` })) : []),
                     ...(!contestLockdown && !isContestLockedForUser
                       ? [{ href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" }]
                       : []),
                   ]}
                 />
               </nav>
-              <nav aria-label="Site" data-tour="nav" className="hidden items-center gap-x-5 font-term text-xl lg:flex xl:gap-x-7">
+              <nav aria-label="Site" data-tour="nav" className="hidden items-center gap-x-3 font-term text-lg lg:flex xl:gap-x-6 xl:text-xl">
                 {groups.map((g) => (
-                  <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} match={g.match} tour={`nav-${g.label}`} />
+                  <Dropdown
+                    key={g.label}
+                    icon={g.icon}
+                    label={g.label}
+                    items={g.items}
+                    match={g.match}
+                    staffMode="exclude"
+                    icpcIsStaff={Boolean(viewer.icpcStaff)}
+                    tour={`nav-${g.label}`}
+                  />
                 ))}
+                {staff && (
+                  <Dropdown
+                    key="manage"
+                    icon={staff.icon}
+                    label={staff.label}
+                    items={staff.items}
+                    match={staff.match}
+                    align="right"
+                    staffMode="only"
+                    icpcIsStaff={Boolean(viewer.icpcStaff)}
+                    tour="nav-manage"
+                  />
+                )}
               </nav>
               <div className="ml-auto flex shrink-0 items-center gap-2.5 font-term text-xl sm:gap-3">
                 {!isContestLockedForUser && <SearchButton />}
@@ -506,7 +534,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                       trigger={
                         <span className="flex items-center gap-2 text-glow">
                           {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
-                          <span className="hidden max-w-32 truncate sm:inline">
+                          <span className="hidden max-w-24 truncate sm:inline xl:max-w-32">
                             {member?.cfHandle ?? "link handle"}
                           </span>
                           <span className="sr-only">: your account menu</span>
@@ -646,12 +674,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
                   { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
                 ]}
-                moreDot={replies > 0 || (featureNav.notifications !== false && unreadNotifications > 0)}
+                moreDot={
+                  replies > 0 ||
+                  (featureNav.notifications !== false && unreadNotifications > 0) ||
+                  Boolean(staff?.items.some((i) => i.dot || i.badge))
+                }
+                icpcIsStaff={Boolean(viewer.icpcStaff)}
               />
             )}
             {!isContestLockedForUser && (
               <MoreSheet
                 groups={groups}
+                staff={staff}
                 account={account}
                 notificationsEnabled={Boolean(user && featureNav.notifications !== false)}
                 unreadNotifications={unreadNotifications}

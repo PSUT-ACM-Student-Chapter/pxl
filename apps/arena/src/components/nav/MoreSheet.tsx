@@ -24,12 +24,14 @@ const QUICK_LINKS = [
  */
 export function MoreSheet({
   groups,
+  staff = null,
   account,
   notificationsEnabled = false,
   unreadNotifications = 0,
   theme = "system",
 }: {
   groups: NavGroup[];
+  staff?: NavGroup | null;
   account: AccountSections | null;
   notificationsEnabled?: boolean;
   unreadNotifications?: number;
@@ -49,6 +51,7 @@ export function MoreSheet({
   const accountFlat = account ? [account.profile, ...account.personal, ...account.committee] : [];
   const allowedHrefs = new Set([
     ...groups.flatMap((g) => g.items.map((i) => i.href)),
+    ...(staff?.items.map((i) => i.href) ?? []),
     ...accountFlat.map((i) => i.href),
     ...(notificationsEnabled ? ["/notifications"] : []),
   ]);
@@ -59,10 +62,11 @@ export function MoreSheet({
         ...account.personal.filter((i) => i.href !== account.profile.href),
       ]
     : [];
+  const staffItemsList = staff?.items ?? account?.committee ?? [];
   const sections = [
-    ...groups.map((g) => ({ title: `${g.icon} ${g.label}`, items: g.items })),
-    ...(account ? [{ title: "☺ you", items: personalWithProfile }] : []),
-    ...(account && account.committee.length > 0 ? [{ title: "🛡 committee", items: account.committee }] : []),
+    ...groups.map((g) => ({ icon: g.icon, label: g.label, items: g.items })),
+    ...(account ? [{ icon: "☺", label: "you", items: personalWithProfile }] : []),
+    ...(staffItemsList.length > 0 ? [{ icon: "⚙", label: "manage", items: staffItemsList }] : []),
   ];
   return (
     <dialog
@@ -119,8 +123,11 @@ export function MoreSheet({
         </div>
 
         {sections.map((s) => (
-          <section key={s.title}>
-            <h2 className="mb-1.5 px-1 font-pixel text-[8px] tracking-widest text-ink/60 uppercase">{s.title}</h2>
+          <section key={s.label}>
+            <h2 className="mb-1.5 flex items-center gap-1.5 px-1 font-pixel text-[8px] tracking-widest text-ink/60 uppercase">
+              <span aria-hidden>{s.icon}</span>
+              <span>{s.label}</span>
+            </h2>
             <ul className="divide-y divide-ink/10 border-2 border-line/25 bg-surface">
               {s.items.map((i) => (
                 <li key={`${i.href}-${i.label}`}>

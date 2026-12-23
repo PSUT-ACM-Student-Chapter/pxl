@@ -23,15 +23,16 @@ export async function Overview({
   openFeedback: newFeedback,
   isSuper,
 }: {
-  allowed: (section: string) => boolean;
+  allowed: (section: string, tab?: string | null) => boolean;
   openFeedback: number;
   isSuper: boolean;
 }) {
+  const canViewLog = allowed("system", "log");
   const semester = await currentSemester();
   const [s, synced, log, heads, trackList, now, allLinks, prodDeployPause] = await Promise.all([
     overviewStats(),
     lastSyncedLabel(),
-    recentAdminLog({ limit: 8 }),
+    canViewLog ? recentAdminLog({ limit: 8 }) : Promise.resolve([]),
     headsOf(semester.id),
     trackOverview(semester.id),
     serverNow(),
@@ -101,7 +102,11 @@ export async function Overview({
     semesterDays > 150 && { text: `${semester.name} started ${semesterDays} days ago: time to start the next semester?`, href: "/admin?section=training" },
     s.pendingChecks > 0 && { text: `${s.pendingChecks} handle verification${s.pendingChecks === 1 ? "" : "s"} in progress`, href: null },
   ].filter(Boolean) as { text: string; href: string | null }[];
-  const open = (href: string | null | undefined) => (href && allowed(new URL(href, "http://x").searchParams.get("section") ?? "") ? href : null);
+  const open = (href: string | null | undefined) => {
+    if (!href) return null;
+    const params = new URL(href, "http://x").searchParams;
+    return allowed(params.get("section") ?? "", params.get("tab")) ? href : null;
+  };
 
   return (
     <div className="space-y-6">
@@ -170,7 +175,7 @@ export async function Overview({
         )}
       </Window>
 
-      <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
+      <div className={canViewLog ? "grid gap-6 md:grid-cols-2 [&>*]:min-w-0" : "grid gap-6 [&>*]:min-w-0"}>
         <Window title="NEEDS_ATTENTION">
           {attention.length === 0 ? (
             <p className="font-term text-xl text-ink/70">&gt; all clear. nothing to do.</p>
@@ -190,12 +195,14 @@ export async function Overview({
           )}
           <p className="mt-4 font-term text-lg text-ink/75">&gt; {synced}</p>
         </Window>
-        <Window title="RECENT_ADMIN_ACTIONS">
-          <LogList entries={log} compact />
-          <Link href="/admin?section=system&tab=log" className="chip mt-3">
-            FULL ACTIVITY LOG ▶
-          </Link>
-        </Window>
+        {canViewLog && (
+          <Window title="RECENT_ADMIN_ACTIONS">
+            <LogList entries={log} compact />
+            <Link href="/admin?section=system&tab=log" className="chip mt-3">
+              FULL ACTIVITY LOG ▶
+            </Link>
+          </Window>
+        )}
       </div>
     </div>
   );

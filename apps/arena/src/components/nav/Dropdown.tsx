@@ -75,6 +75,7 @@ export function MenuEntry({
 }
 
 import { usePopover } from "@/components/ui/usePopover";
+import { isStaffRoute } from "@/lib/nav";
 export { usePopover };
 
 /**
@@ -84,19 +85,34 @@ export { usePopover };
  */
 export function Dropdown({
   label,
+  icon,
   items,
   tour,
   match = [],
+  align = "left",
+  staffMode,
+  icpcIsStaff = false,
 }: {
   label: string;
+  /** Decorative leading glyph rendered inside an aria-hidden span. */
+  icon?: string;
   items: NavItem[];
   /** Marks the menu for PXL's tour (data-tour). */
   tour?: string;
   /** More paths that mark the menu current (e.g. any /coach/… page, not only the ones it links to). */
   match?: string[];
+  /** Horizontal alignment for the dropdown panel ("right" prevents clipping near the right edge). */
+  align?: "left" | "right";
+  /** "exclude" keeps student menus unlit on staff routes; "only" lights the staff menu on any staff route. */
+  staffMode?: "exclude" | "only";
+  /** Whether /icpc belongs to the staff menu for this viewer. */
+  icpcIsStaff?: boolean;
 }) {
   const { pathname, open, box, panel, id, toggle, close } = usePopover();
-  const current = items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) || match.some((m) => isCurrent(pathname, m));
+  const onStaffRoute = isStaffRoute(pathname, icpcIsStaff);
+  const baseMatch =
+    items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) || match.some((m) => isCurrent(pathname, m));
+  const current = staffMode === "exclude" ? !onStaffRoute && baseMatch : staffMode === "only" ? onStaffRoute || baseMatch : baseMatch;
   const dot = items.some((i) => i.dot || i.badge);
 
   return (
@@ -109,7 +125,8 @@ export function Dropdown({
         onClick={toggle}
         className={`nav-link relative flex items-center gap-1 border-b-[3px] pb-0.5 whitespace-nowrap hover:text-phosphor ${current ? "border-phosphor text-phosphor" : "border-transparent"}`}
       >
-        {label}
+        {icon && <span aria-hidden>{icon}</span>}
+        <span>{label}</span>
         <span aria-hidden className="text-sm">
           ▾
         </span>
@@ -123,7 +140,7 @@ export function Dropdown({
         ref={panel}
         id={id}
         hidden={!open}
-        className="absolute top-full left-0 z-40 mt-2 max-h-[calc(100dvh-5rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)]"
+        className={`absolute top-full ${align === "right" ? "right-0" : "left-0"} z-40 mt-2 max-h-[calc(100dvh-5rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)]`}
       >
         <ul>
           {items.map((i) => (
