@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   db,
   featureUserOverrides,
@@ -19,6 +19,7 @@ import {
   type ClicsSubmission,
   type DomjudgeClient,
 } from "./icpc-client";
+import { normalizeTeamFileLanguage } from "./icpc-code-policy";
 import { getEffectiveContestState } from "./icpc-control-plane";
 import type { IcpcApiActor } from "./icpc-ide-auth";
 import type { ExtractedTestcasePreview } from "./icpc-package";
@@ -65,6 +66,71 @@ const subFinalJudgementCache = getGlobalTtlCache<CachedFinalJudgement>(
   "icpc:sub-final-judgement",
   1_500,
 );
+const lazyArchivedSubCache = getGlobalTtlCache<true>("icpc:lazy-archived-sub", 4_000);
+const LAZY_ARCHIVE_TTL_MS = 30 * 60_000;
+
+export type ArchiveSubmissionRowInput = {
+  contestId: string;
+  teamId: string;
+  problemId: string | null;
+  domjudgeSubmissionId: string;
+  problemLetter: string;
+  language: string;
+  filename: string;
+  code: string;
+  contestTime?: string | null;
+  verdict?: string | null;
+  maxRunTimeMs?: number | null;
+  submittedAt?: Date;
+};
+
+/**
+ * Batch-persist submitted ICPC source code & verdicts into Postgres in a single query.
+ * Preserves existing non-null `max_run_time_ms` and `verdict` when incoming values are null/pending.
+ */
+export async function batchArchiveSubmittedIcpcCodes(
+  rows: readonly ArchiveSubmissionRowInput[],
+): Promise<void> {
+  const now = new Date();
+  const dedup = new Map<string, ArchiveSubmissionRowInput>();
+  for (const r of rows) {
+    if (!r.code || !r.domjudgeSubmissionId) continue;
+    dedup.set(`${r.contestId}:${r.domjudgeSubmissionId}`, r);
+  }
+  const values = [...dedup.values()].map((r) => {
+    const cleanVerdict = r.verdict && r.verdict !== "PENDING" && r.verdict !== "AWAITING_REVIEW" ? r.verdict : null;
+    const submittedAt =
+      r.submittedAt && Number.isFinite(r.submittedAt.getTime()) ? r.submittedAt : now;
+    return {
+      contestId: r.contestId,
+      teamId: r.teamId,
+      problemId: r.problemId,
+      domjudgeSubmissionId: r.domjudgeSubmissionId,
+      problemLetter: r.problemLetter,
+      language: normalizeTeamFileLanguage(r.language),
+      filename: r.filename.slice(0, 120) || "solution.cpp",
+      code: r.code.slice(0, 128_000),
+      contestTime: r.contestTime ?? null,
+      verdict: cleanVerdict,
+      maxRunTimeMs: r.maxRunTimeMs ?? null,
+      submittedAt,
+      updatedAt: now,
+    };
+  });
+  if (values.length === 0) return;
+
+  await db
+    .insert(icpcSubmissionArchives)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [icpcSubmissionArchives.contestId, icpcSubmissionArchives.domjudgeSubmissionId],
+      set: {
+        verdict: sql`coalesce(excluded.verdict, ${icpcSubmissionArchives.verdict})`,
+        maxRunTimeMs: sql`coalesce(excluded.max_run_time_ms, ${icpcSubmissionArchives.maxRunTimeMs})`,
+        updatedAt: now,
+      },
+    });
+}
 
 /** Shared singleflight cache for immutable DOMjudge submission metadata (10m TTL). */
 export function getCachedDomjudgeSubmissionMeta(
@@ -455,8 +521,9 @@ export async function loadIcpcSubmissionDetail(
       ? true
       : await isSubmissionDetailsFeatureVisible(actor, opts?.user);
 
-  // If owner or staff, check access before touching DOMjudge source/runs.
-  if (isStaff || isOwner) {
+  // If owner or staff, check access before touching DOMjudge source/runs,
+  // unless public AC is active (where an owner can still inspect their own AC solution in public_ac scope).
+  if (isStaff || (isOwner && !allowPublicAccepted)) {
     const preAccess = resolveSubmissionDetailAccess({
       isStaff,
       isOwner,
@@ -473,9 +540,22 @@ export async function loadIcpcSubmissionDetail(
     }
   }
 
+  const isPublicCandidate = !isStaff && !isOwner;
+
   try {
     const [judgAndRuns, contestProblems, teamRows, reviewRows] = await Promise.all([
-      getCachedDomjudgeSubmissionJudgementAndRuns(dj!, contest.id, djContestId!, cleanSubId),
+      isPublicCandidate
+        ? dj!
+            .listJudgementsCached(djContestId!, 5_000)
+            .then((allJudgements) => {
+              const subJudgements = allJudgements.filter((j) => j.submission_id === cleanSubId);
+              const validJudgements = subJudgements
+                .filter((j) => isCurrentJudgement(j))
+                .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
+              const latest = validJudgements[0] ?? subJudgements[0] ?? null;
+              return { latest, runs: [] as CachedFinalJudgement["runs"] };
+            })
+        : getCachedDomjudgeSubmissionJudgementAndRuns(dj!, contest.id, djContestId!, cleanSubId),
       getIcpcContestProblemsCached(contest.id),
       db
         .select({
@@ -602,37 +682,40 @@ export async function loadIcpcSubmissionDetail(
 
     const includeManualReview = access.scope === "staff" || effectiveJudgingMode === "auto_manual";
 
-    // Best-effort lazy archive into Postgres so finalized submissions survive future DOMjudge resets.
-    if (team?.id && files[0]?.source && effectiveVerdict !== "PENDING" && effectiveVerdict !== "AWAITING_REVIEW") {
-      const firstFile = files[0];
-      const maxRunTimeMs = latest?.max_run_time != null ? Math.round(latest.max_run_time * 1000) : null;
-      const submittedDate = subMeta.time ? new Date(subMeta.time) : new Date();
-      void db
-        .insert(icpcSubmissionArchives)
-        .values({
-          contestId: contest.id,
-          teamId: team.id,
-          problemId: prob?.id ?? null,
-          domjudgeSubmissionId: cleanSubId,
-          problemLetter: prob?.letter ?? "?",
-          language: subMeta.language_id ?? "cpp",
-          filename: firstFile.filename.slice(0, 120) || "solution.cpp",
-          code: firstFile.source.slice(0, 128_000),
-          contestTime: subMeta.contest_time ?? null,
-          verdict: effectiveVerdict,
-          maxRunTimeMs,
-          submittedAt: Number.isFinite(submittedDate.getTime()) ? submittedDate : new Date(),
-          updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: [icpcSubmissionArchives.contestId, icpcSubmissionArchives.domjudgeSubmissionId],
-          set: {
+    // Best-effort deduplicated lazy archive into Postgres so finalized submissions survive DOMjudge resets
+    // without triggering redundant DB writes on every cached GET.
+    const rawFirstFile = rawFiles[0];
+    if (
+      team?.id &&
+      rawFirstFile?.source &&
+      effectiveVerdict !== "PENDING" &&
+      effectiveVerdict !== "AWAITING_REVIEW"
+    ) {
+      const archiveCacheKey = `${contest.id}:${cleanSubId}:${effectiveVerdict}`;
+      if (!lazyArchivedSubCache.get(archiveCacheKey)) {
+        lazyArchivedSubCache.set(archiveCacheKey, true, LAZY_ARCHIVE_TTL_MS);
+        const maxRunTimeMs =
+          latest?.max_run_time != null ? Math.round(latest.max_run_time * 1000) : null;
+        const submittedDate = subMeta.time ? new Date(subMeta.time) : new Date();
+        void batchArchiveSubmittedIcpcCodes([
+          {
+            contestId: contest.id,
+            teamId: team.id,
+            problemId: prob?.id ?? null,
+            domjudgeSubmissionId: cleanSubId,
+            problemLetter: prob?.letter ?? "?",
+            language: subMeta.language_id ?? "cpp",
+            filename: rawFirstFile.filename || "solution.cpp",
+            code: rawFirstFile.source,
+            contestTime: subMeta.contest_time ?? null,
             verdict: effectiveVerdict,
             maxRunTimeMs,
-            updatedAt: new Date(),
+            submittedAt: Number.isFinite(submittedDate.getTime()) ? submittedDate : new Date(),
           },
-        })
-        .catch(() => {});
+        ]).catch(() => {
+          lazyArchivedSubCache.delete(archiveCacheKey);
+        });
+      }
     }
 
     const payload = shapeSubmissionDetailForScope(

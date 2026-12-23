@@ -394,6 +394,8 @@ export function ContestHubClient({
   const [tab, setTab] = useState<
     "problems" | "submissions" | "scoreboard" | "clarifications" | "submit" | "code" | "solutions"
   >("problems");
+  const [visitedCodeTab, setVisitedCodeTab] = useState(false);
+  const [visitedSolutionsTab, setVisitedSolutionsTab] = useState(false);
   const [probLayout, setProbLayout] = useState<ProblemLayoutMode>("vertical");
   const [probSort, setProbSort] = useState<ProblemSortMode>("letter");
   const [probFilter, setProbFilter] = useState<ProblemFilterMode>("all");
@@ -973,10 +975,13 @@ export function ContestHubClient({
           });
         }
         if (d.contest?.codeArchive) {
-          setLiveCodeArchive({
-            ownTeamCodeAvailable: Boolean(d.contest.codeArchive.ownTeamCodeAvailable),
-            publicAcceptedAvailable: Boolean(d.contest.codeArchive.publicAcceptedAvailable),
-          });
+          const nextOwn = Boolean(d.contest.codeArchive.ownTeamCodeAvailable);
+          const nextPub = Boolean(d.contest.codeArchive.publicAcceptedAvailable);
+          setLiveCodeArchive((prev) =>
+            prev.ownTeamCodeAvailable === nextOwn && prev.publicAcceptedAvailable === nextPub
+              ? prev
+              : { ownTeamCodeAvailable: nextOwn, publicAcceptedAvailable: nextPub },
+          );
         }
 
         if (typeof d.serverNowMs === "number" && d.contest?.startsAt && d.contest?.endsAt) {
@@ -2027,6 +2032,8 @@ export function ContestHubClient({
               type="button"
               onClick={() => {
                 if (id === "clarifications") setUnreadClars(0);
+                if (id === "code") setVisitedCodeTab(true);
+                if (id === "solutions") setVisitedSolutionsTab(true);
                 setTab(id);
               }}
               className={`border-2 px-3.5 py-1.5 font-term text-sm sm:text-base font-semibold ${
@@ -2087,12 +2094,19 @@ export function ContestHubClient({
         </div>
       </div>
 
-      {effectiveTab === "code" && canShowCodeTab && (
-        <TeamCodeArchivePanel slug={slug} isSignedInUser={isSignedInUser} />
+      {canShowCodeTab && (visitedCodeTab || effectiveTab === "code") && (
+        <div className={effectiveTab === "code" ? "" : "hidden"}>
+          <TeamCodeArchivePanel slug={slug} isSignedInUser={isSignedInUser} />
+        </div>
       )}
 
-      {effectiveTab === "solutions" && canShowSolutionsTab && (
-        <PublicSolutionsPanel slug={slug} />
+      {canShowSolutionsTab && (visitedSolutionsTab || effectiveTab === "solutions") && (
+        <div className={effectiveTab === "solutions" ? "" : "hidden"}>
+          <PublicSolutionsPanel
+            slug={slug}
+            isPubliclyPublished={liveCodeArchive.publicAcceptedAvailable}
+          />
+        </div>
       )}
 
       {effectiveTab === "submissions" && (

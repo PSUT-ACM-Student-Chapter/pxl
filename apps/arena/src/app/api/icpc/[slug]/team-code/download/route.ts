@@ -6,8 +6,13 @@ import { buildTeamCodeZipEntries } from "@/lib/icpc-code-policy";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { buildZip } from "@/lib/icpc-package";
+import { createWorkspaceRateLimiter } from "@/lib/ide-workspace";
 
 export const dynamic = "force-dynamic";
+
+const checkDownloadLimit = createWorkspaceRateLimiter(2_000);
+const MAX_CONCURRENT_ZIPS = 3;
+const globalForZipGate = globalThis as typeof globalThis & { __pxlIcpcZipActive?: number };
 
 /**
  * GET /api/icpc/[slug]/team-code/download
@@ -65,36 +70,59 @@ export async function GET(
     return Response.json({ ok: false, error: "No team is linked to your session." }, { status: 404 });
   }
 
-  const [workspaceFiles, submissions] = await Promise.all([
-    loadTeamWorkspaceFiles(contest, targetTeamId),
-    loadTeamSubmissionsArchive(contest, targetTeamId, targetDomjudgeTeamId, { includeSource: true }),
-  ]);
+  const rl = checkDownloadLimit(`dl:${contest.id}:${targetTeamId}`, 5, 60_000);
+  if (!rl.allowed) {
+    return Response.json(
+      { ok: false, error: "Too many downloads. Please wait a few seconds and try again." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } },
+    );
+  }
 
-  const { entries } = buildTeamCodeZipEntries({
-    contestTitle: contest.title,
-    contestSlug: contest.slug,
-    teamName: targetTeamName,
-    exportedAtIso: new Date().toISOString(),
-    workspaceFiles,
-    submissions,
-  });
+  const activeZips = globalForZipGate.__pxlIcpcZipActive ?? 0;
+  if (activeZips >= MAX_CONCURRENT_ZIPS) {
+    return Response.json(
+      { ok: false, error: "Export queue is momentarily busy. Please retry in a few seconds." },
+      { status: 503, headers: { "Retry-After": "3" } },
+    );
+  }
 
-  const zipBytes = buildZip(entries);
-  const safeSlug = contest.slug.replace(/[^a-zA-Z0-9_-]/g, "") || "contest";
-  const safeTeam =
-    targetTeamName
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32) || "team";
+  globalForZipGate.__pxlIcpcZipActive = activeZips + 1;
+  try {
+    const [workspaceFiles, submissions] = await Promise.all([
+      loadTeamWorkspaceFiles(contest, targetTeamId),
+      loadTeamSubmissionsArchive(contest, targetTeamId, targetDomjudgeTeamId, { includeSource: true }),
+    ]);
 
-  return new Response(Buffer.from(zipBytes), {
-    status: 200,
-    headers: {
-      "Content-Type": "application/zip",
-      "Content-Disposition": `attachment; filename="${safeSlug}-${safeTeam}-code.zip"`,
-      "Cache-Control": "no-store",
-    },
-  });
+    const { entries, truncated } = buildTeamCodeZipEntries({
+      contestTitle: contest.title,
+      contestSlug: contest.slug,
+      teamName: targetTeamName,
+      exportedAtIso: new Date().toISOString(),
+      workspaceFiles,
+      submissions,
+    });
+
+    const zipBytes = buildZip(entries);
+    const safeSlug = contest.slug.replace(/[^a-zA-Z0-9_-]/g, "") || "contest";
+    const safeTeam =
+      targetTeamName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32) || "team";
+
+    return new Response(Buffer.from(zipBytes), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${safeSlug}-${safeTeam}-code.zip"`,
+        "X-Content-Type-Options": "nosniff",
+        ...(truncated ? { "X-Archive-Truncated": "1" } : {}),
+        "Cache-Control": "no-store",
+      },
+    });
+  } finally {
+    globalForZipGate.__pxlIcpcZipActive = Math.max(0, (globalForZipGate.__pxlIcpcZipActive ?? 1) - 1);
+  }
 }

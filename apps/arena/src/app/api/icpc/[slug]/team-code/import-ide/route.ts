@@ -16,8 +16,11 @@ import {
 } from "@/lib/icpc-code-policy";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { isSameOriginPost } from "@/lib/icpc-persist";
+import { createWorkspaceRateLimiter } from "@/lib/ide-workspace";
 
 export const dynamic = "force-dynamic";
+
+const checkImportLimit = createWorkspaceRateLimiter(2_000);
 
 /**
  * POST /api/icpc/[slug]/team-code/import-ide
@@ -29,8 +32,8 @@ export async function POST(
   context: { params: Promise<{ slug: string }> },
 ) {
   const { slug } = await context.params;
-  const reply = (data: unknown, status = 200) =>
-    Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+  const reply = (data: unknown, status = 200, extra?: Record<string, string>) =>
+    Response.json(data, { status, headers: { "Cache-Control": "no-store", ...extra } });
 
   if (!isSameOriginPost(request)) {
     return reply({ ok: false, error: "Forbidden." }, 403);
@@ -39,6 +42,15 @@ export async function POST(
   const user = await currentUser();
   if (!user) {
     return reply({ ok: false, error: "Sign in to your PXL Arena account to import into PXL IDE." }, 401);
+  }
+
+  const rl = checkImportLimit(`import:${user.id}`, 5, 60_000);
+  if (!rl.allowed) {
+    return reply(
+      { ok: false, error: "Too many import requests. Please wait a few seconds." },
+      429,
+      { "Retry-After": String(rl.retryAfterSeconds) },
+    );
   }
 
   const contest = await getIcpcContestBySlug(slug);
@@ -75,31 +87,18 @@ export async function POST(
 
   const [workspaceFiles, submissions] = await Promise.all([
     loadTeamWorkspaceFiles(contest, team.id),
-    loadTeamSubmissionsArchive(contest, team.id, team.domjudgeTeamId, { includeSource: true }),
+    loadTeamSubmissionsArchive(contest, team.id, team.domjudgeTeamId, {
+      includeSource: true,
+      bestPerProblemOnly: true,
+    }),
   ]);
 
   const candidates: IdeImportCandidate[] = [];
   const seenCodeHashes = new Set<string>();
 
-  // 1. Prefer best submission per problem (earliest/latest AC, else latest attempt with source).
-  const bestSubByProblem = new Map<string, (typeof submissions)[number]>();
+  // 1. Add best submission per problem (already pre-selected before DOMjudge source backfill).
   for (const s of submissions) {
     if (!s.code || !s.code.trim()) continue;
-    const key = s.problemLetter || s.problemId || s.id;
-    const prev = bestSubByProblem.get(key);
-    if (!prev) {
-      bestSubByProblem.set(key, s);
-      continue;
-    }
-    const prevIsAc = prev.verdict.toUpperCase() === "AC";
-    const curIsAc = s.verdict.toUpperCase() === "AC";
-    if (!prevIsAc && curIsAc) {
-      bestSubByProblem.set(key, s);
-    }
-  }
-
-  for (const s of bestSubByProblem.values()) {
-    if (!s.code) continue;
     const lang = normalizeTeamFileLanguage(s.language);
     const ext = fileExtensionForLanguage(lang);
     const verdictTag = s.verdict.toUpperCase() === "AC" ? "AC" : s.verdict.toUpperCase();

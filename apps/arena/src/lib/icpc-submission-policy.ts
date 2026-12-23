@@ -32,9 +32,14 @@ export function resolveSubmissionDetailAccess(input: {
   if (input.isStaff) return { allowed: true, scope: "staff" };
   if (input.isOwner) {
     if (input.allowOwnPostContest) return { allowed: true, scope: "submitter" };
+    if (input.contestShowSubmissionDetails && input.policyFeatureVisible) {
+      return { allowed: true, scope: "submitter" };
+    }
+    if (input.allowPublicAccepted && input.isAccepted && !input.isTeamDisqualified) {
+      return { allowed: true, scope: "public_ac" };
+    }
     if (!input.contestShowSubmissionDetails) return { allowed: false, reason: "contest_disabled" };
-    if (!input.policyFeatureVisible) return { allowed: false, reason: "policy_disabled" };
-    return { allowed: true, scope: "submitter" };
+    return { allowed: false, reason: "policy_disabled" };
   }
   if (input.allowPublicAccepted && input.isAccepted && !input.isTeamDisqualified) {
     return { allowed: true, scope: "public_ac" };

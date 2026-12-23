@@ -7578,8 +7578,8 @@
         }
       },
       "indexes": {
-        "icpc_team_files_contest_team_path_uniq": {
-          "name": "icpc_team_files_contest_team_path_uniq",
+        "icpc_team_files_contest_team_path_lower_uniq": {
+          "name": "icpc_team_files_contest_team_path_lower_uniq",
           "columns": [
             {
               "expression": "contest_id",
@@ -7594,34 +7594,13 @@
               "nulls": "last"
             },
             {
-              "expression": "file_path",
-              "isExpression": false,
+              "expression": "lower(\"file_path\")",
+              "isExpression": true,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "icpc_team_files_contest_team_idx": {
-          "name": "icpc_team_files_contest_team_idx",
-          "columns": [
-            {
-              "expression": "contest_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "team_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

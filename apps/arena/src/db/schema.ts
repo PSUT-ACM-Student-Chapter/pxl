@@ -2870,8 +2870,11 @@ export const icpcTeamFiles = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("icpc_team_files_contest_team_path_uniq").on(t.contestId, t.teamId, t.filePath),
-    index("icpc_team_files_contest_team_idx").on(t.contestId, t.teamId),
+    uniqueIndex("icpc_team_files_contest_team_path_lower_uniq").on(
+      t.contestId,
+      t.teamId,
+      sql`lower(${t.filePath})`,
+    ),
   ],
 );
 

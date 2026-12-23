@@ -1341,28 +1341,43 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
   }, [activeContest, enqueueContestSnapshot, flushContestEvents]);
 
-  // Sync modified ICPC workspace files to Arena (debounced + on hide/exit) so teams can access all their code after the contest.
+  // Sync modified ICPC contest files to Arena (periodic + on hide/exit) without starving during typing
+  // and without ever uploading private personal files outside the contest folder.
   useEffect(() => {
     if (!ready || !icpcSession) return;
     const slug = icpcSession.slug;
     const token = icpcSession.token;
-    const rootPrefix = `${icpcContestRootFolder(slug)}/`;
+    const rootFolder = icpcContestRootFolder(slug);
+    const rootPrefix = `${rootFolder}/`;
     let cancelled = false;
 
+    const encoder = new TextEncoder();
+
     const collectDirtyFiles = () => {
-      const dirty: Array<{ filePath: string; language: string; code: string; hash: string }> = [];
+      const hasPersonalWorkspace = Boolean(arenaTokenRef.current);
+      const activeIdNow = activeFileRef.current?.id ?? null;
+      const dirty: Array<{ filePath: string; language: string; code: string; hash: string; isActive: boolean }> = [];
       for (const f of latestWorkspaceRef.current.files) {
+        const inContestFolder = f.folder === rootFolder || Boolean(f.folder?.startsWith(rootPrefix));
+        // Never upload personal non-contest files; allow root scratch files only on standalone lab-PC sessions.
+        if (!inContestFolder && (hasPersonalWorkspace || Boolean(f.folder))) continue;
         const trimmed = f.code.trim();
         if (!trimmed || trimmed === TEMPLATES[f.language].trim()) continue;
-        const relFolder = f.folder?.startsWith(rootPrefix) ? f.folder.slice(rootPrefix.length) : f.folder;
+        const relFolder =
+          f.folder === rootFolder
+            ? undefined
+            : f.folder?.startsWith(rootPrefix)
+              ? f.folder.slice(rootPrefix.length)
+              : f.folder;
         const filePath = (relFolder ? `${relFolder}/${f.name}` : f.name).slice(0, 120);
         const code = f.code.slice(0, 64_000);
         const hash = `${f.language}:${hashClipboardText(code)}`;
         if (icpcSyncedFileHashRef.current.get(filePath.toLowerCase()) === hash) continue;
-        dirty.push({ filePath, language: f.language, code, hash });
-        if (dirty.length >= 25) break;
+        dirty.push({ filePath, language: f.language, code, hash, isActive: f.id === activeIdNow });
       }
-      return dirty;
+      // Prioritize the currently active file BEFORE capping to 25 so it is never dropped.
+      dirty.sort((a, b) => Number(b.isActive) - Number(a.isActive));
+      return dirty.slice(0, 25);
     };
 
     const syncDirtyFiles = async (keepalive = false) => {
@@ -1371,10 +1386,32 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const dirty = collectDirtyFiles();
       if (dirty.length === 0) return;
 
-      const body = JSON.stringify({
-        files: dirty.map(({ filePath, language, code }) => ({ filePath, language, code })),
+      let batch = dirty;
+      let body = JSON.stringify({
+        files: batch.map(({ filePath, language, code }) => ({ filePath, language, code })),
       });
-      if (keepalive && body.length > 60_000) return;
+      if (keepalive && encoder.encode(body).byteLength > 55_000) {
+        // Greedily pack as many dirty files (active file first) as fit within the ~55 KB UTF-8 keepalive budget.
+        const packed: typeof dirty = [];
+        let approxBytes = 16;
+        for (const item of dirty) {
+          const itemBytes = encoder.encode(
+            JSON.stringify({
+              filePath: item.filePath,
+              language: item.language,
+              code: item.code,
+            }),
+          ).byteLength + 2;
+          if (approxBytes + itemBytes > 55_000) continue;
+          approxBytes += itemBytes;
+          packed.push(item);
+        }
+        if (packed.length === 0) return;
+        batch = packed;
+        body = JSON.stringify({
+          files: batch.map(({ filePath, language, code }) => ({ filePath, language, code })),
+        });
+      }
 
       try {
         const res = await fetch(
@@ -1387,22 +1424,33 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           },
         );
         if (res.ok) {
-          const data = (await res.json().catch(() => null)) as { ok?: boolean; active?: boolean } | null;
-          if (data && data.active === false) {
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            active?: boolean;
+            ended?: boolean;
+          } | null;
+          if (data?.ended === true) {
             icpcFileSyncClosedRef.current = true;
             return;
           }
-          for (const item of dirty) {
+          if (data?.active === false) {
+            // Contest is upcoming or paused — keep polling cleanly until kickoff/resume without marking files synced.
+            return;
+          }
+          for (const item of batch) {
             icpcSyncedFileHashRef.current.set(item.filePath.toLowerCase(), item.hash);
           }
         }
       } catch {
-        // Retry automatically on the next debounced change or visibility flush.
+        // Retry automatically on the next interval or visibility flush.
       }
     };
 
-    const timer = setTimeout(() => {
+    const initialTimer = setTimeout(() => {
       void syncDirtyFiles(false);
+    }, 15_000);
+    const intervalId = setInterval(() => {
+      if (document.visibilityState !== "hidden") void syncDirtyFiles(false);
     }, 30_000);
     const onHidden = () => {
       if (document.visibilityState === "hidden") void syncDirtyFiles(true);
@@ -1414,11 +1462,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     window.addEventListener("pagehide", onExit);
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      clearTimeout(initialTimer);
+      clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onHidden);
       window.removeEventListener("pagehide", onExit);
     };
-  }, [ready, icpcSession, files]);
+  }, [ready, icpcSession]);
 
   // Persist workspace to localStorage.
   useEffect(() => {

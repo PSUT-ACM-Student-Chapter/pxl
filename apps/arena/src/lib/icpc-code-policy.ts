@@ -28,7 +28,7 @@ export const ICPC_TEAM_FILE_LIMITS = {
   maxCodeChars: 64_000,
   maxPathChars: 120,
   maxBatchFiles: 25,
-  maxZipBytes: 10 * 1024 * 1024,
+  maxZipBytes: 5 * 1024 * 1024,
 } as const;
 
 export function codeArchivePolicyKvKey(contestId: string): string {
@@ -110,14 +110,20 @@ export function normalizeTeamFilePath(raw: unknown): string | null {
         .trim()
         .replace(/[\u0000-\u001f\u007f]/g, "")
         .replace(/[^A-Za-z0-9._ -]+/g, "_")
-        .replace(/^\.+$/, ""),
+        .replace(/^\.+/, ""),
     )
     .filter((seg) => seg.length > 0 && seg !== "." && seg !== "..")
     .slice(0, 4);
 
   if (cleanedSegments.length === 0) return null;
-  const joined = cleanedSegments.join("/").slice(0, ICPC_TEAM_FILE_LIMITS.maxPathChars);
-  return joined || null;
+  const sliced = cleanedSegments
+    .join("/")
+    .slice(0, ICPC_TEAM_FILE_LIMITS.maxPathChars)
+    .replace(/\/+$/, "");
+  const safeSegments = sliced
+    .split("/")
+    .filter((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+  return safeSegments.length > 0 ? safeSegments.join("/") : null;
 }
 
 export type SanitizedTeamFileInput = {
@@ -247,6 +253,33 @@ export type TeamSubmissionArchiveItem = {
   code: string | null;
 };
 
+/** Pick 1 best submission per problem (preferring AC, then newest submission). */
+export function selectBestSubmissionPerProblem(
+  submissions: readonly TeamSubmissionArchiveItem[],
+): TeamSubmissionArchiveItem[] {
+  const sorted = [...submissions].sort((a, b) => {
+    const msA = a.submittedAt ? Date.parse(a.submittedAt) || 0 : 0;
+    const msB = b.submittedAt ? Date.parse(b.submittedAt) || 0 : 0;
+    if (msB !== msA) return msB - msA;
+    return b.id.localeCompare(a.id, undefined, { numeric: true });
+  });
+  const bestByProb = new Map<string, TeamSubmissionArchiveItem>();
+  for (const s of sorted) {
+    const key = s.problemLetter || s.problemId || s.id;
+    const prev = bestByProb.get(key);
+    if (!prev) {
+      bestByProb.set(key, s);
+      continue;
+    }
+    const prevAc = prev.verdict.toUpperCase() === "AC";
+    const curAc = s.verdict.toUpperCase() === "AC";
+    if (!prevAc && curAc) {
+      bestByProb.set(key, s);
+    }
+  }
+  return [...bestByProb.values()];
+}
+
 function dedupZipPath(rawPath: string, used: Set<string>): string {
   const lower = rawPath.toLowerCase();
   if (!used.has(lower)) {
@@ -286,23 +319,41 @@ export function buildTeamCodeZipEntries(input: {
   const maxBytes = input.maxTotalBytes ?? ICPC_TEAM_FILE_LIMITS.maxZipBytes;
   const encoder = new TextEncoder();
   const usedPaths = new Set<string>();
-  const entries: Array<{ path: string; data: Uint8Array }> = [];
-  let totalBytes = 0;
+  const codeEntries: Array<{ path: string; data: Uint8Array }> = [];
+  // Reserve 8 KB headroom for README.txt so it always fits even on tight budgets.
+  const readmeHeadroom = Math.min(8192, Math.floor(maxBytes * 0.25));
+  const codeBudget = Math.max(0, maxBytes - readmeHeadroom);
+  let codeBytes = 0;
   let truncated = false;
 
-  const pushEntry = (rawPath: string, content: string): boolean => {
-    const path = dedupZipPath(rawPath, usedPaths);
+  const pushCodeEntry = (rawPath: string, content: string): void => {
     const data = encoder.encode(content);
-    if (totalBytes + data.byteLength > maxBytes) {
+    if (codeBytes + data.byteLength > codeBudget) {
       truncated = true;
-      return false;
+      return;
     }
-    totalBytes += data.byteLength;
-    entries.push({ path, data });
-    return true;
+    const path = dedupZipPath(rawPath, usedPaths);
+    codeBytes += data.byteLength;
+    codeEntries.push({ path, data });
   };
 
-  // Summary README first so it always fits
+  for (const f of input.workspaceFiles) {
+    const safeRel = normalizeTeamFilePath(f.filePath);
+    if (!safeRel) continue;
+    pushCodeEntry(`workspace/${safeRel}`, f.code);
+  }
+
+  for (const s of input.submissions) {
+    if (!s.code || !s.code.trim()) continue;
+    const safeLetter = s.problemLetter.replace(/[^A-Za-z0-9_-]/g, "") || "P";
+    const safeId = s.id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || "sub";
+    const safeVerdict = s.verdict.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase() || "SUB";
+    const safeFilename =
+      normalizeTeamFilePath(s.filename)?.split("/").pop() ||
+      `solution.${fileExtensionForLanguage(s.language)}`;
+    pushCodeEntry(`submissions/${safeLetter}_${safeId}_${safeVerdict}_${safeFilename}`, s.code);
+  }
+
   const readmeLines: string[] = [
     `${input.contestTitle} (${input.contestSlug})`,
     `Team: ${input.teamName}`,
@@ -310,6 +361,9 @@ export function buildTeamCodeZipEntries(input: {
     "",
     `IDE Workspace Files: ${input.workspaceFiles.length}`,
     `Submitted Solutions: ${input.submissions.length}`,
+    ...(truncated
+      ? ["", "NOTE: Some large files were omitted because the archive reached the size limit."]
+      : []),
     "",
   ];
   if (input.submissions.length > 0) {
@@ -328,26 +382,11 @@ export function buildTeamCodeZipEntries(input: {
       readmeLines.push(`- workspace/${f.filePath} (${f.language.toUpperCase()}, updated ${f.updatedAt})`);
     }
   }
-  pushEntry("README.txt", `${readmeLines.join("\n")}\n`);
-
-  for (const f of input.workspaceFiles) {
-    const safeRel = normalizeTeamFilePath(f.filePath);
-    if (!safeRel) continue;
-    if (!pushEntry(`workspace/${safeRel}`, f.code)) break;
-  }
-
-  for (const s of input.submissions) {
-    if (!s.code || !s.code.trim()) continue;
-    const safeLetter = s.problemLetter.replace(/[^A-Za-z0-9_-]/g, "") || "P";
-    const safeId = s.id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || "sub";
-    const safeVerdict = s.verdict.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase() || "SUB";
-    const safeFilename =
-      normalizeTeamFilePath(s.filename)?.split("/").pop() ||
-      `solution.${fileExtensionForLanguage(s.language)}`;
-    if (!pushEntry(`submissions/${safeLetter}_${safeId}_${safeVerdict}_${safeFilename}`, s.code)) {
-      break;
-    }
-  }
+  const readmeData = encoder.encode(`${readmeLines.join("\n")}\n`);
+  const entries: Array<{ path: string; data: Uint8Array }> = [
+    { path: "README.txt", data: readmeData },
+    ...codeEntries,
+  ];
 
   return { entries, truncated };
 }
@@ -447,10 +486,12 @@ export function mergeIcpcCodeIntoIdeWorkspace(
     let uniqueName = baseName;
     if (usedNamesInFolder.has(uniqueName.toLowerCase())) {
       const dot = baseName.lastIndexOf(".");
-      const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
-      const ext = dot > 0 ? baseName.slice(dot) : "";
+      const rawStem = dot > 0 ? baseName.slice(0, dot) : baseName;
+      const ext = dot > 0 ? baseName.slice(dot).slice(0, 12) : "";
       for (let i = 2; i < 100; i++) {
-        const next = `${stem}_${i}${ext}`.slice(0, IDE_WORKSPACE_LIMITS.maxNameChars);
+        const suffix = `_${i}${ext}`;
+        const maxStem = Math.max(1, IDE_WORKSPACE_LIMITS.maxNameChars - suffix.length);
+        const next = `${rawStem.slice(0, maxStem)}${suffix}`;
         if (!usedNamesInFolder.has(next.toLowerCase())) {
           uniqueName = next;
           break;

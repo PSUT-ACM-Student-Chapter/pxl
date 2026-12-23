@@ -24,21 +24,28 @@ import {
   mergeTeamWorkspaceFiles,
   normalizeTeamFileLanguage,
   normalizeTeamFilePath,
+  selectBestSubmissionPerProblem,
   type SanitizedTeamFileInput,
   type TeamSubmissionArchiveItem,
   type TeamWorkspaceFileItem,
 } from "./icpc-code-policy";
-import {
-  getCachedContestReviewsBySub,
-} from "./icpc-control-plane";
+import { getCachedContestReviewsBySub } from "./icpc-control-plane";
 import {
   hasAnyManualJudgingProblem,
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
   type IcpcManualVerdict,
 } from "./icpc-rules";
-import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
-import { getCachedDomjudgeSubmissionSource } from "./icpc-submissions";
+import {
+  getGlobalByteLruCache,
+  getGlobalTtlCache,
+  getIcpcCacheGen,
+} from "./icpc-runtime-cache";
+import {
+  batchArchiveSubmittedIcpcCodes,
+  getCachedDomjudgeSubmissionSource,
+  type ArchiveSubmissionRowInput,
+} from "./icpc-submissions";
 import { decompressAuditArchive } from "./ide-contest-rules";
 
 const PUBLIC_SOLUTIONS_TTL_MS = 15_000;
@@ -47,22 +54,28 @@ const publicSolutionsCache = getGlobalTtlCache<PublicAcceptedSubmissionItem[]>(
   100,
 );
 
-const ARCHIVE_SNAPSHOTS_TTL_MS = 120_000;
-// Maps sessionId -> Map<participantUserIdOrTeamId, Array<{ fileName, language, code, at }>>
-// Stores ONLY projected code snapshots (never anti-cheat events, scores, or review notes).
-type SessionArchiveSnapshotIndex = Map<
-  string,
-  Array<{ fileName: string; language: string; code: string; at: string }>
->;
-const archiveSnapshotIndexCache = getGlobalTtlCache<SessionArchiveSnapshotIndex>(
-  "icpc:archive-snapshot-index",
-  24,
+// Byte-budgeted LRU cache storing ONLY the latest deduplicated snapshot per (participant, normalizedPath).
+// Never stores anti-cheat events, scores, verdicts, or judge notes, and caps Node.js heap usage to 16 MB.
+type DedupSnapshot = { fileName: string; language: string; code: string; at: string };
+type SessionArchiveSnapshotIndex = Map<string, DedupSnapshot[]>;
+const archiveSnapshotIndexCache = getGlobalByteLruCache<SessionArchiveSnapshotIndex>(
+  "icpc:archive-snapshot-index-v2",
+  {
+    maxBytes: 16 * 1024 * 1024,
+    maxEntries: 20,
+  },
 );
 
+// Coalesce concurrent DOMjudge source backfills per team so simultaneous clicks don't stampede DOMjudge.
+const globalForBackfill = globalThis as typeof globalThis & {
+  __pxlIcpcSubBackfillInFlight?: Map<string, Promise<TeamSubmissionArchiveItem[]>>;
+};
+const backfillInFlight = (globalForBackfill.__pxlIcpcSubBackfillInFlight ??= new Map());
+
 /**
- * Upsert latest IDE workspace files for a team during an ICPC contest.
- * Overwrites in place per `(contestId, teamId, filePath)` and respects the per-team cap
- * so final contest code is never lost to the anti-cheat snapshot limit.
+ * Atomically upsert latest IDE workspace files for a team during an ICPC contest.
+ * Uses a per-(contest, team) advisory lock inside a transaction so concurrent syncs
+ * cannot bypass `maxFilesPerTeam` (40) or create case-colliding duplicates.
  */
 export async function upsertIcpcTeamFiles(
   contestId: string,
@@ -71,143 +84,157 @@ export async function upsertIcpcTeamFiles(
 ): Promise<{ saved: number; skippedCap: number }> {
   if (files.length === 0) return { saved: 0, skippedCap: 0 };
 
-  const existingRows = await db
-    .select({ filePath: icpcTeamFiles.filePath })
-    .from(icpcTeamFiles)
-    .where(and(eq(icpcTeamFiles.contestId, contestId), eq(icpcTeamFiles.teamId, teamId)));
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${`${contestId}:${teamId}`}))`,
+    );
 
-  const existingByLower = new Map<string, string>();
-  for (const r of existingRows) {
-    existingByLower.set(r.filePath.toLowerCase(), r.filePath);
-  }
+    const existingRows = await tx
+      .select({ id: icpcTeamFiles.id, filePath: icpcTeamFiles.filePath })
+      .from(icpcTeamFiles)
+      .where(and(eq(icpcTeamFiles.contestId, contestId), eq(icpcTeamFiles.teamId, teamId)));
 
-  let totalCount = existingRows.length;
-  const toWrite: SanitizedTeamFileInput[] = [];
-  let skippedCap = 0;
-
-  for (const item of files) {
-    const existingCanonical = existingByLower.get(item.filePath.toLowerCase());
-    if (existingCanonical) {
-      toWrite.push({ ...item, filePath: existingCanonical });
-      continue;
+    const existingByLower = new Map<string, { id: string; filePath: string }>();
+    for (const r of existingRows) {
+      existingByLower.set(r.filePath.toLowerCase(), r);
     }
-    if (totalCount >= ICPC_TEAM_FILE_LIMITS.maxFilesPerTeam) {
-      skippedCap++;
-      continue;
+
+    let totalCount = existingRows.length;
+    const toUpdate: Array<{ id: string; language: string; code: string }> = [];
+    const toInsert: SanitizedTeamFileInput[] = [];
+    let skippedCap = 0;
+
+    for (const item of files) {
+      const key = item.filePath.toLowerCase();
+      const existing = existingByLower.get(key);
+      if (existing) {
+        toUpdate.push({ id: existing.id, language: item.language, code: item.code });
+        continue;
+      }
+      if (totalCount >= ICPC_TEAM_FILE_LIMITS.maxFilesPerTeam) {
+        skippedCap++;
+        continue;
+      }
+      totalCount++;
+      existingByLower.set(key, { id: "", filePath: item.filePath });
+      toInsert.push(item);
     }
-    totalCount++;
-    existingByLower.set(item.filePath.toLowerCase(), item.filePath);
-    toWrite.push(item);
-  }
 
-  if (toWrite.length === 0) return { saved: 0, skippedCap };
+    const now = new Date();
+    if (toUpdate.length > 0) {
+      const nowIso = now.toISOString();
+      const valueRows = toUpdate.map(
+        (u) => sql`(${u.id}::uuid, ${u.language}, ${u.code})`,
+      );
+      await tx.execute(sql`
+        update icpc_team_files as t
+        set language = v.language, code = v.code, updated_at = ${nowIso}::timestamptz
+        from (values ${sql.join(valueRows, sql`, `)}) as v(id, language, code)
+        where t.id = v.id
+      `);
+    }
 
-  const now = new Date();
-  await db
-    .insert(icpcTeamFiles)
-    .values(
-      toWrite.map((f) => ({
-        contestId,
-        teamId,
-        filePath: f.filePath,
-        language: f.language,
-        code: f.code,
-        updatedAt: now,
-      })),
-    )
-    .onConflictDoUpdate({
-      target: [icpcTeamFiles.contestId, icpcTeamFiles.teamId, icpcTeamFiles.filePath],
-      set: {
-        language: sql`excluded.language`,
-        code: sql`excluded.code`,
-        updatedAt: now,
-      },
-    });
+    if (toInsert.length > 0) {
+      await tx
+        .insert(icpcTeamFiles)
+        .values(
+          toInsert.map((f) => ({
+            contestId,
+            teamId,
+            filePath: f.filePath,
+            language: f.language,
+            code: f.code,
+            updatedAt: now,
+          })),
+        )
+        .onConflictDoNothing();
+    }
 
-  return { saved: toWrite.length, skippedCap };
+    return { saved: toUpdate.length + toInsert.length, skippedCap };
+  });
 }
 
 /**
  * Persist a submitted ICPC solution in Postgres so it survives DOMjudge resets permanently.
- * Best-effort safe to call after submit or lazily on submission inspection.
+ * Best-effort safe to call after submit.
  */
-export async function archiveSubmittedIcpcCode(input: {
-  contestId: string;
-  teamId: string;
-  problemId: string | null;
-  domjudgeSubmissionId: string;
-  problemLetter: string;
-  language: string;
-  filename: string;
-  code: string;
-  contestTime?: string | null;
-  verdict?: string | null;
-  maxRunTimeMs?: number | null;
-  submittedAt?: Date;
-}): Promise<void> {
-  const cleanCode = input.code.slice(0, 128_000);
-  if (!cleanCode) return;
-  const now = new Date();
-  const submittedAt = input.submittedAt && Number.isFinite(input.submittedAt.getTime()) ? input.submittedAt : now;
-  const cleanVerdict = input.verdict && input.verdict !== "PENDING" ? input.verdict : null;
-
-  await db
-    .insert(icpcSubmissionArchives)
-    .values({
-      contestId: input.contestId,
-      teamId: input.teamId,
-      problemId: input.problemId,
-      domjudgeSubmissionId: input.domjudgeSubmissionId,
-      problemLetter: input.problemLetter,
-      language: normalizeTeamFileLanguage(input.language),
-      filename: input.filename.slice(0, 120) || `solution.${fileExtensionForLanguage(input.language)}`,
-      code: cleanCode,
-      contestTime: input.contestTime ?? null,
-      verdict: cleanVerdict,
-      maxRunTimeMs: input.maxRunTimeMs ?? null,
-      submittedAt,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [icpcSubmissionArchives.contestId, icpcSubmissionArchives.domjudgeSubmissionId],
-      set: {
-        ...(cleanVerdict ? { verdict: cleanVerdict } : {}),
-        ...(input.maxRunTimeMs !== undefined && input.maxRunTimeMs !== null
-          ? { maxRunTimeMs: input.maxRunTimeMs }
-          : {}),
-        updatedAt: now,
-      },
-    });
+export async function archiveSubmittedIcpcCode(
+  input: ArchiveSubmissionRowInput,
+): Promise<void> {
+  await batchArchiveSubmittedIcpcCodes([input]);
 }
 
-async function loadArchivedSessionSnapshotIndex(sessionId: string): Promise<SessionArchiveSnapshotIndex> {
-  return archiveSnapshotIndexCache.getOrLoad(sessionId, ARCHIVE_SNAPSHOTS_TTL_MS, async () => {
-    const [arch] = await db
-      .select({ payloadGzip: ideContestArchives.payloadGzip })
-      .from(ideContestArchives)
-      .where(eq(ideContestArchives.sessionId, sessionId))
-      .limit(1);
-    const index: SessionArchiveSnapshotIndex = new Map();
-    if (!arch) return index;
-
-    const bundle = decompressAuditArchive(arch.payloadGzip);
-    if (!bundle?.participants) return index;
-
-    for (const p of bundle.participants) {
-      if (!p.userId || !Array.isArray(p.snapshots) || p.snapshots.length === 0) continue;
-      // Project strictly code snapshot fields — never copy anti-cheat events, scores, or notes.
-      const projected = p.snapshots.map((s) => ({
-        fileName: s.fileName,
-        language: s.language,
-        code: s.code,
-        at: s.at,
-      }));
-      const prev = index.get(p.userId);
-      if (prev) prev.push(...projected);
-      else index.set(p.userId, projected);
+function estimateSnapshotIndexBytes(index: SessionArchiveSnapshotIndex): number {
+  let bytes = 64;
+  for (const [k, list] of index) {
+    bytes += Buffer.byteLength(k, "utf8") + 32;
+    for (const s of list) {
+      bytes += Buffer.byteLength(s.code, "utf8") + Buffer.byteLength(s.fileName, "utf8") + 64;
     }
-    return index;
-  });
+  }
+  return bytes;
+}
+
+async function loadArchivedSessionSnapshotIndex(
+  sessionId: string,
+): Promise<SessionArchiveSnapshotIndex> {
+  return archiveSnapshotIndexCache.getOrLoad(
+    sessionId,
+    async () => {
+      const [arch] = await db
+        .select({ payloadGzip: ideContestArchives.payloadGzip })
+        .from(ideContestArchives)
+        .where(eq(ideContestArchives.sessionId, sessionId))
+        .limit(1);
+      const index: SessionArchiveSnapshotIndex = new Map();
+      if (!arch) return index;
+
+      const bundle = decompressAuditArchive(arch.payloadGzip);
+      if (!bundle?.participants) return index;
+
+      for (const p of bundle.participants) {
+        if (!p.userId || !Array.isArray(p.snapshots) || p.snapshots.length === 0) continue;
+        // Deduplicate to ONLY the latest snapshot per normalized path while building the index.
+        const latestByPath = new Map<string, DedupSnapshot & { ms: number }>();
+        const existingList = index.get(p.userId);
+        if (existingList) {
+          for (const s of existingList) {
+            latestByPath.set(s.fileName.toLowerCase(), { ...s, ms: Date.parse(s.at) || 0 });
+          }
+        }
+        for (const s of p.snapshots) {
+          if (!s.code?.trim()) continue;
+          const norm = normalizeTeamFilePath(s.fileName);
+          if (!norm) continue;
+          const key = norm.toLowerCase();
+          const ms = Date.parse(s.at) || 0;
+          const prev = latestByPath.get(key);
+          if (!prev || ms >= prev.ms) {
+            latestByPath.set(key, {
+              fileName: norm,
+              language: s.language,
+              code: s.code.slice(0, ICPC_TEAM_FILE_LIMITS.maxCodeChars),
+              at: s.at,
+              ms,
+            });
+          }
+        }
+        if (latestByPath.size > 0) {
+          index.set(
+            p.userId,
+            [...latestByPath.values()].map(({ fileName, language, code, at }) => ({
+              fileName,
+              language,
+              code,
+              at,
+            })),
+          );
+        }
+      }
+      return index;
+    },
+    estimateSnapshotIndexBytes,
+  );
 }
 
 /**
@@ -252,11 +279,13 @@ export async function loadTeamWorkspaceFiles(
     new Set(memberRows.map((m) => m.userId).filter((id): id is string => Boolean(id))),
   );
 
-  const fallbackSnapshots: Array<{ fileName: string; language: string; code: string; at: string }> = [];
+  const fallbackSnapshots: DedupSnapshot[] = [];
 
   if (linkedSessions.length > 0) {
     const liveSessionIds = linkedSessions.filter((s) => s.status !== "archived").map((s) => s.id);
-    const archivedSessionIds = linkedSessions.filter((s) => s.status === "archived").map((s) => s.id);
+    const archivedSessionIds = linkedSessions
+      .filter((s) => s.status === "archived")
+      .map((s) => s.id);
 
     if (liveSessionIds.length > 0) {
       const ownerCondition =
@@ -267,8 +296,9 @@ export async function loadTeamWorkspaceFiles(
             )
           : eq(ideContestParticipants.icpcTeamId, teamId);
 
+      // Fetch ONLY the newest snapshot per normalized file_name from Postgres (avoids transferring 60 historical copies per file).
       const snapRows = await db
-        .select({
+        .selectDistinctOn([sql`lower(${ideContestSnapshots.fileName})`], {
           fileName: ideContestSnapshots.fileName,
           language: ideContestSnapshots.language,
           code: ideContestSnapshots.code,
@@ -279,7 +309,8 @@ export async function loadTeamWorkspaceFiles(
           ideContestParticipants,
           eq(ideContestSnapshots.participantId, ideContestParticipants.id),
         )
-        .where(and(inArray(ideContestSnapshots.sessionId, liveSessionIds), ownerCondition));
+        .where(and(inArray(ideContestSnapshots.sessionId, liveSessionIds), ownerCondition))
+        .orderBy(sql`lower(${ideContestSnapshots.fileName})`, desc(ideContestSnapshots.createdAt));
 
       for (const s of snapRows) {
         fallbackSnapshots.push({
@@ -336,169 +367,225 @@ async function runBounded<T, R>(
   return results;
 }
 
+async function batchUpdateArchivedVerdicts(
+  contestId: string,
+  updates: ReadonlyArray<{ subId: string; verdict: string; maxRunTimeMs: number | null }>,
+): Promise<void> {
+  if (updates.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const valueRows = updates
+    .slice(0, 100)
+    .map((u) => sql`(${u.subId}, ${u.verdict}, ${u.maxRunTimeMs}::int)`);
+  await db.execute(sql`
+    update icpc_submission_archives as a
+    set verdict = v.verdict, max_run_time_ms = v.max_run_time_ms, updated_at = ${nowIso}::timestamptz
+    from (values ${sql.join(valueRows, sql`, `)}) as v(sub_id, verdict, max_run_time_ms)
+    where a.contest_id = ${contestId}::uuid and a.domjudge_submission_id = v.sub_id
+  `);
+}
+
 /**
  * Load ALL submitted solutions for a team (not capped at 50), merging Postgres
  * `icpc_submission_archives` with live DOMjudge judgements/sources.
- * When `includeSource` is true, missing sources are fetched from DOMjudge with
- * bounded concurrency and lazily cached into `icpc_submission_archives`.
+ * - `includeSource`: fetches missing DOMjudge sources (sorted AC-first, then newest, bounded concurrency 3)
+ *   and coalesces concurrent backfills per team.
+ * - `bestPerProblemOnly`: filters to the 1 best submission per problem BEFORE fetching missing DOMjudge sources.
  */
 export async function loadTeamSubmissionsArchive(
   contest: ContestForArchive,
   teamId: string,
   domjudgeTeamId: string | null,
-  opts?: { includeSource?: boolean },
+  opts?: { includeSource?: boolean; bestPerProblemOnly?: boolean },
 ): Promise<TeamSubmissionArchiveItem[]> {
-  const [archivedRows, problems] = await Promise.all([
-    db
-      .select()
-      .from(icpcSubmissionArchives)
-      .where(
-        and(
-          eq(icpcSubmissionArchives.contestId, contest.id),
-          eq(icpcSubmissionArchives.teamId, teamId),
-        ),
-      )
-      .orderBy(desc(icpcSubmissionArchives.submittedAt)),
-    getIcpcContestProblemsCached(contest.id),
-  ]);
-
-  const probById = new Map(problems.map((p) => [p.id, p]));
-  const probByDjId = new Map(
-    problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]),
-  );
-
-  const bySubId = new Map<string, TeamSubmissionArchiveItem>();
-  for (const r of archivedRows) {
-    const p = r.problemId ? probById.get(r.problemId) : null;
-    bySubId.set(r.domjudgeSubmissionId, {
-      id: r.domjudgeSubmissionId,
-      problemId: r.problemId,
-      problemLetter: p?.letter ?? r.problemLetter,
-      problemTitle: p?.title ?? `Problem ${r.problemLetter}`,
-      language: r.language,
-      filename: r.filename,
-      verdict: r.verdict ?? "PENDING",
-      maxRunTimeMs: r.maxRunTimeMs ?? null,
-      contestTime: r.contestTime ?? null,
-      submittedAt: r.submittedAt.toISOString(),
-      code: r.code,
-    });
+  const modeKey = opts?.includeSource
+    ? `${contest.id}:${teamId}:${opts.bestPerProblemOnly ? "best" : "all"}`
+    : null;
+  if (modeKey) {
+    const existingPromise = backfillInFlight.get(modeKey);
+    if (existingPromise) return existingPromise;
   }
 
-  const dj = getDomjudgeClient();
-  const djContestId = contest.domjudgeContestId?.trim() || null;
-  if (dj && djContestId && domjudgeTeamId) {
-    try {
-      const needManualReviews =
-        contest.judgingMode === "auto_manual" ||
-        hasAnyManualJudgingProblem(contest.judgingMode, problems);
-      const [allSubs, allJudgements, manualBySub] = await Promise.all([
-        dj.listSubmissionsCached(djContestId, 5_000),
-        dj.listJudgementsCached(djContestId, 5_000),
-        needManualReviews
-          ? getCachedContestReviewsBySub(contest.id)
-          : Promise.resolve(new Map<string, IcpcManualVerdict>()),
-      ]);
-      const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
-      const teamSubs = groupSubmissionsByTeam(allSubs).get(domjudgeTeamId) ?? [];
-
-      const verdictUpdates: Array<{ subId: string; verdict: string; maxRunTimeMs: number | null }> = [];
-      for (const s of teamSubs) {
-        const p = probByDjId.get(s.problem_id) ?? null;
-        const j = latestJudgementBySub.get(s.id);
-        const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
-        const verdict = resolveEffectiveVerdict(pMode, j?.verdict, manualBySub.get(s.id));
-        const maxRunTimeMs = verdict === "AWAITING_REVIEW" ? null : (j?.maxRunTimeMs ?? null);
-        const existing = bySubId.get(s.id);
-        if (existing) {
-          if (
-            verdict &&
-            verdict !== "PENDING" &&
-            verdict !== "AWAITING_REVIEW" &&
-            (existing.verdict !== verdict || existing.maxRunTimeMs !== maxRunTimeMs)
-          ) {
-            verdictUpdates.push({ subId: s.id, verdict, maxRunTimeMs });
-          }
-          existing.verdict = verdict;
-          existing.maxRunTimeMs = maxRunTimeMs;
-          if (!existing.contestTime && s.contest_time) existing.contestTime = s.contest_time;
-        } else {
-          const lang = normalizeTeamFileLanguage(s.language_id);
-          bySubId.set(s.id, {
-            id: s.id,
-            problemId: p?.id ?? null,
-            problemLetter: p?.letter ?? "?",
-            problemTitle: p?.title ?? `Problem ${s.problem_id}`,
-            language: lang,
-            filename: `solution.${fileExtensionForLanguage(lang)}`,
-            verdict,
-            maxRunTimeMs,
-            contestTime: s.contest_time ?? null,
-            submittedAt: s.time ?? null,
-            code: null,
-          });
-        }
-      }
-
-      // Lazily keep archived verdicts fresh without blocking response.
-      if (verdictUpdates.length > 0) {
-        void Promise.all(
-          verdictUpdates.slice(0, 25).map((u) =>
-            db
-              .update(icpcSubmissionArchives)
-              .set({ verdict: u.verdict, maxRunTimeMs: u.maxRunTimeMs, updatedAt: new Date() })
-              .where(
-                and(
-                  eq(icpcSubmissionArchives.contestId, contest.id),
-                  eq(icpcSubmissionArchives.domjudgeSubmissionId, u.subId),
-                ),
-              )
-              .catch(() => {}),
+  const run = async (): Promise<TeamSubmissionArchiveItem[]> => {
+    const [archivedRows, problems] = await Promise.all([
+      db
+        .select()
+        .from(icpcSubmissionArchives)
+        .where(
+          and(
+            eq(icpcSubmissionArchives.contestId, contest.id),
+            eq(icpcSubmissionArchives.teamId, teamId),
           ),
-        );
-      }
+        )
+        .orderBy(desc(icpcSubmissionArchives.submittedAt)),
+      getIcpcContestProblemsCached(contest.id),
+    ]);
 
-      if (opts?.includeSource) {
-        const missingSource = [...bySubId.values()].filter((item) => item.code === null);
-        if (missingSource.length > 0) {
-          await runBounded(missingSource.slice(0, 60), 5, async (item) => {
-            try {
-              const files = await getCachedDomjudgeSubmissionSource(dj, contest.id, djContestId, item.id);
-              const first = files[0];
-              if (!first || !first.source) return;
-              item.code = first.source.slice(0, 128_000);
-              item.filename = first.filename || item.filename;
-              void archiveSubmittedIcpcCode({
-                contestId: contest.id,
-                teamId,
-                problemId: item.problemId,
-                domjudgeSubmissionId: item.id,
-                problemLetter: item.problemLetter,
-                language: item.language,
-                filename: item.filename,
-                code: item.code,
-                contestTime: item.contestTime,
-                verdict: item.verdict,
-                maxRunTimeMs: item.maxRunTimeMs,
-                submittedAt: item.submittedAt ? new Date(item.submittedAt) : undefined,
-              }).catch(() => {});
-            } catch {
-              // ignore individual DOMjudge source fetch failures
+    const probById = new Map(problems.map((p) => [p.id, p]));
+    const probByDjId = new Map(
+      problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]),
+    );
+
+    const bySubId = new Map<string, TeamSubmissionArchiveItem>();
+    for (const r of archivedRows) {
+      const p = r.problemId ? probById.get(r.problemId) : null;
+      bySubId.set(r.domjudgeSubmissionId, {
+        id: r.domjudgeSubmissionId,
+        problemId: r.problemId,
+        problemLetter: p?.letter ?? r.problemLetter,
+        problemTitle: p?.title ?? `Problem ${r.problemLetter}`,
+        language: r.language,
+        filename: r.filename,
+        verdict: r.verdict ?? "PENDING",
+        maxRunTimeMs: r.maxRunTimeMs ?? null,
+        contestTime: r.contestTime ?? null,
+        submittedAt: r.submittedAt.toISOString(),
+        code: r.code,
+      });
+    }
+
+    const dj = getDomjudgeClient();
+    const djContestId = contest.domjudgeContestId?.trim() || null;
+    if (dj && djContestId && domjudgeTeamId) {
+      try {
+        const needManualReviews =
+          contest.judgingMode === "auto_manual" ||
+          hasAnyManualJudgingProblem(contest.judgingMode, problems);
+        const [allSubs, allJudgements, manualBySub] = await Promise.all([
+          dj.listSubmissionsCached(djContestId, 5_000),
+          dj.listJudgementsCached(djContestId, 5_000),
+          needManualReviews
+            ? getCachedContestReviewsBySub(contest.id)
+            : Promise.resolve(new Map<string, IcpcManualVerdict>()),
+        ]);
+        const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
+        const teamSubs = groupSubmissionsByTeam(allSubs).get(domjudgeTeamId) ?? [];
+
+        const verdictUpdates: Array<{
+          subId: string;
+          verdict: string;
+          maxRunTimeMs: number | null;
+        }> = [];
+        for (const s of teamSubs) {
+          const p = probByDjId.get(s.problem_id) ?? null;
+          const j = latestJudgementBySub.get(s.id);
+          const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
+          const verdict = resolveEffectiveVerdict(pMode, j?.verdict, manualBySub.get(s.id));
+          const maxRunTimeMs = verdict === "AWAITING_REVIEW" ? null : (j?.maxRunTimeMs ?? null);
+          const existing = bySubId.get(s.id);
+          if (existing) {
+            if (
+              verdict &&
+              verdict !== "PENDING" &&
+              verdict !== "AWAITING_REVIEW" &&
+              (existing.verdict !== verdict || existing.maxRunTimeMs !== maxRunTimeMs)
+            ) {
+              verdictUpdates.push({ subId: s.id, verdict, maxRunTimeMs });
             }
-          });
+            existing.verdict = verdict;
+            existing.maxRunTimeMs = maxRunTimeMs;
+            if (!existing.contestTime && s.contest_time) existing.contestTime = s.contest_time;
+          } else {
+            const lang = normalizeTeamFileLanguage(s.language_id);
+            bySubId.set(s.id, {
+              id: s.id,
+              problemId: p?.id ?? null,
+              problemLetter: p?.letter ?? "?",
+              problemTitle: p?.title ?? `Problem ${s.problem_id}`,
+              language: lang,
+              filename: `solution.${fileExtensionForLanguage(lang)}`,
+              verdict,
+              maxRunTimeMs,
+              contestTime: s.contest_time ?? null,
+              submittedAt: s.time ?? null,
+              code: null,
+            });
+          }
+        }
+
+        // Single batched UPDATE query (zero Postgres pool fan-out).
+        if (verdictUpdates.length > 0) {
+          void batchUpdateArchivedVerdicts(contest.id, verdictUpdates).catch(() => {});
+        }
+      } catch {
+        // Fall back cleanly to Postgres archives if DOMjudge is unreachable.
+      }
+    }
+
+    const sortedAll = [...bySubId.values()].sort((a, b) => {
+      const msA = a.submittedAt ? Date.parse(a.submittedAt) || 0 : 0;
+      const msB = b.submittedAt ? Date.parse(b.submittedAt) || 0 : 0;
+      if (msB !== msA) return msB - msA;
+      return b.id.localeCompare(a.id, undefined, { numeric: true });
+    });
+
+    const targetList = opts?.bestPerProblemOnly
+      ? selectBestSubmissionPerProblem(sortedAll)
+      : sortedAll;
+
+    if (opts?.includeSource && dj && djContestId) {
+      // Prioritize AC solutions first, then newest submissions, before slicing to 60.
+      const missingSource = targetList
+        .filter((item) => item.code === null)
+        .sort((a, b) => {
+          const acA = a.verdict.toUpperCase() === "AC" ? 1 : 0;
+          const acB = b.verdict.toUpperCase() === "AC" ? 1 : 0;
+          if (acB !== acA) return acB - acA;
+          const msA = a.submittedAt ? Date.parse(a.submittedAt) || 0 : 0;
+          const msB = b.submittedAt ? Date.parse(b.submittedAt) || 0 : 0;
+          return msB - msA;
+        })
+        .slice(0, 60);
+
+      if (missingSource.length > 0) {
+        const toArchive: ArchiveSubmissionRowInput[] = [];
+        await runBounded(missingSource, 3, async (item) => {
+          try {
+            const files = await getCachedDomjudgeSubmissionSource(
+              dj,
+              contest.id,
+              djContestId,
+              item.id,
+            );
+            const first = files[0];
+            if (!first || !first.source) return;
+            item.code = first.source.slice(0, 128_000);
+            item.filename = first.filename || item.filename;
+            toArchive.push({
+              contestId: contest.id,
+              teamId,
+              problemId: item.problemId,
+              domjudgeSubmissionId: item.id,
+              problemLetter: item.problemLetter,
+              language: item.language,
+              filename: item.filename,
+              code: item.code,
+              contestTime: item.contestTime,
+              verdict: item.verdict,
+              maxRunTimeMs: item.maxRunTimeMs,
+              submittedAt: item.submittedAt ? new Date(item.submittedAt) : undefined,
+            });
+          } catch {
+            // ignore individual DOMjudge source fetch failures
+          }
+        });
+        // Persist all newly fetched submissions in ONE single multi-row upsert query.
+        if (toArchive.length > 0) {
+          void batchArchiveSubmittedIcpcCodes(toArchive).catch(() => {});
         }
       }
-    } catch {
-      // Fall back cleanly to Postgres archives if DOMjudge is unreachable.
     }
-  }
 
-  return [...bySubId.values()].sort((a, b) => {
-    const msA = a.submittedAt ? Date.parse(a.submittedAt) || 0 : 0;
-    const msB = b.submittedAt ? Date.parse(b.submittedAt) || 0 : 0;
-    if (msB !== msA) return msB - msA;
-    return b.id.localeCompare(a.id, undefined, { numeric: true });
+    return targetList;
+  };
+
+  if (!modeKey) return run();
+  const promise = run().finally(() => {
+    if (backfillInFlight.get(modeKey) === promise) {
+      backfillInFlight.delete(modeKey);
+    }
   });
+  backfillInFlight.set(modeKey, promise);
+  return promise;
 }
 
 export type PublicAcceptedSubmissionItem = {
@@ -520,10 +607,7 @@ export type PublicAcceptedSubmissionItem = {
  * continues working even after DOMjudge is reset.
  */
 export async function loadPublicAcceptedSubmissions(
-  contest: Pick<
-    typeof icpcContests.$inferSelect,
-    "id" | "domjudgeContestId" | "judgingMode"
-  >,
+  contest: Pick<typeof icpcContests.$inferSelect, "id" | "domjudgeContestId" | "judgingMode">,
 ): Promise<PublicAcceptedSubmissionItem[]> {
   const key = `${contest.id}:g${getIcpcCacheGen()}`;
   return publicSolutionsCache.getOrLoad(key, PUBLIC_SOLUTIONS_TTL_MS, async () => {
@@ -610,7 +694,6 @@ export async function loadPublicAcceptedSubmissions(
           const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
           const verdict = resolveEffectiveVerdict(pMode, j?.verdict, manualBySub.get(s.id));
           if (verdict !== "AC") {
-            // If DOMjudge/manual review overrode a previously-archived AC, remove it.
             bySubId.delete(s.id);
             continue;
           }
@@ -668,8 +751,4 @@ export async function loadContestCodeArchiveStats(contestId: string): Promise<{
     totalWorkspaceFiles: fileStats?.totalWorkspaceFiles ?? 0,
     archivedSubmissions: subStats?.archivedSubmissions ?? 0,
   };
-}
-
-export function normalizeSnapshotFilePath(raw: string): string | null {
-  return normalizeTeamFilePath(raw);
 }

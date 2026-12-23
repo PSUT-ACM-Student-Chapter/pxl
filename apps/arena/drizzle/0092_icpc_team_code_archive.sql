@@ -33,5 +33,4 @@ ALTER TABLE "icpc_team_files" ADD CONSTRAINT "icpc_team_files_team_id_icpc_teams
 CREATE UNIQUE INDEX "icpc_submission_archives_contest_sub_uniq" ON "icpc_submission_archives" USING btree ("contest_id","domjudge_submission_id");--> statement-breakpoint
 CREATE INDEX "icpc_submission_archives_contest_team_idx" ON "icpc_submission_archives" USING btree ("contest_id","team_id","submitted_at");--> statement-breakpoint
 CREATE INDEX "icpc_submission_archives_contest_verdict_idx" ON "icpc_submission_archives" USING btree ("contest_id","verdict");--> statement-breakpoint
-CREATE UNIQUE INDEX "icpc_team_files_contest_team_path_uniq" ON "icpc_team_files" USING btree ("contest_id","team_id","file_path");--> statement-breakpoint
-CREATE INDEX "icpc_team_files_contest_team_idx" ON "icpc_team_files" USING btree ("contest_id","team_id");
+CREATE UNIQUE INDEX "icpc_team_files_contest_team_path_lower_uniq" ON "icpc_team_files" USING btree ("contest_id","team_id",lower("file_path"));

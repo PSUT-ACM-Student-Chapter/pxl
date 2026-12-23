@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { judgeVerdictBadgeClass } from "@/lib/icpc-judge-alerts";
 import type {
   TeamSubmissionArchiveItem,
   TeamWorkspaceFileItem,
 } from "@/lib/icpc-code-policy";
+import { CodeArchiveViewer } from "./CodeArchiveViewer";
 
 type TeamCodeResponse = {
   ok: boolean;
@@ -25,60 +26,26 @@ type ImportIdeResult = {
   launchUrl?: string;
 };
 
-function CodeBlockWithLines({ code, filename }: { code: string; filename: string }) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+function formatShortTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return null;
+  }
+}
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  const lines = useMemo(() => code.split("\n"), [code]);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-
-  return (
-    <div className="border-2 border-line/50 bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/30 bg-panel px-3 py-1.5 font-mono text-xs">
-        <span className="font-bold text-title truncate">{filename}</span>
-        <div className="flex items-center gap-2 shrink-0">
-          <span className="text-[11px] text-ink/60">{lines.length} lines</span>
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="border border-line/50 bg-surface px-2 py-0.5 text-[11px] font-bold text-title hover:border-line hover:bg-acm hover:text-white"
-          >
-            {copied ? "COPIED ✓" : "COPY"}
-          </button>
-        </div>
-      </div>
-      <div className="max-h-[540px] overflow-auto font-mono text-xs leading-5">
-        <table className="w-full border-collapse">
-          <tbody>
-            {lines.map((line, idx) => (
-              <tr key={idx} className="hover:bg-ink/5">
-                <td className="select-none border-r border-line/20 px-2.5 py-0 text-right align-top text-[11px] text-ink/45 w-10">
-                  {idx + 1}
-                </td>
-                <td className="px-3 py-0 whitespace-pre text-ink">{line || " "}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
+function splitPathDisplay(filePath: string): { folder: string | null; name: string } {
+  const idx = filePath.lastIndexOf("/");
+  if (idx < 0) return { folder: null, name: filePath };
+  return { folder: filePath.slice(0, idx), name: filePath.slice(idx + 1) };
 }
 
 export function TeamCodeArchivePanel({
@@ -90,6 +57,7 @@ export function TeamCodeArchivePanel({
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [teamName, setTeamName] = useState<string | null>(null);
   const [workspaceFiles, setWorkspaceFiles] = useState<TeamWorkspaceFileItem[]>([]);
   const [submissions, setSubmissions] = useState<TeamSubmissionArchiveItem[]>([]);
@@ -101,7 +69,7 @@ export function TeamCodeArchivePanel({
   const [acOnly, setAcOnly] = useState(false);
   const [selectedSubId, setSelectedSubId] = useState<string | null>(null);
   const [fetchedSubCode, setFetchedSubCode] = useState<Record<string, { filename: string; code: string }>>({});
-  const [loadingSubId, setLoadingSubId] = useState<string | null>(null);
+  const [failedSubIds, setFailedSubIds] = useState<Record<string, boolean>>({});
 
   const [importing, setImporting] = useState(false);
   const [importFlash, setImportFlash] = useState<{
@@ -111,11 +79,14 @@ export function TeamCodeArchivePanel({
   } | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    fetch(`/api/icpc/${encodeURIComponent(slug)}/team-code`, { cache: "no-store" })
+    const controller = new AbortController();
+    fetch(`/api/icpc/${encodeURIComponent(slug)}/team-code`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
       .then(async (res) => {
         const data = (await res.json().catch(() => null)) as TeamCodeResponse | null;
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         if (!res.ok || !data?.ok) {
           setError(data?.error ?? "Could not load your team's contest code.");
           setLoading(false);
@@ -123,28 +94,28 @@ export function TeamCodeArchivePanel({
         }
         const ws = data.workspaceFiles ?? [];
         const subs = data.submissions ?? [];
+        setError(null);
         setTeamName(data.team?.name ?? null);
         setWorkspaceFiles(ws);
         setSubmissions(subs);
         if (ws.length > 0) {
-          setSelectedFilePath(ws[0].filePath);
-          setSection("workspace");
+          setSelectedFilePath((prev) => prev ?? ws[0].filePath);
         } else if (subs.length > 0) {
-          setSelectedSubId(subs[0].id);
+          setSelectedSubId((prev) => prev ?? subs[0].id);
           setSection("submissions");
         }
         setLoading(false);
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setError("Network error while loading your team's contest code.");
           setLoading(false);
         }
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [slug]);
+  }, [slug, reloadNonce]);
 
   const activeFile = useMemo(
     () => workspaceFiles.find((f) => f.filePath === selectedFilePath) ?? workspaceFiles[0] ?? null,
@@ -172,39 +143,44 @@ export function TeamCodeArchivePanel({
     [filteredSubs, selectedSubId],
   );
 
-  // Lazily fetch source code for a selected submission if it wasn't archived inline yet
+  const acCount = useMemo(
+    () => submissions.filter((s) => s.verdict.toUpperCase() === "AC").length,
+    [submissions],
+  );
+
+  // Lazily fetch source code for a selected submission if not archived inline yet.
+  // Tracks `failedSubIds` so loading state never flashes an error frame and failed fetches never loop.
   useEffect(() => {
     if (section !== "submissions" || !activeSub) return;
-    if (activeSub.code !== null || fetchedSubCode[activeSub.id]) return;
-    let cancelled = false;
+    if (activeSub.code !== null || fetchedSubCode[activeSub.id] || failedSubIds[activeSub.id]) return;
+    const controller = new AbortController();
     const subId = activeSub.id;
-    const t = setTimeout(() => {
-      if (!cancelled) setLoadingSubId(subId);
-    }, 0);
     fetch(
       `/api/icpc/${encodeURIComponent(slug)}/submissions/${encodeURIComponent(subId)}`,
-      { cache: "no-store" },
+      { cache: "no-store", signal: controller.signal },
     )
       .then((res) => (res.ok ? res.json() : null))
       .then((json: { ok?: boolean; data?: { files?: Array<{ filename: string; source: string }> } } | null) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         const first = json?.data?.files?.[0];
         if (first) {
           setFetchedSubCode((prev) => ({
             ...prev,
             [subId]: { filename: first.filename, code: first.source },
           }));
+        } else {
+          setFailedSubIds((prev) => ({ ...prev, [subId]: true }));
         }
-        setLoadingSubId((prev) => (prev === subId ? null : prev));
       })
       .catch(() => {
-        if (!cancelled) setLoadingSubId((prev) => (prev === subId ? null : prev));
+        if (!controller.signal.aborted) {
+          setFailedSubIds((prev) => ({ ...prev, [subId]: true }));
+        }
       });
     return () => {
-      cancelled = true;
-      clearTimeout(t);
+      controller.abort();
     };
-  }, [section, activeSub, fetchedSubCode, slug]);
+  }, [section, activeSub, fetchedSubCode, failedSubIds, slug]);
 
   const handleImportToIde = async () => {
     if (importing) return;
@@ -226,11 +202,11 @@ export function TeamCodeArchivePanel({
       } else {
         const limitNote =
           (data.skippedLimitCount ?? 0) > 0
-            ? ` (${data.skippedLimitCount} skipped due to the 50-file workspace cap)`
+            ? ` (${data.skippedLimitCount} skipped due to the 50-file workspace limit)`
             : "";
         setImportFlash({
           ok: true,
-          text: `Imported ${data.importedCount ?? 0} file${(data.importedCount ?? 0) === 1 ? "" : "s"} into "${data.targetFolder}"${limitNote}.`,
+          text: `Imported ${data.importedCount ?? 0} ${data.importedCount === 1 ? "file" : "files"} into "${data.targetFolder}"${limitNote}.`,
           launchUrl: data.launchUrl,
         });
       }
@@ -243,7 +219,7 @@ export function TeamCodeArchivePanel({
 
   if (loading) {
     return (
-      <div className="border-2 border-line bg-panel p-6 font-mono text-xs text-ink/70">
+      <div className="border-2 border-line bg-panel p-8 text-center font-mono text-xs text-ink/70">
         Loading your team&apos;s contest code archive…
       </div>
     );
@@ -251,9 +227,20 @@ export function TeamCodeArchivePanel({
 
   if (error) {
     return (
-      <div className="border-2 border-line bg-panel p-6 space-y-2">
+      <div className="border-2 border-line bg-panel p-8 space-y-3">
         <p className="font-pixel text-xs text-signal">CODE ARCHIVE UNAVAILABLE</p>
         <p className="font-term text-base text-ink/80">{error}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setError(null);
+            setLoading(true);
+            setReloadNonce((n) => n + 1);
+          }}
+          className="btn btn-ghost text-xs min-h-9"
+        >
+          RETRY
+        </button>
       </div>
     );
   }
@@ -261,47 +248,51 @@ export function TeamCodeArchivePanel({
   const totalCount = workspaceFiles.length + submissions.length;
 
   return (
-    <div className="border-2 border-line bg-panel p-5 space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-line/30 pb-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-pixel text-sm text-title">OUR CONTEST CODE</h2>
+    <section className="border-2 border-line bg-panel p-6 sm:p-7 space-y-6">
+      {/* Header & Primary Actions */}
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line pb-5">
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="font-pixel text-sm sm:text-base text-title">OUR CONTEST CODE</h2>
             {teamName && (
-              <span className="border border-acm/70 bg-acm/10 px-2 py-0.5 font-mono text-[11px] font-bold text-acm-dark">
+              <span className="border border-acm bg-acm/12 px-2.5 py-0.5 font-mono text-xs font-bold text-title">
                 {teamName}
               </span>
             )}
           </div>
-          <p className="font-term text-sm text-ink/75">
-            Your team&apos;s private IDE workspace files (including unsubmitted drafts) and submitted solutions from this contest.
+          <p className="font-term text-base text-ink/75 max-w-2xl">
+            Private archive of your team&apos;s IDE workspace files (including unsubmitted drafts) and all submitted solutions from this contest.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {totalCount > 0 && (
+        {totalCount > 0 && (
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <a
               href={`/api/icpc/${encodeURIComponent(slug)}/team-code/download`}
-              className="btn btn-primary text-xs"
+              className="btn btn-primary text-xs px-4 py-2 min-h-9"
             >
               ⬇ DOWNLOAD ALL (.ZIP)
             </a>
-          )}
-          {totalCount > 0 && isSignedInUser && (
-            <button
-              type="button"
-              disabled={importing}
-              onClick={handleImportToIde}
-              className="btn btn-ghost text-xs"
-            >
-              {importing ? "IMPORTING…" : "📥 IMPORT TO MY PXL IDE"}
-            </button>
-          )}
-        </div>
+            {isSignedInUser && (
+              <button
+                type="button"
+                disabled={importing}
+                onClick={handleImportToIde}
+                className="btn btn-ghost text-xs px-4 py-2 min-h-9"
+              >
+                {importing ? "IMPORTING…" : "📥 IMPORT TO PXL IDE"}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
+      {/* Import confirmation banner */}
       {importFlash && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 border-2 px-3.5 py-2 font-mono text-xs ${
+          role="status"
+          aria-live="polite"
+          className={`flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 font-mono text-xs ${
             importFlash.ok
               ? "border-emerald-600/80 bg-emerald-500/15 text-ink"
               : "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
@@ -313,7 +304,7 @@ export function TeamCodeArchivePanel({
               href={importFlash.launchUrl}
               target="_blank"
               rel="noreferrer"
-              className="border border-line bg-acm px-2.5 py-1 text-[11px] font-bold text-white hover:brightness-110"
+              className="min-h-9 inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 text-xs font-bold text-white hover:brightness-110"
             >
               OPEN PXL IDE ↗
             </a>
@@ -322,208 +313,300 @@ export function TeamCodeArchivePanel({
       )}
 
       {!isSignedInUser && totalCount > 0 && (
-        <p className="font-mono text-[11px] text-ink/65">
-          Tip: download the <strong>.zip</strong> now, or sign in with your Arena account to import these files directly into your PXL IDE cloud workspace.
-        </p>
+        <div className="border border-control/75 bg-surface px-4 py-2.5 font-mono text-xs text-ink/75">
+          Download the <strong>.zip</strong> anytime, or sign in with your Arena account to import these files directly into your PXL IDE cloud workspace.
+        </div>
       )}
 
-      {/* Sub-section Switcher */}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setSection("workspace")}
-          className={`border-2 px-3 py-1 font-mono text-xs font-bold ${
-            section === "workspace"
-              ? "border-line bg-acm text-white"
-              : "border-line/40 bg-surface text-ink hover:border-line"
-          }`}
-        >
-          IDE WORKSPACE FILES ({workspaceFiles.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setSection("submissions")}
-          className={`border-2 px-3 py-1 font-mono text-xs font-bold ${
-            section === "submissions"
-              ? "border-line bg-acm text-white"
-              : "border-line/40 bg-surface text-ink hover:border-line"
-          }`}
-        >
-          SUBMITTED SOLUTIONS ({submissions.length})
-        </button>
+      {/* Section Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="Team code sections" className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            role="tab"
+            id="team-code-tab-workspace"
+            aria-controls="team-code-panel-workspace"
+            aria-selected={section === "workspace"}
+            onClick={() => setSection("workspace")}
+            className={`min-h-9 border-2 px-4 py-2 font-mono text-xs font-bold transition ${
+              section === "workspace"
+                ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                : "border-control bg-surface text-ink hover:border-line"
+            }`}
+          >
+            IDE WORKSPACE FILES ({workspaceFiles.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="team-code-tab-submissions"
+            aria-controls="team-code-panel-submissions"
+            aria-selected={section === "submissions"}
+            onClick={() => setSection("submissions")}
+            className={`min-h-9 border-2 px-4 py-2 font-mono text-xs font-bold transition ${
+              section === "submissions"
+                ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                : "border-control bg-surface text-ink hover:border-line"
+            }`}
+          >
+            SUBMITTED SOLUTIONS ({submissions.length})
+          </button>
+        </div>
+
+        {submissions.length > 0 && (
+          <span className="font-mono text-xs text-ink/70">
+            {acCount} Accepted · {submissions.length} total{" "}
+            {submissions.length === 1 ? "submission" : "submissions"}
+          </span>
+        )}
       </div>
 
+      {/* IDE Workspace Files */}
       {section === "workspace" && (
-        workspaceFiles.length === 0 ? (
-          <div className="border border-line/40 bg-surface p-6 text-center font-term text-base text-ink/70">
-            No IDE workspace files or snapshots were recorded for your team in this contest.
-            {submissions.length > 0 && " Check the Submitted Solutions tab to view your submitted code."}
-          </div>
-        ) : (
-          <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-            <div className="space-y-1.5 border border-line/40 bg-surface p-2 max-h-[540px] overflow-y-auto">
-              {workspaceFiles.map((f) => {
-                const selected = activeFile?.filePath === f.filePath;
-                return (
-                  <button
-                    key={f.filePath}
-                    type="button"
-                    onClick={() => setSelectedFilePath(f.filePath)}
-                    className={`w-full text-left border px-2.5 py-2 font-mono text-xs transition ${
-                      selected
-                        ? "border-line bg-acm text-white"
-                        : "border-transparent bg-panel text-ink hover:border-line/50"
-                    }`}
-                  >
-                    <div className="font-bold truncate">{f.filePath}</div>
-                    <div className={`mt-0.5 flex items-center justify-between text-[10px] ${selected ? "text-white/85" : "text-ink/60"}`}>
-                      <span className="uppercase">{f.language}</span>
-                      <span>{f.source === "snapshot" ? "IDE snapshot" : "IDE file"}</span>
-                    </div>
-                  </button>
-                );
-              })}
+        <div role="tabpanel" id="team-code-panel-workspace" aria-labelledby="team-code-tab-workspace">
+          {workspaceFiles.length === 0 ? (
+            <div className="border-2 border-dashed border-control bg-surface p-10 text-center space-y-2">
+              <p className="font-pixel text-xs text-title">NO IDE WORKSPACE FILES RECORDED</p>
+              <p className="font-term text-base text-ink/70 max-w-lg mx-auto">
+                No saved IDE drafts or snapshots were found for your team in this contest.
+                {submissions.length > 0 &&
+                  " Switch to Submitted Solutions above to inspect or copy all code you submitted."}
+              </p>
             </div>
-
-            <div className="min-w-0">
-              {activeFile && (
-                <CodeBlockWithLines code={activeFile.code} filename={activeFile.filePath} />
-              )}
-            </div>
-          </div>
-        )
-      )}
-
-      {section === "submissions" && (
-        submissions.length === 0 ? (
-          <div className="border border-line/40 bg-surface p-6 text-center font-term text-base text-ink/70">
-            No submitted solutions were found for your team in this contest.
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs">
-                <button
-                  type="button"
-                  onClick={() => setSubProblemFilter("all")}
-                  className={`border px-2 py-0.5 font-bold ${
-                    subProblemFilter === "all"
-                      ? "border-line bg-acm text-white"
-                      : "border-line/40 bg-surface text-ink hover:border-line"
-                  }`}
-                >
-                  All ({submissions.length})
-                </button>
-                {problemLetters.map((letter) => (
-                  <button
-                    key={letter}
-                    type="button"
-                    onClick={() => setSubProblemFilter(letter)}
-                    className={`border px-2 py-0.5 font-bold ${
-                      subProblemFilter === letter
-                        ? "border-line bg-acm text-white"
-                        : "border-line/40 bg-surface text-ink hover:border-line"
-                    }`}
-                  >
-                    {letter}
-                  </button>
-                ))}
-              </div>
-              <label className="flex items-center gap-1.5 font-mono text-xs">
-                <input
-                  type="checkbox"
-                  checked={acOnly}
-                  onChange={(e) => setAcOnly(e.target.checked)}
-                />
-                Accepted only
-              </label>
-            </div>
-
-            {filteredSubs.length === 0 ? (
-              <p className="font-term text-sm text-ink/70">No submissions match this filter.</p>
-            ) : (
-              <div className="grid gap-4 lg:grid-cols-[310px_minmax(0,1fr)]">
-                <div className="space-y-1.5 border border-line/40 bg-surface p-2 max-h-[540px] overflow-y-auto">
-                  {filteredSubs.map((s) => {
-                    const selected = activeSub?.id === s.id;
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => setSelectedSubId(s.id)}
-                        className={`w-full text-left border px-2.5 py-2 font-mono text-xs ${
-                          selected
-                            ? "border-line bg-acm/15 ring-1 ring-line"
-                            : "border-line/20 bg-panel hover:border-line/60"
+          ) : (
+            <div className="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
+              <div className="space-y-2 border-2 border-line bg-surface p-3 max-h-60 lg:max-h-[660px] overflow-y-auto">
+                <div className="px-1.5 pb-1 font-mono text-[11px] font-bold uppercase tracking-wide text-ink/65">
+                  Files ({workspaceFiles.length})
+                </div>
+                {workspaceFiles.map((f) => {
+                  const selected = activeFile?.filePath === f.filePath;
+                  const { folder, name } = splitPathDisplay(f.filePath);
+                  const when = formatShortTime(f.updatedAt);
+                  return (
+                    <button
+                      key={f.filePath}
+                      type="button"
+                      aria-current={selected ? "true" : undefined}
+                      onClick={() => setSelectedFilePath(f.filePath)}
+                      className={`w-full text-left border-2 px-3 py-2.5 font-mono text-xs transition ${
+                        selected
+                          ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                          : "border-control/75 bg-panel text-ink hover:border-line"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {folder && (
+                          <span
+                            className={`shrink-0 border px-1.5 py-0.5 text-[10px] font-bold ${
+                              selected
+                                ? "border-white/50 bg-white/15 text-white"
+                                : "border-control/75 bg-surface text-title"
+                            }`}
+                          >
+                            {folder}
+                          </span>
+                        )}
+                        <span className="font-bold truncate">{name}</span>
+                      </div>
+                      <div
+                        className={`mt-1.5 flex items-center justify-between gap-2 text-[11px] ${
+                          selected ? "text-white/85" : "text-ink/65"
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-title">
-                            Problem {s.problemLetter} · #{s.id}
-                          </span>
-                          <span className={`border px-1.5 py-0.5 text-[10px] font-bold ${judgeVerdictBadgeClass(s.verdict)}`}>
-                            {s.verdict}
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center justify-between text-[10px] text-ink/65">
-                          <span className="uppercase">
-                            {s.language}
-                            {s.maxRunTimeMs !== null ? ` · ${s.maxRunTimeMs}ms` : ""}
-                          </span>
-                          <span>{s.contestTime ?? ""}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="min-w-0 space-y-2">
-                  {activeSub && (
-                    <>
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
-                        <span className="text-ink/80">
-                          <strong>
-                            {activeSub.problemLetter}. {activeSub.problemTitle}
-                          </strong>{" "}
-                          · {activeSub.language.toUpperCase()}
-                          {activeSub.maxRunTimeMs !== null ? ` · ${activeSub.maxRunTimeMs}ms` : ""}
+                        <span className="uppercase font-semibold">{f.language}</span>
+                        <span className="truncate">
+                          {when ?? (f.source === "snapshot" ? "IDE snapshot" : "IDE file")}
                         </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="min-w-0">
+                {activeFile && (
+                  <CodeArchiveViewer
+                    key={`ws:${activeFile.filePath}`}
+                    code={activeFile.code}
+                    displayTitle={activeFile.filePath}
+                    downloadName={activeFile.filePath}
+                    language={activeFile.language}
+                    subtitle={
+                      activeFile.source === "snapshot"
+                        ? `Captured from Contest Mode IDE snapshot${formatShortTime(activeFile.updatedAt) ? ` · ${formatShortTime(activeFile.updatedAt)}` : ""}`
+                        : `Synced from PXL IDE${formatShortTime(activeFile.updatedAt) ? ` · ${formatShortTime(activeFile.updatedAt)}` : ""}`
+                    }
+                  />
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Submitted Solutions */}
+      {section === "submissions" && (
+        <div role="tabpanel" id="team-code-panel-submissions" aria-labelledby="team-code-tab-submissions">
+          {submissions.length === 0 ? (
+            <div className="border-2 border-dashed border-control bg-surface p-10 text-center space-y-2">
+              <p className="font-pixel text-xs text-title">NO SUBMITTED SOLUTIONS</p>
+              <p className="font-term text-base text-ink/70">
+                No submissions were recorded for your team in this contest.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Filter Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border border-control bg-surface px-4 py-3">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs">
+                  <button
+                    type="button"
+                    aria-pressed={subProblemFilter === "all"}
+                    onClick={() => setSubProblemFilter("all")}
+                    className={`min-h-9 border px-3 py-1 font-bold transition ${
+                      subProblemFilter === "all"
+                        ? "border-line bg-acm text-white"
+                        : "border-control bg-panel text-ink hover:border-line"
+                    }`}
+                  >
+                    All ({submissions.length})
+                  </button>
+                  {problemLetters.map((letter) => (
+                    <button
+                      key={letter}
+                      type="button"
+                      aria-pressed={subProblemFilter === letter}
+                      onClick={() => setSubProblemFilter(letter)}
+                      className={`min-h-9 border px-3 py-1 font-bold transition ${
+                        subProblemFilter === letter
+                          ? "border-line bg-acm text-white"
+                          : "border-control bg-panel text-ink hover:border-line"
+                      }`}
+                    >
+                      {letter}
+                    </button>
+                  ))}
+                </div>
+                <label className="min-h-9 flex items-center gap-2 font-mono text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={acOnly}
+                    onChange={(e) => setAcOnly(e.target.checked)}
+                  />
+                  Accepted only
+                </label>
+              </div>
+
+              {filteredSubs.length === 0 ? (
+                <div className="border border-control bg-surface p-8 text-center space-y-3">
+                  <p className="font-term text-base text-ink/75">
+                    No submissions match the selected filters.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubProblemFilter("all");
+                      setAcOnly(false);
+                    }}
+                    className="btn btn-ghost text-xs min-h-9"
+                  >
+                    CLEAR FILTERS
+                  </button>
+                </div>
+              ) : (
+                <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
+                  <div className="space-y-2 border-2 border-line bg-surface p-3 max-h-60 lg:max-h-[660px] overflow-y-auto">
+                    <div className="px-1.5 pb-1 font-mono text-[11px] font-bold uppercase tracking-wide text-ink/65">
+                      Submissions ({filteredSubs.length})
+                    </div>
+                    {filteredSubs.map((s) => {
+                      const selected = activeSub?.id === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          aria-current={selected ? "true" : undefined}
+                          onClick={() => setSelectedSubId(s.id)}
+                          className={`w-full text-left border-2 px-3 py-2.5 font-mono text-xs transition ${
+                            selected
+                              ? "border-line bg-acm/15 ring-1 ring-acm"
+                              : "border-control/75 bg-panel hover:border-line"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-title">
+                              Problem {s.problemLetter} · #{s.id}
+                            </span>
+                            <span
+                              className={`border px-2 py-0.5 text-[10px] font-bold ${judgeVerdictBadgeClass(s.verdict)}`}
+                            >
+                              {s.verdict}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-ink/65">
+                            <span className="uppercase">
+                              {s.language}
+                              {s.maxRunTimeMs !== null ? ` · ${s.maxRunTimeMs}ms` : ""}
+                            </span>
+                            <span>{s.contestTime ?? formatShortTime(s.submittedAt) ?? ""}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="min-w-0">
+                    {activeSub && (() => {
+                      const resolvedCode = activeSub.code ?? fetchedSubCode[activeSub.id]?.code ?? null;
+                      const resolvedName = fetchedSubCode[activeSub.id]?.filename ?? activeSub.filename;
+                      const detailHref = `/icpc/${encodeURIComponent(slug)}/submissions/${encodeURIComponent(activeSub.id)}`;
+                      const detailLink = (
                         <a
-                          href={`/icpc/${encodeURIComponent(slug)}/submissions/${encodeURIComponent(activeSub.id)}`}
+                          href={detailHref}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="border border-line/50 bg-surface px-2 py-0.5 text-[11px] font-bold text-title hover:border-line hover:bg-acm hover:text-white"
+                          className="min-h-9 inline-flex items-center border border-control bg-surface px-3 py-1.5 font-mono text-xs font-bold text-title hover:bg-ink/5"
                         >
                           FULL DETAIL ↗
                         </a>
-                      </div>
-                      {(() => {
-                        const resolvedCode = activeSub.code ?? fetchedSubCode[activeSub.id]?.code ?? null;
-                        const resolvedName = fetchedSubCode[activeSub.id]?.filename ?? activeSub.filename;
-                        if (loadingSubId === activeSub.id && resolvedCode === null) {
-                          return (
-                            <div className="border border-line/40 bg-surface p-6 font-mono text-xs text-ink/70">
-                              Loading submission source…
-                            </div>
-                          );
-                        }
-                        if (resolvedCode === null) {
-                          return (
-                            <div className="border border-line/40 bg-surface p-6 font-mono text-xs text-ink/70">
-                              Source code could not be loaded inline. Try opening the Full Detail link above.
-                            </div>
-                          );
-                        }
-                        return <CodeBlockWithLines code={resolvedCode} filename={resolvedName} />;
-                      })()}
-                    </>
-                  )}
+                      );
+                      if (resolvedCode === null && !failedSubIds[activeSub.id]) {
+                        return (
+                          <div className="border-2 border-line bg-surface p-8 text-center font-mono text-xs text-ink/70">
+                            Loading submission source…
+                          </div>
+                        );
+                      }
+                      if (resolvedCode === null) {
+                        return (
+                          <div className="border-2 border-line bg-surface p-8 text-center space-y-3">
+                            <p className="font-mono text-xs text-ink/75">
+                              Source code could not be loaded inline.
+                            </p>
+                            {detailLink}
+                          </div>
+                        );
+                      }
+                      return (
+                        <CodeArchiveViewer
+                          key={`sub:${activeSub.id}`}
+                          code={resolvedCode}
+                          displayTitle={`${activeSub.problemLetter}. ${activeSub.problemTitle} — ${resolvedName}`}
+                          downloadName={resolvedName}
+                          language={activeSub.language}
+                          subtitle={`${activeSub.verdict}${activeSub.maxRunTimeMs !== null ? ` · ${activeSub.maxRunTimeMs}ms` : ""}${activeSub.contestTime ? ` · ${activeSub.contestTime}` : ""}`}
+                          beforeActions={detailLink}
+                        />
+                      );
+                    })()}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        )
+              )}
+            </div>
+          )}
+        </div>
       )}
-    </div>
+    </section>
   );
 }

@@ -244,6 +244,21 @@ test("resolveSubmissionDetailAccess: post-contest own-team and public_ac rules",
     { allowed: true, scope: "submitter" },
   );
 
+  // Owner inspecting their own publicly-published AC solution when own-team toggles are off falls back to public_ac (never 403)
+  assert.deepEqual(
+    resolveSubmissionDetailAccess({
+      isStaff: false,
+      isOwner: true,
+      policyFeatureVisible: false,
+      contestShowSubmissionDetails: false,
+      allowOwnPostContest: false,
+      allowPublicAccepted: true,
+      isAccepted: true,
+      isTeamDisqualified: false,
+    }),
+    { allowed: true, scope: "public_ac" },
+  );
+
   // Public AC allowed for non-owner only when AC + non-DQ + toggle on
   assert.deepEqual(
     resolveSubmissionDetailAccess({

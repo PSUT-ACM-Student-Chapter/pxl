@@ -1,6 +1,6 @@
 import { getIcpcContestBySlug } from "@/lib/icpc";
 import { upsertIcpcTeamFiles } from "@/lib/icpc-code-archive";
-import { sanitizeTeamFilesBatch } from "@/lib/icpc-code-policy";
+import { isContestEndedOrArchived, sanitizeTeamFilesBatch } from "@/lib/icpc-code-policy";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { isSameOriginPost } from "@/lib/icpc-persist";
@@ -53,7 +53,8 @@ export async function PUT(
 
   const effective = await getEffectiveContestState(contest);
   if (!effective.isRunningWindow && !effective.upsolvingActive) {
-    return reply({ ok: true, saved: 0, active: false });
+    const ended = isContestEndedOrArchived(effective.status);
+    return reply({ ok: true, saved: 0, active: false, ended });
   }
 
   const rl = checkRateLimit(`icpc-files:${contest.id}:${actor.teamId}`, 20, 60_000);

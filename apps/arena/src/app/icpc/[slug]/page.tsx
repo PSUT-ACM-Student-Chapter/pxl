@@ -241,20 +241,26 @@ export default async function IcpcContestHubPage({
 
       {!activeTeam && !effectiveStaff ? (
         <div className="space-y-4">
-          <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
+          <div className="border-2 border-line bg-panel p-6 sm:p-8 text-center space-y-2.5">
             <p className="font-pixel text-sm text-title">
               {effective.publicAcceptedAvailable
                 ? "CONTEST ENDED · PUBLIC ACCEPTED SOLUTIONS"
-                : contestStarted
-                  ? "SIGN IN WITH YOUR TEAM TO PARTICIPATE"
-                  : "CONTEST HAS NOT STARTED YET"}
+                : effective.ownTeamCodeAvailable
+                  ? "CONTEST ENDED · TEAM CODE ARCHIVE READY"
+                  : contestStarted
+                    ? "SIGN IN WITH YOUR TEAM TO PARTICIPATE"
+                    : "CONTEST HAS NOT STARTED YET"}
             </p>
-            <p className="font-term text-base text-ink/70">
+            <p className="font-term text-base text-ink/75 max-w-2xl mx-auto">
               {effective.publicAcceptedAvailable
-                ? "Browse Accepted (AC) solutions below, or sign in via Team Login above to view and download your team's private IDE files and submissions."
-                : contestStarted
-                  ? "Use your desk credentials or linked Arena account via Team Login above to view problems, scoreboard, and clarifications."
-                  : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
+                ? effective.ownTeamCodeAvailable
+                  ? "Browse Accepted (AC) solutions below, or sign in via Team Login above to view, download, or import your team's private IDE files and submissions."
+                  : "Browse Accepted (AC) solutions from participating teams below for post-contest learning."
+                : effective.ownTeamCodeAvailable
+                  ? "Sign in with your team credentials or linked Arena account via Team Login above to view, download (.zip), or import your team's contest code."
+                  : contestStarted
+                    ? "Use your desk credentials or linked Arena account via Team Login above to view problems, scoreboard, and clarifications."
+                    : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
             </p>
           </div>
           {effective.publicAcceptedAvailable && <PublicSolutionsPanel slug={contest.slug} />}
