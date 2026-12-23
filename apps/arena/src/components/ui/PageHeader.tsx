@@ -63,7 +63,7 @@ export function PageHeader({
               <h1 className="font-pixel text-base leading-relaxed text-title sm:text-xl">{title}</h1>
               {badge}
             </div>
-            {subtitle && <p className="text-sm text-ink/75">{subtitle}</p>}
+            {subtitle && <div className="text-sm text-ink/75">{subtitle}</div>}
           </div>
         </div>
         {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

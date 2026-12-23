@@ -1,14 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { showUndoToast } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
+import { Button, Card } from "@/components/ui";
+import { Dialog } from "@/components/ui/Dialog";
 import {
   HOME_BLOCK_META,
   type HomeBlockId,
   type HomeLayoutConfig,
-  moveHomeBlock,
   sameHomeLayout,
   sameHomeOrder,
   toggleHomeBlock,
@@ -39,10 +40,7 @@ export function HomeBlocks({
   const [layout, setLayout] = useState<HomeLayoutConfig>(initialLayout);
   const [clubDefault, setClubDefault] = useState<HomeLayoutConfig>(globalLayout);
   const [customized, setCustomized] = useState(initialCustomized);
-  const [editing, setEditing] = useState(false);
-  const [handleArmed, setHandleArmed] = useState<HomeBlockId | null>(null);
-  const [dragging, setDragging] = useState<HomeBlockId | null>(null);
-  const [over, setOver] = useState<HomeBlockId | null>(null);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -50,18 +48,6 @@ export function HomeBlocks({
   const confirmedLayoutRef = useRef<HomeLayoutConfig>(initialLayout);
   const confirmedCustomizedRef = useRef(initialCustomized);
   const reqSeqRef = useRef(0);
-
-  // Release armed title-bar drag state even if the pointer is released outside the card.
-  useEffect(() => {
-    if (!handleArmed) return;
-    const clear = () => setHandleArmed(null);
-    window.addEventListener("mouseup", clear);
-    window.addEventListener("pointerup", clear);
-    return () => {
-      window.removeEventListener("mouseup", clear);
-      window.removeEventListener("pointerup", clear);
-    };
-  }, [handleArmed]);
 
   function persistMine(next: HomeLayoutConfig) {
     const seq = ++reqSeqRef.current;
@@ -80,32 +66,36 @@ export function HomeBlocks({
         }
         confirmedLayoutRef.current = res.layout;
         confirmedCustomizedRef.current = true;
-        setNotice("saved your layout.");
+        setNotice("Saved your Home layout.");
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         if (isStaleDeploymentError(err)) {
           if (tryReloadForStaleDeployment()) return;
           setLayout(confirmedLayoutRef.current);
           setCustomized(confirmedCustomizedRef.current);
-          setNotice("a new version is live — reload the page to continue.");
+          setNotice("A new version is live — reload the page to continue.");
           return;
         }
         setLayout(confirmedLayoutRef.current);
         setCustomized(confirmedCustomizedRef.current);
-        setNotice("couldn't save layout — please try again.");
+        setNotice("Couldn't save layout — please try again.");
       }
     });
   }
 
-  function handleShift(id: HomeBlockId, delta: -1 | 1) {
+  function handleReorder(id: HomeBlockId, delta: -1 | 1) {
     if (pending) return;
-    const visible = layout.order.filter((b) => blocks[b] && !layout.hidden.includes(b));
-    const idx = visible.indexOf(id);
-    const neighbor = visible[idx + delta];
+    const available = layout.order.filter((b) => Boolean(blocks[b]));
+    const idx = available.indexOf(id);
+    const neighbor = available[idx + delta];
     if (!neighbor) return;
-    const nextOrder = moveHomeBlock(layout.order, id, neighbor);
-    if (sameHomeOrder(nextOrder, layout.order)) return;
-    persistMine({ ...layout, order: nextOrder });
+    const fromIdx = layout.order.indexOf(id);
+    const toIdx = layout.order.indexOf(neighbor);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const resolved = [...layout.order];
+    [resolved[fromIdx], resolved[toIdx]] = [resolved[toIdx]!, resolved[fromIdx]!];
+    if (sameHomeOrder(resolved, layout.order)) return;
+    persistMine({ ...layout, order: resolved });
   }
 
   function handleToggleHidden(id: HomeBlockId) {
@@ -130,27 +120,29 @@ export function HomeBlocks({
         setLayout(res.layout);
         setClubDefault(res.layout);
         setCustomized(false);
-        setNotice("reset to the global default.");
+        setNotice("Reset to the default Home layout.");
         showUndoToast({
-          message: "Home layout reset to global default.",
+          message: "Home layout reset to default.",
           onUndo: async () => {
+            const undoSeq = ++reqSeqRef.current;
             const undoRes = await saveMyHomeLayout(prevLayout);
             if (!undoRes.ok) throw new Error(undoRes.error);
+            if (undoSeq !== reqSeqRef.current) return;
             confirmedLayoutRef.current = undoRes.layout;
             confirmedCustomizedRef.current = true;
             setLayout(undoRes.layout);
             setCustomized(true);
-            setNotice("restored your custom layout.");
+            setNotice("Restored your custom layout.");
           },
         });
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         if (isStaleDeploymentError(err)) {
           if (tryReloadForStaleDeployment()) return;
-          setNotice("a new version is live — reload the page to continue.");
+          setNotice("A new version is live — reload the page to continue.");
           return;
         }
-        setNotice("couldn't reset layout — please try again.");
+        setNotice("Couldn't reset layout — please try again.");
       }
     });
   }
@@ -172,15 +164,15 @@ export function HomeBlocks({
         setLayout(res.layout);
         setClubDefault(res.layout);
         setCustomized(false);
-        setNotice("saved as the global default for everyone.");
+        setNotice("Saved as the global default for everyone.");
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         if (isStaleDeploymentError(err)) {
           if (tryReloadForStaleDeployment()) return;
-          setNotice("a new version is live — reload the page to continue.");
+          setNotice("A new version is live — reload the page to continue.");
           return;
         }
-        setNotice("couldn't save global layout — please try again.");
+        setNotice("Couldn't save global layout — please try again.");
       }
     });
   }
@@ -188,192 +180,134 @@ export function HomeBlocks({
   const hiddenSet = new Set(layout.hidden);
   const availableIds = layout.order.filter((id) => Boolean(blocks[id]));
   const visibleIds = availableIds.filter((id) => !hiddenSet.has(id));
-  const hiddenIds = availableIds.filter((id) => hiddenSet.has(id));
+  const hiddenCount = availableIds.length - visibleIds.length;
   const differsFromDefault = !sameHomeLayout(layout, clubDefault);
 
   return (
     <div className="space-y-4">
       <ConfirmModal
         open={confirmReset}
-        title="RESET HOME LAYOUT"
-        message="Reset your personal home block order and hidden blocks back to the global default?"
-        confirmLabel="RESET LAYOUT"
+        title="Reset Home Layout"
+        message="Reset your personal Home blocks and order back to the Arena default?"
+        confirmLabel="Reset layout"
         onCancel={() => setConfirmReset(false)}
         onConfirm={() => {
           setConfirmReset(false);
           handleReset();
         }}
       />
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-ink/65" aria-live="polite">
-          {pending
-            ? "Saving layout…"
-            : notice
-              ? notice
-              : editing
-                ? "Drag cards, use ◀ ▶ to reorder, or hide/show blocks below."
-                : ""}
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && differsFromDefault && (
-            <button type="button" onClick={handleSetGlobalDefault} disabled={pending} className="chip">
-              ★ SET AS GLOBAL DEFAULT
-            </button>
-          )}
-          {customized && (
-            <button type="button" onClick={() => setConfirmReset(true)} disabled={pending} className="chip">
-              ↺ RESET
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setEditing((e) => !e);
-              setNotice(null);
-            }}
-            aria-pressed={editing}
-            className="chip"
-          >
-            {editing ? "✓ DONE" : `⚙ CUSTOMIZE${hiddenIds.length ? ` (${hiddenIds.length} hidden)` : ""}`}
-          </button>
-        </div>
-      </div>
 
-      {editing && hiddenIds.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 border-2 border-dashed border-line bg-panel/80 p-3">
-          <span className="font-pixel text-[8px] text-ink/70">HIDDEN BLOCKS:</span>
-          {hiddenIds.map((id) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => handleToggleHidden(id)}
-              disabled={pending}
-              className="chip"
-            >
-              + {HOME_BLOCK_META[id].label.toUpperCase()}
-            </button>
-          ))}
+      <Dialog
+        open={customizeOpen}
+        onClose={() => setCustomizeOpen(false)}
+        title="Customize Home"
+        icon="⚙"
+        description="Choose which cards appear on your Home screen and reorder them. Changes save automatically."
+        size="md"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {customized && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => {
+                    setCustomizeOpen(false);
+                    setConfirmReset(true);
+                  }}
+                >
+                  Reset to default
+                </Button>
+              )}
+              {isAdmin && differsFromDefault && (
+                <Button variant="secondary" size="sm" disabled={pending} onClick={handleSetGlobalDefault}>
+                  Save as club default
+                </Button>
+              )}
+            </div>
+            <Button variant="primary" size="sm" onClick={() => setCustomizeOpen(false)}>
+              Done
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-2">
+          <p className="min-h-4 text-xs text-ink/70" aria-live="polite">
+            {pending ? "Saving…" : notice ?? `${visibleIds.length} of ${availableIds.length} cards shown`}
+          </p>
+          <ul className="divide-y divide-line-soft border-2 border-line-soft bg-panel">
+            {availableIds.map((id, idx) => {
+              const meta = HOME_BLOCK_META[id];
+              const visible = !hiddenSet.has(id);
+              return (
+                <li
+                  key={id}
+                  className={`flex items-center justify-between gap-3 px-3 py-2.5 transition-colors ${
+                    visible ? "bg-surface" : "bg-panel"
+                  }`}
+                >
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={visible}
+                      disabled={pending}
+                      onChange={() => handleToggleHidden(id)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-acm"
+                    />
+                    <span className="min-w-0">
+                      <span className={`block text-sm font-semibold ${visible ? "text-title" : "text-ink/80"}`}>
+                        {meta.label}
+                      </span>
+                      <span className="block text-xs text-ink/75">{meta.hint}</span>
+                    </span>
+                  </label>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={idx === 0 || pending}
+                      onClick={() => handleReorder(id, -1)}
+                      aria-label={`Move ${meta.label} up`}
+                      className="px-2"
+                    >
+                      ↑
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={idx === availableIds.length - 1 || pending}
+                      onClick={() => handleReorder(id, 1)}
+                      aria-label={`Move ${meta.label} down`}
+                      className="px-2"
+                    >
+                      ↓
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         </div>
-      )}
+      </Dialog>
 
       {visibleIds.length === 0 ? (
-        <div className="border-2 border-dashed border-line bg-panel p-6 text-center">
-          <p className="font-term text-xl text-ink/80">&gt; all home blocks are hidden.</p>
-          <div className="mt-3 flex flex-wrap justify-center gap-2">
-            {hiddenIds.map((id) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => handleToggleHidden(id)}
-                disabled={pending}
-                className="chip"
-              >
-                + SHOW {HOME_BLOCK_META[id].label.toUpperCase()}
-              </button>
-            ))}
+        <Card className="p-6 text-center">
+          <p className="text-sm font-medium text-ink/80">All Home cards are currently hidden.</p>
+          <div className="mt-3 flex justify-center">
+            <Button variant="secondary" size="sm" onClick={() => setCustomizeOpen(true)}>
+              <span aria-hidden>⚙</span> Choose cards
+            </Button>
           </div>
-        </div>
+        </Card>
       ) : (
         <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
-          {visibleIds.map((id, idx) => {
+          {visibleIds.map((id) => {
             const block = blocks[id]!;
             const isFull = HOME_BLOCK_META[id].span === "full";
-            const isDragged = dragging === id;
-            const isDropTarget = dragging !== null && over === id && dragging !== id;
-
             return (
-              <div
-                key={id}
-                draggable={!pending && (editing || handleArmed === id)}
-                onDragStart={(e) => {
-                  if (pending || (!editing && handleArmed !== id)) {
-                    e.preventDefault();
-                    return;
-                  }
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", id);
-                  setDragging(id);
-                  setNotice(null);
-                }}
-                onDragOver={(e) => {
-                  if (!dragging) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  if (over !== id) setOver(id);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (!dragging || dragging === id) return;
-                  const nextOrder = moveHomeBlock(layout.order, dragging, id);
-                  setDragging(null);
-                  setOver(null);
-                  setHandleArmed(null);
-                  if (!sameHomeOrder(nextOrder, layout.order)) {
-                    persistMine({ ...layout, order: nextOrder });
-                  }
-                }}
-                onDragEnd={() => {
-                  setDragging(null);
-                  setOver(null);
-                  setHandleArmed(null);
-                }}
-                className={`min-w-0 transition-opacity ${isFull ? "md:col-span-2 lg:col-span-3" : ""} ${
-                  isDragged ? "opacity-45" : ""
-                } ${isDropTarget ? "outline-3 outline-dashed outline-amber outline-offset-2" : ""} ${
-                  editing ? "cursor-grab active:cursor-grabbing" : ""
-                }`}
-              >
-                <Window
-                  title={block.title}
-                  className={`h-full ${block.className ?? ""}`}
-                  bodyClassName={block.bodyClassName}
-                  barProps={{
-                    className: "cursor-grab select-none active:cursor-grabbing",
-                    title: "Drag to reorder",
-                    onMouseDown: (e) => {
-                      if (pending || (e.target as HTMLElement).closest("button")) return;
-                      setHandleArmed(id);
-                    },
-                  }}
-                  barRight={
-                    editing ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleShift(id, -1)}
-                          disabled={idx === 0 || pending}
-                          aria-label={`Move ${block.title} earlier`}
-                          className="border-2 border-control bg-surface px-1.5 py-0.5 font-sans text-xs font-bold leading-none text-ink hover:bg-amber disabled:opacity-35"
-                        >
-                          ◀
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleShift(id, 1)}
-                          disabled={idx === visibleIds.length - 1 || pending}
-                          aria-label={`Move ${block.title} later`}
-                          className="border-2 border-control bg-surface px-1.5 py-0.5 font-sans text-xs font-bold leading-none text-ink hover:bg-amber disabled:opacity-35"
-                        >
-                          ▶
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleHidden(id)}
-                          disabled={pending}
-                          aria-label={`Hide ${block.title}`}
-                          title="Hide block"
-                          className="border-2 border-control bg-surface px-1.5 py-0.5 font-sans text-xs font-bold leading-none text-signal hover:bg-signal hover:text-white disabled:opacity-35"
-                        >
-                          ✕
-                        </button>
-                      </>
-                    ) : (
-                      <span className="font-sans text-sm leading-none tracking-tighter text-ink/45" aria-hidden>
-                        ⋮⋮
-                      </span>
-                    )
-                  }
-                >
+              <div key={id} className={`min-w-0 ${isFull ? "md:col-span-2 lg:col-span-3" : ""}`}>
+                <Window title={block.title} className={`h-full ${block.className ?? ""}`} bodyClassName={block.bodyClassName}>
                   {block.content}
                 </Window>
               </div>
@@ -381,6 +315,22 @@ export function HomeBlocks({
           })}
         </div>
       )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <p className="text-xs text-ink/65" aria-live="polite">
+          {pending ? "Saving layout…" : notice ?? ""}
+        </p>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setNotice(null);
+            setCustomizeOpen(true);
+          }}
+        >
+          <span aria-hidden>⚙</span> Customize Home{hiddenCount > 0 ? ` · +${hiddenCount} more` : ""}
+        </Button>
+      </div>
     </div>
   );
 }

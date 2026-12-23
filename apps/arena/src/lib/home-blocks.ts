@@ -31,8 +31,9 @@ export const HOME_BLOCK_META = Object.fromEntries(HOME_BLOCKS.map((b) => [b.id, 
 
 export const DEFAULT_HOME_LAYOUT: HomeLayoutConfig = {
   order: [...HOME_BLOCK_IDS],
-  // Hide secondary/opt-in blocks by default (To-do List & Live Feed are opt-in via Customize; Updates is in the header bell).
-  hidden: ["todo", "updates", "live-feed"],
+  // Calm 3-block default (Daily Gud, Your Gitgud, This Week — plus HIIT banner when active).
+  // Secondary blocks are 1 click away in the Home Customize modal; existing custom layouts are preserved.
+  hidden: ["duels", "next-round", "training", "todo", "updates", "live-feed"],
 };
 
 const VALID_IDS = new Set<string>(HOME_BLOCK_IDS);

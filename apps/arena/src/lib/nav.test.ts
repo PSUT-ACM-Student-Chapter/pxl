@@ -116,7 +116,6 @@ test("accountSections is single-column personal and staffGroup unifies role-gate
     regular.personal.map((i) => i.href),
     ["/me", "/trash", "/help", "/screensaver", "#tour"],
   );
-  assert.deepEqual(regular.committee, []);
   const community = navGroups(member).find((g) => g.label === "community")!;
   assert.ok(!community.items.some((i) => i.href === "/trash"), "Trash is not in the community dropdown");
   assert.ok(!community.match.includes("/trash"), "community tab does not highlight on /trash");
@@ -134,7 +133,11 @@ test("accountSections is single-column personal and staffGroup unifies role-gate
     ["/admin", "/coach/manage", "/hiit/manage", "/teams/manage", "/forms/new", "/icpc", "/contest-mode"],
   );
   assert.equal(staff.items.find((i) => i.href === "/contest-mode")?.badge, 2);
-  assert.deepEqual(accountSections(staffViewer)!.committee, [], "staff tools are not duplicated in AccountMenu");
+  assert.deepEqual(
+    accountItems(staffViewer).map((i) => i.href),
+    ["/u/tourist", "/me", "/trash", "/help", "/screensaver", "#tour"],
+    "staff tools are not duplicated in AccountMenu",
+  );
   const compete = navGroups(staffViewer).find((g) => g.label === "compete")!;
   assert.ok(!compete.items.some((i) => i.href === "/contest-mode"), "IDE Contest Mode is not duplicated in compete");
   assert.ok(!compete.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in compete for staff");

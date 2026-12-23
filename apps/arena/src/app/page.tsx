@@ -1,11 +1,11 @@
 import { Suspense } from "react";
-import Link from "next/link";
 import { CatCrewPerch } from "@/components/CatCompanions";
 import { Pxl } from "@/components/Pxl";
 import { TourButton } from "@/components/PxlTour";
 import { Ticker } from "@/components/Ticker";
 import { HomeTipsBanner } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
+import { ButtonLink } from "@/components/ui";
 import { getGlobalHomeLayout } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
@@ -54,7 +54,7 @@ function BlockSkeleton() {
   return <p className="py-2 text-sm text-ink/60">Loading…</p>;
 }
 
-// Signed-in members land on "Today" (their Daily Gud, HIIT, gitgud, training, week, duels).
+// Signed-in members land on "Today" (calm 3-block default, customizable).
 // Everyone else gets who we are, HIIT + Training spotlights, and where to go.
 export default async function Home() {
   // Already resolved & React.cache()'d in RootLayout, so this resolves immediately.
@@ -85,6 +85,7 @@ export default async function Home() {
       ? todayFor(user!.id, {
           skipDuels: hiddenSet.has("duels"),
           skipTraining: hiddenSet.has("training"),
+          skipNextRound: hiddenSet.has("next-round"),
           rating: user!.cfRating,
         })
       : null,
@@ -94,10 +95,13 @@ export default async function Home() {
   ]);
 
   const hiddenGlobal = new Set(globalLayout.hidden);
+  // Public visitors always see the welcoming 2-card HIIT + Training spotlight row,
+  // plus Updates or Live Activity if opted in via the club global layout.
   const publicSections = globalLayout.order.filter(
     (id): id is "hiit" | "training" | "updates" | "live-feed" =>
-      !hiddenGlobal.has(id) &&
-      (id === "hiit" || id === "training" || id === "live-feed" || (id === "updates" && Boolean(user))),
+      id === "hiit" ||
+      id === "training" ||
+      (!hiddenGlobal.has(id) && (id === "live-feed" || (id === "updates" && Boolean(user)))),
   );
 
   // Group adjacent hiit/training spotlight cards into a 2-column row; full-width sections stand alone.
@@ -126,7 +130,7 @@ export default async function Home() {
           todoBlock={
             todoGate?.visible
               ? {
-                  title: "📝 TO-DO LIST",
+                  title: "📝 To-do List",
                   bodyClassName: "p-3.5 sm:p-5 bg-amber/15",
                   content: hiddenSet.has("todo") ? (
                     <BlockSkeleton />
@@ -139,7 +143,7 @@ export default async function Home() {
               : undefined
           }
           updatesBlock={{
-            title: "LATEST UPDATES",
+            title: "Latest Updates",
             content: hiddenSet.has("updates") ? (
               <BlockSkeleton />
             ) : (
@@ -149,7 +153,7 @@ export default async function Home() {
             ),
           }}
           liveFeedBlock={{
-            title: "RECENT_ACTIVITY.LOG",
+            title: "Live Activity",
             content: hiddenSet.has("live-feed") ? (
               <BlockSkeleton />
             ) : (
@@ -174,21 +178,35 @@ export default async function Home() {
                 {user ? (
                   user.cfHandle ? (
                     <>
-                      <Link href="/gitgud" className="btn btn-danger">▶ GIT GUD</Link>
-                      <Link href="/duels" className="btn">⚔ START A DUEL</Link>
-                      <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
+                      <ButtonLink href="/gitgud" variant="primary">
+                        <span aria-hidden>▶</span> Gitgud
+                      </ButtonLink>
+                      <ButtonLink href="/duels" variant="secondary">
+                        <span aria-hidden>⚔</span> Start a duel
+                      </ButtonLink>
+                      <ButtonLink href="/leaderboard" variant="ghost">
+                        <span aria-hidden>▤</span> Scoreboards
+                      </ButtonLink>
                     </>
                   ) : (
                     <>
-                      <Link href="/me" className="btn">▶ LINK YOUR HANDLE</Link>
-                      <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
+                      <ButtonLink href="/me" variant="primary">
+                        <span aria-hidden>▶</span> Link your handle
+                      </ButtonLink>
+                      <ButtonLink href="/leaderboard" variant="secondary">
+                        <span aria-hidden>▤</span> Scoreboards
+                      </ButtonLink>
                     </>
                   )
                 ) : (
                   <>
-                    <Link href="/login" className="btn">▶ PRESS START</Link>
+                    <ButtonLink href="/login" variant="primary">
+                      <span aria-hidden>▶</span> Press Start
+                    </ButtonLink>
                     <TourButton />
-                    <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
+                    <ButtonLink href="/leaderboard" variant="secondary">
+                      <span aria-hidden>▤</span> Scoreboards
+                    </ButtonLink>
                   </>
                 )}
                 {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={user?.cfHandle} />}
@@ -210,7 +228,7 @@ export default async function Home() {
               <div key={row.join("-")} className={`grid gap-5 ${row.length > 1 ? "md:grid-cols-2" : ""}`}>
                 {row.map((id) =>
                   id === "hiit" ? (
-                    <Window key="hiit" title="🌙 HIIT · QUESTION A DAY">
+                    <Window key="hiit" title="🌙 HIIT · Question a Day">
                       <div className="space-y-3 text-sm">
                         {publicHiit ? (
                           <>
@@ -228,13 +246,13 @@ export default async function Home() {
                             &ldquo;A question a day keeps the moon away&rdquo; — our semesterly daily problem campaign with hints, next-day editorials, and streaks.
                           </p>
                         )}
-                        <Link href="/hiit" className="btn px-3.5 py-1.5 text-xs">
-                          {publicHiit ? "OPEN TODAY'S HIIT ▶" : "VIEW HIIT ARCHIVE ▶"}
-                        </Link>
+                        <ButtonLink href="/hiit" variant="primary" size="sm">
+                          {publicHiit ? "Open today's HIIT" : "View HIIT archive"} <span aria-hidden>→</span>
+                        </ButtonLink>
                       </div>
                     </Window>
                   ) : (
-                    <Window key="training" title="📚 TRAINING LECTURES">
+                    <Window key="training" title="📚 Training Tracks">
                       <div className="space-y-3 text-sm">
                         <p className="text-ink/80">
                           Structured tracks from your first loop to regional contests: live notes, starter code, progressive hints, and XP progression.
@@ -242,15 +260,15 @@ export default async function Home() {
                         {trackList.length > 0 && (
                           <div className="flex flex-wrap gap-1.5">
                             {trackList.map((tr) => (
-                              <span key={tr.slug} className="border-2 border-line bg-beige/60 px-2 py-0.5 font-pixel text-[8px]">
+                              <span key={tr.slug} className="border-2 border-line-soft bg-panel px-2 py-0.5 font-pixel text-[8px] text-title">
                                 L{Math.max(0, tr.position - 1)} · {tr.name.toUpperCase()}
                               </span>
                             ))}
                           </div>
                         )}
-                        <Link href="/training" className="btn btn-ghost px-3.5 py-1.5 text-xs">
-                          EXPLORE TRACKS &amp; LECTURES ▶
-                        </Link>
+                        <ButtonLink href="/training" variant="secondary" size="sm">
+                          Explore tracks &amp; lectures <span aria-hidden>→</span>
+                        </ButtonLink>
                       </div>
                     </Window>
                   ),
@@ -261,7 +279,7 @@ export default async function Home() {
                 <PublicUpdates userId={user.id} />
               </Suspense>
             ) : row === "live-feed" ? (
-              <Window key="live-feed" title="RECENT_ACTIVITY.LOG">
+              <Window key="live-feed" title="Live Activity">
                 <Suspense fallback={<BlockSkeleton />}>
                   <LiveFeedBody />
                 </Suspense>

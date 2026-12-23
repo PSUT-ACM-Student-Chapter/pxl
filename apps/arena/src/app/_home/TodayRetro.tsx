@@ -3,6 +3,7 @@ import { setMyTrack } from "@/app/training/actions";
 import { CatCrewPerch } from "@/components/CatCompanions";
 import { TourButton } from "@/components/PxlTour";
 import { Window } from "@/components/Window";
+import { ButtonLink, PageHeader } from "@/components/ui";
 import type { Today } from "@/lib/today";
 import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until } from "./parts";
 import { weekdayTimeFmt } from "@/components/format";
@@ -13,33 +14,33 @@ import { CoachNudge } from "./CoachNudge";
 
 /** The one thing to do next: today's Daily Gud, then your gitgud. */
 function nextUp(t: Today) {
-  if (dailyDone(t) === 0) return { href: "/daily", label: "▶ SOLVE TODAY'S DAILY GUD" };
-  if (t.quest) return { href: "/gitgud", label: "▶ FINISH YOUR GITGUD" };
-  return { href: "/gitgud", label: "▶ ROLL A GITGUD" };
+  if (dailyDone(t) === 0) return { href: "/daily", label: "Solve today's Daily Gud" };
+  if (t.quest) return { href: "/gitgud", label: "Finish your Gitgud" };
+  return { href: "/gitgud", label: "Roll a Gitgud" };
 }
 
-/** For newcomers: three first steps with checkmarks, until the first two are done. */
+/** For newcomers: first steps with checkmarks, until the first two are done. */
 function GettingStarted({ t }: { t: Today }) {
   const steps = [
-    { done: true, title: "Link your Codeforces handle", text: "Done! Your solves count here automatically.", href: "/me", cta: "SETTINGS" },
-    { done: t.firstSteps.daily, title: "Solve a Daily Gud problem", text: "Four problems a day, the same for everyone, from warm-up to hard. Start with the warm-up.", href: "/daily", cta: "TODAY'S PROBLEMS ▶" },
-    { done: t.firstSteps.gitgud, title: "Roll your first gitgud", text: "PXL picks a problem at your level that you've never solved. Solve it for points.", href: "/gitgud", cta: "ROLL ONE ▶" },
-    { done: t.firstSteps.track, title: "Find your training level", text: "The club's lectures, slides and problems, from beginner up. Open to everyone.", href: "/training", cta: "TRAINING ▶" },
+    { done: true, title: "Link your Codeforces handle", text: "Done! Your solves count here automatically.", href: "/me", cta: "Settings" },
+    { done: t.firstSteps.daily, title: "Solve a Daily Gud problem", text: "Four problems a day, the same for everyone, from warm-up to hard. Start with the warm-up.", href: "/daily", cta: "Today's problems" },
+    { done: t.firstSteps.gitgud, title: "Roll your first gitgud", text: "PXL picks a problem at your level that you've never solved. Solve it for points.", href: "/gitgud", cta: "Roll one" },
+    { done: t.firstSteps.track, title: "Find your training level", text: "The club's lectures, slides and problems, from beginner up. Open to everyone.", href: "/training", cta: "Training" },
   ];
   const done = steps.filter((s) => s.done).length;
   return (
-    <Window title={`GETTING_STARTED · ${done}/${steps.length}`}>
+    <Window title={`Getting Started · ${done}/${steps.length}`}>
       <ol className="grid items-start gap-3 md:grid-cols-2">
         {steps.map((s, i) => (
-          <li key={s.title} className={`flex gap-3 border-2 border-line p-3 ${s.done ? "bg-phosphor/20" : "bg-surface"}`}>
-            <span className={`grid h-8 w-8 shrink-0 place-items-center border-2 border-line font-pixel text-[10px] ${s.done ? "bg-phosphor" : "bg-amber"}`}>{s.done ? "✓" : i + 1}</span>
-            <div className="min-w-0 space-y-1">
-              <p className={`font-semibold ${s.done ? "line-through decoration-2 opacity-70" : ""}`}>{s.title}</p>
+          <li key={s.title} className={`flex gap-3 border-2 border-line-soft p-3 ${s.done ? "bg-phosphor/15" : "bg-surface"}`}>
+            <span className={`grid h-8 w-8 shrink-0 place-items-center border-2 border-line font-pixel text-[10px] ${s.done ? "bg-phosphor text-console" : "bg-amber text-console"}`}>{s.done ? "✓" : i + 1}</span>
+            <div className="min-w-0 space-y-1.5">
+              <p className={`font-semibold text-title ${s.done ? "line-through decoration-2 opacity-70" : ""}`}>{s.title}</p>
               {!s.done && <p className="text-sm text-ink/80">{s.text}</p>}
               {!s.done && (
-                <Link href={s.href} className="chip mt-1">
-                  {s.cta}
-                </Link>
+                <ButtonLink href={s.href} variant="secondary" size="sm" className="mt-1">
+                  {s.cta} <span aria-hidden>→</span>
+                </ButtonLink>
               )}
             </div>
           </li>
@@ -49,7 +50,7 @@ function GettingStarted({ t }: { t: Today }) {
   );
 }
 
-/** A (refined retro): a short greeting, the one thing to do next, then today's customizable blocks. */
+/** Calm Retro Today dashboard: concise header, one primary CTA, and calm 3-block customizable grid. */
 export function TodayRetro({
   handle,
   t,
@@ -76,11 +77,13 @@ export function TodayRetro({
   const next = nextUp(t);
   const initialLayout = userLayout ? normalizeHomeLayout(userLayout, globalLayout) : globalLayout;
 
+  const initialHidden = new Set(initialLayout.hidden);
+
   const blocks: Partial<Record<HomeBlockId, HomeBlockEntry>> = {
     ...(t.hiit
       ? {
           hiit: {
-            title: `🌙 ${t.hiit.name.toUpperCase()}`,
+            title: `🌙 ${t.hiit.name}`,
             className: "bg-grape/10",
             content: (
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -89,7 +92,7 @@ export function TodayRetro({
                     <p className="text-sm font-semibold">
                       Day #{t.hiit.dayNumber}/{t.hiit.totalDays}: {t.hiit.title}{" "}
                       {t.hiit.solvedToday && (
-                        <span className="ml-1 inline-block border border-line bg-phosphor px-1 font-pixel text-[8px]">
+                        <span className="ml-1 inline-block border border-line bg-phosphor px-1 font-pixel text-[8px] text-console">
                           ✓ DONE
                         </span>
                       )}
@@ -100,16 +103,16 @@ export function TodayRetro({
                     </p>
                   )}
                 </div>
-                <Link href="/hiit" className={t.hiit.solvedToday ? "btn btn-ghost" : "btn"}>
-                  {t.hiit.solvedToday ? "VIEW HIIT ▶" : "SOLVE TODAY'S HIIT ▶"}
-                </Link>
+                <ButtonLink href="/hiit" variant={t.hiit.solvedToday ? "secondary" : "primary"} size="sm">
+                  {t.hiit.solvedToday ? "View HIIT" : "Solve today's HIIT"} <span aria-hidden>→</span>
+                </ButtonLink>
               </div>
             ),
           },
         }
       : {}),
     daily: {
-      title: `DAILY GUD #${t.daily.number} · ${dailyDone(t)}/4`,
+      title: `Daily Gud #${t.daily.number} · ${dailyDone(t)}/4`,
       content: (
         <>
           <DailyList t={t} />
@@ -118,11 +121,11 @@ export function TodayRetro({
       ),
     },
     gitgud: {
-      title: "YOUR GITGUD",
+      title: "Your Gitgud",
       content: <QuestBox t={t} />,
     },
     week: {
-      title: "THIS WEEK",
+      title: "This Week",
       content: (
         <>
           <p className="font-pixel text-2xl text-title">{t.week.gp} GP</p>
@@ -148,16 +151,20 @@ export function TodayRetro({
       ),
     },
     duels: {
-      title: "DUELS",
-      content: <DuelList t={t} />,
+      title: "Duels",
+      content: initialHidden.has("duels") ? <p className="py-2 text-sm text-ink/60">Loading…</p> : <DuelList t={t} />,
     },
     "next-round": {
-      title: "NEXT ROUND",
-      content: <NextRound t={t} />,
+      title: "Next Round",
+      content: initialHidden.has("next-round") ? <p className="py-2 text-sm text-ink/60">Loading…</p> : <NextRound t={t} />,
     },
     training: {
-      title: `TRAINING · ${t.training.semester.toUpperCase()}`,
-      content: <TrainingBox t={t} handle={handle} />,
+      title: `Training · ${t.training.semester}`,
+      content: initialHidden.has("training") ? (
+        <p className="py-2 text-sm text-ink/60">Loading…</p>
+      ) : (
+        <TrainingBox t={t} handle={handle} />
+      ),
     },
     ...(todoBlock ? { todo: todoBlock } : {}),
     updates: updatesBlock,
@@ -165,25 +172,21 @@ export function TodayRetro({
   };
 
   return (
-    <section aria-labelledby="today-title" className="space-y-5" data-tour="today">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-end gap-4">
-          <div>
-            <h1 id="today-title" className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
-              TODAY, {handle.toUpperCase()}
-            </h1>
-            {greeting && <p className="text-sm text-ink/75">PXL: {greeting}</p>}
-          </div>
-          <CatCrewPerch />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={handle} />}
-          <TourButton />
-          <Link href={next.href} className="btn btn-danger">
-            {next.label}
-          </Link>
-        </div>
-      </div>
+    <section aria-label={`Today, ${handle}`} className="space-y-6" data-tour="today">
+      <PageHeader
+        title={`Today, ${handle}`}
+        badge={<CatCrewPerch />}
+        subtitle={greeting ? `PXL: ${greeting}` : undefined}
+        actions={
+          <>
+            {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={handle} />}
+            <TourButton />
+            <ButtonLink href={next.href} variant="primary">
+              <span aria-hidden>▶</span> {next.label}
+            </ButtonLink>
+          </>
+        }
+      />
       <CoachNudge
         pending={t.coaching.pending}
         nudge={t.coaching.nudge}

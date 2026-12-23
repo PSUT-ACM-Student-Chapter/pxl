@@ -244,8 +244,6 @@ export type AccountSections = {
   profile: NavItem;
   /** Personal account & support shortcuts. */
   personal: NavItem[];
-  /** Committee / staff tools (kept empty now that staff tools live in the unified `⚙ manage` menu). */
-  committee: NavItem[];
 };
 
 /** The account menu for signed-in users (clean single-column personal menu; staff tools live in `staffGroup`). */
@@ -261,13 +259,13 @@ export function accountSections(v: Viewer): AccountSections | null {
     { href: "/screensaver", label: "Screensaver", hint: "PXL, cats, Panda Bo, and retro CRT modes", icon: "🖥" },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour", icon: "🗺" },
   ];
-  return { profile, personal, committee: [] };
+  return { profile, personal };
 }
 
 /** The account menu as a flat list (signed in only). */
 export function accountItems(v: Viewer): NavItem[] {
   const s = accountSections(v);
-  return s ? [s.profile, ...s.personal, ...s.committee] : [];
+  return s ? [s.profile, ...s.personal] : [];
 }
 
 /** Every page and tab the viewer can open, for the command palette (menu items first). */

@@ -1,6 +1,6 @@
 import "server-only";
 import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
-import { dailySolves, db, duels, quests, solves, users } from "@/db";
+import { dailySolves, db, duels, quests, solves, trackStudents, trackTrainers, users } from "@/db";
 import { board } from "./boards";
 import { dailyView } from "./daily";
 import { coachRow, coachingMenu, openCoaches, poolEntry } from "./coaching";
@@ -42,31 +42,40 @@ async function openDuels(userId: string) {
 }
 
 /** Whether a member has done the first things a newcomer should try (for the "getting started" card). */
-async function firstSteps(userId: string) {
-  const [row] = await db.execute<{ has_daily: boolean; has_quest: boolean }>(sql`
+async function firstSteps(userId: string, semesterId: string) {
+  const [row] = await db.execute<{ has_daily: boolean; has_quest: boolean; has_track: boolean }>(sql`
     SELECT
       EXISTS(SELECT 1 FROM ${dailySolves} WHERE ${dailySolves.userId} = ${userId}) AS has_daily,
-      EXISTS(SELECT 1 FROM ${quests} WHERE ${quests.userId} = ${userId}) AS has_quest
+      EXISTS(SELECT 1 FROM ${quests} WHERE ${quests.userId} = ${userId}) AS has_quest,
+      (
+        EXISTS(SELECT 1 FROM ${trackStudents} WHERE ${trackStudents.userId} = ${userId} AND ${trackStudents.semesterId} = ${semesterId})
+        OR EXISTS(SELECT 1 FROM ${trackTrainers} WHERE ${trackTrainers.userId} = ${userId} AND ${trackTrainers.semesterId} = ${semesterId})
+      ) AS has_track
   `);
-  return { daily: Boolean(row?.has_daily), gitgud: Boolean(row?.has_quest) };
+  return { daily: Boolean(row?.has_daily), gitgud: Boolean(row?.has_quest), track: Boolean(row?.has_track) };
 }
 
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
-export async function todayFor(userId: string, opts: { skipDuels?: boolean; skipTraining?: boolean; rating?: number | null } = {}) {
-  const trainingPromise = opts.skipTraining
-    ? currentSemester().then((semester) => ({
+export async function todayFor(
+  userId: string,
+  opts: { skipDuels?: boolean; skipTraining?: boolean; skipNextRound?: boolean; rating?: number | null } = {},
+) {
+  const semesterPromise = currentSemester();
+  const trainingPromise = semesterPromise.then(async (semester) => {
+    if (opts.skipTraining) {
+      return {
         semester,
         roles: { head: false, studies: [] as { slug: string; name: string }[], trains: [] as { slug: string; name: string }[] },
         next: new Map(),
         recommendations: null,
-      }))
-    : currentSemester().then(async (semester) => {
-        const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
-        const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
-        const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
-        return { semester, roles, next, recommendations };
-      });
+      };
+    }
+    const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
+    const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
+    const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
+    return { semester, roles, next, recommendations };
+  });
 
   const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList, trainingData, coaching] = await Promise.all([
     dailyView(userId),
@@ -75,9 +84,9 @@ export async function todayFor(userId: string, opts: { skipDuels?: boolean; skip
     allTimeGp(userId),
     solveDays(userId),
     opts.skipDuels ? Promise.resolve([]) : openDuels(userId),
-    contestsState({ backgroundRefresh: true }).catch(() => null),
+    opts.skipNextRound ? Promise.resolve(null) : contestsState({ backgroundRefresh: true }).catch(() => null),
     board("gg-week"),
-    firstSteps(userId),
+    semesterPromise.then((semester) => firstSteps(userId, semester.id)),
     hiitSpotlight(userId),
     opts.skipTraining ? Promise.resolve([]) : allTracks(),
     trainingPromise,
@@ -108,7 +117,7 @@ export async function todayFor(userId: string, opts: { skipDuels?: boolean; skip
     streak,
     duels: duelList,
     nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
-    firstSteps: { ...steps, track: mine.length > 0 },
+    firstSteps: { daily: steps.daily, gitgud: steps.gitgud, track: steps.track || mine.length > 0 },
     hiit,
     coaching: { ...coaching, nudge },
     training: {

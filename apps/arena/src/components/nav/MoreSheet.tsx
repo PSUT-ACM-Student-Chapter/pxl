@@ -48,7 +48,7 @@ export function MoreSheet({
   // A link inside (or the browser) changed the page: close.
   useEffect(() => dialog.current?.close(), [pathname]);
 
-  const accountFlat = account ? [account.profile, ...account.personal, ...account.committee] : [];
+  const accountFlat = account ? [account.profile, ...account.personal] : [];
   const allowedHrefs = new Set([
     ...groups.flatMap((g) => g.items.map((i) => i.href)),
     ...(staff?.items.map((i) => i.href) ?? []),
@@ -62,7 +62,7 @@ export function MoreSheet({
         ...account.personal.filter((i) => i.href !== account.profile.href),
       ]
     : [];
-  const staffItemsList = staff?.items ?? account?.committee ?? [];
+  const staffItemsList = staff?.items ?? [];
   const sections = [
     ...groups.map((g) => ({ icon: g.icon, label: g.label, items: g.items })),
     ...(account ? [{ icon: "☺", label: "you", items: personalWithProfile }] : []),
