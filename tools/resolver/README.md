@@ -69,7 +69,8 @@ While the local server is running, it exposes:
 | `←` / `Backspace` | Undo step |
 | `A` | Toggle Auto-Play |
 | `1` / `2` / `3` | Set Auto-Play pace (`Slow` / `Normal` / `Fast`) |
-| `C` | Toggle Awards & Medal Podium overlay |
+| `C` | Toggle Awards & Medal Podium overlay (Stage Slide mode + All Awards Grid) |
+| `T` | Toggle theme (`Stage Dark` projector theme ↔ `Arena Light` retro-OS theme) |
 | `M` | Toggle synthesized Web Audio sound effects |
 | `F` | Toggle Fullscreen |
 | `H` / `?` | Hide / show shortcut HUD on projector |
