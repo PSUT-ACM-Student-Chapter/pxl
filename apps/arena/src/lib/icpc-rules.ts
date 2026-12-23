@@ -525,10 +525,25 @@ export function computeBalloonAward(
   };
 }
 
-export type IcpcJudgingMode = "auto" | "auto_manual";
+export type IcpcJudgingMode = "auto" | "auto_manual" | "manual";
+export type IcpcJudgeBackend = "domjudge" | "native" | "shadow";
+export type IcpcVerdictSource = "auto" | "manual_locked";
 export type IcpcManualVerdict = "AC" | "WA" | "TLE" | "MLE" | "RTE" | "CE";
 
 export const MANUAL_VERDICTS: readonly IcpcManualVerdict[] = ["AC", "WA", "TLE", "MLE", "RTE", "CE"] as const;
+
+export function isManualJudgingMode(mode: IcpcJudgingMode | null | undefined): boolean {
+  return mode === "auto_manual" || mode === "manual";
+}
+
+/** Format elapsed contest milliseconds as `H:MM:SS` (matching CLICS `contest_time`). */
+export function formatContestClock(elapsedMs: number): string {
+  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
 
 /**
  * Resolve the effective judging mode for a single problem:
@@ -544,6 +559,7 @@ export function resolveProblemJudgingMode(
 export type ContestJudgingModeSummary = {
   autoCount: number;
   manualCount: number;
+  pureManualCount: number;
   hasAuto: boolean;
   hasManual: boolean;
   isMixed: boolean;
@@ -557,10 +573,11 @@ export function summarizeContestJudgingModes(
   problems: ReadonlyArray<{ judgingMode?: IcpcJudgingMode | null }>,
 ): ContestJudgingModeSummary {
   if (problems.length === 0) {
-    const isManual = contestJudgingMode === "auto_manual";
+    const isManual = isManualJudgingMode(contestJudgingMode);
     return {
       autoCount: 0,
       manualCount: 0,
+      pureManualCount: 0,
       hasAuto: !isManual,
       hasManual: isManual,
       isMixed: false,
@@ -570,8 +587,13 @@ export function summarizeContestJudgingModes(
   }
   let autoCount = 0;
   let manualCount = 0;
+  let pureManualCount = 0;
   for (const p of problems) {
-    if (resolveProblemJudgingMode(contestJudgingMode, p.judgingMode) === "auto_manual") {
+    const eff = resolveProblemJudgingMode(contestJudgingMode, p.judgingMode);
+    if (eff === "manual") {
+      manualCount++;
+      pureManualCount++;
+    } else if (eff === "auto_manual") {
       manualCount++;
     } else {
       autoCount++;
@@ -580,6 +602,7 @@ export function summarizeContestJudgingModes(
   return {
     autoCount,
     manualCount,
+    pureManualCount,
     hasAuto: autoCount > 0,
     hasManual: manualCount > 0,
     isMixed: autoCount > 0 && manualCount > 0,
@@ -604,18 +627,26 @@ export function isAutoPendingVerdict(verdict: string | null | undefined): boolea
 
 /**
  * Resolve the contestant-visible verdict for a submission.
- * - In `auto` mode: DOMjudge's verdict is shown immediately.
+ * - If `verdictSource === "manual_locked"` and `manualVerdict` is present, the human judge's
+ *   decision is always preserved (even after switching a contest/problem live from Manual -> Auto).
+ * - In `auto` mode: auto-judge verdict is shown immediately.
  * - In `auto_manual` mode: once autotests finish, contestants see `AWAITING_REVIEW`
  *   until a judge records a manual verdict (`AC`, `WA`, `TLE`, `MLE`, `RTE`, `CE`).
+ * - In `manual` mode: no autotests are required; contestants see `AWAITING_REVIEW` until reviewed.
  */
 export function resolveEffectiveVerdict(
   judgingMode: IcpcJudgingMode,
   autoVerdict: string | null | undefined,
   manualVerdict: IcpcManualVerdict | null | undefined,
+  verdictSource?: IcpcVerdictSource | null,
 ): string {
+  if (verdictSource === "manual_locked" && manualVerdict) {
+    return manualVerdict;
+  }
   const cleanAuto = (autoVerdict ?? "PENDING").toUpperCase();
-  if (judgingMode !== "auto_manual") return cleanAuto;
+  if (judgingMode === "auto") return cleanAuto;
   if (manualVerdict) return manualVerdict;
+  if (judgingMode === "manual") return "AWAITING_REVIEW";
   if (isAutoPendingVerdict(cleanAuto)) return "PENDING";
   return "AWAITING_REVIEW";
 }

@@ -131,11 +131,32 @@ export function CreateContestForm({
             aria-describedby="create-judging-mode-hint"
             className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
           >
-            <option value="auto">Autojudge (Instant DOMjudge Verdicts)</option>
-            <option value="auto_manual">Autojudge + Manual Verdict (Hybrid Review)</option>
+            <option value="auto">Autojudge (Instant Verdicts)</option>
+            <option value="auto_manual">Autojudge + Manual Review (Hybrid)</option>
+            <option value="manual">Manual Only (Human Verdict, Switch Anytime)</option>
           </select>
           <p id="create-judging-mode-hint" className="font-term text-xs text-ink/70">
-            You can mix Auto and Manual per problem anytime in Admin Studio.
+            Switch any problem live between Auto, Hybrid, and Manual without restarting or rejudging.
+          </p>
+        </div>
+
+        <div className="space-y-1 sm:col-span-2">
+          <label htmlFor="create-judge-backend" className="block font-term text-sm uppercase text-ink/75">
+            Judge Engine
+          </label>
+          <select
+            id="create-judge-backend"
+            name="judgeBackend"
+            defaultValue="domjudge"
+            aria-describedby="create-judge-backend-hint"
+            className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+          >
+            <option value="domjudge">DOMjudge (Current Default)</option>
+            <option value="shadow">Shadow Mode (Native + DOMjudge Backup)</option>
+            <option value="native">Native PXL Judge (Scalable Workers)</option>
+          </select>
+          <p id="create-judge-backend-hint" className="font-term text-xs text-ink/70">
+            You can switch engines or sync problem packages anytime from Admin Studio.
           </p>
         </div>
 

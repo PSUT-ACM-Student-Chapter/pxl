@@ -19,6 +19,10 @@ import {
   type ProblemSolveStats,
 } from "@/lib/icpc-hub-problems";
 import {
+  isNativeBackedContest,
+  loadNativeTeamSubmissionsForState,
+} from "@/lib/icpc-native-judge";
+import {
   hasAnyManualJudgingProblem,
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
@@ -91,6 +95,7 @@ export async function GET(
 
   const contestStarted = effective.statementsOpen;
   const canSeeSolveCounts = actor.isStaff || rolePolicy.contestantAccess.allowScoreboard;
+  const nativeBacked = isNativeBackedContest(contest.judgeBackend);
   const problems =
     actor.isStaff || contestStarted ? await getIcpcContestProblemsCached(contest.id) : [];
 
@@ -99,7 +104,7 @@ export async function GET(
     problems.length > 0
       ? Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
       : Promise.resolve([] as boolean[]),
-    contestStarted && canSeeSolveCounts && contest.domjudgeContestId && problems.length > 0
+    contestStarted && canSeeSolveCounts && (nativeBacked || contest.domjudgeContestId) && problems.length > 0
       ? computeCachedContestScoreboard(contest, effective, {
           publicOnly: !actor.isStaff,
           actorTeamId: null,
@@ -125,6 +130,7 @@ export async function GET(
     : {};
 
   const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
+  const probById = new Map(problems.map((p) => [p.id, { id: p.id, letter: p.letter }]));
 
   type TeamSubView = {
     id: string;
@@ -137,69 +143,84 @@ export async function GET(
     time: string;
   };
   let submissions: TeamSubView[] = [];
-  const problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
+  let problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
   let djVerdictsLoaded = false;
   let degraded = false;
 
-  const dj = getDomjudgeClient();
-  const needManualReviews =
-    contest.judgingMode === "auto_manual" || hasAnyManualJudgingProblem(contest.judgingMode, problems);
-  if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
+  if (nativeBacked && actor.teamId && contestStarted) {
     try {
-      const [allSubs, allJudgements, manualBySub] = await Promise.all([
-        dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
-        dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
-        needManualReviews
-          ? getCachedContestReviewsBySub(contest.id)
-          : Promise.resolve(new Map<string, IcpcManualVerdict>()),
-      ]);
+      const nativeState = await loadNativeTeamSubmissionsForState({
+        contestId: contest.id,
+        teamId: actor.teamId,
+        problemsById: probById,
+      });
+      submissions = nativeState.submissions;
+      problemVerdicts = nativeState.problemVerdicts;
       djVerdictsLoaded = true;
-      const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
-      const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId) ?? [];
-
-      // Aggregate per-problem verdicts across ALL team submissions before slicing display list to 50.
-      for (const s of teamSubs) {
-        const p = probByDjId.get(s.problem_id);
-        const pid = p?.id ?? s.problem_id;
-        const prev = problemVerdicts[pid];
-        if (prev === "AC") continue;
-        const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
-        const v = resolveEffectiveVerdict(
-          pMode,
-          latestJudgementBySub.get(s.id)?.verdict,
-          manualBySub.get(s.id),
-        );
-        if (v === "AC") problemVerdicts[pid] = "AC";
-        else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW") {
-          problemVerdicts[pid] = "PENDING";
-        } else if (!prev) {
-          problemVerdicts[pid] = "ATTEMPTED";
-        }
-      }
-
-      submissions = teamSubs
-        .slice(-50)
-        .reverse()
-        .map((s) => {
-          const p = probByDjId.get(s.problem_id);
-          const j = latestJudgementBySub.get(s.id);
-          const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
-          const verdict = resolveEffectiveVerdict(pMode, j?.verdict, manualBySub.get(s.id));
-          return {
-            id: s.id,
-            problemId: p?.id ?? s.problem_id,
-            problemLetter: p?.letter ?? "?",
-            language: s.language_id,
-            verdict,
-            maxRunTimeMs: verdict === "AWAITING_REVIEW" ? null : (j?.maxRunTimeMs ?? null),
-            contestTime: s.contest_time,
-            time: s.time,
-          };
-        });
     } catch {
-      // Keep cockpit responsive even if DOMjudge is momentarily unreachable, but signal `degraded: true`
-      // so clients preserve previous verdicts/submissions instead of wiping history.
       degraded = true;
+    }
+  } else {
+    const dj = getDomjudgeClient();
+    const needManualReviews =
+      contest.judgingMode !== "auto" || hasAnyManualJudgingProblem(contest.judgingMode, problems);
+    if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
+      try {
+        const [allSubs, allJudgements, manualBySub] = await Promise.all([
+          dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
+          dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
+          needManualReviews
+            ? getCachedContestReviewsBySub(contest.id)
+            : Promise.resolve(new Map<string, IcpcManualVerdict>()),
+        ]);
+        djVerdictsLoaded = true;
+        const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
+        const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId) ?? [];
+
+        // Aggregate per-problem verdicts across ALL team submissions before slicing display list to 50.
+        for (const s of teamSubs) {
+          const p = probByDjId.get(s.problem_id);
+          const pid = p?.id ?? s.problem_id;
+          const prev = problemVerdicts[pid];
+          if (prev === "AC") continue;
+          const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
+          const v = resolveEffectiveVerdict(
+            pMode,
+            latestJudgementBySub.get(s.id)?.verdict,
+            manualBySub.get(s.id),
+          );
+          if (v === "AC") problemVerdicts[pid] = "AC";
+          else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW") {
+            problemVerdicts[pid] = "PENDING";
+          } else if (!prev) {
+            problemVerdicts[pid] = "ATTEMPTED";
+          }
+        }
+
+        submissions = teamSubs
+          .slice(-50)
+          .reverse()
+          .map((s) => {
+            const p = probByDjId.get(s.problem_id);
+            const j = latestJudgementBySub.get(s.id);
+            const pMode = resolveProblemJudgingMode(contest.judgingMode, p?.judgingMode);
+            const verdict = resolveEffectiveVerdict(pMode, j?.verdict, manualBySub.get(s.id));
+            return {
+              id: s.id,
+              problemId: p?.id ?? s.problem_id,
+              problemLetter: p?.letter ?? "?",
+              language: s.language_id,
+              verdict,
+              maxRunTimeMs: verdict === "AWAITING_REVIEW" ? null : (j?.maxRunTimeMs ?? null),
+              contestTime: s.contest_time,
+              time: s.time,
+            };
+          });
+      } catch {
+        // Keep cockpit responsive even if DOMjudge is momentarily unreachable, but signal `degraded: true`
+        // so clients preserve previous verdicts/submissions instead of wiping history.
+        degraded = true;
+      }
     }
   }
 

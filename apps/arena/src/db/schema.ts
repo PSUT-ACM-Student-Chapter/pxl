@@ -2503,7 +2503,12 @@ export const icpcContests = pgTable(
       .$type<IdeContestRestrictions>()
       .notNull()
       .default(DEFAULT_IDE_CONTEST_RESTRICTIONS),
-    judgingMode: text("judging_mode", { enum: ["auto", "auto_manual"] }).notNull().default("auto"),
+    judgingMode: text("judging_mode", { enum: ["auto", "auto_manual", "manual"] }).notNull().default("auto"),
+    judgeBackend: text("judge_backend", { enum: ["domjudge", "native", "shadow"] }).notNull().default("domjudge"),
+    shadowDomjudgeEnabled: boolean("shadow_domjudge_enabled").notNull().default(false),
+    activeSnapshotHash: text("active_snapshot_hash"),
+    configVersion: integer("config_version").notNull().default(1),
+    hlcTs: text("hlc_ts"),
     blockPostAcSubmissions: boolean("block_post_ac_submissions").notNull().default(false),
     showSubmissionDetails: boolean("show_submission_details").notNull().default(true),
     submissionCooldownSec: integer("submission_cooldown_sec").notNull().default(10),
@@ -2541,11 +2546,14 @@ export const icpcProblems = pgTable(
     timeLimitMs: integer("time_limit_ms").notNull().default(2000),
     memoryLimitMb: integer("memory_limit_mb").notNull().default(256),
     // Optional per-problem override; null inherits icpcContests.judgingMode.
-    judgingMode: text("judging_mode", { enum: ["auto", "auto_manual"] }),
+    judgingMode: text("judging_mode", { enum: ["auto", "auto_manual", "manual"] }),
     statementVersion: integer("statement_version").notNull().default(1),
     samples: jsonb("samples").$type<IcpcProblemSample[]>().notNull().default([]),
     statementPath: text("statement_path"),
     packagePath: text("package_path"),
+    activeRevisionId: uuid("active_revision_id"),
+    manifestSha256: text("manifest_sha256"),
+    judgeSpecHash: text("judge_spec_hash"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -3055,3 +3063,335 @@ export const teamCoachNotes = pgTable(
   },
   (t) => [index("team_coach_notes_team_idx").on(t.teamId, t.visibility, t.deletedAt, t.createdAt)],
 );
+
+// ---------------------------------------------------------------------------
+// PXL Native Judging Platform (CAS/Merkle revisions, submissions, judgements,
+// clarifications, workers, fair queue jobs, cluster delta sync & dry-runs)
+// ---------------------------------------------------------------------------
+
+export type NativeJudgementRunSummary = {
+  ordinal: number;
+  name?: string;
+  verdict: string;
+  runTimeMs: number | null;
+  memoryKb: number | null;
+  checkerMessage?: string | null;
+};
+
+/** Registered Arena nodes (Cloud replicas, Slim LAN nodes) and pxl-worker identities. */
+export const clusterNodes = pgTable(
+  "cluster_nodes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    nodeId: text("node_id").notNull().unique(),
+    name: text("name").notNull(),
+    role: text("role", { enum: ["cloud_primary", "cloud_replica", "lan_contest", "worker"] }).notNull(),
+    publicKeyEd25519: text("public_key_ed25519"),
+    tokenHash: text("token_hash").notNull().unique(),
+    scopedContestId: uuid("scoped_contest_id").references(() => icpcContests.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["active", "draining", "revoked"] }).notNull().default("active"),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("cluster_nodes_role_status_idx").on(t.role, t.status),
+    index("cluster_nodes_contest_idx").on(t.scopedContestId),
+  ],
+);
+
+/** Append-only replicated event log for partition-tolerant LAN <-> Cloud delta sync. */
+export const clusterEvents = pgTable(
+  "cluster_events",
+  {
+    eventId: text("event_id").primaryKey(),
+    originNodeId: text("origin_node_id").notNull(),
+    originSeq: bigint("origin_seq", { mode: "number" }).notNull(),
+    contestId: uuid("contest_id").references(() => icpcContests.id, { onDelete: "cascade" }),
+    eventType: text("event_type").notNull(),
+    hlcTs: text("hlc_ts").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    signerNodeId: text("signer_node_id"),
+    signature: text("signature"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("cluster_events_origin_seq_uniq").on(t.originNodeId, t.originSeq),
+    index("cluster_events_contest_hlc_idx").on(t.contestId, t.hlcTs),
+    index("cluster_events_created_idx").on(t.createdAt),
+  ],
+);
+
+/** Per-origin sequence watermark for O(1) delta sync cursors. */
+export const clusterWatermarks = pgTable("cluster_watermarks", {
+  originNodeId: text("origin_node_id").primaryKey(),
+  lastSeq: bigint("last_seq", { mode: "number" }).notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Immutable CAS/Merkle revision of an ICPC problem package. */
+export const icpcProblemRevisions = pgTable(
+  "icpc_problem_revisions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    problemId: uuid("problem_id")
+      .notNull()
+      .references(() => icpcProblems.id, { onDelete: "cascade" }),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    revision: integer("revision").notNull(),
+    status: text("status", { enum: ["draft", "published", "archived"] }).notNull().default("published"),
+    manifestJson: jsonb("manifest_json").$type<Record<string, unknown>>().notNull(),
+    manifestSha256: text("manifest_sha256").notNull(),
+    judgeSpecHash: text("judge_spec_hash").notNull(),
+    testcaseCount: integer("testcase_count").notNull().default(0),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_problem_revisions_problem_rev_uniq").on(t.problemId, t.revision),
+    index("icpc_problem_revisions_contest_idx").on(t.contestId, t.problemId),
+    index("icpc_problem_revisions_manifest_idx").on(t.manifestSha256),
+  ],
+);
+
+/** Arena-native ICPC submissions (source of truth for native & shadow modes). */
+export const icpcSubmissions = pgTable(
+  "icpc_submissions",
+  {
+    id: text("id").primaryKey(), // ULID
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    problemId: uuid("problem_id")
+      .notNull()
+      .references(() => icpcProblems.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id").references(() => icpcTeams.id, { onDelete: "set null" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    language: text("language", { enum: ["cpp", "java", "python"] }).notNull(),
+    filename: text("filename").notNull(),
+    sourceCode: text("source_code").notNull(),
+    sourceSha256: text("source_sha256").notNull(),
+    clientDedupKey: text("client_dedup_key"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+    contestTimeMs: integer("contest_time_ms").notNull().default(0),
+    autoVerdict: text("auto_verdict"),
+    autoJudgementId: text("auto_judgement_id"),
+    manualVerdict: text("manual_verdict", { enum: ["AC", "WA", "TLE", "MLE", "RTE", "CE"] }),
+    manualNote: text("manual_note"),
+    manualByUserId: uuid("manual_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    manualByName: text("manual_by_name"),
+    manualAt: timestamp("manual_at", { withTimezone: true }),
+    verdictSource: text("verdict_source", { enum: ["auto", "manual_locked"] }).notNull().default("auto"),
+    effectiveVerdict: text("effective_verdict").notNull().default("PENDING"),
+    maxRunTimeMs: integer("max_run_time_ms"),
+    domjudgeSubmissionId: text("domjudge_submission_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_submissions_client_dedup_uniq")
+      .on(t.contestId, t.teamId, t.clientDedupKey)
+      .where(sql`${t.clientDedupKey} IS NOT NULL`),
+    index("icpc_submissions_contest_time_idx").on(t.contestId, t.submittedAt),
+    index("icpc_submissions_contest_team_prob_idx").on(t.contestId, t.teamId, t.problemId),
+    index("icpc_submissions_contest_prob_verdict_idx").on(t.contestId, t.problemId, t.effectiveVerdict),
+    index("icpc_submissions_contest_source_sha_idx").on(t.contestId, t.sourceSha256),
+  ],
+);
+
+/** Immutable judgement results produced by pxl-worker (or shadow/memoized evaluations). */
+export const icpcJudgements = pgTable(
+  "icpc_judgements",
+  {
+    id: text("id").primaryKey(), // ULID
+    submissionId: text("submission_id")
+      .notNull()
+      .references(() => icpcSubmissions.id, { onDelete: "cascade" }),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    problemRevisionId: uuid("problem_revision_id").references(() => icpcProblemRevisions.id, {
+      onDelete: "set null",
+    }),
+    judgeSpecHash: text("judge_spec_hash"),
+    attemptEpoch: integer("attempt_epoch").notNull().default(1),
+    workerId: text("worker_id"),
+    isReferenceVerified: boolean("is_reference_verified").notNull().default(false),
+    needsReferenceVerify: boolean("needs_reference_verify").notNull().default(false),
+    verdict: text("verdict").notNull(),
+    maxCpuMs: integer("max_cpu_ms"),
+    rawCpuMs: integer("raw_cpu_ms"),
+    maxMemoryKb: integer("max_memory_kb"),
+    toolchainHash: text("toolchain_hash"),
+    compileOutput: text("compile_output"),
+    runsJson: jsonb("runs_json").$type<NativeJudgementRunSummary[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_judgements_submission_idx").on(t.submissionId, t.createdAt),
+    index("icpc_judgements_contest_idx").on(t.contestId, t.createdAt),
+    index("icpc_judgements_memo_idx").on(t.judgeSpecHash, t.toolchainHash, t.isReferenceVerified),
+  ],
+);
+
+/** Arena-native ICPC clarifications (threads, direct judge replies, and global broadcasts). */
+export const icpcClarifications = pgTable(
+  "icpc_clarifications",
+  {
+    id: text("id").primaryKey(), // ULID
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    problemId: uuid("problem_id").references(() => icpcProblems.id, { onDelete: "set null" }),
+    fromTeamId: uuid("from_team_id").references(() => icpcTeams.id, { onDelete: "set null" }),
+    toTeamId: uuid("to_team_id").references(() => icpcTeams.id, { onDelete: "set null" }),
+    parentId: text("parent_id").references((): AnyPgColumn => icpcClarifications.id, { onDelete: "set null" }),
+    body: text("body").notNull(),
+    isBroadcast: boolean("is_broadcast").notNull().default(false),
+    authorRole: text("author_role", { enum: ["team", "judge"] }).notNull(),
+    authorUserId: uuid("author_user_id").references(() => users.id, { onDelete: "set null" }),
+    answered: boolean("answered").notNull().default(false),
+    contestTime: text("contest_time").notNull().default("0:00:00"),
+    domjudgeClarificationId: text("domjudge_clarification_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_clarifications_contest_created_idx").on(t.contestId, t.createdAt),
+    index("icpc_clarifications_contest_team_idx").on(t.contestId, t.fromTeamId, t.toTeamId),
+  ],
+);
+
+/** Live registry of connected pxl-worker nodes, capabilities, calibration, and pool state. */
+export const judgeWorkers = pgTable(
+  "judge_workers",
+  {
+    id: text("id").primaryKey(),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => clusterNodes.nodeId, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    pool: text("pool", { enum: ["reference", "official", "ide", "emergency"] }).notNull().default("official"),
+    arch: text("arch").notNull().default("x86_64"),
+    isolationMode: text("isolation_mode", {
+      enum: ["linux_isolate", "wsl2_isolate", "docker_isolate", "untrusted"],
+    })
+      .notNull()
+      .default("linux_isolate"),
+    cpuScaleMilli: integer("cpu_scale_milli").notNull().default(1000),
+    slots: integer("slots").notNull().default(1),
+    activeSlots: integer("active_slots").notNull().default(0),
+    status: text("status", { enum: ["online", "draining", "quarantined", "offline"] }).notNull().default("online"),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    warmProblemsJson: jsonb("warm_problems_json").$type<string[]>().notNull().default([]),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("judge_workers_pool_status_idx").on(t.pool, t.status, t.lastSeenAt),
+    index("judge_workers_node_idx").on(t.nodeId),
+  ],
+);
+
+/** Durable fair-queued execution jobs with progress-coupled leases & fencing epochs. */
+export const judgeJobs = pgTable(
+  "judge_jobs",
+  {
+    id: text("id").primaryKey(), // ULID
+    kind: text("kind", { enum: ["submission", "shadow_testcase", "ide_run"] }).notNull(),
+    contestId: uuid("contest_id").references(() => icpcContests.id, { onDelete: "cascade" }),
+    submissionId: text("submission_id").references(() => icpcSubmissions.id, { onDelete: "cascade" }),
+    problemId: uuid("problem_id").references(() => icpcProblems.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id").references(() => icpcTeams.id, { onDelete: "set null" }),
+    priority: smallint("priority").notNull().default(0), // 0=P0, 1=P1, 2=P2, 3=P3
+    requiredPool: text("required_pool", { enum: ["reference", "official", "ide", "any"] }).notNull().default("official"),
+    payloadJson: jsonb("payload_json").$type<Record<string, unknown>>().notNull(),
+    status: text("status", { enum: ["queued", "running", "completed", "failed", "canceled"] })
+      .notNull()
+      .default("queued"),
+    attemptEpoch: integer("attempt_epoch").notNull().default(0),
+    claimedByWorkerId: text("claimed_by_worker_id"),
+    stage: text("stage", { enum: ["queued", "downloading", "compiling", "running", "checking"] })
+      .notNull()
+      .default("queued"),
+    stageStartedAt: timestamp("stage_started_at", { withTimezone: true }),
+    progressIndex: integer("progress_index").notNull().default(0),
+    totalCases: integer("total_cases").notNull().default(0),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    hardDeadlineAt: timestamp("hard_deadline_at", { withTimezone: true }),
+    failureCount: integer("failure_count").notNull().default(0),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("judge_jobs_queue_claim_idx").on(t.status, t.priority, t.requiredPool, t.createdAt),
+    index("judge_jobs_lease_expiry_idx").on(t.status, t.leaseExpiresAt),
+    index("judge_jobs_contest_status_idx").on(t.contestId, t.status),
+    index("judge_jobs_submission_idx").on(t.submissionId),
+    uniqueIndex("judge_jobs_active_submission_uniq")
+      .on(t.submissionId)
+      .where(sql`${t.kind} = 'submission' AND ${t.status} IN ('queued', 'running')`),
+  ],
+);
+
+/** Staged shadow testcase dry-runs (preview verdict flips before committing a new package revision). */
+export const icpcTestcasePreviews = pgTable(
+  "icpc_testcase_previews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    problemId: uuid("problem_id")
+      .notNull()
+      .references(() => icpcProblems.id, { onDelete: "cascade" }),
+    baseRevisionId: uuid("base_revision_id").references(() => icpcProblemRevisions.id, { onDelete: "set null" }),
+    testcaseName: text("testcase_name").notNull(),
+    groupName: text("group_name", { enum: ["sample", "secret"] }).notNull().default("secret"),
+    inSha256: text("in_sha256").notNull(),
+    inBytes: integer("in_bytes").notNull().default(0),
+    ansSha256: text("ans_sha256").notNull(),
+    ansBytes: integer("ans_bytes").notNull().default(0),
+    targetScope: text("target_scope", { enum: ["models_only", "models_and_ac", "all_submissions"] })
+      .notNull()
+      .default("models_and_ac"),
+    status: text("status", { enum: ["running", "ready", "committed", "discarded"] }).notNull().default("running"),
+    totalTargets: integer("total_targets").notNull().default(0),
+    completedTargets: integer("completed_targets").notNull().default(0),
+    flippedCount: integer("flipped_count").notNull().default(0),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    committedRevisionId: uuid("committed_revision_id").references(() => icpcProblemRevisions.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("icpc_testcase_previews_problem_idx").on(t.problemId, t.status, t.createdAt)],
+);
+
+/** Individual model-solution or submission outcomes for a Shadow Testcase Impact Preview. */
+export const icpcTestcasePreviewResults = pgTable(
+  "icpc_testcase_preview_results",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    previewId: uuid("preview_id")
+      .notNull()
+      .references(() => icpcTestcasePreviews.id, { onDelete: "cascade" }),
+    targetKind: text("target_kind", { enum: ["model_solution", "submission"] }).notNull(),
+    submissionId: text("submission_id").references(() => icpcSubmissions.id, { onDelete: "cascade" }),
+    modelSolutionId: uuid("model_solution_id").references(() => icpcProblemSolutions.id, { onDelete: "cascade" }),
+    label: text("label").notNull(),
+    oldVerdict: text("old_verdict").notNull(),
+    newVerdict: text("new_verdict").notNull(),
+    verdictChanged: boolean("verdict_changed").notNull().default(false),
+    runTimeMs: integer("run_time_ms"),
+    memoryKb: integer("memory_kb"),
+    checkerMessage: text("checker_message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("icpc_testcase_preview_results_preview_idx").on(t.previewId, t.verdictChanged)],
+);
+

@@ -1,7 +1,7 @@
 import { after } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcTeams } from "@/db";
+import { db, icpcSubmissions, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, getIcpcContestProblemsCached, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { getCachedContestReviewsBySub, getEffectiveContestState } from "@/lib/icpc-control-plane";
@@ -9,8 +9,15 @@ import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { softInvalidateJudgeConsoleCache } from "@/lib/icpc-judge";
 import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import { scheduleJudgeSubmissionPreRun } from "@/lib/icpc-judge-sandbox";
+import {
+  ClientDedupConflictError,
+  findNativeSubmissionByDedupKey,
+  hasNativeTeamAcceptedProblem,
+  isNativeBackedContest,
+  submitNativeSolution,
+} from "@/lib/icpc-native-judge";
 import { isSameOriginPost } from "@/lib/icpc-persist";
-import { resolveEffectiveVerdict, resolveProblemJudgingMode } from "@/lib/icpc-rules";
+import { isManualJudgingMode, resolveEffectiveVerdict, resolveProblemJudgingMode } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewSubmissionReview } from "@/lib/icpc-staff-notify";
 import { getIcpcSubmitDedupGuard, hashSubmissionPayload } from "@/lib/icpc-submit-dedup";
 import { extractBearerToken } from "@/lib/ide-contest";
@@ -33,6 +40,7 @@ const SubmitSchema = z.object({
   code: z.string().min(1).max(128_000),
   filename: z.string().max(120).optional(),
   allowDuplicate: z.boolean().optional(),
+  clientDedupKey: z.string().trim().min(4).max(128).optional(),
 });
 
 export function OPTIONS(request: Request) {
@@ -52,7 +60,7 @@ function normalizeSubmitFilename(raw: string | undefined, ext: string): string {
 
 /**
  * POST /api/icpc/[slug]/submit
- * 1-click contest submission from PXL IDE (or Arena) -> DOMjudge CLICS API.
+ * 1-click contest submission from PXL IDE (or Arena) -> Native PXL Judge (or DOMjudge CLICS API).
  */
 export async function POST(
   request: Request,
@@ -75,6 +83,7 @@ export async function POST(
 
   const effective = await getEffectiveContestState(contest);
   const { isRunningWindow, upsolvingActive } = effective;
+  const nativeBacked = isNativeBackedContest(contest.judgeBackend);
 
   if (!actor.isStaff && !isRunningWindow && !upsolvingActive) {
     return reply({ ok: false, error: "Submissions are only accepted while the contest is running." }, 403);
@@ -86,8 +95,11 @@ export async function POST(
       403,
     );
   }
-  if (!actor.domjudgeTeamId) {
+  if (!nativeBacked && !actor.domjudgeTeamId) {
     return reply({ ok: false, error: "No DOMjudge team is linked to your session. Sync teams in Admin Studio first." }, 409);
+  }
+  if (nativeBacked && !actor.teamId && !actor.isStaff) {
+    return reply({ ok: false, error: "No team is linked to your session." }, 409);
   }
 
   if (!actor.isStaff && actor.isDisqualified) {
@@ -124,8 +136,44 @@ export async function POST(
     return reply({ ok: false, error: "Invalid submission payload (check problem, language, and code size)." }, 400);
   }
 
-  // Reserve cooldown slot synchronously BEFORE any await to prevent double-submit TOCTOU races.
   const cooldownSec = Math.max(0, Math.min(300, contest.submissionCooldownSec ?? 10));
+
+  // Idempotent failover retry check BEFORE cooldown so an immediate network-drop retry succeeds cleanly.
+  if (nativeBacked && parsed.data.clientDedupKey && actor.teamId) {
+    const existingDedup = await findNativeSubmissionByDedupKey({
+      contestId: contest.id,
+      teamId: actor.teamId,
+      clientDedupKey: parsed.data.clientDedupKey,
+    });
+    if (existingDedup) {
+      if (existingDedup.problemId !== parsed.data.problemId) {
+        return reply(
+          { ok: false, error: "Deduplication key was already used for a different problem." },
+          409,
+        );
+      }
+      const contestProblems = await getIcpcContestProblemsCached(contest.id);
+      const existingProblem = contestProblems.find((p) => p.id === existingDedup.problemId);
+      return reply({
+        ok: true,
+        cooldownSec,
+        upsolving: upsolvingActive,
+        deduplicated: true,
+        submission: {
+          id: existingDedup.id,
+          problemId: existingDedup.problemId,
+          problemLetter: existingProblem?.letter ?? "?",
+          language: existingDedup.language,
+          verdict: existingDedup.verdict,
+          maxRunTimeMs: null,
+          contestTime: existingDedup.contestTime,
+          time: existingDedup.submittedAtIso,
+        },
+      });
+    }
+  }
+
+  // Reserve cooldown slot synchronously BEFORE any await to prevent double-submit TOCTOU races.
   const cooldownMs = cooldownSec * 1000;
   const actorKey = `${contest.id}:${actor.teamId ?? actor.userId}`;
   const now = Date.now();
@@ -181,7 +229,120 @@ export async function POST(
   try {
     const contestProblems = await getIcpcContestProblemsCached(contest.id);
     const problem = contestProblems.find((p) => p.id === parsed.data.problemId) ?? null;
-    if (!problem || !problem.domjudgeProblemId) {
+    if (!problem) {
+      rollbackCooldown();
+      return reply({ ok: false, error: "Problem not found in this contest." }, 404);
+    }
+
+    const problemJudgingMode = resolveProblemJudgingMode(contest.judgingMode, problem.judgingMode);
+    const safeFilename = normalizeSubmitFilename(parsed.data.filename, langInfo.ext);
+
+    if (nativeBacked) {
+      if (contest.blockPostAcSubmissions && !actor.isStaff && !upsolvingActive && actor.teamId) {
+        const alreadyAc = await hasNativeTeamAcceptedProblem(contest.id, actor.teamId, problem.id);
+        if (alreadyAc) {
+          rollbackCooldown();
+          return reply(
+            {
+              ok: false,
+              error: `Problem ${problem.letter} is already Accepted — re-submissions after Accepted are disabled for this contest.`,
+            },
+            409,
+          );
+        }
+      }
+
+      const nativeSub = await submitNativeSolution({
+        contestId: contest.id,
+        contestStartsAtMs: effective.startsAtMs,
+        problemId: problem.id,
+        problemLetter: problem.letter,
+        problemJudgingMode,
+        manifestSha256: problem.manifestSha256 ?? null,
+        judgeSpecHash: problem.judgeSpecHash ?? null,
+        timeLimitMs: problem.timeLimitMs,
+        memoryLimitMb: problem.memoryLimitMb,
+        teamId: actor.teamId,
+        teamName: teamMeta?.name ?? actor.teamName ?? null,
+        userId: actor.userId,
+        language: parsed.data.language,
+        filename: safeFilename,
+        code: parsed.data.code,
+        clientDedupKey: parsed.data.clientDedupKey ?? null,
+      });
+
+      if (nativeSub.deduplicated) {
+        rollbackCooldown();
+      } else if (!actor.isStaff) {
+        dupGuard.recordAccepted(dupKey, codeHash);
+      }
+
+      if (!nativeSub.deduplicated) {
+        softInvalidateJudgeConsoleCache(contest.id);
+        if (isManualJudgingMode(problemJudgingMode)) {
+          void notifyIcpcJudgesNewSubmissionReview({
+            contestId: contest.id,
+            slug: contest.slug,
+            contestTitle: contest.title,
+            submissionId: nativeSub.id,
+            teamName: teamMeta?.name ?? actor.teamName ?? "Team",
+            lab: teamMeta?.lab ?? null,
+            seat: teamMeta?.seat ?? null,
+            problemLetter: problem.letter,
+            language: parsed.data.language,
+          });
+        }
+
+        // In shadow mode, asynchronously mirror to DOMjudge without ever blocking the contestant.
+        const dj = contest.judgeBackend === "shadow" ? getDomjudgeClient() : null;
+        if (
+          dj &&
+          contest.domjudgeContestId &&
+          actor.domjudgeTeamId &&
+          problem.domjudgeProblemId
+        ) {
+          const djContestId = contest.domjudgeContestId;
+          const djProbId = problem.domjudgeProblemId;
+          const djTeamId = actor.domjudgeTeamId;
+          after(async () => {
+            try {
+              const mirrored = await dj.submitSolution(djContestId, {
+                problemId: djProbId,
+                languageId: langInfo.domjudgeLang,
+                code: parsed.data.code,
+                filename: safeFilename,
+                teamId: djTeamId,
+              });
+              await db
+                .update(icpcSubmissions)
+                .set({ domjudgeSubmissionId: String(mirrored.id) })
+                .where(eq(icpcSubmissions.id, nativeSub.id));
+            } catch (shadowErr) {
+              console.warn("[icpc] shadow DOMjudge mirror failed (non-blocking):", shadowErr);
+            }
+          });
+        }
+      }
+
+      return reply({
+        ok: true,
+        cooldownSec,
+        upsolving: upsolvingActive,
+        deduplicated: nativeSub.deduplicated,
+        submission: {
+          id: nativeSub.id,
+          problemId: problem.id,
+          problemLetter: problem.letter,
+          language: parsed.data.language,
+          verdict: nativeSub.verdict,
+          maxRunTimeMs: null,
+          contestTime: nativeSub.contestTime,
+          time: nativeSub.submittedAtIso,
+        },
+      });
+    }
+
+    if (!problem.domjudgeProblemId) {
       rollbackCooldown();
       return reply({ ok: false, error: "Problem is not linked to DOMjudge yet." }, 404);
     }
@@ -192,18 +353,16 @@ export async function POST(
       return reply({ ok: false, error: "Judge backend is not connected." }, 503);
     }
 
-    const problemJudgingMode = resolveProblemJudgingMode(contest.judgingMode, problem.judgingMode);
-
     if (contest.blockPostAcSubmissions && !actor.isStaff && !upsolvingActive) {
       try {
         const allSubs = await dj.listSubmissionsCached(contest.domjudgeContestId, 3_000);
-        const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId) ?? [];
+        const teamSubs = groupSubmissionsByTeam(allSubs).get(actor.domjudgeTeamId!) ?? [];
         const teamProbSubIds = teamSubs
           .filter((s) => s.problem_id === problem.domjudgeProblemId)
           .map((s) => s.id);
         let alreadyAc = false;
         if (teamProbSubIds.length > 0) {
-          if (problemJudgingMode === "auto_manual") {
+          if (isManualJudgingMode(problemJudgingMode)) {
             const reviewsBySub = await getCachedContestReviewsBySub(contest.id);
             alreadyAc = teamProbSubIds.some((subId) => reviewsBySub.get(subId) === "AC");
           } else {
@@ -229,14 +388,12 @@ export async function POST(
       }
     }
 
-    const safeFilename = normalizeSubmitFilename(parsed.data.filename, langInfo.ext);
-
     const sub = await dj.submitSolution(contest.domjudgeContestId, {
       problemId: problem.domjudgeProblemId,
       languageId: langInfo.domjudgeLang,
       code: parsed.data.code,
       filename: safeFilename,
-      teamId: actor.domjudgeTeamId,
+      teamId: actor.domjudgeTeamId!,
     });
 
     if (!actor.isStaff) {
@@ -298,6 +455,9 @@ export async function POST(
     });
   } catch (err) {
     rollbackCooldown();
+    if (err instanceof ClientDedupConflictError) {
+      return reply({ ok: false, error: err.message }, 409);
+    }
     console.error("[icpc] submitSolution failed:", err);
     return reply(
       {

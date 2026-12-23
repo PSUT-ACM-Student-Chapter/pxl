@@ -19,6 +19,7 @@ import {
   type IcpcBlindHourPolicy,
 } from "./icpc-blind-hour";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
+import { isNativeBackedContest, loadNativeScoreboardInputs } from "./icpc-native-judge";
 import {
   areIcpcStatementsOpen,
   computeContestScoreboard,
@@ -27,6 +28,7 @@ import {
   summarizeContestJudgingModes,
   type ComputedScoreboardRow,
   type IcpcContestStatus,
+  type IcpcJudgeBackend,
   type IcpcManualVerdict,
 } from "./icpc-rules";
 import { computeProblemSolveStats, type ProblemBalloonStatus, type ProblemSolveStats } from "./icpc-hub-problems";
@@ -54,7 +56,9 @@ export type ContestControlSlice = Pick<
   | "freezeMinutesBeforeEnd"
   | "judgingMode"
   | "domjudgeContestId"
->;
+> & {
+  judgeBackend?: IcpcJudgeBackend;
+};
 
 export type EffectiveContestState = {
   nowMs: number;
@@ -269,7 +273,20 @@ export function invalidateContestDomjudgeCaches(domjudgeContestId: string | null
   dj.invalidateContestCache(domjudgeContestId);
 }
 
-async function loadRawScoreboardInputs(contest: Pick<ContestControlSlice, "id" | "judgingMode" | "domjudgeContestId">) {
+async function loadRawScoreboardInputs(
+  contest: Pick<ContestControlSlice, "id" | "judgingMode" | "domjudgeContestId" | "judgeBackend">,
+) {
+  if (isNativeBackedContest(contest.judgeBackend)) {
+    const native = await loadNativeScoreboardInputs(contest.id);
+    return {
+      problems: native.problems,
+      teams: native.teams,
+      domjudgeConnected: true as const,
+      submissions: native.submissions,
+      verdicts: native.verdicts,
+    };
+  }
+
   const [problems, teams] = await Promise.all([
     db
       .select({
@@ -305,7 +322,7 @@ async function loadRawScoreboardInputs(contest: Pick<ContestControlSlice, "id" |
   const djId = contest.domjudgeContestId;
   const summary = summarizeContestJudgingModes(contest.judgingMode, problems);
   const needAuto = summary.hasAuto || contest.judgingMode === "auto";
-  const needManual = summary.hasManual || contest.judgingMode === "auto_manual";
+  const needManual = summary.hasManual || contest.judgingMode !== "auto";
 
   const [allSubs, allJudgements, manualReviews] = await Promise.all([
     dj.listSubmissionsCached(djId, 3_000),
@@ -322,7 +339,7 @@ async function loadRawScoreboardInputs(contest: Pick<ContestControlSlice, "id" |
   for (const s of allSubs) {
     const prob = probByDjId.get(s.problem_id);
     const mode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
-    if (mode === "auto_manual") {
+    if (mode !== "auto") {
       const mv = manualReviews.get(s.id);
       if (mv) verdicts.set(s.id, mv);
     } else {

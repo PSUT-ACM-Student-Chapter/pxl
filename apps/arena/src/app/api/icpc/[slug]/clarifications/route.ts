@@ -8,6 +8,11 @@ import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { invalidateJudgeConsoleCache } from "@/lib/icpc-judge";
 import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
+import {
+  createNativeClarification,
+  isNativeBackedContest,
+  listNativeClarifications,
+} from "@/lib/icpc-native-judge";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewClarification } from "@/lib/icpc-staff-notify";
@@ -52,6 +57,22 @@ export async function GET(
     const rolePolicy = await getIcpcRolePolicy(contest.id);
     if (!rolePolicy.contestantAccess.allowClarifications) {
       return jsonWithEtag(request, { ok: true, clarifications: [] }, { cors });
+    }
+  }
+
+  if (isNativeBackedContest(contest.judgeBackend)) {
+    try {
+      const problems = await getIcpcContestProblemsCached(contest.id);
+      const problemLetterById = new Map(problems.map((p) => [p.id, p.letter]));
+      const clarifications = await listNativeClarifications({
+        contestId: contest.id,
+        isStaff: actor.isStaff,
+        teamId: actor.teamId,
+        problemLetterById,
+      });
+      return jsonWithEtag(request, { ok: true, degraded: false, clarifications }, { cors });
+    } catch {
+      return reply({ ok: true, degraded: true, clarifications: [] });
     }
   }
 
@@ -120,14 +141,18 @@ export async function POST(
     getEffectiveContestState(contest),
     getIcpcRolePolicy(contest.id),
   ]);
+  const nativeBacked = isNativeBackedContest(contest.judgeBackend);
   if (!actor.isStaff && !rolePolicy.contestantAccess.allowClarifications) {
     return reply({ ok: false, error: "Clarifications are disabled for contestants in this contest." }, 403);
   }
   if (!actor.isStaff && !effective.isRunningWindow) {
     return reply({ ok: false, error: "Clarifications are only open while the contest is running." }, 403);
   }
-  if (!actor.isStaff && !actor.domjudgeTeamId) {
+  if (!nativeBacked && !actor.isStaff && !actor.domjudgeTeamId) {
     return reply({ ok: false, error: "Your team is not synced with DOMjudge yet. Ask a judge/admin." }, 409);
+  }
+  if (nativeBacked && !actor.isStaff && !actor.teamId) {
+    return reply({ ok: false, error: "No team is linked to your session." }, 409);
   }
   if (!actor.isStaff && actor.teamId) {
     if (actor.isDisqualified) {
@@ -178,25 +203,68 @@ export async function POST(
     }
   };
 
-  const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) {
-    rollbackCooldown();
-    return reply({ ok: false, error: "Judge backend is not connected." }, 503);
-  }
-
   let djProbId: string | null = null;
   let probLetter: string | null = null;
+  let validatedProblemId: string | null = null;
   if (parsed.data.problemId) {
     const [prob] = await db
       .select({
+        id: icpcProblems.id,
         domjudgeProblemId: icpcProblems.domjudgeProblemId,
         letter: icpcProblems.letter,
       })
       .from(icpcProblems)
       .where(and(eq(icpcProblems.id, parsed.data.problemId), eq(icpcProblems.contestId, contest.id)))
       .limit(1);
+    validatedProblemId = prob?.id ?? null;
     djProbId = prob?.domjudgeProblemId ?? null;
     probLetter = prob?.letter ?? null;
+  }
+
+  if (nativeBacked) {
+    try {
+      const created = await createNativeClarification({
+        contestId: contest.id,
+        contestStartsAtMs: effective.startsAtMs,
+        problemId: validatedProblemId,
+        fromTeamId: actor.isStaff ? null : actor.teamId,
+        body: parsed.data.text,
+        isBroadcast: actor.isStaff,
+        authorRole: actor.isStaff ? "judge" : "team",
+        authorUserId: actor.userId,
+      });
+      invalidateJudgeConsoleCache(contest.id);
+      publishIcpcJudgeEvent({
+        type: "clarification",
+        contestId: contest.id,
+        problemLetter: probLetter,
+        teamName: actor.teamName ?? null,
+      });
+      if (!actor.isStaff) {
+        void notifyIcpcJudgesNewClarification({
+          contestId: contest.id,
+          slug: contest.slug,
+          contestTitle: contest.title,
+          clarificationId: created.id,
+          teamName: actor.teamName ?? "Team",
+          lab: actor.lab,
+          seat: actor.seat,
+          problemLetter: probLetter,
+          text: parsed.data.text,
+        });
+      }
+      return reply({ ok: true, id: created.id });
+    } catch (err) {
+      rollbackCooldown();
+      console.error("[icpc] native clarification failed:", err);
+      return reply({ ok: false, error: "Could not save clarification. Please try again." }, 500);
+    }
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    rollbackCooldown();
+    return reply({ ok: false, error: "Judge backend is not connected." }, 503);
   }
 
   try {
