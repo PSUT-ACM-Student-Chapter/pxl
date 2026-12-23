@@ -26,7 +26,7 @@ database or network access and are safe to import from client components and uni
 | `search.ts` | Command palette search: members and problems |
 | `today.ts`, `home-blocks.ts` | Home page's "Today" data and **pure** draggable/customizable home-block registry, normalization and ordering |
 | `feedback.ts`, `github-issues.ts` | `/help` reports (5/day), admin inbox/replies, and `OPEN AS GITHUB ISSUE` integration |
-| `ide.ts`, `ide-runner.ts` | PXL IDE backend for `ide.psutacm.com`: languages/limits; self-hosted **Piston** runner (`IDE_RUNNER_URL`, plus `IDE_LOCAL_RUNNER=1` dev fallback) and `public_runs` usage stats |
+| `ide.ts`, `ide-runner.ts` | PXL IDE backend for `ide.psutacm.com`: languages/limits; primary native `pxl-worker` fleet (default unless `IDE_NATIVE_WORKER_POOL=0`) with optional Piston fallback (`IDE_RUNNER_URL`, plus `IDE_LOCAL_RUNNER=1` dev fallback) and `public_runs` usage stats |
 | `sync.ts` | Codeforces sync: light sync, daily problemset refresh, one-member refresh/import |
 | `kv.ts` | Small `kv` table: `getKv` / `setKv` for settings, caches, "posted once" markers, and `tryLock` / `unlock` |
 | `atcoder.ts`, `atcoder-parse.ts` | Upcoming AtCoder contests scraped at most every 3 h (parser is pure and tested) |

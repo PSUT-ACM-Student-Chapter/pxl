@@ -159,9 +159,9 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const rawJudgingMode = String(formData.get("judgingMode") ?? "auto");
   const judgingMode: IcpcJudgingMode =
     rawJudgingMode === "auto_manual" || rawJudgingMode === "manual" ? rawJudgingMode : "auto";
-  const rawJudgeBackend = String(formData.get("judgeBackend") ?? "domjudge");
+  const rawJudgeBackend = String(formData.get("judgeBackend") ?? "native");
   const judgeBackend: IcpcJudgeBackend =
-    rawJudgeBackend === "native" || rawJudgeBackend === "shadow" ? rawJudgeBackend : "domjudge";
+    rawJudgeBackend === "domjudge" || rawJudgeBackend === "shadow" ? rawJudgeBackend : "native";
   const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
   const showSubmissionDetails = formData.get("showSubmissionDetails") === "on";
   const rawSeatMapTemplateId = String(formData.get("seatMapTemplateId") ?? "").trim();
@@ -234,7 +234,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   }
 
   let djNote = "";
-  if (!domjudgeContestId && autoCreateDomjudge) {
+  if (judgeBackend !== "native" && !domjudgeContestId && autoCreateDomjudge) {
     const dj = getDomjudgeClient();
     if (dj) {
       try {

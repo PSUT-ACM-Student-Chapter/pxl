@@ -1767,8 +1767,12 @@ export function consumeIdeRateLimit(params: {
 // Shared IDE Sample Runs on Native pxl-worker Fleet (P2 / P3 + Backpressure)
 // ---------------------------------------------------------------------------
 
+export async function countOnlineIdeWorkers(contestId: string | null = null): Promise<number> {
+  return countEligibleOnlineWorkers(["ide", "official", "reference"], contestId);
+}
+
 export async function hasOnlineIdeWorkers(contestId: string | null = null): Promise<boolean> {
-  const n = await countEligibleOnlineWorkers(["ide", "official", "reference"], contestId);
+  const n = await countOnlineIdeWorkers(contestId);
   return n > 0;
 }
 

@@ -77,3 +77,33 @@ test("fails when db is down", () => {
   assert.equal(report.ok, false);
   assert.deepEqual(report.db, { ok: false });
 });
+
+test("stays healthy when native IDE workers are online even if fallback Piston is down", () => {
+  const report = evaluateDeps({
+    dbOk: true,
+    pistonConfigured: true,
+    pistonOk: false,
+    nativeIdePoolEnabled: true,
+    nativeWorkersOnline: 3,
+    lastSyncAt: new Date(NOW - 5 * 60_000),
+    nowMs: NOW,
+  });
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.piston, { ok: true, status: "fallback_down" });
+  assert.deepEqual(report.nativeWorkers, { ok: true, online: 3, enabled: true });
+});
+
+test("fails when both native IDE workers (0 online) and configured Piston are unavailable", () => {
+  const report = evaluateDeps({
+    dbOk: true,
+    pistonConfigured: true,
+    pistonOk: false,
+    nativeIdePoolEnabled: true,
+    nativeWorkersOnline: 0,
+    lastSyncAt: new Date(NOW - 5 * 60_000),
+    nowMs: NOW,
+  });
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.piston, { ok: false, status: "down" });
+  assert.deepEqual(report.nativeWorkers, { ok: false, online: 0, enabled: true });
+});

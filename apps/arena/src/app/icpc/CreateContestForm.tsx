@@ -13,6 +13,7 @@ export function CreateContestForm({
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [judgeBackend, setJudgeBackend] = useState<"native" | "shadow" | "domjudge">("native");
   const [linkExistingDj, setLinkExistingDj] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -33,6 +34,7 @@ export function CreateContestForm({
           type="button"
           onClick={() => {
             setError(null);
+            setJudgeBackend("native");
             setLinkExistingDj(false);
             setOpen(false);
           }}
@@ -69,6 +71,7 @@ export function CreateContestForm({
                 setError(res.error);
                 return;
               }
+              setJudgeBackend("native");
               setLinkExistingDj(false);
               setOpen(false);
               if (res.data?.slug) router.push(`/icpc/${res.data.slug}/admin`);
@@ -81,40 +84,56 @@ export function CreateContestForm({
         className="grid gap-4 sm:grid-cols-2"
       >
         <div className="space-y-1 sm:col-span-2">
-          <label className="block font-term text-sm uppercase text-ink/75">Contest Title</label>
+          <label htmlFor="create-contest-title" className="block font-term text-sm uppercase text-ink/75">
+            Contest Title
+          </label>
           <input
+            id="create-contest-title"
             name="title"
             required
             placeholder="e.g. PSUT Winter ICPC 2026"
-            className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+            className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
           />
         </div>
 
         <div className="space-y-1">
-          <label className="block font-term text-sm uppercase text-ink/75">Start Time (local, optional)</label>
+          <label htmlFor="create-starts-at" className="block font-term text-sm uppercase text-ink/75">
+            Start Time (local, optional)
+          </label>
           <input
+            id="create-starts-at"
             name="startsAt"
             type="datetime-local"
-            className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+            className="w-full border-2 border-control bg-surface px-3 py-2 font-mono text-sm focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
           />
         </div>
 
         <div className="space-y-1">
-          <label className="block font-term text-sm uppercase text-ink/75">Duration (hours)</label>
+          <label htmlFor="create-duration-hours" className="block font-term text-sm uppercase text-ink/75">
+            Duration (hours)
+          </label>
           <input
+            id="create-duration-hours"
             name="durationHours"
             type="number"
             step="0.5"
             min="0.5"
             max="24"
             defaultValue="5"
-            className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
+            className="w-full border-2 border-control bg-surface px-3 py-2 font-mono text-sm focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
           />
         </div>
 
         <div className="space-y-1">
-          <label className="block font-term text-sm uppercase text-ink/75">IDE &amp; Proctoring Policy</label>
-          <select name="idePolicy" defaultValue="strict_ide" className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base">
+          <label htmlFor="create-ide-policy" className="block font-term text-sm uppercase text-ink/75">
+            IDE &amp; Proctoring Policy
+          </label>
+          <select
+            id="create-ide-policy"
+            name="idePolicy"
+            defaultValue="strict_ide"
+            className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
+          >
             <option value="strict_ide">Strict PXL IDE Only (Contest Lockdown)</option>
             <option value="open_ide">Open IDE (PXL IDE + Local Upload)</option>
           </select>
@@ -129,7 +148,7 @@ export function CreateContestForm({
             name="judgingMode"
             defaultValue="auto"
             aria-describedby="create-judging-mode-hint"
-            className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+            className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
           >
             <option value="auto">Autojudge (Instant Verdicts)</option>
             <option value="auto_manual">Autojudge + Manual Review (Hybrid)</option>
@@ -147,31 +166,41 @@ export function CreateContestForm({
           <select
             id="create-judge-backend"
             name="judgeBackend"
-            defaultValue="domjudge"
+            value={judgeBackend}
+            onChange={(e) => {
+              const v = e.target.value;
+              setJudgeBackend(v === "shadow" || v === "domjudge" ? v : "native");
+            }}
             aria-describedby="create-judge-backend-hint"
-            className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+            className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
           >
-            <option value="domjudge">DOMjudge (Current Default)</option>
-            <option value="shadow">Shadow Mode (Native + DOMjudge Backup)</option>
-            <option value="native">Native PXL Judge (Scalable Workers)</option>
+            <option value="native">Native PXL Judge (Recommended Default)</option>
+            <option value="shadow">Shadow Mode (Native + DOMjudge Backup Mirror)</option>
+            <option value="domjudge">DOMjudge (Legacy Backup Engine)</option>
           </select>
           <p id="create-judge-backend-hint" className="font-term text-xs text-ink/70">
-            You can switch engines or sync problem packages anytime from Admin Studio.
+            You can switch engines, attach a LAN node, or link a DOMjudge backup anytime from Admin Studio.
           </p>
         </div>
 
         <div className="space-y-1 sm:col-span-2">
           <div className="flex items-center justify-between gap-2">
-            <label className="block font-term text-sm uppercase text-ink/75">Seat Map Template (optional)</label>
-            <Link href="/icpc?tab=seat-maps" className="font-mono text-[11px] text-acm underline">
+            <label htmlFor="create-seat-map" className="block font-term text-sm uppercase text-ink/75">
+              Seat Map Template (optional)
+            </label>
+            <Link
+              href="/icpc?tab=seat-maps"
+              className="font-mono text-[11px] text-acm-dark underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+            >
               Configure Seat Maps →
             </Link>
           </div>
           {seatMapTemplates.length > 0 ? (
             <select
+              id="create-seat-map"
               name="seatMapTemplateId"
               defaultValue=""
-              className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
+              className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
             >
               <option value="">None (configure seat map later)</option>
               {seatMapTemplates.map((tpl) => (
@@ -183,7 +212,10 @@ export function CreateContestForm({
           ) : (
             <p className="border border-line/30 bg-surface/60 px-3 py-2 font-mono text-xs text-ink/65">
               No saved seat maps yet — configure one in{" "}
-              <Link href="/icpc?tab=seat-maps" className="underline text-ink">
+              <Link
+                href="/icpc?tab=seat-maps"
+                className="underline text-acm-dark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
                 Seat Maps
               </Link>{" "}
               to attach it automatically to new contests.
@@ -191,65 +223,81 @@ export function CreateContestForm({
           )}
         </div>
 
-        {!linkExistingDj && <input type="hidden" name="autoCreateDomjudge" value="on" />}
+        {judgeBackend !== "native" && !linkExistingDj && (
+          <input type="hidden" name="autoCreateDomjudge" value="on" />
+        )}
         <input type="hidden" name="showSubmissionDetails" value="on" />
 
-        <details className="sm:col-span-2 border border-line/30 bg-surface/60 px-3.5 py-2.5">
-          <summary className="cursor-pointer font-mono text-xs font-bold uppercase text-ink/75 select-none">
+        <details className="sm:col-span-2 border border-control/70 bg-surface/60 px-3.5 py-2.5">
+          <summary className="cursor-pointer font-mono text-xs font-bold uppercase text-ink/75 select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber">
             Customize slug, short code &amp; advanced options
           </summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <label className="block font-term text-xs uppercase text-ink/75">URL Slug (auto-generated if blank)</label>
+              <label htmlFor="create-slug" className="block font-term text-xs uppercase text-ink/75">
+                URL Slug (auto-generated if blank)
+              </label>
               <input
+                id="create-slug"
                 name="slug"
                 placeholder="psut-winter-2026"
-                className="w-full border border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs"
+                className="w-full border border-control bg-surface px-2.5 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="block font-term text-xs uppercase text-ink/75">Short Lab Code (/c/CODE)</label>
+              <label htmlFor="create-short-code" className="block font-term text-xs uppercase text-ink/75">
+                Short Lab Code (/c/CODE)
+              </label>
               <input
+                id="create-short-code"
                 name="shortCode"
                 placeholder="PSUT26"
-                className="w-full border border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs uppercase"
+                className="w-full border border-control bg-surface px-2.5 py-1.5 font-mono text-xs uppercase focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
               />
             </div>
 
-            <div className="sm:col-span-2 space-y-2 border-t border-line/20 pt-2">
-              <label className="flex items-center gap-2 font-term text-xs text-ink/80">
-                <input type="checkbox" name="blockPostAcSubmissions" className="h-3.5 w-3.5 accent-acm" />
+            <div className="sm:col-span-2 space-y-1 border-t border-line/20 pt-2">
+              <label className="flex min-h-8 items-center gap-2 font-term text-xs text-ink/80">
+                <input type="checkbox" name="blockPostAcSubmissions" className="h-4 w-4 accent-acm" />
                 Block re-submissions after Accepted (otherwise allow with warning &amp; no penalty)
               </label>
 
-              <label className="flex items-center gap-2 font-term text-xs text-ink/80">
+              <label className="flex min-h-8 items-center gap-2 font-term text-xs text-ink/80">
                 <input
                   type="checkbox"
                   checked={linkExistingDj}
                   onChange={(e) => setLinkExistingDj(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-acm"
+                  className="h-4 w-4 accent-acm"
                 />
-                <span>Link to an existing DOMjudge contest instead of auto-creating one</span>
+                <span>Link to an existing DOMjudge backup contest ID (optional)</span>
               </label>
 
               {linkExistingDj && (
                 <input
                   name="domjudgeContestId"
+                  aria-label="Existing DOMjudge backup contest ID"
                   placeholder="Existing DOMjudge External ID or CID (e.g. pcpc25)"
-                  className="w-full border border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
+                  className="w-full border-2 border-control bg-surface px-2.5 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
                 />
               )}
             </div>
           </div>
         </details>
 
-        <p className="sm:col-span-2 font-mono text-[11px] text-ink/65">
-          Auto-provisions DOMjudge contest (+2h headroom), short lab login URL, and Projector key in one step.
+        <p className="sm:col-span-2 font-mono text-[11px] text-ink/70">
+          {linkExistingDj
+            ? "Links to the specified DOMjudge backup contest ID and provisions short lab login URL and Projector key."
+            : judgeBackend === "native"
+              ? "Runs on PXL Native Workers with zero DOMjudge dependency. Auto-provisions short lab login URL and Projector key in one step."
+              : "Auto-provisions DOMjudge backup contest (+2h headroom), short lab login URL, and Projector key in one step."}
         </p>
 
         {error && (
-          <p className="sm:col-span-2 border-2 border-signal bg-signal/10 px-3 py-2 font-term text-base text-signal">
+          <p
+            role="alert"
+            className="sm:col-span-2 border-2 border-signal bg-signal/10 px-3 py-2 font-term text-base text-signal"
+          >
             {error}
           </p>
         )}

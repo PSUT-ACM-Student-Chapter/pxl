@@ -114,13 +114,20 @@ async function runHealthProbe(): Promise<IcpcHealthReport> {
   const cutoff = new Date(now - 15 * 60_000);
   const [dbResult, djResult, storageWritable, disk, staging] = await Promise.all([
     db
-      .select({ id: icpcContests.id, domjudgeContestId: icpcContests.domjudgeContestId })
+      .select({
+        id: icpcContests.id,
+        domjudgeContestId: icpcContests.domjudgeContestId,
+        judgeBackend: icpcContests.judgeBackend,
+      })
       .from(icpcContests)
       .where(and(eq(icpcContests.status, "running"), gt(icpcContests.endsAt, cutoff)))
       .then((rows) => ({ ok: true, rows }))
       .catch((e) => {
         console.error("[health/icpc] db check failed:", (e as Error).message);
-        return { ok: false, rows: [] as Array<{ id: string; domjudgeContestId: string | null }> };
+        return {
+          ok: false,
+          rows: [] as Array<{ id: string; domjudgeContestId: string | null; judgeBackend: string }>,
+        };
       }),
     probeDomjudge(),
     isDirWritable(storageRoot),
@@ -143,7 +150,9 @@ async function runHealthProbe(): Promise<IcpcHealthReport> {
     chunkStagingUsedBytes: staging.usedBytes,
     chunkStagingQuotaBytes: CHUNK_QUOTA_BYTES,
     runningContests: dbResult.rows.length,
-    runningDomjudgeContests: dbResult.rows.filter((r) => Boolean(r.domjudgeContestId)).length,
+    runningDomjudgeContests: dbResult.rows.filter(
+      (r) => r.judgeBackend === "domjudge" && Boolean(r.domjudgeContestId),
+    ).length,
     resources: sampleProcessResources(),
   });
 

@@ -2,19 +2,48 @@ import Link from "next/link";
 import { syncJudgeCloudflareAction } from "@/app/admin/policy-actions";
 import { dateTimeFmt } from "@/components/format";
 import { Window } from "@/components/Window";
+import { getDomjudgeClient } from "@/lib/icpc-client";
 import { getLastCloudflareSync, isCloudflareAccessConfigured, listAuthorizedJudgeUsers } from "@/lib/judge-access";
 import { resolveArenaUrl, resolveDomjudgeUrl } from "@/lib/judge-auth";
+import { getGlobalTtlCache } from "@/lib/icpc-runtime-cache";
+import { DomjudgeBackupHelper, type DomjudgeBackupContestOption } from "./DomjudgeBackupHelper";
 
-/** DOMjudge Jury portal launchpad, Defense-in-Depth status (Cloudflare Access + Traefik ForwardAuth), and authorized accounts. */
-export async function DomjudgeTab({ canManagePolicy, err }: { canManagePolicy: boolean; err?: string }) {
+type DjPingSummary = { ok: boolean; domjudgeVersion?: string; ccsVersion?: string } | null;
+const djPingCache = getGlobalTtlCache<DjPingSummary>("icpc:domjudge-tab-ping", 2);
+const DJ_PING_CACHE_TTL_MS = 15_000;
+
+/**
+ * DOMjudge Backup Launchpad (parallel to Pc2Tab): cached non-blocking API reachability status,
+ * Defense-in-Depth Jury UI launch (Cloudflare Access + Traefik ForwardAuth), contest backup
+ * exports / Shadow Mode shortcuts, and authorized accounts.
+ */
+export async function DomjudgeTab({
+  canManagePolicy,
+  canManage = false,
+  contests = [],
+  err,
+}: {
+  canManagePolicy: boolean;
+  canManage?: boolean;
+  contests?: DomjudgeBackupContestOption[];
+  err?: string;
+}) {
   const domjudgeUrl = resolveDomjudgeUrl();
   const arenaUrl = resolveArenaUrl();
   const forwardAuthSecretSet = (process.env.JUDGE_FORWARDAUTH_SECRET?.trim().length ?? 0) >= 16;
   const forwardAuthReady = Boolean(domjudgeUrl && arenaUrl && forwardAuthSecretSet);
   const cfConfigured = isCloudflareAccessConfigured();
-  const [authorized, lastSync] = canManagePolicy
-    ? await Promise.all([listAuthorizedJudgeUsers(), getLastCloudflareSync()])
-    : [null, null];
+  const djClient = getDomjudgeClient();
+
+  const [authorized, lastSync, djHealth] = await Promise.all([
+    canManagePolicy ? listAuthorizedJudgeUsers() : Promise.resolve(null),
+    canManagePolicy ? getLastCloudflareSync() : Promise.resolve(null),
+    djClient
+      ? djPingCache.getOrLoad("ping", DJ_PING_CACHE_TTL_MS, () =>
+          djClient.ping(2_000).catch(() => null),
+        )
+      : Promise.resolve(null),
+  ]);
 
   const lastSyncMs = lastSync ? Date.parse(lastSync.syncedAt) : Number.NaN;
   const lastSyncLabel = Number.isFinite(lastSyncMs) ? dateTimeFmt.format(lastSyncMs) : null;
@@ -22,34 +51,75 @@ export async function DomjudgeTab({ canManagePolicy, err }: { canManagePolicy: b
   return (
     <div className="space-y-6">
       {err === "test_account" && (
-        <div className="border-[3px] border-signal bg-signal/10 px-4 py-3 font-term text-lg text-signal">
+        <div role="alert" className="border-[3px] border-signal bg-signal/10 px-4 py-3 font-term text-lg text-signal">
           &gt; ephemeral test accounts cannot sign into production DOMjudge. switch back to your real account first.
         </div>
       )}
 
-      <Window title="DOMJUDGE JURY PORTAL">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-56 flex-1 space-y-1">
-            <p className="text-sm">
-              Protected by two layers: <strong>Cloudflare Access</strong> at the edge and <strong>Arena ForwardAuth</strong> checking your live{" "}
-              <code className="font-mono text-xs">judge.access</code> policy on every request.
-            </p>
-            {domjudgeUrl ? (
-              <p className="font-term text-lg text-acm-dark">&gt; target: {domjudgeUrl}/jury</p>
-            ) : (
-              <p className="font-term text-lg text-signal">
-                &gt; not configured yet: set <code className="font-mono text-xs">DOMJUDGE_URL=https://judge.psutacm.com</code> in Coolify.
+      <Window title="DOMJUDGE BACKUP LAUNCHPAD">
+        <div className="space-y-4">
+          <p className="border-2 border-line bg-surface px-3 py-2 text-sm text-ink/85">
+            <span className="mr-2 inline-block border-2 border-line bg-amber px-2 py-0.5 font-pixel text-[8px] text-console">
+              BACKUP ENGINE
+            </span>
+            <strong>PXL Native Judging</strong> is the primary contest engine. DOMjudge operates here as an isolated
+            emergency backup alongside <strong>PC²</strong> — if DOMjudge is offline or detached, live Native contests
+            continue with zero disruption.
+          </p>
+
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-56 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${
+                    !djClient
+                      ? "bg-panel text-ink/70"
+                      : djHealth?.ok
+                        ? "bg-phosphor text-console"
+                        : "bg-signal text-white"
+                  }`}
+                >
+                  {!djClient
+                    ? "API UNCONFIGURED"
+                    : djHealth?.ok
+                      ? `API ONLINE${djHealth.domjudgeVersion ? ` · v${djHealth.domjudgeVersion}` : ""}`
+                      : "API OFFLINE (NON-BLOCKING)"}
+                </span>
+                {djHealth?.ccsVersion && (
+                  <span className="font-mono text-xs text-ink/70">CLICS {djHealth.ccsVersion}</span>
+                )}
+              </div>
+              <p className="text-sm text-ink/85">
+                Jury portal protected by two layers: <strong>Cloudflare Access</strong> at the edge and{" "}
+                <strong>Arena ForwardAuth</strong> checking your live <code className="font-mono text-xs">judge.access</code>{" "}
+                policy on every request.
               </p>
+              {domjudgeUrl ? (
+                <p className="break-all font-term text-lg text-acm-dark">&gt; target: {domjudgeUrl}/jury</p>
+              ) : (
+                <p className="font-term text-lg text-signal">
+                  &gt; Jury URL not configured yet: set <code className="font-mono text-xs">DOMJUDGE_URL=https://judge.psutacm.com</code> in Coolify.
+                </p>
+              )}
+            </div>
+            {domjudgeUrl ? (
+              <a href="/api/judge-auth/login?next=/jury" target="_blank" rel="noreferrer" className="btn">
+                OPEN DOMJUDGE JURY ▶
+              </a>
+            ) : (
+              <span className="border-[3px] border-line bg-panel px-3 py-2 font-pixel text-[9px] text-ink/70">UNCONFIGURED</span>
             )}
           </div>
-          {domjudgeUrl ? (
-            <a href="/api/judge-auth/login?next=/jury" target="_blank" rel="noreferrer" className="btn">
-              OPEN DOMJUDGE JURY ▶
-            </a>
-          ) : (
-            <span className="border-[3px] border-line bg-panel px-3 py-2 font-pixel text-[9px] text-ink/50">UNCONFIGURED</span>
-          )}
         </div>
+      </Window>
+
+      <Window title="BACKUP EXPORTS & SHADOW FAILOVER">
+        <DomjudgeBackupHelper
+          contests={contests}
+          canManage={canManage}
+          domjudgeApiConfigured={Boolean(djClient)}
+          domjudgeApiOnline={Boolean(djHealth?.ok)}
+        />
       </Window>
 
       {canManagePolicy && authorized && (

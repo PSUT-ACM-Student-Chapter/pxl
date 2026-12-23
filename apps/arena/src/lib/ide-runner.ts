@@ -4,22 +4,38 @@ import { z } from "zod";
 import { db, publicRuns } from "@/db";
 import { type Language, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
 import { getPistonConcurrencyGate, RunnerQueueError } from "./ide-runner-queue";
+import { getGlobalTtlCache } from "./icpc-runtime-cache";
 
-// Runs PXL IDE code on a self-hosted Piston container (isolated namespaces,
-// cgroups, no network, per-run CPU/memory/output limits).
+// Runs PXL IDE code on the horizontally scalable native `pxl-worker` fleet by default
+// (CAS compile cache + ioi/isolate sandbox + Hierarchical Token Bucket backpressure),
+// falling back automatically to a self-hosted Piston container (`IDE_RUNNER_URL`) when
+// zero native workers are online or when `IDE_NATIVE_WORKER_POOL=0` is set for rollback.
 //
-// Set IDE_RUNNER_URL (e.g. http://pxl-piston:2000 on Coolify's internal network).
-// Admins can install/verify the compilers once from /admin → IDE (prepareRunner),
-// or pre-install them in the Piston container.
+// Admins can inspect live fleet status (and prepare the optional Piston fallback) from /admin → IDE.
 
 const BUDGET_MS = 45_000;
 const MULTI_INPUT_CONCURRENCY = 2;
+const PISTON_STATUS_TTL_MS = 15_000;
 
-type RunnerInfo = { readyAt: string; versions: string };
+export type RunnerInfo = { readyAt: string; versions: string };
+export type PistonProbeState = "ready" | "not_prepared" | "unreachable" | "unconfigured";
+export type IdeRunnerFleetStatus = {
+  nativePoolEnabled: boolean;
+  nativeWorkersOnline: number;
+  pistonConfigured: boolean;
+  pistonState: PistonProbeState;
+  piston: RunnerInfo | null;
+  activeBackend: "native_workers" | "piston_fallback" | "unconfigured";
+};
 type PistonRuntime = { language: string; version: string; aliases?: string[] };
 type PistonPackage = { language: string; language_version: string; installed: boolean };
 type PistonStage = { stdout?: string; stderr?: string; output?: string; code?: number | null; signal?: string | null; status?: string | null; wall_time?: number };
 type PistonExecuteResult = { compile?: PistonStage; run?: PistonStage; message?: string };
+
+const pistonProbeCache = getGlobalTtlCache<{ state: PistonProbeState; info: RunnerInfo | null }>(
+  "ide:piston-probe",
+  4,
+);
 
 const PISTON_LANG: Record<Language, string> = {
   cpp: "c++",
@@ -38,13 +54,18 @@ const RUN_MEMORY_BYTES: Record<Language, number> = {
   python: 256 * 1024 * 1024,
 };
 
+export function isNativeIdeWorkerPoolEnabled(): boolean {
+  const raw = process.env.IDE_NATIVE_WORKER_POOL?.trim().toLowerCase();
+  return raw !== "0" && raw !== "false" && raw !== "off";
+}
+
 function runnerUrl(): string | null {
   const url = process.env.IDE_RUNNER_URL?.trim();
   return url ? url.replace(/\/+$/, "") : null;
 }
 
-async function fetchRuntimes(base: string): Promise<PistonRuntime[]> {
-  const res = await fetch(`${base}/api/v2/runtimes`, { signal: AbortSignal.timeout(5_000) });
+async function fetchRuntimes(base: string, timeoutMs = 5_000): Promise<PistonRuntime[]> {
+  const res = await fetch(`${base}/api/v2/runtimes`, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`Piston /runtimes returned ${res.status}`);
   return (await res.json()) as PistonRuntime[];
 }
@@ -58,17 +79,55 @@ function summarizeRuntimes(runtimes: PistonRuntime[]): string | null {
   return [`g++ ${cpp.version}`, `java ${java.version}`, `python ${python.version}`].join("\n");
 }
 
+async function probePistonStatus(base: string, timeoutMs = 2_500): Promise<{ state: PistonProbeState; info: RunnerInfo | null }> {
+  try {
+    const versions = summarizeRuntimes(await fetchRuntimes(base, timeoutMs));
+    if (!versions) return { state: "not_prepared", info: null };
+    return { state: "ready", info: { readyAt: new Date().toISOString(), versions } };
+  } catch {
+    return { state: "unreachable", info: null };
+  }
+}
+
 /** Live check against Piston so /admin → IDE never reports stale status if packages were reset. */
 export async function runnerStatus(): Promise<RunnerInfo | null> {
   const base = runnerUrl();
   if (!base) return null;
-  try {
-    const versions = summarizeRuntimes(await fetchRuntimes(base));
-    if (!versions) return null;
-    return { readyAt: new Date().toISOString(), versions };
-  } catch {
-    return null;
-  }
+  const probe = await probePistonStatus(base, 5_000);
+  return probe.info;
+}
+
+/** Unified status for the primary native `pxl-worker` IDE pool and optional Piston fallback. */
+export async function ideRunnerFleetStatus(): Promise<IdeRunnerFleetStatus> {
+  const nativePoolEnabled = isNativeIdeWorkerPoolEnabled();
+  const base = runnerUrl();
+  const pistonConfigured = Boolean(base);
+  const [nativeWorkersOnline, pistonProbe] = await Promise.all([
+    nativePoolEnabled
+      ? import("./icpc-worker-scheduler")
+          .then((m) => m.countOnlineIdeWorkers(null))
+          .catch(() => 0)
+      : Promise.resolve(0),
+    base
+      ? pistonProbeCache.getOrLoad(base, PISTON_STATUS_TTL_MS, () => probePistonStatus(base, 2_500))
+      : Promise.resolve<{ state: PistonProbeState; info: RunnerInfo | null }>({ state: "unconfigured", info: null }),
+  ]);
+
+  const activeBackend: IdeRunnerFleetStatus["activeBackend"] =
+    nativePoolEnabled && nativeWorkersOnline > 0
+      ? "native_workers"
+      : pistonProbe.info
+        ? "piston_fallback"
+        : "unconfigured";
+
+  return {
+    nativePoolEnabled,
+    nativeWorkersOnline,
+    pistonConfigured,
+    pistonState: pistonProbe.state,
+    piston: pistonProbe.info,
+    activeBackend,
+  };
 }
 
 function compareSemver(a: string, b: string): number {
@@ -111,7 +170,9 @@ export async function prepareRunner(): Promise<RunnerInfo> {
 
   const versions = summarizeRuntimes(await fetchRuntimes(base));
   if (!versions) throw new Error("Compilers installed, but Piston did not report c++, java, and python runtimes.");
-  return { readyAt: new Date().toISOString(), versions };
+  const info: RunnerInfo = { readyAt: new Date().toISOString(), versions };
+  pistonProbeCache.set(base, { state: "ready", info }, PISTON_STATUS_TTL_MS);
+  return info;
 }
 
 type SingleInputOutcome =
@@ -183,8 +244,9 @@ async function executeOne(base: string, language: Language, code: string, t: { i
 }
 
 /**
- * Compile and run `code` on each input via Piston. Runs the first input to catch
- * compile errors immediately, then runs remaining inputs with bounded concurrency.
+ * Compile and run `code` on each input, using the native `pxl-worker` fleet by default
+ * and falling back to Piston (`IDE_RUNNER_URL`) when 0 native workers are online or
+ * `IDE_NATIVE_WORKER_POOL=0` is set.
  */
 export async function runCode(
   language: Language,
@@ -200,12 +262,18 @@ export async function runCode(
 ): Promise<RunResult> {
   const started = Date.now();
   const base = runnerUrl();
+  const nativeEnabled = isNativeIdeWorkerPoolEnabled();
 
-  // Opt-in native worker fleet execution (default in Phase 5): shares the horizontally
-  // scalable pxl-worker pool with P2/P3 backpressure and falls back cleanly to Piston if configured.
-  if (process.env.IDE_NATIVE_WORKER_POOL === "1" || !base) {
+  // Primary native worker fleet execution (default): shares the horizontally scalable
+  // pxl-worker pool with P2/P3 Token Bucket backpressure, falling back seamlessly to Piston
+  // when zero native workers are online or IDE_NATIVE_WORKER_POOL=0 is explicitly set.
+  if (nativeEnabled) {
     const { hasOnlineIdeWorkers, runIdeCodeOnNativeWorkers } = await import("./icpc-worker-scheduler");
-    if (await hasOnlineIdeWorkers(opts?.contestId ?? null)) {
+    const hasWorkers = await hasOnlineIdeWorkers(opts?.contestId ?? null).catch((err) => {
+      console.warn("[ide] native worker availability check failed, falling back:", (err as Error).message);
+      return false;
+    });
+    if (hasWorkers) {
       return runIdeCodeOnNativeWorkers({
         language,
         code,
@@ -218,7 +286,14 @@ export async function runCode(
     }
   }
 
-  if (!base) return { ok: false, error: "The IDE runner isn't configured yet (no workers online and IDE_RUNNER_URL is unset)." };
+  if (!base) {
+    return {
+      ok: false,
+      error: nativeEnabled
+        ? "The IDE runner isn't ready yet (0 native workers online and IDE_RUNNER_URL is unset)."
+        : "The IDE runner isn't configured (IDE_NATIVE_WORKER_POOL=0 and IDE_RUNNER_URL is unset).",
+    };
+  }
 
   if (opts?.actorKey) {
     const { consumeIdeRateLimit } = await import("./icpc-worker-scheduler");
