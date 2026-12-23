@@ -7,8 +7,9 @@
 | [`apps/arena`](apps/arena) | https://arena.psutacm.com (staging: https://dev-arena.psutacm.com) | PXL Arena: Codeforces scoreboards, gitguds, duels, Mini Divs, tournaments, coaching, training management, event forms, notifications, the shop | [README](apps/arena/README.md) · [HANDOVER](apps/arena/HANDOVER.md) |
 | [`apps/reviews`](apps/reviews) | https://reviews.psutacm.com | PXL Reviews: anonymous lecture reviews for trainers & committee | [README](apps/reviews/README.md) |
 | [`apps/site`](apps/site) | https://psutacm.com | The chapter's landing page: story, committees, contests | [README](apps/site/README.md) |
-| [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (Python in-browser via Pyodide; C++/Java on Arena's Piston runner) | [README](apps/ide/README.md) |
-| [`infra/`](infra) | — | Self-hosted VPS deployment guide (Coolify + Docker) and internal Piston runner Compose stack | [DEPLOY](infra/DEPLOY.md) |
+| [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (Python in-browser via Pyodide; C++/Java on Arena's `pxl-worker` fleet with optional Piston fallback) | [README](apps/ide/README.md) |
+| [`apps/worker`](apps/worker) | — | Zero-Docker Go `pxl-worker` sandbox binary for PXL Native ICPC Judging & IDE execution | [README](apps/worker/README.md) |
+| [`infra/`](infra) | — | Coolify VPS deployment guide, Slim LAN Arena kit, `pxl-worker` installers, and optional DOMjudge/PC²/Piston backup stacks | [DEPLOY](infra/DEPLOY.md) · [NATIVE JUDGING GUIDE](infra/NATIVE_JUDGING_GUIDE.md) |
 
 Each app is a separate Next.js (`output: "standalone"`) project with its own `package.json`, lockfile, `Dockerfile`, `/api/health` probe, and Coolify application. Arena (`arena_prod`, `arena_dev`) and Reviews (`reviews_prod`) each have their own PostgreSQL 16 database on the VPS's internal Docker network — they never share a database or logins. Until 2026-11 they were four separate repos (`pxl-arena`, `pxl-reviews`, `psutacm-site`, `pxl-ide`); their full history is here under each folder, and they now run self-hosted on our VPS via **Coolify**.
 

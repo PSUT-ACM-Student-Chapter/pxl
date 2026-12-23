@@ -267,6 +267,8 @@ To surface the live status launchpad, `pc2v9.ini` editor, and `accounts.tsv` / C
 
 ## 11. PXL Native Judging Platform (Primary Engine, Zero-Docker Workers & Slim LAN)
 
+> **Deep dive:** For full architecture diagrams, CAS/Merkle design decisions ("the why"), failure/recovery matrix, and local dev commands, see [`infra/NATIVE_JUDGING_GUIDE.md`](NATIVE_JUDGING_GUIDE.md).
+
 New ICPC contests default to **`judge_backend = 'native'`**. Judging, testcases (CAS + 4-level Merkle DAG), live Manual↔Auto switching, Shadow Testcase Impact Preview, and `ide.psutacm.com` execution all run directly on PXL Arena + the Go `pxl-worker` fleet — with **zero Tailscale**, **zero Raft**, and **zero DOMjudge dependency** on the live judging path.
 
 ### A. Adding Judging & IDE Capacity (`pxl-worker` — Zero Docker Required)
