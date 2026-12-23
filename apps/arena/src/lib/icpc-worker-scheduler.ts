@@ -22,6 +22,7 @@ import { hashNodeToken, newUlid } from "./icpc-cluster-clock";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
 import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
+import { LeaseExpirationMinHeap } from "./icpc-lease-heap";
 import {
   appendClusterEvent,
   awardNativeBalloonIfEligible,
@@ -31,14 +32,20 @@ import {
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
 } from "./icpc-rules";
-import { bumpIcpcCacheGen, getGlobalTtlCache } from "./icpc-runtime-cache";
+import { bumpIcpcCacheGen, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { applyVerdictToWarmScoreboards } from "./icpc-scoreboard-delta";
+import {
+  CoalescedHeartbeatBuffer,
+  computeEffectiveJobDeadlineMs,
+  JOB_HEARTBEAT_FLUSH_INTERVAL_MS,
+  WORKER_LAST_SEEN_FLUSH_INTERVAL_MS,
+} from "./icpc-worker-heartbeat-buffer";
 import {
   clampCpuScaleMilli,
   computeJobHardCapMs,
   detectStuckRunningJob,
   eligibleJobPoolsForWorker,
   evaluateTimingHomogeneity,
-  HashedTimingWheel,
   HierarchicalTokenBucket,
   JOB_POISON_PILL_FAILURES,
   pickBestCandidateJob,
@@ -108,18 +115,25 @@ export type IdeJobCompletionPayload = {
 type GlobalSchedulerState = {
   __pxlLastReapAtMs?: number;
   __pxlReapInFlight?: Promise<number> | null;
+  __pxlReapPendingAgain?: boolean;
   __pxlIdeWaiters?: Map<string, (result: IdeJobCompletionPayload) => void>;
   __pxlIdeTokenBucket?: HierarchicalTokenBucket;
   __pxlWorkerLastSeenWrite?: Map<string, number>;
-  __pxlLeaseWheel?: HashedTimingWheel<{ jobId: string; epoch: number }>;
-  __pxlLeaseWheelTimer?: ReturnType<typeof setInterval> | null;
+  __pxlLeaseHeap?: LeaseExpirationMinHeap<{ epoch: number }>;
+  __pxlLeaseHeapTimer?: ReturnType<typeof setTimeout> | null;
+  __pxlLeaseHeapArmedAtMs?: number | null;
+  __pxlHeartbeatBuffer?: CoalescedHeartbeatBuffer;
+  __pxlHeartbeatFlushTimer?: ReturnType<typeof setInterval> | null;
+  __pxlHeartbeatFlushInFlight?: Promise<void> | null;
+  __pxlHeartbeatFlushInFlightIsForced?: boolean;
 };
 
 const g = globalThis as typeof globalThis & GlobalSchedulerState;
 const ideWaiters = (g.__pxlIdeWaiters ??= new Map<string, (result: IdeJobCompletionPayload) => void>());
 const ideTokenBucket = (g.__pxlIdeTokenBucket ??= new HierarchicalTokenBucket(1024));
 const workerLastSeenWrite = (g.__pxlWorkerLastSeenWrite ??= new Map<string, number>());
-const leaseWheel = (g.__pxlLeaseWheel ??= new HashedTimingWheel<{ jobId: string; epoch: number }>(64, 1_000));
+const leaseHeap = (g.__pxlLeaseHeap ??= new LeaseExpirationMinHeap<{ epoch: number }>());
+const heartbeatBuffer = (g.__pxlHeartbeatBuffer ??= new CoalescedHeartbeatBuffer());
 const poolOnlineCountCache = getGlobalTtlCache<number>("icpc:worker-pool-online-count", 128);
 const freeOnlineWorkersCache = getGlobalTtlCache<
   Array<{ id: string; pool: WorkerPool; scopedContestId: string | null }>
@@ -218,25 +232,188 @@ async function listAllFreeOnlineWorkers(): Promise<
   });
 }
 
-function ensureLeaseWheelTicking(): void {
-  if (g.__pxlLeaseWheelTimer) return;
-  const timer = setInterval(() => {
-    const expired = leaseWheel.tick();
+/**
+ * Arm a single exact-millisecond `setTimeout` for the earliest expiring job in `leaseHeap`
+ * (O(1) peek; 0 CPU wakeups when idle).
+ */
+function armLeaseHeapTimer(): void {
+  const earliest = leaseHeap.peek();
+  if (!earliest) {
+    if (g.__pxlLeaseHeapTimer) {
+      clearTimeout(g.__pxlLeaseHeapTimer);
+      g.__pxlLeaseHeapTimer = null;
+      g.__pxlLeaseHeapArmedAtMs = null;
+    }
+    return;
+  }
+
+  const targetMs = earliest.deadlineMs + 50;
+  if (g.__pxlLeaseHeapTimer && g.__pxlLeaseHeapArmedAtMs !== null && g.__pxlLeaseHeapArmedAtMs !== undefined && g.__pxlLeaseHeapArmedAtMs <= targetMs) {
+    return;
+  }
+  if (g.__pxlLeaseHeapTimer) {
+    clearTimeout(g.__pxlLeaseHeapTimer);
+  }
+  const delayMs = Math.max(25, targetMs - Date.now());
+  g.__pxlLeaseHeapArmedAtMs = targetMs;
+  const timer = setTimeout(() => {
+    g.__pxlLeaseHeapTimer = null;
+    g.__pxlLeaseHeapArmedAtMs = null;
+    const expired = leaseHeap.popExpired(Date.now());
     if (expired.length > 0) {
-      void maybeReapStaleLeases().catch(() => {});
+      // Do NOT untrack from heartbeatBuffer before reaping — maybeReapStaleLeases flushes dirty
+      // RAM heartbeats first so healthy progressing jobs aren't lost, and revokes/untracks genuinely stuck ones.
+      void maybeReapStaleLeases({ bypassThrottle: true }).catch(() => {});
     }
-    if (leaseWheel.size === 0 && g.__pxlLeaseWheelTimer) {
-      clearInterval(g.__pxlLeaseWheelTimer);
-      g.__pxlLeaseWheelTimer = null;
-    }
-  }, 1_000);
+    armLeaseHeapTimer();
+  }, delayMs);
   timer.unref?.();
-  g.__pxlLeaseWheelTimer = timer;
+  g.__pxlLeaseHeapTimer = timer;
 }
 
-function scheduleLeaseWatch(jobId: string, epoch: number): void {
-  leaseWheel.schedule(jobId, { jobId, epoch }, WORKER_LEASE_TTL_MS + 1_000);
-  ensureLeaseWheelTicking();
+function scheduleLeaseWatch(jobId: string, epoch: number, deadlineMs = Date.now() + WORKER_LEASE_TTL_MS): void {
+  const rootChanged = leaseHeap.upsert(jobId, deadlineMs, { epoch });
+  if (rootChanged || !g.__pxlLeaseHeapTimer) {
+    armLeaseHeapTimer();
+  }
+}
+
+function cancelLeaseWatch(jobId: string, expectedEpoch?: number): void {
+  if (expectedEpoch !== undefined) {
+    const existing = leaseHeap.get(jobId);
+    if (!existing || existing.meta.epoch !== expectedEpoch) return;
+  }
+  const wasRoot = leaseHeap.peek()?.jobId === jobId;
+  if (leaseHeap.remove(jobId) && (wasRoot || leaseHeap.size === 0)) {
+    if (g.__pxlLeaseHeapTimer) {
+      clearTimeout(g.__pxlLeaseHeapTimer);
+      g.__pxlLeaseHeapTimer = null;
+      g.__pxlLeaseHeapArmedAtMs = null;
+    }
+    armLeaseHeapTimer();
+  }
+}
+
+/** Flush coalesced in-memory job progress/leases & worker last_seen_at in 2 single batched SQL queries. */
+export async function flushBufferedHeartbeatsNow(force = false): Promise<void> {
+  if (g.__pxlHeartbeatFlushInFlight) {
+    // Non-forced callers or forced callers when a forced flush is already running can join directly.
+    if (!force || g.__pxlHeartbeatFlushInFlightIsForced) {
+      return g.__pxlHeartbeatFlushInFlight;
+    }
+    // A background non-forced flush is in flight; wait for it to finish, then run a real forced flush
+    // and return its promise so callers like `reapStaleLeasesNow` genuinely await the forced write.
+    return g.__pxlHeartbeatFlushInFlight.then(() => flushBufferedHeartbeatsNow(true));
+  }
+  g.__pxlHeartbeatFlushInFlightIsForced = force;
+  const run = (async () => {
+    const nowMs = Date.now();
+    const dirtyJobs = heartbeatBuffer.drainDirtyJobs(nowMs, {
+      force,
+      flushIntervalMs: JOB_HEARTBEAT_FLUSH_INTERVAL_MS,
+    });
+    if (dirtyJobs.length > 0) {
+      try {
+        const updatedIso = new Date(nowMs).toISOString();
+        const jobPayload = dirtyJobs.map((r) => ({
+          id: r.jobId,
+          epoch: r.attemptEpoch,
+          worker_id: r.workerId,
+          stage: r.stage,
+          stage_started_at: new Date(r.stageStartedAtMs).toISOString(),
+          progress_index: r.progressIndex,
+          total_cases: r.totalCases ?? -1,
+          lease_expires_at: new Date(r.leaseExpiresAtMs).toISOString(),
+        }));
+
+        const updatedRes = await db.execute(sql`
+          UPDATE judge_jobs j
+          SET
+            stage = v.stage,
+            stage_started_at = GREATEST(COALESCE(j.stage_started_at, v.stage_started_at::timestamptz), v.stage_started_at::timestamptz),
+            progress_index = GREATEST(j.progress_index, v.progress_index),
+            total_cases = CASE WHEN v.total_cases >= 0 THEN v.total_cases ELSE j.total_cases END,
+            lease_expires_at = GREATEST(COALESCE(j.lease_expires_at, v.lease_expires_at::timestamptz), v.lease_expires_at::timestamptz),
+            updated_at = ${updatedIso}::timestamptz
+          FROM jsonb_to_recordset(${JSON.stringify(jobPayload)}::jsonb) AS v(
+            id text,
+            epoch int,
+            worker_id text,
+            stage text,
+            stage_started_at text,
+            progress_index int,
+            total_cases int,
+            lease_expires_at text
+          )
+          WHERE j.id = v.id
+            AND j.status = 'running'
+            AND j.attempt_epoch = v.epoch
+            AND j.claimed_by_worker_id = v.worker_id
+          RETURNING j.id
+        `);
+        // Evict any job that failed its fenced epoch/status predicate (e.g. completed or reaped on another node).
+        // Fence eviction by `r.attemptEpoch` so a re-claimed newer epoch on this node is never wiped out.
+        const returnedRows = Array.isArray(updatedRes)
+          ? (updatedRes as unknown as Array<{ id: string }>)
+          : ((updatedRes as unknown as { rows?: Array<{ id: string }> }).rows ?? []);
+        const updatedIds = new Set(returnedRows.map((r) => String(r.id)));
+        for (const r of dirtyJobs) {
+          if (!updatedIds.has(r.jobId)) {
+            heartbeatBuffer.untrackJob(r.jobId, r.attemptEpoch);
+            cancelLeaseWatch(r.jobId, r.attemptEpoch);
+          }
+        }
+      } catch (err) {
+        heartbeatBuffer.restoreDirtyJobs(dirtyJobs);
+        console.error("[icpc-scheduler] batched job heartbeat flush failed:", err);
+      }
+    }
+
+    const dirtyWorkers = heartbeatBuffer.drainDirtyWorkers(nowMs, {
+      force,
+      flushIntervalMs: WORKER_LAST_SEEN_FLUSH_INTERVAL_MS,
+    });
+    if (dirtyWorkers.length > 0) {
+      try {
+        const workerPayload = dirtyWorkers.map((w) => ({
+          id: w.workerId,
+          last_seen_at: new Date(w.lastSeenAtMs).toISOString(),
+        }));
+        await db.execute(sql`
+          UPDATE judge_workers w
+          SET last_seen_at = GREATEST(w.last_seen_at, v.last_seen_at::timestamptz)
+          FROM jsonb_to_recordset(${JSON.stringify(workerPayload)}::jsonb) AS v(id text, last_seen_at text)
+          WHERE w.id = v.id
+        `);
+      } catch (err) {
+        heartbeatBuffer.restoreDirtyWorkers(dirtyWorkers);
+        console.error("[icpc-scheduler] batched worker last_seen_at flush failed:", err);
+      }
+    }
+
+    if (
+      heartbeatBuffer.activeJobCount === 0 &&
+      heartbeatBuffer.dirtyWorkerCount === 0 &&
+      g.__pxlHeartbeatFlushTimer
+    ) {
+      clearInterval(g.__pxlHeartbeatFlushTimer);
+      g.__pxlHeartbeatFlushTimer = null;
+    }
+  })().finally(() => {
+    g.__pxlHeartbeatFlushInFlight = null;
+    g.__pxlHeartbeatFlushInFlightIsForced = false;
+  });
+  g.__pxlHeartbeatFlushInFlight = run;
+  return run;
+}
+
+function ensureHeartbeatFlusherRunning(): void {
+  if (g.__pxlHeartbeatFlushTimer) return;
+  const timer = setInterval(() => {
+    void flushBufferedHeartbeatsNow(false).catch(() => {});
+  }, 2_000);
+  timer.unref?.();
+  g.__pxlHeartbeatFlushTimer = timer;
 }
 
 function shouldTouchWorkerLastSeen(workerId: string, nowMs: number): boolean {
@@ -546,6 +723,11 @@ export async function manageWorkerStatus(params: {
     }
   });
 
+  heartbeatBuffer.setWorkerBlocked(
+    worker.id,
+    params.action === "quarantine" || params.action === "revoke",
+  );
+
   return { ok: true };
 }
 
@@ -643,6 +825,10 @@ export async function registerWorkerNode(
   }
 
   workerLastSeenWrite.set(workerId, now.getTime());
+  heartbeatBuffer.setWorkerBlocked(
+    workerId,
+    nextStatus === "quarantined" || nextStatus === "revoked",
+  );
 
   return {
     ok: true,
@@ -661,24 +847,37 @@ export async function registerWorkerNode(
  * stuck-stage jobs (even if the worker is still pinging!), reconciles `active_slots`,
  * auto-quarantines flaky workers, and marks poison-pill submissions as `JUDGE_ERROR` after 3 failures.
  */
-export async function maybeReapStaleLeases(): Promise<number> {
+export async function maybeReapStaleLeases(opts?: { bypassThrottle?: boolean }): Promise<number> {
   const nowMs = Date.now();
-  if (nowMs - (g.__pxlLastReapAtMs ?? 0) < REAP_THROTTLE_MS) return 0;
-  if (g.__pxlReapInFlight) return g.__pxlReapInFlight;
+  if (!opts?.bypassThrottle && nowMs - (g.__pxlLastReapAtMs ?? 0) < REAP_THROTTLE_MS) return 0;
+  if (g.__pxlReapInFlight) {
+    if (opts?.bypassThrottle) {
+      g.__pxlReapPendingAgain = true;
+    }
+    return g.__pxlReapInFlight;
+  }
 
   g.__pxlLastReapAtMs = nowMs;
   const run = reapStaleLeasesNow(nowMs).finally(() => {
     g.__pxlReapInFlight = null;
+    if (g.__pxlReapPendingAgain) {
+      g.__pxlReapPendingAgain = false;
+      void maybeReapStaleLeases({ bypassThrottle: true }).catch(() => {});
+    }
   });
   g.__pxlReapInFlight = run;
   return run;
 }
 
 async function reapStaleLeasesNow(nowMs: number): Promise<number> {
-  const now = new Date(nowMs);
+  // Flush any buffered RAM job progress/leases & worker last_seen_at to Postgres FIRST so
+  // healthy workers/jobs whose heartbeats are still in RAM are never falsely reaped or marked offline.
+  await flushBufferedHeartbeatsNow(true);
+  const checkMs = Math.max(nowMs, Date.now());
+  const now = new Date(checkMs);
   const nowIso = now.toISOString();
-  const offlineCutoff = new Date(nowMs - WORKER_OFFLINE_AFTER_MS);
-  const stageCandidateCutoffIso = new Date(nowMs - 8_000).toISOString();
+  const offlineCutoff = new Date(checkMs - WORKER_OFFLINE_AFTER_MS);
+  const stageCandidateCutoffIso = new Date(checkMs - 8_000).toISOString();
 
   // Mark silent online workers as offline.
   await db
@@ -721,12 +920,26 @@ async function reapStaleLeasesNow(nowMs: number): Promise<number> {
   let reaped = 0;
   for (const job of runningJobs) {
     const timeLimitMs = typeof job.timeLimitMs === "number" && job.timeLimitMs > 0 ? job.timeLimitMs : 2_000;
+    // Re-check live RAM heartbeat buffer in case a progress heartbeat arrived while the SELECT ran.
+    const liveSess = heartbeatBuffer.getJob(job.id);
+    const useLive =
+      liveSess &&
+      liveSess.attemptEpoch === job.attemptEpoch &&
+      liveSess.workerId === job.claimedByWorkerId;
     const reason = detectStuckRunningJob({
-      nowMs,
-      leaseExpiresAtMs: job.leaseExpiresAt ? job.leaseExpiresAt.getTime() : null,
+      nowMs: checkMs,
+      leaseExpiresAtMs: useLive
+        ? Math.max(liveSess.leaseExpiresAtMs, job.leaseExpiresAt ? job.leaseExpiresAt.getTime() : 0)
+        : job.leaseExpiresAt
+          ? job.leaseExpiresAt.getTime()
+          : null,
       hardDeadlineAtMs: job.hardDeadlineAt ? job.hardDeadlineAt.getTime() : null,
-      stage: (job.stage as JudgeJobStage) || "running",
-      stageStartedAtMs: job.stageStartedAt ? job.stageStartedAt.getTime() : null,
+      stage: useLive ? liveSess.stage : ((job.stage as JudgeJobStage) || "running"),
+      stageStartedAtMs: useLive
+        ? liveSess.stageStartedAtMs
+        : job.stageStartedAt
+          ? job.stageStartedAt.getTime()
+          : null,
       timeLimitMs,
       cpuScaleMilli: job.workerCpuScale ?? 1000,
     });
@@ -752,7 +965,7 @@ async function reapStaleLeasesNow(nowMs: number): Promise<number> {
 
   // Prevent permanently stranded reference-pool escalations if all reference workers drop offline
   // for > 60s while official workers are available: fall back to `official` so judging never stalls.
-  const strandedCutoffIso = new Date(nowMs - REFERENCE_STRANDED_GRACE_MS).toISOString();
+  const strandedCutoffIso = new Date(checkMs - REFERENCE_STRANDED_GRACE_MS).toISOString();
   const strandedRef = await db
     .select({ id: judgeJobs.id, contestId: judgeJobs.contestId })
     .from(judgeJobs)
@@ -809,7 +1022,7 @@ async function revokeAndHandleStuckJob(
   const nextFailures = job.failureCount + 1;
   const isPoisonPill = job.kind === "submission" && nextFailures >= JOB_POISON_PILL_FAILURES;
 
-  const didUpdate = await db.transaction(async (tx) => {
+  const txRes = await db.transaction(async (tx) => {
     const updated = await tx
       .update(judgeJobs)
       .set(
@@ -844,8 +1057,9 @@ async function revokeAndHandleStuckJob(
       )
       .returning({ id: judgeJobs.id });
 
-    if (updated.length === 0) return false;
+    if (updated.length === 0) return { didUpdate: false, autoQuarantined: false };
 
+    let autoQuarantined = false;
     if (job.claimedByWorkerId) {
       const [wrk] = await tx
         .update(judgeWorkers)
@@ -861,6 +1075,7 @@ async function revokeAndHandleStuckJob(
           .update(judgeWorkers)
           .set({ status: "quarantined" })
           .where(eq(judgeWorkers.id, job.claimedByWorkerId));
+        autoQuarantined = true;
       }
     }
 
@@ -874,11 +1089,15 @@ async function revokeAndHandleStuckJob(
         .where(eq(icpcSubmissions.id, job.submissionId));
     }
 
-    return true;
+    return { didUpdate: true, autoQuarantined };
   });
 
-  if (!didUpdate) return false;
-  leaseWheel.cancel(job.id);
+  if (!txRes.didUpdate) return false;
+  cancelLeaseWatch(job.id, job.attemptEpoch);
+  heartbeatBuffer.untrackJob(job.id, job.attemptEpoch);
+  if (txRes.autoQuarantined && job.claimedByWorkerId) {
+    heartbeatBuffer.setWorkerBlocked(job.claimedByWorkerId, true);
+  }
 
   if (job.kind === "ide_run") {
     const waiter = ideWaiters.get(job.id);
@@ -954,8 +1173,13 @@ export async function claimNextJudgeJob(
       return { job: null, workerStatus: "offline" };
     }
     if (worker.status === "quarantined" || worker.status === "draining" || worker.status === "revoked") {
+      if (worker.status === "quarantined" || worker.status === "revoked") {
+        heartbeatBuffer.setWorkerBlocked(worker.id, true);
+      }
       return { job: null, workerStatus: worker.status };
     }
+    // Clear any stale local block flag once Postgres confirms the worker is active/online again.
+    heartbeatBuffer.setWorkerBlocked(worker.id, false);
 
     // Throttle idle heartbeat DB writes (10s window) and only rewrite warmProblemsJson when changed.
     const warmChanged =
@@ -1025,6 +1249,7 @@ export async function claimNextJudgeJob(
           priority: judgeJobs.priority,
           requiredPool: judgeJobs.requiredPool,
           attemptEpoch: judgeJobs.attemptEpoch,
+          failureCount: judgeJobs.failureCount,
           payloadJson: judgeJobs.payloadJson,
           createdAt: judgeJobs.createdAt,
         })
@@ -1127,8 +1352,6 @@ export async function claimNextJudgeJob(
     }
 
     const { chosen, nextEpoch, hardDeadlineAt, queuedDepth } = claimed;
-    scheduleLeaseWatch(chosen.id, nextEpoch);
-
     const payload: Record<string, unknown> = { ...((chosen.payloadJson ?? {}) as Record<string, unknown>) };
 
     // Parallelize post-claim reads (canonical-order policy, submission source, problem manifest).
@@ -1138,7 +1361,7 @@ export async function claimNextJudgeJob(
         : Promise.resolve<Set<string>>(new Set()),
       chosen.submissionId
         ? db
-            .select({ sourceCode: icpcSubmissions.sourceCode })
+            .select({ sourceCode: icpcSubmissions.sourceCode, userId: icpcSubmissions.userId })
             .from(icpcSubmissions)
             .where(eq(icpcSubmissions.id, chosen.submissionId))
             .limit(1)
@@ -1182,6 +1405,35 @@ export async function claimNextJudgeJob(
       payload.manifestSha256 = revRow.manifestSha256;
     }
 
+    const timeLimitMs = typeof payload.timeLimitMs === "number" && payload.timeLimitMs > 0 ? payload.timeLimitMs : 2_000;
+    const initialSession = {
+      jobId: chosen.id,
+      kind: chosen.kind,
+      contestId: chosen.contestId,
+      submissionId: chosen.submissionId,
+      teamId: chosen.teamId,
+      problemId: chosen.problemId,
+      submissionUserId: subRow?.userId ?? null,
+      attemptEpoch: nextEpoch,
+      workerId: worker.id,
+      scopedContestId: principal.scopedContestId,
+      stage: "downloading" as JudgeJobStage,
+      stageStartedAtMs: nowMs,
+      progressIndex: 0,
+      totalCases: null,
+      timeLimitMs,
+      workerCpuScale: worker.cpuScaleMilli,
+      hardDeadlineAtMs: hardDeadlineAt.getTime(),
+      leaseExpiresAtMs: nowMs + WORKER_LEASE_TTL_MS,
+      failureCount: chosen.failureCount,
+      dirty: false,
+      lastFlushedAtMs: nowMs,
+    };
+    heartbeatBuffer.trackJob(initialSession);
+    heartbeatBuffer.touchWorker(worker.id, nowMs, true);
+    scheduleLeaseWatch(chosen.id, nextEpoch, computeEffectiveJobDeadlineMs(initialSession));
+    ensureHeartbeatFlusherRunning();
+
     return {
       workerStatus: "online",
       job: {
@@ -1214,7 +1466,7 @@ export async function claimNextJudgeJob(
 }
 
 // ---------------------------------------------------------------------------
-// Progress-Coupled Heartbeat
+// Progress-Coupled Coalesced Heartbeat (RAM-first + Batched Postgres Flush)
 // ---------------------------------------------------------------------------
 
 export async function heartbeatJudgeJob(
@@ -1230,122 +1482,147 @@ export async function heartbeatJudgeJob(
   const nowMs = Date.now();
   const now = new Date(nowMs);
 
-  // Single joined query for job + worker + submission userId (for solo contestant SSE ticks).
-  const [row] = await db
-    .select({
-      id: judgeJobs.id,
-      kind: judgeJobs.kind,
-      contestId: judgeJobs.contestId,
-      submissionId: judgeJobs.submissionId,
-      teamId: judgeJobs.teamId,
-      problemId: judgeJobs.problemId,
-      status: judgeJobs.status,
-      attemptEpoch: judgeJobs.attemptEpoch,
-      claimedByWorkerId: judgeJobs.claimedByWorkerId,
-      stage: judgeJobs.stage,
-      stageStartedAt: judgeJobs.stageStartedAt,
-      progressIndex: judgeJobs.progressIndex,
-      leaseExpiresAt: judgeJobs.leaseExpiresAt,
-      hardDeadlineAt: judgeJobs.hardDeadlineAt,
-      failureCount: judgeJobs.failureCount,
-      timeLimitMs: sql<number | null>`(${judgeJobs.payloadJson}->>'timeLimitMs')::int`,
-      workerCpuScale: judgeWorkers.cpuScaleMilli,
-      workerStatus: judgeWorkers.status,
-      submissionUserId: icpcSubmissions.userId,
-    })
-    .from(judgeJobs)
-    .leftJoin(judgeWorkers, eq(judgeJobs.claimedByWorkerId, judgeWorkers.id))
-    .leftJoin(icpcSubmissions, eq(judgeJobs.submissionId, icpcSubmissions.id))
-    .where(eq(judgeJobs.id, input.jobId))
-    .limit(1);
-
-  if (
-    !row ||
-    row.status !== "running" ||
-    row.claimedByWorkerId !== principal.nodeId ||
-    row.attemptEpoch !== input.attemptEpoch
-  ) {
-    return { ok: false, stale: true, reason: "Job lease expired or was reassigned to another worker." };
-  }
-
-  if (principal.scopedContestId && row.contestId !== principal.scopedContestId) {
-    return { ok: false, stale: true, reason: "Worker is not authorized for this contest." };
-  }
-
-  if (row.workerStatus === "quarantined" || row.workerStatus === "revoked") {
-    return { ok: false, stale: true, reason: "Worker has been quarantined or revoked." };
-  }
-
-  const progressed = input.stage !== row.stage || input.progressIndex > row.progressIndex;
-  const timeLimitMs = typeof row.timeLimitMs === "number" && row.timeLimitMs > 0 ? row.timeLimitMs : 2_000;
-
-  // Enforce non-extendable stage & hard deadline caps even while heartbeating!
-  const stuckReason = detectStuckRunningJob({
+  let bufRes = heartbeatBuffer.applyHeartbeat({
+    jobId: input.jobId,
+    workerId: principal.nodeId,
+    scopedContestId: principal.scopedContestId,
+    attemptEpoch: input.attemptEpoch,
+    stage: input.stage,
+    progressIndex: input.progressIndex,
+    totalCases: input.totalCases,
     nowMs,
-    leaseExpiresAtMs: row.leaseExpiresAt ? row.leaseExpiresAt.getTime() : null,
-    hardDeadlineAtMs: row.hardDeadlineAt ? row.hardDeadlineAt.getTime() : null,
-    stage: progressed ? input.stage : ((row.stage as JudgeJobStage) || "running"),
-    stageStartedAtMs: progressed ? nowMs : (row.stageStartedAt ? row.stageStartedAt.getTime() : null),
-    timeLimitMs,
-    cpuScaleMilli: row.workerCpuScale ?? 1000,
   });
 
-  if (stuckReason) {
-    await revokeAndHandleStuckJob(row, stuckReason, now);
-    return { ok: false, stale: true, reason: `Job exceeded ${stuckReason} ceiling and was revoked.` };
-  }
+  // Cold-start / multi-node failover cache miss: hydrate once from Postgres into RAM buffer.
+  if (bufRes.kind === "miss") {
+    const [row] = await db
+      .select({
+        id: judgeJobs.id,
+        kind: judgeJobs.kind,
+        contestId: judgeJobs.contestId,
+        submissionId: judgeJobs.submissionId,
+        teamId: judgeJobs.teamId,
+        problemId: judgeJobs.problemId,
+        status: judgeJobs.status,
+        attemptEpoch: judgeJobs.attemptEpoch,
+        claimedByWorkerId: judgeJobs.claimedByWorkerId,
+        stage: judgeJobs.stage,
+        stageStartedAt: judgeJobs.stageStartedAt,
+        progressIndex: judgeJobs.progressIndex,
+        totalCases: judgeJobs.totalCases,
+        leaseExpiresAt: judgeJobs.leaseExpiresAt,
+        hardDeadlineAt: judgeJobs.hardDeadlineAt,
+        failureCount: judgeJobs.failureCount,
+        timeLimitMs: sql<number | null>`(${judgeJobs.payloadJson}->>'timeLimitMs')::int`,
+        workerCpuScale: judgeWorkers.cpuScaleMilli,
+        workerStatus: judgeWorkers.status,
+        submissionUserId: icpcSubmissions.userId,
+      })
+      .from(judgeJobs)
+      .leftJoin(judgeWorkers, eq(judgeJobs.claimedByWorkerId, judgeWorkers.id))
+      .leftJoin(icpcSubmissions, eq(judgeJobs.submissionId, icpcSubmissions.id))
+      .where(eq(judgeJobs.id, input.jobId))
+      .limit(1);
 
-  const nextLease = new Date(nowMs + WORKER_LEASE_TTL_MS);
-  const updated = await db
-    .update(judgeJobs)
-    .set({
-      stage: input.stage,
-      progressIndex: Math.max(row.progressIndex, input.progressIndex),
-      ...(typeof input.totalCases === "number" && input.totalCases >= 0
-        ? { totalCases: input.totalCases }
-        : {}),
-      ...(progressed ? { stageStartedAt: now } : {}),
-      leaseExpiresAt: nextLease,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(judgeJobs.id, row.id),
-        eq(judgeJobs.status, "running"),
-        eq(judgeJobs.attemptEpoch, input.attemptEpoch),
-        eq(judgeJobs.claimedByWorkerId, principal.nodeId),
-      ),
-    )
-    .returning({ id: judgeJobs.id });
+    if (
+      !row ||
+      row.status !== "running" ||
+      row.claimedByWorkerId !== principal.nodeId ||
+      row.attemptEpoch !== input.attemptEpoch
+    ) {
+      return { ok: false, stale: true, reason: "Job lease expired or was reassigned to another worker." };
+    }
+    if (principal.scopedContestId && row.contestId !== principal.scopedContestId) {
+      return { ok: false, stale: true, reason: "Worker is not authorized for this contest." };
+    }
+    if (row.workerStatus === "quarantined" || row.workerStatus === "revoked") {
+      heartbeatBuffer.setWorkerBlocked(principal.nodeId, true);
+      return { ok: false, stale: true, reason: "Worker has been quarantined or revoked." };
+    }
 
-  if (updated.length === 0) {
-    return { ok: false, stale: true, reason: "Job state changed concurrently." };
-  }
-
-  scheduleLeaseWatch(row.id, input.attemptEpoch);
-
-  if (shouldTouchWorkerLastSeen(principal.nodeId, nowMs)) {
-    await db
-      .update(judgeWorkers)
-      .set({ lastSeenAt: now })
-      .where(eq(judgeWorkers.id, principal.nodeId));
-  }
-
-  if (row.kind === "submission" && row.contestId && row.submissionId) {
-    publishIcpcContestantEvent({
-      type: "submission_progress",
+    const timeLimitMs = typeof row.timeLimitMs === "number" && row.timeLimitMs > 0 ? row.timeLimitMs : 2_000;
+    heartbeatBuffer.trackJob({
+      jobId: row.id,
+      kind: row.kind,
       contestId: row.contestId,
-      teamId: row.teamId,
-      userId: row.submissionUserId,
       submissionId: row.submissionId,
-      problemId: row.problemId ?? undefined,
+      teamId: row.teamId,
+      problemId: row.problemId,
+      submissionUserId: row.submissionUserId ?? null,
+      attemptEpoch: row.attemptEpoch,
+      workerId: principal.nodeId,
+      scopedContestId: principal.scopedContestId,
+      stage: (row.stage as JudgeJobStage) || "running",
+      stageStartedAtMs: row.stageStartedAt ? row.stageStartedAt.getTime() : nowMs,
+      progressIndex: row.progressIndex,
+      totalCases: row.totalCases ?? null,
+      timeLimitMs,
+      workerCpuScale: row.workerCpuScale ?? 1000,
+      hardDeadlineAtMs: row.hardDeadlineAt ? row.hardDeadlineAt.getTime() : nowMs + 180_000,
+      leaseExpiresAtMs: row.leaseExpiresAt ? row.leaseExpiresAt.getTime() : nowMs + WORKER_LEASE_TTL_MS,
+      failureCount: row.failureCount,
+      dirty: false,
+      lastFlushedAtMs: 0,
+    });
+
+    bufRes = heartbeatBuffer.applyHeartbeat({
+      jobId: input.jobId,
+      workerId: principal.nodeId,
+      scopedContestId: principal.scopedContestId,
+      attemptEpoch: input.attemptEpoch,
       stage: input.stage,
-      progressIndex: Math.max(row.progressIndex, input.progressIndex),
+      progressIndex: input.progressIndex,
       totalCases: input.totalCases,
+      nowMs,
     });
   }
 
-  return { ok: true, leaseExpiresAtIso: nextLease.toISOString() };
+  if (bufRes.kind === "stale" || bufRes.kind === "miss") {
+    return {
+      ok: false,
+      stale: true,
+      reason: bufRes.kind === "stale" ? bufRes.reason : "Job lease expired or was reassigned to another worker.",
+    };
+  }
+
+  if (bufRes.kind === "stuck") {
+    const s = bufRes.session;
+    cancelLeaseWatch(s.jobId);
+    await revokeAndHandleStuckJob(
+      {
+        id: s.jobId,
+        kind: s.kind,
+        contestId: s.contestId,
+        submissionId: s.submissionId,
+        attemptEpoch: s.attemptEpoch,
+        claimedByWorkerId: s.workerId,
+        failureCount: s.failureCount,
+      },
+      bufRes.reason,
+      now,
+    );
+    return { ok: false, stale: true, reason: `Job exceeded ${bufRes.reason} ceiling and was revoked.` };
+  }
+
+  const { session, effectiveDeadlineMs } = bufRes;
+  scheduleLeaseWatch(session.jobId, session.attemptEpoch, effectiveDeadlineMs);
+  ensureHeartbeatFlusherRunning();
+
+  if (session.kind === "submission" && session.contestId && session.submissionId) {
+    publishIcpcContestantEvent({
+      type: "submission_progress",
+      contestId: session.contestId,
+      teamId: session.teamId,
+      userId: session.submissionUserId,
+      submissionId: session.submissionId,
+      problemId: session.problemId ?? undefined,
+      stage: session.stage,
+      progressIndex: session.progressIndex,
+      totalCases: session.totalCases ?? input.totalCases,
+    });
+  }
+
+  return { ok: true, leaseExpiresAtIso: new Date(session.leaseExpiresAtMs).toISOString() };
 }
 
 // ---------------------------------------------------------------------------
@@ -1478,7 +1755,9 @@ export async function completeJudgeJob(
     });
 
     if (!committed) return { ok: false, stale: true, error: "Stale epoch on IDE job commit." };
-    leaseWheel.cancel(job.id);
+    cancelLeaseWatch(job.id, input.attemptEpoch);
+    heartbeatBuffer.untrackJob(job.id, input.attemptEpoch);
+    heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
     const waiter = ideWaiters.get(job.id);
     if (waiter) {
       ideWaiters.delete(job.id);
@@ -1576,7 +1855,9 @@ export async function completeJudgeJob(
     });
 
     if (!committed) return { ok: false, stale: true, error: "Stale epoch on preview job commit." };
-    leaseWheel.cancel(job.id);
+    cancelLeaseWatch(job.id, input.attemptEpoch);
+    heartbeatBuffer.untrackJob(job.id, input.attemptEpoch);
+    heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
     return { ok: true, status: "committed" };
   }
 
@@ -1830,7 +2111,9 @@ export async function completeJudgeJob(
     return { ok: false, stale: true, error: "Stale attempt_epoch or submission not found." };
   }
 
-  leaseWheel.cancel(job.id);
+  cancelLeaseWatch(job.id, input.attemptEpoch);
+  heartbeatBuffer.untrackJob(job.id, input.attemptEpoch);
+  heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
 
   if (txResult.escalated) {
     notifyWorkersOfNewJob();
@@ -1847,8 +2130,33 @@ export async function completeJudgeJob(
     return { ok: true, status: "requeued_reference" };
   }
 
-  bumpIcpcCacheGen();
+  const prevGen = getIcpcCacheGen();
+  const nextGen = bumpIcpcCacheGen();
   if (txResult.balloonChanged) invalidateBalloonQueueCache(job.contestId);
+  if (txResult.subRow.teamId && job.problemId) {
+    const { publicPatch } = applyVerdictToWarmScoreboards(
+      job.contestId,
+      {
+        id: txResult.subRow.id,
+        teamId: txResult.subRow.teamId,
+        problemId: job.problemId,
+        submittedAtMs: txResult.subRow.submittedAt.getTime(),
+        verdict: txResult.effectiveVerdict,
+      },
+      { prevGen, nextGen },
+    );
+    if (publicPatch && publicPatch.changedRows.length > 0) {
+      publishIcpcContestantEvent({
+        type: "scoreboard_delta",
+        contestId: job.contestId,
+        scoreboardPatch: {
+          seq: publicPatch.seq,
+          changedTeamIds: publicPatch.changedRows.map((r) => r.teamId),
+          rankChanges: publicPatch.rankChanges,
+        },
+      });
+    }
+  }
   publishIcpcJudgeEvent({
     type: "verdict",
     contestId: job.contestId,

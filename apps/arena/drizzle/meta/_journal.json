@@ -659,6 +659,13 @@
       "when": 1799260800000,
       "tag": "0093_pxl_native_judge_core",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1799347200000,
+      "tag": "0094_icpc_autovacuum_tuning",
+      "breakpoints": true
     }
   ]
 }

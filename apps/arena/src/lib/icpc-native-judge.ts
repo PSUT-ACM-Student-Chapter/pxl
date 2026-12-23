@@ -23,6 +23,7 @@ import { formatHlc, hlcTick, newUlid, parseHlc, type HlcTimestamp } from "./icpc
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
 import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
+import { applyVerdictToWarmScoreboards } from "./icpc-scoreboard-delta";
 import {
   type ContestSnapshotRoot,
   ingestCdpZipToCas,
@@ -40,7 +41,7 @@ import {
   type ManualScoreboardSubmission,
   type ManualScoreboardTeam,
 } from "./icpc-rules";
-import { bumpIcpcCacheGen } from "./icpc-runtime-cache";
+import { bumpIcpcCacheGen, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
 import { notifyWorkersOfNewJob } from "./icpc-worker-wakeups";
 
@@ -884,8 +885,33 @@ export async function submitNativeSolution(params: {
 
   if (!created.deduplicated) {
     if (!isPureManual && !created.usedMemo) notifyWorkersOfNewJob();
-    bumpIcpcCacheGen();
+    const prevGen = getIcpcCacheGen();
+    const nextGen = bumpIcpcCacheGen();
     if (created.balloonChanged) invalidateBalloonQueueCache(params.contestId);
+    if (params.teamId) {
+      const { publicPatch } = applyVerdictToWarmScoreboards(
+        params.contestId,
+        {
+          id: created.row.id,
+          teamId: params.teamId,
+          problemId: params.problemId,
+          submittedAtMs: created.row.submittedAt.getTime(),
+          verdict: created.row.effectiveVerdict,
+        },
+        { prevGen, nextGen },
+      );
+      if (publicPatch && publicPatch.changedRows.length > 0) {
+        publishIcpcContestantEvent({
+          type: "scoreboard_delta",
+          contestId: params.contestId,
+          scoreboardPatch: {
+            seq: publicPatch.seq,
+            changedTeamIds: publicPatch.changedRows.map((r) => r.teamId),
+            rankChanges: publicPatch.rankChanges,
+          },
+        });
+      }
+    }
     publishIcpcJudgeEvent({
       type: created.usedMemo ? "verdict" : "submission",
       contestId: params.contestId,

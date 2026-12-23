@@ -47,3 +47,17 @@ Use [docker-compose.judge.yml](./docker-compose.judge.yml) or create a second Co
 1. **SSE zero-buffering:** Disable response buffering for `/api/icpc/*/stream` and `/api/icpc/*/judge/stream` (`X-Accel-Buffering: no`, `Cache-Control: no-transform`).
 2. **Campus NAT rate-limit split:** Rate-limit public `/login` and `/api/icpc/*/submit`, **but exempt** authenticated `/api/judge-workers/*`, `/api/cas/*`, and `/api/cluster/*` (and whitelist PSUT's campus IP or run a local LAN node via `infra/lan/start-lan.sh` on contest day).
 3. **Host-only sessions:** Never set a wildcard cookie `Domain=.psutacm.com`. `arena_session` remains strictly host-only on each origin; staff authenticate across origins via `/api/sso/judge` → `/api/sso/judge/callback` (atomic one-time nonce in Postgres `kv`).
+
+---
+
+## Postgres 16 Contest-Day Tuning Presets
+Migration `0094_icpc_autovacuum_tuning.sql` automatically sets `autovacuum_vacuum_scale_factor = 0.05` (with page-headroom `fillfactor` `85` / `80`) on `judge_jobs`, `icpc_submissions`, and `judge_workers` to prevent MVCC dead-tuple bloat during 200–300 team bursts and large rejudges.
+
+Match your `docker-compose.judge.yml` Postgres & app env vars to host RAM:
+
+| Host RAM | `shared_buffers` | `effective_cache_size` | `work_mem` | `max_connections` | `DATABASE_POOL_MAX` |
+| --- | --- | --- | --- | --- | --- |
+| 2 GB VPS | `256MB` | `768MB` | `4MB` | `60` | `12` |
+| 4 GB VPS *(default)* | `384MB` | `1GB` | `8MB` | `100` | `20` |
+| 8+ GB Campus Server | `1GB` | `3GB` | `16MB` | `150` | `30` |
+
