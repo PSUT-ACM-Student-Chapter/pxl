@@ -19,6 +19,7 @@
 @theme {
   --color-acm: #0085ca;
   --color-acm-dark: #005f91;
+  --color-acm-hover: #005f91;
   --color-navy: #0b1f4b;
   --color-ink: #13162b;
   --color-sky: #cfe8f7;
@@ -35,10 +36,12 @@
   --color-page: #cfe8f7; /* behind everything */
   --color-panel: #f5f0e3; /* window bodies */
   --color-surface: #ffffff; /* cards and fields inside them */
+  --color-subtle: #ebe5d5; /* Level 3 inset strips, filter bars, soft callouts */
   --color-title: #0b1f4b; /* headings */
   --color-console: #13162b; /* always-dark strips (footer, terminals) */
   --color-shadow: #13162b; /* the hard pixel shadow */
   --color-line: #13162b; /* borders: ink in light mode, a softer line in dark */
+  --color-line-soft: rgb(19 22 43 / 0.16); /* Level 2 flat card & divider borders */
   --color-control: #13162b; /* borders of things you use (fields, chips, buttons): always 3:1 or more */
   --color-glow: #cfe8f7; /* light text on navy and terminal panels (never darkens) */
 
@@ -65,179 +68,184 @@ body {
   color: var(--color-ink);
 }
 
-/* Retro-OS window, kept light: a title row instead of a filled title bar. */
-.window {
-  background: var(--color-panel);
-  border: 2px solid var(--color-line);
-  box-shadow: 2px 2px 0 0 var(--color-shadow);
-}
-.window-bar {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--color-title);
-  border-bottom: 2px solid color-mix(in srgb, var(--color-ink) 20%, transparent);
-  padding: 0.55rem 0.8rem;
-  font-family: var(--font-pixel);
-  font-size: 0.7rem;
-  letter-spacing: 0.06em;
-}
-.window-bar .dots {
-  display: none;
-}
+@layer components {
+  /* Level 1 Calm Retro window: top-level section frame. */
+  .window {
+    background: var(--color-panel);
+    border: 2px solid var(--color-line);
+    border-radius: 2px;
+    box-shadow: 2px 2px 0 0 var(--color-shadow);
+  }
+  .window-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--color-title);
+    border-bottom: 2px solid var(--color-line-soft);
+    padding: 0.55rem 0.85rem;
+    font-family: var(--font-pixel);
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+  }
+  .window-bar .dots {
+    display: none;
+  }
 
-/* Lined notebook paper (committee-applications post). */
-.paper-lines {
-  background-image: repeating-linear-gradient(
-    to bottom,
-    transparent 0 27px,
-    color-mix(in srgb, var(--color-acm) 25%, transparent) 27px 28px
-  );
-}
+  /* Lined notebook paper (committee-applications post). */
+  .paper-lines {
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0 27px,
+      color-mix(in srgb, var(--color-acm) 25%, transparent) 27px 28px
+    );
+  }
 
-/* CRT screen with scanlines. */
-.crt {
-  background: var(--color-crt);
-  color: var(--color-phosphor);
-  font-family: var(--font-term);
-  text-shadow: 0 0 6px color-mix(in srgb, var(--color-phosphor) 60%, transparent);
-  position: relative;
-  border: 3px solid var(--color-line);
-}
-.crt::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.25) 0 1px, transparent 1px 3px);
-}
+  /* CRT screen with scanlines. */
+  .crt {
+    background: var(--color-crt);
+    color: var(--color-phosphor);
+    font-family: var(--font-term);
+    text-shadow: 0 0 6px color-mix(in srgb, var(--color-phosphor) 60%, transparent);
+    position: relative;
+    border: 3px solid var(--color-line);
+  }
+  .crt::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.25) 0 1px, transparent 1px 3px);
+  }
 
-/* Red/blue checker strip (Game Night post). */
-.checker {
-  height: 14px;
-  background-image: conic-gradient(var(--color-acm) 25%, var(--color-paper) 0 50%, var(--color-acm) 0 75%, var(--color-paper) 0);
-  background-size: 14px 14px;
-  border-block: 3px solid var(--color-line);
-}
+  /* Red/blue checker strip (Game Night post). */
+  .checker {
+    height: 14px;
+    background-image: conic-gradient(var(--color-acm) 25%, var(--color-paper) 0 50%, var(--color-acm) 0 75%, var(--color-paper) 0);
+    background-size: 14px 14px;
+    border-block: 3px solid var(--color-line);
+  }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  font-family: var(--font-pixel);
-  font-size: 0.7rem;
-  padding: 0.8rem 1.1rem;
-  border: 3px solid var(--color-control);
-  box-shadow: var(--shadow-pixel);
-  background: var(--color-acm);
-  color: white;
-  cursor: pointer;
-  transition: transform 60ms, box-shadow 60ms;
-}
-.btn:hover {
-  background: var(--color-acm-dark);
-}
-.btn:active {
-  transform: translate(4px, 4px);
-  box-shadow: none;
-}
-.btn:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-.btn-ghost {
-  background: var(--color-panel);
-  color: var(--color-ink);
-}
-.btn-ghost:hover {
-  background: color-mix(in srgb, var(--color-beige) 60%, var(--color-panel));
-}
-.btn-danger {
-  background: var(--color-signal);
-}
-.btn:focus-visible,
-.chip:focus-visible {
-  outline: 3px solid var(--color-amber);
-  outline-offset: 2px;
-}
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    font-family: var(--font-pixel);
+    font-size: 0.7rem;
+    padding: 0.75rem 1.05rem;
+    border: 2px solid var(--color-control);
+    border-radius: 2px;
+    box-shadow: var(--shadow-pixel-sm);
+    background: var(--color-acm);
+    color: white;
+    cursor: pointer;
+    transition: transform 60ms, box-shadow 60ms, background-color 120ms;
+  }
+  .btn:hover {
+    background: var(--color-acm-hover);
+  }
+  .btn:active {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+  .btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+  .btn-ghost {
+    background: var(--color-panel);
+    color: var(--color-ink);
+  }
+  .btn-ghost:hover {
+    background: color-mix(in srgb, var(--color-beige) 60%, var(--color-panel));
+  }
+  .btn-danger {
+    background: var(--color-signal);
+  }
+  .btn:focus-visible,
+  .chip:focus-visible {
+    outline: 3px solid var(--color-amber);
+    outline-offset: 2px;
+  }
 
-/* Small secondary action ("open", "replay", "cancel", "view as table"…):
-   a pixel chip instead of an underlined word, so it reads as pressable.
-   Same family as .btn, just smaller. Works on <a>, <button> and <summary>. */
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  min-height: 2rem;
-  padding: 0.3rem 0.6rem;
-  /* The mono font, not the pixel one: chips are small and must stay readable. */
-  font-family: var(--font-plex-mono), ui-monospace, monospace;
-  font-size: 0.8rem;
-  font-weight: 600;
-  line-height: 1.4;
-  letter-spacing: 0.02em;
-  color: var(--color-ink);
-  background: var(--color-panel);
-  border: 2px solid var(--color-control);
-  box-shadow: var(--shadow-pixel-sm);
-  cursor: pointer;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: transform 60ms, box-shadow 60ms;
-}
-.chip:hover {
-  background: color-mix(in srgb, var(--color-beige) 60%, var(--color-panel));
-}
-.chip:active {
-  transform: translate(2px, 2px);
-  box-shadow: none;
-}
-.chip:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-summary.chip {
-  list-style: none;
-}
-summary.chip::-webkit-details-marker {
-  display: none;
-}
-.chip-danger {
-  color: var(--color-signal);
-}
-/* On the dark (navy / CRT) panels. */
-.chip-dark {
-  color: var(--color-phosphor);
-  background: transparent;
-  border-color: var(--color-phosphor);
-  box-shadow: none;
-}
-.chip-dark:hover {
-  background: color-mix(in srgb, var(--color-phosphor) 18%, transparent);
-}
+  /* Small secondary action ("open", "replay", "cancel", "view as table"…):
+     layered in @layer components so Tailwind utilities compose cleanly. */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 2rem;
+    padding: 0.3rem 0.6rem;
+    /* The mono font, not the pixel one: chips are small and must stay readable. */
+    font-family: var(--font-plex-mono), ui-monospace, monospace;
+    font-size: 0.8rem;
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: 0.02em;
+    color: var(--color-ink);
+    background: var(--color-panel);
+    border: 2px solid var(--color-control);
+    border-radius: 2px;
+    box-shadow: var(--shadow-pixel-sm);
+    cursor: pointer;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: transform 60ms, box-shadow 60ms, background-color 120ms;
+  }
+  .chip:hover {
+    background: color-mix(in srgb, var(--color-beige) 60%, var(--color-panel));
+  }
+  .chip:active {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+  .chip:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  summary.chip {
+    list-style: none;
+  }
+  summary.chip::-webkit-details-marker {
+    display: none;
+  }
+  .chip-danger {
+    color: var(--color-signal);
+  }
+  /* On the dark (navy / CRT) panels. */
+  .chip-dark {
+    color: var(--color-phosphor);
+    background: transparent;
+    border-color: var(--color-phosphor);
+    box-shadow: none;
+  }
+  .chip-dark:hover {
+    background: color-mix(in srgb, var(--color-phosphor) 18%, transparent);
+  }
 
-.field {
-  width: 100%;
-  color: var(--color-ink);
-  background: var(--color-surface);
-  border: 3px solid var(--color-control);
-  padding: 0.6rem 0.75rem;
-  font-family: var(--font-sans);
-  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.08);
-}
-.field:focus {
-  outline: 3px solid var(--color-amber);
-  outline-offset: 2px;
-}
+  .field {
+    width: 100%;
+    color: var(--color-ink);
+    background: var(--color-surface);
+    border: 2px solid var(--color-control);
+    border-radius: 2px;
+    padding: 0.55rem 0.75rem;
+    font-family: var(--font-sans);
+    box-shadow: inset 1px 1px 0 rgba(0, 0, 0, 0.06);
+  }
+  .field:focus {
+    outline: 3px solid var(--color-amber);
+    outline-offset: 2px;
+  }
 
-.label {
-  font-family: var(--font-plex-mono), ui-monospace, monospace;
-  font-size: 0.8rem;
-  font-weight: 600;
-  line-height: 1.6;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  .label {
+    font-family: var(--font-plex-mono), ui-monospace, monospace;
+    font-size: 0.8rem;
+    font-weight: 600;
+    line-height: 1.6;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
 }
 
 .blink {
@@ -554,17 +562,20 @@ summary.chip::-webkit-details-marker {
  */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  /* Layers: page (deepest) → panel (windows) → surface (cards, fields). */
+  /* Layers: page (deepest) → panel (windows) → surface (cards, fields) → subtle (inset strips). */
   --color-page: #090c17;
   --color-panel: #10142a;
   --color-surface: #171c35;
+  --color-subtle: #1d2342;
   --color-ink: #e7e9f3;
   --color-line: #343c5e;
+  --color-line-soft: rgb(169 220 255 / 0.16);
   --color-control: #6e78a6;
   --color-title: #a9dcff;
   --color-sky: #1a3152;
   --color-navy: #0c1532;
   --color-acm-dark: #74c4f4;
+  --color-acm-hover: #006da6;
   --color-grape: #9a8ae6;
   --color-amber: #e8ab35;
   --color-phosphor: #3ccb5c;
@@ -642,17 +653,20 @@ summary.chip::-webkit-details-marker {
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     color-scheme: dark;
-    /* Layers: page (deepest) → panel (windows) → surface (cards, fields). */
+    /* Layers: page (deepest) → panel (windows) → surface (cards, fields) → subtle (inset strips). */
     --color-page: #090c17;
     --color-panel: #10142a;
     --color-surface: #171c35;
+    --color-subtle: #1d2342;
     --color-ink: #e7e9f3;
     --color-line: #343c5e;
+    --color-line-soft: rgb(169 220 255 / 0.16);
     --color-control: #6e78a6;
     --color-title: #a9dcff;
     --color-sky: #1a3152;
     --color-navy: #0c1532;
     --color-acm-dark: #74c4f4;
+    --color-acm-hover: #006da6;
     --color-grape: #9a8ae6;
     --color-amber: #e8ab35;
     --color-phosphor: #3ccb5c;
