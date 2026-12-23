@@ -8,9 +8,10 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 
 | Component | What | Client component? |
 | --- | --- | --- |
+| `ui/` | Calm Retro `@pxl/ui` foundation (`Button`, `ButtonLink`, `Badge`, `ActionMenu`, `PageHeader`, `Card`, `Inset`, `Dialog`, `LinkTabs`, `ClientTabs`, `Field`, `FilterBar`) — see `ui/README.md` | mixed (`ActionMenu`, `Dialog`, `ClientTabs` only) |
 | `nav/` | The top bar and its pieces: `Dropdown` (the five sections and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (light/dark/device), `MobileTabs` (bottom tab bar on phones), `MoreSheet`, `LoadingBar`, and `prefs.ts` (`pxl-theme`, `pxl-season` cookies). What's in them comes from `lib/nav.ts` | yes |
 | `SideMenu.tsx`, `sections.ts` | A page's sections as a vertical menu beside the content (`WithSideMenu`); a two-column grid on phones. `sections.ts` holds tab lists (GIT GUD, contests, Mini Div, scoreboards, profile, coaching `PAIR_MENU` / `COACHING_TABS`, training `MANAGE_TABS`, admin), shared with search in `lib/nav.ts` | no |
-| `Tabs.tsx` | Shared tab strip component | no |
+| `Tabs.tsx` | Shared URL-driven tab strip (delegates to `ui/Tabs.tsx`) | no |
 | `Empty.tsx` | An empty state: PXL says what's missing and offers the next step as a button | no |
 | `Meter.tsx` | A labelled progress bar (levels, rank progress) | no |
 | `PxlTour.tsx` | PXL's modular role-aware tours, Tour Picker modal, `/help` `TourHub`, footer `TourFooterButton`, one-time contextual nudges, and global mute switch (definitions in `lib/tours.ts`) | yes |

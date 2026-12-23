@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
+import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
 
 export function ConfirmModal({
   open,
-  title = "CONFIRM ACTION",
+  title = "Confirm action",
   message,
-  confirmLabel = "CONFIRM",
-  cancelLabel = "CANCEL",
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
   secondaryLabel,
   onSecondary,
   danger = true,
@@ -26,76 +28,38 @@ export function ConfirmModal({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-
-  useEffect(() => {
-    const dialog = ref.current;
-    if (open && dialog && !dialog.open) dialog.showModal();
-  }, [open]);
-
-  if (!open) return null;
-
   return (
-    <dialog
-      ref={ref}
-      aria-label={title}
-      onCancel={(e) => {
-        e.preventDefault();
-        onCancel();
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onCancel();
-      }}
-      className="m-auto w-[calc(100%-2rem)] max-w-md bg-transparent p-0 backdrop:bg-ink/60"
+    <Dialog
+      open={open}
+      onClose={onCancel}
+      title={title}
+      icon={danger ? "⚠" : "?"}
+      size="sm"
+      footer={
+        <>
+          <Button variant="ghost" size="sm" onClick={onCancel}>
+            {cancelLabel}
+          </Button>
+          {secondaryLabel && onSecondary && (
+            <Button variant="secondary" size="sm" onClick={onSecondary}>
+              {secondaryLabel}
+            </Button>
+          )}
+          <Button variant={danger ? "danger" : "primary"} size="sm" onClick={onConfirm}>
+            {confirmLabel}
+          </Button>
+        </>
+      }
     >
-      <div className="window">
-        <div className="window-bar justify-between">
-          <span className="flex items-center gap-2">
-            <span aria-hidden>{danger ? "⚠" : "?"}</span>
-            <span>{title}</span>
-          </span>
-          <button
-            type="button"
-            onClick={onCancel}
-            aria-label="Close"
-            className="border border-paper/40 px-1.5 py-0.5 font-pixel text-[8px] text-paper hover:bg-signal hover:text-white"
-          >
-            ✕
-          </button>
-        </div>
-        <div className="space-y-4 bg-surface p-5 text-left">
-          <p className="whitespace-pre-line text-sm leading-relaxed text-ink">{message}</p>
-          <div className="flex flex-wrap justify-end gap-2 border-t-2 border-ink/10 pt-3">
-            <button type="button" onClick={onCancel} className="btn btn-ghost !px-3 !py-1.5 !text-[9px]">
-              {cancelLabel}
-            </button>
-            {secondaryLabel && onSecondary && (
-              <button type="button" onClick={onSecondary} className="btn btn-ghost !px-3 !py-1.5 !text-[9px]">
-                {secondaryLabel}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onConfirm}
-              className={
-                danger
-                  ? "border-2 border-line bg-signal px-3.5 py-1.5 font-pixel text-[9px] text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90"
-                  : "btn !px-3.5 !py-1.5 !text-[9px]"
-              }
-            >
-              {confirmLabel}
-            </button>
-          </div>
-        </div>
-      </div>
-    </dialog>
+      <p className="whitespace-pre-line text-sm leading-relaxed text-ink">{message}</p>
+    </Dialog>
   );
 }
 
 export function ConfirmButton({
   message,
-  title = "CONFIRM ACTION",
-  confirmLabel = "CONFIRM",
+  title,
+  confirmLabel,
   danger = true,
   className = "chip chip-danger",
   buttonTitle,

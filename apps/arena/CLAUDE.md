@@ -45,9 +45,17 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 
 ## Code conventions that bite
 - Match the surrounding code: comment density, naming, plain-English UI text.
+- **Calm Retro UI kit (`src/components/ui/`, see `src/components/ui/README.md`)**:
+  - Prefer server-safe primitives from `@/components/ui` (`Button`, `ButtonLink`, `Badge`, `PageHeader`, `Card`, `Inset`, `LinkTabs`, `Field`, `FilterBar`) and leaf client imports (`@/components/ui/ActionMenu`, `@/components/ui/Dialog`, `@/components/ui/ClientTabs`) over ad-hoc `.btn`/`.chip` markup or custom `fixed inset-0` modals.
+  - Follow the 3-level surface hierarchy: Level 1 `Window` (top-level sections only) → Level 2 `Card` (flat nested items, no stacked shadows) → Level 3 `Inset`/`FilterBar` (filter/hint strips).
+  - Max **1 `primary` button** per card/section; put extra utility or destructive actions into `ActionMenu` (`⋯`). Use `<Badge>` (never `.chip`) for non-interactive labels.
+  - Keep semantic tokens in sync across light mode and **both** dark-mode blocks in `src/app/globals.css`. Keep playful PXL touches (mascot, cats, screensaver, holiday looks) intact.
+- **Policy Engine & permissions (`src/lib/policy.ts`, `src/lib/policy-catalog.ts`)**:
+  - Always gate pages, actions, and API routes with `policy.can(...)` / `requireCapability(...)` / `requireAnyCapability(...)` instead of checking `user.isAdmin` directly.
+  - Guard feature reads with `checkFeature(...)` and mutations with `guardFeatureWrite(...)` so disabled/read-only feature policies are respected everywhere.
 - React lint rules: no `Date.now()`/`new Date()` in render (use `serverNow()` from `@/lib/clock` or an effect); set
   state in effects inside a `setTimeout`; don't reassign variables during render.
-- `.chip` is unlayered CSS and beats Tailwind backgrounds: use plain badge classes for colored labels.
+- `.chip` lives in `@layer components` now, but still use `<Badge>` for colored non-interactive labels.
 - Raw `sql` can't take `Date` parameters: pass ISO strings with `::timestamptz`.
 - Times are Amman time (`dayKey`, `ammanMidnight` in `src/lib/scoring.ts`).
 - New or moved pages: update PXL's tour (`src/components/PxlTour.tsx`, `data-tour` anchors) and the README.
