@@ -34,6 +34,7 @@ import {
   type ManualScoreboardTeam,
 } from "./icpc-rules";
 import { bumpIcpcCacheGen } from "./icpc-runtime-cache";
+import { notifyWorkersOfNewJob } from "./icpc-worker-wakeups";
 
 type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db;
 
@@ -602,6 +603,7 @@ export async function submitNativeSolution(params: {
   });
 
   if (!created.deduplicated) {
+    if (!isPureManual) notifyWorkersOfNewJob();
     bumpIcpcCacheGen();
     publishIcpcJudgeEvent({
       type: "submission",
@@ -864,6 +866,7 @@ export async function switchJudgingModeLive(params: {
     return { publishedImmediately, queuedForAuto, preservedManualLocked };
   });
 
+  if (stats.queuedForAuto > 0) notifyWorkersOfNewJob();
   bumpIcpcCacheGen();
   publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   return stats;

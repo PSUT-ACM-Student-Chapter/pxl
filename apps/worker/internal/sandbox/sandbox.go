@@ -1,0 +1,896 @@
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
+)
+
+const (
+	MaxCompileOutputBytes = 20 * 1024
+	DefaultOutputCapBytes = 64 * 1024 * 1024 // 64 MiB default OLE cap
+	CompileTimeout        = 20 * time.Second
+)
+
+// CompiledArtifact holds a cached compiled binary / class dir / pyc ready for execution.
+type CompiledArtifact struct {
+	Language      string
+	CompileKey    string
+	Dir           string
+	EntryPath     string // ./main for cpp, Main for java, main.py for python
+	CompileOutput string
+	CompileError  bool
+}
+
+// RunSpec configures a single isolated execution.
+type RunSpec struct {
+	Artifact       *CompiledArtifact
+	StdinPath      string // optional CAS file path (hardlinked / mounted read-only)
+	StdinBytes     []byte // used when StdinPath is empty (e.g. IDE runs)
+	TimeLimitMs    int
+	MemoryLimitMb  int
+	OutputCapBytes int64
+	CPUScaleMilli  int
+}
+
+// RunResult is the outcome of a single isolated testcase run.
+type RunResult struct {
+	Verdict   string // OK | TLE | MLE | RTE | OLE
+	CPUMs     int
+	WallMs    int
+	MemoryKb  int
+	ExitCode  int
+	Stdout    string
+	Stderr    string
+	Truncated bool
+}
+
+// Engine abstracts Linux ioi/isolate and non-root process_dev execution.
+type Engine struct {
+	casStore      *cas.Store
+	mode          string // "linux_isolate" or "process_dev"
+	isolatePath   string
+	toolchainHash string
+	pchIncludeDir string // optional precompiled bits/stdc++.h.gch directory
+	javaCDSPath   string // optional pre-baked JVM Class Data Sharing archive
+
+	freeBox chan int
+
+	// Per-compileKey singleflight lock map so concurrent slots never race compiling the same key.
+	compileMu    sync.Mutex
+	compileLocks map[string]*sync.Mutex
+}
+
+// NewEngine detects ioi/isolate (when mode == "auto" or "isolate") and prepares a pre-warmed box pool.
+func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, error) {
+	if slots < 1 {
+		slots = 1
+	}
+	isolatePath, _ := exec.LookPath("isolate")
+	mode := "process_dev"
+	switch strings.ToLower(strings.TrimSpace(requestedMode)) {
+	case "isolate", "linux_isolate":
+		if isolatePath == "" {
+			return nil, errors.New("isolate binary not found in PATH (install ioi/isolate or use --isolation=process for IDE/dev)")
+		}
+		mode = "linux_isolate"
+	case "auto", "":
+		if isolatePath != "" {
+			mode = "linux_isolate"
+		}
+	case "process", "process_dev":
+		mode = "process_dev"
+	default:
+		return nil, fmt.Errorf("unknown isolation mode %q", requestedMode)
+	}
+
+	pchDir := os.Getenv("PXL_CPP_PCH_DIR")
+	if pchDir == "" {
+		if _, err := os.Stat("/opt/pxl-pch/bits/stdc++.h.gch"); err == nil {
+			pchDir = "/opt/pxl-pch"
+		}
+	}
+	cdsPath := os.Getenv("PXL_JAVA_CDS_ARCHIVE")
+	if cdsPath == "" {
+		if _, err := os.Stat("/opt/pxl-jvm/pxl.jsa"); err == nil {
+			cdsPath = "/opt/pxl-jvm/pxl.jsa"
+		}
+	}
+
+	boxCount := slots*2 + 2
+	e := &Engine{
+		casStore:      store,
+		mode:          mode,
+		isolatePath:   isolatePath,
+		toolchainHash: computeToolchainHash(),
+		pchIncludeDir: pchDir,
+		javaCDSPath:   cdsPath,
+		freeBox:       make(chan int, boxCount),
+		compileLocks:  make(map[string]*sync.Mutex),
+	}
+	for i := 0; i < boxCount; i++ {
+		boxID := i + 1
+		if mode == "linux_isolate" {
+			// Best-effort cleanup of any stale boxes left behind by an earlier crash.
+			_ = exec.Command(isolatePath, "--cg", fmt.Sprintf("--box-id=%d", boxID), "--cleanup").Run()
+		}
+		e.freeBox <- boxID
+	}
+	return e, nil
+}
+
+func (e *Engine) IsolationMode() string { return e.mode }
+func (e *Engine) ToolchainHash() string { return e.toolchainHash }
+
+func (e *Engine) acquireBox(ctx context.Context) (int, error) {
+	select {
+	case id := <-e.freeBox:
+		return id, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func (e *Engine) lockCompileKey(key string) func() {
+	e.compileMu.Lock()
+	if len(e.compileLocks) > 1024 {
+		e.compileLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := e.compileLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		e.compileLocks[key] = mu
+	}
+	e.compileMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func computeToolchainHash() string {
+	var sb strings.Builder
+	for _, cmd := range [][]string{{"g++", "--version"}, {"javac", "-version"}, {"python3", "--version"}} {
+		out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput()
+		if err == nil {
+			firstLine := strings.SplitN(string(out), "\n", 2)[0]
+			sb.WriteString(strings.TrimSpace(firstLine))
+			sb.WriteByte('\n')
+		}
+	}
+	if sb.Len() == 0 {
+		sb.WriteString("pxl-default-toolchain")
+	}
+	return cas.SHA256Hex([]byte(sb.String()))[:16]
+}
+
+// Compile builds (or hits local CAS compile-cache for) source code in cpp, java, or python.
+// Uses per-key locking, atomic temp-dir staging, and runs compilers inside `isolate` when in
+// `linux_isolate` mode so `#include "/etc/pxl-worker/env"` can never read host secrets or CAS.
+func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*CompiledArtifact, error) {
+	lang := normalizeLanguage(language)
+	srcHash := cas.SHA256Hex([]byte(sourceCode))
+	compileKey := cas.SHA256Hex([]byte(fmt.Sprintf("%s|%s|%s|%s", e.toolchainHash, lang, e.pchIncludeDir, srcHash)))
+	cacheDir, err := e.casStore.CompileCacheDir(compileKey)
+	if err != nil {
+		return nil, err
+	}
+
+	unlock := e.lockCompileKey(compileKey)
+	defer unlock()
+
+	if cached := readCachedArtifact(lang, compileKey, cacheDir); cached != nil {
+		return cached, nil
+	}
+
+	// Stage compilation in a unique private temp directory, then atomically rename into cacheDir.
+	stageDir, err := os.MkdirTemp(e.casStore.TmpDir(), "compile-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stageDir)
+
+	var compileOut string
+	var isCE bool
+	if e.mode == "linux_isolate" {
+		compileOut, isCE, err = e.compileInIsolate(ctx, lang, sourceCode, stageDir)
+	} else {
+		compileOut, isCE, err = e.compileInProcessDev(ctx, lang, sourceCode, stageDir)
+	}
+	if err != nil {
+		// Infrastructure/cancel failure: NEVER poison the compile cache with `.pxl-ce`!
+		return nil, err
+	}
+
+	if isCE {
+		_ = os.WriteFile(filepath.Join(stageDir, ".pxl-ce"), []byte(compileOut), 0o600)
+	} else {
+		_ = os.WriteFile(filepath.Join(stageDir, ".pxl-ok"), []byte(compileOut), 0o600)
+	}
+
+	if renameErr := os.Rename(stageDir, cacheDir); renameErr != nil {
+		if cached := readCachedArtifact(lang, compileKey, cacheDir); cached != nil {
+			return cached, nil
+		}
+		return nil, renameErr
+	}
+
+	return &CompiledArtifact{
+		Language:      lang,
+		CompileKey:    compileKey,
+		Dir:           cacheDir,
+		EntryPath:     entryPathFor(lang, cacheDir),
+		CompileOutput: compileOut,
+		CompileError:  isCE,
+	}, nil
+}
+
+func readCachedArtifact(lang, compileKey, cacheDir string) *CompiledArtifact {
+	okMarker := filepath.Join(cacheDir, ".pxl-ok")
+	if out, err := os.ReadFile(okMarker); err == nil {
+		return &CompiledArtifact{
+			Language:      lang,
+			CompileKey:    compileKey,
+			Dir:           cacheDir,
+			EntryPath:     entryPathFor(lang, cacheDir),
+			CompileOutput: string(out),
+			CompileError:  false,
+		}
+	}
+	errMarker := filepath.Join(cacheDir, ".pxl-ce")
+	if out, err := os.ReadFile(errMarker); err == nil {
+		return &CompiledArtifact{
+			Language:      lang,
+			CompileKey:    compileKey,
+			Dir:           cacheDir,
+			CompileOutput: string(out),
+			CompileError:  true,
+		}
+	}
+	return nil
+}
+
+func (e *Engine) compileInIsolate(ctx context.Context, lang, sourceCode, stageDir string) (string, bool, error) {
+	boxID, err := e.acquireBox(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { e.freeBox <- boxID }()
+
+	boxFlag := fmt.Sprintf("--box-id=%d", boxID)
+	_ = exec.Command(e.isolatePath, "--cg", boxFlag, "--cleanup").Run()
+	initCmd := exec.CommandContext(ctx, e.isolatePath, "--cg", boxFlag, "--init")
+	boxDirBytes, err := initCmd.Output()
+	if err != nil {
+		return "", false, fmt.Errorf("isolate --init (compile) failed: %w", err)
+	}
+	defer func() {
+		_ = exec.Command(e.isolatePath, "--cg", boxFlag, "--cleanup").Run()
+	}()
+
+	workDir := filepath.Join(strings.TrimSpace(string(boxDirBytes)), "box")
+	srcName := sourceFileName(lang)
+	if err := os.WriteFile(filepath.Join(workDir, srcName), []byte(sourceCode), 0o444); err != nil {
+		return "", false, err
+	}
+
+	metaFile, err := os.CreateTemp(e.casStore.TmpDir(), "iso-comp-meta-*")
+	if err != nil {
+		return "", false, err
+	}
+	metaPath := metaFile.Name()
+	_ = metaFile.Close()
+	defer os.Remove(metaPath)
+
+	args := []string{
+		"--cg",
+		boxFlag,
+		"--silent",
+		"--meta=" + metaPath,
+		"--time=15",
+		"--wall-time=20",
+		"--cg-mem=1048576", // 1 GiB compile memory ceiling
+		"--processes=64",
+		"--fsize=131072", // 128 MiB max output binary size
+		"--dir=/etc/alternatives:maybe",
+		"--env=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+	}
+	if e.pchIncludeDir != "" && lang == "cpp" {
+		args = append(args, "--dir="+e.pchIncludeDir)
+	}
+	args = append(args, "--run", "--")
+
+	switch lang {
+	case "cpp":
+		gppArgs := []string{"/usr/bin/g++", "-std=gnu++20", "-O2", "-pipe"}
+		if e.pchIncludeDir != "" {
+			gppArgs = append(gppArgs, "-I"+e.pchIncludeDir)
+		}
+		gppArgs = append(gppArgs, "-o", "main", "main.cpp")
+		args = append(args, gppArgs...)
+	case "java":
+		args = append(args, "/usr/bin/javac", "-J-XX:+UseSerialGC", "-J-Xmx512m", "-encoding", "UTF-8", "Main.java")
+	case "python":
+		args = append(args, "/usr/bin/python3", "-m", "py_compile", "main.py")
+	default:
+		return "", false, fmt.Errorf("unsupported language %q", lang)
+	}
+
+	compCtx, cancel := context.WithTimeout(ctx, CompileTimeout+2*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(compCtx, e.isolatePath, args...)
+	var combined limitedBuffer
+	combined.max = MaxCompileOutputBytes
+	cmd.Stdout = &combined
+	cmd.Stderr = &combined
+	runErr := cmd.Run()
+
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
+	}
+
+	meta, metaOk := parseIsolateMeta(metaPath)
+	if !metaOk || meta.status == "XX" {
+		return "", false, fmt.Errorf("isolate compiler internal failure: %s (%v)", meta.message, runErr)
+	}
+
+	output := combined.String()
+	if meta.status == "TO" {
+		return "Compilation timed out.\n" + output, true, nil
+	}
+	if runErr != nil || meta.exitCode != 0 || meta.status == "SG" || meta.status == "RE" {
+		return output, true, nil
+	}
+
+	// Copy only regular compiled outputs out of box safely (no symlinks!).
+	switch lang {
+	case "cpp":
+		if err := copyRegularNoFollow(filepath.Join(workDir, "main"), filepath.Join(stageDir, "main"), 0o555); err != nil {
+			return "", false, fmt.Errorf("stage compiled cpp binary: %w", err)
+		}
+	case "python":
+		if err := os.WriteFile(filepath.Join(stageDir, "main.py"), []byte(sourceCode), 0o444); err != nil {
+			return "", false, err
+		}
+	case "java":
+		entries, err := os.ReadDir(workDir)
+		if err != nil {
+			return "", false, err
+		}
+		classCount := 0
+		for _, ent := range entries {
+			if strings.HasSuffix(ent.Name(), ".class") {
+				if err := copyRegularNoFollow(filepath.Join(workDir, ent.Name()), filepath.Join(stageDir, ent.Name()), 0o444); err != nil {
+					return "", false, err
+				}
+				classCount++
+			}
+		}
+		if classCount == 0 {
+			return "javac produced no .class files.\n" + output, true, nil
+		}
+	}
+
+	return output, false, nil
+}
+
+func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stageDir string) (string, bool, error) {
+	compCtx, cancel := context.WithTimeout(ctx, CompileTimeout)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	switch lang {
+	case "cpp":
+		srcPath := filepath.Join(stageDir, "main.cpp")
+		binPath := filepath.Join(stageDir, "main")
+		if err := os.WriteFile(srcPath, []byte(sourceCode), 0o444); err != nil {
+			return "", false, err
+		}
+		args := []string{"-std=gnu++20", "-O2", "-pipe"}
+		if e.pchIncludeDir != "" {
+			args = append(args, "-I"+e.pchIncludeDir)
+		}
+		args = append(args, "-o", binPath, srcPath)
+		cmd = exec.CommandContext(compCtx, "g++", args...)
+	case "java":
+		srcPath := filepath.Join(stageDir, "Main.java")
+		if err := os.WriteFile(srcPath, []byte(sourceCode), 0o444); err != nil {
+			return "", false, err
+		}
+		cmd = exec.CommandContext(compCtx, "javac", "-encoding", "UTF-8", "-d", stageDir, srcPath)
+	case "python":
+		srcPath := filepath.Join(stageDir, "main.py")
+		if err := os.WriteFile(srcPath, []byte(sourceCode), 0o444); err != nil {
+			return "", false, err
+		}
+		cmd = exec.CommandContext(compCtx, "python3", "-m", "py_compile", srcPath)
+	default:
+		return "", false, fmt.Errorf("unsupported language %q", lang)
+	}
+
+	cmd.Dir = stageDir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var combined limitedBuffer
+	combined.max = MaxCompileOutputBytes
+	cmd.Stdout = &combined
+	cmd.Stderr = &combined
+	runErr := runWithProcessGroupKill(compCtx, cmd)
+	output := combined.String()
+
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
+	}
+	if compCtx.Err() == context.DeadlineExceeded {
+		return "Compilation timed out.\n" + output, true, nil
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			return output, true, nil
+		}
+		return "", false, runErr
+	}
+	if lang == "cpp" {
+		_ = os.Chmod(filepath.Join(stageDir, "main"), 0o555)
+	}
+	return output, false, nil
+}
+
+// Run executes a compiled artifact on a single testcase using either ioi/isolate or process_dev.
+func (e *Engine) Run(ctx context.Context, spec RunSpec) (*RunResult, error) {
+	if spec.Artifact == nil {
+		return nil, errors.New("RunSpec.Artifact is nil")
+	}
+	if spec.TimeLimitMs <= 0 {
+		spec.TimeLimitMs = 2000
+	}
+	if spec.MemoryLimitMb <= 0 {
+		spec.MemoryLimitMb = 256
+	}
+	if spec.OutputCapBytes <= 0 {
+		spec.OutputCapBytes = DefaultOutputCapBytes
+	}
+	scale := float64(spec.CPUScaleMilli) / 1000.0
+	if scale < 0.25 || scale > 4.0 {
+		scale = 1.0
+	}
+
+	localLimitMs := int(float64(spec.TimeLimitMs) * scale)
+	if localLimitMs < 200 {
+		localLimitMs = 200
+	}
+
+	if e.mode == "linux_isolate" {
+		return e.runIsolate(ctx, spec, localLimitMs)
+	}
+	return e.runProcessDev(ctx, spec, localLimitMs)
+}
+
+func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int) (*RunResult, error) {
+	boxID, err := e.acquireBox(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { e.freeBox <- boxID }()
+
+	boxFlag := fmt.Sprintf("--box-id=%d", boxID)
+	_ = exec.Command(e.isolatePath, "--cg", boxFlag, "--cleanup").Run()
+	initCmd := exec.CommandContext(ctx, e.isolatePath, "--cg", boxFlag, "--init")
+	boxDirBytes, err := initCmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("isolate --init failed: %w", err)
+	}
+	defer func() {
+		_ = exec.Command(e.isolatePath, "--cg", boxFlag, "--cleanup").Run()
+	}()
+
+	workDir := filepath.Join(strings.TrimSpace(string(boxDirBytes)), "box")
+	if err := stageArtifactIntoBox(spec.Artifact, workDir); err != nil {
+		return nil, err
+	}
+
+	metaFile, err := os.CreateTemp(e.casStore.TmpDir(), "pxl-iso-meta-*.txt")
+	if err != nil {
+		return nil, err
+	}
+	metaPath := metaFile.Name()
+	_ = metaFile.Close()
+	defer os.Remove(metaPath)
+
+	timeSec := float64(localLimitMs) / 1000.0
+	wallSec := timeSec*2.0 + 1.5
+	memKb := spec.MemoryLimitMb * 1024
+	fsizeKb := int(spec.OutputCapBytes / 1024)
+	if fsizeKb < 1024 {
+		fsizeKb = 1024
+	}
+
+	procs := "1"
+	if spec.Artifact.Language == "java" {
+		procs = "64"
+		// Give JVM cgroup headroom above -Xmx for metaspace + -Xss64m thread stack.
+		javaMemMb := spec.MemoryLimitMb + 128
+		if javaMemMb < 512 {
+			javaMemMb = 512
+		}
+		memKb = javaMemMb * 1024
+	}
+
+	args := []string{
+		"--cg",
+		boxFlag,
+		"--silent",
+		"--meta=" + metaPath,
+		fmt.Sprintf("--time=%.3f", timeSec),
+		"--extra-time=0.25",
+		fmt.Sprintf("--wall-time=%.3f", wallSec),
+		fmt.Sprintf("--cg-mem=%d", memKb),
+		"--processes=" + procs,
+		fmt.Sprintf("--fsize=%d", fsizeKb),
+		"--dir=/etc/alternatives:maybe",
+	}
+	if spec.Artifact.Language == "java" && e.javaCDSPath != "" {
+		args = append(args, "--dir="+filepath.Dir(e.javaCDSPath))
+	}
+	args = append(args, "--run", "--")
+
+	switch spec.Artifact.Language {
+	case "cpp":
+		args = append(args, "./main")
+	case "java":
+		javaArgs := []string{"/usr/bin/java", "-XX:+UseSerialGC", "-Xss64m", fmt.Sprintf("-Xmx%dm", spec.MemoryLimitMb)}
+		if e.javaCDSPath != "" {
+			javaArgs = append(javaArgs, "-XX:SharedArchiveFile="+e.javaCDSPath)
+		}
+		javaArgs = append(javaArgs, "Main")
+		args = append(args, javaArgs...)
+	case "python":
+		args = append(args, "/usr/bin/python3", "main.py")
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(wallSec*1000+5000)*time.Millisecond)
+	defer cancel()
+
+	// Attach stdin/stdout/stderr on the HOST side (never box-resident files!) so untrusted code
+	// inside `/box` can NEVER replace `_out.txt` with a symlink to `/etc/pxl-worker/env`.
+	cmd := exec.CommandContext(runCtx, e.isolatePath, args...)
+	if spec.StdinPath != "" {
+		inF, openErr := os.Open(spec.StdinPath)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer inF.Close()
+		cmd.Stdin = inF
+	} else {
+		cmd.Stdin = bytes.NewReader(spec.StdinBytes)
+	}
+
+	stdoutBuf := &limitedBuffer{max: int(minInt64(spec.OutputCapBytes, DefaultOutputCapBytes))}
+	stderrBuf := &limitedBuffer{max: 16 * 1024}
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
+
+	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	meta, metaOk := parseIsolateMeta(metaPath)
+	if !metaOk {
+		return nil, fmt.Errorf("isolate produced no metadata (err=%v)", runErr)
+	}
+
+	res := &RunResult{
+		Verdict:   "OK",
+		CPUMs:     int(meta.timeSec * 1000),
+		WallMs:    int(meta.wallSec * 1000),
+		MemoryKb:  meta.cgMemKb,
+		ExitCode:  meta.exitCode,
+		Stdout:    stdoutBuf.String(),
+		Stderr:    stderrBuf.String(),
+		Truncated: stdoutBuf.truncated,
+	}
+
+	switch meta.status {
+	case "TO":
+		res.Verdict = "TLE"
+		if res.CPUMs < localLimitMs {
+			res.CPUMs = localLimitMs
+		}
+	case "SG", "RE":
+		if meta.cgOomKilled || (meta.cgMemKb > 0 && res.MemoryKb >= memKb) {
+			res.Verdict = "MLE"
+		} else if meta.exitSig == 25 { // SIGXFSZ
+			res.Verdict = "OLE"
+		} else {
+			res.Verdict = "RTE"
+		}
+	case "XX":
+		return nil, fmt.Errorf("isolate internal error: %s", meta.message)
+	default:
+		if stdoutBuf.truncated {
+			res.Verdict = "OLE"
+		} else if res.ExitCode != 0 {
+			res.Verdict = "RTE"
+		}
+	}
+	return res, nil
+}
+
+func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs int) (*RunResult, error) {
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(localLimitMs)*time.Millisecond)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	switch spec.Artifact.Language {
+	case "cpp":
+		cmd = exec.CommandContext(runCtx, spec.Artifact.EntryPath)
+	case "java":
+		cmd = exec.CommandContext(runCtx, "java", "-XX:+UseSerialGC", "-Xss64m", fmt.Sprintf("-Xmx%dm", spec.MemoryLimitMb), "-cp", spec.Artifact.Dir, "Main")
+	case "python":
+		cmd = exec.CommandContext(runCtx, "python3", spec.Artifact.EntryPath)
+	default:
+		return nil, fmt.Errorf("unsupported language %q", spec.Artifact.Language)
+	}
+
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if spec.StdinPath != "" {
+		f, err := os.Open(spec.StdinPath)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		cmd.Stdin = f
+	} else {
+		cmd.Stdin = bytes.NewReader(spec.StdinBytes)
+	}
+
+	stdoutBuf := &limitedBuffer{max: int(minInt64(spec.OutputCapBytes, 8*1024*1024))}
+	stderrBuf := &limitedBuffer{max: 16 * 1024}
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
+
+	start := time.Now()
+	err := runWithProcessGroupKill(runCtx, cmd)
+	wallMs := int(time.Since(start).Milliseconds())
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	res := &RunResult{
+		Verdict:   "OK",
+		CPUMs:     wallMs,
+		WallMs:    wallMs,
+		Stdout:    stdoutBuf.String(),
+		Stderr:    stderrBuf.String(),
+		Truncated: stdoutBuf.truncated,
+	}
+
+	if runCtx.Err() == context.DeadlineExceeded {
+		res.Verdict = "TLE"
+		res.ExitCode = 124
+		res.CPUMs = localLimitMs
+		return res, nil
+	}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			res.ExitCode = exitErr.ExitCode()
+		} else {
+			res.ExitCode = 1
+		}
+		res.Verdict = "RTE"
+		return res, nil
+	}
+	if stdoutBuf.truncated {
+		res.Verdict = "OLE"
+	}
+	return res, nil
+}
+
+// runWithProcessGroupKill starts cmd in its own process group and kills the entire group (-pid)
+// on context cancellation/timeout so forked child processes never leak in process_dev mode.
+func runWithProcessGroupKill(ctx context.Context, cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return <-done
+	}
+}
+
+func normalizeLanguage(lang string) string {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "cpp", "c++", "g++", "cxx":
+		return "cpp"
+	case "java":
+		return "java"
+	case "python", "python3", "py":
+		return "python"
+	default:
+		return strings.ToLower(strings.TrimSpace(lang))
+	}
+}
+
+func sourceFileName(lang string) string {
+	switch lang {
+	case "cpp":
+		return "main.cpp"
+	case "java":
+		return "Main.java"
+	default:
+		return "main.py"
+	}
+}
+
+func entryPathFor(lang, dir string) string {
+	switch lang {
+	case "cpp":
+		return filepath.Join(dir, "main")
+	case "java":
+		return "Main"
+	default:
+		return filepath.Join(dir, "main.py")
+	}
+}
+
+func stageArtifactIntoBox(art *CompiledArtifact, boxDir string) error {
+	switch art.Language {
+	case "cpp":
+		return hardlinkOrCopy(filepath.Join(art.Dir, "main"), filepath.Join(boxDir, "main"), 0o555)
+	case "python":
+		return hardlinkOrCopy(filepath.Join(art.Dir, "main.py"), filepath.Join(boxDir, "main.py"), 0o444)
+	case "java":
+		entries, err := os.ReadDir(art.Dir)
+		if err != nil {
+			return err
+		}
+		for _, ent := range entries {
+			if !ent.IsDir() && strings.HasSuffix(ent.Name(), ".class") {
+				if err := hardlinkOrCopy(filepath.Join(art.Dir, ent.Name()), filepath.Join(boxDir, ent.Name()), 0o444); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("cannot stage unknown language %q", art.Language)
+	}
+}
+
+func hardlinkOrCopy(src, dst string, mode os.FileMode) error {
+	_ = os.Chmod(src, mode)
+	if err := os.Link(src, dst); err == nil {
+		return nil
+	}
+	return copyRegularNoFollow(src, dst, mode)
+}
+
+func copyRegularNoFollow(src, dst string, mode os.FileMode) error {
+	fd, err := syscall.Open(src, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	in := os.NewFile(uintptr(fd), src)
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to copy non-regular file %s", src)
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return os.Chmod(dst, mode)
+}
+
+type isolateMeta struct {
+	timeSec     float64
+	wallSec     float64
+	cgMemKb     int
+	exitCode    int
+	exitSig     int
+	status      string
+	message     string
+	cgOomKilled bool
+}
+
+func parseIsolateMeta(path string) (isolateMeta, bool) {
+	var m isolateMeta
+	data, err := os.ReadFile(path)
+	if err != nil || len(bytes.TrimSpace(data)) == 0 {
+		return m, false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "time":
+			m.timeSec, _ = strconv.ParseFloat(v, 64)
+		case "time-wall":
+			m.wallSec, _ = strconv.ParseFloat(v, 64)
+		case "cg-mem", "max-rss":
+			if val, err := strconv.Atoi(v); err == nil && val > m.cgMemKb {
+				m.cgMemKb = val
+			}
+		case "exitcode":
+			m.exitCode, _ = strconv.Atoi(v)
+		case "exitsig":
+			m.exitSig, _ = strconv.Atoi(v)
+		case "status":
+			m.status = v
+		case "message":
+			m.message = v
+		case "cg-oom-killed":
+			m.cgOomKilled = v == "1"
+		}
+	}
+	return m, true
+}
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if l.buf.Len() < l.max {
+		rem := l.max - l.buf.Len()
+		if len(p) > rem {
+			l.buf.Write(p[:rem])
+			l.truncated = true
+		} else {
+			l.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		l.truncated = true
+	}
+	return n, nil
+}
+
+func (l *limitedBuffer) String() string { return l.buf.String() }
+
+func minInt64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}

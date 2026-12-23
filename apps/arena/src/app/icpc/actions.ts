@@ -3076,3 +3076,87 @@ export async function toggleProdDeployPauseAction(
     data: { paused },
   };
 }
+
+const ALLOWED_WORKER_POOLS = new Set(["reference", "official", "ide", "emergency"] as const);
+const ALLOWED_WORKER_ACTIONS = new Set(["drain", "online", "quarantine", "revoke"] as const);
+
+export async function mintIcpcWorkerTokenAction(
+  slug: string,
+  input: {
+    name: string;
+    pool: "reference" | "official" | "ide" | "emergency";
+    contestScoped: boolean;
+  },
+): Promise<ActionResult<{ nodeId: string; token: string; name: string; pool: "reference" | "official" | "ide" | "emergency" }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!ALLOWED_WORKER_POOLS.has(input.pool)) {
+    return { ok: false, error: "Invalid worker pool." };
+  }
+
+  const isGlobalManager = await hasIcpcPermission(user, "icpc.manage");
+  const scopedContestId = input.contestScoped || !isGlobalManager ? contest.id : null;
+  const { mintWorkerJoinToken } = await import("@/lib/icpc-worker-scheduler");
+  const minted = await mintWorkerJoinToken({
+    contestId: scopedContestId,
+    name: String(input.name ?? "").trim().slice(0, 64),
+    pool: input.pool,
+    createdBy: user.id,
+  });
+
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  return {
+    ok: true,
+    message: `Worker token generated for "${minted.name}" (${minted.pool} pool).`,
+    data: {
+      nodeId: minted.nodeId,
+      token: minted.token,
+      name: minted.name,
+      pool: minted.pool,
+    },
+  };
+}
+
+export async function manageIcpcWorkerAction(
+  slug: string,
+  workerId: string,
+  action: "drain" | "online" | "quarantine" | "revoke",
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!workerId || workerId.length > 64) {
+    return { ok: false, error: "Invalid worker ID." };
+  }
+  if (!ALLOWED_WORKER_ACTIONS.has(action)) {
+    return { ok: false, error: "Invalid worker action." };
+  }
+
+  const isGlobalManager = await hasIcpcPermission(user, "icpc.manage");
+  const { manageWorkerStatus } = await import("@/lib/icpc-worker-scheduler");
+  const res = await manageWorkerStatus({
+    workerId,
+    contestId: contest.id,
+    isGlobalManager,
+    action,
+  });
+  if (!res.ok) return { ok: false, error: res.error ?? "Could not update worker." };
+
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  const verb =
+    action === "drain"
+      ? "draining"
+      : action === "quarantine"
+        ? "quarantined"
+        : action === "revoke"
+          ? "revoked"
+          : "resumed";
+  return { ok: true, message: `Worker marked ${verb}.` };
+}
