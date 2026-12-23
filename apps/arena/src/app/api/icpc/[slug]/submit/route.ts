@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcSubmissions, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, getIcpcContestProblemsCached, UUID_RE } from "@/lib/icpc";
+import { archiveSubmittedIcpcCode } from "@/lib/icpc-code-archive";
 import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { getCachedContestReviewsBySub, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
@@ -395,6 +396,25 @@ export async function POST(
       filename: safeFilename,
       teamId: actor.domjudgeTeamId!,
     });
+
+    if (actor.teamId) {
+      const archiveTeamId = actor.teamId;
+      const submittedAtDate = sub.time ? new Date(sub.time) : new Date();
+      after(() =>
+        archiveSubmittedIcpcCode({
+          contestId: contest.id,
+          teamId: archiveTeamId,
+          problemId: problem.id,
+          domjudgeSubmissionId: String(sub.id),
+          problemLetter: problem.letter,
+          language: parsed.data.language,
+          filename: safeFilename,
+          code: parsed.data.code,
+          contestTime: sub.contest_time ?? null,
+          submittedAt: Number.isFinite(submittedAtDate.getTime()) ? submittedAtDate : new Date(),
+        }).catch((err) => console.error("[icpc] archiveSubmittedIcpcCode failed:", err)),
+      );
+    }
 
     if (!actor.isStaff) {
       dupGuard.recordAccepted(dupKey, codeHash);

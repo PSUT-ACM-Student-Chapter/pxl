@@ -231,7 +231,9 @@ export async function GET(
     }
   }
 
-  const canViewSubmissionDetails = await canActorViewSubmissionDetails(contest, actor);
+  const canViewSubmissionDetails = await canActorViewSubmissionDetails(contest, actor, undefined, {
+    allowOwnPostContest: effective.ownTeamCodeAvailable,
+  });
 
   const bodyWithoutNow = {
     ok: true,
@@ -261,6 +263,10 @@ export async function GET(
         enabled: effective.upsolvingPolicy.enabled,
         codeforcesUrl: effective.upsolvingPolicy.codeforcesUrl,
         note: effective.upsolvingPolicy.note,
+      },
+      codeArchive: {
+        ownTeamCodeAvailable: effective.ownTeamCodeAvailable,
+        publicAcceptedAvailable: effective.publicAcceptedAvailable,
       },
     },
     actor: {

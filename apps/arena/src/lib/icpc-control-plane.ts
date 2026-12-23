@@ -41,6 +41,13 @@ import {
   type IcpcStandingsScope,
 } from "./icpc-standings-policy";
 import { isUpsolvingActive, parseUpsolvingPolicy, upsolvingPolicyKvKey, type IcpcUpsolvingPolicy } from "./icpc-upsolving";
+import {
+  codeArchivePolicyKvKey,
+  isOwnTeamCodeAvailable,
+  isPublicAcceptedAvailable,
+  parseCodeArchivePolicy,
+  type IcpcCodeArchivePolicy,
+} from "./icpc-code-policy";
 import { getKv } from "./kv";
 
 export { computeDomjudgeFreezeBeforeEndMs, DOMJUDGE_DURATION_HEADROOM_MS };
@@ -75,12 +82,16 @@ export type EffectiveContestState = {
   upsolvingPolicy: IcpcUpsolvingPolicy;
   upsolvingActive: boolean;
   standingsPolicy: IcpcStandingsPolicy;
+  codeArchivePolicy: IcpcCodeArchivePolicy;
+  ownTeamCodeAvailable: boolean;
+  publicAcceptedAvailable: boolean;
 };
 
 type CachedContestPolicies = {
   blindHourPolicy: IcpcBlindHourPolicy;
   upsolvingPolicy: IcpcUpsolvingPolicy;
   standingsPolicy: IcpcStandingsPolicy;
+  codeArchivePolicy: IcpcCodeArchivePolicy;
 };
 
 const CONTEST_POLICIES_TTL_MS = 15_000;
@@ -178,22 +189,25 @@ export async function getEffectiveContestState(
   nowMs: number = Date.now(),
 ): Promise<EffectiveContestState> {
   const policiesKey = `${contest.id}:g${getIcpcCacheGen()}`;
-  const { blindHourPolicy, upsolvingPolicy, standingsPolicy } = await contestPoliciesCache.getOrLoad(
-    policiesKey,
-    CONTEST_POLICIES_TTL_MS,
-    async () => {
-      const [rawBlindHour, rawUpsolving, rawStandings] = await Promise.all([
-        getKv(blindHourKvKey(contest.id)),
-        getKv(upsolvingPolicyKvKey(contest.id)),
-        getKv(standingsPolicyKvKey(contest.id)),
-      ]);
-      return {
-        blindHourPolicy: parseBlindHourPolicy(rawBlindHour),
-        upsolvingPolicy: parseUpsolvingPolicy(rawUpsolving),
-        standingsPolicy: parseStandingsPolicy(rawStandings),
-      };
-    },
-  );
+  const { blindHourPolicy, upsolvingPolicy, standingsPolicy, codeArchivePolicy } =
+    await contestPoliciesCache.getOrLoad(
+      policiesKey,
+      CONTEST_POLICIES_TTL_MS,
+      async () => {
+        const [rawBlindHour, rawUpsolving, rawStandings, rawCodeArchive] = await Promise.all([
+          getKv(blindHourKvKey(contest.id)),
+          getKv(upsolvingPolicyKvKey(contest.id)),
+          getKv(standingsPolicyKvKey(contest.id)),
+          getKv(codeArchivePolicyKvKey(contest.id)),
+        ]);
+        return {
+          blindHourPolicy: parseBlindHourPolicy(rawBlindHour),
+          upsolvingPolicy: parseUpsolvingPolicy(rawUpsolving),
+          standingsPolicy: parseStandingsPolicy(rawStandings),
+          codeArchivePolicy: parseCodeArchivePolicy(rawCodeArchive),
+        };
+      },
+    );
 
   const startsAtMs = contest.startsAt.getTime();
   const endsAtMs = contest.endsAt.getTime();
@@ -216,6 +230,11 @@ export async function getEffectiveContestState(
     (status === "ended" || status === "archived") &&
     isUpsolvingActive(status, upsolvingPolicy);
 
+  const ownTeamCodeAvailable =
+    !isRunningWindow && isOwnTeamCodeAvailable(status, codeArchivePolicy);
+  const publicAcceptedAvailable =
+    !isRunningWindow && isPublicAcceptedAvailable(status, codeArchivePolicy);
+
   return {
     nowMs,
     status,
@@ -231,6 +250,9 @@ export async function getEffectiveContestState(
     upsolvingPolicy,
     upsolvingActive,
     standingsPolicy,
+    codeArchivePolicy,
+    ownTeamCodeAvailable,
+    publicAcceptedAvailable,
   };
 }
 

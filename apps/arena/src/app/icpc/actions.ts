@@ -77,6 +77,7 @@ import { policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
 import { upsolvingPolicyKvKey, validateUpsolvingPolicy } from "@/lib/icpc-upsolving";
+import { codeArchivePolicyKvKey, validateCodeArchivePolicy } from "@/lib/icpc-code-policy";
 import { standingsPolicyKvKey, validateStandingsPolicy } from "@/lib/icpc-standings-policy";
 import {
   ceremonyConfigKvKey,
@@ -2919,6 +2920,45 @@ export async function updateIcpcUpsolvingPolicyAction(
     message: validated.policy.enabled
       ? "Post-contest upsolving mode saved (problems stay open for practice after contest end)."
       : "Post-contest upsolving settings saved (disabled).",
+  };
+}
+
+export async function updateIcpcCodeArchivePolicyAction(
+  slug: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const allowOwnTeamCode =
+    formData.get("allowOwnTeamCode") === "on" || formData.get("allowOwnTeamCode") === "true";
+  const allowPublicAccepted =
+    formData.get("allowPublicAccepted") === "on" || formData.get("allowPublicAccepted") === "true";
+
+  const validated = validateCodeArchivePolicy({ allowOwnTeamCode, allowPublicAccepted });
+  if (!validated.ok) return { ok: false, error: validated.error };
+
+  await setKv(codeArchivePolicyKvKey(contest.id), JSON.stringify(validated.policy));
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+
+  const parts: string[] = [];
+  parts.push(
+    validated.policy.allowOwnTeamCode
+      ? "teams can view/download/import their own code after contest end"
+      : "own-team post-contest code access is hidden",
+  );
+  if (validated.policy.allowPublicAccepted) {
+    parts.push("Accepted (AC) solutions are public after contest end");
+  }
+  return {
+    ok: true,
+    message: `Post-contest code access saved (${parts.join("; ")}).`,
   };
 }
 

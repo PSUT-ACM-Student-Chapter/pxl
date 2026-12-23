@@ -13,6 +13,7 @@ import { findSessionForTarget } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
 import { getEffectiveContestState, listContestAuditLog } from "@/lib/icpc-control-plane";
+import { loadContestCodeArchiveStats } from "@/lib/icpc-code-archive";
 import { ceremonyConfigKvKey, parseCeremonyConfig } from "@/lib/icpc-ceremony";
 import {
   judgeInviteKvKey,
@@ -110,6 +111,7 @@ export default async function IcpcAdminStudioPage({
     prodDeployPause,
     roleCountsRows,
     nativeEngine,
+    codeArchiveStats,
   ] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
@@ -165,6 +167,11 @@ export default async function IcpcAdminStudioPage({
             .groupBy(userRoles.roleSlug)
         : Promise.resolve([]),
       getContestNativeEngineSummary(contest.id).catch(() => null),
+      loadContestCodeArchiveStats(contest.id).catch(() => ({
+        teamsWithFiles: 0,
+        totalWorkspaceFiles: 0,
+        archivedSubmissions: 0,
+      })),
     ]);
   const roleCountMap = new Map(roleCountsRows.map((r) => [r.roleSlug, Number(r.n)]));
   const staffUserIds = Array.from(new Set(data.staff.map((s) => s.userId)));
@@ -226,6 +233,8 @@ export default async function IcpcAdminStudioPage({
       initialContestLockdown={contestLockdown}
       ceremonyConfig={ceremonyConfig}
       upsolvingPolicy={upsolvingPolicy}
+      codeArchivePolicy={effective.codeArchivePolicy}
+      codeArchiveStats={codeArchiveStats}
       standingsPolicy={effective.standingsPolicy}
       nativeEngine={nativeEngine}
       auditLog={auditLog.map(({ id, actorName, action, targetType, targetId, summary, createdAt }) => ({

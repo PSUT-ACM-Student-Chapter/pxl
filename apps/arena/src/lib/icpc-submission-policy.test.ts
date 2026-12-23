@@ -230,3 +230,100 @@ test("normalizeDomjudgeMemoryKb & decodeCompileOutput handle edge cases", () => 
   assert.equal(decodeCompileOutput(b64), "error: expected ';'");
   assert.equal(decodeCompileOutput(""), null);
 });
+
+test("resolveSubmissionDetailAccess: post-contest own-team and public_ac rules", () => {
+  // Own team post-contest access works even if live contestShowSubmissionDetails was false
+  assert.deepEqual(
+    resolveSubmissionDetailAccess({
+      isStaff: false,
+      isOwner: true,
+      policyFeatureVisible: false,
+      contestShowSubmissionDetails: false,
+      allowOwnPostContest: true,
+    }),
+    { allowed: true, scope: "submitter" },
+  );
+
+  // Owner inspecting their own publicly-published AC solution when own-team toggles are off falls back to public_ac (never 403)
+  assert.deepEqual(
+    resolveSubmissionDetailAccess({
+      isStaff: false,
+      isOwner: true,
+      policyFeatureVisible: false,
+      contestShowSubmissionDetails: false,
+      allowOwnPostContest: false,
+      allowPublicAccepted: true,
+      isAccepted: true,
+      isTeamDisqualified: false,
+    }),
+    { allowed: true, scope: "public_ac" },
+  );
+
+  // Public AC allowed for non-owner only when AC + non-DQ + toggle on
+  assert.deepEqual(
+    resolveSubmissionDetailAccess({
+      isStaff: false,
+      isOwner: false,
+      policyFeatureVisible: false,
+      contestShowSubmissionDetails: false,
+      allowPublicAccepted: true,
+      isAccepted: true,
+      isTeamDisqualified: false,
+    }),
+    { allowed: true, scope: "public_ac" },
+  );
+
+  // Non-AC or disqualified teams are NEVER exposed as public_ac
+  assert.deepEqual(
+    resolveSubmissionDetailAccess({
+      isStaff: false,
+      isOwner: false,
+      policyFeatureVisible: true,
+      contestShowSubmissionDetails: true,
+      allowPublicAccepted: true,
+      isAccepted: false,
+      isTeamDisqualified: false,
+    }),
+    { allowed: false, reason: "not_owner" },
+  );
+  assert.deepEqual(
+    resolveSubmissionDetailAccess({
+      isStaff: false,
+      isOwner: false,
+      policyFeatureVisible: true,
+      contestShowSubmissionDetails: true,
+      allowPublicAccepted: true,
+      isAccepted: true,
+      isTeamDisqualified: true,
+    }),
+    { allowed: false, reason: "not_owner" },
+  );
+});
+
+test("shapeSubmissionDetailForScope: public_ac exposes source & headline stats but strips runs, testcases, compileOutput, and judge notes", () => {
+  const shaped = shapeSubmissionDetailForScope(
+    makeRaw({
+      autoVerdict: "AC",
+      manualReview: {
+        verdict: "AC",
+        note: "internal judge remark",
+        reviewedByName: "Judge Ali",
+        reviewedAt: "2026-12-12T10:20:00.000Z",
+      },
+    }),
+    "public_ac",
+  );
+  assert.equal(shaped.scope, "public_ac");
+  assert.equal(shaped.verdict, "AC");
+  assert.equal(shaped.files.length, 1);
+  assert.equal(shaped.runs.length, 0);
+  assert.equal(shaped.testcases.length, 0);
+  assert.equal(shaped.compileOutput, null);
+  assert.equal(shaped.manualReview, null);
+  assert.equal(shaped.team.name, "Team Alpha");
+  assert.equal(shaped.team.lab, null);
+  assert.equal(shaped.team.seat, null);
+  assert.equal(shaped.canReview, false);
+  assert.equal(shaped.canSeeSecretTestcases, false);
+});
+
