@@ -3,18 +3,73 @@ import { describe, it } from "node:test";
 import {
   getArenaRuntimeProfile,
   getLanContestSlug,
+  isJudgePortalProfile,
+  isJudgePortalRequest,
   isLanContestProfile,
+  isPathAllowedInJudgePortal,
   isPathAllowedInLanProfile,
+  isSafeJudgeReturnPath,
+  normalizeHostname,
+  parseJudgePortalHosts,
+  resolveRequestHost,
 } from "./lan-profile";
 
 describe("lan-profile", () => {
-  it("defaults to full profile and detects lan-contest profile", () => {
+  it("defaults to full profile and detects lan-contest and judge-portal profiles", () => {
     assert.equal(getArenaRuntimeProfile({}), "full");
     assert.equal(isLanContestProfile({}), false);
+    assert.equal(isJudgePortalProfile({}), false);
     assert.equal(getArenaRuntimeProfile({ ARENA_PROFILE: "lan-contest" }), "lan-contest");
     assert.equal(isLanContestProfile({ ARENA_PROFILE: "LAN-CONTEST" }), true);
+    assert.equal(getArenaRuntimeProfile({ ARENA_PROFILE: "judge-portal" }), "judge-portal");
+    assert.equal(isJudgePortalProfile({ ARENA_PROFILE: "JUDGE-PORTAL" }), true);
     assert.equal(getLanContestSlug({ LAN_CONTEST_SLUG: "psut-2026" }), "psut-2026");
     assert.equal(getLanContestSlug({ LAN_CONTEST_SLUG: "../bad" }), null);
+  });
+
+  it("matches JUDGE_PORTAL_HOSTS, prefers HTTP Host header, and handles IPv6/malformed hosts", () => {
+    assert.equal(normalizeHostname("[::1]:3000"), "::1");
+    assert.equal(normalizeHostname("bad host/path"), null);
+    assert.equal(
+      resolveRequestHost(new Headers({ host: "judge.psutacm.com", "x-forwarded-host": "arena.psutacm.com" })),
+      "judge.psutacm.com",
+    );
+    const hosts = parseJudgePortalHosts({ JUDGE_PORTAL_HOSTS: "judge.psutacm.com, judge-beta.psutacm.com:443" });
+    assert.equal(hosts.has("judge.psutacm.com"), true);
+    assert.equal(hosts.has("judge-beta.psutacm.com"), true);
+    assert.equal(isJudgePortalRequest("judge.psutacm.com:443", { JUDGE_PORTAL_HOSTS: "judge.psutacm.com" }), true);
+    // Rightmost proxy-appended host wins (client-prepended value cannot spoof)
+    assert.equal(isJudgePortalRequest("arena.psutacm.com, judge.psutacm.com", { JUDGE_PORTAL_HOSTS: "judge.psutacm.com" }), true);
+    assert.equal(isJudgePortalRequest("judge.psutacm.com, arena.psutacm.com", { JUDGE_PORTAL_HOSTS: "judge.psutacm.com" }), false);
+    assert.equal(isJudgePortalRequest("arena.psutacm.com", { JUDGE_PORTAL_HOSTS: "judge.psutacm.com" }), false);
+    assert.equal(isJudgePortalRequest("anything.local", { ARENA_PROFILE: "judge-portal" }), true);
+    assert.equal(isJudgePortalRequest("judge.psutacm.com", { ARENA_PROFILE: "lan-contest", JUDGE_PORTAL_HOSTS: "judge.psutacm.com" }), false);
+  });
+
+  it("allows judge-portal routes, gates /auth/dev in prod, and blocks community routes and open redirects", () => {
+    assert.equal(isPathAllowedInJudgePortal("/", "production"), true);
+    assert.equal(isPathAllowedInJudgePortal("/portal", "production"), true);
+    assert.equal(isPathAllowedInJudgePortal("/judge", "production"), true);
+    assert.equal(isPathAllowedInJudgePortal("/icpc/psut-2026/scoreboard", "production"), true);
+    assert.equal(isPathAllowedInJudgePortal("/api/sso/judge/start", "production"), true);
+    assert.equal(isPathAllowedInJudgePortal("/api/sso/judge/callback", "production"), true);
+    assert.equal(isPathAllowedInJudgePortal("/api/sso/judge", "production"), false);
+    assert.equal(isPathAllowedInJudgePortal("/auth/google", "production"), false);
+    assert.equal(isPathAllowedInJudgePortal("/auth/dev", "production"), false);
+    assert.equal(isPathAllowedInJudgePortal("/auth/dev", "development"), true);
+    assert.equal(isPathAllowedInJudgePortal("/api/cron/reminders", "production"), true);
+    assert.equal(isPathAllowedInJudgePortal("/api/cron/sync", "production"), false);
+    assert.equal(isPathAllowedInJudgePortal("/wrapped/2026", "production"), false);
+    assert.equal(isPathAllowedInJudgePortal("/duels", "production"), false);
+    assert.equal(isPathAllowedInJudgePortal("/admin", "production"), false);
+
+    assert.equal(isSafeJudgeReturnPath("/icpc/psut-2026/judge"), "/icpc/psut-2026/judge");
+    assert.equal(isSafeJudgeReturnPath("https://evil.example/"), "/judge");
+    assert.equal(isSafeJudgeReturnPath("//evil.example/x"), "/judge");
+    assert.equal(isSafeJudgeReturnPath("/duels"), "/judge");
+    assert.equal(isSafeJudgeReturnPath("/login"), "/judge");
+    assert.equal(isSafeJudgeReturnPath("/auth/logout"), "/judge");
+    assert.equal(isSafeJudgeReturnPath("/api/sso/judge/start"), "/judge");
   });
 
   it("allows contest, worker, CAS, cluster, IDE contest, and QR routes in LAN profile", () => {

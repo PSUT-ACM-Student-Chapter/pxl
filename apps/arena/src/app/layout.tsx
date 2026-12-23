@@ -60,8 +60,26 @@ const plexMono = IBM_Plex_Mono({ weight: ["400", "600"], subsets: ["latin"], var
 // Handwriting for December's gift boxes; not preloaded, so only gift-pile pages download it.
 const hand = Gochi_Hand({ weight: "400", subsets: ["latin"], variable: "--font-hand", preload: false });
 
-export function generateMetadata(): Metadata {
+export async function generateMetadata(): Promise<Metadata> {
   const dev = isDevSite();
+  const reqHeaders = await headers();
+  const judgePortal = reqHeaders.get("x-pxl-portal") === "judge" || isJudgePortalProfile();
+  if (judgePortal) {
+    return {
+      title: dev
+        ? { default: "[DEV] PXL Judge · ACM PSUT", template: "[DEV] %s" }
+        : { default: "PXL Judge · ACM PSUT", template: "%s" },
+      description: "Contestant-first ICPC contest and judging portal by the PSUT ACM Student Chapter.",
+      icons: {
+        icon: [{ url: dev ? "/icon.svg?env=dev" : "/icon.svg", type: "image/svg+xml" }],
+      },
+      appleWebApp: {
+        capable: true,
+        title: dev ? "PXL Judge DEV" : "PXL Judge",
+        statusBarStyle: "black-translucent",
+      },
+    };
+  }
   return {
     title: dev
       ? { default: "[DEV] PXL Arena · ACM PSUT", template: "[DEV] %s" }
@@ -138,6 +156,9 @@ import { isAllowedDuringIcpcContest } from "@/lib/icpc-rules";
 import { IcpcContestLockoutCard, IcpcContestLockoutGuard } from "@/components/IcpcContestLockoutGuard";
 import { ArenaRouteChrome, ArenaRouteMain } from "@/components/RouteChromeShell";
 import { isChromelessArenaRoute } from "@/lib/route-chrome";
+import { JudgePortalChrome } from "@/components/JudgePortalChrome";
+import { isJudgePortalProfile } from "@/lib/lan-profile";
+import { isJudgeSsoConfigured } from "@/lib/sso";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -146,11 +167,13 @@ const TOURNAMENT_TONE: Record<string, string> = {
   champion: "bg-phosphor",
 };
 const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
+const ARENA_ORIGIN = (process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://arena.psutacm.com").replace(/\/+$/, "");
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const reqHeaders = await headers();
   const nonce = CF_BEACON_TOKEN ? (reqHeaders.get("x-nonce") ?? undefined) : undefined;
   const reqPathname = reqHeaders.get("x-pathname") || "/";
+  const isJudgePortal = reqHeaders.get("x-pxl-portal") === "judge" || isJudgePortalProfile();
 
   // Skip ~15 chrome-only DB/cache queries and RSC nav payload on focused chromeless workspaces (e.g. Judge Console).
   if (isChromelessArenaRoute(reqPathname)) {
@@ -183,6 +206,37 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               data-cf-beacon={JSON.stringify({ token: CF_BEACON_TOKEN })}
             />
           )}
+        </body>
+      </html>
+    );
+  }
+
+  // Dedicated Judge Portal (`judge.psutacm.com`): skip all community nav/banner DB queries.
+  if (isJudgePortal) {
+    const [theme, user] = await Promise.all([currentTheme(), currentUser()]);
+    const ssoSignInUrl = isJudgeSsoConfigured() ? "/api/sso/judge/start?next=%2Fjudge" : null;
+    const portalIdeUrl = `${IDE_BASE_URL}/?arena=judge`;
+    return (
+      <html
+        lang="en"
+        data-theme={theme}
+        className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
+      >
+        <body className="flex min-h-full flex-col overflow-x-clip font-sans antialiased">
+          <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
+            Skip to content
+          </a>
+          <JudgePortalChrome
+            theme={theme}
+            arenaUrl={ARENA_ORIGIN}
+            ideUrl={portalIdeUrl}
+            ssoSignInUrl={ssoSignInUrl}
+            user={user ? { name: user.name, email: user.email, isStaff: Boolean(user.isAdmin) } : null}
+          >
+            {children}
+          </JudgePortalChrome>
+          <UndoToastHost />
+          <StaleActionGuard />
         </body>
       </html>
     );

@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Flash } from "@/components/Flash";
@@ -5,7 +6,9 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { TestAccountsClient } from "@/app/admin/sections/TestAccountsClient";
 import { currentUser, STUDENT_DOMAIN } from "@/lib/auth";
+import { isJudgePortalProfile } from "@/lib/lan-profile";
 import { googleAuthHref, sanitizeNextPath } from "@/lib/safe-next";
+import { isJudgeSsoConfigured } from "@/lib/sso";
 
 const ERRORS: Record<string, string> = {
   domain: `Only @${STUDENT_DOMAIN} accounts can join. Graduated or a trainer? Ask the committee for an invite link or to add your email.`,
@@ -19,25 +22,46 @@ const ERRORS: Record<string, string> = {
   invite_full: "That invite link has reached its maximum number of uses.",
   icpc_locked:
     "Arena sign-in is locked while your ICPC contest is running. This attempt has been logged. Use your team desk login or ICPC contest hub instead.",
+  sso_disabled: "Arena SSO is not configured on this Judge Portal yet (PXL_JUDGE_SSO_SECRET).",
+  sso_invalid: "Your Arena sign-in link expired or is invalid. Please try again.",
+  sso_replayed: "That Arena sign-in link was already used. Please start sign-in again.",
+  sso_csrf: "Sign-in session check failed. Please click Staff SSO again from this browser.",
+  sso_forbidden: "Only contest committee, judges, and admins can sign in via Arena SSO. Contestants should join using their contest room code.",
+  sso_test_account: "Ephemeral test accounts cannot use cross-site SSO. Sign in with your real account.",
+  sso_banned: "This account has been suspended. Contact the PSUT ACM committee.",
 };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  const { e, next: rawNext, contest: rawContest, code: rawCode } = await searchParams;
+  const [{ e, next: rawNext, contest: rawContest, code: rawCode }, reqHeaders] = await Promise.all([
+    searchParams,
+    headers(),
+  ]);
   const next = sanitizeNextPath(typeof rawNext === "string" ? rawNext : null);
   if (await currentUser()) redirect(next ?? "/");
+  const isJudgePortal = reqHeaders.get("x-pxl-portal") === "judge" || isJudgePortalProfile();
+  const judgeSsoReady = isJudgeSsoConfigured();
   const error = typeof e === "string" ? ERRORS[e] : undefined;
   const lockedSlug = typeof rawContest === "string" && /^[a-z0-9-]+$/i.test(rawContest) ? rawContest : null;
   const lockedCode = typeof rawCode === "string" && /^[a-z0-9-]+$/i.test(rawCode) ? rawCode : null;
   const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
   const isFormRedirect = Boolean(next?.startsWith("/forms/"));
+  const judgeSsoHref = `/api/sso/judge/start?next=${encodeURIComponent(next ?? "/judge")}`;
 
   return (
     <div className="flex flex-col items-center gap-6">
       <Pxl mood={error ? "think" : "happy"} size={120} />
-      <Window title="LOGIN.EXE" className="w-full max-w-md">
+      <Window title={isJudgePortal ? "JUDGE_LOGIN.EXE" : "LOGIN.EXE"} className="w-full max-w-md">
         <div className="space-y-4">
           <p>
-            {isFormRedirect ? (
+            {isJudgePortal ? (
+              <>
+                Contestants don&apos;t need an account here — enter your contest room code on the{" "}
+                <Link href="/" className="font-bold text-acm-dark underline">
+                  Judge Portal home page
+                </Link>
+                . Committee members and judges can sign in below using PXL Arena.
+              </>
+            ) : isFormRedirect ? (
               <>
                 Sign in with your PSUT student Google account. Only <strong>@{STUDENT_DOMAIN}</strong> accounts are
                 allowed — we&apos;ll send you right back to your form.
@@ -64,11 +88,30 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
               )}
             </div>
           )}
-          <a href={googleAuthHref(next)} className="btn w-full">
-            ▶ SIGN IN WITH GOOGLE
-          </a>
+          {isJudgePortal ? (
+            <div className="space-y-2">
+              {judgeSsoReady ? (
+                <a href={judgeSsoHref} className="btn w-full">
+                  ▶ SIGN IN WITH PXL ARENA
+                </a>
+              ) : (
+                <Link href="/" className="btn w-full">
+                  ← ENTER BY CONTEST CODE
+                </Link>
+              )}
+              <Link href="/" className="btn btn-ghost w-full text-xs">
+                JOIN AS CONTESTANT (ROOM CODE)
+              </Link>
+            </div>
+          ) : (
+            <a href={googleAuthHref(next)} className="btn w-full">
+              ▶ SIGN IN WITH GOOGLE
+            </a>
+          )}
           <p className="text-xs text-ink/70">
-            We only receive your name and university email from Google. Nothing here is shared with PXL Reviews.
+            {isJudgePortal
+              ? "Your PXL Judge session stays strictly on this domain and is never shared with external sites."
+              : "We only receive your name and university email from Google. Nothing here is shared with PXL Reviews."}
           </p>
         </div>
       </Window>

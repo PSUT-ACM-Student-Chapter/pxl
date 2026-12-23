@@ -258,7 +258,11 @@ export function ClusterTopologyPanel({
           <div className="font-mono text-[11px] text-ink/75">
             Profile:{" "}
             <span className="font-bold text-acm-dark">
-              {topology.runtimeProfile === "lan-contest" ? "SLIM LAN" : "FULL CLOUD"}
+              {topology.runtimeProfile === "lan-contest"
+                ? "SLIM LAN"
+                : topology.runtimeProfile === "judge-portal"
+                  ? "JUDGE PORTAL"
+                  : "FULL CLOUD"}
             </span>
           </div>
         </div>

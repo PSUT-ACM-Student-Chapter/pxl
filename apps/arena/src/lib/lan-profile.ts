@@ -1,20 +1,87 @@
-// Pure helpers for Slim & Secure LAN Arena Profile (`ARENA_PROFILE=lan-contest`).
-// When enabled, Arena exposes ONLY contest-essential routes (contest hub, scoreboard,
-// judge console, runner views, IDE cockpit APIs, CAS/worker/cluster sync, and QR/team login)
-// and returns 404 for all unrelated community/club routes.
+// Pure helpers for Slim & Secure LAN Arena Profile (`ARENA_PROFILE=lan-contest`)
+// and Dual-Mode Dedicated Judge Portal (`ARENA_PROFILE=judge-portal` OR
+// `JUDGE_PORTAL_HOSTS=judge.psutacm.com`).
+//
+// In both restricted modes, Arena exposes ONLY contest/judging-essential routes
+// and returns 404 at the edge for all unrelated community/club routes.
 
-export type ArenaRuntimeProfile = "full" | "lan-contest";
+import { sanitizeNextPath } from "./safe-next";
+
+export type ArenaRuntimeProfile = "full" | "lan-contest" | "judge-portal";
 
 export function getArenaRuntimeProfile(
   env: Record<string, string | undefined> = process.env,
 ): ArenaRuntimeProfile {
-  return env.ARENA_PROFILE?.trim().toLowerCase() === "lan-contest" ? "lan-contest" : "full";
+  const raw = env.ARENA_PROFILE?.trim().toLowerCase();
+  if (raw === "lan-contest") return "lan-contest";
+  if (raw === "judge-portal") return "judge-portal";
+  return "full";
 }
 
 export function isLanContestProfile(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   return getArenaRuntimeProfile(env) === "lan-contest";
+}
+
+export function isJudgePortalProfile(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return getArenaRuntimeProfile(env) === "judge-portal";
+}
+
+export function normalizeHostname(rawHost: string | null | undefined): string | null {
+  if (!rawHost) return null;
+  // Use the rightmost entry if a reverse proxy appended to a header chain (never trust client-prepended values).
+  const parts = rawHost.split(",").map((p) => p.trim()).filter(Boolean);
+  const last = parts.at(-1)?.toLowerCase();
+  if (!last) return null;
+  if (last.startsWith("[")) {
+    const end = last.indexOf("]");
+    return end > 0 ? last.slice(1, end) : null;
+  }
+  const colonIdx = last.indexOf(":");
+  const host = colonIdx >= 0 ? last.slice(0, colonIdx) : last;
+  return /^[a-z0-9.-]{1,253}$/.test(host) ? host : null;
+}
+
+/**
+ * Extract the trusted request host for portal routing:
+ * prefers the HTTP `Host` header (set directly by Traefik/Caddy for the matched vhost)
+ * and falls back to `X-Forwarded-Host` only when `Host` is missing.
+ */
+export function resolveRequestHost(headersLike: { get(name: string): string | null }): string | null {
+  return headersLike.get("host") ?? headersLike.get("x-forwarded-host");
+}
+
+/** Parse comma-separated `JUDGE_PORTAL_HOSTS` (e.g. "judge.psutacm.com"). */
+export function parseJudgePortalHosts(
+  env: Record<string, string | undefined> = process.env,
+): Set<string> {
+  const out = new Set<string>();
+  const raw = env.JUDGE_PORTAL_HOSTS?.trim();
+  if (!raw) return out;
+  for (const part of raw.split(",")) {
+    const host = normalizeHostname(part);
+    if (host) out.add(host);
+  }
+  return out;
+}
+
+/**
+ * True when a request should render in dedicated Judge Portal mode:
+ * - Always true when `ARENA_PROFILE=judge-portal` (isolated container deployment)
+ * - True on matching Host header when `JUDGE_PORTAL_HOSTS` is configured (0 MB extra RAM colocated mode)
+ */
+export function isJudgePortalRequest(
+  hostHeader: string | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (isJudgePortalProfile(env)) return true;
+  if (isLanContestProfile(env)) return false;
+  const host = normalizeHostname(hostHeader);
+  if (!host) return false;
+  return parseJudgePortalHosts(env).has(host);
 }
 
 export function getLanContestSlug(
@@ -50,6 +117,15 @@ const ALWAYS_ALLOWED_EXACT = new Set([
   "/api/health/icpc",
   "/api/ide/launch",
   "/api/ide/public-run",
+]);
+
+// Judge Portal relies on Arena SSO (`/api/sso/judge/start` -> Arena `/api/sso/judge` -> `/api/sso/judge/callback`)
+// and contest QR/room codes (never exposes the Arena-side minter `/api/sso/judge` or Google OAuth callback).
+const JUDGE_PORTAL_EXTRA_EXACT = new Set([
+  "/portal",
+  "/api/sso/judge/start",
+  "/api/sso/judge/callback",
+  "/api/cron/reminders",
 ]);
 
 /**
@@ -125,6 +201,31 @@ export function isPathAllowedInLanProfile(
   }
 
   return false;
+}
+
+/**
+ * Determine whether a request pathname is permitted on the dedicated Judge Portal
+ * (`ARENA_PROFILE=judge-portal` or matching `JUDGE_PORTAL_HOSTS`).
+ */
+export function isPathAllowedInJudgePortal(
+  pathname: string,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): boolean {
+  const cleanPath = pathname.split("?")[0] || "/";
+  if (hasUnsafePathSequence(cleanPath)) return false;
+  if (cleanPath === "/auth/dev") return nodeEnv !== "production";
+  if (JUDGE_PORTAL_EXTRA_EXACT.has(cleanPath)) return true;
+  return isPathAllowedInLanProfile(cleanPath, null);
+}
+
+/** Validate a relative post-SSO redirect path inside Judge Portal (reuses sanitizeNextPath). */
+export function isSafeJudgeReturnPath(rawPath: string | null | undefined): string {
+  const sanitized = sanitizeNextPath(rawPath?.trim());
+  if (!sanitized) return "/judge";
+  const pathOnly = sanitized.split("?")[0]?.split("#")[0] || "/";
+  if (!isPathAllowedInJudgePortal(pathOnly)) return "/judge";
+  if (pathOnly.startsWith("/api/")) return "/judge";
+  return sanitized;
 }
 
 function decodeURIComponentSafe(segment: string): string {
