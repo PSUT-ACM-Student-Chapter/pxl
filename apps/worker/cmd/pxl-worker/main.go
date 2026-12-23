@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
@@ -18,12 +20,14 @@ import (
 
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/calibrate"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/casproxy"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/client"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/doctor"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/runner"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -38,6 +42,14 @@ func main() {
 		res := calibrate.Run()
 		fmt.Printf("cpu_scale_milli=%d (%.2fx reference) elapsed=%dms checksum=%x\n",
 			res.CPUScaleMilli, float64(res.CPUScaleMilli)/1000.0, res.ElapsedMs, res.Checksum)
+	case "doctor":
+		if err := runDoctor(os.Args[2:]); err != nil {
+			log.Fatalf("pxl-worker doctor: %v", err)
+		}
+	case "cas-proxy":
+		if err := runCasProxy(os.Args[2:]); err != nil {
+			log.Fatalf("pxl-worker cas-proxy: %v", err)
+		}
 	case "join":
 		if err := runJoin(os.Args[2:]); err != nil {
 			log.Fatalf("pxl-worker: %v", err)
@@ -51,6 +63,8 @@ func main() {
 func printUsage() {
 	fmt.Println("Usage:")
 	fmt.Println("  PXL_WORKER_TOKEN=... pxl-worker join --arenas <url1,url2> [--name <name>] [--pool reference|official|ide] [--slots N] [--cas-dir /var/lib/pxl-cas] [--cas-max-gb 4] [--isolation auto|isolate|process]")
+	fmt.Println("  pxl-worker cas-proxy --upstream <url> [--listen 0.0.0.0:8090] [--cas-dir /var/lib/pxl-cas-proxy] [--cas-max-gb 16]")
+	fmt.Println("  pxl-worker doctor [--cas-dir /var/lib/pxl-cas] [--json]")
 	fmt.Println("  pxl-worker calibrate")
 	fmt.Println("  pxl-worker version")
 }
@@ -334,6 +348,130 @@ func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *ca
 	}
 	if warmedNow > 0 || blobsFetched > 0 {
 		log.Printf("[prewarm] warmed %d problem manifest(s), synced %d missing CAS blob(s)", warmedNow, blobsFetched)
+	}
+}
+
+func runDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	casDirFlag := fs.String("cas-dir", envStrOrDefault("PXL_CAS_DIR", defaultCasDir()), "Local CAS directory to verify")
+	jsonFlag := fs.Bool("json", false, "Emit machine-readable JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	rep := doctor.Run(*casDirFlag)
+	if *jsonFlag {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			return err
+		}
+		if !rep.Ready {
+			return fmt.Errorf("one or more required worker prerequisites failed")
+		}
+		return nil
+	}
+
+	fmt.Printf("pxl-worker %s doctor (%s/%s, %d CPUs)\n", version, rep.OS, rep.Arch, rep.CPUs)
+	for _, c := range rep.Checks {
+		badge := "OK  "
+		switch c.Status {
+		case "warn":
+			badge = "WARN"
+		case "fail":
+			badge = "FAIL"
+		}
+		fmt.Printf("  [%s] %-12s %s\n", badge, c.Name, c.Detail)
+	}
+	if !rep.Ready {
+		return fmt.Errorf("one or more required worker prerequisites failed")
+	}
+	return nil
+}
+
+func runCasProxy(args []string) error {
+	fs := flag.NewFlagSet("cas-proxy", flag.ExitOnError)
+	upstreamFlag := fs.String("upstream", os.Getenv("PXL_UPSTREAM"), "Upstream Arena/Judge Portal HTTPS base URL")
+	listenFlag := fs.String("listen", envStrOrDefault("PXL_CAS_PROXY_LISTEN", "0.0.0.0:8090"), "LAN listen address")
+	casDirFlag := fs.String("cas-dir", envStrOrDefault("PXL_CAS_DIR", defaultCasDir()+"-proxy"), "Local NVMe CAS cache directory")
+	casMaxGbFlag := fs.Int("cas-max-gb", envIntOrDefault("PXL_CAS_MAX_GB", 16), "Maximum local CAS cache quota in GiB")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	upstream := strings.TrimSpace(*upstreamFlag)
+	if upstream == "" {
+		return fmt.Errorf("--upstream (or PXL_UPSTREAM) is required")
+	}
+	maxBytes := int64(*casMaxGbFlag) * 1024 * 1024 * 1024
+	store, err := cas.Open(*casDirFlag, maxBytes)
+	if err != nil {
+		return fmt.Errorf("open CAS store: %w", err)
+	}
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	// Keep proxyCtx alive while srv.Shutdown drains active LAN transfers, canceling it only afterwards.
+	proxyCtx, proxyCancel := context.WithCancel(context.Background())
+	defer proxyCancel()
+
+	proxy, err := casproxy.New(proxyCtx, upstream, store)
+	if err != nil {
+		return err
+	}
+
+	srv := &http.Server{
+		Addr:              *listenFlag,
+		Handler:           proxy.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	// Background LRU disk quota enforcement so the LAN NVMe cache stays bounded across seasons.
+	var bgWg sync.WaitGroup
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sigCtx.Done():
+				return
+			case <-ticker.C:
+				if removed, err := store.PruneLRU(); err == nil && removed > 0 {
+					log.Printf("[cas-proxy] LRU pruned %d old object(s)", removed)
+				}
+			}
+		}
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("[cas-proxy] listening on %s -> upstream %s (cas=%s, quota=%d GiB)",
+			*listenFlag, upstream, *casDirFlag, *casMaxGbFlag)
+		if serveErr := srv.ListenAndServe(); serveErr != nil && serveErr != http.ErrServerClosed {
+			errCh <- serveErr
+		}
+		close(errCh)
+	}()
+
+	select {
+	case serveErr := <-errCh:
+		stop()
+		proxyCancel()
+		bgWg.Wait()
+		return serveErr
+	case <-sigCtx.Done():
+		log.Printf("[cas-proxy] shutdown signal received — draining active LAN transfers...")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		proxyCancel()
+		bgWg.Wait()
+		return nil
 	}
 }
 

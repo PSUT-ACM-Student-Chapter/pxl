@@ -1,16 +1,20 @@
-# `pxl-worker` — PXL Native Judging Worker
+# `pxl-worker` — PXL Native Judging Worker & LAN CAS Pull-Proxy
 
-Single-binary, zero-dependency Go worker for the PXL Native Judging Platform. Connects outbound over HTTPS (port 443, no Tailscale/VPN required) to one or more Arena nodes (`--arenas https://lan.arena.psutacm.com,https://arena.psutacm.com`) and executes contest submissions, IDE sample runs, and shadow testcase previews inside `ioi/isolate`.
+Single-binary, zero-dependency static Go binary for the PXL Native Judging Platform. Connects outbound over HTTPS (port 443, no Tailscale/VPN or Docker required) to one or more Arena nodes (`--arenas http://lan-proxy:8090,https://judge.psutacm.com`) and executes contest submissions, IDE sample runs, and shadow testcase previews inside `ioi/isolate` with a 64 KiB zero-copy streaming output checker.
 
 ## Quick Start
 
 1. In Arena Contest Admin Studio → **Judge Workers & Queue**, click **+ Add Worker** and generate a join token.
-2. Run on any machine:
+2. Check host readiness (cgroups v2, `isolate`, compilers, PCH fast-lane, CAS permissions):
+   ```bash
+   pxl-worker doctor
+   ```
+3. Run on any machine:
 
 ### Bare-Metal Linux (Recommended — Zero Docker)
 ```bash
 sudo ./infra/worker/install-linux.sh \
-  --arenas "https://arena.psutacm.com" \
+  --arenas "https://judge.psutacm.com" \
   --token "pxl_wrk_..." \
   --name "Lab-301-PC01" \
   --pool "official" \
@@ -20,7 +24,7 @@ sudo ./infra/worker/install-linux.sh \
 ### Windows (Zero Docker via WSL2)
 ```powershell
 ./infra/worker/join-wsl2.ps1 `
-  -Arenas "https://arena.psutacm.com" `
+  -Arenas "https://judge.psutacm.com" `
   -Token "pxl_wrk_..." `
   -Name "Lab-301-Win01" `
   -Pool "official" `
@@ -32,14 +36,41 @@ sudo ./infra/worker/install-linux.sh \
 docker run -d --restart unless-stopped --privileged --cgroupns=private \
   -v pxl-worker-cas:/var/lib/pxl-cas \
   ghcr.io/psut-acm-student-chapter/pxl-worker:latest \
-  join --arenas "https://arena.psutacm.com" --token "pxl_wrk_..." --pool "official" --slots 4
+  join --arenas "https://judge.psutacm.com" --token "pxl_wrk_..." --pool "official" --slots 4
 ```
 
-## Development & Tests
+## Campus LAN CAS Pull-Proxy (`cas-proxy`)
+
+Run a single `pxl-worker cas-proxy` on one campus lab machine (with NVMe SSD) so 20+ lab workers never saturate your cloud VPS upload link or campus NAT:
+
+```bash
+pxl-worker cas-proxy \
+  --upstream "https://judge.psutacm.com" \
+  --listen "0.0.0.0:8090" \
+  --cas-dir "/var/lib/pxl-cas-proxy" \
+  --cas-max-gb 16
+```
+
+Then point every lab worker at the LAN proxy first, with automatic failover directly to the cloud portal:
+
+```bash
+PXL_WORKER_TOKEN="pxl_wrk_..." pxl-worker join \
+  --arenas "http://10.0.0.10:8090,https://judge.psutacm.com" \
+  --pool "official" \
+  --slots 4
+```
+
+- **Per-SHA-256 Singleflight Deduplication:** Even if 20 workers request the exact same problem package at minute 0:00, the proxy fetches each unique SHA-256 blob from cloud **once** and fans it out over 1 Gbps LAN at 100+ MB/s.
+- **Strict Upstream Auth & Scope Isolation:** Every `/api/cas/*` request requires a valid `Authorization: Bearer ...` token verified against upstream Arena (`GET /api/judge-workers/prewarm` with 15s scope cache); unauthenticated or cross-contest tokens are rejected or forwarded directly to upstream and never served cached secret blobs.
+- **Health & Metrics:** `GET http://10.0.0.10:8090/healthz` reports `casHits`, `casMisses`, `upstreamBlobFetches`, and `singleflightCoalesced`.
+
+## Development, Benchmarks & Static Releases
 ```bash
 cd apps/worker
 go vet ./...
 go test -race ./...
-go build -o bin/pxl-worker ./cmd/pxl-worker
+go test -run=^$ -bench=BenchmarkCheckStandardReader50MB -benchtime=1x -benchmem ./internal/checker
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/pxl-worker ./cmd/pxl-worker
+./bin/pxl-worker doctor
 ./bin/pxl-worker calibrate
 ```

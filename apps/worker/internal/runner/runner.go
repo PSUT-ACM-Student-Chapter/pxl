@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -498,14 +499,31 @@ func (r *Runner) runOneCase(
 		return client.RunCaseResult{}, err
 	}
 	r.casStore.Touch(tc.InHash)
-	ansBytes, err := r.casStore.Get(tc.AnsHash)
+	ansPath, err := r.casStore.ObjectPath(tc.AnsHash)
 	if err != nil {
 		return client.RunCaseResult{}, err
 	}
+	r.casStore.Touch(tc.AnsHash)
+
+	// Stage contestant stdout in a private host-side temp file (never inside /box) so even
+	// 50 MiB outputs stream through 64 KiB buffers with < 2 MiB heap instead of full-RAM strings.
+	outTmp, err := os.CreateTemp(r.casStore.TmpDir(), "pxl-out-*")
+	if err != nil {
+		return client.RunCaseResult{}, fmt.Errorf("create stdout staging file: %w", err)
+	}
+	outPath := outTmp.Name()
+	_ = outTmp.Close()
+	defer os.Remove(outPath)
 
 	// Bound OLE cap between 1 MiB and 64 MiB (2x expected answer + 64 KiB headroom).
+	ansSize := tc.AnsSize
+	if ansSize <= 0 {
+		if st, sErr := os.Stat(ansPath); sErr == nil {
+			ansSize = st.Size()
+		}
+	}
 	const minOutCap int64 = 1 * 1024 * 1024
-	outCap := tc.AnsSize*2 + 64*1024
+	outCap := ansSize*2 + 64*1024
 	if outCap < minOutCap {
 		outCap = minOutCap
 	}
@@ -516,6 +534,7 @@ func (r *Runner) runOneCase(
 	runRes, err := r.engine.Run(ctx, sandbox.RunSpec{
 		Artifact:       art,
 		StdinPath:      inPath,
+		StdoutPath:     outPath,
 		TimeLimitMs:    timeLimitMs,
 		MemoryLimitMb:  memLimitMb,
 		OutputCapBytes: outCap,
@@ -538,7 +557,19 @@ func (r *Runner) runOneCase(
 		return caseRes, nil
 	}
 
-	chk := checker.CheckStandard(checkerKind, string(ansBytes), runRes.Stdout)
+	ansFile, err := os.Open(ansPath)
+	if err != nil {
+		return client.RunCaseResult{}, fmt.Errorf("open expected answer: %w", err)
+	}
+	defer ansFile.Close()
+
+	outFile, err := os.Open(outPath)
+	if err != nil {
+		return client.RunCaseResult{}, fmt.Errorf("open contestant output: %w", err)
+	}
+	defer outFile.Close()
+
+	chk := checker.CheckStandardReader(checkerKind, ansFile, outFile)
 	if chk.OK {
 		caseRes.Verdict = "AC"
 	} else {

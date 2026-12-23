@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -41,6 +42,7 @@ type RunSpec struct {
 	Artifact       *CompiledArtifact
 	StdinPath      string // optional CAS file path (hardlinked / mounted read-only)
 	StdinBytes     []byte // used when StdinPath is empty (e.g. IDE runs)
+	StdoutPath     string // optional host-side file path for zero-copy streaming stdout (never inside /box!)
 	TimeLimitMs    int
 	MemoryLimitMb  int
 	OutputCapBytes int64
@@ -633,12 +635,30 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 		cmd.Stdin = bytes.NewReader(spec.StdinBytes)
 	}
 
-	stdoutBuf := &limitedBuffer{max: int(minInt64(spec.OutputCapBytes, DefaultOutputCapBytes))}
+	outCap := minInt64(spec.OutputCapBytes, DefaultOutputCapBytes)
+	var stdoutBuf *limitedBuffer
+	var stdoutFile *limitedFileWriter
+	if spec.StdoutPath != "" {
+		fw, fErr := newLimitedFileWriter(spec.StdoutPath, outCap)
+		if fErr != nil {
+			return nil, fErr
+		}
+		stdoutFile = fw
+		defer stdoutFile.Close()
+		cmd.Stdout = stdoutFile
+	} else {
+		stdoutBuf = &limitedBuffer{max: int(outCap)}
+		cmd.Stdout = stdoutBuf
+	}
 	stderrBuf := &limitedBuffer{max: 16 * 1024}
-	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
 	runErr := cmd.Run()
+	if stdoutFile != nil {
+		if flushErr := stdoutFile.Close(); flushErr != nil {
+			return nil, fmt.Errorf("flush stdout file: %w", flushErr)
+		}
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -648,15 +668,24 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 		return nil, fmt.Errorf("isolate produced no metadata (err=%v)", runErr)
 	}
 
+	var stdoutStr string
+	var truncated bool
+	if stdoutFile != nil {
+		truncated = stdoutFile.truncated
+	} else {
+		stdoutStr = stdoutBuf.String()
+		truncated = stdoutBuf.truncated
+	}
+
 	res := &RunResult{
 		Verdict:   "OK",
 		CPUMs:     int(meta.timeSec * 1000),
 		WallMs:    int(meta.wallSec * 1000),
 		MemoryKb:  meta.cgMemKb,
 		ExitCode:  meta.exitCode,
-		Stdout:    stdoutBuf.String(),
+		Stdout:    stdoutStr,
 		Stderr:    stderrBuf.String(),
-		Truncated: stdoutBuf.truncated,
+		Truncated: truncated,
 	}
 
 	switch meta.status {
@@ -676,7 +705,7 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 	case "XX":
 		return nil, fmt.Errorf("isolate internal error: %s", meta.message)
 	default:
-		if stdoutBuf.truncated {
+		if truncated {
 			res.Verdict = "OLE"
 		} else if res.ExitCode != 0 {
 			res.Verdict = "RTE"
@@ -713,26 +742,52 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 		cmd.Stdin = bytes.NewReader(spec.StdinBytes)
 	}
 
-	stdoutBuf := &limitedBuffer{max: int(minInt64(spec.OutputCapBytes, 8*1024*1024))}
+	var stdoutBuf *limitedBuffer
+	var stdoutFile *limitedFileWriter
+	if spec.StdoutPath != "" {
+		fw, fErr := newLimitedFileWriter(spec.StdoutPath, minInt64(spec.OutputCapBytes, DefaultOutputCapBytes))
+		if fErr != nil {
+			return nil, fErr
+		}
+		stdoutFile = fw
+		defer stdoutFile.Close()
+		cmd.Stdout = stdoutFile
+	} else {
+		stdoutBuf = &limitedBuffer{max: int(minInt64(spec.OutputCapBytes, 8*1024*1024))}
+		cmd.Stdout = stdoutBuf
+	}
 	stderrBuf := &limitedBuffer{max: 16 * 1024}
-	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
 	start := time.Now()
 	err := runWithProcessGroupKill(runCtx, cmd)
 	wallMs := int(time.Since(start).Milliseconds())
 
+	if stdoutFile != nil {
+		if flushErr := stdoutFile.Close(); flushErr != nil {
+			return nil, fmt.Errorf("flush stdout file: %w", flushErr)
+		}
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+
+	var stdoutStr string
+	var truncated bool
+	if stdoutFile != nil {
+		truncated = stdoutFile.truncated
+	} else {
+		stdoutStr = stdoutBuf.String()
+		truncated = stdoutBuf.truncated
 	}
 
 	res := &RunResult{
 		Verdict:   "OK",
 		CPUMs:     wallMs,
 		WallMs:    wallMs,
-		Stdout:    stdoutBuf.String(),
+		Stdout:    stdoutStr,
 		Stderr:    stderrBuf.String(),
-		Truncated: stdoutBuf.truncated,
+		Truncated: truncated,
 	}
 
 	if runCtx.Err() == context.DeadlineExceeded {
@@ -751,7 +806,7 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 		res.Verdict = "RTE"
 		return res, nil
 	}
-	if stdoutBuf.truncated {
+	if truncated {
 		res.Verdict = "OLE"
 	}
 	return res, nil
@@ -941,6 +996,66 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 func (l *limitedBuffer) String() string { return l.buf.String() }
+
+// limitedFileWriter streams child stdout into a host-side file through a 64 KiB buffer
+// while strictly capping bytes written to `max` and flagging OLE truncation cleanly.
+type limitedFileWriter struct {
+	file      *os.File
+	bw        *bufio.Writer
+	max       int64
+	written   int64
+	truncated bool
+	closed    bool
+}
+
+func newLimitedFileWriter(path string, max int64) (*limitedFileWriter, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &limitedFileWriter{
+		file: f,
+		bw:   bufio.NewWriterSize(f, 64*1024),
+		max:  max,
+	}, nil
+}
+
+func (l *limitedFileWriter) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if l.written >= l.max {
+		if origLen > 0 {
+			l.truncated = true
+		}
+		return origLen, nil
+	}
+	rem := l.max - l.written
+	toWrite := p
+	if int64(len(p)) > rem {
+		toWrite = p[:rem]
+		l.truncated = true
+	}
+	if len(toWrite) > 0 {
+		n, err := l.bw.Write(toWrite)
+		l.written += int64(n)
+		if err != nil {
+			return n, err
+		}
+	}
+	return origLen, nil
+}
+
+func (l *limitedFileWriter) Close() error {
+	if l.closed {
+		return nil
+	}
+	l.closed = true
+	flushErr := l.bw.Flush()
+	closeErr := l.file.Close()
+	if flushErr != nil {
+		return flushErr
+	}
+	return closeErr
+}
 
 func minInt64(a, b int64) int64 {
 	if a < b {
