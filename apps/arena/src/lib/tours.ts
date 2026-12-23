@@ -303,13 +303,13 @@ export const TOURS: TourDef[] = [
         section: "COACH · GET COACHED",
         title: "Find a coach",
         text: "Join the trainee pool, star coaches you'd like to work with, and accept offers here. Once paired, your personal coaching workspace opens right from the Coach menu.",
-        path: "/coach",
+        path: "/coach?tab=trainee",
         targets: ["coach"],
       },
       {
         section: "COACH · VOLUNTEER",
         title: "Coach other members",
-        text: "Any member can volunteer to coach on the COACH tab. Once the head of training approves you, set your capacity and send offers to members in the pool.",
+        text: "Any member can click Volunteer to coach to apply. Once the head of training approves you, set your capacity and send offers to members in the pool.",
         path: "/coach?tab=coach",
         targets: ["coach"],
       },
@@ -507,17 +507,17 @@ export const TOURS: TourDef[] = [
     available: (ctx) => ctx.formsManager,
     steps: [
       {
-        section: "FORMS · OVERVIEW",
-        title: "Open & managed forms",
-        text: "Public forms show at the top for members to register. Below, your management table lets you open/close registration, copy share links, duplicate forms, and view responses.",
-        path: "/forms",
-        targets: ["forms-manage", "forms-open"],
+        section: "FORMS · MANAGE",
+        title: "Manage your forms",
+        text: "Switch to Manage Forms to open or close registration, copy share links, duplicate forms, and view responses — while members only see Open Forms.",
+        path: "/forms?view=manage",
+        targets: ["forms-manage"],
       },
       {
         section: "FORMS · TEMPLATES",
         title: "Save reusable templates",
         text: "Save any recurring form (contest registration, membership, workshop) as a template so next semester takes seconds.",
-        path: "/forms",
+        path: "/forms?view=templates",
         targets: ["forms-templates"],
       },
       {
@@ -871,8 +871,8 @@ export function getRoleTips(ctx: TourContext): QuickTip[] {
       icon: "📋",
       title: "Save form templates",
       text: "Save recurring registration forms as templates so next semester's form takes 10 seconds.",
-      href: "/forms",
-      hrefLabel: "FORMS ▶",
+      href: "/forms?view=templates",
+      hrefLabel: "TEMPLATES ▶",
     });
   }
 

@@ -33,7 +33,15 @@ const pill = (active: boolean) =>
  * Searchable, filterable coaching pool for approved coaches: find students who
  * starred you, filter by weak topics or note, and send or withdraw offers.
  */
-export function CoachPoolClient({ members, freeSlots }: { members: PoolCandidate[]; freeSlots: number }) {
+export function CoachPoolClient({
+  members,
+  freeSlots,
+  writable = true,
+}: {
+  members: PoolCandidate[];
+  freeSlots: number;
+  writable?: boolean;
+}) {
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("starred");
   const [query, setQuery] = useState("");
@@ -170,16 +178,27 @@ export function CoachPoolClient({ members, freeSlots }: { members: PoolCandidate
 
               <div className="border-t border-ink/10 pt-3">
                 {m.offerId ? (
-                  <form action={withdrawOfferAction} className="flex flex-wrap items-center justify-between gap-2">
-                    <input type="hidden" name="offer" value={m.offerId} />
+                  writable ? (
+                    <form action={withdrawOfferAction} className="flex flex-wrap items-center justify-between gap-2">
+                      <input type="hidden" name="offer" value={m.offerId} />
+                      <div className="space-y-0.5">
+                        <span className="inline-block border border-acm/60 bg-sky/40 px-2 py-0.5 font-pixel text-[8px] text-acm-dark">
+                          ✓ OFFER SENT
+                        </span>
+                        <p className="text-xs text-ink/65">Waiting for {m.handle} to accept or decline.</p>
+                      </div>
+                      <button className="chip">WITHDRAW OFFER</button>
+                    </form>
+                  ) : (
                     <div className="space-y-0.5">
                       <span className="inline-block border border-acm/60 bg-sky/40 px-2 py-0.5 font-pixel text-[8px] text-acm-dark">
                         ✓ OFFER SENT
                       </span>
-                      <p className="text-xs text-ink/65">Waiting for {m.handle} to accept or decline.</p>
+                      <p className="text-xs text-ink/65">Coaching is currently read-only.</p>
                     </div>
-                    <button className="chip">WITHDRAW OFFER</button>
-                  </form>
+                  )
+                ) : !writable ? (
+                  <p className="text-xs text-ink/65">Coaching is currently read-only — new offers are paused.</p>
                 ) : freeSlots > 0 ? (
                   <OfferForm trainee={m.id} handle={m.handle} />
                 ) : (

@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { Tabs } from "@/components/Tabs";
 import { redirect } from "next/navigation";
 import { Avatar } from "@/components/Avatar";
 import { BoardTable } from "@/components/BoardTable";
@@ -8,13 +7,15 @@ import { formatValue, unitLabel } from "@/components/format";
 import { PaginationLinks } from "@/components/PaginationLinks";
 import { Podium } from "@/components/Podium";
 import { ScopeSelect } from "@/components/ScopeSelect";
+import { GP_PERIODS as PERIODS, LEADERBOARD_VIEWS as VIEWS } from "@/components/sections";
+import { Tabs } from "@/components/Tabs";
+import { ButtonLink, FilterBar, PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
 import { arenaMembers, batches, board, type BoardId, lastSyncedLabel, rankMoves, resetsAt, seasonGains, semesterBoard } from "@/lib/boards";
 import { paginate, parsePageParam } from "@/lib/pagination";
-import { allSemesters } from "@/lib/semesters";
 import { rankInk } from "@/lib/scoring";
+import { allSemesters } from "@/lib/semesters";
 import { syncIfStale } from "@/lib/sync";
-import { GP_PERIODS as PERIODS, LEADERBOARD_VIEWS as VIEWS } from "@/components/sections";
 import { WeeklyWrapupView } from "./WeeklyWrapupView";
 
 // Four scoreboards plus the weekly wrap-up archive, one page: GIT GUD points
@@ -81,12 +82,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
   if (view === "weekly") {
     return (
       <div className="space-y-5">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HIGH SCORES</h1>
-            <p className="text-base text-ink/80">{meta.blurb}</p>
-          </div>
-        </div>
+        <PageHeader title="High Scores" subtitle={meta.blurb} />
 
         <Tabs
           label="Scoreboards"
@@ -164,18 +160,16 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HIGH SCORES</h1>
-          <p className="text-base text-ink/80">{meta.blurb}</p>
-        </div>
-        {years.length > 0 && <ScopeSelect value={scope.value} options={scopeOptions} />}
-      </div>
+      <PageHeader
+        title="High Scores"
+        subtitle={meta.blurb}
+        actions={years.length > 0 ? <ScopeSelect value={scope.value} options={scopeOptions} /> : undefined}
+      />
 
       {sp.joined === "1" && scope.batch && (
         // Arrived from saving your batch in settings.
-        <p role="status" className="border-2 border-line bg-phosphor px-4 py-3 text-base font-semibold">
-          🎯 You&apos;re on the batch {scope.batch} board now
+        <p role="status" className="rounded-[2px] border-2 border-line bg-phosphor px-4 py-3 text-sm font-semibold text-console">
+          🎯 You&apos;re on the Batch {scope.batch} board now
           {me ? `, at #${myIndex + 1}` : ""}. {me && myIndex === 0 ? "Defend the top spot!" : "Time to climb it: roll a gitgud!"}
         </p>
       )}
@@ -187,25 +181,36 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         tabs={(Object.keys(VIEWS) as View[]).map((v) => ({
           icon: VIEWS[v].icon,
           label: VIEWS[v].label,
-          href: v === "weekly" ? "/leaderboard?view=weekly" : href({ view: v, period: v === "gp" ? period : undefined, all: undefined }),
+          href:
+            v === "weekly"
+              ? "/leaderboard?view=weekly"
+              : href({
+                  view: v,
+                  period: v === "gp" ? period : undefined,
+                  semester: v === "gp" || v === "rating" ? semester?.slug : undefined,
+                }),
           current: v === view,
         }))}
       />
 
       <section className="window" aria-labelledby="board-title" data-tour="lb-board">
-        <header className="window-bar flex-wrap">
+        <header className="window-bar flex-wrap gap-2">
           <h2 id="board-title">
-            {semester ? (view === "gp" ? "GIT GUD POINTS" : "RATING GAINED") : meta.label}
-            {semester ? ` · ${semester.name.toUpperCase()}` : view === "gp" ? ` · ${PERIODS[period].label.toUpperCase()}` : ""}
+            {semester ? (view === "gp" ? "Gitgud Points" : "Rating Gained") : meta.label}
+            {semester ? ` · ${semester.name}` : view === "gp" ? ` · ${PERIODS[period].label}` : ""}
           </h2>
           {view === "gp" && !semester && (
-            <span role="group" aria-label="Period" className="ml-auto flex gap-1 font-sans">
+            <span role="group" aria-label="Period" className="ml-auto flex flex-wrap gap-1 font-sans">
               {(Object.keys(PERIODS) as Period[]).map((p) => (
                 <Link
                   key={p}
-                  href={href({ period: p, all: undefined, semester: undefined })}
+                  href={href({ period: p, semester: undefined })}
                   aria-current={p === period ? "page" : undefined}
-                  className={`border-2 border-line px-2.5 py-1 text-xs font-semibold tracking-normal ${p === period ? "bg-acm text-white" : "bg-surface text-ink hover:bg-sky/60"}`}
+                  className={`inline-flex min-h-7 items-center rounded-[2px] border-2 px-2.5 py-0.5 font-mono text-xs font-semibold tracking-normal transition-colors pointer-coarse:min-h-11 ${
+                    p === period
+                      ? "border-control bg-acm text-white"
+                      : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
+                  }`}
                 >
                   {PERIODS[p].label}
                 </Link>
@@ -215,29 +220,38 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </header>
         <div className="p-4 sm:p-6">
           {semesterList.length > 0 && (
-            <nav aria-label="Semesters" data-tour="lb-semesters" className="mb-4 flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 font-pixel text-[8px] text-ink/70">BY SEMESTER</span>
-              {semester && (
-                <Link href={href({ semester: undefined, all: undefined })} className="border-2 border-line bg-surface px-2.5 py-1 text-xs font-semibold hover:bg-sky/60">
-                  ◀ live
-                </Link>
-              )}
-              {semesterList.map((s) => (
-                <Link
-                  key={s.id}
-                  href={href({ semester: s.slug, all: undefined })}
-                  aria-current={s.id === semester?.id ? "page" : undefined}
-                  className={`border-2 border-line px-2.5 py-1 text-xs font-semibold ${s.id === semester?.id ? "bg-acm text-white" : "bg-surface hover:bg-sky/60"}`}
-                >
-                  {s.name}
-                  {s.isCurrent ? " · now" : ""}
-                </Link>
-              ))}
-            </nav>
+            <FilterBar className="mb-4 items-center">
+              <nav aria-label="Semesters" data-tour="lb-semesters" className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 font-mono text-[11px] font-semibold uppercase text-ink/70">By semester</span>
+                {semester && (
+                  <Link
+                    href={href({ semester: undefined })}
+                    className="inline-flex min-h-8 items-center rounded-[2px] border-2 border-line-soft bg-surface px-2.5 py-1 font-mono text-xs font-semibold text-ink hover:border-control hover:bg-subtle pointer-coarse:min-h-11"
+                  >
+                    ◀ Live
+                  </Link>
+                )}
+                {semesterList.map((s) => (
+                  <Link
+                    key={s.id}
+                    href={href({ semester: s.slug })}
+                    aria-current={s.id === semester?.id ? "page" : undefined}
+                    className={`inline-flex min-h-8 items-center rounded-[2px] border-2 px-2.5 py-1 font-mono text-xs font-semibold transition-colors pointer-coarse:min-h-11 ${
+                      s.id === semester?.id
+                        ? "border-control bg-acm text-white"
+                        : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
+                    }`}
+                  >
+                    {s.name}
+                    {s.isCurrent ? " · now" : ""}
+                  </Link>
+                ))}
+              </nav>
+            </FilterBar>
           )}
           {semester && (
             <p className="mb-4 text-sm text-ink/80">
-              {view === "gp" ? "GIT GUD points earned" : "Codeforces rating gained"} during {semester.name}
+              {view === "gp" ? "Gitgud points earned" : "Codeforces rating gained"} during {semester.name}
               {semester.isCurrent ? " so far" : ", kept for the record"}.
             </p>
           )}
@@ -245,9 +259,9 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm text-ink/80">
               <span>Resets in {countdown(reset)}.</span>
               {boardView === "gp" && period === "week" && (
-                <Link href="/leaderboard?view=weekly" className="chip">
-                  📰 WEEKLY WRAP-UP ▶
-                </Link>
+                <ButtonLink href="/leaderboard?view=weekly" variant="secondary" size="sm">
+                  📰 Weekly wrap-up ▶
+                </ButtonLink>
               )}
             </div>
           )}
@@ -257,7 +271,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             </div>
           )}
           {rows.length === 0 ? (
-            <Empty action={view === "gp" ? { href: "/gitgud", label: "ROLL A GITGUD ▶" } : undefined}>nobody here yet. {howToEnter.toLowerCase()}</Empty>
+            <Empty action={view === "gp" ? { href: "/gitgud", label: "Roll a gitgud" } : undefined}>Nobody here yet. {howToEnter}</Empty>
           ) : (
             tableRows.length > 0 && <BoardTable rows={tableRows} unit={unit} highlight={user?.id} startRank={tableStart + 1} moves={moves} />
           )}
@@ -272,7 +286,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </div>
 
         {/* Your standing, pinned to the bottom while you scroll the board. */}
-        <div data-tour="lb-you" className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] border-t-2 border-line bg-navy px-4 py-3 text-base text-paper md:bottom-0">
+        <div data-tour="lb-you" className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] border-t-2 border-line bg-navy px-4 py-3 text-sm text-paper md:bottom-0">
           {!user ? (
             <>
               <Link href="/login" className="chip chip-dark align-middle">
@@ -282,7 +296,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             </>
           ) : !user.cfHandle ? (
             <>
-              <Link href="/me" className="chip chip-dark align-middle">
+              <Link href="/me?tab=accounts" className="chip chip-dark align-middle">
                 LINK YOUR HANDLE
               </Link>{" "}
               to get on the scoreboards.
@@ -315,7 +329,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
       {notYet.length > 0 && (
         <details className="window" data-tour="lb-notyet">
           <summary className="window-bar cursor-pointer list-none justify-between">
-            <span id="not-yet">NOT ON THIS BOARD YET · {notYet.length}</span>
+            <span id="not-yet">Not on this board yet ({notYet.length})</span>
             <span aria-hidden className="font-sans text-xs font-normal text-ink/60">
               Show / hide ▾
             </span>
@@ -325,7 +339,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             <ul className="flex flex-wrap gap-2">
               {notYet.map((m) => (
                 <li key={m.id}>
-                  <Link href={`/u/${m.handle}`} className="flex items-center gap-2 border border-line/25 bg-surface px-2.5 py-1 text-sm font-semibold hover:border-line">
+                  <Link href={`/u/${encodeURIComponent(m.handle)}`} className="flex items-center gap-2 rounded-[2px] border border-line-soft bg-surface px-2.5 py-1 text-sm font-semibold hover:border-control">
                     <Avatar seed={m.handle} size={20} />
                     <span style={{ color: rankInk(m.rating) }}>{m.handle}</span>
                   </Link>
@@ -337,9 +351,9 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
       )}
 
       <details className="text-sm text-ink/80">
-        <summary className="chip">HOW SCORING WORKS</summary>
+        <summary className="chip">How scoring works</summary>
         <p className="mt-2 max-w-prose">
-          GP (GIT GUD points): the problem&apos;s points (10 at your own rating, ×2 per 300 above, ½ per 300 below) × 1.5, then × speed (×1.5 within an hour,
+          GP (Gitgud points): the problem&apos;s points (10 at your own rating, ×2 per 300 above, ½ per 300 below) × 1.5, then × speed (×1.5 within an hour,
           ×1.25 within a day), × 1.25 if never rerolled, × your combo (up to ×2), and ×2 in the month&apos;s last 7 days. ▲▼ = rank change since midnight this
           week, since a week ago for the month and all time. {synced}
         </p>

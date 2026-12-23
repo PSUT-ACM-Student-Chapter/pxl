@@ -97,4 +97,12 @@ describe("Calm Retro @pxl/ui primitives", () => {
     assert.ok(!barrel.includes('"use client"'), "server-safe barrel must not include a client directive");
     assert.ok(!problemRow.includes('"use client"'), "ProblemRow must remain a server-safe component");
   });
+
+  it("enforces guardFeatureWrite across every exported coaching server action", () => {
+    const src = readFileSync(path.join(process.cwd(), "src/app/coach/actions.ts"), "utf8");
+    const exported = src.match(/^export async function /gm) ?? [];
+    const guarded = src.match(/guardFeatureWrite\("coaching"\)/g) ?? [];
+    assert.ok(exported.length >= 40, "expected coaching actions to exist");
+    assert.equal(guarded.length, exported.length, "every exported coaching server action must enforce guardFeatureWrite");
+  });
 });

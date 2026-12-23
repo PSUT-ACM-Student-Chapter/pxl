@@ -15,6 +15,7 @@ import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions
 import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { notifyAdmins, notifyUser } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
+import { guardFeatureWrite } from "@/lib/policy";
 import { trackServer } from "@/lib/posthog-server";
 import { dayKey } from "@/lib/scoring";
 import { tleGoalTitle } from "@/lib/tle-sheet";
@@ -70,6 +71,8 @@ function notifyTraineeOfPair(
 
 export async function volunteerAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const parsed = z
     .object({
       capacity: z.coerce.number().int().min(HARD_MIN_CAPACITY, "Pick at least 1.").max(HARD_MAX_CAPACITY),
@@ -95,6 +98,8 @@ export async function volunteerAction(_prev: CoachState, form: FormData): Promis
 
 export async function stopCoachingAction() {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   await stopCoaching(me.id);
   refresh();
 }
@@ -105,6 +110,8 @@ export async function stopCoachingAction() {
 
 export async function joinPoolAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const note = text.max(300, "Keep it under 300 characters.").safeParse(form.get("note") ?? "");
   if (!note.success) return { error: note.error.issues[0]?.message ?? "Check the form." };
   const r = await joinPool(me, note.data);
@@ -114,6 +121,8 @@ export async function joinPoolAction(_prev: CoachState, form: FormData): Promise
 
 export async function leavePoolAction() {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   await leavePool(me.id);
   refresh();
 }
@@ -121,6 +130,8 @@ export async function leavePoolAction() {
 /** Star or unstar a coach (`on` = "1" stars). */
 export async function starAction(form: FormData) {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const id = uuid.safeParse(form.get("coach"));
   if (!id.success) return;
   if (form.get("on") === "1") await star(me.id, id.data);
@@ -130,6 +141,8 @@ export async function starAction(form: FormData) {
 
 export async function sendOfferAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const parsed = z
     .object({ trainee: uuid, message: text.max(300, "Keep it under 300 characters.") })
     .safeParse({ trainee: form.get("trainee"), message: form.get("message") ?? "" });
@@ -144,6 +157,8 @@ export async function sendOfferAction(_prev: CoachState, form: FormData): Promis
 
 export async function withdrawOfferAction(form: FormData) {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const id = uuid.safeParse(form.get("offer"));
   if (!id.success) return;
   await withdrawOffer(me.id, id.data);
@@ -152,6 +167,8 @@ export async function withdrawOfferAction(form: FormData) {
 
 export async function acceptOfferAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const id = uuid.safeParse(form.get("offer"));
   if (!id.success) return { error: "That offer is no longer open." };
   const r = await acceptOffer(me.id, id.data);
@@ -164,6 +181,8 @@ export async function acceptOfferAction(_prev: CoachState, form: FormData): Prom
 
 export async function declineOfferAction(form: FormData) {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const id = uuid.safeParse(form.get("offer"));
   if (!id.success) return;
   await declineOffer(me.id, id.data);
@@ -173,6 +192,8 @@ export async function declineOfferAction(form: FormData) {
 /** End a pair: its coach, its trainee or a manager (logged when it's a manager's call). */
 export async function endPairAction(form: FormData) {
   const me = await requireUser();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const id = uuid.safeParse(form.get("pair"));
   if (!id.success) return;
   const r = await endPair(me, id.data);
@@ -183,6 +204,8 @@ export async function endPairAction(form: FormData) {
 /** Answer "keep coaching together this semester?" (either side's END ends the pair). */
 export async function answerRenewalAction(form: FormData) {
   const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const parsed = z.object({ pair: uuid, answer: z.enum(["keep", "end"]) }).safeParse({ pair: form.get("pair"), answer: form.get("answer") });
   if (!parsed.success) return;
   await answerRenewal(me, parsed.data.pair, parsed.data.answer);
@@ -194,6 +217,8 @@ export async function answerRenewalAction(form: FormData) {
 // ---------------------------------------------------------------------------
 
 export async function assignAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({
@@ -216,6 +241,8 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
 
 /** Change an assigned problem's link, name, note or due date (an empty due date clears it). */
 export async function editAssignmentAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({
@@ -236,6 +263,8 @@ export async function editAssignmentAction(_prev: CoachState, form: FormData): P
 
 /** Assign a pasted list of problems (up to 30). */
 export async function assignListAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({ pair: uuid, list: z.string().trim().min(1, "Paste problem links or IDs.").max(5000, "That's too long: paste up to 30 problems."), block, topic })
@@ -247,6 +276,8 @@ export async function assignListAction(_prev: CoachState, form: FormData): Promi
 }
 
 export async function unassignAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("assignment"));
   if (!id.success) return;
@@ -256,6 +287,8 @@ export async function unassignAction(form: FormData) {
 
 /** Move a problem up or down its list in the set. */
 export async function moveAssignmentAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const parsed = z.object({ assignment: uuid, by: z.enum(["-1", "1"]) }).safeParse({ assignment: form.get("assignment"), by: form.get("by") });
   if (!parsed.success) return;
@@ -265,6 +298,8 @@ export async function moveAssignmentAction(form: FormData) {
 
 /** Save the full order of problems in one block (or outside any block when `blockId` is null). */
 export async function reorderAssignmentsAction(pairId: string, blockId: string | null, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { ok: false, error: fg.error };
   const me = await requireMember();
   if (!uuid.safeParse(pairId).success) return { ok: false, error: "Invalid coaching pair." };
   if (blockId !== null && !uuid.safeParse(blockId).success) return { ok: false, error: "Invalid block." };
@@ -277,6 +312,8 @@ export async function reorderAssignmentsAction(pairId: string, blockId: string |
 
 /** Write an assignment's hints (blank ones are left out), replacing the ones before. */
 export async function saveHintsAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const hint = z.object({
     body: text.max(1000, "Keep each hint under 1000 characters."),
@@ -292,6 +329,8 @@ export async function saveHintsAction(_prev: CoachState, form: FormData): Promis
 
 /** The trainee starts a problem: its hints start unlocking. */
 export async function startAssignmentAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("assignment"));
   if (!id.success) return;
@@ -301,6 +340,8 @@ export async function startAssignmentAction(form: FormData) {
 
 /** The trainee marks a plain link done or not done. */
 export async function markLinkAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const parsed = z.object({ assignment: uuid, done: z.enum(["1", "0"]) }).safeParse({ assignment: form.get("assignment"), done: form.get("done") });
   if (!parsed.success) return;
@@ -310,6 +351,8 @@ export async function markLinkAction(form: FormData) {
 
 /** The trainee starts a study session on a problem or topic item (a running one stops). */
 export async function startSessionAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const parsed = z.object({ what: z.enum(["assignment", "topic"]), id: uuid }).safeParse({ what: form.get("what"), id: form.get("id") });
   if (!parsed.success) return;
@@ -322,6 +365,8 @@ export async function startSessionAction(form: FormData) {
 
 /** The trainee stops their running study session. */
 export async function stopSessionAction() {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   await stopSession(me);
   refresh();
@@ -329,6 +374,8 @@ export async function stopSessionAction() {
 
 /** The trainee answers "still there?" on the Arena (as with the DM's button). */
 export async function stillHereAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("session"));
   if (!id.success) return;
@@ -338,6 +385,8 @@ export async function stillHereAction(form: FormData) {
 
 /** The trainee opens an unlocked hint. */
 export async function openHintAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("hint"));
   if (!id.success) return;
@@ -349,6 +398,8 @@ export async function openHintAction(form: FormData) {
 }
 
 export async function addGoalAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const optRating = z.union([z.literal("").transform(() => null), z.coerce.number().int()]);
   const parsed = z
@@ -405,6 +456,8 @@ export async function addGoalAction(_prev: CoachState, form: FormData): Promise<
 }
 
 export async function tickGoalAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("goal"));
   if (!id.success) return;
@@ -413,6 +466,8 @@ export async function tickGoalAction(form: FormData) {
 }
 
 export async function deleteGoalAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("goal"));
   if (!id.success) return;
@@ -424,6 +479,8 @@ export async function deleteGoalAction(form: FormData) {
 }
 
 export async function addNoteAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({ pair: uuid, body: text.min(1, "Write something first.").max(2000, "Keep it under 2000 characters.") })
@@ -435,6 +492,8 @@ export async function addNoteAction(_prev: CoachState, form: FormData): Promise<
 }
 
 export async function deleteNoteAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("note"));
   if (!id.success) return;
@@ -447,6 +506,8 @@ export async function deleteNoteAction(form: FormData) {
 
 /** Write in your own notebook: a note (on a problem if one is named), or (with `note`) edit one; or the cheat sheet. */
 export async function saveTraineeNoteAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({ note: uuid.optional(), kind: z.enum(["note", "cheatsheet"]), problem: z.string().trim().max(300), body: text.max(20000, "Keep it under 20000 characters.") })
@@ -462,6 +523,8 @@ export async function saveTraineeNoteAction(_prev: CoachState, form: FormData): 
 }
 
 export async function deleteTraineeNoteAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("note"));
   if (!id.success) return;
@@ -474,6 +537,8 @@ export async function deleteTraineeNoteAction(form: FormData) {
 
 /** The coach gives feedback the trainee reads: on a solved problem of the set (`assignment`), or on the pair. */
 export async function addFeedbackAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({ pair: uuid, assignment: block, body: text.min(1, "Write something first.").max(2000, "Keep it under 2000 characters.") })
@@ -485,6 +550,8 @@ export async function addFeedbackAction(_prev: CoachState, form: FormData): Prom
 }
 
 export async function deleteFeedbackAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("feedback"));
   if (!id.success) return;
@@ -494,6 +561,8 @@ export async function deleteFeedbackAction(form: FormData) {
 
 /** The coach saves a chart on the pair's DASHBOARD. */
 export async function addChartAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({ pair: uuid, count: z.enum(CHART_COUNTS), by: z.enum(CHART_BYS), frame: z.enum(CHART_FRAMES) })
@@ -507,6 +576,8 @@ export async function addChartAction(_prev: CoachState, form: FormData): Promise
 
 /** Move a chart up (`by` -1) or down (1). */
 export async function moveChartAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const parsed = z.object({ chart: uuid, by: z.enum(["-1", "1"]) }).safeParse({ chart: form.get("chart"), by: form.get("by") });
   if (!parsed.success) return;
@@ -515,6 +586,8 @@ export async function moveChartAction(form: FormData) {
 }
 
 export async function deleteChartAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("chart"));
   if (!id.success) return;
@@ -527,6 +600,8 @@ export async function deleteChartAction(form: FormData) {
 
 /** Add a training block, or (with `block`) rename and re-date one. */
 export async function saveBlockAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a start and an end date.");
   const parsed = z
@@ -550,6 +625,8 @@ export async function saveBlockAction(_prev: CoachState, form: FormData): Promis
 }
 
 export async function deleteBlockAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("block"));
   if (!id.success) return;
@@ -559,6 +636,8 @@ export async function deleteBlockAction(form: FormData) {
 
 /** Move a problem (`assignment`) or a goal (`goal`) into a block, or out of any. */
 export async function moveToBlockAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const parsed = z.object({ what: z.enum(["assignment", "goal"]), id: uuid, block }).safeParse({ what: form.get("what"), id: form.get("id"), block: form.get("block") ?? "" });
   if (!parsed.success) return;
@@ -568,6 +647,8 @@ export async function moveToBlockAction(form: FormData) {
 
 /** Add an item to the learning plan, or (with `topic`) edit one. */
 export async function saveTopicAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({
@@ -595,6 +676,8 @@ export async function saveTopicAction(_prev: CoachState, form: FormData): Promis
 }
 
 export async function deleteTopicAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const id = uuid.safeParse(form.get("topic"));
   if (!id.success) return;
@@ -607,6 +690,8 @@ export async function deleteTopicAction(form: FormData) {
 
 /** Move a plan item up (`by` -1) or down (1). */
 export async function moveTopicAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const parsed = z.object({ topic: uuid, by: z.enum(["-1", "1"]) }).safeParse({ topic: form.get("topic"), by: form.get("by") });
   if (!parsed.success) return;
@@ -616,6 +701,8 @@ export async function moveTopicAction(form: FormData) {
 
 /** Save the full order of items in a pair's learning plan. */
 export async function reorderTopicsAction(pairId: string, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { ok: false, error: fg.error };
   const me = await requireMember();
   if (!uuid.safeParse(pairId).success) return { ok: false, error: "Invalid coaching pair." };
   const validIds = orderedIds.filter((id) => uuid.safeParse(id).success).slice(0, 200);
@@ -627,6 +714,8 @@ export async function reorderTopicsAction(pairId: string, orderedIds: string[]):
 
 /** Tie a problem in the set to a plan item, or to none. */
 export async function moveToTopicAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const parsed = z.object({ id: uuid, topic }).safeParse({ id: form.get("id"), topic: form.get("topic") ?? "" });
   if (!parsed.success) return;
@@ -636,6 +725,8 @@ export async function moveToTopicAction(form: FormData) {
 
 /** The trainee or their coach sets a plan item's status. */
 export async function topicStatusAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireMember();
   const parsed = z.object({ topic: uuid, status: z.enum(TOPIC_STATUSES) }).safeParse({ topic: form.get("topic"), status: form.get("status") });
   if (!parsed.success) return;
@@ -653,6 +744,8 @@ async function requireManager() {
 }
 
 export async function approveCoachAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireManager();
   const id = uuid.safeParse(form.get("user"));
   if (!me || !id.success) return;
@@ -674,6 +767,8 @@ export async function approveCoachAction(form: FormData) {
 
 /** Decline a volunteer or remove a coach (the same thing: they stop coaching). */
 export async function removeCoachAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireManager();
   const id = uuid.safeParse(form.get("user"));
   if (!me || !id.success) return;
@@ -683,6 +778,8 @@ export async function removeCoachAction(form: FormData) {
 }
 
 export async function setCapacityAction(form: FormData) {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
   const me = await requireManager();
   const id = uuid.safeParse(form.get("user"));
   if (!me || !id.success) return;
@@ -696,6 +793,8 @@ export async function setCapacityAction(form: FormData) {
 }
 
 export async function saveCapacityConfigAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireManager();
   if (!me) return { error: "Only coaching managers can update capacity limits." };
   const capField = z.coerce
@@ -734,6 +833,8 @@ export async function saveCapacityConfigAction(_prev: CoachState, form: FormData
 }
 
 export async function pairDirectlyAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireManager();
   if (!me) return { error: "Only the head of training can pair members." };
   const handle = z.string().trim().min(1, "Enter both handles.").max(64);
@@ -747,6 +848,8 @@ export async function pairDirectlyAction(_prev: CoachState, form: FormData): Pro
 
 /** Switch a training rule on or off and set its rating or per-division letter targets. */
 export async function saveRuleAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
     .object({
