@@ -215,6 +215,45 @@ npm run dev                  # http://localhost:3000
 
 ---
 
+## 5. PXL Native Worker (`apps/worker`) & Slim LAN Mode
+
+The native ICPC judging & IDE runner binary (`pxl-worker`) is written in Go 1.24 (zero Docker required). Full architecture, design decisions, and contest-day commands live in [`infra/NATIVE_JUDGING_GUIDE.md`](infra/NATIVE_JUDGING_GUIDE.md).
+
+### Build, calibrate, and join a local Arena
+1. Start local Arena (`apps/arena` on `:3000`), sign in as `admin@seed.local`, create a contest at `/icpc`, and mint a worker token in **Admin Studio → Judge Workers & Queue** (use **Global (unscoped)** if you also want it to serve `apps/ide` runs).
+2. Build and run the worker:
+```bash
+cd apps/worker
+go build -o bin/pxl-worker ./cmd/pxl-worker
+./bin/pxl-worker calibrate
+
+# Use --isolation process on dev laptops without ioi/isolate; use auto/isolate on Linux/WSL2
+PXL_WORKER_TOKEN="pxl_wrk_<token>" ./bin/pxl-worker join \
+  --arenas "http://localhost:3000" \
+  --name "local-dev-worker" \
+  --pool "reference" \
+  --slots 2 \
+  --cas-dir "/tmp/pxl-worker-cas" \
+  --isolation "process"
+```
+
+### Worker checks
+```bash
+cd apps/worker
+go vet ./...
+go test -race ./...
+go build ./cmd/pxl-worker
+```
+
+### Test Slim LAN Mode (`ARENA_PROFILE=lan-contest`) locally
+```bash
+cd apps/arena
+ARENA_PROFILE=lan-contest LAN_CONTEST_SLUG=<contest-slug> npm run dev -- -p 3002
+```
+Non-contest routes (`/duels`, `/shop`, `/wrapped`, `/forms`, etc.) immediately return `404`, and `/` redirects to `/icpc/<contest-slug>`.
+
+---
+
 ## Resetting a local database completely
 
 If you want a 100% clean slate (not just re-seeding `@seed.local` rows):
