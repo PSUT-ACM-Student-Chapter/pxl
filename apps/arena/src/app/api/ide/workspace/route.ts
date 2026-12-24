@@ -3,6 +3,7 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 import { codeFiles, db, ideWorkspaces, users } from "@/db";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
+import { evaluateIdePolicyForUser, idePolicyMessage } from "@/lib/ide-policy";
 import {
   applyWorkspaceFilePatch,
   createWorkspaceRateLimiter,
@@ -122,6 +123,12 @@ export async function GET(request: Request) {
   const user = await verifyIdeToken(extractBearerToken(request));
   if (!user) return reply({ ok: false, error: "Unauthorized." }, 401);
 
+  const idePolicy = await evaluateIdePolicyForUser(user);
+  const wsGate = idePolicy.feature("ide.workspaces");
+  if (!wsGate.visible) {
+    return reply({ ok: false, error: idePolicyMessage(wsGate, "Cloud workspaces are currently disabled.") }, 403);
+  }
+
   const rl = checkRateLimit(`get:${user.id}`, IDE_WORKSPACE_LIMITS.maxGetsPerMinute);
   if (!rl.allowed) {
     return reply(
@@ -143,7 +150,12 @@ export async function GET(request: Request) {
     ]);
     alreadyImported = kvVal;
     if (alreadyImported && verRow && verRow.version === sinceVersion) {
-      return reply({ ok: true, unchanged: true, version: verRow.version });
+      return reply({
+        ok: true,
+        unchanged: true,
+        version: verRow.version,
+        ...(wsGate.readOnly ? { readOnly: true, policyMessage: wsGate.message } : {}),
+      });
     }
   } else {
     alreadyImported = await getKv(legacyKey);
@@ -153,7 +165,8 @@ export async function GET(request: Request) {
   let legacyImported = 0;
 
   // One-time migration of legacy built-in Arena IDE files (`code_files`) and templates (`users.ide_templates`).
-  if (!alreadyImported) {
+  // Skip mutating DB when cloud workspaces are in read-only mode.
+  if (!alreadyImported && wsGate.canWrite) {
     const [legacyRows, [userRow]] = await Promise.all([
       db
         .select({
@@ -231,13 +244,19 @@ export async function GET(request: Request) {
   }
 
   if (!row) {
-    return reply({ ok: true, workspace: null, legacyImported: 0 });
+    return reply({
+      ok: true,
+      workspace: null,
+      legacyImported: 0,
+      ...(wsGate.readOnly ? { readOnly: true, policyMessage: wsGate.message } : {}),
+    });
   }
 
   return reply({
     ok: true,
     workspace: serializeRow(row),
     legacyImported,
+    ...(wsGate.readOnly ? { readOnly: true, policyMessage: wsGate.message } : {}),
   });
 }
 
@@ -250,6 +269,22 @@ export async function PUT(request: Request) {
 
   const user = await verifyIdeToken(extractBearerToken(request));
   if (!user) return reply({ ok: false, error: "Unauthorized." }, 401);
+
+  const idePolicy = await evaluateIdePolicyForUser(user);
+  const wsGate = idePolicy.feature("ide.workspaces");
+  if (!wsGate.canWrite) {
+    return reply(
+      {
+        ok: false,
+        readOnly: wsGate.readOnly,
+        error: idePolicyMessage(
+          wsGate,
+          wsGate.readOnly ? "Cloud workspaces are currently read-only." : "Cloud workspaces are currently disabled.",
+        ),
+      },
+      403,
+    );
+  }
 
   const rl = checkRateLimit(`put:${user.id}`, IDE_WORKSPACE_LIMITS.maxPutsPerMinute);
   if (!rl.allowed) {
@@ -328,6 +363,22 @@ export async function PATCH(request: Request) {
 
   const user = await verifyIdeToken(extractBearerToken(request));
   if (!user) return reply({ ok: false, error: "Unauthorized." }, 401);
+
+  const idePolicy = await evaluateIdePolicyForUser(user);
+  const wsGate = idePolicy.feature("ide.workspaces");
+  if (!wsGate.canWrite) {
+    return reply(
+      {
+        ok: false,
+        readOnly: wsGate.readOnly,
+        error: idePolicyMessage(
+          wsGate,
+          wsGate.readOnly ? "Cloud workspaces are currently read-only." : "Cloud workspaces are currently disabled.",
+        ),
+      },
+      403,
+    );
+  }
 
   // Share the write rate-limit bucket with PUT so clients cannot double write throughput.
   const rl = checkRateLimit(`put:${user.id}`, IDE_WORKSPACE_LIMITS.maxPutsPerMinute);

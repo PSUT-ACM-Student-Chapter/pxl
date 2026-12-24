@@ -84,6 +84,16 @@ import {
   type RunResult,
 } from "@/lib/ide";
 import { parseDiagnostics, type Diagnostic } from "@/lib/ide-diagnostics";
+import {
+  DEFAULT_IDE_POLICY_STATE,
+  evaluateIdePublicSnapshot,
+  fetchIdePolicySnapshot,
+  ideFeatureMessage,
+  mergeUserIdePolicy,
+  readCachedIdePolicy,
+  writeCachedIdePolicy,
+  type IdePolicyState,
+} from "@/lib/policy";
 import { decodeShare, encodeShare } from "@/lib/share";
 import {
   MAX_TRASH,
@@ -221,6 +231,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [templates, setTemplates] = useState<IdeTemplate[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => files[0].id);
   const [ready, setReady] = useState(false);
+
+  // Central IDE policy state (hydrated from localStorage cache, refreshed via ETag 304 + Arena /api/ide/contest/active)
+  const [idePolicy, setIdePolicy] = useState<IdePolicyState>(DEFAULT_IDE_POLICY_STATE);
+  const idePolicyRef = useRef<IdePolicyState>(DEFAULT_IDE_POLICY_STATE);
+  const policyEtagRef = useRef<string | null>(null);
+  const policyVersionRef = useRef<number>(0);
+
+  const updateIdePolicy = useCallback((next: IdePolicyState) => {
+    idePolicyRef.current = next;
+    setIdePolicy(next);
+  }, []);
 
   // Run state
   const [running, setRunning] = useState(false);
@@ -433,6 +454,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] },
       keepalive = false,
     ): Promise<boolean> => {
+      const wsPolicy = idePolicyRef.current.features["ide.workspaces"];
+      if (!wsPolicy.canWrite) {
+        return false;
+      }
       if (!keepalive && pushInFlightRef.current) {
         pendingPushRef.current = true;
         return true;
@@ -580,6 +605,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             await markSynced(res, fp, nextIndex);
             return true;
           }
+          if (res.status === 403) {
+            if (!keepalive) setSyncStatus("idle");
+            return false;
+          }
           if (!keepalive) {
             setSyncStatus("offline");
             markConnectivityLost();
@@ -626,6 +655,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (!token || !arenaUser) return;
       if (syncInFlightRef.current) return;
 
+      const wsPolicy = idePolicyRef.current.features["ide.workspaces"];
+      if (!wsPolicy.visible) {
+        if (announce) {
+          setNote({
+            text: ideFeatureMessage(wsPolicy, "Cloud sync is paused — your files stay safely saved in this browser."),
+          });
+        }
+        return;
+      }
+
       const cur = latestWorkspaceRef.current;
       const curFp = workspaceFingerprint(cur.files, cur.folders, cur.templates, cur.trash);
       const isInitial = initialHydration || cloudHydratedForRef.current !== arenaUser.id;
@@ -633,7 +672,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const elapsed = Date.now() - lastSyncAtRef.current;
 
       if (announce) {
-        if (!hasLocalEdits && elapsed < 10_000) {
+        if (wsPolicy.canWrite && !hasLocalEdits && elapsed < 10_000) {
           setNote({ text: "Already synced." });
           return;
         }
@@ -653,6 +692,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         const res = await fetch(url, {
           headers: { authorization: `Bearer ${token}` },
         });
+        if (res.status === 403) {
+          const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+          setSyncStatus("idle");
+          if (announce) {
+            setNote({ text: errData?.error || "Cloud workspaces are currently disabled — files stay saved locally." });
+          }
+          return;
+        }
         if (res.status === 429) {
           if (announce) setNote({ text: "Synced recently — please wait a few seconds before syncing again." });
           setSyncStatus(hasLocalEdits ? "offline" : "synced");
@@ -668,12 +715,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           ok?: boolean;
           unchanged?: boolean;
           version?: number;
+          readOnly?: boolean;
+          policyMessage?: string | null;
           workspace?: CloudWorkspaceData | null;
           legacyImported?: number;
         };
 
         if (data.unchanged) {
-          if (hasLocalEdits) {
+          if (hasLocalEdits && !data.readOnly && idePolicyRef.current.features["ide.workspaces"].canWrite) {
             const ok = await pushCloudWorkspace(token, latestWorkspaceRef.current);
             if (announce && ok) setNote({ text: "Workspace synced with your Arena account." });
           } else {
@@ -682,7 +731,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setLastSyncedAt(doneAt);
             setSyncStatus("synced");
             markConnectivityOk();
-            if (announce) setNote({ text: "Workspace synced with your Arena account." });
+            if (announce) {
+              setNote({
+                text: data.readOnly
+                  ? data.policyMessage || "Cloud workspaces are read-only — local edits stay saved in this browser."
+                  : "Workspace synced with your Arena account.",
+              });
+            }
           }
           return;
         }
@@ -760,7 +815,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }
 
         let pushOk = true;
-        if (merged.needsUpload) {
+        const cloudReadOnly = Boolean(data.readOnly) || !idePolicyRef.current.features["ide.workspaces"].canWrite;
+        if (merged.needsUpload && !cloudReadOnly) {
           lastSyncedFpRef.current = "";
           lastSyncedIndexRef.current = null;
           pushOk = await pushCloudWorkspace(token, {
@@ -784,7 +840,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           markConnectivityOk();
         }
 
-        if (announce && pushOk && !merged.conflictCount && !(data.legacyImported && data.legacyImported > 0)) {
+        if (announce && cloudReadOnly && !merged.conflictCount) {
+          setNote({
+            text:
+              data.policyMessage ||
+              ideFeatureMessage(
+                idePolicyRef.current.features["ide.workspaces"],
+                "Cloud workspaces are read-only — local edits stay saved in this browser.",
+              ),
+          });
+        } else if (announce && pushOk && !merged.conflictCount && !(data.legacyImported && data.legacyImported > 0)) {
           setNote({ text: "Workspace synced with your Arena account." });
         }
       } catch {
@@ -848,6 +913,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       }
     };
     const warnUnload = (e: BeforeUnloadEvent) => {
+      if (!idePolicyRef.current.features["ide.workspaces"].canWrite) return;
       const latest = latestWorkspaceRef.current;
       const latestFp = workspaceFingerprint(latest.files, latest.folders, latest.templates, latest.trash);
       if (latestFp !== lastSyncedFpRef.current) {
@@ -958,6 +1024,29 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     }
   }, []);
 
+  const refreshPublicIdePolicy = useCallback(async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    const target = endpointsRef.current.target;
+    const res = await fetchIdePolicySnapshot(endpointsRef.current.arenaOrigin, {
+      etag: policyEtagRef.current,
+      minVersion: policyVersionRef.current,
+    });
+    if (res.status === "updated") {
+      policyEtagRef.current = res.entry.etag;
+      policyVersionRef.current = res.entry.version;
+      writeCachedIdePolicy(target, res.entry);
+      const nextPublic = evaluateIdePublicSnapshot(res.entry.snapshot, {
+        version: res.entry.version,
+        source: "snapshot",
+        signedIn: Boolean(arenaTokenRef.current),
+      });
+      // Only overwrite user-evaluated overlay if no signed-in overlay is active (pollContestMode keeps user overlay fresh)
+      if (idePolicyRef.current.source !== "user") {
+        updateIdePolicy(nextPublic);
+      }
+    }
+  }, [updateIdePolicy]);
+
   const pollContestMode = useCallback(
     async (tokenOverride?: string | null, codeOverride?: string | null): Promise<ContestPollResult | null> => {
       if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
@@ -979,6 +1068,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           const data = (await res.json()) as ContestPollResult;
           if (!data.ok || seq !== pollSeqRef.current) return null;
           const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
+          if (data.idePolicy) {
+            updateIdePolicy(mergeUserIdePolicy(idePolicyRef.current, data.idePolicy, { authenticated: isAuthed }));
+          }
           if (tok && !isAuthed) {
             if (!isIcpcLabToken) {
               try {
@@ -1025,7 +1117,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
       return run(initialTok ?? null);
     },
-    [enqueueContestEvent, flushContestEvents, markConnectivityOk, resetCloudState],
+    [enqueueContestEvent, flushContestEvents, markConnectivityOk, resetCloudState, updateIdePolicy],
   );
 
   // Initial mount: resolve Arena target, load workspace/templates, Arena auth token, check Contest Mode FIRST, then optional share link.
@@ -1043,6 +1135,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       endpointsRef.current = endpoints;
       storageKeysRef.current = keys;
       setArenaTarget(initialTarget);
+
+      // Hydrate cached IDE policy immediately so offline boot & cached restrictions work with 0ms delay.
+      const cachedPolicy = readCachedIdePolicy(initialTarget);
+      if (cachedPolicy) {
+        policyEtagRef.current = cachedPolicy.etag;
+        policyVersionRef.current = cachedPolicy.version;
+        updateIdePolicy(
+          evaluateIdePublicSnapshot(cachedPolicy.snapshot, {
+            version: cachedPolicy.version,
+            source: "cached",
+          }),
+        );
+      }
 
       const saved = loadWorkspace(keys);
       const savedTemplates = parseStoredTemplates(localStorage.getItem(keys.templates));
@@ -1119,6 +1224,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       } catch {}
       setReady(true);
 
+      // Refresh public IDE policy snapshot in background (ETag 304) alongside Contest Mode check.
+      void refreshPublicIdePolicy();
+
       // Check Contest Mode BEFORE importing any #share hash so students cannot bypass the lock on load.
       const poll = await pollContestMode(token || icpcCreds?.token, joinCode);
       if (authHash) {
@@ -1127,10 +1235,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         const shared = await decodeShare(initialHash);
         if (shared) {
           history.replaceState(null, "", window.location.pathname + cleanSearch);
+          const shareLinksGate = idePolicyRef.current.features["ide.share_links"];
           if (poll?.activeSession || poll?.globalContestOpen || icpcCreds) {
             enqueueContestEvent("share_import", { reason: "hash-on-load", fileName: shared.name });
             void flushContestEvents();
             setNote({ text: "Importing shared links is blocked during Contest Mode." });
+          } else if (!shareLinksGate.visible) {
+            setNote({
+              text: ideFeatureMessage(shareLinksGate, "URL share links are currently paused by admins."),
+            });
           } else {
             const f: IdeFile = { id: newId(), name: shared.name, language: shared.language, code: shared.code, input: shared.input, expected: "" };
             list = [...list, f].slice(-MAX_FILES);
@@ -1148,11 +1261,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Poll Arena every 30s when visible for active Contest Mode sessions & flush queued telemetry every 8s.
+  // Poll Arena every 30s when visible for active Contest Mode sessions & IDE policy updates; flush queued telemetry every 15s.
   useEffect(() => {
     if (!ready) return;
     const pollId = setInterval(() => {
-      if (!document.hidden) void pollContestMode();
+      if (!document.hidden) {
+        void pollContestMode().then((res) => {
+          if (!res) void refreshPublicIdePolicy();
+        });
+      }
     }, 30_000);
     const flushId = setInterval(() => void flushContestEvents(), 15_000);
     const onPageHide = () => void flushContestEvents(true);
@@ -1197,7 +1314,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("hashchange", onAuthHashChange);
     };
-  }, [ready, pollContestMode, flushContestEvents, notifyArenaSignIn]);
+  }, [ready, pollContestMode, flushContestEvents, notifyArenaSignIn, refreshPublicIdePolicy]);
 
   // Anti-cheat listeners while Contest Mode is active: tab switches, window blur/focus, DevTools shortcuts.
   useEffect(() => {
@@ -2209,6 +2326,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const run = useCallback(async (override?: unknown) => {
     if (runningRef.current || running || !file) return;
+    const runGate = idePolicyRef.current.features["ide.public_run"];
+    if (!runGate.visible) {
+      setNote({ text: ideFeatureMessage(runGate, "Code execution is temporarily paused.") });
+      return;
+    }
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       setNetOffline(true);
       setNote({ text: "You're offline — reconnect to run code (your files are safely saved in this browser)." });
@@ -2279,6 +2401,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const runSamples = useCallback(
     async (samples: { input: string; expected: string }[]): Promise<RunResult> => {
       if (!file) return { ok: false, error: "Open or create a file first to run sample tests." };
+      const runGate = idePolicyRef.current.features["ide.public_run"];
+      if (!runGate.visible) {
+        const msg = ideFeatureMessage(runGate, "Code execution is temporarily paused by admins.");
+        setNote({ text: msg });
+        return { ok: false, error: msg };
+      }
       if (samples.length === 0) return { ok: true, compile: "", runs: [] };
       if (runningRef.current) {
         return { ok: false, error: "Another run is already in progress — wait for it to finish and try again." };
@@ -2377,6 +2505,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const share = async () => {
     if (!file) return;
+    const shareGate = idePolicyRef.current.features["ide.share_links"];
+    if (!shareGate.visible) {
+      setNote({ text: ideFeatureMessage(shareGate, "URL share links are currently paused by admins.") });
+      return;
+    }
     captureIdeEvent("ide_share", { language: file.language });
     const url = `${window.location.origin}/#${await encodeShare({ name: file.name, language: file.language, code: file.code, input: file.input })}`;
     try {
@@ -2390,6 +2523,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const openShareModal = () => {
     if (ideRestrictions.disableShare) {
       setNote({ text: "Sharing & live rooms are disabled during Contest Mode." });
+      return;
+    }
+    const collabGate = idePolicyRef.current.features["ide.collab"];
+    const shareGate = idePolicyRef.current.features["ide.share_links"];
+    if (!collabGate.canWrite && !shareGate.visible) {
+      setNote({
+        text: ideFeatureMessage(
+          collabGate,
+          ideFeatureMessage(shareGate, "Sharing & live rooms are currently paused by admins."),
+        ),
+      });
       return;
     }
     setCreateRoomError(null);
@@ -2828,10 +2972,54 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     [run],
   );
 
+  const runPolicy = idePolicy.features["ide.public_run"];
+  const workspacePolicy = idePolicy.features["ide.workspaces"];
+  const collabPolicy = idePolicy.features["ide.collab"];
+  const shareLinksPolicy = idePolicy.features["ide.share_links"];
+  const runPaused = !runPolicy.visible;
+  const runPausedMessage = ideFeatureMessage(runPolicy, "Code execution is temporarily paused.");
+  const sharePaused = !collabPolicy.canWrite && !shareLinksPolicy.visible;
+  const sharePausedMessage = ideFeatureMessage(
+    collabPolicy,
+    ideFeatureMessage(shareLinksPolicy, "Sharing is temporarily paused."),
+  );
+  const showCloudPolicyBanner = Boolean(arenaUser) && !workspacePolicy.canWrite;
+
+  const confirmDisconnectArena = () => {
+    setPendingConfirm({
+      title: "DISCONNECT ARENA ACCOUNT?",
+      message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, but cloud sync will pause until you sign in again.",
+      confirmLabel: "Disconnect",
+      onConfirm: () => {
+        pollSeqRef.current += 1;
+        try {
+          localStorage.removeItem(storageKeysRef.current.arenaToken);
+        } catch {}
+        arenaTokenRef.current = null;
+        activeContestRef.current = null;
+        joinedSessionRef.current = null;
+        pendingJoinCodeRef.current = null;
+        resetCloudState();
+        setArenaToken(null);
+        setArenaUser(null);
+        setActiveContest(null);
+        setPendingConfirm(null);
+        const cachedPub = readCachedIdePolicy(endpointsRef.current.target);
+        updateIdePolicy(
+          cachedPub
+            ? evaluateIdePublicSnapshot(cachedPub.snapshot, { version: cachedPub.version, source: "cached" })
+            : DEFAULT_IDE_POLICY_STATE,
+        );
+      },
+    });
+  };
+
   const icpcHeaderBridge: IcpcHeaderBridge = {
     language: currentLang,
     hasFile: Boolean(file),
     running,
+    runPaused,
+    runPausedMessage,
     onRun: () => void run(),
     onChangeLanguage: changeLanguage,
     onNewFile: () => addFile(),
@@ -2896,6 +3084,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 user={arenaUser}
                 syncStatus={syncStatus}
                 lastSyncedAt={lastSyncedAt}
+                workspaceAccess={workspacePolicy.access}
+                workspaceMessage={workspacePolicy.message}
                 onSyncNow={() => void syncNow({ announce: true })}
                 activeSession={activeContest}
                 globalContestOpen={globalContestOpen}
@@ -2903,28 +3093,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   pendingJoinCodeRef.current = code;
                   void pollContestMode(arenaToken, code);
                 }}
-                onDisconnectArena={() => {
-                  setPendingConfirm({
-                    title: "DISCONNECT ARENA ACCOUNT?",
-                    message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, but cloud sync will pause until you sign in again.",
-                    confirmLabel: "Disconnect",
-                    onConfirm: () => {
-                      pollSeqRef.current += 1;
-                      try {
-                        localStorage.removeItem(storageKeysRef.current.arenaToken);
-                      } catch {}
-                      arenaTokenRef.current = null;
-                      activeContestRef.current = null;
-                      joinedSessionRef.current = null;
-                      pendingJoinCodeRef.current = null;
-                      resetCloudState();
-                      setArenaToken(null);
-                      setArenaUser(null);
-                      setActiveContest(null);
-                      setPendingConfirm(null);
-                    },
-                  });
-                }}
+                onDisconnectArena={confirmDisconnectArena}
               />
             </div>
 
@@ -2960,12 +3129,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => void run()}
-                disabled={running || !file}
+                disabled={running || !file || runPaused}
                 aria-busy={running}
-                title="Compile & run code (Ctrl/⌘+Enter)"
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 border border-phosphor/70 bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-50"
+                title={runPaused ? runPausedMessage : "Compile & run code (Ctrl/⌘+Enter)"}
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 border px-3 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                  runPaused
+                    ? "cursor-not-allowed border-amber/70 bg-amber/20 text-amber"
+                    : "border-phosphor/70 bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-50"
+                }`}
               >
-                {running ? "Running…" : "▶ Run"}
+                <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                <span>
+                  {running ? (
+                    "Running…"
+                  ) : runPaused ? (
+                    <>
+                      <span className="sm:hidden">Paused</span>
+                      <span className="hidden sm:inline">Run Paused</span>
+                    </>
+                  ) : (
+                    "Run"
+                  )}
+                </span>
               </button>
               <label className="sr-only" htmlFor="contest-file-lang">Language</label>
               <select
@@ -3130,16 +3315,23 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   <button
                     type="button"
                     onClick={run}
-                    disabled={running || !file}
+                    disabled={running || !file || runPaused}
                     aria-busy={running}
                     title={
-                      activeContest || icpcSession
-                        ? "Compile & run code (Ctrl/⌘+Enter) — Sample runs only (shared contest CPU)"
-                        : "Compile & run code (Ctrl/⌘+Enter)"
+                      runPaused
+                        ? runPausedMessage
+                        : activeContest || icpcSession
+                          ? "Compile & run code (Ctrl/⌘+Enter) — Sample runs only (shared contest CPU)"
+                          : "Compile & run code (Ctrl/⌘+Enter)"
                     }
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
+                    className={`inline-flex h-8 shrink-0 items-center gap-1.5 border-2 px-3 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                      runPaused
+                        ? "cursor-not-allowed border-amber/70 bg-amber/20 text-amber"
+                        : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-60"
+                    }`}
                   >
-                    {running ? "⟳ RUNNING…" : "▶ RUN"}
+                    <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                    <span>{running ? "RUNNING…" : runPaused ? "RUN PAUSED" : "RUN"}</span>
                   </button>
                   <button type="button" onClick={togglePresent} className="h-8 shrink-0 border-2 border-phosphor px-2 font-pixel text-[9px] text-phosphor hover:bg-phosphor hover:text-navy" title="Exit presentation mode (Alt+P)">
                     ✕ EXIT
@@ -3171,6 +3363,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     user={arenaUser}
                     syncStatus={syncStatus}
                     lastSyncedAt={lastSyncedAt}
+                    workspaceAccess={workspacePolicy.access}
+                    workspaceMessage={workspacePolicy.message}
                     onSyncNow={() => void syncNow({ announce: true })}
                     activeSession={activeContest}
                     globalContestOpen={globalContestOpen}
@@ -3178,28 +3372,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       pendingJoinCodeRef.current = code;
                       void pollContestMode(arenaToken, code);
                     }}
-                    onDisconnectArena={() => {
-                      setPendingConfirm({
-                        title: "DISCONNECT ARENA ACCOUNT?",
-                        message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, but cloud sync will pause until you sign in again.",
-                        confirmLabel: "Disconnect",
-                        onConfirm: () => {
-                          pollSeqRef.current += 1;
-                          try {
-                            localStorage.removeItem(storageKeysRef.current.arenaToken);
-                          } catch {}
-                          arenaTokenRef.current = null;
-                          activeContestRef.current = null;
-                          joinedSessionRef.current = null;
-                          pendingJoinCodeRef.current = null;
-                          resetCloudState();
-                          setArenaToken(null);
-                          setArenaUser(null);
-                          setActiveContest(null);
-                          setPendingConfirm(null);
-                        },
-                      });
-                    }}
+                    onDisconnectArena={confirmDisconnectArena}
                   />
                   {file && (
                     <IdeTimer
@@ -3213,21 +3386,45 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   <button
                     type="button"
                     onClick={run}
-                    disabled={running || !file}
+                    disabled={running || !file || runPaused}
                     aria-busy={running}
-                    title="Compile & run code (Ctrl/⌘+Enter)"
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
+                    title={runPaused ? runPausedMessage : "Compile & run code (Ctrl/⌘+Enter)"}
+                    className={`inline-flex h-8 shrink-0 items-center gap-1.5 border-2 px-3 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                      runPaused
+                        ? "cursor-not-allowed border-amber/70 bg-amber/20 text-amber"
+                        : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-60"
+                    }`}
                   >
-                    <span>{running ? "⟳" : "▶"}</span>
-                    <span>{running ? "RUNNING…" : "RUN"}</span>
+                    <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                    <span>
+                      {running ? (
+                        "RUNNING…"
+                      ) : runPaused ? (
+                        <>
+                          <span className="sm:hidden">PAUSED</span>
+                          <span className="hidden sm:inline">RUN PAUSED</span>
+                        </>
+                      ) : (
+                        "RUN"
+                      )}
+                    </span>
                   </button>
                   {!ideRestrictions.disableShare && (
                     <button
                       type="button"
                       onClick={openShareModal}
                       disabled={!file}
-                      className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
-                      title="Share a live multi-user room or a static snapshot link (Alt+S)"
+                      aria-disabled={sharePaused || undefined}
+                      className={`hidden h-8 shrink-0 items-center gap-1.5 border-2 px-2 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber disabled:opacity-40 sm:inline-flex ${
+                        sharePaused
+                          ? "border-paper/30 text-paper/65 opacity-75 hover:border-amber/70 hover:text-amber"
+                          : "border-paper/40 hover:border-phosphor hover:text-phosphor"
+                      }`}
+                      title={
+                        sharePaused
+                          ? sharePausedMessage
+                          : "Share a live multi-user room or a static snapshot link (Alt+S)"
+                      }
                     >
                       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
                         <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
@@ -3255,6 +3452,42 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           </header>
         )
       )}
+
+      <div aria-live="polite" aria-atomic="true">
+        {(runPaused || (!presenting && showCloudPolicyBanner)) && (
+          <div
+            role="status"
+            className="flex flex-col gap-1 border-b-2 border-line bg-amber/20 px-3 py-1.5 font-mono text-xs text-title"
+          >
+            {runPaused && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="border border-line bg-panel px-1.5 py-0.5 font-pixel text-[7px] tracking-widest text-title">
+                  RUN PAUSED
+                </span>
+                <span className="min-w-0 flex-1 text-ink">{runPausedMessage}</span>
+              </div>
+            )}
+            {!presenting && showCloudPolicyBanner && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="border border-line bg-panel px-1.5 py-0.5 font-pixel text-[7px] tracking-widest text-title">
+                  {workspacePolicy.readOnly ? "CLOUD READ-ONLY" : "CLOUD PAUSED"}
+                </span>
+                <span className="min-w-0 flex-1 text-ink">
+                  {workspacePolicy.readOnly
+                    ? ideFeatureMessage(
+                        workspacePolicy,
+                        "Cloud workspaces are read-only — your edits stay saved locally in this browser.",
+                      )
+                    : ideFeatureMessage(
+                        workspacePolicy,
+                        "Cloud workspaces are currently paused — your edits stay saved locally in this browser.",
+                      )}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {icpcSession && !presenting && (
         <IcpcCockpit
@@ -3974,20 +4207,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       <button
                         type="button"
                         onClick={() => void run()}
-                        disabled={running || !file}
-                        aria-label="Run code"
-                        title="Run code and show output (Ctrl/⌘+Enter)"
-                        className="inline-flex h-6 items-center gap-1 border border-line bg-phosphor px-2 font-mono text-[11px] font-bold text-navy hover:brightness-105 disabled:opacity-45"
+                        disabled={running || !file || runPaused}
+                        aria-label={runPaused ? "Code execution paused" : "Run code"}
+                        title={runPaused ? runPausedMessage : "Run code and show output (Ctrl/⌘+Enter)"}
+                        className={`inline-flex h-6 items-center gap-1 border px-2 font-mono text-[11px] font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                          runPaused
+                            ? "cursor-not-allowed border-amber bg-amber/15 text-title"
+                            : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-45"
+                        }`}
                       >
-                        <span>{running ? "⟳" : "▶"}</span>
-                        <span>{running ? "Running…" : "Run"}</span>
+                        <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                        <span>{running ? "Running…" : runPaused ? "Paused" : "Run"}</span>
                       </button>
                       {icpcSampleAction && (
                         <button
                           type="button"
                           onClick={icpcSampleAction.runAll}
-                          disabled={icpcSampleAction.testing || running || !file?.code.trim()}
-                          title={`Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`}
+                          disabled={icpcSampleAction.testing || running || runPaused || !file?.code.trim()}
+                          title={
+                            runPaused
+                              ? runPausedMessage
+                              : `Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`
+                          }
                           className={`inline-flex h-6 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
                             icpcSampleAction.summary?.status === "passed"
                               ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
@@ -4044,20 +4285,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                         <button
                           type="button"
                           onClick={() => void run()}
-                          disabled={running || !file}
+                          disabled={running || !file || runPaused}
                           aria-busy={running}
-                          title="Compile & run with the input below (Ctrl/⌘+Enter)"
-                          className="inline-flex h-7 items-center gap-1 border border-line bg-phosphor px-2.5 font-mono text-xs font-bold text-navy transition-colors hover:brightness-105 disabled:opacity-50"
+                          title={runPaused ? runPausedMessage : "Compile & run with the input below (Ctrl/⌘+Enter)"}
+                          className={`inline-flex h-7 items-center gap-1 border px-2.5 font-mono text-xs font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                            runPaused
+                              ? "cursor-not-allowed border-amber bg-amber/15 text-title"
+                              : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-50"
+                          }`}
                         >
-                          <span>{running ? "⟳" : "▶"}</span>
-                          <span>{running ? "Running…" : "Run"}</span>
+                          <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                          <span>{running ? "Running…" : runPaused ? "Paused" : "Run"}</span>
                         </button>
                         {icpcSampleAction && (
                           <button
                             type="button"
                             onClick={icpcSampleAction.runAll}
-                            disabled={icpcSampleAction.testing || running || !file?.code.trim()}
-                            title={`Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`}
+                            disabled={icpcSampleAction.testing || running || runPaused || !file?.code.trim()}
+                            title={
+                              runPaused
+                                ? runPausedMessage
+                                : `Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`
+                            }
                             className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
                               icpcSampleAction.summary?.status === "passed"
                                 ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
@@ -4182,12 +4431,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   <button
                     type="button"
                     onClick={() => void run()}
-                    disabled={running || !file}
-                    aria-label="Run code"
-                    title="Run code and show output (Ctrl/⌘+Enter)"
-                    className="flex h-8 w-full items-center justify-center border-b border-line/35 bg-phosphor font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-45"
+                    disabled={running || !file || runPaused}
+                    aria-label={runPaused ? "Code execution paused" : "Run code"}
+                    title={runPaused ? runPausedMessage : "Run code and show output (Ctrl/⌘+Enter)"}
+                    className={`flex h-8 w-full items-center justify-center border-b border-line/35 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                      runPaused
+                        ? "cursor-not-allowed bg-amber/15 text-title"
+                        : "bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-45"
+                    }`}
                   >
-                    {running ? "⟳" : "▶"}
+                    <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
                   </button>
                 )}
                 <button
@@ -4236,20 +4489,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                           <button
                             type="button"
                             onClick={() => void run()}
-                            disabled={running || !file}
+                            disabled={running || !file || runPaused}
                             aria-busy={running}
-                            title="Compile & run with the input below (Ctrl/⌘+Enter)"
-                            className="inline-flex h-7 items-center gap-1 border border-line bg-phosphor px-2.5 font-mono text-xs font-bold text-navy transition-colors hover:brightness-105 disabled:opacity-50"
+                            title={runPaused ? runPausedMessage : "Compile & run with the input below (Ctrl/⌘+Enter)"}
+                            className={`inline-flex h-7 items-center gap-1 border px-2.5 font-mono text-xs font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                              runPaused
+                                ? "cursor-not-allowed border-amber bg-amber/15 text-title"
+                                : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-50"
+                            }`}
                           >
-                            <span>{running ? "⟳" : "▶"}</span>
-                            <span>{running ? "Running…" : "Run"}</span>
+                            <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                            <span>{running ? "Running…" : runPaused ? "Paused" : "Run"}</span>
                           </button>
                           {icpcSampleAction && (
                             <button
                               type="button"
                               onClick={icpcSampleAction.runAll}
-                              disabled={icpcSampleAction.testing || running || !file?.code.trim()}
-                              title={`Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`}
+                              disabled={icpcSampleAction.testing || running || runPaused || !file?.code.trim()}
+                              title={
+                                runPaused
+                                  ? runPausedMessage
+                                  : `Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`
+                              }
                               className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
                                 icpcSampleAction.summary?.status === "passed"
                                   ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
@@ -4464,6 +4725,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           arenaName={arenaUser?.name ?? null}
           busy={creatingRoom}
           error={createRoomError}
+          collabAccess={idePolicy.features["ide.collab"].access}
+          collabMessage={idePolicy.features["ide.collab"].message}
+          shareLinksAccess={idePolicy.features["ide.share_links"].visible ? "full" : "hidden"}
+          shareLinksMessage={idePolicy.features["ide.share_links"].message}
           onClose={() => setShowShareModal(false)}
           onCopySnapshot={share}
           onCreateRoom={(opts) => void createLiveRoom(opts)}

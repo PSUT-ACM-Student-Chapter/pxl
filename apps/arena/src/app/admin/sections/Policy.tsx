@@ -143,9 +143,12 @@ export async function FeaturesSection({ appParam = "" }: { appParam?: string }) 
 
       {activeApp === "ide" && (
         <Inset className="text-xs text-ink/80">
-          <p className="font-semibold text-title">PXL IDE feature flags (ide.psutacm.com)</p>
-          <p className="mt-0.5 text-ink/75">
-            Control code execution, collaborative rooms, cloud workspaces, contest mode, and share links from one place.
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-semibold text-title">PXL IDE feature flags (ide.psutacm.com)</p>
+            <Badge tone="success">Auto-sync (~30s)</Badge>
+          </div>
+          <p className="mt-1 text-ink/75">
+            Changes apply immediately on Arena&apos;s IDE APIs and sync to ide.psutacm.com within ~30 seconds (with offline fallback if Arena is unreachable).
           </p>
         </Inset>
       )}
