@@ -99,7 +99,9 @@ jobs:
       - name: Publish public GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           if ! [[ "$TAG" =~ ^worker-v[0-9A-Za-z._-]+$ ]]; then
             echo "Error: release tag must match worker-v* (got: $TAG)" >&2
@@ -116,6 +118,7 @@ jobs:
             gh release upload "$TAG" release-assets/* --clobber
           else
             gh release create "$TAG" release-assets/* \
+              --target "$TARGET_SHA" \
               --title "PXL Worker $TAG (Portable USB Kit)" \
               --notes "$NOTES"
           fi

@@ -33,7 +33,7 @@ load_env_file() {
       # Trim surrounding single or double quotes if matched
       val="${val#"${val%%[![:space:]]*}"}"
       val="${val%"${val##*[![:space:]]}"}"
-      if [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]]; then
+      if (( ${#val} >= 2 )) && [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]]; then
         val="${val:1:${#val}-2}"
       fi
       # Do not clobber env vars already explicitly passed by the caller.
@@ -86,19 +86,29 @@ if [[ -z "$SRC_BIN" ]]; then
   exit 1
 fi
 
-# Copy off the USB mount into an executable local runtime directory to bypass `noexec` mounts.
+# Copy off the USB mount into a user-owned, non-symlink executable directory to bypass `noexec` mounts
+# and prevent `/tmp` pre-creation hijacking or `ETXTBSY` on concurrent runs.
 UID_NUM="$(id -u)"
 pick_exec_dir() {
-  local dir
-  for dir in "/tmp/pxl-worker-usb-${UID_NUM}" "${XDG_RUNTIME_DIR:-}/pxl-worker-usb" "${HOME:-}/.cache/pxl-worker-usb" "/dev/shm/pxl-worker-usb-${UID_NUM}"; do
+  local dir tmp_bin target
+  for dir in "${XDG_RUNTIME_DIR:-}/pxl-worker-usb" "${HOME:-}/.cache/pxl-worker-usb" "/tmp/pxl-worker-usb-${UID_NUM}" "/dev/shm/pxl-worker-usb-${UID_NUM}"; do
     [[ -n "$dir" && "$dir" != "/pxl-worker-usb" && "$dir" != "/.cache/pxl-worker-usb" ]] || continue
-    mkdir -p "$dir" 2>/dev/null || continue
+    if [[ -e "$dir" ]]; then
+      [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || continue
+    else
+      (umask 077 && mkdir -p "$dir") 2>/dev/null || continue
+    fi
     chmod 0700 "$dir" 2>/dev/null || true
-    cp -f "$SRC_BIN" "${dir}/pxl-worker" 2>/dev/null || continue
-    chmod 0700 "${dir}/pxl-worker" 2>/dev/null || continue
-    if "${dir}/pxl-worker" version >/dev/null 2>&1; then
-      echo "${dir}/pxl-worker"
-      return 0
+    target="${dir}/pxl-worker"
+    tmp_bin="$(mktemp "${dir}/.pxl-worker.XXXXXX" 2>/dev/null || true)"
+    [[ -n "$tmp_bin" ]] || continue
+    if cp -f "$SRC_BIN" "$tmp_bin" 2>/dev/null && chmod 0700 "$tmp_bin" 2>/dev/null && mv -f "$tmp_bin" "$target" 2>/dev/null; then
+      if "$target" version >/dev/null 2>&1; then
+        echo "$target"
+        return 0
+      fi
+    else
+      rm -f "$tmp_bin" 2>/dev/null || true
     fi
   done
   return 1
@@ -106,14 +116,22 @@ pick_exec_dir() {
 
 RUN_BIN="$(pick_exec_dir || true)"
 if [[ -z "$RUN_BIN" ]]; then
-  echo "Error: could not execute pxl-worker in /tmp, \$XDG_RUNTIME_DIR, \$HOME/.cache, or /dev/shm." >&2
+  echo "Error: could not execute pxl-worker in \$XDG_RUNTIME_DIR, \$HOME/.cache, /tmp, or /dev/shm." >&2
   echo "This host appears to enforce noexec across all user-writable filesystems. Boot the PXL Live Linux USB instead." >&2
   exit 1
 fi
 
-# Default to a user-writable CAS directory so root access to /var/lib/pxl-cas is never required.
+# Default to a user-owned, non-symlink CAS directory so root access to /var/lib/pxl-cas is never required.
 if [[ -z "${PXL_CAS_DIR:-}" ]]; then
-  export PXL_CAS_DIR="/tmp/pxl-cas-${UID_NUM}"
+  if [[ -n "${HOME:-}" && -d "${HOME}" && -w "${HOME}" ]]; then
+    export PXL_CAS_DIR="${HOME}/.pxl-cas"
+  else
+    tmp_cas="/tmp/pxl-cas-${UID_NUM}"
+    if [[ -e "$tmp_cas" && ( ! -d "$tmp_cas" || -L "$tmp_cas" || ! -O "$tmp_cas" ) ]]; then
+      tmp_cas="$(mktemp -d "/tmp/pxl-cas-${UID_NUM}.XXXXXX")"
+    fi
+    export PXL_CAS_DIR="$tmp_cas"
+  fi
 fi
 
 if [[ $# -eq 0 ]]; then

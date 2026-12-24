@@ -46,6 +46,8 @@ func cppBinaryName() string {
 	return "main"
 }
 
+func applyToolchainEnv(_ *exec.Cmd, _ toolchainBins) {}
+
 func prepareCmdForGroupKill(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }

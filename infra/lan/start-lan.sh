@@ -113,7 +113,7 @@ if [[ -n "$SAVE_BUNDLE" ]]; then
   echo "Building and pulling Slim LAN Arena images for offline USB bundle..."
   docker pull postgres:16-alpine
   docker pull caddy:2-alpine
-  docker compose -f "${SCRIPT_DIR}/docker-compose.lan.yml" build arena-lan
+  docker build -t pxl-arena-lan:local -f "${SCRIPT_DIR}/../../apps/arena/Dockerfile" "${SCRIPT_DIR}/../.."
   mkdir -p "$(dirname "$SAVE_BUNDLE")"
   echo "Saving Docker images to ${SAVE_BUNDLE}..."
   docker save -o "$SAVE_BUNDLE" postgres:16-alpine caddy:2-alpine pxl-arena-lan:local

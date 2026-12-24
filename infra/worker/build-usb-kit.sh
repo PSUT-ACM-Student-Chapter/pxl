@@ -12,10 +12,17 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 BIN_DIR=""
 OUT_DIR="${REPO_ROOT}/apps/worker/dist"
 
+require_arg() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "Error: option $1 requires a value." >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --bin-dir) BIN_DIR="$2"; shift 2 ;;
-    --out-dir) OUT_DIR="$2"; shift 2 ;;
+    --bin-dir) require_arg "$@"; BIN_DIR="$2"; shift 2 ;;
+    --out-dir) require_arg "$@"; OUT_DIR="$2"; shift 2 ;;
     -h|--help)
       sed -n '2,7p' "$0"
       exit 0

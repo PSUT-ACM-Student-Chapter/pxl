@@ -34,7 +34,7 @@ if (Test-Path $envFile) {
     if ($t -match '^([A-Z0-9_]+)\s*=\s*(.*)$') {
       $k = $Matches[1]
       $v = $Matches[2].Trim()
-      if (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'"))) {
+      if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
         $v = $v.Substring(1, $v.Length - 2)
       }
       if ($allowed -contains $k -and -not [Environment]::GetEnvironmentVariable($k)) {
@@ -77,10 +77,14 @@ $icpcDir = Join-Path $dataRoot 'icpc-data'
 New-Item -ItemType Directory -Force -Path $pgliteDir, $casDir, $icpcDir | Out-Null
 
 $secretFile = Join-Path $dataRoot '.app-secret'
-if (-not $env:APP_SECRET) {
+if (-not $env:APP_SECRET -or $env:APP_SECRET.Length -lt 32) {
   if (Test-Path $secretFile) {
-    $env:APP_SECRET = (Get-Content $secretFile -Raw).Trim()
-  } else {
+    $existing = (Get-Content $secretFile -Raw).Trim()
+    if ($existing.Length -ge 32) {
+      $env:APP_SECRET = $existing
+    }
+  }
+  if (-not $env:APP_SECRET -or $env:APP_SECRET.Length -lt 32) {
     $generated = (& $nodeBin -e "console.log(require('crypto').randomBytes(32).toString('hex'))").Trim()
     Set-Content -Path $secretFile -Value $generated -NoNewline
     $env:APP_SECRET = $generated

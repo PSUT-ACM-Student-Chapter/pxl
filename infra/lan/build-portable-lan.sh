@@ -20,11 +20,18 @@ SKIP_BUILD=0
 BUNDLE_NODE_DIR=""
 BUNDLE_CURRENT_NODE=0
 
+require_arg() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "Error: option $1 requires a value." >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --out-dir) OUT_DIR="$2"; shift 2 ;;
+    --out-dir) require_arg "$@"; OUT_DIR="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
-    --bundle-node) BUNDLE_NODE_DIR="$2"; shift 2 ;;
+    --bundle-node) require_arg "$@"; BUNDLE_NODE_DIR="$2"; shift 2 ;;
     --bundle-current-node) BUNDLE_CURRENT_NODE=1; shift ;;
     -h|--help)
       sed -n '2,13p' "$0"
@@ -128,14 +135,14 @@ Runs a complete offline-capable Slim LAN Arena (`ARENA_PROFILE=lan-contest`)
 with embedded PGlite Postgres — zero Docker, zero Postgres install, zero internet.
 
 1) LINUX / MACOS
-   ./start-portable-lan.sh --contest <slug> [--primary https://arena.psutacm.com --token pxl_node_...]
+   bash ./start-portable-lan.sh --contest <slug> [--primary https://arena.psutacm.com --token pxl_node_...]
 
 2) WINDOWS (PowerShell)
    .\start-portable-lan.ps1 -Contest <slug> [-Primary https://arena.psutacm.com -Token pxl_node_...]
 
 3) PLUG-AND-RUN MODE
    Copy `lan.env.example` -> `lan.env`, edit your contest slug/token, then run
-   `./start-portable-lan.sh` or `.\start-portable-lan.ps1` with no flags.
+   `bash ./start-portable-lan.sh` or `.\start-portable-lan.ps1` with no flags.
 
 4) CONNECTING JUDGES & CONTESTANTS
    Contestants open: http://<this-pc-lan-ip>:3000/icpc/<slug>

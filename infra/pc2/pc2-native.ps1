@@ -148,7 +148,7 @@ function Ensure-Pc2Installed {
   }
 
   New-Item -ItemType Directory -Force -Path $pc2Root, $wtiRoot | Out-Null
-  $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+  $scriptDir = $PSScriptRoot
   $localCandidates = @(
     $ArchivePath,
     (Join-Path $scriptDir "pc2-$Pc2Version.tar.gz"),

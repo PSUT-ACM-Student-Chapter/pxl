@@ -478,6 +478,7 @@ func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stag
 	}
 
 	cmd.Dir = stageDir
+	applyToolchainEnv(cmd, e.tools)
 	prepareCmdForGroupKill(cmd)
 	var combined limitedBuffer
 	combined.max = MaxCompileOutputBytes
@@ -732,6 +733,7 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 		return nil, fmt.Errorf("unsupported language %q", spec.Artifact.Language)
 	}
 
+	applyToolchainEnv(cmd, e.tools)
 	prepareCmdForGroupKill(cmd)
 	if spec.StdinPath != "" {
 		f, err := os.Open(spec.StdinPath)

@@ -38,7 +38,7 @@ if (Test-Path $envFile) {
     if ($trimmed -match '^(PXL_[A-Z0-9_]+)\s*=\s*(.*)$') {
       $k = $Matches[1]
       $v = $Matches[2].Trim()
-      if (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'"))) {
+      if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
         $v = $v.Substring(1, $v.Length - 2)
       }
       if (-not [Environment]::GetEnvironmentVariable($k)) {
@@ -66,12 +66,17 @@ if (-not $srcBin) {
   exit 1
 }
 
-# Copy to local AppData (or Temp) for reliable execution off USB drives
+# Copy to local AppData (or Temp) using a hash-suffixed filename so concurrent commands (e.g. doctor + join) never hit sharing violations.
 $localBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
 $runDir = Join-Path $localBase 'pxl-worker-usb'
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
-$runBin = Join-Path $runDir 'pxl-worker.exe'
-Copy-Item -Force -Path $srcBin -Destination $runBin
+$srcHash = (Get-FileHash -Path $srcBin -Algorithm SHA256).Hash.Substring(0, 12).ToLowerInvariant()
+$runBin = Join-Path $runDir "pxl-worker-$srcHash.exe"
+if (-not (Test-Path $runBin)) {
+  $tmpBin = Join-Path $runDir "pxl-worker-$PID.tmp"
+  Copy-Item -Force -Path $srcBin -Destination $tmpBin
+  Move-Item -Force -Path $tmpBin -Destination $runBin
+}
 
 if ($Arenas) { $env:PXL_ARENAS = $Arenas }
 if ($Token) { $env:PXL_WORKER_TOKEN = $Token }

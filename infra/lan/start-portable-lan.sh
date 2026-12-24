@@ -27,7 +27,7 @@ if [[ -f "${SCRIPT_DIR}/lan.env" ]]; then
       v="${BASH_REMATCH[2]}"
       v="${v#"${v%%[![:space:]]*}"}"
       v="${v%"${v##*[![:space:]]}"}"
-      if [[ ( "$v" == \"*\" && "$v" == *\" ) || ( "$v" == \'*\' && "$v" == *\' ) ]]; then
+      if (( ${#v} >= 2 )) && [[ ( "$v" == \"*\" && "$v" == *\" ) || ( "$v" == \'*\' && "$v" == *\' ) ]]; then
         v="${v:1:${#v}-2}"
       fi
       case "$k" in
@@ -47,15 +47,22 @@ HTTP_PORT="${PORT:-3000}"
 DB_PORT="${PGLITE_PORT:-5434}"
 DATA_DIR="${PXL_LAN_DATA_DIR:-${SCRIPT_DIR}/data}"
 
+require_arg() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "Error: option $1 requires a value." >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --contest) CONTEST_SLUG="$2"; shift 2 ;;
-    --primary) PRIMARY_URL="$2"; shift 2 ;;
-    --token) NODE_TOKEN="$2"; shift 2 ;;
-    --node-id) NODE_ID="$2"; shift 2 ;;
-    --port) HTTP_PORT="$2"; shift 2 ;;
-    --db-port) DB_PORT="$2"; shift 2 ;;
-    --data-dir) DATA_DIR="$2"; shift 2 ;;
+    --contest) require_arg "$@"; CONTEST_SLUG="$2"; shift 2 ;;
+    --primary) require_arg "$@"; PRIMARY_URL="$2"; shift 2 ;;
+    --token) require_arg "$@"; NODE_TOKEN="$2"; shift 2 ;;
+    --node-id) require_arg "$@"; NODE_ID="$2"; shift 2 ;;
+    --port) require_arg "$@"; HTTP_PORT="$2"; shift 2 ;;
+    --db-port) require_arg "$@"; DB_PORT="$2"; shift 2 ;;
+    --data-dir) require_arg "$@"; DATA_DIR="$2"; shift 2 ;;
     -h|--help)
       sed -n '2,15p' "$0"
       exit 0
@@ -64,12 +71,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+validate_port() {
+  local label="$1" val="$2"
+  if ! [[ "$val" =~ ^[0-9]+$ ]] || (( val < 1 || val > 65535 )); then
+    echo "Error: ${label} must be an integer between 1 and 65535 (got: ${val})." >&2
+    exit 2
+  fi
+}
+
+validate_port "--port" "$HTTP_PORT"
+validate_port "--db-port" "$DB_PORT"
+
 if [[ ! -f "${APP_DIR}/server.js" ]]; then
   echo "Error: ${APP_DIR}/server.js not found. Build this kit first with ./infra/lan/build-portable-lan.sh." >&2
   exit 1
 fi
 
-# Pick bundled portable Node binary if present (copying off noexec USB mounts into /tmp if needed), else host node.
+# Pick bundled portable Node binary if present (copying off noexec USB mounts into user-owned local dir if needed), else host node.
 NODE_BIN=""
 for candidate in "${SCRIPT_DIR}/node/bin/node" "${SCRIPT_DIR}/node/node" "$(command -v node 2>/dev/null || true)"; do
   if [[ -n "$candidate" && -f "$candidate" ]]; then
@@ -77,13 +95,21 @@ for candidate in "${SCRIPT_DIR}/node/bin/node" "${SCRIPT_DIR}/node/node" "$(comm
       NODE_BIN="$candidate"
       break
     else
-      # Likely on a noexec USB mount: copy to /tmp and test
-      tmp_node_dir="/tmp/pxl-lan-node-$(id -u)"
-      mkdir -p "$tmp_node_dir" && chmod 0700 "$tmp_node_dir"
-      cp -f "$candidate" "${tmp_node_dir}/node" && chmod 0700 "${tmp_node_dir}/node"
-      if "${tmp_node_dir}/node" -v >/dev/null 2>&1; then
-        NODE_BIN="${tmp_node_dir}/node"
-        break
+      # Likely on a noexec USB mount: copy safely into user-owned executable dir
+      tmp_node_dir="${XDG_RUNTIME_DIR:-/tmp}/pxl-lan-node-$(id -u)"
+      if [[ -e "$tmp_node_dir" && ( ! -d "$tmp_node_dir" || -L "$tmp_node_dir" || ! -O "$tmp_node_dir" ) ]]; then
+        tmp_node_dir="$(mktemp -d "/tmp/pxl-lan-node-$(id -u).XXXXXX")"
+      else
+        (umask 077 && mkdir -p "$tmp_node_dir")
+      fi
+      tmp_node_bin="$(mktemp "${tmp_node_dir}/.node.XXXXXX")"
+      if cp -f "$candidate" "$tmp_node_bin" && chmod 0700 "$tmp_node_bin" && mv -f "$tmp_node_bin" "${tmp_node_dir}/node"; then
+        if "${tmp_node_dir}/node" -v >/dev/null 2>&1; then
+          NODE_BIN="${tmp_node_dir}/node"
+          break
+        fi
+      else
+        rm -f "$tmp_node_bin" 2>/dev/null || true
       fi
     fi
   fi
@@ -96,12 +122,13 @@ fi
 
 mkdir -p "${DATA_DIR}/pglite" "${DATA_DIR}/cas" "${DATA_DIR}/icpc-data"
 
-# Persist a stable 32+ char APP_SECRET so sessions survive restarts.
+# Persist a stable 32+ char APP_SECRET so sessions survive restarts (regenerate if file is truncated).
 SECRET_FILE="${DATA_DIR}/.app-secret"
 if [[ -z "${APP_SECRET:-}" ]]; then
   if [[ -f "$SECRET_FILE" ]]; then
-    APP_SECRET="$(cat "$SECRET_FILE")"
-  else
+    APP_SECRET="$(tr -d '\r\n' < "$SECRET_FILE")"
+  fi
+  if (( ${#APP_SECRET} < 32 )); then
     APP_SECRET="$("$NODE_BIN" -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
     (umask 077 && printf '%s\n' "$APP_SECRET" > "$SECRET_FILE")
   fi
@@ -118,8 +145,8 @@ for p in \
   fi
 done
 if [[ -z "$PGLITE_CLI" ]]; then
-  # Resolve pglite-server bin dynamically from package.json
-  PGLITE_CLI="$("$NODE_BIN" -e "const pkg = require('${APP_DIR}/node_modules/@electric-sql/pglite-socket/package.json'); const b = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin['pglite-server']; console.log(require('path').resolve('${APP_DIR}/node_modules/@electric-sql/pglite-socket', b));" 2>/dev/null || true)"
+  # Resolve pglite-server bin dynamically via process.argv (never interpolate paths into JS).
+  PGLITE_CLI="$("$NODE_BIN" -e "const path=require('path');const dir=path.join(process.argv[1],'node_modules','@electric-sql','pglite-socket');const pkg=require(path.join(dir,'package.json'));const b=typeof pkg.bin==='string'?pkg.bin:pkg.bin['pglite-server'];console.log(path.resolve(dir,b));" "${APP_DIR}" 2>/dev/null || true)"
 fi
 if [[ -z "$PGLITE_CLI" || ! -f "$PGLITE_CLI" ]]; then
   echo "Error: could not locate @electric-sql/pglite-socket server entrypoint in ${APP_DIR}/node_modules." >&2
@@ -141,9 +168,11 @@ echo "[portable-lan] Starting embedded PGlite Postgres on 127.0.0.1:${DB_PORT} (
 "$NODE_BIN" "$PGLITE_CLI" --db="${DATA_DIR}/pglite" --host=127.0.0.1 --port="${DB_PORT}" --max-connections=10 &
 PGLITE_PID=$!
 
-# Wait for PGlite TCP port to accept connections
-for i in $(seq 1 30); do
-  if "$NODE_BIN" -e "const net=require('net');const s=net.connect(${DB_PORT},'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));" 2>/dev/null; then
+# Wait for PGlite TCP port to accept connections (fail explicitly on timeout).
+PGLITE_READY=0
+for _ in $(seq 1 30); do
+  if "$NODE_BIN" -e "const net=require('net');const s=net.connect(Number(process.argv[1]),'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));" "${DB_PORT}" 2>/dev/null; then
+    PGLITE_READY=1
     break
   fi
   if ! kill -0 "$PGLITE_PID" 2>/dev/null; then
@@ -152,6 +181,10 @@ for i in $(seq 1 30); do
   fi
   sleep 0.5
 done
+if [[ "$PGLITE_READY" -ne 1 ]]; then
+  echo "Error: timed out waiting for embedded PGlite on 127.0.0.1:${DB_PORT}." >&2
+  exit 1
+fi
 
 export NODE_ENV=production
 export HOSTNAME=0.0.0.0

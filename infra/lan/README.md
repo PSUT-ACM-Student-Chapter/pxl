@@ -30,7 +30,7 @@ Build a self-contained USB folder containing Arena's standalone Next.js server +
 Copy `dist/pxl-lan-portable` onto a flash drive and run directly with zero Docker and zero internet:
 ```bash
 # Linux / macOS
-PXL_NODE_TOKEN="pxl_node_<token>" ./start-portable-lan.sh --contest <slug> --primary https://arena.psutacm.com
+PXL_NODE_TOKEN="pxl_node_<token>" bash ./start-portable-lan.sh --contest <slug> --primary https://arena.psutacm.com
 ```
 ```powershell
 # Windows (PowerShell)

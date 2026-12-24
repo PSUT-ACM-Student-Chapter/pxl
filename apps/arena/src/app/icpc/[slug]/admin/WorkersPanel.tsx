@@ -470,7 +470,7 @@ export function WorkersPanel({
                   setJoinTab(tab);
                   setCopiedCmd(false);
                 }}
-                className={`min-h-8 border-2 px-2.5 py-1 font-mono text-xs font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm ${
+                className={`min-h-8 border-2 px-2.5 py-1 font-mono text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm ${
                   joinTab === tab
                     ? "border-acm bg-acm/12 text-title"
                     : "border-control/70 bg-panel text-ink/80 hover:border-acm"
@@ -488,7 +488,11 @@ export function WorkersPanel({
           )}
 
           <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
-            <pre className="min-w-0 flex-1 overflow-x-auto border border-control/70 bg-panel p-2.5 font-mono text-xs text-ink">
+            <pre
+              tabIndex={0}
+              aria-label="Worker join command"
+              className="min-w-0 flex-1 overflow-x-auto border border-control/70 bg-panel p-2.5 font-mono text-xs text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm"
+            >
               <code>{activeCommand}</code>
             </pre>
             <button

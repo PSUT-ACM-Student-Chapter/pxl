@@ -2,9 +2,10 @@
 # Boot-time and on-demand launcher for PXL Live Linux USB judge nodes.
 #
 # Installed at /usr/local/bin/pxl-live-boot by `provision-live-node.sh`.
-# Automatically searches mounted USB / Ventoy / media partitions and /etc/pxl-worker
-# for `pxl-worker.env`, assigns a unique per-PC worker name (pxl-live-<mac4>) if unset,
-# uses RAM-backed CAS (/run/pxl-cas) when disk space allows (zero USB wear + fast I/O),
+# Automatically searches mounted USB / Ventoy / media partitions (and mounts the Ventoy
+# data partition read-only if Ubuntu Desktop hasn't mounted it yet at multi-user.target),
+# loads an explicit allowlist of PXL_* keys from `pxl-worker.env`, assigns a unique per-PC
+# worker name (pxl-live-<mac4>) if unset, mounts fast RAM-backed CAS on >=6 GiB hosts,
 # and starts `pxl-worker join --isolation isolate`.
 #
 # Usage:
@@ -14,9 +15,16 @@ set -euo pipefail
 CONFIG_PATH=""
 RUN_ONCE=0
 
+require_arg() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "Error: option $1 requires a value." >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --config) CONFIG_PATH="$2"; shift 2 ;;
+    --config) require_arg "$@"; CONFIG_PATH="$2"; shift 2 ;;
     --once) RUN_ONCE=1; shift ;;
     -h|--help)
       sed -n '2,12p' "$0"
@@ -37,15 +45,41 @@ load_safe_env() {
       local val="${BASH_REMATCH[2]}"
       val="${val#"${val%%[![:space:]]*}"}"
       val="${val%"${val##*[![:space:]]}"}"
-      if [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]]; then
+      if (( ${#val} >= 2 )) && [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]]; then
         val="${val:1:${#val}-2}"
       fi
-      if [[ -z "${!key:-}" ]]; then
-        export "$key=$val"
-      fi
+      # Explicit allowlist so plugging in an untrusted USB can never inject arbitrary env vars into root.
+      case "$key" in
+        PXL_ARENAS|PXL_WORKER_TOKEN|PXL_WORKER_NAME|PXL_WORKER_POOL|PXL_WORKER_SLOTS|PXL_ISOLATION|PXL_CAS_DIR|PXL_CAS_MAX_GB)
+          if [[ -z "${!key:-}" ]]; then
+            export "$key=$val"
+          fi
+          ;;
+      esac
     fi
   done < "$file"
   return 0
+}
+
+# Mount unmounted Ventoy/USB data partitions read-only at boot so systemd multi-user.target
+# does not depend on desktop auto-mounting under /media.
+probe_unmounted_usb_partitions() {
+  [[ "$EUID" -eq 0 ]] || return 0
+  command -v lsblk >/dev/null 2>&1 || return 0
+  local probe_root="/run/pxl-usb-probe"
+  mkdir -p "$probe_root"
+  local dev label mnt target
+  while read -r dev label mnt; do
+    [[ -n "$dev" && -z "$mnt" ]] || continue
+    # Prioritize Ventoy partition or removable USB partitions
+    if [[ "$label" == "Ventoy" || "$label" == "PXL_LIVE" || "$label" == "PXL-LIVE" ]]; then
+      target="${probe_root}/$(basename "$dev")"
+      mkdir -p "$target"
+      if ! mountpoint -q "$target"; then
+        mount -o ro,nosuid,nodev,noexec "$dev" "$target" 2>/dev/null || true
+      fi
+    fi
+  done < <(lsblk -rnpo NAME,LABEL,MOUNTPOINT 2>/dev/null || true)
 }
 
 find_config() {
@@ -64,9 +98,11 @@ find_config() {
   for c in "${candidates[@]}"; do
     [[ -f "$c" ]] && echo "$c" && return 0
   done
-  # Scan mounted USB drives (e.g. Ventoy data partition mounted under /media or /mnt)
+
+  probe_unmounted_usb_partitions
+
   local found
-  found="$(find /media /mnt /run/media -maxdepth 3 -type f -name 'pxl-worker.env' 2>/dev/null | head -n1 || true)"
+  found="$(find /run/pxl-usb-probe /media /mnt /run/media -maxdepth 3 -type f -name 'pxl-worker.env' 2>/dev/null | head -n1 || true)"
   if [[ -n "$found" ]]; then
     echo "$found"
     return 0
@@ -77,9 +113,12 @@ find_config() {
 CFG="$(find_config || true)"
 if [[ -z "$CFG" ]]; then
   echo "[pxl-live] No pxl-worker.env found yet."
-  echo "[pxl-live] Place pxl-worker.env on the USB drive (or /etc/pxl-worker/pxl-worker.env) and run:"
-  echo "  sudo pxl-live-boot --config /path/to/pxl-worker.env"
-  exit 0
+  echo "[pxl-live] Place pxl-worker.env on the Ventoy USB drive (pxl-live/pxl-worker.env) or /etc/pxl-worker/pxl-worker.env."
+  if [[ "$RUN_ONCE" -eq 1 ]]; then
+    exit 0
+  fi
+  # Exit non-zero in systemd boot mode so Restart=on-failure retries while waiting for USB mount/plug-in.
+  exit 1
 fi
 
 echo "[pxl-live] Loading worker config from ${CFG}..."
@@ -125,6 +164,13 @@ fi
 [[ -z "${PXL_JAVA_CDS_ARCHIVE:-}" && -f /opt/pxl-jvm/pxl.jsa ]] && export PXL_JAVA_CDS_ARCHIVE="/opt/pxl-jvm/pxl.jsa"
 
 ISOLATION="${PXL_ISOLATION:-isolate}"
+case "$ISOLATION" in
+  auto|isolate|process) ;;
+  *)
+    echo "[pxl-live] Error: invalid PXL_ISOLATION value '${ISOLATION}' (must be auto, isolate, or process)." >&2
+    exit 2
+    ;;
+esac
 if [[ "$ISOLATION" == "isolate" ]] && ! command -v isolate >/dev/null 2>&1; then
   echo "[pxl-live] Warning: isolate not found; falling back to --isolation process" >&2
   ISOLATION="process"
@@ -134,8 +180,4 @@ echo "[pxl-live] Running host doctor check..."
 /usr/local/bin/pxl-worker doctor --cas-dir "$PXL_CAS_DIR" || true
 
 echo "[pxl-live] Joining ${PXL_ARENAS} as ${PXL_WORKER_NAME} (pool=${PXL_WORKER_POOL}, slots=${PXL_WORKER_SLOTS}, isolation=${ISOLATION})..."
-if [[ "$RUN_ONCE" -eq 1 ]]; then
-  exec /usr/local/bin/pxl-worker join --isolation "$ISOLATION"
-fi
-
 exec /usr/local/bin/pxl-worker join --isolation "$ISOLATION"

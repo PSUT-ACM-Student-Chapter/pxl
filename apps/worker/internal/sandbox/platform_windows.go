@@ -165,6 +165,42 @@ func cppBinaryName() string {
 	return "main.exe"
 }
 
+// applyToolchainEnv prepends any resolved absolute toolchain directories (e.g. MinGW/MSYS2/CodeBlocks)
+// onto cmd.Env PATH so both g++.exe and compiled main.exe can load libstdc++-6.dll / libwinpthread-1.dll.
+func applyToolchainEnv(cmd *exec.Cmd, tools toolchainBins) {
+	seen := make(map[string]struct{}, 4)
+	var extra []string
+	for _, bin := range []string{tools.gpp, tools.javac, tools.java, tools.python} {
+		if !filepath.IsAbs(bin) {
+			continue
+		}
+		dir := filepath.Dir(bin)
+		key := strings.ToLower(dir)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		extra = append(extra, dir)
+	}
+	if len(extra) == 0 {
+		return
+	}
+	prefix := strings.Join(extra, string(os.PathListSeparator))
+	env := os.Environ()
+	updated := false
+	for i, kv := range env {
+		if len(kv) >= 5 && strings.EqualFold(kv[:5], "PATH=") {
+			env[i] = kv[:5] + prefix + string(os.PathListSeparator) + kv[5:]
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		env = append(env, "PATH="+prefix)
+	}
+	cmd.Env = env
+}
+
 func prepareCmdForGroupKill(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 }
@@ -182,9 +218,11 @@ func runWithProcessGroupKill(ctx context.Context, cmd *exec.Cmd) error {
 		return err
 	}
 
+	jobAssigned := false
 	if jobHandle != 0 && cmd.Process != nil {
 		if procHandle := openProcessForJob(cmd.Process.Pid); procHandle != 0 {
-			_, _, _ = procAssignProcessToJobObject.Call(jobHandle, procHandle)
+			ok, _, _ := procAssignProcessToJobObject.Call(jobHandle, procHandle)
+			jobAssigned = ok != 0
 			closeWinHandle(procHandle)
 		}
 	}
@@ -198,8 +236,11 @@ func runWithProcessGroupKill(ctx context.Context, cmd *exec.Cmd) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		if jobHandle != 0 {
+		if jobAssigned && jobHandle != 0 {
 			_, _, _ = procTerminateJobObject.Call(jobHandle, 1)
+		} else if cmd.Process != nil {
+			// Fallback when host blocks nested Job Object assignment: terminate whole process tree via taskkill.
+			_ = exec.Command("taskkill", "/T", "/F", "/PID", fmt.Sprintf("%d", cmd.Process.Pid)).Run()
 		}
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
@@ -261,11 +302,11 @@ func copyRegularNoFollow(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
 		return err
 	}
-	return nil
+	return out.Close()
 }
 
 // removeAllWritable clears Windows read-only attributes before removing staged directories.

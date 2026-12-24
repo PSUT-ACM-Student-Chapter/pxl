@@ -19,10 +19,19 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKER_BIN=""
+ISOLATE_REF="${PXL_ISOLATE_REF:-v2.7}"
+PINNED_V27_SHA="8f185bb37f3f23e29b33b0c7727c91c13429abe3"
+
+require_arg() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "Error: option $1 requires a value." >&2
+    exit 2
+  fi
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --worker-bin) WORKER_BIN="$2"; shift 2 ;;
+    --worker-bin) require_arg "$@"; WORKER_BIN="$2"; shift 2 ;;
     -h|--help)
       sed -n '2,14p' "$0"
       exit 0
@@ -39,11 +48,18 @@ apt-get install -y -qq \
   g++ openjdk-21-jdk-headless python3 \
   libcap-dev libsystemd-dev
 
-echo "[2/6] Installing ioi/isolate (setuid sandbox)..."
+echo "[2/6] Installing ioi/isolate ${ISOLATE_REF} (setuid sandbox)..."
 if ! command -v isolate >/dev/null 2>&1; then
   tmp_iso="$(mktemp -d)"
   trap 'rm -rf "$tmp_iso"' EXIT
-  git clone --depth 1 https://github.com/ioi/isolate.git "$tmp_iso"
+  git clone --depth 1 --branch "$ISOLATE_REF" https://github.com/ioi/isolate.git "$tmp_iso"
+  if [[ "$ISOLATE_REF" == "v2.7" ]]; then
+    actual_sha="$(git -C "$tmp_iso" rev-parse HEAD)"
+    if [[ "$actual_sha" != "$PINNED_V27_SHA" ]]; then
+      echo "Error: ioi/isolate v2.7 commit SHA mismatch (expected ${PINNED_V27_SHA}, got ${actual_sha})." >&2
+      exit 1
+    fi
+  fi
   make -C "$tmp_iso" isolate install
   rm -rf "$tmp_iso"
   trap - EXIT
@@ -80,9 +96,10 @@ fi
 echo "  Installed: $(/usr/local/bin/pxl-worker version)"
 
 echo "[4/6] Pre-building C++ bits/stdc++.h.gch fast-lane PCH (/opt/pxl-pch)..."
-STDCXX_HDR="$(g++ -E -x c++ - -v </dev/null 2>&1 | awk '/#include <\.\.\.> search starts here:/{flag=1;next}/End of search list\./{flag=0}flag' | xargs -I{} find {} -path '*/bits/stdc++.h' 2>/dev/null | head -n1 || true)"
+STDCXX_HDR="$(find /usr/include -path '*/bits/stdc++.h' -print -quit 2>/dev/null || true)"
 if [[ -n "$STDCXX_HDR" && -f "$STDCXX_HDR" ]]; then
   mkdir -p /opt/pxl-pch/bits
+  printf '#include_next <bits/stdc++.h>\n' > /opt/pxl-pch/bits/stdc++.h
   g++ -std=gnu++20 -O2 -pipe -x c++-header "$STDCXX_HDR" -o /opt/pxl-pch/bits/stdc++.h.gch
   chmod -R a+rX /opt/pxl-pch
   echo "  PCH ready at /opt/pxl-pch/bits/stdc++.h.gch"

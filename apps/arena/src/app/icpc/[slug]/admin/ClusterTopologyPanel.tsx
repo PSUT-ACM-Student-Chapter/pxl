@@ -201,7 +201,7 @@ export function ClusterTopologyPanel({
       ? lanLaunchMode === "docker"
         ? `./infra/lan/start-lan.sh --primary ${shellQuote(origin)} --contest ${shellQuote(slug)} --node-id ${shellQuote(mintedNode.nodeId)} --token ${shellQuote(mintedNode.rawToken)}`
         : lanLaunchMode === "portableLinux"
-          ? `PXL_NODE_TOKEN=${shellQuote(mintedNode.rawToken)} ./start-portable-lan.sh --primary ${shellQuote(origin)} --contest ${shellQuote(slug)} --node-id ${shellQuote(mintedNode.nodeId)}`
+          ? `PXL_NODE_TOKEN=${shellQuote(mintedNode.rawToken)} bash ./start-portable-lan.sh --primary ${shellQuote(origin)} --contest ${shellQuote(slug)} --node-id ${shellQuote(mintedNode.nodeId)}`
           : `$env:PXL_NODE_TOKEN=${psQuote(mintedNode.rawToken)}; .\\start-portable-lan.ps1 -Primary ${psQuote(origin)} -Contest ${psQuote(slug)} -NodeId ${psQuote(mintedNode.nodeId)}`
       : `PXL_NODE_ID=${shellQuote(mintedNode.nodeId)}\nPXL_PRIMARY_URL=${shellQuote(origin)}\nPXL_NODE_TOKEN=${shellQuote(mintedNode.rawToken)}`
     : "";

@@ -26,14 +26,21 @@ BIN_DIR=""
 PORTABLE_LAN_DIR=""
 LAN_BUNDLE_TAR=""
 
+require_arg() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "Error: option $1 requires a value." >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target) TARGET_DIR="$2"; shift 2 ;;
-    --iso-name) ISO_NAME="$2"; shift 2 ;;
-    --create-persistence-gb) PERSIST_GB="$2"; shift 2 ;;
-    --bin-dir) BIN_DIR="$2"; shift 2 ;;
-    --include-portable-lan) PORTABLE_LAN_DIR="$2"; shift 2 ;;
-    --include-lan-bundle) LAN_BUNDLE_TAR="$2"; shift 2 ;;
+    --target) require_arg "$@"; TARGET_DIR="$2"; shift 2 ;;
+    --iso-name) require_arg "$@"; ISO_NAME="$2"; shift 2 ;;
+    --create-persistence-gb) require_arg "$@"; PERSIST_GB="$2"; shift 2 ;;
+    --bin-dir) require_arg "$@"; BIN_DIR="$2"; shift 2 ;;
+    --include-portable-lan) require_arg "$@"; PORTABLE_LAN_DIR="$2"; shift 2 ;;
+    --include-lan-bundle) require_arg "$@"; LAN_BUNDLE_TAR="$2"; shift 2 ;;
     -h|--help)
       sed -n '2,18p' "$0"
       exit 0
@@ -41,6 +48,12 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+ISO_NAME="${ISO_NAME#/}"
+if [[ -z "$ISO_NAME" || "$ISO_NAME" == *".."* || ! "$ISO_NAME" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+  echo "Error: invalid --iso-name '${ISO_NAME}' (use only letters, digits, ., _, -, / with no '..')." >&2
+  exit 2
+fi
 
 if ! [[ "$PERSIST_GB" =~ ^[0-9]+$ ]]; then
   echo "Error: --create-persistence-gb must be a non-negative integer." >&2
@@ -81,11 +94,17 @@ if (( PERSIST_GB > 0 )); then
       echo "Error: mkfs.ext4 (e2fsprogs) is required to create the persistence image." >&2
       exit 1
     fi
-    echo "[live-usb] Creating ${PERSIST_GB} GiB ext4 persistence image (label: casper-rw) at ${PERSIST_IMG}..."
-    if command -v truncate >/dev/null 2>&1; then
-      truncate -s "${PERSIST_GB}G" "$PERSIST_IMG"
+    TARGET_FSTYPE="$(df -T "$TARGET_DIR" 2>/dev/null | awk 'NR==2 {print $2}' || true)"
+    PERSIST_MB="$(( PERSIST_GB * 1024 ))"
+    if [[ "$TARGET_FSTYPE" == "vfat" || "$TARGET_FSTYPE" == "msdos" ]] && (( PERSIST_MB >= 4096 )); then
+      echo "[live-usb] Target filesystem is FAT32 (4 GiB - 1B max file size) — clamping persistence image to 4095 MiB."
+      PERSIST_MB=4095
+    fi
+    echo "[live-usb] Creating ${PERSIST_MB} MiB ext4 persistence image (label: casper-rw) at ${PERSIST_IMG}..."
+    if [[ "$TARGET_FSTYPE" != "vfat" && "$TARGET_FSTYPE" != "msdos" ]] && command -v truncate >/dev/null 2>&1; then
+      truncate -s "${PERSIST_MB}M" "$PERSIST_IMG"
     else
-      dd if=/dev/zero of="$PERSIST_IMG" bs=1M count="$(( PERSIST_GB * 1024 ))" status=progress
+      dd if=/dev/zero of="$PERSIST_IMG" bs=1M count="$PERSIST_MB" status=progress
     fi
     mkfs.ext4 -F -L casper-rw "$PERSIST_IMG" >/dev/null
   fi
