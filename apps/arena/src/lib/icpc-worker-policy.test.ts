@@ -207,6 +207,13 @@ describe("icpc-worker-policy", () => {
     assert.ok(!cmds.linux.includes("--token"));
     assert.ok(cmds.linux.includes("'https://arena.psutacm.com'"));
     assert.ok(cmds.linux.includes("--pool 'reference' --slots 4"));
+    assert.ok(cmds.usbLinux.includes("bash ./run-usb.sh join"));
+    assert.ok(!cmds.usbLinux.includes("--token"));
+    assert.ok(cmds.windowsUsb.includes("$env:PXL_WORKER_TOKEN='pxl_wrk_secret123'"));
+    assert.ok(cmds.windowsUsb.includes(".\\run-usb.ps1"));
+    assert.ok(!cmds.windowsUsb.includes("-Token"));
+    assert.ok(cmds.usbEnv.includes("PXL_ARENAS=https://arena.psutacm.com"));
+    assert.ok(cmds.usbEnv.includes("PXL_WORKER_TOKEN=pxl_wrk_secret123"));
     assert.ok(cmds.wsl2.includes("-Pool 'reference'"));
     assert.ok(cmds.docker.includes("-e PXL_WORKER_TOKEN"));
     assert.ok(cmds.docker.includes("--privileged --cgroupns=private"));

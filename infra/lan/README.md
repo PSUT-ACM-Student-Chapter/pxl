@@ -24,3 +24,27 @@ Run a self-contained, zero-internet-required Arena node on any campus machine so
    Pass the exact `--node-id` shown when minting the peer token in Cloud Admin Studio so Cloud and LAN share matching origin watermarks. When `--contest-id` is supplied, `start-lan.sh` automatically launches the lightweight `pxl-worker cluster-sync` sidecar (`~15 MB` image, `256 MB` RAM cap) to run continuous bidirectional HLC/Merkle event sync + 4-level CAS delta sync between Cloud Primary and LAN Arena (metrics at `http://127.0.0.1:8095/healthz`).
 3. Point lab PC `pxl-worker` nodes at `--arenas https://arena-lan.local` (or run dual-target workers against both Cloud and LAN).
 4. Optional HA: deploy a second LAN box with `keepalived.conf.sample` for automatic 2-second Virtual IP failover.
+
+## Zero-Docker Portable USB Mode (Locked-Down PCs / Laptops Without Docker)
+Build a self-contained USB folder containing Arena's standalone Next.js server + embedded PGlite Postgres + Drizzle migrations:
+```bash
+./infra/lan/build-portable-lan.sh --out-dir ./dist/pxl-lan-portable --bundle-current-node
+```
+Copy `dist/pxl-lan-portable` onto a flash drive and run directly with zero Docker and zero internet:
+```bash
+# Linux / macOS
+PXL_NODE_TOKEN="pxl_node_<token>" bash ./start-portable-lan.sh --contest <slug> --primary https://arena.psutacm.com
+```
+```powershell
+# Windows (PowerShell)
+$env:PXL_NODE_TOKEN="pxl_node_<token>"; .\start-portable-lan.ps1 -Contest <slug> -Primary https://arena.psutacm.com
+```
+
+## Offline Docker Image Bundle (Docker Host Without Internet)
+```bash
+# Once while online: save postgres, caddy, and arena-lan into one USB tar archive
+./infra/lan/start-lan.sh --save-bundle ./pxl-lan-images.tar
+
+# On an offline campus PC with Docker:
+./infra/lan/start-lan.sh --load-bundle ./pxl-lan-images.tar --contest <slug> --domain arena-lan.local
+```

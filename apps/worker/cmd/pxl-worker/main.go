@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/calibrate"
@@ -29,7 +28,7 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -144,7 +143,7 @@ func runJoin(args []string) error {
 	log.Printf("Calibration complete: scale=%.2fx (%d milli, %dms), isolation=%s, toolchain=%s",
 		float64(cal.CPUScaleMilli)/1000.0, cal.CPUScaleMilli, cal.ElapsedMs, eng.IsolationMode(), eng.ToolchainHash())
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
 
 	regReq := client.RegisterRequest{
@@ -416,7 +415,7 @@ func runCasProxy(args []string) error {
 		return fmt.Errorf("open CAS store: %w", err)
 	}
 
-	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	sigCtx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
 
 	// Keep proxyCtx alive while srv.Shutdown drains active LAN transfers, canceling it only afterwards.
@@ -481,7 +480,6 @@ func runCasProxy(args []string) error {
 		return nil
 	}
 }
-
 func runClusterSync(args []string) error {
 	fs := flag.NewFlagSet("cluster-sync", flag.ExitOnError)
 	primaryFlag := fs.String("primary", os.Getenv("PXL_PRIMARY_URL"), "Primary Cloud Arena HTTPS base URL")
@@ -543,15 +541,4 @@ func runClusterSync(args []string) error {
 		_ = healthSrv.Shutdown(shutCtx)
 	}
 	return runErr
-}
-
-func defaultCasDir() string {
-	if os.Geteuid() == 0 {
-		return "/var/lib/pxl-cas"
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "/tmp/pxl-cas"
-	}
-	return home + "/.pxl-cas"
 }

@@ -9,6 +9,7 @@ import {
 } from "@/app/icpc/actions";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
 import type { ClusterPeerHealthStatus } from "@/lib/icpc-cluster-sync-policy";
+import { psQuote, shellQuote } from "@/lib/icpc-worker-policy";
 
 const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber";
@@ -47,9 +48,13 @@ function formatRelativeAgo(iso: string | null, serverNowMs: number): string {
   return `${hrs}h ago`;
 }
 
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
+type LanLaunchMode = "docker" | "portableLinux" | "portableWin";
+
+const LAN_LAUNCH_LABELS: Record<LanLaunchMode, string> = {
+  docker: "Docker (LAN)",
+  portableLinux: "Zero-Docker USB (Linux)",
+  portableWin: "Zero-Docker USB (Windows)",
+};
 
 export function ClusterTopologyPanel({
   slug,
@@ -90,6 +95,7 @@ export function ClusterTopologyPanel({
     role: "lan_contest" | "cloud_replica";
     rawToken: string;
   } | null>(null);
+  const [lanLaunchMode, setLanLaunchMode] = useState<LanLaunchMode>("docker");
   const [copiedCmd, setCopiedCmd] = useState<boolean>(false);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -185,7 +191,11 @@ export function ClusterTopologyPanel({
 
   const launchCommand = mintedNode
     ? mintedNode.role === "lan_contest"
-      ? `./infra/lan/start-lan.sh --primary ${shellQuote(origin)} --contest ${shellQuote(slug)} --node-id ${shellQuote(mintedNode.nodeId)} --token ${shellQuote(mintedNode.rawToken)}`
+      ? lanLaunchMode === "docker"
+        ? `./infra/lan/start-lan.sh --primary ${shellQuote(origin)} --contest ${shellQuote(slug)} --node-id ${shellQuote(mintedNode.nodeId)} --token ${shellQuote(mintedNode.rawToken)}`
+        : lanLaunchMode === "portableLinux"
+          ? `PXL_NODE_TOKEN=${shellQuote(mintedNode.rawToken)} bash ./start-portable-lan.sh --primary ${shellQuote(origin)} --contest ${shellQuote(slug)} --node-id ${shellQuote(mintedNode.nodeId)}`
+          : `$env:PXL_NODE_TOKEN=${psQuote(mintedNode.rawToken)}; .\\start-portable-lan.ps1 -Primary ${psQuote(origin)} -Contest ${psQuote(slug)} -NodeId ${psQuote(mintedNode.nodeId)}`
       : `PXL_NODE_ID=${shellQuote(mintedNode.nodeId)}\nPXL_PRIMARY_URL=${shellQuote(origin)}\nPXL_NODE_TOKEN=${shellQuote(mintedNode.rawToken)}`
     : "";
 
@@ -415,6 +425,32 @@ export function ClusterTopologyPanel({
                 ? "Run this on your campus LAN machine now — the token hash is stored in Postgres and the raw token will not be shown again."
                 : "Add these environment variables to your Cloud Replica deployment now — the raw token will not be shown again."}
             </p>
+            {mintedNode.role === "lan_contest" && (
+              <div
+                role="group"
+                aria-label="LAN Arena launch method"
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                {(["docker", "portableLinux", "portableWin"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={lanLaunchMode === mode}
+                    onClick={() => {
+                      setLanLaunchMode(mode);
+                      setCopiedCmd(false);
+                    }}
+                    className={`min-h-8 border-2 px-2.5 py-1 font-mono text-xs font-bold transition-colors ${FOCUS_RING} ${
+                      lanLaunchMode === mode
+                        ? "border-acm bg-acm/12 text-title"
+                        : "border-control/70 bg-surface text-ink/80 hover:border-acm"
+                    }`}
+                  >
+                    {LAN_LAUNCH_LABELS[mode]}
+                  </button>
+                ))}
+              </div>
+            )}
             <pre
               tabIndex={0}
               aria-label="Node join snippet"

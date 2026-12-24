@@ -455,12 +455,12 @@ export class HierarchicalTokenBucket {
 }
 
 /** Escape a string safely for POSIX single-quoted shell arguments. */
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 /** Escape a string safely for PowerShell single-quoted strings. */
-function psQuote(value: string): string {
+export function psQuote(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
@@ -477,8 +477,11 @@ export function buildWorkerJoinCommands(input: {
   slots?: number;
 }): {
   linux: string;
+  usbLinux: string;
+  windowsUsb: string;
   wsl2: string;
   docker: string;
+  usbEnv: string;
 } {
   const cleanUrl = input.arenaUrl.replace(/\/+$/, "");
   const slots = Math.max(1, Math.min(32, input.slots ?? 2));
@@ -486,6 +489,16 @@ export function buildWorkerJoinCommands(input: {
     `PXL_WORKER_TOKEN=${shellQuote(input.token)} pxl-worker join ` +
     `--arenas ${shellQuote(cleanUrl)} --name ${shellQuote(input.name)} ` +
     `--pool ${shellQuote(input.pool)} --slots ${slots}`;
+
+  const usbLinux =
+    `PXL_WORKER_TOKEN=${shellQuote(input.token)} bash ./run-usb.sh join ` +
+    `--arenas ${shellQuote(cleanUrl)} --name ${shellQuote(input.name)} ` +
+    `--pool ${shellQuote(input.pool)} --slots ${slots}`;
+
+  const windowsUsb =
+    `$env:PXL_WORKER_TOKEN=${psQuote(input.token)}; .\\run-usb.ps1 ` +
+    `-Arenas ${psQuote(cleanUrl)} -Name ${psQuote(input.name)} ` +
+    `-Pool ${psQuote(input.pool)} -Slots ${slots}`;
 
   const wsl2 =
     `./infra/worker/join-wsl2.ps1 -Arenas ${psQuote(cleanUrl)} -Token ${psQuote(input.token)} ` +
@@ -499,5 +512,14 @@ export function buildWorkerJoinCommands(input: {
     `join --arenas ${shellQuote(cleanUrl)} --name ${shellQuote(input.name)} ` +
     `--pool ${shellQuote(input.pool)} --slots ${slots}`;
 
-  return { linux, wsl2, docker };
+  const sanitizeEnvVal = (val: string) => val.replace(/[\r\n]+/g, " ").trim();
+  const usbEnv = [
+    `PXL_ARENAS=${sanitizeEnvVal(cleanUrl)}`,
+    `PXL_WORKER_TOKEN=${sanitizeEnvVal(input.token)}`,
+    `PXL_WORKER_NAME=${sanitizeEnvVal(input.name)}`,
+    `PXL_WORKER_POOL=${sanitizeEnvVal(input.pool)}`,
+    `PXL_WORKER_SLOTS=${slots}`,
+  ].join("\n");
+
+  return { linux, usbLinux, windowsUsb, wsl2, docker, usbEnv };
 }

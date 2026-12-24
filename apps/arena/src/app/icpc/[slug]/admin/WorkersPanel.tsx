@@ -16,7 +16,16 @@ import {
 } from "@/lib/icpc-worker-policy";
 import type { WorkerFleetSummary } from "@/lib/icpc-worker-scheduler";
 
-type JoinTab = "linux" | "wsl2" | "docker";
+type JoinTab = "linux" | "usbLinux" | "windowsUsb" | "usbEnv" | "wsl2" | "docker";
+
+const JOIN_TAB_LABELS: Record<JoinTab, string> = {
+  linux: "Linux",
+  usbLinux: "Linux USB",
+  windowsUsb: "Windows USB (.exe)",
+  usbEnv: "USB / Live .env",
+  wsl2: "Windows WSL2",
+  docker: "Docker",
+};
 
 const POOL_META: Record<WorkerPool, { label: string; badgeClass: string; help: string }> = {
   reference: {
@@ -452,7 +461,7 @@ export function WorkersPanel({
             aria-label="Join command platform"
             className="flex flex-wrap items-center gap-1.5"
           >
-            {(["linux", "wsl2", "docker"] as const).map((tab) => (
+            {(["linux", "usbLinux", "windowsUsb", "usbEnv", "wsl2", "docker"] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -461,19 +470,29 @@ export function WorkersPanel({
                   setJoinTab(tab);
                   setCopiedCmd(false);
                 }}
-                className={`min-h-8 border-2 px-2.5 py-1 font-mono text-xs font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm ${
+                className={`min-h-8 border-2 px-2.5 py-1 font-mono text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm ${
                   joinTab === tab
                     ? "border-acm bg-acm/12 text-title"
                     : "border-control/70 bg-panel text-ink/80 hover:border-acm"
                 }`}
               >
-                {tab === "wsl2" ? "Windows WSL2" : tab}
+                {JOIN_TAB_LABELS[tab]}
               </button>
             ))}
           </div>
 
+          {joinTab === "usbEnv" && (
+            <p className="font-term text-xs text-ink/80">
+              Save as <code className="font-mono">pxl-worker.env</code> inside the unzipped USB kit (or Live Linux USB data partition) for plug-and-run lab onboarding.
+            </p>
+          )}
+
           <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
-            <pre className="min-w-0 flex-1 overflow-x-auto border border-control/70 bg-panel p-2.5 font-mono text-xs text-ink">
+            <pre
+              tabIndex={0}
+              aria-label="Worker join command"
+              className="min-w-0 flex-1 overflow-x-auto border border-control/70 bg-panel p-2.5 font-mono text-xs text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm"
+            >
               <code>{activeCommand}</code>
             </pre>
             <button
@@ -481,7 +500,7 @@ export function WorkersPanel({
               onClick={copyCommand}
               className="min-h-8 shrink-0 border-2 border-acm bg-acm px-3.5 py-1.5 font-mono text-xs font-bold text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm"
             >
-              {copiedCmd ? "Copied!" : "Copy Command"}
+              {copiedCmd ? "Copied!" : joinTab === "usbEnv" ? "Copy .env" : "Copy Command"}
             </button>
           </div>
         </div>

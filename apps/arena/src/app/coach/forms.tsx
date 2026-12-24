@@ -7,20 +7,34 @@ import { NotificationComposerPreview } from "@/components/NotificationComposerPr
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { ToggleCard } from "@/components/ToggleCard";
-import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, type CoachCapacityConfig, CONTEST_TYPES, COUNT_LABELS, FRAME_LABELS, type GoalKind, HARD_MAX_CAPACITY, HARD_MIN_CAPACITY, type LetterTargets, letterTargetsEqual, MAX_HINTS, MAX_PROBLEM_LIST, RULE_LETTERS, type RuleName } from "@/lib/coach-stats";
+import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, type CoachCapacityConfig, CONTEST_TYPES, COUNT_LABELS, FRAME_LABELS, HARD_MAX_CAPACITY, HARD_MIN_CAPACITY, type LetterTargets, letterTargetsEqual, MAX_HINTS, RULE_LETTERS, type RuleName } from "@/lib/coach-stats";
 import type { AudienceReach } from "@/lib/notify-rules";
-import { SHEET_RATINGS, tleGoalTitle, tleRangeSummary, tleRangeTotal, type TleLevelSummary } from "@/lib/tle-sheet";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveCapacityConfigAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addChartAction, addFeedbackAction, addNoteAction, assignAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveCapacityConfigAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
-/** Volunteer to coach, or (with `saved`) change your cap and bio. */
-export function VolunteerForm({ capacity, bio, max, saved }: { capacity: number; bio: string; max: number; saved: boolean }) {
+/** Volunteer to coach, or (with `saved`) change your cap, bio, and 1:1 / team availability. */
+export function VolunteerForm({
+  capacity,
+  bio,
+  max,
+  saved,
+  acceptsSolo = true,
+  acceptsTeams = false,
+}: {
+  capacity: number;
+  bio: string;
+  max: number;
+  saved: boolean;
+  acceptsSolo?: boolean;
+  acceptsTeams?: boolean;
+}) {
   const [state, action, pending] = useActionState<CoachState, FormData>(volunteerAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
   return (
-    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+    <form ref={ref} onSubmit={onSubmit} className="space-y-4">
+      <input type="hidden" name="acceptsModePresent" value="1" />
       <label className="block">
         <span className="label">Coaching capacity (slots)</span>
         <select name="capacity" defaultValue={capacity} className="field mt-1 w-auto">
@@ -30,6 +44,24 @@ export function VolunteerForm({ capacity, bio, max, saved }: { capacity: number;
         </select>
         <span className="mt-1 block text-xs text-ink/65">Each solo trainee or coached team counts as 1 slot.</span>
       </label>
+
+      <fieldset className="space-y-2">
+        <legend className="label">Who can match with you</legend>
+        <div className="flex flex-wrap gap-3">
+          <label className="flex items-center gap-2 rounded-[2px] border border-line-soft bg-panel px-3 py-2 text-sm text-ink cursor-pointer">
+            <input type="checkbox" name="acceptsSolo" defaultChecked={acceptsSolo} className="h-4 w-4 accent-acm" />
+            <span>1:1 students</span>
+          </label>
+          <label className="flex items-center gap-2 rounded-[2px] border border-line-soft bg-panel px-3 py-2 text-sm text-ink cursor-pointer">
+            <input type="checkbox" name="acceptsTeams" defaultChecked={acceptsTeams} className="h-4 w-4 accent-acm" />
+            <span>Competition teams</span>
+          </label>
+        </div>
+        <span className="block text-xs text-ink/65">
+          Any approved coach can opt into 1:1 students, teams, or both.
+        </span>
+      </fieldset>
+
       <label className="block">
         <span className="label">About you as a coach (optional)</span>
         <textarea name="bio" dir="auto" defaultValue={bio} maxLength={500} rows={3} className="field mt-1" placeholder="What you're good at, how you like to work, when you're around." />
@@ -638,79 +670,6 @@ export function RuleForm({ pair, rule, minimumRule }: { pair: string; rule: Rule
   );
 }
 
-export type TopicChoice = { id: string; title: string; blockId?: string | null }[];
-
-/** Which learning plan item a new problem practises (nothing shown while the plan is empty). */
-function TopicPicker({ topics, defaultTopic, onPick }: { topics: TopicChoice; defaultTopic?: string | null; onPick?: (topicId: string) => void }) {
-  if (!topics.length) return null;
-  return (
-    <label className="block">
-      <span className="label">Topic</span>
-      <select name="topic" defaultValue={defaultTopic ?? ""} onChange={(e) => onPick?.(e.target.value)} className="field mt-1 w-auto">
-        <option value="">No topic</option>
-        {topics.map((t) => (
-          <option key={t.id} value={t.id} dir="auto">{t.title}</option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-/** Sync the form's block <select> to the chosen topic's block (clears to "No block" for Backlog topics). */
-function syncBlockToTopic(form: HTMLFormElement | null, topics: TopicChoice, topicId: string) {
-  if (!form || !topicId) return;
-  const topic = topics.find((t) => t.id === topicId);
-  if (!topic) return;
-  const sel = form.elements.namedItem("block");
-  if (!(sel instanceof HTMLSelectElement)) return;
-  const target = topic.blockId ?? "";
-  sel.value = [...sel.options].some((o) => o.value === target) ? target : "";
-}
-
-/** Initial block for AssignForm/AssignListForm: if a topic is pre-selected, match its block (never fall back to active block for Backlog topics). */
-function defaultBlockForTopic(choice: BlockChoice, topics: TopicChoice, defaultTopic?: string | null) {
-  if (!defaultTopic) return choice.picked;
-  const topic = topics.find((t) => t.id === defaultTopic);
-  if (!topic) return choice.picked;
-  return topic.blockId && choice.blocks.some((b) => b.id === topic.blockId) ? topic.blockId : null;
-}
-
-/** The coach adds a problem to a trainee's set (/coach/[handle]). */
-export function AssignForm({ pair, choice, topics, defaultTopic }: { pair: string; choice: BlockChoice; topics: TopicChoice; defaultTopic?: string | null }) {
-  const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
-  const { ref, onSubmit } = useKeptForm(action, state);
-  const picked = defaultBlockForTopic(choice, topics, defaultTopic);
-  return (
-    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
-      <input type="hidden" name="pair" value={pair} />
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="block min-w-48 flex-1">
-          <span className="label">Problem or link (ID, link, or &quot;Name | link&quot;)</span>
-          <input name="problem" required maxLength={300} placeholder="1950A, a link, or Problem name | https://codeforces.com/contest/2287/problem/C" className="field mt-1" />
-        </label>
-        <label className="block">
-          <span className="label">Name (optional)</span>
-          <input name="name" dir="auto" maxLength={200} className="field mt-1 w-auto" />
-        </label>
-      </div>
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="block min-w-48 flex-1">
-          <span className="label">Note (optional)</span>
-          <input name="note" dir="auto" maxLength={300} placeholder="What to look out for" className="field mt-1" />
-        </label>
-        <label className="block">
-          <span className="label">Due (Amman, optional)</span>
-          <input name="due" type="datetime-local" className="field mt-1 w-auto" />
-        </label>
-        <TopicPicker topics={topics} defaultTopic={defaultTopic} onPick={(id) => syncBlockToTopic(ref.current, topics, id)} />
-        <BlockPicker blocks={choice.blocks} picked={picked} />
-      </div>
-      <SubmitButton pending={pending}>ASSIGN</SubmitButton>
-      <FormResult state={state} />
-    </form>
-  );
-}
-
 /** The coach changes an assigned problem: its link or ID, name, note and due date (empty clears it). */
 export function EditAssignmentForm({ assignment }: { assignment: { id: string; link: string; name: string; note: string | null; due: string } }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(editAssignmentAction, undefined);
@@ -740,212 +699,6 @@ export function EditAssignmentForm({ assignment }: { assignment: { id: string; l
         </label>
         <SubmitButton pending={pending}>SAVE</SubmitButton>
       </div>
-      <FormResult state={state} />
-    </form>
-  );
-}
-
-/** The coach pastes a list of problems (IDs or links, up to MAX_PROBLEM_LIST) into the set at once. */
-export function AssignListForm({ pair, choice, topics, defaultTopic }: { pair: string; choice: BlockChoice; topics: TopicChoice; defaultTopic?: string | null }) {
-  const [state, action, pending] = useActionState<CoachState, FormData>(assignListAction, undefined);
-  const { ref, onSubmit } = useKeptForm(action, state);
-  const picked = defaultBlockForTopic(choice, topics, defaultTopic);
-  return (
-    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
-      <input type="hidden" name="pair" value={pair} />
-      <div>
-        <label className="label block" htmlFor="assign-list">
-          Problems <span className="font-normal normal-case text-ink/70">(one per line, up to {MAX_PROBLEM_LIST})</span>
-        </label>
-        <textarea
-          id="assign-list"
-          name="list"
-          required
-          rows={3}
-          maxLength={5000}
-          placeholder={"Problem name | https://codeforces.com/contest/2287/problem/C\nhttps://codeforces.com/problemset/problem/2000/E\n1950A"}
-          className="field mt-1 font-mono text-sm"
-        />
-        <p className="mt-1 text-xs text-ink/70">&quot;Name | link or ID&quot;, or just the link or ID. Codeforces problems tick off when solved; they mark any other https:// link done themselves.</p>
-      </div>
-      <div className="flex flex-wrap items-end gap-2">
-        <TopicPicker topics={topics} defaultTopic={defaultTopic} onPick={(id) => syncBlockToTopic(ref.current, topics, id)} />
-        <BlockPicker blocks={choice.blocks} picked={picked} />
-        <SubmitButton pending={pending}>ASSIGN ALL</SubmitButton>
-      </div>
-      <FormResult state={state} />
-    </form>
-  );
-}
-
-const GOAL_KINDS: { id: GoalKind; label: string }[] = [
-  { id: "rating", label: "Reach rating" },
-  { id: "solves", label: "Solve N" },
-  { id: "tle", label: "TLE CP-31 range" },
-  { id: "custom", label: "Custom" },
-];
-
-/** The coach sets a goal for a trainee: a rating, a number of solves, a TLE CP-31 rating range, or a custom goal. */
-export function GoalForm({
-  pair,
-  choice,
-  tleLevels,
-  traineeReach,
-  discordInviteUrl,
-}: {
-  pair: string;
-  choice: BlockChoice;
-  tleLevels?: readonly TleLevelSummary[];
-  traineeReach?: AudienceReach | null;
-  discordInviteUrl?: string | null;
-}) {
-  const [state, action, pending] = useActionState<CoachState, FormData>(addGoalAction, undefined);
-  const { ref, onSubmit } = useKeptForm(action, state);
-  const [kind, setKind] = useState<GoalKind>("rating");
-  const [tleFrom, setTleFrom] = useState<number>(800);
-  const [tleTo, setTleTo] = useState<number>(1000);
-  const [notifyOn, setNotifyOn] = useState(true);
-
-  const rangeTotal = tleRangeTotal(tleFrom, tleTo);
-  const rangeDone = tleLevels ? tleRangeSummary(tleLevels, tleFrom, tleTo).done : null;
-
-  return (
-    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
-      <input type="hidden" name="pair" value={pair} />
-      <input type="hidden" name="kind" value={kind} />
-
-      <div className="space-y-1">
-        <span className="label block">Goal type</span>
-        <div role="radiogroup" aria-label="Goal type" className="flex flex-wrap gap-1.5">
-          {GOAL_KINDS.map((k) => {
-            const active = kind === k.id;
-            return (
-              <button
-                key={k.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => setKind(k.id)}
-                className={`border-2 border-line px-2.5 py-1 text-xs font-semibold ${active ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-beige"}`}
-              >
-                {k.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {kind === "tle" ? (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="block">
-              <span className="label">From rating</span>
-              <select
-                name="tleFrom"
-                value={tleFrom}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setTleFrom(v);
-                  if (tleTo < v) setTleTo(v);
-                }}
-                className="field mt-1 w-auto"
-              >
-                {SHEET_RATINGS.map((r) => (
-                  <option key={r} value={r}>{r}</option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="label">To rating</span>
-              <select
-                name="tleTo"
-                value={tleTo}
-                onChange={(e) => setTleTo(Number(e.target.value))}
-                className="field mt-1 w-auto"
-              >
-                {SHEET_RATINGS.filter((r) => r >= tleFrom).map((r) => (
-                  <option key={r} value={r}>{r}</option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="label">Problems (blank = all)</span>
-              <input
-                name="target"
-                type="number"
-                min={1}
-                max={rangeTotal}
-                placeholder={`All (${rangeTotal})`}
-                className="field mt-1 w-36"
-              />
-            </label>
-            <label className="block min-w-48 flex-1">
-              <span className="label">Title (optional)</span>
-              <input name="title" dir="auto" maxLength={200} placeholder={tleGoalTitle(tleFrom, tleTo)} className="field mt-1" />
-            </label>
-          </div>
-          <p className="text-xs text-ink/75">
-            {tleFrom === tleTo ? `TLE ${tleFrom}` : `TLE ${tleFrom}–${tleTo}`} · {rangeTotal} problems
-            {rangeDone !== null && ` · ${rangeDone}/${rangeTotal} already solved`}
-          </p>
-        </div>
-      ) : kind === "custom" ? (
-        <label className="block">
-          <span className="label">Goal</span>
-          <input name="title" dir="auto" required maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
-        </label>
-      ) : (
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="block">
-            <span className="label">{kind === "rating" ? "Target rating" : "Problems to solve"}</span>
-            <input
-              name="target"
-              type="number"
-              required
-              min={kind === "rating" ? 800 : 1}
-              max={4000}
-              placeholder={kind === "rating" ? "1400" : "50"}
-              className="field mt-1 w-36"
-            />
-          </label>
-          <label className="block min-w-48 flex-1">
-            <span className="label">Title (optional)</span>
-            <input
-              name="title"
-              dir="auto"
-              maxLength={200}
-              placeholder={kind === "rating" ? "Reach 1400" : "Solve 50 problems"}
-              className="field mt-1"
-            />
-          </label>
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="block">
-          <span className="label">Due (Amman, optional)</span>
-          <input name="due" type="datetime-local" className="field mt-1 w-auto" />
-        </label>
-        <BlockPicker {...choice} />
-      </div>
-      <ToggleCard
-        name="notifyTrainee"
-        label="Notify trainee"
-        hint="Send a coaching notification about this new goal."
-        checked={notifyOn}
-        onChange={setNotifyOn}
-      />
-      {notifyOn && (
-        <NotificationComposerPreview
-          category="coaching"
-          reach={traineeReach}
-          defaultTitle="Your coach set a new coaching goal"
-          defaultBody="Open your coaching Targets tab on PXL Arena to view the goal and deadline."
-          previewUrl="/coach"
-          discordInviteUrl={discordInviteUrl}
-        />
-      )}
-      <SubmitButton pending={pending}>SET GOAL</SubmitButton>
       <FormResult state={state} />
     </form>
   );
@@ -1113,7 +866,7 @@ export function TopicForm({
           category="coaching"
           reach={traineeReach}
           defaultTitle={`Coach ${topic ? "updated" : "added"} a learning topic`}
-          defaultBody="Open your coaching Topics tab on PXL Arena to view the topic and reading notes."
+          defaultBody="Open your coaching PLAN tab on PXL Arena to view the topic and reading notes."
           previewUrl="/coach"
           discordInviteUrl={discordInviteUrl}
         />
