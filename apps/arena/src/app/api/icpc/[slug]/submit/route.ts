@@ -21,6 +21,7 @@ import { isSameOriginPost } from "@/lib/icpc-persist";
 import { isManualJudgingMode, resolveEffectiveVerdict, resolveProblemJudgingMode } from "@/lib/icpc-rules";
 import { notifyIcpcJudgesNewSubmissionReview } from "@/lib/icpc-staff-notify";
 import { getIcpcSubmitDedupGuard, hashSubmissionPayload } from "@/lib/icpc-submit-dedup";
+import { LANGUAGE_IDS } from "@/lib/ide";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -37,7 +38,7 @@ const LANG_MAP: Record<string, { domjudgeLang: string; ext: string }> = {
 
 const SubmitSchema = z.object({
   problemId: z.string().regex(UUID_RE),
-  language: z.enum(["cpp", "java", "python"]),
+  language: z.enum(LANGUAGE_IDS),
   code: z.string().min(1).max(128_000),
   filename: z.string().max(120).optional(),
   allowDuplicate: z.boolean().optional(),

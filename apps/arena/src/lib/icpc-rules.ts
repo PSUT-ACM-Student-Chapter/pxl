@@ -2,8 +2,11 @@
 // lab/seat capacity allocation, Arena Forms & CSV team import, and balloon awards.
 
 import { randomInt } from "node:crypto";
+import type { IcpcJudgingMode } from "@pxl/ide-protocol/icpc";
 import type { IcpcBalloonRules } from "@/db/schema";
 import { extractStudentIdFromEmail } from "./form-schema";
+
+export type { IcpcJudgingMode };
 
 const PASSCODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // excludes 0/O/1/I/l
 
@@ -525,7 +528,6 @@ export function computeBalloonAward(
   };
 }
 
-export type IcpcJudgingMode = "auto" | "auto_manual" | "manual";
 export type IcpcJudgeBackend = "domjudge" | "native" | "shadow";
 export type IcpcVerdictSource = "auto" | "manual_locked";
 export type IcpcManualVerdict = "AC" | "WA" | "TLE" | "MLE" | "RTE" | "CE";

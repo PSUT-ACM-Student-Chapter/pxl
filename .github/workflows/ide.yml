@@ -11,6 +11,8 @@ on:
     paths:
       - "apps/ide/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-policy/**"
+      - "packages/pxl-ide-protocol/**"
       - ".dockerignore"
       - ".github/workflows/ide.yml"
       - ".github/actions/build-and-push/**"
@@ -19,6 +21,8 @@ on:
     paths:
       - "apps/ide/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-policy/**"
+      - "packages/pxl-ide-protocol/**"
       - ".dockerignore"
       - ".github/workflows/ide.yml"
       - ".github/actions/build-and-push/**"

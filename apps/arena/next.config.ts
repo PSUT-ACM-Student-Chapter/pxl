@@ -20,7 +20,7 @@ const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: REPO_ROOT,
-  transpilePackages: ["@pxl/ui", "@pxl/policy"],
+  transpilePackages: ["@pxl/ui", "@pxl/policy", "@pxl/ide-protocol"],
   turbopack: { root: REPO_ROOT },
   poweredByHeader: false,
   // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).

@@ -7,12 +7,13 @@ Rules every committee member (and every Claude session) follows, for every app. 
 - `apps/arena` (arena.psutacm.com), `apps/reviews` (reviews.psutacm.com), `apps/site` (psutacm.com),
   `apps/ide` (ide.psutacm.com), plus `packages/pxl-ui` (`@pxl/ui`, shared Calm Retro UI primitives & design tokens),
   `packages/pxl-policy` (`@pxl/policy`, shared policy engine, cross-app catalog & HMAC SSO/snapshot tokens),
+  `packages/pxl-ide-protocol` (`@pxl/ide-protocol`, shared Arena ↔ IDE wire contracts, languages, limits & comparison helpers),
   and `apps/worker` (zero-Docker Go `pxl-worker` judging & IDE runner binary).
   Each web app is its own Next.js project: run `npm` commands **inside its folder**; run `go test ./...` inside `apps/worker`.
 - CI and deploys: `.github/workflows/<app>.yml` (plus `arena-prod`, `arena-sync`, `worker.yml`).
 
 ## Architecture
-Four separate Next.js 16 / React 19 apps self-hosted on Coolify, sharing `packages/pxl-ui` (`@pxl/ui`) and `packages/pxl-policy` (`@pxl/policy`), plus a horizontally scalable Go `pxl-worker` fleet.
+Four separate Next.js 16 / React 19 apps self-hosted on Coolify, sharing `packages/pxl-ui` (`@pxl/ui`), `packages/pxl-policy` (`@pxl/policy`), and (between Arena and IDE) `packages/pxl-ide-protocol` (`@pxl/ide-protocol`), plus a horizontally scalable Go `pxl-worker` fleet.
 The web apps share no database or logins; the only runtime link between them is HTTP: the IDE runs code on the Arena's
 `/api/ide/public-run`, and the site reads the Arena's contest calendar (`/api/contests.ics`).
 
@@ -77,8 +78,8 @@ The web apps share no database or logins; the only runtime link between them is 
 
 ## Conventions
 - Match the surrounding code: comment density, naming, plain-English UI text.
-- Shared pieces are still copied between apps: the PXL mascot (Arena, Reviews, site, IDE), the styles, the holiday
-  effects in `look-fx`, and `ide.ts` (Arena and IDE).
+- Shared pieces are still copied between apps: the PXL mascot (Arena, Reviews, site, IDE), the styles, and the holiday
+  effects in `look-fx` (`ide.ts` and Arena ↔ IDE wire types now live in `packages/pxl-ide-protocol`).
   Change every copy, or move it into a shared package first.
 - Pick work from the issues / PXL Roadmap board and write `Closes #N` in the PR.
 

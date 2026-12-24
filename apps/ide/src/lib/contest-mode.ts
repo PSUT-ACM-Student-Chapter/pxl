@@ -1,106 +1,32 @@
 // Client-side Contest Mode state, Arena identity handoff, and rock-solid
 // copy/paste + cross-tab PXL IDE paste classification.
+// Shared wire types & restriction helpers live in `@pxl/ide-protocol/contest`.
+
+export {
+  DEFAULT_IDE_CONTEST_RESTRICTIONS,
+  IDE_CONTEST_EVENT_TYPES,
+  mergeIdeRestrictions,
+  NO_IDE_RESTRICTIONS,
+  normalizeIdeRestrictions,
+  type ActiveContestSession,
+  type ArenaUser,
+  type ContestEventPayload,
+  type ContestEventsBatchRequest,
+  type ContestEventsBatchResponse,
+  type ContestPollResult,
+  type ContestSnapshotPayload,
+  type IdeContestEventMeta,
+  type IdeContestEventType,
+  type IdeContestRestrictions,
+  type IdeContestScope,
+  type IdePolicyFeatureWire,
+  type IdePolicyWirePayload,
+  type IdeSnapshotReason,
+} from "@pxl/ide-protocol/contest";
 
 export const ARENA_TOKEN_KEY = "pxl-ide:arena-token";
 export const CLIENT_INSTANCE_KEY = "pxl-ide:client-instance";
 export const CROSS_TAB_COPY_KEY = "pxl-ide:last-copy";
-
-export type ArenaUser = {
-  id: string;
-  handle: string | null;
-  name: string;
-};
-
-export type IdeContestRestrictions = {
-  disableShare: boolean;
-  disableUpload: boolean;
-  disableDownload: boolean;
-  disableTemplates: boolean;
-  disableExternalPaste: boolean;
-  disablePresent: boolean;
-};
-
-export const NO_IDE_RESTRICTIONS: IdeContestRestrictions = {
-  disableShare: false,
-  disableUpload: false,
-  disableDownload: false,
-  disableTemplates: false,
-  disableExternalPaste: false,
-  disablePresent: false,
-};
-
-/** Combine zero or more active restriction sets (logical OR: if any active contest locks a feature, it is locked). */
-export function mergeIdeRestrictions(
-  ...sources: Array<Partial<IdeContestRestrictions> | null | undefined>
-): IdeContestRestrictions {
-  const out: IdeContestRestrictions = { ...NO_IDE_RESTRICTIONS };
-  for (const s of sources) {
-    if (!s) continue;
-    if (s.disableShare) out.disableShare = true;
-    if (s.disableUpload) out.disableUpload = true;
-    if (s.disableDownload) out.disableDownload = true;
-    if (s.disableTemplates) out.disableTemplates = true;
-    if (s.disableExternalPaste) out.disableExternalPaste = true;
-    if (s.disablePresent) out.disablePresent = true;
-  }
-  return out;
-}
-
-export type ActiveContestSession = {
-  id: string;
-  title: string;
-  scope: "global" | "users" | "track" | "minidiv" | "duel" | "tournament" | "icpc";
-  joinCode: string;
-  startsAt: string;
-  endsAt: string;
-  strictMode?: boolean;
-  disableUpload: boolean;
-  restrictions?: Partial<IdeContestRestrictions>;
-};
-
-export type ContestSnapshotPayload = {
-  fileName: string;
-  language: string;
-  code: string;
-  reason: "periodic" | "run" | "paste" | "final";
-  at: string;
-};
-
-export type ContestPollResult = {
-  ok: boolean;
-  authenticated: boolean;
-  user: ArenaUser | null;
-  activeSession: ActiveContestSession | null;
-  globalContestOpen: boolean;
-};
-
-export type ContestEventPayload = {
-  type:
-    | "external_paste"
-    | "cross_tab_ide_paste"
-    | "internal_paste"
-    | "code_burst"
-    | "tab_switch"
-    | "window_blur"
-    | "upload_attempt"
-    | "share_import"
-    | "devtools_open"
-    | "template_insert"
-    | "code_run"
-    | "session_join";
-  at: string;
-  meta?: {
-    chars?: number;
-    lines?: number;
-    snippet?: string;
-    blurGapMs?: number;
-    awayMs?: number;
-    fileName?: string;
-    language?: string;
-    templateName?: string;
-    reason?: string;
-  };
-};
 
 /** Derive the Arena origin from NEXT_PUBLIC_RUN_URL (default https://arena.psutacm.com). */
 export function arenaOriginFromRunUrl(runUrl: string): string {

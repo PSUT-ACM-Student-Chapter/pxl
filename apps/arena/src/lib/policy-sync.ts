@@ -3,12 +3,14 @@ import { asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { db, featurePolicies, featureUserOverrides, kv, roles, userRoles, users } from "@/db";
 import {
   DEFAULT_ARENA_ROLES,
+  IDE_FEATURE_KEYS,
   REVIEWS_FEATURE_KEYS,
   isFeatureMode,
   normalizeAudienceRule,
   projectCapabilitiesForApp,
   type FeaturePolicyRecord,
   type OverrideEffect,
+  type PolicySnapshot,
   type RoleRecord,
 } from "@pxl/policy";
 import {
@@ -16,6 +18,7 @@ import {
   derivePolicyPushAuthToken,
   mintPolicySnapshotToken,
   normalizeSecret,
+  snapshotContentEtag,
   type SignedPolicySnapshotResult,
 } from "@pxl/policy/tokens";
 import { bootstrapAdminEmails, POLICY_VERSION_KV_KEY } from "./policy";
@@ -28,8 +31,19 @@ import {
 const PUSH_TIMEOUT_MS = 2_500;
 const SNAPSHOT_CACHE_TTL_MS = 30_000;
 
+export type PublicIdePolicySnapshotResult = {
+  aud: "ide";
+  version: number;
+  issuedAt: number;
+  etag: string;
+  snapshot: PolicySnapshot;
+  token: string | null;
+};
+
 const globalForSync = globalThis as unknown as {
   arenaReviewsSnapshotCache?: { result: SignedPolicySnapshotResult; cachedAt: number; epoch: number };
+  arenaIdeSnapshotCache?: { result: PublicIdePolicySnapshotResult; cachedAt: number; epoch: number };
+  arenaIdeSnapshotInflight?: { epoch: number; promise: Promise<PublicIdePolicySnapshotResult> };
   arenaReviewsSnapshotEpoch?: number;
 };
 
@@ -289,5 +303,105 @@ export async function pushPolicyToReviewsBestEffort(): Promise<{ ok: true; versi
     return { ok: true, version: signed.payload.version };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Network error pushing policy to Reviews." };
+  }
+}
+
+/**
+ * Build the public, zero-PII PXL IDE policy snapshot (`roles: []`, no `principals`,
+ * ONLY `ide.*` feature policies) inside a single REPEATABLE READ read-only transaction.
+ * Optionally signs the snapshot with `PXL_SSO_SECRET` when configured so `apps/ide/server.mjs`
+ * can verify authenticity cryptographically.
+ */
+export async function buildPublicIdePolicySnapshot(opts?: {
+  bypassCache?: boolean;
+}): Promise<PublicIdePolicySnapshotResult> {
+  const startEpoch = currentSnapshotEpoch();
+  const nowMs = Date.now();
+  const cached = globalForSync.arenaIdeSnapshotCache;
+  if (
+    !opts?.bypassCache &&
+    cached &&
+    cached.epoch === startEpoch &&
+    nowMs - cached.cachedAt < SNAPSHOT_CACHE_TTL_MS
+  ) {
+    return cached.result;
+  }
+
+  const inflight = globalForSync.arenaIdeSnapshotInflight;
+  if (!opts?.bypassCache && inflight && inflight.epoch === startEpoch) {
+    return inflight.promise;
+  }
+
+  const promise = (async () => {
+    const { version, projected } = await db.transaction(
+      async (tx) => {
+        const [versionRow] = await tx
+          .select({ value: kv.value })
+          .from(kv)
+          .where(eq(kv.key, POLICY_VERSION_KV_KEY))
+          .limit(1);
+        const featureRows = await tx
+          .select()
+          .from(featurePolicies)
+          .where(inArray(featurePolicies.key, [...IDE_FEATURE_KEYS]));
+
+        const parsedVersion = versionRow ? Number.parseInt(versionRow.value, 10) : 1;
+        const ver = Number.isSafeInteger(parsedVersion) && parsedVersion >= 1 ? parsedVersion : 1;
+
+        const features: Record<string, FeaturePolicyRecord> = {};
+        for (const f of featureRows) {
+          features[f.key] = {
+            key: f.key,
+            mode: isFeatureMode(f.mode) ? f.mode : "enabled",
+            audience: normalizeAudienceRule(f.audience),
+            startsAt: f.startsAt ? f.startsAt.toISOString() : null,
+            endsAt: f.endsAt ? f.endsAt.toISOString() : null,
+            message: f.message ?? null,
+            navVisible: f.navVisible,
+          };
+        }
+
+        const proj = projectSnapshotForApp({
+          app: "ide",
+          roles: [],
+          features,
+        });
+
+        return { version: ver, projected: proj };
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+
+    const issuedAt = Date.now();
+    const secret = reviewsPolicySecret();
+    const signed = secret
+      ? mintPolicySnapshotToken({ aud: "ide", version, issuedAt, snapshot: projected }, { secret })
+      : null;
+    const etag = signed?.etag ?? snapshotContentEtag({ aud: "ide", version, snapshot: projected });
+
+    const result: PublicIdePolicySnapshotResult = {
+      aud: "ide",
+      version,
+      issuedAt,
+      etag,
+      snapshot: signed?.payload.snapshot ?? projected,
+      token: signed?.token ?? null,
+    };
+
+    if (currentSnapshotEpoch() === startEpoch) {
+      globalForSync.arenaIdeSnapshotCache = { result, cachedAt: Date.now(), epoch: startEpoch };
+    }
+    return result;
+  })();
+
+  if (!opts?.bypassCache) {
+    globalForSync.arenaIdeSnapshotInflight = { epoch: startEpoch, promise };
+  }
+  try {
+    return await promise;
+  } finally {
+    if (globalForSync.arenaIdeSnapshotInflight?.promise === promise) {
+      delete globalForSync.arenaIdeSnapshotInflight;
+    }
   }
 }

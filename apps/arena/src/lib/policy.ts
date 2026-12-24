@@ -127,9 +127,15 @@ export function invalidatePolicyCache() {
   bustTag(POLICY_TAG);
   getGlobalTtlCache("icpc:sub-details-override", 2_000).clear();
   getGlobalTtlCache("icpc:actor-user", 2_000).clear();
-  const g = globalThis as { arenaReviewsSnapshotCache?: unknown; arenaReviewsSnapshotEpoch?: number };
+  getGlobalTtlCache("policy:ide-user-facts", 2_000).clear();
+  const g = globalThis as {
+    arenaReviewsSnapshotCache?: unknown;
+    arenaIdeSnapshotCache?: unknown;
+    arenaReviewsSnapshotEpoch?: number;
+  };
   g.arenaReviewsSnapshotEpoch = (g.arenaReviewsSnapshotEpoch ?? 0) + 1;
   delete g.arenaReviewsSnapshotCache;
+  delete g.arenaIdeSnapshotCache;
 }
 
 async function userPolicyFacts(userId: string) {

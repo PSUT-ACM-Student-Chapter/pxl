@@ -43,11 +43,12 @@ export type CollabState = {
   peers: PeerPresence[];
   wrongPassword: boolean;
   errorMessage: string | null;
+  errorCode?: string | null;
 };
 
 type Listener = (state: CollabState) => void;
 
-const TERMINAL_CODES = new Set([4003, 4004, 4008, 4009, 4010]);
+const TERMINAL_CODES = new Set([4003, 4004, 4008, 4009, 4010, 4403]);
 
 function encodeControl(payload: Record<string, unknown>): Uint8Array {
   const enc = encoding.createEncoder();
@@ -438,10 +439,15 @@ export class CollabClient {
         const text = (msg.message as string) || "Connection error.";
         if (code === "not_found") {
           this.setState({ phase: "not_found", errorMessage: text });
-        } else if (code === "rate_limited" || code === "room_limit" || code === "queue_full") {
+        } else if (
+          code === "rate_limited" ||
+          code === "room_limit" ||
+          code === "queue_full" ||
+          (code === "policy_read_only" && this.state.phase === "connected")
+        ) {
           this.setState({ errorMessage: text });
         } else {
-          this.setState({ phase: "error", errorMessage: text });
+          this.setState({ phase: "error", errorMessage: text, errorCode: code });
         }
         break;
       }

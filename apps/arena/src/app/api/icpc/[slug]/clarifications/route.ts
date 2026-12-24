@@ -1,3 +1,4 @@
+import type { IcpcClarificationsResponse } from "@pxl/ide-protocol/icpc";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcProblems, icpcTeams } from "@/db";
@@ -51,12 +52,12 @@ export async function GET(
 
   const contestStarted = areIcpcStatementsOpen(contest.status, contest.startsAt, contest.endsAt);
   if (!actor.isStaff && !contestStarted) {
-    return jsonWithEtag(request, { ok: true, clarifications: [] }, { cors });
+    return jsonWithEtag(request, { ok: true, clarifications: [] } satisfies IcpcClarificationsResponse, { cors });
   }
   if (!actor.isStaff) {
     const rolePolicy = await getIcpcRolePolicy(contest.id);
     if (!rolePolicy.contestantAccess.allowClarifications) {
-      return jsonWithEtag(request, { ok: true, clarifications: [] }, { cors });
+      return jsonWithEtag(request, { ok: true, clarifications: [] } satisfies IcpcClarificationsResponse, { cors });
     }
   }
 
@@ -70,15 +71,19 @@ export async function GET(
         teamId: actor.teamId,
         problemLetterById,
       });
-      return jsonWithEtag(request, { ok: true, degraded: false, clarifications }, { cors });
+      return jsonWithEtag(
+        request,
+        { ok: true, degraded: false, clarifications } satisfies IcpcClarificationsResponse,
+        { cors },
+      );
     } catch {
-      return reply({ ok: true, degraded: true, clarifications: [] });
+      return reply({ ok: true, degraded: true, clarifications: [] } satisfies IcpcClarificationsResponse);
     }
   }
 
   const dj = getDomjudgeClient();
   if (!dj || !contest.domjudgeContestId) {
-    return jsonWithEtag(request, { ok: true, clarifications: [] }, { cors });
+    return jsonWithEtag(request, { ok: true, clarifications: [] } satisfies IcpcClarificationsResponse, { cors });
   }
 
   try {
@@ -111,11 +116,11 @@ export async function GET(
           contestTime: c.contest_time,
           replyToId: c.reply_to_id,
         })),
-      },
+      } satisfies IcpcClarificationsResponse,
       { cors },
     );
   } catch {
-    return reply({ ok: true, degraded: true, clarifications: [] });
+    return reply({ ok: true, degraded: true, clarifications: [] } satisfies IcpcClarificationsResponse);
   }
 }
 

@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { readBoundedRequestBody } from "@/lib/cas";
 import { resolveWorkerPrincipal } from "@/lib/cas-auth";
+import {
+  listWorkerPeers,
+  mintPeerCasAuthTokens,
+  removeWorkerPeer,
+  upsertWorkerPeer,
+} from "@/lib/icpc-worker-peers";
 import { registerWorkerNode } from "@/lib/icpc-worker-scheduler";
 
 export const dynamic = "force-dynamic";
@@ -15,12 +21,13 @@ const registerSchema = z.object({
   cpuScaleMilli: z.number().int().min(100).max(10_000).optional(),
   slots: z.number().int().min(1).max(32).optional(),
   warmProblems: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(64).optional(),
+  peerUrl: z.string().trim().max(128).optional(),
 });
 
 /**
  * POST /api/judge-workers/register
  * Registers or refreshes a `pxl-worker` node's capabilities, calibrated CPU speed factor,
- * isolation mode, and warm CAS problem cache list.
+ * isolation mode, warm CAS problem cache list, and optional LAN P2P CAS endpoint (#591).
  */
 export async function POST(request: Request) {
   const principal = await resolveWorkerPrincipal(request);
@@ -64,8 +71,32 @@ export async function POST(request: Request) {
       { status: 403, headers: { "Cache-Control": "no-store" } },
     );
   }
+
+  const trustedForP2P = result.worker.status === "online" && result.worker.pool !== "ide";
+  if (trustedForP2P && parsed.data.peerUrl) {
+    upsertWorkerPeer({
+      workerId: result.worker.workerId,
+      scopedContestId: principal.scopedContestId,
+      pool: result.worker.pool,
+      peerUrl: parsed.data.peerUrl,
+      warmProblems: parsed.data.warmProblems,
+    });
+  } else {
+    removeWorkerPeer(result.worker.workerId);
+  }
+
+  const peerPayload = trustedForP2P
+    ? {
+        peers: listWorkerPeers({
+          excludeWorkerId: result.worker.workerId,
+          scopedContestId: principal.scopedContestId,
+        }),
+        peerAuthTokens: mintPeerCasAuthTokens(principal.scopedContestId),
+      }
+    : {};
+
   return Response.json(
-    { ok: true, worker: result.worker },
+    { ok: true, worker: result.worker, ...peerPayload },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
