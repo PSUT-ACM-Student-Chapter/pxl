@@ -5,6 +5,7 @@ import {
   matchSecretCodeBuffer,
   stepBallPhysics,
   stepPendulum,
+  stepPetChase,
 } from "./pet-toys";
 
 describe("IDE interactive pet toy physics & secret codes", () => {
@@ -35,5 +36,28 @@ describe("IDE interactive pet toy physics & secret codes", () => {
     assert.equal(matchSecretCodeBuffer("ICPC"), "icpc");
     assert.equal(matchSecretCodeBuffer("beijing2018"), "2018");
     assert.equal(matchSecretCodeBuffer("hello world"), null);
+  });
+
+  it("uses hysteresis and direction-flip cooldown for jitter-free pet chasing", () => {
+    const base = { x: 200, vx: 0, dir: 1 as const, chasing: false, staring: false, lastFlipAt: 0 };
+    const calm = stepPetChase(base, { targetX: 255, spriteWidth: 54, viewportWidth: 1000, dt: 0.016, nowMs: 1000 });
+    assert.equal(calm.chasing, false);
+    assert.equal(calm.vx, 0);
+
+    const chase = stepPetChase(base, { targetX: 500, spriteWidth: 54, viewportWidth: 1000, dt: 0.016, nowMs: 1000 });
+    assert.equal(chase.chasing, true);
+    assert.ok(chase.vx > 0 && chase.x > base.x);
+
+    const blockedFlip = stepPetChase(
+      { ...chase, lastFlipAt: 1000 },
+      { targetX: 50, spriteWidth: 54, viewportWidth: 1000, dt: 0.016, nowMs: 1050 },
+    );
+    assert.equal(blockedFlip.dir, 1);
+
+    const allowedFlip = stepPetChase(
+      { ...chase, lastFlipAt: 1000 },
+      { targetX: 50, spriteWidth: 54, viewportWidth: 1000, dt: 0.016, nowMs: 1250 },
+    );
+    assert.equal(allowedFlip.dir, -1);
   });
 });

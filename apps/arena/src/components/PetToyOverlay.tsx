@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PettingZoo, type PettingZooPet } from "@pxl/ui/PettingZoo";
+import { CATS, type CatId, type SelectedPetPreference } from "@/lib/cats";
 import {
   PET_BAT_BALL_EVENT,
   PET_SNACK_EVENT,
@@ -14,11 +16,11 @@ import {
   type ToyBroadcast,
   type ToyToolMode,
 } from "@/lib/pet-toys";
-import { ToySprite } from "./CatSprite";
+import { CatFace, ToySprite } from "./CatSprite";
 import { BoPropSprite } from "./PandaSprite";
 
 const BALL_RADIUS = 18;
-const LASER_TRAIL_LEN = 6;
+const LASER_TRAIL_LEN = 5;
 const LASER_STILL_MS = 2000;
 
 function readSavedBallKind(): BallKind {
@@ -45,24 +47,40 @@ function dispatchToyState(payload: ToyBroadcast) {
 }
 
 /**
- * Interactive physics toy & cursor-tool overlay for PXL Arena:
- * - Throwable bouncing yarn/bell ball with 2D gravity, wall/floor bounce, and pet batting
- * - Laser pointer cursor with pixel trail and 2s stationary pounce detection
- * - Feather wand cursor with damped pendulum sway physics
- * - Bamboo / cat-grass snack button
- * Respects pointer-events so normal clicks, typing, and selection stay unobstructed.
+ * Unified Petting Zoo corner & interactive physics toy overlay for PXL Arena.
+ * Uses @pxl/ui/PettingZoo for the corner picker and direct DOM transforms inside
+ * requestAnimationFrame for jitter-free 60 FPS ball, laser, and wand motion.
  */
-export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean; floorOffset?: number }) {
+export function PetToyOverlay({
+  enabled,
+  visible = true,
+  pets,
+  selectedPet,
+  onSelectPet,
+  onToggleEnabled,
+  floorOffset = 18,
+}: {
+  enabled: boolean;
+  visible?: boolean;
+  pets: readonly CatId[];
+  selectedPet: SelectedPetPreference;
+  onSelectPet: (pet: SelectedPetPreference) => void;
+  onToggleEnabled: () => void;
+  floorOffset?: number;
+}) {
   const [mode, setMode] = useState<ToyToolMode>("none");
   const [ballKind, setBallKind] = useState<BallKind>("yarn");
-  const [ball, setBall] = useState<BallState | null>(null);
+  const [ballActive, setBallActive] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
-  const [trail, setTrail] = useState<{ x: number; y: number }[]>([]);
-  const [wandAngle, setWandAngle] = useState(0);
+  const [cursorVisible, setCursorVisible] = useState(false);
   const [snackPulse, setSnackPulse] = useState(false);
 
   const ballRef = useRef<BallState | null>(null);
+  const ballElRef = useRef<HTMLDivElement | null>(null);
+  const laserDotRef = useRef<HTMLSpanElement | null>(null);
+  const laserTrailRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const laserTrailPtsRef = useRef<{ x: number; y: number }[]>([]);
+  const wandElRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
   const dragSamplesRef = useRef<{ x: number; y: number; t: number }[]>([]);
   const cursorRef = useRef<{ x: number; y: number; vx: number; lastMove: number }>({
@@ -73,74 +91,94 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
   });
   const pendulumRef = useRef<{ angle: number; vel: number }>({ angle: 0, vel: 0 });
   const modeRef = useRef<ToyToolMode>("none");
+  const snackTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
 
   useEffect(() => {
-    ballRef.current = ball;
-  }, [ball]);
-
-  useEffect(() => {
     const t = window.setTimeout(() => setBallKind(readSavedBallKind()), 0);
     return () => window.clearTimeout(t);
   }, []);
 
-  // Reset when companions are disabled.
   useEffect(() => {
-    if (!enabled) {
-      const t = window.setTimeout(() => {
-        setMode("none");
-        setBall(null);
-        setCursor(null);
-        setTrail([]);
-      }, 0);
-      dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
+    return () => {
+      if (snackTimerRef.current) window.clearTimeout(snackTimerRef.current);
+    };
+  }, []);
+
+  const clearToy = useCallback(() => {
+    modeRef.current = "none";
+    ballRef.current = null;
+    draggingRef.current = false;
+    laserTrailPtsRef.current = [];
+    setMode("none");
+    setBallActive(false);
+    setDragging(false);
+    setCursorVisible(false);
+    dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
+  }, []);
+
+  // Reset active toy whenever pets are disabled or hidden.
+  useEffect(() => {
+    if (!enabled || !visible) {
+      const t = window.setTimeout(() => clearToy(), 0);
       return () => window.clearTimeout(t);
     }
-  }, [enabled]);
+  }, [clearToy, enabled, visible]);
 
-  // Escape turns off any active cursor tool.
+  // Escape turns off any active toy tool.
   useEffect(() => {
     if (mode === "none") return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setMode("none");
-        setBall(null);
-        setTrail([]);
-        dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
-      }
+      if (e.key === "Escape") clearToy();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode]);
+  }, [clearToy, mode]);
 
-  // Listen for pet batting/nudging the ball to keep the chase loop going.
+  const applyBallTransform = useCallback((b: BallState) => {
+    const el = ballElRef.current;
+    if (!el) return;
+    el.style.transform = `translate3d(${(b.x - b.radius).toFixed(1)}px, ${(b.y - b.radius).toFixed(1)}px, 0) rotate(${Math.round(b.rotation)}deg)`;
+  }, []);
+
+  // Listen for pet batting/nudging the ball to keep play lively.
   useEffect(() => {
     const onBat = (e: Event) => {
       const detail = (e as CustomEvent<{ dir?: number }>).detail;
       const cur = ballRef.current;
       if (!cur || draggingRef.current) return;
       const dir = detail?.dir ?? (Math.random() < 0.5 ? 1 : -1);
-      const next: BallState = {
+      ballRef.current = {
         ...cur,
-        vx: dir * (280 + Math.random() * 220),
-        vy: -(320 + Math.random() * 220),
+        vx: dir * (260 + Math.random() * 200),
+        vy: -(300 + Math.random() * 180),
       };
-      ballRef.current = next;
-      setBall(next);
     };
     document.addEventListener(PET_BAT_BALL_EVENT, onBat);
     return () => document.removeEventListener(PET_BAT_BALL_EVENT, onBat);
   }, []);
 
-  // Ball 2D physics loop (skips redundant state updates & broadcasts once resting).
+  // Ball 2D physics loop using direct DOM transform updates (zero 60fps React re-renders).
   useEffect(() => {
-    if (!enabled || mode !== "ball" || !ball) return;
+    if (!enabled || !visible || mode !== "ball" || !ballActive) return;
     let raf = 0;
     let prev = performance.now();
-    let wasMoving = true;
+    let lastBroadcast = 0;
+
+    if (ballRef.current) {
+      applyBallTransform(ballRef.current);
+      dispatchToyState({
+        mode: "ball",
+        x: ballRef.current.x,
+        y: ballRef.current.y,
+        vx: ballRef.current.vx,
+        vy: ballRef.current.vy,
+        active: true,
+      });
+    }
 
     const tick = (now: number) => {
       const cur = ballRef.current;
@@ -159,11 +197,13 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
           Math.abs(next.y - cur.y) > 0.05 ||
           Math.abs(next.vx) > 0.5 ||
           Math.abs(next.vy) > 0.5;
-        if (moved || wasMoving) {
-          wasMoving = moved;
-          ballRef.current = next;
-          setBall(next);
-          dispatchToyState({ mode: "ball", x: next.x, y: next.y, vx: next.vx, vy: next.vy, active: true });
+        ballRef.current = next;
+        if (moved) {
+          applyBallTransform(next);
+          if (now - lastBroadcast >= 32) {
+            lastBroadcast = now;
+            dispatchToyState({ mode: "ball", x: next.x, y: next.y, vx: next.vx, vy: next.vy, active: true });
+          }
         }
       }
       raf = window.requestAnimationFrame(tick);
@@ -171,14 +211,17 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
 
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [ball !== null, enabled, floorOffset, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [applyBallTransform, ballActive, enabled, floorOffset, mode, visible]);
 
-  // Laser pointer & Feather wand tracking + pendulum physics.
+  // Laser pointer & Feather wand tracking with direct DOM updates.
   useEffect(() => {
-    if (!enabled || (mode !== "laser" && mode !== "wand")) return;
+    if (!enabled || !visible || (mode !== "laser" && mode !== "wand")) return;
     let raf = 0;
     let prev = performance.now();
+    let seenPointer = false;
     cursorRef.current = { x: 0, y: 0, vx: 0, lastMove: prev };
+    pendulumRef.current = { angle: 0, vel: 0 };
+    laserTrailPtsRef.current = [];
     let lastSentX = -1;
     let lastSentY = -1;
     let lastSentStill = false;
@@ -186,11 +229,16 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
     const onMove = (e: PointerEvent) => {
       const now = performance.now();
       const dt = Math.max(0.004, (now - cursorRef.current.lastMove) / 1000);
-      const vx = cursorRef.current.x > 0 ? (e.clientX - cursorRef.current.x) / dt : 0;
+      const vx = seenPointer ? (e.clientX - cursorRef.current.x) / dt : 0;
       cursorRef.current = { x: e.clientX, y: e.clientY, vx, lastMove: now };
-      setCursor({ x: e.clientX, y: e.clientY });
+      if (!seenPointer) {
+        seenPointer = true;
+        setCursorVisible(true);
+      }
       if (mode === "laser") {
-        setTrail((t) => [...t.slice(-(LASER_TRAIL_LEN - 1)), { x: e.clientX, y: e.clientY }]);
+        const pts = laserTrailPtsRef.current;
+        pts.push({ x: e.clientX, y: e.clientY });
+        if (pts.length > LASER_TRAIL_LEN) pts.shift();
       }
     };
 
@@ -198,21 +246,40 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
       const dt = Math.min(0.05, (now - prev) / 1000);
       prev = now;
       const c = cursorRef.current;
-      if (mode === "wand") {
-        const prevAngle = pendulumRef.current.angle;
-        const nextP = stepPendulum(prevAngle, pendulumRef.current.vel, c.vx, dt);
-        pendulumRef.current = { angle: nextP.angle, vel: nextP.angularVel };
-        if (Math.abs(nextP.angle - prevAngle) > 0.002) {
-          setWandAngle(nextP.angle);
+
+      if (seenPointer) {
+        if (mode === "laser") {
+          if (laserDotRef.current) {
+            laserDotRef.current.style.transform = `translate3d(${Math.round(c.x - 5)}px, ${Math.round(c.y - 5)}px, 0)`;
+          }
+          const pts = laserTrailPtsRef.current;
+          for (let i = 0; i < LASER_TRAIL_LEN; i++) {
+            const el = laserTrailRefs.current[i];
+            const pt = pts[i];
+            if (!el) continue;
+            if (pt) {
+              el.style.opacity = String(((i + 1) / (pts.length + 1)) * 0.45);
+              el.style.transform = `translate3d(${Math.round(pt.x - 3)}px, ${Math.round(pt.y - 3)}px, 0)`;
+            } else {
+              el.style.opacity = "0";
+            }
+          }
+        } else if (mode === "wand") {
+          const nextP = stepPendulum(pendulumRef.current.angle, pendulumRef.current.vel, c.vx, dt);
+          pendulumRef.current = { angle: nextP.angle, vel: nextP.angularVel };
+          c.vx *= 0.85;
+          if (wandElRef.current) {
+            wandElRef.current.style.transform = `translate3d(${Math.round(c.x - 8)}px, ${Math.round(c.y - 8)}px, 0) rotate(${(nextP.angle * 42).toFixed(1)}deg)`;
+          }
         }
-        c.vx *= 0.85;
-      }
-      const laserStill = mode === "laser" && now - c.lastMove >= LASER_STILL_MS;
-      if ((c.x > 0 || c.y > 0) && (c.x !== lastSentX || c.y !== lastSentY || laserStill !== lastSentStill)) {
-        lastSentX = c.x;
-        lastSentY = c.y;
-        lastSentStill = laserStill;
-        dispatchToyState({ mode, x: c.x, y: c.y, vx: c.vx, vy: 0, laserStill, active: true });
+
+        const laserStill = mode === "laser" && now - c.lastMove >= LASER_STILL_MS;
+        if (c.x !== lastSentX || c.y !== lastSentY || laserStill !== lastSentStill) {
+          lastSentX = c.x;
+          lastSentY = c.y;
+          lastSentStill = laserStill;
+          dispatchToyState({ mode, x: c.x, y: c.y, vx: c.vx, vy: 0, laserStill, active: true });
+        }
       }
       raf = window.requestAnimationFrame(tick);
     };
@@ -224,9 +291,9 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
       window.cancelAnimationFrame(raf);
       dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
     };
-  }, [enabled, mode]);
+  }, [enabled, mode, visible]);
 
-  // Global drag listeners while throwing the ball (handles pointercancel and window blur).
+  // Global drag listeners while throwing the ball.
   useEffect(() => {
     if (!dragging) return;
     const onMove = (e: PointerEvent) => {
@@ -234,13 +301,13 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
       const samples = dragSamplesRef.current;
       samples.push({ x: e.clientX, y: e.clientY, t: now });
       if (samples.length > 5) samples.shift();
-      setBall((cur) => {
-        if (!cur) return null;
+      const cur = ballRef.current;
+      if (cur) {
         const next = { ...cur, x: e.clientX, y: e.clientY, vx: 0, vy: 0 };
         ballRef.current = next;
-        return next;
-      });
-      dispatchToyState({ mode: "ball", x: e.clientX, y: e.clientY, vx: 0, vy: 0, active: true });
+        applyBallTransform(next);
+        dispatchToyState({ mode: "ball", x: e.clientX, y: e.clientY, vx: 0, vy: 0, active: true });
+      }
     };
     const onUp = () => {
       draggingRef.current = false;
@@ -257,12 +324,9 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
         vy = clamped.vy;
       }
       dragSamplesRef.current = [];
-      setBall((cur) => {
-        if (!cur) return null;
-        const next = { ...cur, vx, vy };
-        ballRef.current = next;
-        return next;
-      });
+      if (ballRef.current) {
+        ballRef.current = { ...ballRef.current, vx, vy };
+      }
     };
     window.addEventListener("pointermove", onMove, { passive: true });
     window.addEventListener("pointerup", onUp, { passive: true });
@@ -274,13 +338,12 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
       window.removeEventListener("pointercancel", onUp);
       window.removeEventListener("blur", onUp);
     };
-  }, [dragging]);
+  }, [applyBallTransform, dragging]);
 
   const toggleBall = useCallback(() => {
-    if (mode === "ball") {
-      setMode("none");
-      setBall(null);
-      dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
+    if (!enabled) onToggleEnabled();
+    if (modeRef.current === "ball") {
+      clearToy();
       return;
     }
     const nextKind: BallKind = ballKind === "yarn" ? "bell_ball" : "yarn";
@@ -288,52 +351,85 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
     saveBallKind(nextKind);
     const startBall: BallState = {
       x: Math.round(window.innerWidth * 0.55),
-      y: Math.round(window.innerHeight * 0.42),
-      vx: (Math.random() < 0.5 ? 1 : -1) * 260,
-      vy: -220,
+      y: Math.round(window.innerHeight * 0.44),
+      vx: (Math.random() < 0.5 ? 1 : -1) * 240,
+      vy: -200,
       radius: BALL_RADIUS,
       kind: nextKind,
       rotation: 0,
     };
     ballRef.current = startBall;
-    setBall(startBall);
+    modeRef.current = "ball";
+    setCursorVisible(false);
+    setBallActive(true);
     setMode("ball");
-  }, [ballKind, mode]);
+  }, [ballKind, clearToy, enabled, onToggleEnabled]);
 
-  const toggleCursorMode = useCallback((next: "laser" | "wand") => {
-    setBall(null);
-    setTrail([]);
-    const target: ToyToolMode = modeRef.current === next ? "none" : next;
-    modeRef.current = target;
-    setMode(target);
-    if (target === "none") {
-      dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
-    }
-  }, []);
-
-  const snackTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (snackTimerRef.current) window.clearTimeout(snackTimerRef.current);
-  }, []);
+  const toggleCursorMode = useCallback(
+    (next: "laser" | "wand") => {
+      if (!enabled) onToggleEnabled();
+      ballRef.current = null;
+      setBallActive(false);
+      setCursorVisible(false);
+      const target: ToyToolMode = modeRef.current === next ? "none" : next;
+      modeRef.current = target;
+      setMode(target);
+      if (target === "none") {
+        dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
+      }
+    },
+    [enabled, onToggleEnabled],
+  );
 
   const feedSnack = useCallback(() => {
+    if (!enabled) onToggleEnabled();
     setSnackPulse(true);
     if (snackTimerRef.current) window.clearTimeout(snackTimerRef.current);
     snackTimerRef.current = window.setTimeout(() => setSnackPulse(false), 700);
-    document.dispatchEvent(new CustomEvent(PET_SNACK_EVENT, { detail: { item: "cat_grass" } }));
-  }, []);
+    window.setTimeout(() => {
+      document.dispatchEvent(new CustomEvent(PET_SNACK_EVENT, { detail: { item: "cat_grass" } }));
+    }, enabled ? 0 : 80);
+  }, [enabled, onToggleEnabled]);
 
-  if (!enabled) return null;
+  const zooPets: PettingZooPet[] = useMemo(
+    () =>
+      pets.map((id) => ({
+        id,
+        name: CATS[id].name,
+        tagline: CATS[id].tagline,
+        accent: CATS[id].accent,
+        rare: CATS[id].rare,
+        icon: <CatFace cat={id} size={28} decorative />,
+      })),
+    [pets],
+  );
+
+  if (!visible) return null;
+
+  const activePetId = selectedPet !== "auto" && pets.includes(selectedPet) ? selectedPet : null;
+  const activePetIcon = !enabled ? (
+    <span aria-hidden className="text-xs">
+      🐾
+    </span>
+  ) : activePetId ? (
+    <CatFace cat={activePetId} size={20} decorative />
+  ) : (
+    <span aria-hidden className="text-xs">
+      🐾
+    </span>
+  );
+  const activePetLabel = !enabled ? "Pets off" : activePetId ? CATS[activePetId].name : "Petting Zoo";
 
   return (
     <>
       {/* Throwable bouncing ball */}
-      {mode === "ball" && ball && (
+      {enabled && mode === "ball" && ballActive && (
         <div
+          ref={ballElRef}
           role="button"
           tabIndex={0}
           aria-label="Drag and throw pet ball"
-          title="Drag & flick to throw! Pets will chase and bat it."
+          title="Drag & flick to throw! Your pet will chase and bat it."
           onPointerDown={(e) => {
             e.preventDefault();
             draggingRef.current = true;
@@ -341,32 +437,34 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
             dragSamplesRef.current = [{ x: e.clientX, y: e.clientY, t: performance.now() }];
           }}
           style={{
-            transform: `translate3d(${Math.round(ball.x - ball.radius)}px, ${Math.round(ball.y - ball.radius)}px, 0) rotate(${Math.round(ball.rotation)}deg)`,
-            width: ball.radius * 2,
-            height: ball.radius * 2,
+            width: BALL_RADIUS * 2,
+            height: BALL_RADIUS * 2,
           }}
-          className={`fixed top-0 left-0 z-40 touch-none select-none ${dragging ? "cursor-grabbing scale-110" : "cursor-grab"}`}
+          className={`pet-walker-gpu fixed top-0 left-0 z-40 touch-none select-none ${
+            dragging ? "cursor-grabbing scale-110" : "cursor-grab"
+          }`}
         >
-          <ToySprite toy={ball.kind} size={ball.radius * 2} />
+          <ToySprite toy={ballKind} size={BALL_RADIUS * 2} />
         </div>
       )}
 
       {/* Laser pointer dot + fading pixel trail */}
-      {mode === "laser" && cursor && (
+      {enabled && mode === "laser" && cursorVisible && (
         <div className="pointer-events-none fixed inset-0 z-40" aria-hidden="true">
-          {trail.map((pt, idx) => (
+          {Array.from({ length: LASER_TRAIL_LEN }, (_, idx) => (
             <span
               key={idx}
-              style={{
-                transform: `translate3d(${Math.round(pt.x - 3)}px, ${Math.round(pt.y - 3)}px, 0)`,
-                opacity: ((idx + 1) / (trail.length + 1)) * 0.45,
+              ref={(el) => {
+                laserTrailRefs.current[idx] = el;
               }}
-              className="fixed top-0 left-0 block h-1.5 w-1.5 bg-[#ff1e3c]"
+              style={{ opacity: 0 }}
+              className="pet-walker-gpu fixed top-0 left-0 block h-1.5 w-1.5 bg-[#ff1e3c]"
             />
           ))}
           <span
-            style={{ transform: `translate(${Math.round(cursor.x - 5)}px, ${Math.round(cursor.y - 5)}px)` }}
-            className="fixed top-0 left-0 block h-2.5 w-2.5 bg-[#ff1e3c] shadow-[0_0_8px_2px_rgba(255,30,60,0.85)]"
+            ref={laserDotRef}
+            style={{ transform: "translate3d(-100px, -100px, 0)" }}
+            className="pet-walker-gpu fixed top-0 left-0 block h-2.5 w-2.5 bg-[#ff1e3c] shadow-[0_0_8px_2px_rgba(255,30,60,0.85)]"
           >
             <span className="block h-1 w-1 bg-white" />
           </span>
@@ -374,70 +472,38 @@ export function PetToyOverlay({ enabled, floorOffset = 18 }: { enabled: boolean;
       )}
 
       {/* Feather wand with damped pendulum sway */}
-      {mode === "wand" && cursor && (
+      {enabled && mode === "wand" && cursorVisible && (
         <div
+          ref={wandElRef}
           aria-hidden="true"
-          style={{
-            transform: `translate(${Math.round(cursor.x - 8)}px, ${Math.round(cursor.y - 8)}px) rotate(${(wandAngle * 42).toFixed(1)}deg)`,
-            transformOrigin: "8px 8px",
-          }}
-          className="pointer-events-none fixed top-0 left-0 z-40"
+          style={{ transform: "translate3d(-100px, -100px, 0)", transformOrigin: "8px 8px" }}
+          className="pet-walker-gpu pointer-events-none fixed top-0 left-0 z-40"
         >
           <ToySprite toy="feather_wand" size={44} />
         </div>
       )}
 
-      {/* Compact unobtrusive toy toolbar */}
-      <div
-        role="toolbar"
-        aria-label="Pet toys"
-        className="fixed right-3 bottom-16 z-30 flex items-center gap-1 border-2 border-line bg-panel/95 px-1.5 py-1 shadow-[2px_2px_0_0_var(--color-shadow)] md:bottom-2"
-      >
-        <button
-          type="button"
-          onClick={toggleBall}
-          className={`cursor-pointer border px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
-            mode === "ball" ? "border-line bg-amber text-ink font-bold" : "border-transparent text-ink/80 hover:border-line/40"
-          }`}
-          title={mode === "ball" ? "Put ball away (Esc)" : "Toss a bouncing yarn/bell ball"}
-          aria-pressed={mode === "ball"}
-        >
-          {ballKind === "bell_ball" ? "🔔" : "🧶"}
-        </button>
-        <button
-          type="button"
-          onClick={() => toggleCursorMode("laser")}
-          className={`cursor-pointer border px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
-            mode === "laser" ? "border-line bg-amber text-ink font-bold" : "border-transparent text-ink/80 hover:border-line/40"
-          }`}
-          title={mode === "laser" ? "Turn off laser pointer (Esc)" : "Laser pointer mode"}
-          aria-pressed={mode === "laser"}
-        >
-          🔴
-        </button>
-        <button
-          type="button"
-          onClick={() => toggleCursorMode("wand")}
-          className={`cursor-pointer border px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
-            mode === "wand" ? "border-line bg-amber text-ink font-bold" : "border-transparent text-ink/80 hover:border-line/40"
-          }`}
-          title={mode === "wand" ? "Put feather wand away (Esc)" : "Feather wand mode"}
-          aria-pressed={mode === "wand"}
-        >
-          🪶
-        </button>
-          <button
-          type="button"
-          onClick={feedSnack}
-          className={`inline-flex cursor-pointer items-center justify-center border border-transparent px-1.5 py-0.5 font-mono text-[11px] text-ink/80 hover:border-line/40 ${
-            snackPulse ? "cat-toy-bounce" : ""
-          }`}
-          title="Give bamboo / cat grass treat"
-          aria-label="Give bamboo or cat grass treat"
-        >
-          <BoPropSprite kind="bamboo_stalk" size={16} />
-        </button>
-      </div>
+      <PettingZoo
+        enabled={enabled}
+        pets={zooPets}
+        selectedPetId={activePetId ?? "auto"}
+        onSelectPet={(id) => onSelectPet(id === "auto" ? "auto" : (id as CatId))}
+        activeToy={mode}
+        ballKind={ballKind}
+        onToggleBall={toggleBall}
+        onToggleLaser={() => toggleCursorMode("laser")}
+        onToggleWand={() => toggleCursorMode("wand")}
+        onClearToy={clearToy}
+        onFeedTreat={feedSnack}
+        treatIcon={<BoPropSprite kind="bamboo_stalk" size={16} />}
+        treatPulsing={snackPulse}
+        activePetIcon={activePetIcon}
+        activePetLabel={activePetLabel}
+        onToggleEnabled={onToggleEnabled}
+        shopHref="/shop"
+        shopLabel="Cat Shop"
+        positionClassName="right-3 bottom-16 md:bottom-3"
+      />
     </>
   );
 }

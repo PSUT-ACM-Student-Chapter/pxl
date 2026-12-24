@@ -18,6 +18,7 @@
     "./Form": "./src/Form.tsx",
     "./Inset": "./src/Inset.tsx",
     "./PageHeader": "./src/PageHeader.tsx",
+    "./PettingZoo": "./src/PettingZoo.tsx",
     "./ProblemRow": "./src/ProblemRow.tsx",
     "./Tabs": "./src/Tabs.tsx",
     "./href": "./src/href.ts",

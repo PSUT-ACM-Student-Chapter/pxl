@@ -66,6 +66,7 @@ export function CatSprite({
   outfit,
   size = 54,
   flip = false,
+  animate = true,
   className = "",
   decorative = false,
 }: {
@@ -74,6 +75,7 @@ export function CatSprite({
   outfit?: CatOutfit;
   size?: number;
   flip?: boolean;
+  animate?: boolean;
   className?: string;
   decorative?: boolean;
 }) {
@@ -84,7 +86,7 @@ export function CatSprite({
 
   return (
     <span
-      className={`relative inline-block shrink-0 select-none ${pose === "sit" ? "pxl-bob" : ""} ${className}`}
+      className={`relative inline-block shrink-0 select-none ${animate && pose === "sit" && !flip ? "pxl-bob" : ""} ${className}`}
       style={{
         width: size,
         height,

@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { captureArenaEvent } from "@/components/PostHogAnalytics";
-import { PostActionTip } from "@/components/TipsAndTricks";
 import {
   deriveTeamFinderStatusFromMode,
   FORM_CATEGORIES,
@@ -369,12 +368,6 @@ export function FormRunner({
                   </div>
                 )}
                 <ArenaPromoCard viewer={viewer} formSlug={slug} />
-                <PostActionTip
-                  surface="post-form"
-                  variant="inline"
-                  heading="FORM SUBMITTED! TIP"
-                  seed={Array.from(slug).reduce((acc, ch) => acc + ch.charCodeAt(0), 0)}
-                />
                 <div className="flex flex-wrap items-center gap-2">
                   <CopyShareButton path={`/forms/${slug}`} />
                   <Link

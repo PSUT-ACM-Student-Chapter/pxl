@@ -137,3 +137,80 @@ export function markSkipDisableConfirmToday(now = new Date()): void {
     // Ignore storage errors.
   }
 }
+
+export interface PetMotionState {
+  x: number;
+  vx: number;
+  dir: 1 | -1;
+  chasing: boolean;
+  staring: boolean;
+  lastFlipAt: number;
+}
+
+export interface PetChaseInput {
+  targetX: number;
+  spriteWidth: number;
+  viewportWidth: number;
+  dt: number;
+  nowMs: number;
+  maxSpeed?: number;
+  laserStill?: boolean;
+}
+
+const CHASE_START_DIST = 46;
+const CHASE_STOP_DIST = 22;
+const FLIP_DEADZONE_PX = 18;
+const FLIP_COOLDOWN_MS = 200;
+
+/**
+ * Smooth, jitter-free horizontal pet locomotion with chase deadzone hysteresis,
+ * ease-out braking, and direction-flip cooldown so sprites never strobe or snap.
+ */
+export function stepPetChase(state: PetMotionState, input: PetChaseInput): PetMotionState {
+  const dt = Math.min(0.05, Math.max(0, input.dt));
+  const maxSpeed = input.maxSpeed ?? 210;
+  const maxX = Math.max(8, input.viewportWidth - input.spriteWidth - 8);
+  const clampedTarget = Math.max(8 + input.spriteWidth / 2, Math.min(maxX + input.spriteWidth / 2, input.targetX));
+  const centerX = state.x + input.spriteWidth / 2;
+  const dx = clampedTarget - centerX;
+  const absDx = Math.abs(dx);
+
+  let dir = state.dir;
+  let lastFlipAt = state.lastFlipAt;
+  const desiredDir: 1 | -1 = dx >= 0 ? 1 : -1;
+  if (desiredDir !== dir && absDx >= FLIP_DEADZONE_PX && input.nowMs - lastFlipAt >= FLIP_COOLDOWN_MS) {
+    dir = desiredDir;
+    lastFlipAt = input.nowMs;
+  }
+
+  if (input.laserStill && absDx > 32) {
+    let vx = state.vx * Math.pow(0.78, dt * 60);
+    if (Math.abs(vx) < 4) vx = 0;
+    const x = Math.max(8, Math.min(maxX, state.x + vx * dt));
+    return { x, vx, dir, chasing: false, staring: true, lastFlipAt };
+  }
+
+  const chasing = state.chasing ? absDx > CHASE_STOP_DIST : absDx >= CHASE_START_DIST;
+
+  let vx = state.vx;
+  if (chasing) {
+    const targetSpeed = Math.min(maxSpeed, Math.max(68, absDx * 2.4));
+    const desiredVx = (dx >= 0 ? 1 : -1) * targetSpeed;
+    vx += (desiredVx - vx) * Math.min(1, dt * 11);
+  } else {
+    vx *= Math.pow(0.78, dt * 60);
+    if (Math.abs(vx) < 4) vx = 0;
+  }
+
+  let x = state.x + vx * dt;
+  if (x <= 8) {
+    x = 8;
+    if (vx < 0) vx = 0;
+  } else if (x >= maxX) {
+    x = maxX;
+    if (vx > 0) vx = 0;
+  }
+
+  return { x, vx, dir, chasing, staring: false, lastFlipAt };
+}
+

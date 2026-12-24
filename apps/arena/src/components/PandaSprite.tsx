@@ -33,8 +33,8 @@ export function ThemedPetImg({
         height={height}
         alt={decorative ? "" : alt}
         aria-hidden={decorative || undefined}
-        loading="lazy"
-        decoding="async"
+        loading="eager"
+        decoding="sync"
         draggable={false}
         className={`pet-img pet-img-light select-none ${className}`}
         style={{ width, height }}
@@ -46,8 +46,8 @@ export function ThemedPetImg({
         height={height}
         alt={decorative ? "" : alt}
         aria-hidden={decorative || undefined}
-        loading="lazy"
-        decoding="async"
+        loading="eager"
+        decoding="sync"
         draggable={false}
         className={`pet-img pet-img-dark select-none ${className}`}
         style={{ width, height }}
@@ -60,12 +60,14 @@ export function PandaSprite({
   pose = "sit",
   size = 54,
   flip = false,
+  animate = true,
   className = "",
   decorative = false,
 }: {
   pose?: PandaPose;
   size?: number;
   flip?: boolean;
+  animate?: boolean;
   className?: string;
   decorative?: boolean;
 }) {
@@ -74,7 +76,7 @@ export function PandaSprite({
 
   return (
     <span
-      className={`relative inline-block shrink-0 select-none ${pose === "sit" ? "pxl-bob" : ""} ${className}`}
+      className={`relative inline-block shrink-0 select-none ${animate && pose === "sit" && !flip ? "pxl-bob" : ""} ${className}`}
       style={{
         width: size,
         height: size,
