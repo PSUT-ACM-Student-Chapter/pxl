@@ -65,37 +65,10 @@ function isExactRepeatOf(text: string, unit: string): boolean {
   return unit.repeat(text.length / unit.length) === text;
 }
 
-function isLinewiseRepeatOf(normText: string, normUnit: string): boolean {
-  if (!normUnit) return false;
-  const step = normUnit.length + 1;
-  if ((normText.length + 1) % step !== 0) return false;
-  const count = (normText.length + 1) / step;
-  if (count < 2) return false;
-  return Array.from({ length: count }, () => normUnit).join("\n") === normText;
-}
-
-function isSmallUnitRepeat(text: string): boolean {
-  const maxLen = Math.min(MAX_REPEAT_UNIT - 1, Math.floor(text.length / 2));
+function isSmallUnitRepeat(text: string, maxUnitLen = MAX_REPEAT_UNIT - 1): boolean {
+  const maxLen = Math.min(maxUnitLen, Math.floor(text.length / 2));
   for (let len = 1; len <= maxLen; len++) {
-    if (text.length % len === 0) {
-      const unit = text.slice(0, len);
-      if (unit.repeat(text.length / len) === text) return true;
-    }
-  }
-  return false;
-}
-
-function isSmallLinewiseRepeat(normText: string): boolean {
-  const maxLen = Math.min(MAX_REPEAT_UNIT - 1, Math.floor(normText.length / 2));
-  for (let len = 1; len <= maxLen; len++) {
-    const step = len + 1;
-    if ((normText.length + 1) % step === 0) {
-      const count = (normText.length + 1) / step;
-      if (count >= 2) {
-        const unit = normText.slice(0, len);
-        if (Array.from({ length: count }, () => unit).join("\n") === normText) return true;
-      }
-    }
+    if (isExactRepeatOf(text, text.slice(0, len))) return true;
   }
   return false;
 }
@@ -124,13 +97,17 @@ export function isInternalVimBurst(
     if (inserted === reg || isExactRepeatOf(inserted, reg)) return true;
     const normReg = stripEdgeNewlines(reg);
     if (!normReg) continue;
-    if (normIns === normReg || isExactRepeatOf(normIns, normReg) || isLinewiseRepeatOf(normIns, normReg)) {
+    if (
+      normIns === normReg ||
+      isExactRepeatOf(normIns, normReg) ||
+      (normIns !== normReg && isExactRepeatOf(`${normIns}\n`, `${normReg}\n`))
+    ) {
       return true;
     }
   }
 
   if (isSmallUnitRepeat(inserted)) return true;
-  if (normIns.length > 0 && isSmallLinewiseRepeat(normIns)) return true;
+  if (normIns.length > 0 && isSmallUnitRepeat(`${normIns}\n`, MAX_REPEAT_UNIT)) return true;
 
   return false;
 }

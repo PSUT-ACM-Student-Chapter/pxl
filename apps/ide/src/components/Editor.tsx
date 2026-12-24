@@ -413,27 +413,26 @@ export function Editor({
       doc: yt ? yt.toString() : doc,
       extensions: [
         Prec.highest(
-          keymap.of([
-            { key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) },
-            {
-              key: "Mod-f",
-              preventDefault: true,
-              run: (v) => {
-                openFindPanel(v, "find");
+          EditorView.domEventHandlers({
+            keydown(e, v) {
+              const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+              const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+              if (!mod || e.shiftKey) return false;
+              if (!e.altKey && e.key === "Enter") {
+                e.preventDefault();
+                cb.current.onRun?.();
                 return true;
-              },
-            },
-            {
-              key: "Alt-Mod-f",
-              preventDefault: true,
-              run: (v) => {
-                openFindPanel(v, "replace");
+              }
+              if (e.code === "KeyF") {
+                e.preventDefault();
+                openFindPanel(v, e.altKey ? "replace" : "find");
                 return true;
-              },
+              }
+              return false;
             },
-          ]),
+          }),
         ),
-        vimComp.current.of(cb.current.vimMode && vimModRef.current ? vimModRef.current.vim({ status: true }) : []),
+        vimComp.current.of(cb.current.vimMode && vimModRef.current ? Prec.high(vimModRef.current.vim({ status: true })) : []),
         keymap.of([
           {
             key: "Mod-h",
@@ -609,15 +608,23 @@ export function Editor({
       states.current.clear();
     }
     if (!vimMode) {
-      v.dispatch({ effects: vimComp.current.reconfigure([]) });
+      if (vimModRef.current?.getCM(v)) {
+        v.dispatch({ effects: vimComp.current.reconfigure([]) });
+      }
+      return;
+    }
+    if (vimModRef.current) {
+      if (!vimModRef.current.getCM(v)) {
+        v.dispatch({ effects: vimComp.current.reconfigure(Prec.high(vimModRef.current.vim({ status: true }))) });
+      }
       return;
     }
     let current = true;
     loadVim()
       .then((m) => {
         vimModRef.current = m;
-        if (current && view.current) {
-          view.current.dispatch({ effects: vimComp.current.reconfigure(m.vim({ status: true })) });
+        if (current && view.current && !m.getCM(view.current)) {
+          view.current.dispatch({ effects: vimComp.current.reconfigure(Prec.high(m.vim({ status: true }))) });
         }
       })
       .catch(() => {
@@ -674,5 +681,18 @@ export function Editor({
     openFindPanel(v, searchSignal.mode);
   }, [searchSignal]);
 
-  return <div ref={host} className="relative z-0 isolate h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface md:min-h-0" />;
+  return (
+    <div
+      ref={host}
+      onPaste={(e) => {
+        if (view.current?.contentDOM.contains(e.target as Node)) return;
+        const text = e.clipboardData?.getData("text/plain") ?? "";
+        if (text) {
+          lastDomPasteAt.current = Date.now();
+          if (cb.current.onPasteText?.(text) === false) e.preventDefault();
+        }
+      }}
+      className="relative z-0 isolate h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface md:min-h-0"
+    />
+  );
 }
