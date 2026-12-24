@@ -209,9 +209,33 @@ func runJoin(args []string) error {
 		}
 	}()
 
+	// Periodic spool flush for any completed results persisted during brief Arena outages (#590).
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		jobRunner.FlushSpool(ctx)
+		for {
+			wait := runner.JitterDuration(10*time.Second, 0.25)
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+				jobRunner.FlushSpool(ctx)
+			}
+		}
+	}()
+
 	// Single claimer loop guarded by a slot semaphore (eliminates N-way idle polling storm
-	// while still dispatching up to `slots` concurrent jobs in parallel).
+	// while still dispatching up to `slots` concurrent jobs in parallel, with micro-batching #589).
+	const maxClaimBatch = 4
 	slotSem := make(chan struct{}, slots)
+	releaseSlots := func(n int) {
+		for i := 0; i < n; i++ {
+			<-slotSem
+		}
+	}
 	var wg sync.WaitGroup
 	backoff := 500 * time.Millisecond
 
@@ -223,23 +247,43 @@ claimLoop:
 		case slotSem <- struct{}{}:
 		}
 
+		// Reserve up to min(4, freeSlots) non-blockingly so multi-slot workers fill bursts in 1 RTT (#589).
+		reserved := 1
+		for reserved < maxClaimBatch && reserved < slots {
+			select {
+			case slotSem <- struct{}{}:
+				reserved++
+			default:
+				goto doClaim
+			}
+		}
+
+	doClaim:
+		claimStart := time.Now()
 		claimResp, err := cli.Claim(ctx, client.ClaimRequest{
 			WarmProblems: store.WarmManifests(),
 			WaitMs:       3500,
+			MaxJobs:      reserved,
 		})
 		if err != nil {
-			<-slotSem
+			releaseSlots(reserved)
 			if ctx.Err() != nil {
 				break claimLoop
 			}
-			log.Printf("[claimer] claim error: %v (retrying in %s)", err, backoff)
+			wait := runner.JitterDuration(backoff, 0.30)
+			log.Printf("[claimer] claim error: %v (retrying in %s)", err, wait.Round(time.Millisecond))
+			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				t.Stop()
 				break claimLoop
-			case <-time.After(backoff):
+			case <-t.C:
 			}
 			if backoff < 5*time.Second {
 				backoff *= 2
+				if backoff > 5*time.Second {
+					backoff = 5 * time.Second
+				}
 			}
 			continue
 		}
@@ -249,31 +293,57 @@ claimLoop:
 		}
 
 		if claimResp.WorkerStatus == "draining" || claimResp.WorkerStatus == "quarantined" || claimResp.WorkerStatus == "revoked" {
-			<-slotSem
-			log.Printf("[claimer] worker status=%s, idling 5s", claimResp.WorkerStatus)
+			releaseSlots(reserved)
+			wait := runner.JitterDuration(5*time.Second, 0.20)
+			log.Printf("[claimer] worker status=%s, idling %s", claimResp.WorkerStatus, wait.Round(time.Millisecond))
+			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				t.Stop()
 				break claimLoop
-			case <-time.After(5 * time.Second):
+			case <-t.C:
 			}
 			continue
 		}
 
-		if claimResp.Job == nil {
-			<-slotSem
+		claimedJobs := claimResp.ClaimedJobs()
+		if len(claimedJobs) == 0 {
+			releaseSlots(reserved)
+			// Guard against tight HTTP spin loops when Arena returns immediately (e.g. saturated active_slots drift).
+			if time.Since(claimStart) < 500*time.Millisecond {
+				wait := runner.JitterDuration(750*time.Millisecond, 0.25)
+				t := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					break claimLoop
+				case <-t.C:
+				}
+			}
 			continue
 		}
+		if len(claimedJobs) < reserved {
+			releaseSlots(reserved - len(claimedJobs))
+		}
 
-		job := claimResp.Job
-		wg.Add(1)
-		go func() {
-			defer func() {
-				<-slotSem
-				wg.Done()
+		for idx, claimed := range claimedJobs {
+			job := claimed
+			needsSlot := idx >= reserved
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if needsSlot {
+					// Defensive: lazily acquire a slot if an upstream returned more jobs than reserved,
+					// so the claimer loop can never deadlock even if len(claimedJobs) > cap(slotSem).
+					slotSem <- struct{}{}
+				}
+				defer func() {
+					<-slotSem
+				}()
+				// Detached from SIGTERM ctx (capped by job.HardDeadlineAt inside Execute) so in-flight work finishes cleanly.
+				jobRunner.Execute(context.Background(), job)
 			}()
-			// Detached from SIGTERM ctx (capped by job.HardDeadlineAt inside Execute) so in-flight work finishes cleanly.
-			jobRunner.Execute(context.Background(), job)
-		}()
+		}
 	}
 
 	log.Printf("Shutdown signal received — draining in-flight job(s) and background tasks cleanly...")

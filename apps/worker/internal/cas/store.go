@@ -67,6 +67,11 @@ func Open(rootDir string, maxBytes int64) (*Store, error) {
 	return s, nil
 }
 
+// RootDir returns the absolute local CAS root directory.
+func (s *Store) RootDir() string {
+	return s.rootDir
+}
+
 // ValidHash checks whether h is a lowercase 64-char hex SHA-256 digest.
 func ValidHash(h string) bool {
 	return sha256HexRe.MatchString(h)
