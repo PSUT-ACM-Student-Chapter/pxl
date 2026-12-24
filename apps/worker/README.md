@@ -21,6 +21,22 @@ sudo ./infra/worker/install-linux.sh \
   --slots 4
 ```
 
+### Portable USB Flash Drive (Locked-Down Lab PCs — Zero Docker, Zero WSL2, Zero Sudo)
+Download `pxl-worker-usb-kit.zip` from **GitHub Releases** (tagged `worker-v*`) or build it locally with `./infra/worker/build-usb-kit.sh`, unzip onto any flash drive, and run:
+```bash
+# Linux (auto-copies off noexec USB mounts and falls back to --isolation process if non-root)
+PXL_WORKER_TOKEN="pxl_wrk_..." bash ./run-usb.sh join \
+  --arenas "https://judge.psutacm.com" --name "Lab-301-PC01" --pool "official" --slots 2
+```
+```powershell
+# Windows (native pxl-worker-windows-amd64.exe — zero WSL2, zero Docker, zero admin)
+$env:PXL_WORKER_TOKEN="pxl_wrk_..."
+.\run-usb.ps1 -Arenas "https://judge.psutacm.com" -Name "Lab-301-Win01" -Pool "official" -Slots 2
+# Or CMD (works even when PowerShell ExecutionPolicy is Restricted):
+# set PXL_WORKER_TOKEN=pxl_wrk_... && run-usb.bat join --arenas https://judge.psutacm.com --pool official --slots 2
+```
+*Tip:* Save your token into `pxl-worker.env` next to `run-usb.sh`/`run-usb.bat` to launch with zero arguments. For strict `ioi/isolate` sandboxing on heavily locked-down lab PCs, see [`infra/live-usb/README.md`](../../infra/live-usb/README.md).
+
 ### Windows (Zero Docker via WSL2)
 ```powershell
 ./infra/worker/join-wsl2.ps1 `

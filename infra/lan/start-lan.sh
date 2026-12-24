@@ -9,7 +9,11 @@
 #     --token pxl_node_... \
 #     [--domain arena-lan.local] \
 #     [--node-id lan-arena-1] \
+#     [--load-bundle /path/to/pxl-lan-images.tar] \
 #     [--reset-env]
+#
+#   # Export offline Docker image bundle onto a USB stick (run once while online):
+#   ./infra/lan/start-lan.sh --save-bundle ./pxl-lan-images.tar
 
 set -euo pipefail
 
@@ -20,6 +24,8 @@ LAN_DOMAIN="arena-lan.local"
 NODE_ID="lan-arena-1"
 RESET_ENV=0
 HAS_CLI_OVERRIDES=0
+SAVE_BUNDLE=""
+LOAD_BUNDLE=""
 
 require_arg() {
   if [[ $# -lt 2 || -z "$2" ]]; then
@@ -70,12 +76,22 @@ while [[ $# -gt 0 ]]; do
       HAS_CLI_OVERRIDES=1
       shift 2
       ;;
+    --save-bundle)
+      require_arg "$@"
+      SAVE_BUNDLE="$2"
+      shift 2
+      ;;
+    --load-bundle)
+      require_arg "$@"
+      LOAD_BUNDLE="$2"
+      shift 2
+      ;;
     --reset-env)
       RESET_ENV=1
       shift
       ;;
     -h|--help)
-      sed -n '2,13p' "$0"
+      sed -n '2,17p' "$0"
       exit 0
       ;;
     *)
@@ -87,8 +103,25 @@ done
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Error: Docker is required for the LAN Arena compose bundle." >&2
+  echo "Tip: For a zero-Docker USB LAN Arena, use ./infra/lan/build-portable-lan.sh instead." >&2
   exit 1
 fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ -n "$SAVE_BUNDLE" ]]; then
+  echo "Building and pulling Slim LAN Arena images for offline USB bundle..."
+  docker pull postgres:16-alpine
+  docker pull caddy:2-alpine
+  docker build -t pxl-arena-lan:local -f "${SCRIPT_DIR}/../../apps/arena/Dockerfile" "${SCRIPT_DIR}/../.."
+  mkdir -p "$(dirname "$SAVE_BUNDLE")"
+  echo "Saving Docker images to ${SAVE_BUNDLE}..."
+  docker save -o "$SAVE_BUNDLE" postgres:16-alpine caddy:2-alpine pxl-arena-lan:local
+  echo "Offline Docker bundle ready: ${SAVE_BUNDLE}"
+  echo "Load on an offline PC with: ./infra/lan/start-lan.sh --load-bundle ${SAVE_BUNDLE} --contest <slug>"
+  exit 0
+fi
+
 if ! command -v openssl >/dev/null 2>&1; then
   echo "Error: openssl is required to generate local secrets." >&2
   exit 1
@@ -100,7 +133,6 @@ fi
 validate_safe_value "--domain" "${LAN_DOMAIN}" '^[A-Za-z0-9.-]{1,128}$'
 validate_safe_value "--node-id" "${NODE_ID}" '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${SCRIPT_DIR}/.env.lan"
 
 if [[ -f "${ENV_FILE}" && "${RESET_ENV}" -eq 0 ]]; then
@@ -121,6 +153,7 @@ else
 POSTGRES_USER='pxl_lan'
 POSTGRES_PASSWORD='${PG_PASS}'
 POSTGRES_DB='pxl_lan'
+APP_SECRET='${SESS_SECRET}'
 SESSION_SECRET='${SESS_SECRET}'
 LAN_DOMAIN='${LAN_DOMAIN}'
 LAN_CONTEST_SLUG='${CONTEST_SLUG}'
@@ -132,8 +165,19 @@ EOF
   echo "Generated ${ENV_FILE} (mode 0600) with fresh local secrets."
 fi
 
-echo "Starting Slim LAN Arena (ARENA_PROFILE=lan-contest)..."
-docker compose --env-file "${ENV_FILE}" -f "${SCRIPT_DIR}/docker-compose.lan.yml" up -d --build
+if [[ -n "$LOAD_BUNDLE" ]]; then
+  if [[ ! -f "$LOAD_BUNDLE" ]]; then
+    echo "Error: offline Docker bundle not found: ${LOAD_BUNDLE}" >&2
+    exit 1
+  fi
+  echo "Loading offline Docker images from ${LOAD_BUNDLE}..."
+  docker load -i "$LOAD_BUNDLE"
+  echo "Starting Slim LAN Arena (ARENA_PROFILE=lan-contest, offline --no-build)..."
+  docker compose --env-file "${ENV_FILE}" -f "${SCRIPT_DIR}/docker-compose.lan.yml" up -d --no-build
+else
+  echo "Starting Slim LAN Arena (ARENA_PROFILE=lan-contest)..."
+  docker compose --env-file "${ENV_FILE}" -f "${SCRIPT_DIR}/docker-compose.lan.yml" up -d --build
+fi
 
 echo ""
 echo "Slim LAN Arena is up!"

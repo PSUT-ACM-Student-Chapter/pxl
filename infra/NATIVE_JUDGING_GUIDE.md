@@ -306,12 +306,15 @@ Point campus workers at `--arenas "http://10.0.0.10:8090,https://judge.psutacm.c
 ### 6.2 Zero-Copy 64 KiB Streaming Output Checker
 Built-in standard ICPC checkers (`wcmp`, `ncmp`, `yesno`, `rcmp4/6/9`, `lcmp`) stream both the CAS `.ans` file and host-staged contestant stdout through 64 KiB `bufio.Reader` buffers (`checker.CheckStandardReader`), validating 50 MiB outputs in a few milliseconds with `< 2 MiB` heap allocations (zero full-file `os.ReadFile` or `strings.Fields` spikes).
 
-### 6.3 Zero-Friction Lab Onboarding (`pxl-worker doctor` & Static Releases)
-Before adding a random lab PC (zero Docker, zero Node.js required), download the static `pxl-worker-linux-amd64` (or `arm64`) binary from GitHub Actions (`Worker CI`) and run:
+### 6.3 Zero-Friction Lab Onboarding (`pxl-worker doctor`, Public Releases, USB Kits & Live Linux USB)
+Before adding a random lab PC (zero Docker, zero WSL2, zero Node.js required), download `pxl-worker-usb-kit.zip` (or individual `pxl-worker-linux-amd64` / `arm64` / `windows-amd64.exe` static binaries) from **GitHub Releases** (`worker-v*` tags) or build locally via `./infra/worker/build-usb-kit.sh`:
 ```bash
-./pxl-worker doctor
+# Check host readiness (cgroups v2, ioi/isolate, g++/python3/javac/java, PCH/CDS, CAS dir)
+bash ./run-usb.sh doctor     # Linux (handles noexec USB mounts automatically)
+run-usb.bat doctor           # Windows CMD (works even if PowerShell scripts are blocked)
 ```
-This immediately checks `cgroups v2`, `ioi/isolate` setuid status, `g++`/`python3`/`javac`/`java`, C++ PCH & Java CDS fast-lane presence, and local CAS directory writability.
+- **Heavily locked-down lab PCs (AppLocker, no admin, no compilers):** Boot a Ventoy persistent **Ubuntu Live Linux USB** built with [`infra/live-usb/build-live-usb.sh`](live-usb/build-live-usb.sh) + [`infra/live-usb/provision-live-node.sh`](live-usb/provision-live-node.sh) — gives full `ioi/isolate` + cgroups v2 + PCH/CDS in ~60s without touching the lab hard drive (see [`infra/live-usb/README.md`](live-usb/README.md)).
+- **Zero-Docker offline LAN Arena:** Package standalone Next.js + embedded PGlite onto a flash drive with [`infra/lan/build-portable-lan.sh`](lan/build-portable-lan.sh), or export an offline Docker `.tar` bundle with `./infra/lan/start-lan.sh --save-bundle`.
 
 ### 6.4 Optional Regional SSE Fan-Out Hub (2,000+ Simultaneous Spectators)
 For normal chapter & university contests (`<= 500` concurrent browsers), Arena's built-in incremental scoreboard delta engine (`scoreboard_delta` SSE, ~200 bytes per verdict) comfortably runs inside a single Node.js process on a 4 GB VPS.

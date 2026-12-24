@@ -26,6 +26,7 @@ services:
       retries: 10
 
   arena-lan:
+    image: pxl-arena-lan:local
     build:
       context: ../..
       dockerfile: apps/arena/Dockerfile
@@ -46,7 +47,8 @@ services:
       PXL_PRIMARY_URL: ${PXL_PRIMARY_URL:-}
       PXL_NODE_TOKEN: ${PXL_NODE_TOKEN:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-pxl_lan}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pxl_lan}
-      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env.lan}
+      APP_SECRET: ${APP_SECRET:-${SESSION_SECRET:?Set APP_SECRET or SESSION_SECRET in .env.lan}}
+      SESSION_SECRET: ${SESSION_SECRET:-${APP_SECRET:?Set APP_SECRET or SESSION_SECRET in .env.lan}}
       PXL_CAS_DIR: /app/data/cas
       ICPC_STORAGE_DIR: /app/.icpc-data
       IDE_NATIVE_WORKER_POOL: "1"

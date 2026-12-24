@@ -319,7 +319,7 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 				continue
 			}
 			if info.ModTime().Before(staleCutoff) {
-				if err := os.RemoveAll(filepath.Join(s.tmpDir, ent.Name())); err == nil {
+				if err := removeTreeWritable(filepath.Join(s.tmpDir, ent.Name())); err == nil {
 					removed++
 				}
 			}
@@ -437,7 +437,7 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 			_, _ = rand.Read(rnd[:])
 			evictPath := filepath.Join(s.tmpDir, fmt.Sprintf("evict-%s", hex.EncodeToString(rnd[:])))
 			if err := os.Rename(d.path, evictPath); err == nil {
-				_ = os.RemoveAll(evictPath)
+				_ = removeTreeWritable(evictPath)
 				compileTotal -= d.size
 				removed++
 			}
@@ -445,4 +445,18 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 	}
 
 	return removed, nil
+}
+
+func removeTreeWritable(root string) error {
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil {
+			if d.IsDir() {
+				_ = os.Chmod(p, 0o700)
+			} else {
+				_ = os.Chmod(p, 0o600)
+			}
+		}
+		return nil
+	})
+	return os.RemoveAll(root)
 }
