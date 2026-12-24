@@ -41,12 +41,13 @@ organization so the next handover is just adding people):
 | Resend | Outbound notification emails (`RESEND_API_KEY`) | Transfer or add the new admins to the chapter account |
 | Domain `psutacm.com` (Porkbun) | `arena.psutacm.com`, `dev-arena.psutacm.com`, and sister sites | Keep it on a chapter account with auto-renew on |
 
-**Environment variables** (Coolify → project `pxl` → `arena-prod` / `arena-dev` → Environment Variables; see `infra/DEPLOY.md` and `README.md`): `DATABASE_URL`, `DATABASE_POOL_MAX`, `IDE_RUNNER_URL`, `APP_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_EMAILS`, `CRON_SECRET`, `DISCORD_BOT_TOKEN`, `RESEND_API_KEY`, `EMAIL_FROM`, `GITHUB_ISSUES_TOKEN`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REVIEWS_URL`.
+**Environment variables** (Coolify → project `pxl` → `arena-prod` / `arena-dev` → Environment Variables; see `infra/DEPLOY.md` and `README.md`): `DATABASE_URL`, `DATABASE_POOL_MAX`, `IDE_RUNNER_URL`, `APP_SECRET`, `PXL_SSO_SECRET`, `REVIEWS_POLICY_SYNC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_EMAILS`, `CRON_SECRET`, `DISCORD_BOT_TOKEN`, `RESEND_API_KEY`, `EMAIL_FROM`, `GITHUB_ISSUES_TOKEN`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REVIEWS_URL`.
 - Update `ADMIN_EMAILS` to the new admins (anyone listed becomes admin when they sign in).
 - **Don't** change `APP_SECRET` casually: it signs sessions and encrypts members' saved Codeforces API keys; changing it
   signs everyone out and makes those keys unreadable (members re-enter them).
+- Keep **`PXL_SSO_SECRET`** identical across `arena-prod`, `reviews`, and `ide` (it signs Reviews/Judge SSO handoff tokens and cross-app policy snapshots). If rotating it, update all three apps together.
 - If a leaver had a token's value, rotate it: `CRON_SECRET`, `COOLIFY_TOKEN`, `DISCORD_BOT_TOKEN`
-  (Discord portal → Bot → Reset), `RESEND_API_KEY`, `GITHUB_ISSUES_TOKEN`.
+  (Discord portal → Bot → Reset), `RESEND_API_KEY`, `GITHUB_ISSUES_TOKEN`, `PXL_SSO_SECRET`.
 
 **Before anything risky:** take a Postgres backup in Coolify (`pxl-postgres` → Backups → **Backup Now**).
 

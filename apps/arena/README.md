@@ -52,7 +52,7 @@ has its own README (linked in the [repo map](#repo-map)).
 | `/ide`, `/ide/<id>`, `/ide/s/<token>` | **PXL IDE**: C++ 20, Java 21, Python 3 on self-hosted **Piston**, Presentation mode, top-level Share, 30-day soft-delete trash, personal & club templates, upload validation (500 KB), append-to-cheat-sheet, shared Codeforces sample tests |
 | `/notifications` | In-app notification inbox (bell icon + unread badge in top bar) with unread/category filters and mark-read actions |
 | `/me` | Handle verification, batch, notification preferences (In-App, Discord DM, Email, per-track mutes, Discord-first fallback), CF API key, Discord unlink, hide yourself, log out everywhere |
-| `/admin` | Admin & developer panel across **PEOPLE** (`members` incl. `+ADMIN`/`+DEV`/`+COMMITTEE`, `access`, `kinds`, `feedback` incl. `OPEN AS GITHUB ISSUE`), **CLUB** (`training`, `badges`, `announce`, `home`, `notifications`, `games`, `discord`), and **SYSTEM** (`overview`, `test-accounts`, `data`, `ide`, `log`) |
+| `/admin` | Admin & developer panel across **DASHBOARD** (`overview`, `growth`, `links`), **COMMUNITY** (`people`, `training`, `feedback`), and **OPERATIONS** (`policy` — central `@pxl/policy` roles, capabilities & feature switches across Arena, Reviews & IDE; `club`, `comms`, `system` incl. `data`, `ide`, `test-accounts`, `log`) |
 | `/help`, `/privacy` | `/help` bug/add-on reports (5/day, status & committee replies); `/privacy` data promise |
 
 ### Points
@@ -169,22 +169,22 @@ Locally, `IDE_LOCAL_RUNNER=1` runs code on your machine instead (development onl
 | Layer | What | Version / where |
 | --- | --- | --- |
 | Framework | **Next.js** (App Router, `output: "standalone"`, Server Components, Server Actions, `proxy.ts`) | 16.5.0 |
-| UI | **React** | 19.2.8 |
-| Styling | **Tailwind CSS v4** (theme tokens in `src/app/globals.css`), pixel fonts | 4.x |
+| UI | **React** + shared **`@pxl/ui`** Calm Retro primitives (`packages/pxl-ui`) | 19.2.8 |
+| Styling | **Tailwind CSS v4** (`@pxl/ui/tokens.css` + app theme tokens in `src/app/globals.css`), pixel fonts | 4.x |
 | Language | **TypeScript** (strict) | 5.x |
 | Database | **PostgreSQL 16** (`pxl-postgres` on the VPS's internal Docker network: `arena_prod` & `arena_dev`) | Postgres 16 |
 | DB access | **Drizzle ORM** + **postgres.js** driver; startup migrations via `scripts/migrate.mjs` | 0.45 / 3.4 / 0.31 |
-| IDE runner | Self-hosted **Piston** (`pxl-piston`, `infra/piston/docker-compose.yml`) | `IDE_RUNNER_URL` |
+| IDE runner | Primary native Go **`pxl-worker`** fleet + optional self-hosted **Piston** fallback (`pxl-piston`) | `IDE_RUNNER_URL` |
 | Email | **Resend** API + RFC 8058 one-click unsubscribe | `src/lib/email.ts` |
 | Validation | **zod** (server action input) | 4.x |
 | Hosting | Self-hosted on VPS via **Coolify** (`Dockerfile`, `/api/health`, Traefik HTTPS) | Node 24 |
 | Login | **Google OAuth** (hand-rolled, PKCE) + signed session cookie | `src/lib/google.ts`, `src/lib/auth.ts` |
 | Data source | **Codeforces API** (public + optional club/per-member API keys), AtCoder contest page | `src/lib/cf.ts`, `src/lib/atcoder.ts` |
 | CI/CD & scheduling | **GitHub Actions** (gatekeeper + daily prod release) + **Coolify Scheduled Tasks** | `.github/workflows/`, `infra/DEPLOY.md` |
-| Tests | Node's built-in test runner via **tsx** (~30 unit test files + characterization suite) | `npm test` |
+| Tests | Node's built-in test runner via **tsx** (`src/lib/*.test.ts` + `@pxl/policy` & `@pxl/ide-protocol` tests + characterization suite) | `npm test` |
 | Local DB | **PGlite** (Postgres in WebAssembly) served on port 5434 | `npm run db:local` |
 
-No auth framework, no UI component library, no state library: everything is plain Next.js + React.
+No third-party auth framework, third-party UI kit, or state library: everything is plain Next.js + React + our internal `@pxl/ui`, `@pxl/policy`, and `@pxl/ide-protocol` workspace packages.
 
 ## Architecture
 
@@ -288,7 +288,7 @@ Checks (the same ones CI runs on every push):
 ```bash
 npm run lint        # ESLint
 npm run typecheck   # next typegen (route types) + tsc --noEmit
-npm test            # ~30 unit test files in src/lib/*.test.ts
+npm test            # src/lib/*.test.ts + shared @pxl/policy & @pxl/ide-protocol tests
 ```
 
 Characterization tests (`src/lib/characterization/*.test.ts`, testing `kv`/locks, `visibleMember`, and Discord helpers
@@ -309,11 +309,14 @@ See [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for the exact `arena-prod` vs `ar
 | `DATABASE_POOL_MAX` | no | Connections per container (default 5 in production, 1 in dev; recommended `15` on VPS) |
 | `APP_ENV` / `PREVIEW_DATABASE_URL` | for previews | When `APP_ENV=preview`, forces `PREVIEW_DATABASE_URL` so previews can never touch live data |
 | `SKIP_MIGRATIONS` | no | Set to `1` to skip `scripts/migrate.mjs` on container startup |
-| `IDE_RUNNER_URL` | yes (for IDE) | Internal Piston runner URL: `http://pxl-piston:2000` |
-| `IDE_LOCAL_RUNNER` | dev only | `1` runs IDE code locally without Piston; ignored in production |
-| `PUBLIC_IDE_ORIGINS` | no | Comma-separated CORS origins allowed to call `/api/ide/public-run` (default `https://ide.psutacm.com`) |
+| `IDE_RUNNER_URL` | optional fallback | Internal Piston runner URL: `http://pxl-piston:2000` (used if 0 native `pxl-worker` nodes are online or `IDE_NATIVE_WORKER_POOL=0`) |
+| `IDE_LOCAL_RUNNER` | dev only | `1` runs IDE code locally without workers/Piston; ignored in production |
+| `PUBLIC_IDE_ORIGINS` | no | Comma-separated CORS origins allowed to call `/api/ide/*` & `/api/policy/snapshot?app=ide` (default `https://ide.psutacm.com`) |
 | `NEXT_PUBLIC_IDE_URL` | no | Standalone IDE base URL (default `https://ide.psutacm.com`) — **Build Variable in Coolify** |
 | `APP_SECRET` | yes | 32+ random characters; signs session/OAuth cookies and encrypts members' API keys. **Keep identical across migrations; changing it logs everyone out and makes stored API keys unreadable** (use a separate value on `arena-dev`) |
+| `PXL_SSO_SECRET` | for Reviews/IDE sync | Shared 32+ random char HMAC secret matching `reviews` and `ide`; signs Reviews/Judge SSO tokens, `/api/policy/snapshot` envelopes, and Reviews push notifications |
+| `REVIEWS_POLICY_SYNC_URL` | no | Override target for best-effort Arena → Reviews policy push hints (recommended internal Docker URL: `http://pxl-reviews:3000/api/policy/sync`) |
+| `REVIEWS_POLICY_SYNC_ENABLED` | no | Set to `0` to disable Arena → Reviews push hints (Reviews still pulls on TTL / manual sync) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client ("PXL Arena") |
 | `ADMIN_EMAILS` | yes | Comma-separated emails that become admins on sign-in (bootstrap admins) |
 | `DISCORD_BOT_TOKEN` | no | The PXL Discord bot's token (live bot on `arena-prod`; separate PXL Dev bot on `arena-dev`). Without it nothing is posted to Discord |

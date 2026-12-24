@@ -56,6 +56,9 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 * `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` — optional Discord OAuth2 credentials for 1-click **Connect Discord** on the website (add `https://<domain>/auth/discord/callback` under **Developer Portal → OAuth2 → Redirects**)
 * `RESEND_API_KEY` — Resend API key for outbound notification emails (required for email delivery; verify your sending domain in Resend)
 * `EMAIL_FROM` — optional sender address matching a verified domain in Resend (defaults to `PXL Arena <arena@psutacm.com>`)
+* `PXL_SSO_SECRET` — **shared 32+ char HMAC secret** across `arena-prod`, `reviews`, and `ide` (set a separate secret or leave unset on `arena-dev`). Signs Reviews/Judge SSO handoff tokens, `/api/policy/snapshot` tokens, and Arena → Reviews push notifications.
+* `REVIEWS_POLICY_SYNC_URL` — *(optional)* direct push target for policy changes (recommended internal Docker URL: `http://pxl-reviews:3000/api/policy/sync`; defaults to `${NEXT_PUBLIC_REVIEWS_URL}/api/policy/sync`)
+* `REVIEWS_POLICY_SYNC_ENABLED` — *(optional)* set to `0` to pause best-effort Arena → Reviews push calls (Reviews still pulls on TTL / manual sync)
 * `POSTHOG_KEY` — optional PostHog project API key (`phc_...`) for click heatmaps, CTR, funnels, and masked session replays via `/ingest` (set on **`arena-prod` only** so `arena-dev` stays untracked)
 * `POSTHOG_HOST` — optional PostHog ingestion host (defaults to `https://us.i.posthog.com`; set `https://eu.i.posthog.com` for EU Cloud)
 
@@ -63,10 +66,16 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 * `DATABASE_URL` — `postgres://reviews_prod:<pass>@<postgres-host>:5432/reviews_prod`
 * `DATABASE_POOL_MAX` — `10`
 * `NEXT_PUBLIC_APP_URL` — `https://reviews.psutacm.com`
+* `PXL_SSO_SECRET` — matching 32+ char secret from `arena-prod` (enables Arena SSO for staff and central policy sync)
+* `NEXT_PUBLIC_ARENA_URL` — `https://arena.psutacm.com` *(optional; defaults to `https://arena.psutacm.com`)*
+* `ARENA_POLICY_SNAPSHOT_URL` — *(optional)* direct pull URL for policy snapshots (recommended internal Docker URL: `http://pxl-arena-prod:3000/api/policy/snapshot?app=reviews`)
+* `POLICY_SYNC_MODE` — *(optional emergency override)* set to `local` to disable central Arena sync and run purely from Reviews' local DB
 * Plus existing Reviews secrets (`APP_SECRET`, `ADMIN_PASSWORD`, etc.)
 
 ### `ide`
 * `DATABASE_URL` — `postgres://ide_prod:<pass>@<postgres-host>:5432/ide_prod` *(for persistent live collaborative rooms; auto-creates `ide_rooms` on startup; `NEXT_PUBLIC_RUN_URL` is baked into the image by GitHub Actions)*
+* `PXL_SSO_SECRET` — *(optional, recommended)* matching 32+ char secret from `arena-prod` so `server.mjs` cryptographically verifies HMAC signatures on `/api/policy/snapshot?app=ide`
+* `IDE_POLICY_SNAPSHOT_URL` — *(optional)* internal snapshot pull URL (recommended: `http://pxl-arena-prod:3000/api/policy/snapshot?app=ide`; defaults to `NEXT_PUBLIC_RUN_URL`'s origin)
 * `POSTHOG_KEY`, `POSTHOG_HOST` — optional PostHog project key & host for UI heatmaps/CTR/replays via `/ingest` (code editor, stdin/expected, output, and `#hash` share links are always masked/stripped)
 
 ---
@@ -306,3 +315,18 @@ For hybrid or on-campus contests where campus internet might drop:
 * **DOMjudge Backup (`/icpc?tab=domjudge`):** Keep DOMjudge optional/detached by default. To warm it for a high-stakes contest without putting it in the critical path, switch the contest to **Shadow Mode** in Admin Studio (async non-blocking mirror) or download portable JSON/XML/Ghost exports from `/icpc?tab=domjudge`.
 * **PC² Backup (`/icpc?tab=pc2`):** Download `accounts.tsv` and a full CDP `.zip` bundle in one click from `/icpc?tab=pc2`.
 
+---
+
+## 12. Cross-App Policy Control Plane (`@pxl/policy`)
+
+PXL Arena is the single source of truth for chapter roles, capabilities, and feature switches across **Arena**, **Reviews**, and **IDE** (`/admin?section=policy`). Every app keeps its own database and host-only session cookies; policy travels over signed, cached HTTP snapshots so neither Reviews nor IDE ever goes down when Arena restarts:
+
+1. **Generate one shared `PXL_SSO_SECRET`** (`openssl rand -base64 32`) and set the **exact same value** on `arena-prod`, `reviews`, and `ide` in Coolify (leave unset or use a separate value on `arena-dev`).
+2. **Use internal Coolify Docker URLs** (requires **Connect to Predefined Network** + **Consistent Container Name** from Section 1) so server-to-server sync stays inside the VPS and avoids Cloudflare hairpins:
+   * On `arena-prod`: `REVIEWS_POLICY_SYNC_URL=http://pxl-reviews:3000/api/policy/sync`
+   * On `reviews`: `ARENA_POLICY_SNAPSHOT_URL=http://pxl-arena-prod:3000/api/policy/snapshot?app=reviews`
+   * On `ide`: `IDE_POLICY_SNAPSHOT_URL=http://pxl-arena-prod:3000/api/policy/snapshot?app=ide`
+3. **How resilience works:**
+   * **Reviews:** Maintains a 3-tier cache (in-memory → Postgres `policy_sync_cache` → local DB fallback). Arena pushes best-effort invalidation hints on save and Reviews refreshes via ETag `If-None-Match` on TTL or manual **Sync now** (`/admin/policy`). Central principals fail closed while local break-glass admins remain accessible, and anonymous student `/r/[code]` reviews never depend on Arena logins.
+   * **IDE:** `server.mjs` polls the zero-PII public snapshot (`?app=ide`, HMAC-verified when `PXL_SSO_SECRET` is set) with ETag 304, stale-while-revalidate, and exponential backoff; the browser mirrors it via `localStorage` + authenticated `/api/ide/contest/active` overrides.
+4. **Emergency local escape hatch:** Set `POLICY_SYNC_MODE=local` on `reviews` (and redeploy) to temporarily run Reviews 100% from its local Postgres tables without syncing from Arena.
