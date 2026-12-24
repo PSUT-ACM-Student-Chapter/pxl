@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   index,
   integer,
@@ -272,6 +273,14 @@ export const featureActorOverrides = pgTable(
     index("feature_actor_overrides_feature_idx").on(t.featureKey),
   ],
 );
+
+export const policySyncCache = pgTable("policy_sync_cache", {
+  app: text("app").primaryKey(),
+  version: bigint("version", { mode: "number" }).notNull().default(0),
+  etag: text("etag"),
+  token: text("token").notNull(),
+  syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export type Admin = typeof admins.$inferSelect;
 export type Semester = typeof semesters.$inferSelect;

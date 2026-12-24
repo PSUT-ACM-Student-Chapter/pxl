@@ -1,8 +1,8 @@
 import "server-only";
 import { cache } from "react";
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
-import { db, featurePolicies, featureUserOverrides, roles, userRoles, users } from "@/db";
+import { db, featurePolicies, featureUserOverrides, kv, roles, userRoles, users } from "@/db";
 import { currentUser, requireUser, type User } from "./auth";
 import { getGlobalTtlCache } from "./icpc-runtime-cache";
 import { bustTag, cached } from "./cache";
@@ -12,17 +12,23 @@ import {
   ARENA_FEATURES,
   ARENA_FEATURE_KEYS,
   DEFAULT_ARENA_ROLES,
-  isArenaCapability,
-  isArenaFeatureKey,
   validateRoleChange,
   type ArenaCapability,
   type ArenaFeatureKey,
 } from "./policy-catalog";
 import {
+  CROSS_APP_CAPABILITIES,
+  CROSS_APP_CAPABILITY_KEYS,
+  CROSS_APP_FEATURES,
+  CROSS_APP_FEATURE_KEYS,
   evaluatePolicy,
+  isCrossAppCapability,
+  isCrossAppFeatureKey,
   isFeatureMode,
   normalizeAudienceRule,
   type AudienceRule,
+  type CrossAppCapability,
+  type CrossAppFeatureKey,
   type FeatureDecision,
   type FeatureMode,
   type FeaturePolicyRecord,
@@ -36,6 +42,31 @@ import { isCurrentHead } from "./semesters";
 export type ArenaPolicy = PolicyEvaluator<ArenaCapability, ArenaFeatureKey>;
 
 const POLICY_TAG = "policy";
+export const POLICY_VERSION_KV_KEY = "policy:version";
+
+type DbInsertable = Pick<typeof db, "insert">;
+
+export async function getPolicyVersion(): Promise<number> {
+  const [row] = await db.select({ value: kv.value }).from(kv).where(eq(kv.key, POLICY_VERSION_KV_KEY)).limit(1);
+  const parsed = row ? Number.parseInt(row.value, 10) : 1;
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : 1;
+}
+
+export async function bumpPolicyVersion(tx: DbInsertable = db): Promise<number> {
+  const [row] = await tx
+    .insert(kv)
+    .values({ key: POLICY_VERSION_KV_KEY, value: "2", updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: kv.key,
+      set: {
+        value: sql`((CASE WHEN ${kv.value} ~ '^[0-9]+$' THEN ${kv.value}::bigint ELSE 1 END) + 1)::text`,
+        updatedAt: new Date(),
+      },
+    })
+    .returning({ value: kv.value });
+  const parsed = row ? Number.parseInt(row.value, 10) : 2;
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : 2;
+}
 
 export function bootstrapAdminEmails(): string[] {
   return (process.env.ADMIN_EMAILS ?? "")
@@ -96,6 +127,9 @@ export function invalidatePolicyCache() {
   bustTag(POLICY_TAG);
   getGlobalTtlCache("icpc:sub-details-override", 2_000).clear();
   getGlobalTtlCache("icpc:actor-user", 2_000).clear();
+  const g = globalThis as { arenaReviewsSnapshotCache?: unknown; arenaReviewsSnapshotEpoch?: number };
+  g.arenaReviewsSnapshotEpoch = (g.arenaReviewsSnapshotEpoch ?? 0) + 1;
+  delete g.arenaReviewsSnapshotCache;
 }
 
 async function userPolicyFacts(userId: string) {
@@ -263,7 +297,88 @@ export async function simulatePolicy(params: {
   );
 }
 
-export { adminPanelLabel, allowedAdminSections, allowedAdminTabMap, allowedAdminTabs } from "./policy-catalog";
+export type CrossAppPolicy = PolicyEvaluator<CrossAppCapability, CrossAppFeatureKey>;
+
+/** Evaluate cross-app policy (Arena + Reviews + IDE) for any user in the Admin Policy Inspector. */
+export async function crossAppPolicyForUser(
+  user: Pick<User, "id" | "email" | "cfHandle" | "kind" | "batch" | "isAdmin" | "isDeveloper" | "isCommittee"> | null,
+  nowMs = Date.now(),
+): Promise<CrossAppPolicy> {
+  const snapshot = await getPolicySnapshot();
+  if (!user) {
+    return evaluatePolicy<CrossAppCapability, CrossAppFeatureKey>(
+      snapshot,
+      CROSS_APP_FEATURES,
+      { signedIn: false, roles: [] },
+      nowMs,
+    );
+  }
+
+  const facts = await userPolicyFacts(user.id);
+  const roleSlugs = new Set(facts.roleSlugs);
+  if (user.isAdmin) roleSlugs.add("admin");
+  if (user.isDeveloper) roleSlugs.add("developer");
+  if (user.isCommittee) roleSlugs.add("committee");
+
+  const extraCapabilities: Record<string, string> = {};
+  if (facts.isCurrentHead) {
+    extraCapabilities["training.manage_all"] = "semester_head";
+    extraCapabilities["coaching.manage"] = "semester_head";
+    extraCapabilities["forms.manage"] = "semester_head";
+    extraCapabilities["hiit.manage"] = "semester_head";
+    extraCapabilities["club.announcements"] = "semester_head";
+  }
+
+  const isBootstrapSuper = bootstrapAdminEmails().includes(user.email.trim().toLowerCase());
+  return evaluatePolicy<CrossAppCapability, CrossAppFeatureKey>(
+    snapshot,
+    CROSS_APP_FEATURES,
+    {
+      signedIn: true,
+      id: user.id,
+      hasHandle: Boolean(user.cfHandle),
+      kind: user.kind,
+      batch: user.batch,
+      roles: [...roleSlugs],
+      extraCapabilities,
+      isBootstrapSuper,
+      featureOverrides: facts.featureOverrides,
+    },
+    nowMs,
+  );
+}
+
+/** Simulate cross-app policy (Arena + Reviews + IDE) for a synthetic actor in the Admin Policy Inspector. */
+export async function simulateCrossAppPolicy(params: {
+  signedIn: boolean;
+  hasHandle?: boolean;
+  kind?: string | null;
+  batch?: number | null;
+  roles: string[];
+  nowMs?: number;
+}): Promise<CrossAppPolicy> {
+  const snapshot = await getPolicySnapshot();
+  return evaluatePolicy<CrossAppCapability, CrossAppFeatureKey>(
+    snapshot,
+    CROSS_APP_FEATURES,
+    {
+      signedIn: params.signedIn,
+      hasHandle: params.hasHandle,
+      kind: params.kind ?? null,
+      batch: params.batch ?? null,
+      roles: params.roles,
+    },
+    params.nowMs ?? Date.now(),
+  );
+}
+
+export {
+  adminPanelLabel,
+  allowedAdminSections,
+  allowedAdminTabMap,
+  allowedAdminTabs,
+} from "./policy-catalog";
+export { CROSS_APP_CAPABILITIES, CROSS_APP_CAPABILITY_KEYS, CROSS_APP_FEATURE_KEYS };
 
 /** Require a signed-in super-admin (bootstrap admin or super role); otherwise redirect home. */
 export async function requireSuperAdmin(): Promise<{ user: User; policy: ArenaPolicy }> {
@@ -356,7 +471,7 @@ export async function featureOverridesWithUsers() {
 
 export function sanitizeCapabilities(raw: string[], isSuper: boolean): string[] {
   if (isSuper) return ["*"];
-  return [...new Set(raw.filter((c) => isArenaCapability(c)))];
+  return [...new Set(raw.filter((c) => isCrossAppCapability(c)))];
 }
 
 export async function upsertRole(input: {
@@ -367,69 +482,81 @@ export async function upsertRole(input: {
   priority: number;
   capabilities: string[];
 }) {
-  const [existing] = await db.select().from(roles).where(eq(roles.slug, input.slug));
-  const isSuper = existing?.isSuper ?? false;
-  const caps = sanitizeCapabilities(input.capabilities, isSuper);
+  await db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(roles).where(eq(roles.slug, input.slug));
+    const isSuper = existing?.isSuper ?? false;
+    const caps = sanitizeCapabilities(input.capabilities, isSuper);
 
-  if (existing) {
-    await db
-      .update(roles)
-      .set({
+    if (existing) {
+      await tx
+        .update(roles)
+        .set({
+          name: input.name,
+          description: input.description,
+          color: input.color,
+          priority: input.priority,
+          capabilities: caps,
+          updatedAt: new Date(),
+        })
+        .where(eq(roles.slug, input.slug));
+    } else {
+      await tx.insert(roles).values({
+        slug: input.slug,
         name: input.name,
         description: input.description,
         color: input.color,
+        isSystem: false,
+        isSuper: false,
         priority: input.priority,
         capabilities: caps,
-        updatedAt: new Date(),
-      })
-      .where(eq(roles.slug, input.slug));
-  } else {
-    await db.insert(roles).values({
-      slug: input.slug,
-      name: input.name,
-      description: input.description,
-      color: input.color,
-      isSystem: false,
-      isSuper: false,
-      priority: input.priority,
-      capabilities: caps,
-    });
-  }
+      });
+    }
+    await bumpPolicyVersion(tx);
+  });
   invalidatePolicyCache();
 }
 
 export async function deleteCustomRole(slug: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const [existing] = await db.select().from(roles).where(eq(roles.slug, slug));
-  if (!existing) return { ok: false, error: "Role not found." };
-  if (existing.isSystem || existing.isSuper) return { ok: false, error: "Built-in roles cannot be deleted." };
-  await db.delete(roles).where(eq(roles.slug, slug));
-  invalidatePolicyCache();
-  return { ok: true };
+  const res = await db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(roles).where(eq(roles.slug, slug));
+    if (!existing) return { ok: false as const, error: "Role not found." };
+    if (existing.isSystem || existing.isSuper) return { ok: false as const, error: "Built-in roles cannot be deleted." };
+    await tx.delete(roles).where(eq(roles.slug, slug));
+    await bumpPolicyVersion(tx);
+    return { ok: true as const };
+  });
+  if (res.ok) invalidatePolicyCache();
+  return res;
 }
 
 /** Insert any built-in chapter role presets that are not yet present in `roles` (never overwrites existing roles). */
 export async function installMissingPresetRoles(): Promise<string[]> {
-  const existing = await db.select({ slug: roles.slug }).from(roles);
-  const existingSet = new Set(existing.map((r) => r.slug));
-  const missing = DEFAULT_ARENA_ROLES.filter((r) => !existingSet.has(r.slug));
-  if (missing.length === 0) return [];
+  const inserted = await db.transaction(async (tx) => {
+    const existing = await tx.select({ slug: roles.slug }).from(roles);
+    const existingSet = new Set(existing.map((r) => r.slug));
+    const missing = DEFAULT_ARENA_ROLES.filter((r) => !existingSet.has(r.slug));
+    if (missing.length === 0) return [];
 
-  const inserted = await db
-    .insert(roles)
-    .values(
-      missing.map((r) => ({
-        slug: r.slug,
-        name: r.name,
-        description: r.description,
-        color: r.color,
-        isSystem: r.isSystem,
-        isSuper: r.isSuper,
-        priority: r.priority,
-        capabilities: r.capabilities,
-      })),
-    )
-    .onConflictDoNothing()
-    .returning({ slug: roles.slug });
+    const rows = await tx
+      .insert(roles)
+      .values(
+        missing.map((r) => ({
+          slug: r.slug,
+          name: r.name,
+          description: r.description,
+          color: r.color,
+          isSystem: r.isSystem,
+          isSuper: r.isSuper,
+          priority: r.priority,
+          capabilities: r.capabilities,
+        })),
+      )
+      .onConflictDoNothing()
+      .returning({ slug: roles.slug });
+
+    if (rows.length > 0) await bumpPolicyVersion(tx);
+    return rows;
+  });
 
   if (inserted.length > 0) invalidatePolicyCache();
   return inserted.map((r) => r.slug);
@@ -496,6 +623,10 @@ export async function setUserRoles(
         isCommittee: nextSet.has("committee"),
       })
       .where(eq(users.id, targetUserId));
+
+    if (added.length || removed.length) {
+      await bumpPolicyVersion(tx);
+    }
   });
 
   invalidatePolicyCache();
@@ -512,24 +643,17 @@ export async function saveFeaturePolicy(input: {
   navVisible: boolean;
   updatedBy: string;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (!isArenaFeatureKey(input.key)) return { ok: false, error: "Unknown feature key." };
-  const audience = normalizeAudienceRule(input.audience);
-  await db
-    .insert(featurePolicies)
-    .values({
-      key: input.key,
-      mode: input.mode,
-      audience,
-      startsAt: input.startsAt,
-      endsAt: input.endsAt,
-      message: input.message,
-      navVisible: input.navVisible,
-      updatedBy: input.updatedBy,
-      updatedAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: featurePolicies.key,
-      set: {
+  if (!isCrossAppFeatureKey(input.key)) return { ok: false, error: "Unknown feature key." };
+  // Enforce Reviews anonymity invariant: public review submissions only support enabled/disabled and never use audience targeting.
+  if (input.key === "reviews.submissions" && input.mode !== "enabled" && input.mode !== "disabled") {
+    return { ok: false, error: "Review submissions only support enabled or disabled modes." };
+  }
+  const audience = input.key === "reviews.submissions" ? {} : normalizeAudienceRule(input.audience);
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(featurePolicies)
+      .values({
+        key: input.key,
         mode: input.mode,
         audience,
         startsAt: input.startsAt,
@@ -538,14 +662,31 @@ export async function saveFeaturePolicy(input: {
         navVisible: input.navVisible,
         updatedBy: input.updatedBy,
         updatedAt: new Date(),
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: featurePolicies.key,
+        set: {
+          mode: input.mode,
+          audience,
+          startsAt: input.startsAt,
+          endsAt: input.endsAt,
+          message: input.message,
+          navVisible: input.navVisible,
+          updatedBy: input.updatedBy,
+          updatedAt: new Date(),
+        },
+      });
+    await bumpPolicyVersion(tx);
+  });
   invalidatePolicyCache();
   return { ok: true };
 }
 
 export async function resetFeaturePolicy(key: string) {
-  await db.delete(featurePolicies).where(eq(featurePolicies.key, key));
+  await db.transaction(async (tx) => {
+    await tx.delete(featurePolicies).where(eq(featurePolicies.key, key));
+    await bumpPolicyVersion(tx);
+  });
   invalidatePolicyCache();
 }
 
@@ -556,33 +697,39 @@ export async function setFeatureUserOverride(input: {
   note: string | null;
   updatedBy: string;
 }) {
-  await db
-    .insert(featureUserOverrides)
-    .values({
-      userId: input.userId,
-      featureKey: input.featureKey,
-      effect: input.effect,
-      note: input.note,
-      updatedBy: input.updatedBy,
-      updatedAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: [featureUserOverrides.userId, featureUserOverrides.featureKey],
-      set: {
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(featureUserOverrides)
+      .values({
+        userId: input.userId,
+        featureKey: input.featureKey,
         effect: input.effect,
         note: input.note,
         updatedBy: input.updatedBy,
         updatedAt: new Date(),
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: [featureUserOverrides.userId, featureUserOverrides.featureKey],
+        set: {
+          effect: input.effect,
+          note: input.note,
+          updatedBy: input.updatedBy,
+          updatedAt: new Date(),
+        },
+      });
+    await bumpPolicyVersion(tx);
+  });
   invalidatePolicyCache();
 }
 
 export async function removeFeatureUserOverride(userId: string, featureKey: string) {
-  await db
-    .delete(featureUserOverrides)
-    .where(and(eq(featureUserOverrides.userId, userId), eq(featureUserOverrides.featureKey, featureKey)));
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(featureUserOverrides)
+      .where(and(eq(featureUserOverrides.userId, userId), eq(featureUserOverrides.featureKey, featureKey)));
+    await bumpPolicyVersion(tx);
+  });
   invalidatePolicyCache();
 }
 
-export { ARENA_CAPABILITIES, ARENA_CAPABILITY_KEYS, ARENA_FEATURES, ARENA_FEATURE_KEYS };
+export { ARENA_CAPABILITIES, ARENA_CAPABILITY_KEYS, ARENA_FEATURES, ARENA_FEATURE_KEYS, CROSS_APP_FEATURES };

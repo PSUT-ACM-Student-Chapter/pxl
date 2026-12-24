@@ -9,6 +9,7 @@ export {
   isFeatureMode,
   isPxlApp,
   normalizeAudienceRule,
+  resolvePolicySyncUrl,
   type AudienceRule,
   type CapabilityDecision,
   type CapabilityDefinition,

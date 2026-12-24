@@ -1,5 +1,6 @@
 import { asc, eq, isNull } from "drizzle-orm";
 import Link from "next/link";
+import { Badge, ButtonLink, Card } from "@pxl/ui";
 import { admins, db, trainers } from "@/db";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Window } from "@/components/Window";
@@ -18,6 +19,7 @@ import {
   simulatePolicy,
 } from "@/lib/policy";
 import { ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
+import { getPolicySyncStatus } from "@/lib/policy-sync";
 import { FEATURE_MODES, type FeatureMode } from "@pxl/policy";
 import {
   deleteRoleAction,
@@ -26,14 +28,16 @@ import {
   saveFeaturePolicyAction,
   saveRoleAction,
   setActorOverrideAction,
+  syncPolicyNowAction,
 } from "../../policy-actions";
+import { SyncSubmitButton } from "./SyncSubmitButton";
 
 const CAP_GROUPS = [...new Set(REVIEWS_CAPABILITIES.map((c) => c.group))];
 const FEATURE_GROUPS = [...new Set(REVIEWS_FEATURES.map((f) => f.group))];
 
 const MODE_STYLE: Record<FeatureMode, { label: string; cls: string }> = {
   enabled: { label: "LIVE", cls: "bg-phosphor text-ink" },
-  targeted: { label: "TARGETED", cls: "bg-sky text-ink" },
+  targeted: { label: "TARGETED", cls: "bg-sky text-title" },
   read_only: { label: "READ-ONLY", cls: "bg-amber text-ink" },
   disabled: { label: "OFF", cls: "bg-signal text-white" },
 };
@@ -45,14 +49,20 @@ function toDatetimeLocal(iso: string | null): string {
   return d.toISOString().slice(0, 16);
 }
 
+function formatSyncTime(ms: number | null): string {
+  if (!ms) return "never";
+  return new Date(ms).toISOString().replace("T", " ").slice(0, 19) + " UTC";
+}
+
 export default async function PolicyPage({
   searchParams,
 }: {
   searchParams: Promise<{ tab?: string; target?: string; simRole?: string }>;
 }) {
   await requireCapability("policy.manage");
-  const sp = await searchParams;
+  const [sp, syncStatus] = await Promise.all([searchParams, getPolicySyncStatus()]);
   const tab = sp.tab === "features" || sp.tab === "inspector" ? sp.tab : "roles";
+  const synced = syncStatus.active;
 
   const tabLink = (id: string, label: string) => (
     <Link
@@ -67,7 +77,7 @@ export default async function PolicyPage({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-pixel text-base text-navy">Policy Engine</h1>
+          <h1 className="font-pixel text-base text-title">Policy Engine</h1>
           <p className="font-term text-lg text-ink/75">
             &gt; decouple admin roles from platform code and control Reviews experiences without touching student anonymity.
           </p>
@@ -79,9 +89,144 @@ export default async function PolicyPage({
         </nav>
       </div>
 
-      {tab === "roles" && <RolesTab />}
-      {tab === "features" && <FeaturesTab />}
+      {syncStatus.configured && (
+        <Card tone={syncStatus.degraded ? "warning" : "default"} className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={syncStatus.degraded ? "warning" : synced ? "success" : "neutral"}>
+                {syncStatus.degraded
+                  ? synced
+                    ? `OFFLINE CACHE · v${syncStatus.version}`
+                    : "ARENA UNREACHABLE · LOCAL FALLBACK"
+                  : synced
+                    ? `SYNCED WITH ARENA · v${syncStatus.version}`
+                    : "WAITING FOR FIRST SYNC"}
+              </Badge>
+              <span className="font-mono text-xs text-ink/70">Last synced: {formatSyncTime(syncStatus.syncedAt)}</span>
+            </div>
+            <p className="text-xs text-ink/80">
+              {syncStatus.degraded
+                ? synced
+                  ? "Arena is currently unreachable — Reviews is serving the last saved Arena policy snapshot with zero downtime."
+                  : "Arena has not been reached yet — Reviews is using its local policy fallback until Arena comes online."
+                : synced
+                  ? "Roles, staff access, and feature toggles are managed centrally in PXL Arena. Student review intake (/r/[code]) remains strictly anonymous."
+                  : "Central policy sync is configured; click Sync now or save a policy in Arena to pull the first snapshot."}
+            </p>
+            {syncStatus.degraded && syncStatus.lastError && (
+              <p className="font-mono text-[11px] text-ink/70">Last sync note: {syncStatus.lastError}</p>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <form action={syncPolicyNowAction}>
+              <SyncSubmitButton />
+            </form>
+            <ButtonLink href={syncStatus.arenaAdminUrl} target="_blank" rel="noopener noreferrer" variant="primary" size="sm">
+              Manage in Arena →
+            </ButtonLink>
+          </div>
+        </Card>
+      )}
+
+      {tab === "roles" && (synced ? <SyncedRolesTab arenaAdminUrl={syncStatus.arenaAdminUrl} /> : <RolesTab />)}
+      {tab === "features" && (synced ? <SyncedFeaturesTab arenaAdminUrl={syncStatus.arenaAdminUrl} /> : <FeaturesTab />)}
       {tab === "inspector" && <InspectorTab target={sp.target ?? ""} simRole={sp.simRole ?? ""} />}
+    </div>
+  );
+}
+
+async function SyncedRolesTab({ arenaAdminUrl }: { arenaAdminUrl: string }) {
+  const snapshot = await getPolicySnapshot();
+  const principals = snapshot.principals ?? [];
+  const capLabel = new Map<string, string>(REVIEWS_CAPABILITIES.map((c) => [c.key, c.label]));
+
+  return (
+    <div className="space-y-5">
+      <Window title={`SYNCED_ROLES (${snapshot.roles.length})`}>
+        {snapshot.roles.length === 0 ? (
+          <p className="font-term text-lg text-ink/70">&gt; no Reviews roles synced yet.</p>
+        ) : (
+          <ul className="divide-y-2 divide-ink/15">
+            {snapshot.roles.map((r) => {
+              const memberCount = principals.filter((p) => (r.isSuper && p.isSuper) || p.roles.includes(r.slug)).length;
+              return (
+                <li key={r.slug} className="py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`px-2 py-0.5 font-pixel text-[8px] ${r.color}`}>{r.name.toUpperCase()}</span>
+                    {r.isSuper && <Badge tone="danger">ALL ACCESS</Badge>}
+                    <span className="font-term text-lg text-ink/75">
+                      {memberCount} synced staff · {r.isSuper ? "all Reviews permissions" : `${r.capabilities.length} permission${r.capabilities.length === 1 ? "" : "s"}`}
+                    </span>
+                  </div>
+                  {r.description && <p className="mt-1 text-xs text-ink/75">{r.description}</p>}
+                  {!r.isSuper && r.capabilities.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {r.capabilities.map((c) => (
+                        <Badge key={c} tone="neutral">
+                          {capLabel.get(c) ?? c}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="mt-4 text-xs text-ink/70">
+          Edit roles and committee assignments in{" "}
+          <a
+            href={`${arenaAdminUrl.split("?")[0]}?section=policy&tab=roles`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline"
+          >
+            PXL Arena → Policy → Roles
+          </a>
+          .
+        </p>
+      </Window>
+    </div>
+  );
+}
+
+async function SyncedFeaturesTab({ arenaAdminUrl }: { arenaAdminUrl: string }) {
+  const snapshot = await getPolicySnapshot();
+
+  return (
+    <div className="space-y-5">
+      {FEATURE_GROUPS.map((group) => (
+        <Window key={group} title={group}>
+          <ul className="divide-y-2 divide-ink/15">
+            {REVIEWS_FEATURES.filter((f) => f.group === group).map((def) => {
+              const saved = Object.hasOwn(snapshot.features, def.key) ? snapshot.features[def.key] : undefined;
+              const mode: FeatureMode = saved?.mode ?? def.defaultMode;
+              const style = MODE_STYLE[mode];
+              return (
+                <li key={def.key} className="py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`px-1.5 py-0.5 font-pixel text-[7px] ${style.cls}`}>{style.label}</span>
+                    <span className="font-semibold text-title">{def.label}</span>
+                    {def.key === "reviews.submissions" && <Badge tone="info">ANONYMOUS ONLY</Badge>}
+                    {Boolean(saved?.startsAt || saved?.endsAt) && <Badge tone="neutral">SCHEDULED</Badge>}
+                  </div>
+                  <p className="mt-0.5 text-xs text-ink/75">
+                    {def.description}
+                    {saved?.message ? ` · “${saved.message}”` : ""}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </Window>
+      ))}
+      <p className="text-xs text-ink/70">
+        Toggle modes, schedules, and messages in{" "}
+        <a href={arenaAdminUrl} target="_blank" rel="noopener noreferrer" className="underline">
+          PXL Arena → Policy → Features (Reviews)
+        </a>
+        .
+      </p>
     </div>
   );
 }

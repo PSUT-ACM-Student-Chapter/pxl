@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  derivePolicyPullAuthToken,
+  derivePolicyPushAuthToken,
   mintJudgeSsoToken,
   mintPolicySnapshotToken,
   mintReviewsSsoToken,
-  snapshotEtag,
+  snapshotContentEtag,
   verifyJudgeSsoToken,
   verifyPolicySnapshotToken,
   verifyReviewsSsoToken,
@@ -108,8 +110,28 @@ test("PolicySnapshot tokens enforce signature, audience, anti-rollback version, 
     { secret: SECRET },
   );
   assert.ok(signed);
-  assert.equal(signed.etag, snapshotEtag(signed.token));
+  assert.equal(signed.etag, snapshotContentEtag({ aud: "reviews", version: 42, snapshot: signed.payload.snapshot }));
   assert.match(signed.etag, /^"pxl-pol-[0-9a-f]{20}"$/);
+  // Content ETag stays identical across advancing issuedAt so unchanged polls return HTTP 304
+  const signedLater = mintPolicySnapshotToken(
+    { aud: "reviews", version: 42, issuedAt: issuedAt + 60_000, snapshot: signed.payload.snapshot },
+    { secret: SECRET },
+  );
+  assert.ok(signedLater);
+  assert.equal(signedLater.etag, signed.etag);
+
+  // Derived pull and push auth tokens are deterministic, domain-separated per app & direction, and distinct from raw secret
+  const pullReviews = derivePolicyPullAuthToken("reviews", SECRET);
+  const pullIde = derivePolicyPullAuthToken("ide", SECRET);
+  const pushReviews = derivePolicyPushAuthToken("reviews", SECRET);
+  const pushIde = derivePolicyPushAuthToken("ide", SECRET);
+  assert.ok(pullReviews && pullIde && pushReviews && pushIde);
+  assert.equal(pushReviews, derivePolicyPushAuthToken("reviews", SECRET));
+  assert.notEqual(pullReviews, SECRET);
+  assert.notEqual(pushReviews, SECRET);
+  assert.notEqual(pullReviews, pullIde);
+  assert.notEqual(pushReviews, pushIde);
+  assert.notEqual(pushReviews, pullReviews);
 
   const ok = verifyPolicySnapshotToken(signed.token, {
     secret: SECRET,
