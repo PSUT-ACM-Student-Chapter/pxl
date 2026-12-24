@@ -109,8 +109,15 @@ PXL_WORKER_TOKEN="pxl_wrk_..." pxl-worker join \
   --peer-advertise "http://192.168.1.24:8092"
 ```
 
-- **Zero static secrets:** Arena issues rotating 1-hour HMAC bearer tokens (`peerAuthTokens`) strictly to online, trusted non-IDE contest workers and restricts advertised peer URLs to private RFC1918/loopback IPs.
-- **Self-verifying & fault-tolerant:** Every peer blob is verified against its SHA-256 hash before touching disk; slow or unreachable peers trip a 30s circuit breaker and fall back automatically to `cas-proxy` or Arena.
+- **Zero static secrets:** Arena issues rotating 1-hour HMAC bearer tokens (`peerAuthTokens`) strictly to online, trusted non-IDE contest workers (strictly same contest scope) and restricts advertised peer URLs to private RFC1918/IPv6-ULA IPs.
+- **Always 100% fresh testcases (never stale):** Blobs are fetched by **exact cryptographic SHA-256 hash**, never mutable filenames. Editing a testcase mid-contest creates brand-new leaf/tree/manifest SHA-256 hashes; peers without the new hash return `204` (never old bytes), triggering an immediate fallback to `cas-proxy` or Arena, SHA-256 verification on write, and instant 1 Gbps LAN sharing once the first peer pulls the delta. Old unreferenced blobs are pruned automatically by the 10-minute LRU quota (`--cas-max-gb`).
+- **Self-verifying & fault-tolerant:** Every peer blob is verified against its SHA-256 hash before touching disk; each peer caps concurrent transfers at `4` (returning `503` when busy), and slow/unreachable peers trip a `30s` circuit breaker with automatic fallback to `cas-proxy` or Arena.
+
+## Adding More Workers Safely
+
+- **One token per worker host:** Mint a separate worker token in Arena **Admin Studio → Judge Workers & Queue** for every worker instance so `judge_workers.id` rows stay independent.
+- **Sharing one machine:** Prefer raising `--slots` on a single `pxl-worker` process (`default = max(1, numCPU/2)`). If you run multiple workers on the same host (e.g. `official` + `ide`), they can safely share the exact same `--cas-dir` without pulling testcases twice because CAS writes are atomic (`tmp` → `chmod 0444` → `rename`).
+- **Why scaling up doesn't crash Arena or Postgres:** Workers use a single long-poll claimer loop per host, targeted wakeups (`1–2` workers woken per job), lock-free 1-row conditional DB claims, adaptive `1..4` micro-batching under deep queues, coalesced RAM heartbeats, local disk verdict spooling (`<cas-dir>/pending-results/`) during brief outages, and CAS/P2P testcase offloading. See [`infra/NATIVE_JUDGING_GUIDE.md`](../../infra/NATIVE_JUDGING_GUIDE.md#7-scaling-up-how-to-add-more-workers-safely-and-why-it-wont-crash-anything) for the full architecture breakdown.
 
 ## Public Spectator SSE Fan-Out Relay (`sse-relay`)
 
