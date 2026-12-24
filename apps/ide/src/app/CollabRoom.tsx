@@ -13,6 +13,7 @@ import {
 import type { Jump, SearchSignal } from "@/components/Editor";
 import { ThemeMenu } from "@/components/FileMenu";
 import { OutputDiff } from "@/components/OutputDiff";
+import { useVimMode } from "@/lib/vim-mode";
 import { syncTrashedRoomToCloud } from "@/lib/cloud-sync";
 import { CollabClient, type CollabState } from "@/lib/collab-client";
 import {
@@ -90,6 +91,7 @@ const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 170), 380))
 
 export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.ReactNode }) {
   const router = useRouter();
+  const [vimMode, , toggleVim] = useVimMode();
   const collabRef = useRef<CollabClient | null>(null);
   const [collabClient, setCollabClient] = useState<CollabClient | null>(null);
   const [collabState, setCollabState] = useState<CollabState | null>(null);
@@ -917,6 +919,20 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
               </button>
               <button
                 type="button"
+                onClick={toggleVim}
+                aria-pressed={vimMode}
+                aria-label={vimMode ? "Disable Vim motions" : "Enable Vim motions"}
+                title={vimMode ? "Vim motions enabled — click to switch to standard editing" : "Enable Vim motions"}
+                className={`inline-flex h-full items-center border-l border-line/30 px-2 font-mono text-xs transition-colors ${
+                  vimMode
+                    ? "bg-acm/15 font-bold text-acm hover:bg-acm/25"
+                    : "text-ink/55 hover:bg-ink/5 hover:text-ink"
+                }`}
+              >
+                VIM
+              </button>
+              <button
+                type="button"
                 onClick={() => setSearchSignal((s) => ({ mode: "find", n: (s?.n ?? 0) + 1 }))}
                 className="inline-flex h-full items-center gap-1 border-l border-line/30 px-2.5 font-mono text-xs text-ink/70 hover:bg-ink/5 hover:text-acm"
                 aria-label="Find in file"
@@ -943,6 +959,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
               searchSignal={searchSignal}
               yText={activeYText}
               awareness={collabClient?.awareness ?? null}
+              vimMode={vimMode}
             />
           </div>
         </section>

@@ -5,7 +5,7 @@ import { indentLess, indentMore, temporarilySetTabFocusMode } from "@codemirror/
 import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from "@codemirror/lint";
 import { search } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState, type Text } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, type Text } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { basicSetup } from "codemirror";
@@ -16,6 +16,68 @@ import * as Y from "yjs";
 import { createPxlSearchPanel, openFindPanel, searchUiStateField } from "@/components/editor-search-panel";
 import type { Language } from "@/lib/ide";
 import type { Diagnostic } from "@/lib/ide-diagnostics";
+import { isInternalVimBurst } from "@/lib/vim-mode";
+
+type VimModule = typeof import("@replit/codemirror-vim");
+
+const vimSaveHandlers = new WeakMap<EditorView, () => void>();
+const yjsUndoManagers = new WeakMap<EditorView, Y.UndoManager>();
+let vimModulePromise: Promise<VimModule> | null = null;
+
+function loadVim(): Promise<VimModule> {
+  if (!vimModulePromise) {
+    vimModulePromise = import("@replit/codemirror-vim")
+      .then((m) => {
+        m.Vim.defineEx("write", "w", (cm) => {
+          vimSaveHandlers.get(cm.cm6)?.();
+        });
+        m.Vim.defineEx("wq", "wq", (cm) => {
+          vimSaveHandlers.get(cm.cm6)?.();
+        });
+        m.Vim.defineEx("quit", "q", () => {
+          // Safe no-op in browser IDE so muscle-memory :q does not error.
+        });
+
+        const origUndo = m.CodeMirror.commands.undo;
+        const origRedo = m.CodeMirror.commands.redo;
+        m.CodeMirror.commands.undo = (cm) => {
+          const um = yjsUndoManagers.get(cm.cm6);
+          if (um) {
+            um.undo();
+            return;
+          }
+          origUndo(cm);
+        };
+        m.CodeMirror.commands.redo = (cm) => {
+          const um = yjsUndoManagers.get(cm.cm6);
+          if (um) {
+            um.redo();
+            return;
+          }
+          origRedo(cm);
+        };
+
+        return m;
+      })
+      .catch((err) => {
+        vimModulePromise = null;
+        throw err;
+      });
+  }
+  return vimModulePromise;
+}
+
+function readVimRegisters(m: VimModule): string[] {
+  const ctrl = m.Vim.getRegisterController();
+  const out: string[] = [];
+  const unnamed = ctrl.unnamedRegister?.toString();
+  if (unnamed) out.push(unnamed);
+  for (const reg of Object.values(ctrl.registers)) {
+    const text = reg?.toString();
+    if (text) out.push(text);
+  }
+  return out;
+}
 
 // The code editor: CodeMirror 6 with the Arena's colors, custom top-docked
 // Find & Replace panel, and direct copy/paste/burst hooks for Contest Mode.
@@ -89,6 +151,40 @@ const theme = EditorView.theme({
   },
   ".cm-panels.cm-panels-top": {
     borderBottom: "2px solid var(--color-line)",
+  },
+  ".cm-panels.cm-panels-bottom": {
+    borderTop: "2px solid var(--color-line)",
+  },
+  ".cm-vim-panel": {
+    padding: "3px 8px",
+    fontSize: "12px",
+    fontFamily: "var(--font-plex-mono), ui-monospace, monospace",
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    backgroundColor: "var(--color-panel)",
+    color: "var(--color-ink)",
+  },
+  ".cm-vim-panel input": {
+    backgroundColor: "var(--code-bg)",
+    color: "var(--color-ink)",
+    border: "1px solid var(--color-line)",
+    padding: "1px 6px",
+    fontFamily: "inherit",
+    fontSize: "12px",
+    outline: "none",
+  },
+  ".cm-vim-panel input:focus": {
+    borderColor: "var(--color-acm)",
+  },
+  "&.cm-focused .cm-fat-cursor": {
+    background: "color-mix(in srgb, var(--color-acm) 65%, transparent) !important",
+    color: "var(--color-ink) !important",
+  },
+  "&:not(.cm-focused) .cm-fat-cursor": {
+    background: "none !important",
+    outline: "1px solid var(--color-acm) !important",
+    color: "transparent !important",
   },
   ".cm-pxl-search": {
     display: "flex",
@@ -257,6 +353,8 @@ export function Editor({
   onCopyText,
   onPasteText,
   onCodeBurst,
+  vimMode = false,
+  onSave,
 }: {
   docId?: string;
   value: string;
@@ -277,11 +375,15 @@ export function Editor({
   onCopyText?: (text: string) => void;
   onPasteText?: (text: string) => boolean | void;
   onCodeBurst?: (text: string) => void;
+  vimMode?: boolean;
+  onSave?: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const lang = useRef(new Compartment());
   const readOnlyComp = useRef(new Compartment());
+  const vimComp = useRef(new Compartment());
+  const vimModRef = useRef<VimModule | null>(null);
   const states = useRef(new Map<string, EditorState>());
   const activeDoc = useRef<string | undefined>(docId);
   const activeYText = useRef<Y.Text | null>(yText);
@@ -290,10 +392,10 @@ export function Editor({
   const externalSync = useRef(false);
   const lastDomPasteAt = useRef(0);
 
-  const cb = useRef({ onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label });
+  const cb = useRef({ onChange, onRun, onSave, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label, vimMode });
   useEffect(() => {
-    cb.current = { onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label };
-  }, [onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label]);
+    cb.current = { onChange, onRun, onSave, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label, vimMode };
+  }, [onChange, onRun, onSave, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label, vimMode]);
 
   const buildState = useRef((doc: string, yt: Y.Text | null, aw: Awareness | null, ro: boolean) => {
     undoManagerRef.current?.destroy();
@@ -310,26 +412,30 @@ export function Editor({
     return EditorState.create({
       doc: yt ? yt.toString() : doc,
       extensions: [
-        keymap.of([
-          { key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) },
-          {
-            key: "Mod-f",
-            preventDefault: true,
-            run: (v) => {
-              openFindPanel(v, "find");
-              return true;
+        Prec.highest(
+          EditorView.domEventHandlers({
+            keydown(e, v) {
+              const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+              const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+              if (!mod || e.shiftKey) return false;
+              if (!e.altKey && e.key === "Enter") {
+                e.preventDefault();
+                cb.current.onRun?.();
+                return true;
+              }
+              if (e.code === "KeyF") {
+                e.preventDefault();
+                openFindPanel(v, e.altKey ? "replace" : "find");
+                return true;
+              }
+              return false;
             },
-          },
+          }),
+        ),
+        vimComp.current.of(cb.current.vimMode && vimModRef.current ? Prec.high(vimModRef.current.vim({ status: true })) : []),
+        keymap.of([
           {
             key: "Mod-h",
-            preventDefault: true,
-            run: (v) => {
-              openFindPanel(v, "replace");
-              return true;
-            },
-          },
-          {
-            key: "Alt-Mod-f",
             preventDefault: true,
             run: (v) => {
               openFindPanel(v, "replace");
@@ -413,7 +519,15 @@ export function Editor({
                   inserted.trim().length >= 20 &&
                   Date.now() - lastDomPasteAt.current > 250
                 ) {
-                  cb.current.onCodeBurst?.(inserted);
+                  const vimMod = vimModRef.current;
+                  const suppress =
+                    cb.current.vimMode &&
+                    Boolean(vimMod?.getCM(u.view)) &&
+                    isInternalVimBurst(inserted, {
+                      registerTexts: vimMod ? readVimRegisters(vimMod) : [],
+                      prevDoc: u.startState.doc.toString(),
+                    });
+                  if (!suppress) cb.current.onCodeBurst?.(inserted);
                 }
               }
             }
@@ -433,7 +547,12 @@ export function Editor({
       state: buildState.current(value, yText, awareness, readOnly),
     });
     view.current = v;
+    vimSaveHandlers.set(v, () => cb.current.onSave?.());
+    if (undoManagerRef.current) yjsUndoManagers.set(v, undoManagerRef.current);
+    else yjsUndoManagers.delete(v);
     return () => {
+      vimSaveHandlers.delete(v);
+      yjsUndoManagers.delete(v);
       undoManagerRef.current?.destroy();
       undoManagerRef.current = null;
       v.destroy();
@@ -450,6 +569,8 @@ export function Editor({
       activeYText.current = yText;
       activeDoc.current = docId;
       v.setState(buildState.current(value, yText, awareness, readOnly));
+      if (undoManagerRef.current) yjsUndoManagers.set(v, undoManagerRef.current);
+      else yjsUndoManagers.delete(v);
       return;
     }
     if (yText || docId === activeDoc.current) return;
@@ -458,6 +579,7 @@ export function Editor({
     const saved = docId ? states.current.get(docId) : undefined;
     const next = saved && saved.doc.toString() === value ? saved : buildState.current(value, null, null, readOnly);
     v.setState(next);
+    yjsUndoManagers.delete(v);
   }, [docId, value, yText, awareness, readOnly]);
 
   const prevReadOnly = useRef(readOnly);
@@ -467,6 +589,8 @@ export function Editor({
     if (yText && prevReadOnly.current !== readOnly) {
       prevReadOnly.current = readOnly;
       v.setState(buildState.current(value, yText, awareness, readOnly));
+      if (undoManagerRef.current) yjsUndoManagers.set(v, undoManagerRef.current);
+      else yjsUndoManagers.delete(v);
       return;
     }
     prevReadOnly.current = readOnly;
@@ -474,6 +598,42 @@ export function Editor({
       effects: readOnlyComp.current.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
     });
   }, [readOnly, docId, yText, value, awareness]);
+
+  const prevVimMode = useRef(vimMode);
+  useEffect(() => {
+    const v = view.current;
+    if (!v) return;
+    if (prevVimMode.current !== vimMode) {
+      prevVimMode.current = vimMode;
+      states.current.clear();
+    }
+    if (!vimMode) {
+      if (vimModRef.current?.getCM(v)) {
+        v.dispatch({ effects: vimComp.current.reconfigure([]) });
+      }
+      return;
+    }
+    if (vimModRef.current) {
+      if (!vimModRef.current.getCM(v)) {
+        v.dispatch({ effects: vimComp.current.reconfigure(Prec.high(vimModRef.current.vim({ status: true }))) });
+      }
+      return;
+    }
+    let current = true;
+    loadVim()
+      .then((m) => {
+        vimModRef.current = m;
+        if (current && view.current && !m.getCM(view.current)) {
+          view.current.dispatch({ effects: vimComp.current.reconfigure(Prec.high(m.vim({ status: true }))) });
+        }
+      })
+      .catch(() => {
+        // Ignore chunk load failure; editor remains usable in standard mode.
+      });
+    return () => {
+      current = false;
+    };
+  }, [vimMode, docId, yText, readOnly]);
 
   useEffect(() => {
     view.current?.dispatch({ effects: size.current.reconfigure(fontTheme(fontSize)) });
@@ -521,5 +681,18 @@ export function Editor({
     openFindPanel(v, searchSignal.mode);
   }, [searchSignal]);
 
-  return <div ref={host} className="relative z-0 isolate h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface md:min-h-0" />;
+  return (
+    <div
+      ref={host}
+      onPaste={(e) => {
+        if (view.current?.contentDOM.contains(e.target as Node)) return;
+        const text = e.clipboardData?.getData("text/plain") ?? "";
+        if (text) {
+          lastDomPasteAt.current = Date.now();
+          if (cb.current.onPasteText?.(text) === false) e.preventDefault();
+        }
+      }}
+      className="relative z-0 isolate h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface md:min-h-0"
+    />
+  );
 }

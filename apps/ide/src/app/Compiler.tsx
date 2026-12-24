@@ -37,6 +37,7 @@ import {
 } from "@/lib/arena-target";
 import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
 import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts";
+import { useVimMode } from "@/lib/vim-mode";
 import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
@@ -209,6 +210,7 @@ const VERDICT: Record<string, { label: string; tone: string }> = {
 
 export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const router = useRouter();
+  const [vimMode, , toggleVim] = useVimMode();
   const [showShareModal, setShowShareModal] = useState(false);
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [createRoomError, setCreateRoomError] = useState<string | null>(null);
@@ -2519,6 +2521,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented && (e.target as HTMLElement | null)?.closest?.(".cm-editor")) return;
         setPendingConfirm((prev) => {
           if (prev) return null;
           setShowTrash(false);
@@ -3846,6 +3849,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     <span className="ml-auto flex shrink-0 items-center border-l border-line/30">
                       <button
                         type="button"
+                        onClick={toggleVim}
+                        aria-pressed={vimMode}
+                        aria-label={vimMode ? "Disable Vim motions" : "Enable Vim motions"}
+                        title={vimMode ? "Vim motions enabled — click to switch to standard editing" : "Enable Vim motions"}
+                        className={`inline-flex h-full items-center border-r border-line/30 px-2 font-mono text-xs transition-colors ${
+                          vimMode
+                            ? "bg-acm/15 font-bold text-acm hover:bg-acm/25"
+                            : "text-ink/55 hover:bg-ink/5 hover:text-ink"
+                        }`}
+                      >
+                        VIM
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => triggerEditorSearch("find")}
                         className="inline-flex h-full items-center gap-1 px-2.5 font-mono text-xs text-ink/70 hover:bg-ink/5 hover:text-acm"
                         aria-label="Find in file"
@@ -3880,6 +3897,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 onCopyText={handleEditorCopy}
                 onPasteText={handleEditorPaste}
                 onCodeBurst={handleEditorBurst}
+                vimMode={vimMode}
+                onSave={saveAndSync}
               />
             ) : (
               <div className="grid h-full min-h-[420px] place-items-center bg-[var(--code-bg)] p-6 text-center font-mono text-sm text-ink/75 md:min-h-0">

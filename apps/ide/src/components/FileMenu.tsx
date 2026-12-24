@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { THEMES, type ThemeId, applyTheme, currentTheme } from "@/lib/themes";
+import { useVimMode } from "@/lib/vim-mode";
 
 // Title bar menus split by job so nothing is buried:
 //   - FileMenu: file operations (new, upload, share, download, reset, trash)
@@ -296,6 +297,7 @@ export function PrefsMenu({
   catsEnabled: boolean;
   onToggleCats: () => void;
 }) {
+  const [vimMode, , toggleVim] = useVimMode();
   return (
     <Dropdown
       label={
@@ -340,6 +342,20 @@ export function PrefsMenu({
               </button>
             )}
             <div className="my-1 border-t-2 border-line/30" />
+            <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">EDITOR</p>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={vimMode}
+              onClick={toggleVim}
+              className={ITEM}
+              title="Toggle Vim keybindings (Normal, Insert, Visual, Ex commands)"
+            >
+              <span className="w-3.5 shrink-0 text-center font-bold">{vimMode ? "✓" : ""}</span>
+              <span>Vim motions</span>
+              <span className={KBD}>VIM</span>
+            </button>
+            <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">TIMER</p>
             <button type="button" role="menuitemcheckbox" aria-checked={autoTimer} onClick={onToggleAutoTimer} className={ITEM} title="Automatically start the timer whenever you create a new file">
               <span className="w-3.5 shrink-0 text-center">{autoTimer ? "✓" : "⏱"}</span>
@@ -358,6 +374,21 @@ export function PrefsMenu({
               <span className="w-3.5 shrink-0 text-center">{catsEnabled ? "✓" : "🐾"}</span>
               <span>PXL Cats (Luna, Whiskers, Socks)</span>
             </button>
+            <div className="my-1 border-t-2 border-line/30" />
+            <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">EDITOR</p>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={vimMode}
+              onClick={toggleVim}
+              className={ITEM}
+              title="Toggle Vim keybindings (Normal, Insert, Visual, Ex commands)"
+            >
+              <span className="w-3.5 shrink-0 text-center font-bold">{vimMode ? "✓" : ""}</span>
+              <span>Vim motions</span>
+              <span className={KBD}>VIM</span>
+            </button>
+
             <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>
             <div className="space-y-1 px-3 py-1 font-mono text-xs text-ink/80">
@@ -417,6 +448,7 @@ export function ContestMoreMenu({
   downloadDisabled?: boolean;
   onSyncNow?: () => void;
 }) {
+  const [vimMode, , toggleVim] = useVimMode();
   const hasContestSection = Boolean(
     onPrintCode ||
       onToggleSound ||
@@ -559,6 +591,21 @@ export function ContestMoreMenu({
                 )}
               </>
             )}
+
+            <div className="my-1 border-t-2 border-line/30" />
+            <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">EDITOR</p>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={vimMode}
+              onClick={toggleVim}
+              className={ITEM}
+              title="Toggle Vim keybindings (Normal, Insert, Visual, Ex commands)"
+            >
+              <span className="w-3.5 shrink-0 text-center font-bold">{vimMode ? "✓" : ""}</span>
+              <span>Vim motions</span>
+              <span className={KBD}>VIM</span>
+            </button>
 
             <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>
