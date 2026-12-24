@@ -55,8 +55,6 @@ const BADGE_TONE: Record<TipBadge, BadgeTone> = {
   SETUP: "danger",
   STUDENT: "info",
   COACH: "success",
-  TRAINER: "accent",
-  MANAGER: "neutral",
   ADMIN: "neutral",
 };
 

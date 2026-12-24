@@ -291,5 +291,3 @@ export function pickTargetSnowflake(flakes: readonly Snowflake[], height: number
   }
   return best ?? fallback;
 }
-
-
