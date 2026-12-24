@@ -101,6 +101,32 @@ func (r *TokenRing) Verify(candidate string) bool {
 	return false
 }
 
+// NormalizePeerSite validates an optional LAN site tag (e.g. "psut-lab-a", "room-301").
+// Empty, "none", and "off" return ("", nil) to disable LAN P2P peer discovery on VPS/remote workers.
+func NormalizePeerSite(raw string) (string, error) {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	if clean == "" || clean == "none" || clean == "off" {
+		return "", nil
+	}
+	if len(clean) > 32 {
+		return "", fmt.Errorf("peer site %q exceeds 32 characters", clean)
+	}
+	for i := 0; i < len(clean); i++ {
+		c := clean[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !isAlphaNum {
+				return "", fmt.Errorf("peer site %q must start with a letter or digit", clean)
+			}
+			continue
+		}
+		if !isAlphaNum && c != '.' && c != '_' && c != '-' {
+			return "", fmt.Errorf("peer site %q contains invalid character %q", clean, c)
+		}
+	}
+	return clean, nil
+}
+
 // ValidatePeerURL strictly restricts peer targets to RFC1918 private LAN, RFC4193 IPv6 ULA,
 // or loopback IPs with non-privileged ports (1024..65535) and returns the canonical IP form,
 // preventing SSRF toward public hosts, link-local metadata IPs, or self-dedup bypasses.

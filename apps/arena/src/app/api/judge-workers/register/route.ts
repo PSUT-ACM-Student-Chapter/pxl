@@ -5,7 +5,9 @@ import {
   listWorkerPeers,
   mintPeerCasAuthTokens,
   removeWorkerPeer,
+  resolvePeerSite,
   upsertWorkerPeer,
+  validateLanPeerUrl,
 } from "@/lib/icpc-worker-peers";
 import { registerWorkerNode } from "@/lib/icpc-worker-scheduler";
 
@@ -22,6 +24,7 @@ const registerSchema = z.object({
   slots: z.number().int().min(1).max(32).optional(),
   warmProblems: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(64).optional(),
   peerUrl: z.string().trim().max(128).optional(),
+  peerSite: z.string().trim().max(32).optional(),
 });
 
 /**
@@ -73,27 +76,36 @@ export async function POST(request: Request) {
   }
 
   const trustedForP2P = result.worker.status === "online" && result.worker.pool !== "ide";
-  if (trustedForP2P && parsed.data.peerUrl) {
+  const validPeerUrl = validateLanPeerUrl(parsed.data.peerUrl);
+  const effectivePeerSite = resolvePeerSite(parsed.data.peerSite, validPeerUrl ? "default" : null);
+
+  if (trustedForP2P && validPeerUrl && effectivePeerSite) {
     upsertWorkerPeer({
       workerId: result.worker.workerId,
       scopedContestId: principal.scopedContestId,
+      peerSite: effectivePeerSite,
       pool: result.worker.pool,
-      peerUrl: parsed.data.peerUrl,
+      peerUrl: validPeerUrl,
       warmProblems: parsed.data.warmProblems,
     });
   } else {
     removeWorkerPeer(result.worker.workerId);
   }
 
-  const peerPayload = trustedForP2P
-    ? {
-        peers: listWorkerPeers({
-          excludeWorkerId: result.worker.workerId,
-          scopedContestId: principal.scopedContestId,
-        }),
-        peerAuthTokens: mintPeerCasAuthTokens(principal.scopedContestId),
-      }
-    : {};
+  const peerAuthTokens = trustedForP2P
+    ? mintPeerCasAuthTokens(principal.scopedContestId, effectivePeerSite)
+    : null;
+  const peerPayload =
+    trustedForP2P && effectivePeerSite && peerAuthTokens
+      ? {
+          peers: listWorkerPeers({
+            excludeWorkerId: result.worker.workerId,
+            scopedContestId: principal.scopedContestId,
+            peerSite: effectivePeerSite,
+          }),
+          peerAuthTokens,
+        }
+      : { peers: [] };
 
   return Response.json(
     { ok: true, worker: result.worker, ...peerPayload },

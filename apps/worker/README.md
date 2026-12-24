@@ -96,20 +96,26 @@ PXL_NODE_TOKEN="pxl_node_..." pxl-worker cluster-sync \
 - **Zero-recompression CAS delta sync:** Syncs missing 4-level Merkle DAG blobs via gzip pass-through only when `contestSnapshotHash` changes.
 - **Post-partition Merkle anti-entropy:** Automatically repairs out-of-order/diverged buckets after network cuts with ±30% jittered backoff.
 
-## Leaderless LAN P2P CAS Blob Sharing (`--peer-listen` / `--peer-advertise`)
+## Leaderless LAN P2P CAS Blob Sharing (`--peer-site` / `--peer-listen` / `--peer-advertise`)
 
-Eliminate any single point of failure in campus labs by letting trusted contest workers share verified CAS testcases directly with each other over 1 Gbps LAN:
+Eliminate any single point of failure in campus labs by letting trusted contest workers on the **same LAN** share verified CAS testcases directly with each other at 1 Gbps:
 
 ```bash
 PXL_WORKER_TOKEN="pxl_wrk_..." pxl-worker join \
   --arenas "https://judge.psutacm.com" \
   --pool "official" \
   --slots 4 \
+  --peer-site "psut-lab-a" \
   --peer-listen "0.0.0.0:8092" \
   --peer-advertise "http://192.168.1.24:8092"
 ```
 
-- **Zero static secrets:** Arena issues rotating 1-hour HMAC bearer tokens (`peerAuthTokens`) strictly to online, trusted non-IDE contest workers (strictly same contest scope) and restricts advertised peer URLs to private RFC1918/IPv6-ULA IPs.
+- **Zero wasted dials when mixing VPS + Campus LAN workers (`--peer-site` / `PXL_PEER_SITE`):**
+  - **Cloud VPS / home laptops (omit `--peer-site` and `--peer-listen`):** Arena returns `peers: []` and the worker skips P2P completely — **0 ms** wasted trying to dial unreachable campus `192.168.x.x` IPs.
+  - **Multiple labs / campuses:** Tag each LAN separately (`--peer-site psut-lab-a`, `--peer-site psut-lab-b`). Peers and rotating HMAC tokens are strictly isolated per contest scope **and** `peerSite`. (If you pass `--peer-listen`/`--peer-advertise` without `--peer-site`, it defaults to `"default"`.)
+  - **Read-only LAN laptop (firewall blocks inbound ports):** Pass `--peer-site psut-lab-a` without `--peer-listen` to pull from Lab A peers without serving.
+  - **Remote workers / second VPS:** LAN P2P intentionally blocks public IPs (no plaintext secret testcases over the public internet, no NAT traversal, no SSRF). To share CAS across a second VPS or remote site, run `pxl-worker cas-proxy` behind TLS (Caddy/Nginx HTTPS) and pass `--arenas "https://cas-vps2.example.com,https://judge.psutacm.com"`.
+- **Zero static secrets:** Arena issues rotating 1-hour HMAC bearer tokens (`peerAuthTokens`) strictly to online, trusted non-IDE contest workers (scoped to both contest and `peerSite`) and restricts advertised peer URLs to private RFC1918/IPv6-ULA IPs.
 - **Always 100% fresh testcases (never stale):** Blobs are fetched by **exact cryptographic SHA-256 hash**, never mutable filenames. Editing a testcase mid-contest creates brand-new leaf/tree/manifest SHA-256 hashes; peers without the new hash return `204` (never old bytes), triggering an immediate fallback to `cas-proxy` or Arena, SHA-256 verification on write, and instant 1 Gbps LAN sharing once the first peer pulls the delta. Old unreferenced blobs are pruned automatically by the 10-minute LRU quota (`--cas-max-gb`).
 - **Self-verifying & fault-tolerant:** Every peer blob is verified against its SHA-256 hash before touching disk; each peer caps concurrent transfers at `4` (returning `503` when busy), and slow/unreachable peers trip a `30s` circuit breaker with automatic fallback to `cas-proxy` or Arena.
 

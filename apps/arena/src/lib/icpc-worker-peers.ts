@@ -5,6 +5,7 @@ import type { WorkerPool } from "./icpc-worker-policy";
 export type WorkerPeerEntry = {
   workerId: string;
   scopedContestId: string | null;
+  peerSite: string;
   pool: WorkerPool;
   peerUrl: string;
   warmProblems: string[];
@@ -19,6 +20,7 @@ export type PeerCasAuthTokens = {
 export type PublicPeerInfo = {
   workerId: string;
   peerUrl: string;
+  peerSite: string;
   warmProblems: string[];
 };
 
@@ -26,11 +28,39 @@ const MAX_PEERS = 256;
 const PEER_TTL_MS = 3 * 60_000;
 const TOKEN_BUCKET_MS = 60 * 60_000; // 1-hour rotation window
 const IPV6_ULA_RE = /^f[cd][0-9a-f]{2}:/i;
+const PEER_SITE_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 
 const globalForPeers = globalThis as typeof globalThis & {
   __pxlWorkerPeers?: Map<string, WorkerPeerEntry>;
 };
 const peerRegistry = (globalForPeers.__pxlWorkerPeers ??= new Map<string, WorkerPeerEntry>());
+
+/**
+ * Normalizes an optional LAN peer site tag (e.g. "psut-lab-a", "room-301").
+ * Returns null when empty or invalid so remote/VPS workers without a LAN site
+ * never receive unreachable campus LAN peer IPs.
+ */
+export function normalizePeerSite(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const clean = raw.trim().toLowerCase();
+  if (!clean || clean === "none" || clean === "off") return null;
+  return PEER_SITE_RE.test(clean) ? clean : null;
+}
+
+/**
+ * Resolves an optional peerSite value with fail-closed semantics:
+ * - Omitted or whitespace-only -> uses `fallback` (e.g. `"default"` or existing registered site)
+ * - Explicit `"none"`, `"off"`, or invalid syntax -> returns `null` (disables P2P rather than silently joining `"default"`).
+ */
+export function resolvePeerSite(
+  raw: string | undefined | null,
+  fallback: string | null,
+): string | null {
+  if (raw === undefined || raw === null || raw.trim() === "") {
+    return fallback;
+  }
+  return normalizePeerSite(raw);
+}
 
 function allowLoopbackPeers(): boolean {
   return process.env.NODE_ENV !== "production" || process.env.PXL_ALLOW_LOOPBACK_PEERS === "1";
@@ -100,6 +130,7 @@ function pruneExpired(nowMs: number): void {
 export function upsertWorkerPeer(params: {
   workerId: string;
   scopedContestId: string | null;
+  peerSite?: string | null;
   pool: WorkerPool;
   peerUrl: string | null | undefined;
   warmProblems?: string[];
@@ -120,6 +151,11 @@ export function upsertWorkerPeer(params: {
     return false;
   }
 
+  const site = resolvePeerSite(params.peerSite, "default");
+  if (!site) {
+    peerRegistry.delete(params.workerId);
+    return false;
+  }
   const prev = peerRegistry.get(params.workerId);
   if (!prev && peerRegistry.size >= MAX_PEERS) {
     const oldestKey = peerRegistry.keys().next().value;
@@ -130,6 +166,7 @@ export function upsertWorkerPeer(params: {
   peerRegistry.set(params.workerId, {
     workerId: params.workerId,
     scopedContestId: params.scopedContestId,
+    peerSite: site,
     pool: params.pool,
     peerUrl: validUrl,
     warmProblems:
@@ -149,6 +186,11 @@ export function touchWorkerPeer(workerId: string, nowMs = Date.now()): void {
   peerRegistry.set(workerId, existing);
 }
 
+export function getWorkerPeerSite(workerId: string, nowMs = Date.now()): string | null {
+  pruneExpired(nowMs);
+  return peerRegistry.get(workerId)?.peerSite ?? null;
+}
+
 export function removeWorkerPeer(workerId: string): void {
   peerRegistry.delete(workerId);
 }
@@ -156,8 +198,13 @@ export function removeWorkerPeer(workerId: string): void {
 export function listWorkerPeers(params: {
   excludeWorkerId: string;
   scopedContestId: string | null;
+  peerSite: string | null;
   nowMs?: number;
 }): PublicPeerInfo[] {
+  const site = normalizePeerSite(params.peerSite);
+  // Workers without a LAN peer site (e.g. Cloud VPS or remote home workers) never receive LAN peer IPs.
+  if (!site) return [];
+
   const nowMs = params.nowMs ?? Date.now();
   pruneExpired(nowMs);
 
@@ -165,14 +212,15 @@ export function listWorkerPeers(params: {
   for (const entry of peerRegistry.values()) {
     if (entry.workerId === params.excludeWorkerId) continue;
     if (entry.pool === "ide") continue;
-    // Strict scope equality prevents cross-contest secret CAS bleed AND guarantees
-    // every returned peer validates the exact same HMAC token scope.
-    if (entry.scopedContestId !== params.scopedContestId) {
-      continue;
-    }
+    // Strict contest scope AND LAN site equality prevent both cross-contest CAS bleed
+    // and cross-site unreachable LAN dial timeouts (e.g. VPS worker dialing 192.168.x.x).
+    if (entry.scopedContestId !== params.scopedContestId) continue;
+    if (entry.peerSite !== site) continue;
+
     candidates.push({
       workerId: entry.workerId,
       peerUrl: entry.peerUrl,
+      peerSite: entry.peerSite,
       warmProblems: entry.warmProblems,
     });
   }
@@ -192,15 +240,21 @@ export function listWorkerPeers(params: {
 
 /**
  * Derives a rotating 1-hour HMAC bearer token strictly scoped to the worker group
- * (`contest:<uuid>` or `global`) so trusted LAN workers authenticate peer CAS fetches
- * without static shared secrets or cross-contest bleed.
+ * (`contest:<uuid>` or `global`) and LAN `peerSite` so trusted same-LAN workers authenticate
+ * peer CAS fetches without static shared secrets or cross-contest/cross-site bleed.
  */
-export function mintPeerCasAuthTokens(scopedContestId: string | null, nowMs = Date.now()): PeerCasAuthTokens {
+export function mintPeerCasAuthTokens(
+  scopedContestId: string | null,
+  peerSite: string | null,
+  nowMs = Date.now(),
+): PeerCasAuthTokens | null {
+  const site = normalizePeerSite(peerSite);
+  if (!site) return null;
   const bucket = Math.floor(nowMs / TOKEN_BUCKET_MS);
   const scope = scopedContestId ? `contest:${scopedContestId}` : "global";
   return {
-    current: `pxl_p2p_${hmac(`icpc-p2p-cas:${scope}:${bucket}`)}`,
-    previous: `pxl_p2p_${hmac(`icpc-p2p-cas:${scope}:${bucket - 1}`)}`,
+    current: `pxl_p2p_${hmac(`icpc-p2p-cas:${scope}:site:${site}:${bucket}`)}`,
+    previous: `pxl_p2p_${hmac(`icpc-p2p-cas:${scope}:site:${site}:${bucket - 1}`)}`,
   };
 }
 

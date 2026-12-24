@@ -192,8 +192,9 @@ PXL_WORKER_TOKEN="pxl_wrk_<token>" ./bin/pxl-worker join \
 | `--cas-dir` | `PXL_CAS_DIR` | `/var/lib/pxl-cas` | Local immutable CAS + compile cache dir (safe to share across multiple workers on the same host) |
 | `--cas-max-gb` | `PXL_CAS_MAX_GB` | `4` | Local LRU disk cap (GiB) |
 | `--isolation` | `PXL_ISOLATION` | `auto` | `auto`, `isolate` (production Linux/WSL2), or `process` (local dev only) |
+| `--peer-site` | `PXL_PEER_SITE` | *(disabled)* | Optional LAN site tag (e.g. `psut-lab-a`). Omit on Cloud VPS / remote workers so they never dial unreachable campus LAN IPs; defaults to `"default"` if `--peer-listen` is set |
 | `--peer-listen` | `PXL_PEER_LISTEN` | *(disabled)* | Optional LAN listen address (`0.0.0.0:8092`) for leaderless P2P CAS blob sharing (must be paired with `--peer-advertise`) |
-| `--peer-advertise` | `PXL_PEER_ADVERTISE` | *(disabled)* | Private LAN URL advertised to same-scope peers (`http://<lan-ip>:8092`; RFC1918/ULA IPs only) |
+| `--peer-advertise` | `PXL_PEER_ADVERTISE` | *(disabled)* | Private LAN URL advertised to same-scope, same-site peers (`http://<lan-ip>:8092`; RFC1918/ULA IPs only) |
 
 ### 5.3 Run PXL IDE (`apps/ide`) Against Local Arena + Worker
 ```bash
@@ -319,17 +320,23 @@ run-usb.bat doctor           # Windows CMD (works even if PowerShell scripts are
 - **Heavily locked-down lab PCs (AppLocker, no admin, no compilers):** Boot a Ventoy persistent **Ubuntu Live Linux USB** built with [`infra/live-usb/build-live-usb.sh`](live-usb/build-live-usb.sh) + [`infra/live-usb/provision-live-node.sh`](live-usb/provision-live-node.sh) — gives full `ioi/isolate` + cgroups v2 + PCH/CDS in ~60s without touching the lab hard drive (see [`infra/live-usb/README.md`](live-usb/README.md)).
 - **Zero-Docker offline LAN Arena:** Package standalone Next.js + embedded PGlite onto a flash drive with [`infra/lan/build-portable-lan.sh`](lan/build-portable-lan.sh), or export an offline Docker `.tar` bundle with `./infra/lan/start-lan.sh --save-bundle`.
 
-### 6.4 Leaderless LAN P2P CAS Blob Sharing (`--peer-listen` / `--peer-advertise`) & Testcase Freshness
+### 6.4 Leaderless LAN P2P CAS Blob Sharing (`--peer-site` / `--peer-listen` / `--peer-advertise`) & Testcase Freshness
 When multiple lab PCs sit on the same campus LAN, you don't even need a dedicated `cas-proxy` box (and if you do run `cas-proxy`, P2P adds zero-single-point-of-failure redundancy):
 ```bash
 PXL_WORKER_TOKEN="pxl_wrk_<token>" pxl-worker join \
   --arenas "https://judge.psutacm.com" \
   --pool "official" \
   --slots 4 \
+  --peer-site "psut-lab-a" \
   --peer-listen "0.0.0.0:8092" \
   --peer-advertise "http://192.168.1.24:8092"
 ```
-- **Zero static secrets & strict isolation:** Arena's in-process peer registry ([`icpc-worker-peers.ts`](../apps/arena/src/lib/icpc-worker-peers.ts)) enforces strict contest-scope equality (contest-scoped workers only see peers in the same contest; untrusted `ide` workers never receive P2P tokens or peers), restricts advertised URLs to private RFC1918/IPv6-ULA IPs, and mints rotating 1-hour domain-separated HMAC bearer tokens (`peerAuthTokens`). Quarantined or revoked workers lose P2P access immediately.
+- **Clean mixing of Cloud VPS + multi-campus LAN workers (`--peer-site` / `PXL_PEER_SITE`):**
+  - **Cloud VPS / remote home workers** simply omit `--peer-site` and `--peer-listen`: Arena returns `peers: []`, the worker leaves P2P disabled, and it spends **0 ms** dialing unreachable campus `192.168.x.x` IPs.
+  - **Multiple labs or campuses** each use their own site tag (e.g. `--peer-site psut-lab-a` vs `--peer-site psut-lab-b`); peers and rotating HMAC tokens are isolated per contest scope **and** `peerSite`. (Omitting `--peer-site` while passing `--peer-listen`/`--peer-advertise` defaults to `"default"`.)
+  - **Read-only LAN laptops** (firewall blocks inbound ports) can pass `--peer-site psut-lab-a` without `--peer-listen` to pull from Lab A peers without serving.
+  - **Sharing CAS with remote workers or a second VPS:** LAN P2P deliberately restricts peers to private RFC1918/IPv6-ULA IPs (never plaintext secret testcases over the public internet or SSRF to public hosts). For a remote site or second cloud VPS, deploy `pxl-worker cas-proxy` behind TLS (Caddy/Nginx HTTPS) and configure `--arenas "https://cas-vps2.example.com,https://judge.psutacm.com"`.
+- **Zero static secrets & strict isolation:** Arena's in-process peer registry ([`icpc-worker-peers.ts`](../apps/arena/src/lib/icpc-worker-peers.ts)) enforces strict contest-scope **and** `peerSite` equality (contest-scoped workers only see peers in the same contest and LAN site; untrusted `ide` workers never receive P2P tokens or peers), restricts advertised URLs to private RFC1918/IPv6-ULA IPs, and mints rotating 1-hour domain-separated HMAC bearer tokens (`peerAuthTokens`). Quarantined or revoked workers lose P2P access immediately.
 - **Why P2P testcases are ALWAYS 100% fresh (never stale):**
   1. Testcases are **never** requested by mutable filenames like `01.in`. Every blob is addressed by the **cryptographic SHA-256 hash of its exact bytes** (`objects/sha256/<aa>/<bb>/<hash>`).
   2. When staff edits, adds, or deletes a testcase mid-contest, Arena creates brand-new leaf SHA-256s, a new `TestcaseGroupNode` (`treeHash`), and a new `ProblemRevisionManifest` (`manifestSha256`), and updates `icpc_problems.active_revision_id`.

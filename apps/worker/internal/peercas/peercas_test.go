@@ -9,6 +9,41 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
 )
 
+func TestNormalizePeerSite(t *testing.T) {
+	valid := map[string]string{
+		"":              "",
+		"   ":           "",
+		"none":          "",
+		"OFF":           "",
+		"PSUT-Lab-A":    "psut-lab-a",
+		"room_301.lan":  "room_301.lan",
+		"default":       "default",
+		"a":             "a",
+	}
+	for raw, want := range valid {
+		got, err := NormalizePeerSite(raw)
+		if err != nil {
+			t.Fatalf("NormalizePeerSite(%q) unexpected err: %v", raw, err)
+		}
+		if got != want {
+			t.Fatalf("NormalizePeerSite(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	invalid := []string{
+		"-bad-start",
+		".bad-start",
+		"lab a",
+		"lab/a",
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // 33 chars
+	}
+	for _, raw := range invalid {
+		if got, err := NormalizePeerSite(raw); err == nil {
+			t.Fatalf("NormalizePeerSite(%q) = %q, expected error", raw, got)
+		}
+	}
+}
+
 func TestValidatePeerURLBlocksSSRFAndCanonicalizes(t *testing.T) {
 	valid := map[string]string{
 		"http://192.168.1.24:8092":       "http://192.168.1.24:8092",
