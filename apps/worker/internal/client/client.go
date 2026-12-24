@@ -52,6 +52,17 @@ func New(endpoints []string, token string) (*MultiArenaClient, error) {
 	}, nil
 }
 
+type PeerInfo struct {
+	WorkerID     string   `json:"workerId"`
+	PeerURL      string   `json:"peerUrl"`
+	WarmProblems []string `json:"warmProblems,omitempty"`
+}
+
+type PeerAuthTokens struct {
+	Current  string `json:"current"`
+	Previous string `json:"previous"`
+}
+
 type RegisterRequest struct {
 	Name          string   `json:"name,omitempty"`
 	Pool          string   `json:"pool,omitempty"`
@@ -60,6 +71,7 @@ type RegisterRequest struct {
 	CPUScaleMilli int      `json:"cpuScaleMilli,omitempty"`
 	Slots         int      `json:"slots,omitempty"`
 	WarmProblems  []string `json:"warmProblems,omitempty"`
+	PeerURL       string   `json:"peerUrl,omitempty"`
 }
 
 type RegisterResponse struct {
@@ -71,7 +83,9 @@ type RegisterResponse struct {
 		CPUScaleMilli int    `json:"cpuScaleMilli"`
 		LeaseTtlMs    int    `json:"leaseTtlMs"`
 	} `json:"worker"`
-	Error string `json:"error,omitempty"`
+	Peers          []PeerInfo      `json:"peers,omitempty"`
+	PeerAuthTokens *PeerAuthTokens `json:"peerAuthTokens,omitempty"`
+	Error          string          `json:"error,omitempty"`
 }
 
 type ClaimRequest struct {
@@ -300,12 +314,19 @@ type PrewarmResponse struct {
 	OK                    bool            `json:"ok"`
 	PrewarmRequestedAtIso string          `json:"prewarmRequestedAtIso,omitempty"`
 	Targets               []PrewarmTarget `json:"targets"`
+	Peers                 []PeerInfo      `json:"peers,omitempty"`
+	PeerAuthTokens        *PeerAuthTokens `json:"peerAuthTokens,omitempty"`
 	Error                 string          `json:"error,omitempty"`
 }
 
-// FetchPrewarmTargets asks Arena for active/scheduled contest problem manifests within this worker's scope.
-func (c *MultiArenaClient) FetchPrewarmTargets(ctx context.Context) (*PrewarmResponse, error) {
-	resp, err := c.doFailover(ctx, http.MethodGet, "/api/judge-workers/prewarm", nil, nil)
+// FetchPrewarmTargets asks Arena for active/scheduled contest problem manifests within this worker's scope,
+// optionally re-advertising this worker's LAN P2P CAS URL so Arena restarts self-heal the peer mesh.
+func (c *MultiArenaClient) FetchPrewarmTargets(ctx context.Context, peerURL string) (*PrewarmResponse, error) {
+	var headers map[string]string
+	if strings.TrimSpace(peerURL) != "" {
+		headers = map[string]string{"X-Pxl-Peer-Url": strings.TrimSpace(peerURL)}
+	}
+	resp, err := c.doFailover(ctx, http.MethodGet, "/api/judge-workers/prewarm", nil, headers)
 	if err != nil {
 		return nil, err
 	}

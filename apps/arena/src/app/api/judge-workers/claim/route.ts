@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { readBoundedRequestBody } from "@/lib/cas";
 import { resolveWorkerPrincipal } from "@/lib/cas-auth";
-import { claimNextJudgeJob } from "@/lib/icpc-worker-scheduler";
-
+import { removeWorkerPeer, touchWorkerPeer } from "@/lib/icpc-worker-peers";
 import { MAX_CLAIM_BATCH_JOBS } from "@/lib/icpc-worker-policy";
+import { claimNextJudgeJob } from "@/lib/icpc-worker-scheduler";
 
 export const dynamic = "force-dynamic";
 
@@ -58,6 +58,15 @@ export async function POST(request: Request) {
   }
 
   const result = await claimNextJudgeJob(principal, parsed.data, request.signal);
+  if (result.workerStatus === "online") {
+    touchWorkerPeer(principal.nodeId);
+  } else if (
+    result.workerStatus === "quarantined" ||
+    result.workerStatus === "draining" ||
+    result.workerStatus === "revoked"
+  ) {
+    removeWorkerPeer(principal.nodeId);
+  }
   return Response.json(
     { ok: true, workerStatus: result.workerStatus, job: result.job, jobs: result.jobs },
     { headers: { "Cache-Control": "no-store" } },

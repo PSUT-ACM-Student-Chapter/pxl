@@ -96,6 +96,37 @@ PXL_NODE_TOKEN="pxl_node_..." pxl-worker cluster-sync \
 - **Zero-recompression CAS delta sync:** Syncs missing 4-level Merkle DAG blobs via gzip pass-through only when `contestSnapshotHash` changes.
 - **Post-partition Merkle anti-entropy:** Automatically repairs out-of-order/diverged buckets after network cuts with ±30% jittered backoff.
 
+## Leaderless LAN P2P CAS Blob Sharing (`--peer-listen` / `--peer-advertise`)
+
+Eliminate any single point of failure in campus labs by letting trusted contest workers share verified CAS testcases directly with each other over 1 Gbps LAN:
+
+```bash
+PXL_WORKER_TOKEN="pxl_wrk_..." pxl-worker join \
+  --arenas "https://judge.psutacm.com" \
+  --pool "official" \
+  --slots 4 \
+  --peer-listen "0.0.0.0:8092" \
+  --peer-advertise "http://192.168.1.24:8092"
+```
+
+- **Zero static secrets:** Arena issues rotating 1-hour HMAC bearer tokens (`peerAuthTokens`) strictly to online, trusted non-IDE contest workers and restricts advertised peer URLs to private RFC1918/loopback IPs.
+- **Self-verifying & fault-tolerant:** Every peer blob is verified against its SHA-256 hash before touching disk; slow or unreachable peers trip a 30s circuit breaker and fall back automatically to `cas-proxy` or Arena.
+
+## Public Spectator SSE Fan-Out Relay (`sse-relay`)
+
+Serve 10,000+ live public scoreboard spectators from **1** upstream Arena SSE connection and a singleflight RAM scoreboard cache:
+
+```bash
+PXL_PROJECTOR_KEY="..." pxl-worker sse-relay \
+  --upstream "https://arena.psutacm.com" \
+  --slug "psut-regional-2026" \
+  --listen "0.0.0.0:8096" \
+  --max-clients 10000
+```
+
+- **Strict privacy boundary:** Both Arena (`x-projector-key` stream mode) and `sse-relay` allowlist only public events (`scoreboard_delta`, `contest_update`, broadcast `clarification`) and strip any team/user-scoped events.
+- **Endpoints:** `GET /api/icpc/<slug>/stream`, `GET /api/icpc/<slug>/scoreboard` (RAM-cached with `ETag`/`304`), and `GET /healthz`.
+
 ## Development, Benchmarks & Static Releases
 ```bash
 cd apps/worker
@@ -106,3 +137,4 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/pxl-worker ./cmd/pxl-wo
 ./bin/pxl-worker doctor
 ./bin/pxl-worker calibrate
 ```
+
