@@ -17,6 +17,7 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/checker"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/client"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/peercas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
 )
 
@@ -74,8 +75,16 @@ type Runner struct {
 	engine        *sandbox.Engine
 	killTracker   *checker.KillRateTracker
 	spool         *ResultSpool
+	peerPool      *peercas.Pool
 	cpuScaleMilli int
 	slots         int
+}
+
+// SetPeerPool attaches an optional LAN P2P CAS peer pool tried before Arena/cas-proxy (#591).
+func (r *Runner) SetPeerPool(pool *peercas.Pool) {
+	if r != nil {
+		r.peerPool = pool
+	}
 }
 
 func New(cli *client.MultiArenaClient, store *cas.Store, eng *sandbox.Engine, cpuScaleMilli, slots int) *Runner {
@@ -761,19 +770,15 @@ func (r *Runner) runShadowTestcaseJob(
 	}
 
 	stageVal.Store("downloading")
-	missing := r.casStore.Missing([]string{inHash, ansHash})
-	if len(missing) > 0 {
-		body, enc, err := r.cli.FetchCasBatch(ctx, job.ContestID, missing)
-		if err != nil {
-			baseReq.Verdict = "JUDGE_ERROR"
-			baseReq.InternalError = "fetch preview testcase failed: " + err.Error()
-			return baseReq
-		}
-		if _, err := r.casStore.UnpackBatch(body, enc); err != nil {
-			baseReq.Verdict = "JUDGE_ERROR"
-			baseReq.InternalError = "unpack preview testcase failed: " + err.Error()
-			return baseReq
-		}
+	if !cas.ValidHash(inHash) || !cas.ValidHash(ansHash) {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "invalid preview testcase sha256 hash"
+		return baseReq
+	}
+	if err := r.fetchMissing(ctx, job.ContestID, []string{inHash, ansHash}); err != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "fetch preview testcase failed: " + err.Error()
+		return baseReq
 	}
 
 	stageVal.Store("compiling")
@@ -875,6 +880,15 @@ func (r *Runner) fetchMissing(ctx context.Context, contestID string, hashes []st
 	missing := r.casStore.Missing(hashes)
 	if len(missing) == 0 {
 		return nil
+	}
+	if r.peerPool != nil {
+		fetched, rem := r.peerPool.FetchMissing(ctx, r.casStore, missing)
+		if fetched > 0 {
+			missing = rem
+		}
+		if len(missing) == 0 {
+			return nil
+		}
 	}
 	const batchSize = 128
 	for i := 0; i < len(missing); i += batchSize {

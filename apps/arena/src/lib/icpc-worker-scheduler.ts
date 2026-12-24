@@ -40,6 +40,7 @@ import {
   JOB_HEARTBEAT_FLUSH_INTERVAL_MS,
   WORKER_LAST_SEEN_FLUSH_INTERVAL_MS,
 } from "./icpc-worker-heartbeat-buffer";
+import { removeWorkerPeer } from "./icpc-worker-peers";
 import {
   clampCpuScaleMilli,
   computeEffectiveClaimBatchSize,
@@ -732,6 +733,9 @@ export async function manageWorkerStatus(params: {
     worker.id,
     params.action === "quarantine" || params.action === "revoke",
   );
+  if (params.action !== "online") {
+    removeWorkerPeer(worker.nodeId);
+  }
 
   return { ok: true };
 }
@@ -1119,6 +1123,7 @@ async function revokeAndHandleStuckJob(
   heartbeatBuffer.untrackJob(job.id, job.attemptEpoch);
   if (txRes.autoQuarantined && job.claimedByWorkerId) {
     heartbeatBuffer.setWorkerBlocked(job.claimedByWorkerId, true);
+    removeWorkerPeer(job.claimedByWorkerId);
   }
 
   if (job.kind === "ide_run") {
