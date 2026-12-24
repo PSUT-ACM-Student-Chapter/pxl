@@ -64,6 +64,22 @@ PXL_WORKER_TOKEN="pxl_wrk_..." pxl-worker join \
 - **Strict Upstream Auth & Scope Isolation:** Every `/api/cas/*` request requires a valid `Authorization: Bearer ...` token verified against upstream Arena (`GET /api/judge-workers/prewarm` with 15s scope cache); unauthenticated or cross-contest tokens are rejected or forwarded directly to upstream and never served cached secret blobs.
 - **Health & Metrics:** `GET http://10.0.0.10:8090/healthz` reports `casHits`, `casMisses`, `upstreamBlobFetches`, and `singleflightCoalesced`.
 
+## Cloud <-> LAN Background Sync (`cluster-sync`)
+
+Run alongside a Slim LAN Arena (`infra/lan/docker-compose.lan.yml` `--profile sync`) for fast, low-footprint bidirectional HLC/Merkle event & CAS synchronization:
+
+```bash
+PXL_NODE_TOKEN="pxl_node_..." pxl-worker cluster-sync \
+  --primary "https://judge.psutacm.com" \
+  --local "http://127.0.0.1:3000" \
+  --contest-id "<contest-uuid>" \
+  --health-listen "127.0.0.1:8095"
+```
+
+- **Adaptive cadence:** `500ms` during active contest traffic, stepping down to `3s` when idle (zero event pulls when watermarks match).
+- **Zero-recompression CAS delta sync:** Syncs missing 4-level Merkle DAG blobs via gzip pass-through only when `contestSnapshotHash` changes.
+- **Post-partition Merkle anti-entropy:** Automatically repairs out-of-order/diverged buckets after network cuts with ±30% jittered backoff.
+
 ## Development, Benchmarks & Static Releases
 ```bash
 cd apps/worker

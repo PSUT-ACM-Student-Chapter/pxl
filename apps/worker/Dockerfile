@@ -7,6 +7,15 @@ COPY cmd ./cmd
 COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/pxl-worker ./cmd/pxl-worker
 
+# Tiny (~15 MB) runtime target for non-judging sidecars (cluster-sync, cas-proxy, sse-relay).
+FROM alpine:3.21 AS slim
+RUN apk add --no-cache ca-certificates \
+    && adduser -D -u 1001 pxl
+COPY --from=builder /out/pxl-worker /usr/local/bin/pxl-worker
+USER pxl
+ENTRYPOINT ["/usr/local/bin/pxl-worker"]
+CMD ["--help"]
+
 FROM ubuntu:24.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 

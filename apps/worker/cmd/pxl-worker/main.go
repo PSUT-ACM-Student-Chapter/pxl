@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -22,6 +23,7 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/casproxy"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/client"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/clustersync"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/doctor"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/runner"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
@@ -50,6 +52,10 @@ func main() {
 		if err := runCasProxy(os.Args[2:]); err != nil {
 			log.Fatalf("pxl-worker cas-proxy: %v", err)
 		}
+	case "cluster-sync":
+		if err := runClusterSync(os.Args[2:]); err != nil {
+			log.Fatalf("pxl-worker cluster-sync: %v", err)
+		}
 	case "join":
 		if err := runJoin(os.Args[2:]); err != nil {
 			log.Fatalf("pxl-worker: %v", err)
@@ -64,6 +70,7 @@ func printUsage() {
 	fmt.Println("Usage:")
 	fmt.Println("  PXL_WORKER_TOKEN=... pxl-worker join --arenas <url1,url2> [--name <name>] [--pool reference|official|ide] [--slots N] [--cas-dir /var/lib/pxl-cas] [--cas-max-gb 4] [--isolation auto|isolate|process]")
 	fmt.Println("  pxl-worker cas-proxy --upstream <url> [--listen 0.0.0.0:8090] [--cas-dir /var/lib/pxl-cas-proxy] [--cas-max-gb 16]")
+	fmt.Println("  PXL_NODE_TOKEN=... pxl-worker cluster-sync --primary <url> --local <url> --contest-id <uuid> [--health-listen 127.0.0.1:8095]")
 	fmt.Println("  pxl-worker doctor [--cas-dir /var/lib/pxl-cas] [--json]")
 	fmt.Println("  pxl-worker calibrate")
 	fmt.Println("  pxl-worker version")
@@ -473,6 +480,69 @@ func runCasProxy(args []string) error {
 		bgWg.Wait()
 		return nil
 	}
+}
+
+func runClusterSync(args []string) error {
+	fs := flag.NewFlagSet("cluster-sync", flag.ExitOnError)
+	primaryFlag := fs.String("primary", os.Getenv("PXL_PRIMARY_URL"), "Primary Cloud Arena HTTPS base URL")
+	localFlag := fs.String("local", envStrOrDefault("PXL_LOCAL_URL", "http://127.0.0.1:3000"), "Local LAN Arena base URL")
+	contestFlag := fs.String("contest-id", os.Getenv("PXL_CONTEST_ID"), "Contest UUID to synchronize")
+	primaryTokenFlag := fs.String("token", os.Getenv("PXL_NODE_TOKEN"), "Primary peer node bearer token (prefer PXL_NODE_TOKEN env var)")
+	localTokenFlag := fs.String("local-token", os.Getenv("PXL_LOCAL_NODE_TOKEN"), "Optional separate bearer token for local LAN Arena (defaults to --token)")
+	activeMsFlag := fs.Int("active-ms", envIntOrDefault("PXL_SYNC_ACTIVE_MS", 500), "Active sync interval in milliseconds")
+	idleMsFlag := fs.Int("idle-ms", envIntOrDefault("PXL_SYNC_IDLE_MS", 3000), "Idle sync interval in milliseconds")
+	merkleSecFlag := fs.Int("merkle-sec", envIntOrDefault("PXL_SYNC_MERKLE_SEC", 60), "Merkle anti-entropy check interval in seconds")
+	healthListenFlag := fs.String("health-listen", envStrOrDefault("PXL_SYNC_HEALTH_LISTEN", "127.0.0.1:8095"), "Health/metrics HTTP listen address (empty to disable)")
+	allowInsecurePrimary := fs.Bool("allow-insecure-primary", os.Getenv("PXL_SYNC_ALLOW_INSECURE_PRIMARY") == "1", "Allow plaintext http:// for non-loopback primary URLs (local lab/testing only)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	syncer, err := clustersync.New(clustersync.Config{
+		PrimaryURL:           *primaryFlag,
+		LocalURL:             *localFlag,
+		ContestID:            *contestFlag,
+		PrimaryToken:         *primaryTokenFlag,
+		LocalToken:           *localTokenFlag,
+		AllowInsecurePrimary: *allowInsecurePrimary,
+		ActiveInterval:       time.Duration(*activeMsFlag) * time.Millisecond,
+		IdleInterval:         time.Duration(*idleMsFlag) * time.Millisecond,
+		MerkleInterval:       time.Duration(*merkleSecFlag) * time.Second,
+	})
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	var healthSrv *http.Server
+	if addr := strings.TrimSpace(*healthListenFlag); addr != "" {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("listen health endpoint %s: %w", addr, err)
+		}
+		healthSrv = &http.Server{
+			Handler:           syncer.HealthHandler(),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+		go func() {
+			log.Printf("[cluster-sync] health endpoint listening on http://%s/healthz", ln.Addr().String())
+			if err := healthSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				log.Printf("[cluster-sync] health server error: %v", err)
+			}
+		}()
+	}
+
+	runErr := syncer.Run(ctx)
+	if healthSrv != nil {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = healthSrv.Shutdown(shutCtx)
+	}
+	return runErr
 }
 
 func defaultCasDir() string {

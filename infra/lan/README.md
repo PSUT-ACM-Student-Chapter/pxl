@@ -16,8 +16,11 @@ Run a self-contained, zero-internet-required Arena node on any campus machine so
    ./infra/lan/start-lan.sh \
      --primary https://arena.psutacm.com \
      --contest <your-contest-slug> \
+     --contest-id <your-contest-uuid> \
+     --node-id <minted-node-id> \
      --token pxl_node_<your-token> \
      --domain arena-lan.local
    ```
-3. Point lab PC `pxl-worker` nodes at `--arena https://arena-lan.local` (or run dual-target workers against both Cloud and LAN).
+   Pass the exact `--node-id` shown when minting the peer token in Cloud Admin Studio so Cloud and LAN share matching origin watermarks. When `--contest-id` is supplied, `start-lan.sh` automatically launches the lightweight `pxl-worker cluster-sync` sidecar (`~15 MB` image, `256 MB` RAM cap) to run continuous bidirectional HLC/Merkle event sync + 4-level CAS delta sync between Cloud Primary and LAN Arena (metrics at `http://127.0.0.1:8095/healthz`).
+3. Point lab PC `pxl-worker` nodes at `--arenas https://arena-lan.local` (or run dual-target workers against both Cloud and LAN).
 4. Optional HA: deploy a second LAN box with `keepalived.conf.sample` for automatic 2-second Virtual IP failover.
