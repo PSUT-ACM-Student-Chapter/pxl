@@ -149,7 +149,7 @@ never log student reviews in the activity log, and never connect this app to the
 | Layer | What | Version (package.json) |
 | --- | --- | --- |
 | Framework | **Next.js** App Router (`output: "standalone"`), Server Components, Server Actions | 16.5.0 |
-| UI | **React** + **Tailwind CSS** v4 (theme in `src/app/globals.css`) | 19.2.8 / 4 |
+| UI | **React** + **`@pxl/ui`** Calm Retro primitives + **Tailwind CSS** v4 (`@pxl/ui/tokens.css` & `src/app/globals.css`) | 19.2.8 / 4 |
 | Database | **PostgreSQL 16** (`pxl-postgres` on the VPS's internal Docker network), via **Drizzle ORM** and `postgres` (postgres.js) | drizzle-orm 0.45, drizzle-kit 0.31, postgres 3.4 |
 | Validation | **zod** | 4 |
 | Comment filter | **obscenity** (English dataset) + our own Arabic/Franco matcher | 0.4 |

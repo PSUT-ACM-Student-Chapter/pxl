@@ -34,4 +34,4 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
   scripts, and new outside connections must be added to `connect-src` on purpose.
 
 ## The other apps in this repo (see the root CLAUDE.md)
-- `apps/arena` (arena.psutacm.com; this site reads its public contest calendar), `apps/reviews`, `apps/ide`.
+- `apps/arena` (arena.psutacm.com; this site reads its public contest calendar), `apps/reviews`, `apps/ide`, plus shared UI package `packages/pxl-ui` (`@pxl/ui`).

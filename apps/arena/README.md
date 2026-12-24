@@ -169,22 +169,22 @@ Locally, `IDE_LOCAL_RUNNER=1` runs code on your machine instead (development onl
 | Layer | What | Version / where |
 | --- | --- | --- |
 | Framework | **Next.js** (App Router, `output: "standalone"`, Server Components, Server Actions, `proxy.ts`) | 16.5.0 |
-| UI | **React** | 19.2.8 |
-| Styling | **Tailwind CSS v4** (theme tokens in `src/app/globals.css`), pixel fonts | 4.x |
+| UI | **React** + shared **`@pxl/ui`** Calm Retro primitives (`packages/pxl-ui`) | 19.2.8 |
+| Styling | **Tailwind CSS v4** (`@pxl/ui/tokens.css` + app theme tokens in `src/app/globals.css`), pixel fonts | 4.x |
 | Language | **TypeScript** (strict) | 5.x |
 | Database | **PostgreSQL 16** (`pxl-postgres` on the VPS's internal Docker network: `arena_prod` & `arena_dev`) | Postgres 16 |
 | DB access | **Drizzle ORM** + **postgres.js** driver; startup migrations via `scripts/migrate.mjs` | 0.45 / 3.4 / 0.31 |
-| IDE runner | Self-hosted **Piston** (`pxl-piston`, `infra/piston/docker-compose.yml`) | `IDE_RUNNER_URL` |
+| IDE runner | Primary native Go **`pxl-worker`** fleet + optional self-hosted **Piston** fallback (`pxl-piston`) | `IDE_RUNNER_URL` |
 | Email | **Resend** API + RFC 8058 one-click unsubscribe | `src/lib/email.ts` |
 | Validation | **zod** (server action input) | 4.x |
 | Hosting | Self-hosted on VPS via **Coolify** (`Dockerfile`, `/api/health`, Traefik HTTPS) | Node 24 |
 | Login | **Google OAuth** (hand-rolled, PKCE) + signed session cookie | `src/lib/google.ts`, `src/lib/auth.ts` |
 | Data source | **Codeforces API** (public + optional club/per-member API keys), AtCoder contest page | `src/lib/cf.ts`, `src/lib/atcoder.ts` |
 | CI/CD & scheduling | **GitHub Actions** (gatekeeper + daily prod release) + **Coolify Scheduled Tasks** | `.github/workflows/`, `infra/DEPLOY.md` |
-| Tests | Node's built-in test runner via **tsx** (~30 unit test files + characterization suite) | `npm test` |
+| Tests | Node's built-in test runner via **tsx** (`src/lib/*.test.ts` + `@pxl/policy` & `@pxl/ide-protocol` tests + characterization suite) | `npm test` |
 | Local DB | **PGlite** (Postgres in WebAssembly) served on port 5434 | `npm run db:local` |
 
-No auth framework, no UI component library, no state library: everything is plain Next.js + React.
+No third-party auth framework, third-party UI kit, or state library: everything is plain Next.js + React + our internal `@pxl/ui`, `@pxl/policy`, and `@pxl/ide-protocol` workspace packages.
 
 ## Architecture
 
