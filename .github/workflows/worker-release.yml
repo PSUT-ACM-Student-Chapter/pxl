@@ -1,0 +1,17 @@
+# Publishes public GitHub Release assets (static Linux/Windows binaries + portable USB kit)
+# whenever a `worker-v*` tag is pushed (never path-filtered).
+name: Worker Release
+
+on:
+  push:
+    tags:
+      - "worker-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    uses: ./.github/workflows/worker.yml
+    with:
+      release_tag: ${{ github.ref_name }}
