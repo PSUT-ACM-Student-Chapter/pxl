@@ -961,11 +961,7 @@ func (p *Proxy) streamPackedBlobs(
 		p.store.Touch(h)
 		size, ok := p.store.Size(h)
 		if !ok {
-			info, sErr := os.Stat(objPath)
-			if sErr != nil {
-				continue
-			}
-			size = info.Size()
+			continue
 		}
 		rawHashBytes, err := hex.DecodeString(h)
 		if err != nil || len(rawHashBytes) != 32 {

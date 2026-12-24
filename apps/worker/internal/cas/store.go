@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -256,10 +257,16 @@ func SHA256Hex(data []byte) string {
 
 // ObjectPath resolves objects/sha256/<aa>/<bb>/<hash>, rejecting any invalid hash.
 func (s *Store) ObjectPath(hash string) (string, error) {
-	if !ValidHash(hash) {
+	d, ok := ParseDigest(hash)
+	if !ok {
 		return "", fmt.Errorf("invalid sha256 hash: %q", hash)
 	}
-	return filepath.Join(s.objectsRoot, hash[0:2], hash[2:4], hash), nil
+	p := s.objectPathForDigest(d)
+	rel, err := filepath.Rel(s.objectsRoot, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("invalid sha256 hash path: %q", hash)
+	}
+	return p, nil
 }
 
 func (s *Store) objectPathForDigest(d Digest) string {
