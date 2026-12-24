@@ -14,8 +14,10 @@ Rules every committee member (and every Claude session) follows, for every app. 
 
 ## Architecture
 Four separate Next.js 16 / React 19 apps self-hosted on Coolify, sharing `packages/pxl-ui` (`@pxl/ui`), `packages/pxl-policy` (`@pxl/policy`), and (between Arena and IDE) `packages/pxl-ide-protocol` (`@pxl/ide-protocol`), plus a horizontally scalable Go `pxl-worker` fleet.
-The web apps share no database or logins; the only runtime link between them is HTTP: the IDE runs code on the Arena's
-`/api/ide/public-run`, and the site reads the Arena's contest calendar (`/api/contests.ics`).
+The web apps share no database or host cookies; every cross-app link is HTTP:
+- **Central Policy Control Plane (`@pxl/policy`):** Arena authors roles, capabilities, and `arena.*` / `reviews.*` / `ide.*` feature switches, serves signed ETag snapshots at `GET /api/policy/snapshot?app=reviews|ide`, and pushes best-effort invalidation hints to Reviews (`POST /api/policy/sync`). Reviews caches snapshots in memory + Postgres (`policy_sync_cache`) with offline fallback (while student `/r/[code]` stays 100% anonymous); IDE caches zero-PII public snapshots on both `server.mjs` and the browser.
+- **Arena ↔ IDE (`@pxl/ide-protocol`):** IDE runs code on Arena's `/api/ide/public-run`, syncs signed-in cloud workspaces (`/api/ide/workspace`), and integrates Contest Mode (`/api/ide/contest/*`) and the ICPC Contest Cockpit (`/api/icpc/[slug]/*`).
+- **Site ↔ Arena:** `psutacm.com` reads Arena's contest calendar (`/api/contests.ics`).
 
 - **Arena** (~35k+ lines, the big one): Postgres via Drizzle (`src/db/schema.ts`, migrations in `drizzle/`).
   - `src/lib/` holds the logic, one module per job (its README lists them):
@@ -24,7 +26,8 @@ The web apps share no database or logins; the only runtime link between them is 
     - `scoring.ts`: pure rules and Amman time.
     - `filters.ts`: who is public, which problems count.
     - `discord*.ts`: the PXL bot.
-    - `ide.ts`, `ide-runner.ts`: code execution behind `ide.psutacm.com`'s `/api/ide/public-run` (routes to native `pxl-worker` fleet by default; optional Piston fallback via `IDE_RUNNER_URL` or `IDE_NATIVE_WORKER_POOL=0`).
+    - `policy.ts`, `policy-sync*.ts`, `ide-policy.ts`: central `@pxl/policy` control plane, versioned snapshot publishing (`?app=reviews|ide`), Reviews push sync, and IDE feature/capability evaluation.
+    - `ide.ts` (re-exporting `@pxl/ide-protocol/ide`), `ide-runner.ts`, `ide-workspace.ts`, `ide-contest*.ts`: code execution behind `ide.psutacm.com`'s `/api/ide/public-run` (routes to native `pxl-worker` fleet by default; optional Piston fallback via `IDE_RUNNER_URL` or `IDE_NATIVE_WORKER_POOL=0`), cloud workspaces, and Contest Mode.
     - `icpc-native-*.ts`, `icpc-worker-scheduler.ts`, `icpc-cluster-sync*.ts`, `cas*.ts`, `lan-profile.ts`: PXL Native Judging Platform (default engine for new ICPC contests), content-addressable storage (CAS) + 4-level Merkle DAG, live Manual↔Auto switching, Shadow Testcase Impact Preview, Slim LAN profile (`ARENA_PROFILE=lan-contest`), and multi-node HLC/Merkle cluster sync. DOMjudge and PC² remain isolated optional backups.
     - `boards.ts`, `badges.ts`, `duels.ts`, `minidiv.ts`, `training.ts`, `shop.ts`: the rest.
   - Pages live in `src/app/`; shared UI in `src/components/`. That includes `Tabs`, `Window` and `Flash`/`FormResult`,
@@ -32,16 +35,15 @@ The web apps share no database or logins; the only runtime link between them is 
   - Background work: Coolify Scheduled Tasks on `arena-prod` call `/api/cron/sync` (every 30 min, plus daily at 01:00 UTC
     with `?daily=1`) and `/api/cron/reminders` (every 5 min for 1-hour round reminders and tournament slots).
 - **Worker (`apps/worker`)**: single-binary Go 1.24 judging & IDE runner using `ioi/isolate`, local CAS cache, PCH/compile caching, and outbound HTTPS claim/heartbeat/result loops (zero Docker, zero Tailscale required).
-- **Reviews**: Postgres via Drizzle. Anonymous lecture reviews, a trainer portal, an admin dashboard, and comment
-  moderation (`src/lib/moderation*.ts`).
+- **Reviews**: Postgres via Drizzle. Anonymous lecture reviews, a trainer portal, an admin dashboard, resilient Arena policy sync (`policy_sync_cache`), and comment moderation (`src/lib/moderation*.ts`).
 - **Site**: static. Content is data in `src/data/`.
-- **IDE**: static. Files live in the visitor's browser (localStorage); share links carry the code in the URL hash.
+- **IDE**: custom Node + Next.js server (`server.mjs`) with Yjs collaborative rooms (`/r/[id]` backed by Postgres `ide_rooms`), browser-local files (with optional signed-in Arena cloud sync), `#hash` share links, Contest Mode & ICPC Cockpit, and resilient central `@pxl/policy` gating (`server/policy.mjs`, `src/lib/policy.ts`).
 
 ## Build, run, test
 - Full local setup & seeding guide: [`LOCAL_DEV.md`](LOCAL_DEV.md).
 - In each app: `npm ci`, then `npm run dev` / `npm run build` / `npm run lint` / `npm run typecheck` / `npm test`.
   - The site has no `npm test`.
-  - Unit tests are `src/lib/*.test.ts` (node:test via tsx).
+  - Unit tests are `src/lib/*.test.ts` plus each app's consumed shared package tests (`packages/pxl-policy/src/*.test.ts`, `packages/pxl-ide-protocol/src/*.test.ts`) via `tsx --preserve-symlinks --test`.
 - Arena and Reviews run locally on PGlite, never production.
   - **Don't forget `APP_SECRET`** (32+ random chars, e.g. `openssl rand -base64 32`) in `.env.local` for both Arena and Reviews — otherwise auth/cookies/crypto throw `APP_SECRET must be set (32+ chars)`.
   - Arena: `npm run db:local` (port 5434), `npm run db:migrate`, then `npm run db:seed` (`-- --reset` to wipe & re-seed). Set `DEV_LOGIN=1` and `ADMIN_EMAILS=admin@seed.local`; `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.

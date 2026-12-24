@@ -14,9 +14,10 @@ Everything under `/admin`. All data-changing logic is in `actions.ts`; every act
 | `/admin/moderation` | `(panel)/moderation/` | Inbox of held comments (filter or trainer report): approve / keep hidden |
 | `/admin/log` | `(panel)/log/` | Activity log, filterable by person and type, paginated |
 | `/admin/admins` | `(panel)/admins/` | Committee accounts: invite, reset link, remove |
+| `/admin/policy` | `(panel)/policy/` | Central `@pxl/policy` sync status (connected/cached/local), cached snapshot version, and manual **Sync now** trigger |
 | `/admin/test-accounts` | `(panel)/test-accounts/` | Ephemeral sandboxed test accounts (`TestAccountsClient.tsx`): generate test admins/trainers with seeded lectures & reviews, 1-click impersonation, and purge expired |
 
-`(panel)` is a route group: its `layout.tsx` checks the admin session and draws the admin nav (`▣ DASHBOARD`, `⚑ NEEDS REVIEW`, `☰ ACTIVITY LOG`, `☺ ADMINS`, `🧪 TEST ACCOUNTS`) for every page inside it, without adding `/panel` to the URL. Login and invite pages sit outside it because they must work without a session.
+`(panel)` is a route group: its `layout.tsx` checks the admin session and draws the admin nav (`▣ DASHBOARD`, `⚑ NEEDS REVIEW`, `☰ ACTIVITY LOG`, `☺ ADMINS`, `⚙ POLICY`, `🧪 TEST ACCOUNTS`) for every page inside it, without adding `/panel` to the URL. Login and invite pages sit outside it because they must work without a session.
 
 The lecture pages reuse `LectureDetail` / `PresentView` from `src/components/portal/` with
 `portal="admin"`.

@@ -49,5 +49,10 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - React 19 clears forms after an action: use `useKeptForm` (src/lib/use-kept-form.ts) for forms that must keep values.
 - Drizzle leaves columns unqualified in a one-table select: spell out `table.column` in raw `sql` subqueries.
 
+## Central policy sync (`@pxl/policy`)
+- When `PXL_SSO_SECRET` is set (and `POLICY_SYNC_MODE !== "local"`), Reviews syncs staff roles & `reviews.*` feature policies from Arena via a 3-tier cache (RAM → Postgres `policy_sync_cache` → local DB fallback) fed by push (`/api/policy/sync`) + ETag pull (`GET /api/policy/snapshot?app=reviews`).
+- Central principals fail closed while local break-glass admins remain usable; student `/r/[code]` reviews must stay 100% anonymous and never depend on Arena logins.
+- Keep `POLICY_SYNC_MODE=local` working as a clean standalone escape hatch.
+
 ## The other apps in this repo (see the root CLAUDE.md)
-- `apps/arena`, `apps/site`, `apps/ide`. They never share a database or logins with Reviews.
+- `apps/arena`, `apps/site`, `apps/ide`, plus shared packages `packages/pxl-ui` and `packages/pxl-policy`. Reviews never shares a database or student logins with Arena.
