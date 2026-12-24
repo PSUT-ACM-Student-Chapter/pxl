@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useId, useState, useTransition } from "react";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
 import { UserText } from "@/components/UserText";
 import type { feedbackFor } from "@/lib/coach-notebook";
@@ -9,8 +9,9 @@ import { assignmentState, assignmentUrl, isLink, submissionUrl, type AssignmentS
 import type { topics } from "@/lib/coach-topics";
 import type { blocks, problemSet, traineeHints } from "@/lib/coaching";
 import { toAmmanInput } from "@/lib/track-input";
+import { Badge, Button } from "@/components/ui";
 import { ConfirmSubmit } from "../../training/forms";
-import { deleteFeedbackAction, reorderAssignmentsAction, unassignAction } from "../actions";
+import { deleteFeedbackAction, markLinkAction, reorderAssignmentsAction, unassignAction } from "../actions";
 import { EditAssignmentForm, FeedbackForm, HintForm } from "../forms";
 import { MoveTo } from "./blocks";
 import { type Running, type Session, SessionControl } from "./sessions";
@@ -26,7 +27,7 @@ type ProbSort = "manual" | "added_desc" | "added_asc" | "rating_asc" | "rating_d
 
 const badge = "inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle";
 const STATE_BADGE: Record<AssignmentState, { label: string; className: string }> = {
-  done: { label: "✓ DONE", className: "bg-phosphor" },
+  done: { label: "✓ DONE", className: "bg-phosphor text-console" },
   open: { label: "TO DO", className: "bg-surface" },
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
@@ -77,6 +78,7 @@ export function CoachProblemsEditor({
   running = null,
   sessions = [],
   none = "nothing assigned yet.",
+  isSelfCoach = false,
 }: {
   pairId: string;
   blockId: string | null;
@@ -89,7 +91,9 @@ export function CoachProblemsEditor({
   running?: Running;
   sessions?: Session[];
   none?: string;
+  isSelfCoach?: boolean;
 }) {
+  const sortId = useId();
   const [list, setList] = useState<Assignment[]>(set);
   const [sortBy, setSortBy] = useState<ProbSort>("manual");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -113,7 +117,6 @@ export function CoachProblemsEditor({
   const now = new Date(nowMs);
   const canDrag = sortBy === "manual";
   const shown = sortAssignments(list, sortBy, now);
-  const sortId = `csort-${blockId ?? "none"}`;
 
   const commitReorder = (next: Assignment[]) => {
     setList(next);
@@ -253,6 +256,7 @@ export function CoachProblemsEditor({
                 )}
 
                 <span className={`${badge} ${state.className}`}>{state.label}</span>
+                {!isSelfCoach && a.source === "self" && <Badge tone="info">Self</Badge>}
 
                 <div className="min-w-0 flex-1">
                   <a href={assignmentUrl(a)} target="_blank" rel="noreferrer noopener" className="font-semibold hover:underline">
@@ -273,20 +277,32 @@ export function CoachProblemsEditor({
                 </div>
 
                 {a.rating && <span className="font-term text-base group-data-[hide-ratings=1]/ratings:hidden">*{a.rating}</span>}
-                {mine.length > 0 && (
+                {!isSelfCoach && mine.length > 0 && (
                   <span className="font-term text-base text-ink/70">
                     💡 {mine.length} hint{mine.length === 1 ? "" : "s"}
                   </span>
                 )}
 
-                {!a.solvedAt && <SessionControl what="assignment" id={a.id} running={running} self={false} serverNow={nowMs} />}
+                {isSelfCoach && link && (
+                  <form action={markLinkAction}>
+                    <input type="hidden" name="assignment" value={a.id} />
+                    <input type="hidden" name="done" value={a.solvedAt ? "0" : "1"} />
+                    <Button type="submit" variant="secondary" size="sm">
+                      {a.solvedAt ? "↺ Reopen" : "✓ Done"}
+                    </Button>
+                  </form>
+                )}
+
+                {!a.solvedAt && (
+                  <SessionControl what="assignment" id={a.id} running={running} self={isSelfCoach} serverNow={nowMs} />
+                )}
 
                 <button
                   type="button"
                   onClick={() => setEditingId(isEditing ? null : a.id)}
                   className={`chip cursor-pointer ${isEditing ? "bg-navy text-paper" : ""}`}
                 >
-                  {isEditing ? "✕ CLOSE" : "✎ EDIT & HINTS"}
+                  {isEditing ? "✕ CLOSE" : isSelfCoach ? "✎ EDIT" : "✎ EDIT & HINTS"}
                 </button>
                 <form action={unassignAction}>
                   <input type="hidden" name="assignment" value={a.id} />
@@ -307,7 +323,7 @@ export function CoachProblemsEditor({
                   )}
                   {a.note && <UserText className="text-ink/80" text={a.note} />}
                   <SessionLog list={itemSessions} now={now} />
-                  {a.startedAt && mine.length > 0 && (
+                  {!isSelfCoach && a.startedAt && mine.length > 0 && (
                     <ul className="space-y-1 text-xs">
                       <li className="text-ink/70">Started {dateTimeFmt.format(a.startedAt)}.</li>
                       {mine.map((h) => (
@@ -330,7 +346,7 @@ export function CoachProblemsEditor({
                       Accepted submission ↗
                     </a>
                   )}
-                  {said.length > 0 && (
+                  {!isSelfCoach && said.length > 0 && (
                     <ul className="divide-y-2 divide-ink/10">
                       {said.map((f) => (
                         <li key={f.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
@@ -368,12 +384,14 @@ export function CoachProblemsEditor({
                     </div>
                   )}
 
-                  <div className="border-t border-line/15 pt-3">
-                    <h3 className="label mb-2">{a.startedAt ? "Hints (started)" : `Hints (${mine.length})`}</h3>
-                    <HintForm assignment={a.id} hints={mine} />
-                  </div>
+                  {!isSelfCoach && (
+                    <div className="border-t border-line/15 pt-3">
+                      <h3 className="label mb-2">{a.startedAt ? "Hints (started)" : `Hints (${mine.length})`}</h3>
+                      <HintForm assignment={a.id} hints={mine} />
+                    </div>
+                  )}
 
-                  {a.solvedAt && (
+                  {!isSelfCoach && a.solvedAt && (
                     <div className="border-t border-line/15 pt-3">
                       <h3 className="label mb-2">Give feedback</h3>
                       <FeedbackForm pair={pairId} assignment={a.id} />
