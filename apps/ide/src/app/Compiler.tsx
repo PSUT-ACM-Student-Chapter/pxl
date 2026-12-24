@@ -17,7 +17,7 @@ import { FileHistoryModal } from "@/components/FileHistoryModal";
 import { ContestMoreMenu, FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { IcpcCockpit, type IcpcHeaderBridge, type IcpcSampleQuickAction } from "@/components/IcpcCockpit";
-import { IdeCatNook, IdeCatWalker, IdeDisableCatsModal, IdeErrorCat, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
+import { IdeCatWalker, IdeDisableCatsModal, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
 import { IdeRubberDuckPanel, IdeRunReactionToast, type IdeRubberDuckSeed } from "@/components/IdeRubberDuck";
 import { pickRunFinishedReaction, type RunFinishedReaction } from "@/lib/rubber-duck";
 import { matchesBoRunTrigger } from "@/lib/panda";
@@ -2735,12 +2735,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const seriousContestMode = Boolean(icpcSession || activeContest);
   const inContestMode = Boolean(seriousContestMode || globalContestOpen);
   const cats = useIdeCatController({
-    showExplorer,
-    showIo,
     presenting,
     blocked: Boolean(inContestMode || (globalContestOpen && !arenaUser) || icpcLockdown),
     contestMode: inContestMode,
-    firstError,
   });
   const [duckOpen, setDuckOpen] = useState(false);
   const [duckSeed, setDuckSeed] = useState<IdeRubberDuckSeed | null>(null);
@@ -2870,7 +2867,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const seq = ++runReactionSeqRef.current;
     const stdout = result.data.ok ? (result.data.runs[0]?.stdout ?? "") : "";
     const boTrigger = outcome === "success" && matchesBoRunTrigger(file?.code ?? "", stdout);
-    const picked = pickRunFinishedReaction(outcome, seq, { force: seq === 1, boTrigger });
+    if (!boTrigger) return;
+    const picked = pickRunFinishedReaction(outcome, seq, { force: true, boTrigger: true });
     if (!picked) return;
     const t = window.setTimeout(() => setRunReaction(picked), 350);
     return () => window.clearTimeout(t);
@@ -2915,8 +2913,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       <IdeWaitingCats
         enabled={cats.enabled && !cats.active && !duckOpen}
         running={running}
-        onSummon={cats.shuffleScene}
-        onOpenDuck={() => openDuck()}
+        selectedPet={cats.selectedPet}
+        onSelectPet={cats.selectPet}
+        onOpenDuck={() => openDuck({ buddy: cats.selectedPet !== "auto" ? cats.selectedPet : "luna" })}
       />
     )
   ) : !result.data.ok ? (
@@ -3981,19 +3980,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onSetDefaultTemplate={setDefaultTemplate}
               onDeleteTemplate={deleteTemplate}
               onResetBuiltInDefault={resetDefaultTemplate}
-              catNook={
-                !inContestMode && !duckOpen && cats.active?.spot === "files" ? (
-                  <IdeCatNook
-                    active={cats.active}
-                    onPet={cats.petCat}
-                    onNextTip={cats.nextTip}
-                    onShuffle={cats.shuffleScene}
-                    onDismiss={cats.dismissCat}
-                    onRequestDisable={cats.requestToggle}
-                    onHoverChange={cats.setHovered}
-                  />
-                ) : null
-              }
             />
             <div
               role="separator"
@@ -4397,17 +4383,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     <div className="min-h-0 flex-1 space-y-2">{output}</div>
                   </div>
                 </div>
-                {!inContestMode && !duckOpen && cats.active?.spot === "io" && (
-                  <IdeCatNook
-                    active={cats.active}
-                    onPet={cats.petCat}
-                    onNextTip={cats.nextTip}
-                    onShuffle={cats.shuffleScene}
-                    onDismiss={cats.dismissCat}
-                    onRequestDisable={cats.requestToggle}
-                    onHoverChange={cats.setHovered}
-                  />
-                )}
               </section>
             )}
           </>
@@ -4594,17 +4569,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
                   {output}
                 </div>
-                {!inContestMode && !duckOpen && cats.active?.spot === "io" && (
-                  <IdeCatNook
-                    active={cats.active}
-                    onPet={cats.petCat}
-                    onNextTip={cats.nextTip}
-                    onShuffle={cats.shuffleScene}
-                    onDismiss={cats.dismissCat}
-                    onRequestDisable={cats.requestToggle}
-                    onHoverChange={cats.setHovered}
-                  />
-                )}
               </section>
             )}
           </>
@@ -4640,66 +4604,38 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             <button type="button" onClick={() => setShowTrash(true)} className="ml-auto inline-flex items-center gap-1 hover:underline" title="Open Trash">
               <span>🗑 Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => (duckOpen ? setDuckOpen(false) : openDuck({ buddy: cats.enabled ? "luna" : "quackers" }))}
-              className="inline-flex items-center gap-1 hover:underline"
-              title="Rubber-duck debug your code with Luna, Whiskers, Socks, or Quackers"
-            >
-              <span>🦆 Rubber Duck</span>
-            </button>
-            {cats.hydrated && (
-              <>
-                {cats.enabled && (
-                  <button
-                    type="button"
-                    onClick={cats.shuffleScene}
-                    className="inline-flex items-center gap-1 hover:underline"
-                    title="Summon a cat or shuffle a new silly playtime scene"
-                  >
-                    <span>🎲 Playtime</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={cats.requestToggle}
-                  className="inline-flex items-center gap-1 hover:underline"
-                  title={cats.enabled ? "Hide Luna, Whiskers & Socks" : "Invite Luna, Whiskers & Socks back"}
-                >
-                  <span>🐾 {cats.enabled ? "Cats" : "Cats off"}</span>
-                </button>
-              </>
-            )}
             <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
             <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
           </footer>
         )
       )}
-      {!inContestMode && cats.active?.spot === "walk" && (
+      {!inContestMode && cats.active && (
         <IdeCatWalker
           active={cats.active}
+          walkerRef={cats.walkerRef}
+          bubbleX={cats.bubbleX}
           onPet={cats.petCat}
-          onNextTip={cats.nextTip}
-          onShuffle={cats.shuffleScene}
-          onDismiss={cats.dismissCat}
-          onRequestDisable={cats.requestToggle}
+          onAskTip={cats.askTip}
+          onCloseBubble={cats.closeBubble}
           onHoverChange={cats.setHovered}
         />
       )}
-      {!inContestMode && cats.active?.spot === "error" && (
-        <IdeErrorCat
-          active={cats.active}
-          onPet={cats.petCat}
-          onJumpToError={goTo}
-          onOpenDuck={(cat, context) => openDuck({ buddy: cat, context })}
-          onDismiss={cats.dismissCat}
-          onRequestDisable={cats.requestToggle}
-          onHoverChange={cats.setHovered}
-        />
-      )}
-      {!inContestMode && (
+      {!inContestMode && cats.hydrated && (
         <PetToyOverlay
-          enabled={cats.enabled && !presenting && !icpcLockdown}
+          enabled={cats.enabled}
+          visible={!presenting && !icpcLockdown && !(globalContestOpen && !arenaUser) && !duckOpen}
+          selectedPet={cats.selectedPet}
+          onSelectPet={cats.selectPet}
+          onToggleEnabled={cats.requestToggle}
+          onWakeSilent={cats.wakeSilent}
+          duckOpen={duckOpen}
+          onToggleDuck={() =>
+            duckOpen
+              ? setDuckOpen(false)
+              : openDuck({
+                  buddy: cats.enabled && cats.selectedPet !== "auto" ? cats.selectedPet : cats.enabled ? "luna" : "quackers",
+                })
+          }
         />
       )}
       {!inContestMode && cats.enabled && !presenting && !(globalContestOpen && !arenaUser) && !icpcLockdown && runReaction && (

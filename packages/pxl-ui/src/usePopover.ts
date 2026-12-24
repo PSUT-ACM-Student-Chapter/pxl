@@ -1,14 +1,20 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 
 /**
  * Shared popover state and keyboard/outside-click behavior for menus (`ActionMenu`,
- * `Dropdown`, `AccountMenu`, `NotificationBell`). Closes on Escape, pointerdown
- * outside, and route change; supports ArrowDown/ArrowUp while focus is inside.
+ * `Dropdown`, `AccountMenu`, `NotificationBell`, `PettingZoo`). Closes on Escape,
+ * pointerdown outside, and route change; supports ArrowDown/ArrowUp while focus is inside.
  */
-export function usePopover({ arrows = true }: { arrows?: boolean } = {}) {
+export function usePopover({
+  arrows = true,
+  triggerRef,
+}: {
+  arrows?: boolean;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
+} = {}) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [openedAt, setOpenedAt] = useState(pathname);
@@ -26,8 +32,14 @@ export function usePopover({ arrows = true }: { arrows?: boolean } = {}) {
     const onDown = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         setOpen(false);
-        box.current?.querySelector<HTMLButtonElement>("button")?.focus();
+        const target =
+          triggerRef?.current ??
+          box.current?.querySelector<HTMLButtonElement>("[aria-expanded]") ??
+          box.current?.querySelector<HTMLButtonElement>("button");
+        target?.focus();
         return;
       }
       if (!arrows || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
@@ -45,7 +57,7 @@ export function usePopover({ arrows = true }: { arrows?: boolean } = {}) {
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open, arrows]);
+  }, [open, arrows, triggerRef]);
 
   const toggle = () => {
     setOpen((v) => !v);

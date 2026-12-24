@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { pickTipIndex, tipsForSurface } from "./tips";
+import { ARENA_TIPS, pickTipIndex, tipsForSurface } from "./tips";
 import type { TourContext } from "./tours";
 
 function makeCtx(patch: Partial<TourContext> = {}): TourContext {
@@ -26,6 +26,10 @@ function makeCtx(patch: Partial<TourContext> = {}): TourContext {
 }
 
 describe("tips", () => {
+  it("keeps the tip list intentionally compact", () => {
+    assert.ok(ARENA_TIPS.length <= 10, `expected <= 10 curated tips, got ${ARENA_TIPS.length}`);
+  });
+
   it("serves public tips when signed out and hides member/admin tips", () => {
     const tips = tipsForSurface(null, "home");
     assert.ok(tips.length >= 2);
@@ -34,50 +38,30 @@ describe("tips", () => {
     assert.ok(!tips.some((t) => t.id === "gitgud-by-letter"));
   });
 
-  it("tailors setup, notifications, Discord, and coaching tips to viewer state", () => {
+  it("tailors setup, Discord, and coaching tips to viewer state", () => {
     const needsHandle = tipsForSurface(makeCtx({ signedIn: true, member: false }), "home");
     assert.ok(needsHandle.some((t) => t.id === "setup-handle"));
-    assert.ok(needsHandle.some((t) => t.id === "notifications-control"));
 
     const unlinked = tipsForSurface(
-      makeCtx({ hasDiscord: false, hasCoach: false, discordOAuthReady: true }),
-      "post-problem",
+      makeCtx({ hasDiscord: false, discordOAuthReady: true }),
+      "home",
     );
     const discordTip = unlinked.find((t) => t.id === "connect-discord");
     assert.ok(discordTip);
     assert.equal(discordTip.href, "/auth/discord?src=nudge");
-    assert.ok(unlinked.some((t) => t.id === "join-coach-pool"));
-    assert.ok(unlinked.some((t) => t.id === "notifications-control"));
-    assert.ok(unlinked.some((t) => t.id === "live-standings"));
-    assert.ok(!unlinked.some((t) => t.id === "coach-timed-hints"));
+    assert.ok(unlinked.some((t) => t.id === "gitgud-by-letter"));
 
-    const linkedCoached = tipsForSurface(makeCtx({ hasDiscord: true, hasCoach: true }), "post-problem");
-    assert.ok(!linkedCoached.some((t) => t.id === "connect-discord"));
-    assert.ok(!linkedCoached.some((t) => t.id === "join-coach-pool"));
-    assert.ok(linkedCoached.some((t) => t.id === "coach-timed-hints"));
+    const linked = tipsForSurface(makeCtx({ hasDiscord: true }), "home");
+    assert.ok(!linked.some((t) => t.id === "connect-discord"));
   });
 
-  it("includes coach, trainer, manager, and admin tips only for matching roles", () => {
+  it("includes coach and admin tips only for matching roles", () => {
     const adminTips = tipsForSurface(
-      makeCtx({ isAdmin: true, trainees: ["student1"], trainerTracks: [{ slug: "l1", name: "L1" }], formsManager: true }),
+      makeCtx({ isAdmin: true, trainees: ["student1"] }),
       "home",
     );
     assert.ok(adminTips.some((t) => t.id === "coach-bulk-blocks"));
-    assert.ok(adminTips.some((t) => t.id === "trainer-clone-archive"));
-    assert.ok(adminTips.some((t) => t.id === "forms-templates"));
     assert.ok(adminTips.some((t) => t.id === "admin-test-accounts"));
-  });
-
-  it("serves tailored tips for settings and notifications surfaces", () => {
-    const settingsTips = tipsForSurface(makeCtx({ hasDiscord: false }), "settings");
-    assert.ok(settingsTips.some((t) => t.id === "settings-push-and-inbox"));
-    assert.ok(settingsTips.some((t) => t.id === "connect-discord"));
-    assert.ok(!settingsTips.some((t) => t.href === "/me"), "settings tips should not self-link to /me");
-
-    const notifTips = tipsForSurface(makeCtx({ hasDiscord: true }), "notifications");
-    assert.ok(notifTips.some((t) => t.id === "notifications-push-guide"));
-    assert.ok(notifTips.some((t) => t.id === "notifications-mute-tracks"));
-    assert.ok(!notifTips.some((t) => t.id === "connect-discord"));
   });
 
   it("picks deterministic non-negative indices and handles non-finite seeds", () => {
