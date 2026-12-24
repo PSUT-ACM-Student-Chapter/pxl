@@ -523,3 +523,64 @@ export function buildWorkerJoinCommands(input: {
 
   return { linux, usbLinux, windowsUsb, wsl2, docker, usbEnv };
 }
+
+export const MAX_CLAIM_BATCH_JOBS = 4;
+
+/**
+ * Determine how many jobs a multi-slot worker may claim in a single transaction (#589).
+ * Preserves per-team DRR fairness and HRW warm affinity on shallow queues by returning 1
+ * unless candidate backlog is deep (>= max(4, 2 * totalOnlineFreeSlots)).
+ */
+export function computeEffectiveClaimBatchSize(input: {
+  requestedMaxJobs?: number;
+  freeWorkerSlots: number;
+  candidateCount: number;
+  totalOnlineFreeSlots: number;
+  candidateLimit?: number;
+}): number {
+  const requested = Math.max(1, Math.min(MAX_CLAIM_BATCH_JOBS, Math.floor(input.requestedMaxJobs ?? 1)));
+  const workerFree = Math.max(0, Math.floor(input.freeWorkerSlots));
+  const candidates = Math.max(0, Math.floor(input.candidateCount));
+  if (workerFree === 0 || candidates === 0) return 0;
+  if (requested <= 1 || workerFree <= 1) return 1;
+
+  const snapshotCap = Math.max(4, Math.floor(input.candidateLimit ?? 32));
+  const fleetFree = Math.max(workerFree, Math.floor(input.totalOnlineFreeSlots));
+  // Cap deepThreshold at snapshotCap so a full 32-row snapshot is treated as deep even on 20+ slot fleets.
+  const deepThreshold = Math.min(snapshotCap, Math.max(4, fleetFree * 2));
+  if (candidates < deepThreshold) {
+    return 1;
+  }
+  return Math.max(1, Math.min(requested, workerFree, Math.floor(candidates / 2)));
+}
+
+/**
+ * Sum free slots strictly across online workers eligible to serve `topRequiredPool` in `topContestId`
+ * (using the same pool/contest rules as HRW eligibility so idle `ide` workers never inflate official thresholds).
+ */
+export function countEligibleFleetFreeSlots(
+  freeWorkers: ReadonlyArray<{ pool: WorkerPool; scopedContestId: string | null; freeSlots: number }>,
+  topRequiredPool: JobPoolRequirement,
+  topContestId: string | null,
+): number {
+  let hasOfficialOrRef = false;
+  if (topRequiredPool === "emergency") {
+    for (const w of freeWorkers) {
+      if (topContestId === null && w.scopedContestId !== null) continue;
+      if (topContestId !== null && w.scopedContestId !== null && w.scopedContestId !== topContestId) continue;
+      if (w.pool === "reference" || w.pool === "official") {
+        hasOfficialOrRef = true;
+        break;
+      }
+    }
+  }
+  let total = 0;
+  for (const w of freeWorkers) {
+    if (w.freeSlots <= 0) continue;
+    if (topContestId === null && w.scopedContestId !== null) continue;
+    if (topContestId !== null && w.scopedContestId !== null && w.scopedContestId !== topContestId) continue;
+    if (!canWorkerServeJobPool(w.pool, topRequiredPool, hasOfficialOrRef)) continue;
+    total += w.freeSlots;
+  }
+  return total;
+}

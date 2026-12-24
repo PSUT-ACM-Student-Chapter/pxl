@@ -3,6 +3,8 @@ import { readBoundedRequestBody } from "@/lib/cas";
 import { resolveWorkerPrincipal } from "@/lib/cas-auth";
 import { claimNextJudgeJob } from "@/lib/icpc-worker-scheduler";
 
+import { MAX_CLAIM_BATCH_JOBS } from "@/lib/icpc-worker-policy";
+
 export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -10,12 +12,14 @@ const MAX_BODY_BYTES = 16 * 1024;
 const claimSchema = z.object({
   warmProblems: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(64).optional(),
   waitMs: z.number().int().min(0).max(4_000).optional(),
+  maxJobs: z.number().int().min(1).max(MAX_CLAIM_BATCH_JOBS).optional(),
 });
 
 /**
  * POST /api/judge-workers/claim
- * Claims the next highest-priority, WFQ-fair, warm-affinity job using `FOR UPDATE SKIP LOCKED`,
- * with optional short long-poll (up to 4s) woken immediately when a new submission arrives.
+ * Claims up to `maxJobs` (default 1, max 4 on deep queues) highest-priority, WFQ-fair,
+ * warm-affinity jobs using optimistic 1-row conditional updates, with optional targeted
+ * long-poll (up to 4s) woken immediately when a matching submission arrives.
  */
 export async function POST(request: Request) {
   const principal = await resolveWorkerPrincipal(request);
@@ -55,7 +59,7 @@ export async function POST(request: Request) {
 
   const result = await claimNextJudgeJob(principal, parsed.data, request.signal);
   return Response.json(
-    { ok: true, workerStatus: result.workerStatus, job: result.job },
+    { ok: true, workerStatus: result.workerStatus, job: result.job, jobs: result.jobs },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

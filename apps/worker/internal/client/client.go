@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-var ErrStaleEpoch = errors.New("stale attempt_epoch or revoked lease")
+var (
+	ErrStaleEpoch      = errors.New("stale attempt_epoch or revoked lease")
+	ErrPermanentReject = errors.New("permanent non-retryable result rejection")
+)
 
 // MultiArenaClient speaks outbound HTTPS to one or more Arena nodes (e.g. LAN + Cloud1 + Cloud2),
 // automatically preferring the active healthy endpoint and failing over in <1s on outage.
@@ -74,6 +77,7 @@ type RegisterResponse struct {
 type ClaimRequest struct {
 	WarmProblems []string `json:"warmProblems,omitempty"`
 	WaitMs       int      `json:"waitMs,omitempty"`
+	MaxJobs      int      `json:"maxJobs,omitempty"`
 }
 
 type ClaimedJob struct {
@@ -94,10 +98,34 @@ type ClaimedJob struct {
 }
 
 type ClaimResponse struct {
-	OK           bool        `json:"ok"`
-	WorkerStatus string      `json:"workerStatus"`
-	Job          *ClaimedJob `json:"job"`
-	Error        string      `json:"error,omitempty"`
+	OK           bool          `json:"ok"`
+	WorkerStatus string        `json:"workerStatus"`
+	Job          *ClaimedJob   `json:"job"`
+	Jobs         []*ClaimedJob `json:"jobs,omitempty"`
+	Error        string        `json:"error,omitempty"`
+}
+
+// ClaimedJobs returns all jobs claimed in this response, remaining backward-compatible with older
+// Arena servers that only populate the singular `job` field.
+func (r *ClaimResponse) ClaimedJobs() []*ClaimedJob {
+	if r == nil {
+		return nil
+	}
+	if len(r.Jobs) > 0 {
+		out := make([]*ClaimedJob, 0, len(r.Jobs))
+		for _, j := range r.Jobs {
+			if j != nil {
+				out = append(out, j)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if r.Job != nil {
+		return []*ClaimedJob{r.Job}
+	}
+	return nil
 }
 
 type HeartbeatRequest struct {
@@ -211,6 +239,10 @@ func (c *MultiArenaClient) PostResult(ctx context.Context, req ResultRequest) (s
 	}
 	if status == http.StatusConflict || out.Stale {
 		return "", ErrStaleEpoch
+	}
+	if status == http.StatusRequestEntityTooLarge ||
+		((status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && out.Error != "") {
+		return "", fmt.Errorf("%w (%d): %s", ErrPermanentReject, status, out.Error)
 	}
 	if status >= 400 || !out.OK {
 		return "", fmt.Errorf("post result failed (%d): %s", status, out.Error)
