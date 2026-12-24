@@ -43,3 +43,56 @@ func TestMultiEndpointFailoverAndStaleEpoch(t *testing.T) {
 		t.Fatalf("expected ErrStaleEpoch on 409, got %v", err)
 	}
 }
+
+func TestClaimedJobsBackwardCompatAndPostResultClassification(t *testing.T) {
+	// Legacy single-job response
+	r1 := &ClaimResponse{Job: &ClaimedJob{JobID: "j1"}}
+	if got := r1.ClaimedJobs(); len(got) != 1 || got[0].JobID != "j1" {
+		t.Fatalf("expected legacy single job, got %+v", got)
+	}
+	// Multi-job batch response with nil entry filtered
+	r2 := &ClaimResponse{
+		Job:  &ClaimedJob{JobID: "j1"},
+		Jobs: []*ClaimedJob{{JobID: "j1"}, nil, {JobID: "j2"}},
+	}
+	if got := r2.ClaimedJobs(); len(got) != 2 || got[1].JobID != "j2" {
+		t.Fatalf("expected 2 non-nil batched jobs, got %+v", got)
+	}
+
+	var nextCode int
+	var nextBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(nextCode)
+		_, _ = w.Write([]byte(nextBody))
+	}))
+	defer srv.Close()
+
+	cli, err := New([]string{srv.URL}, "tok-1")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 404 (e.g. proxy restart) must be retryable (NOT ErrPermanentReject)
+	nextCode, nextBody = http.StatusNotFound, "404 page not found"
+	if _, err := cli.PostResult(context.Background(), ResultRequest{JobID: "j1"}); errors.Is(err, ErrPermanentReject) || err == nil {
+		t.Fatalf("expected retryable error on 404, got %v", err)
+	}
+
+	// 413 Request Entity Too Large must be ErrPermanentReject
+	nextCode, nextBody = http.StatusRequestEntityTooLarge, `{"ok":false,"error":"too large"}`
+	if _, err := cli.PostResult(context.Background(), ResultRequest{JobID: "j1"}); !errors.Is(err, ErrPermanentReject) {
+		t.Fatalf("expected ErrPermanentReject on 413, got %v", err)
+	}
+
+	// 400 with Arena JSON error must be ErrPermanentReject
+	nextCode, nextBody = http.StatusBadRequest, `{"ok":false,"error":"invalid payload"}`
+	if _, err := cli.PostResult(context.Background(), ResultRequest{JobID: "j1"}); !errors.Is(err, ErrPermanentReject) {
+		t.Fatalf("expected ErrPermanentReject on Arena 400 JSON, got %v", err)
+	}
+
+	// 503 must be retryable
+	nextCode, nextBody = http.StatusServiceUnavailable, `{"ok":false,"error":"restarting"}`
+	if _, err := cli.PostResult(context.Background(), ResultRequest{JobID: "j1"}); errors.Is(err, ErrPermanentReject) || err == nil {
+		t.Fatalf("expected retryable error on 503, got %v", err)
+	}
+}

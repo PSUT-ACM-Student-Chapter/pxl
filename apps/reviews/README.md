@@ -149,7 +149,7 @@ never log student reviews in the activity log, and never connect this app to the
 | Layer | What | Version (package.json) |
 | --- | --- | --- |
 | Framework | **Next.js** App Router (`output: "standalone"`), Server Components, Server Actions | 16.5.0 |
-| UI | **React** + **Tailwind CSS** v4 (theme in `src/app/globals.css`) | 19.2.8 / 4 |
+| UI | **React** + **`@pxl/ui`** Calm Retro primitives + **Tailwind CSS** v4 (`@pxl/ui/tokens.css` & `src/app/globals.css`) | 19.2.8 / 4 |
 | Database | **PostgreSQL 16** (`pxl-postgres` on the VPS's internal Docker network), via **Drizzle ORM** and `postgres` (postgres.js) | drizzle-orm 0.45, drizzle-kit 0.31, postgres 3.4 |
 | Validation | **zod** | 4 |
 | Comment filter | **obscenity** (English dataset) + our own Arabic/Franco matcher | 0.4 |
@@ -174,8 +174,9 @@ There is no separate backend: everything runs inside the Next.js standalone cont
   so **every action checks permissions itself** (`requireAdmin`, `requireTrainer`, `requireLectureScope`)
   — never rely on the page or layout having checked.
 - **Route Handlers**: `/j/<code>` (where the projector QR points), `/export` (CSV downloads, with optional `?semester=<slug>`),
-  and `/api/health` (container readiness check).
-- **Auth** (`src/lib/auth.ts`): admins and trainers have email + password accounts. A session is a signed
+  `/api/policy/sync` (receives HMAC-authenticated push invalidation hints from Arena), and `/api/health` (container readiness check).
+- **Central Policy Control Plane (`@pxl/policy`):** When `PXL_SSO_SECRET` is configured (unless `POLICY_SYNC_MODE=local`), Reviews stays in sync with Arena's central role & feature policy via a 3-tier resilient cache (in-memory → Postgres `policy_sync_cache` → local DB fallback) using best-effort push (`/api/policy/sync`) + ETag pull (`GET arena/api/policy/snapshot?app=reviews`). Central principals fail closed while local break-glass admins remain usable, and **student `/r/[code]` reviews never depend on Arena logins or share identity**. Admins can view sync status and trigger a manual **Sync now** at `/admin/policy`.
+- **Auth** (`src/lib/auth.ts`): admins and trainers have email + password accounts (plus optional Arena SSO handoff for staff). A session is a signed
   cookie (`acm_admin`, 12 h / `acm_trainer`, 7 days) containing the account id and a `session_version`;
   bumping the version in the database logs that person out everywhere. Invite links carry a random token
   of which only an HMAC is stored.
@@ -189,7 +190,7 @@ There is no separate backend: everything runs inside the Next.js standalone cont
   links and which login is required (`src/lib/access.ts`).
 - **Admin panel tabs:** `▣ DASHBOARD` (alerts, `SemesterNav`, weekly & per-semester `AttendanceChart`, trainers table,
   `SemesterForms`), `⚑ NEEDS REVIEW` (`/admin/moderation`), `☰ ACTIVITY LOG` (`/admin/log`), `☺ ADMINS` (`/admin/admins`),
-  and `🧪 TEST ACCOUNTS` (`/admin/test-accounts`).
+  `⚙ POLICY` (`/admin/policy`), and `🧪 TEST ACCOUNTS` (`/admin/test-accounts`).
 - **Ephemeral sandboxed test accounts (`/admin/test-accounts`):** Admins can generate temporary test admins or
   trainers seeded with sample lectures and reviews, switch into them with one click (`TestModeBanner` at the top to
   return), and inspect intercepted production mutations in `test_reactions` without polluting real data.
@@ -200,9 +201,10 @@ There is no separate backend: everything runs inside the Next.js standalone cont
 Data model (`src/db/schema.ts`):
 
 ```
-semesters 1──* lectures 1──* reviews     admins          audit_log (who did what)
-trainers  1──* lectures                  rate_limits     (hashed, short-lived counters)
-                                         test_reactions  (sandboxed test-admin side effects)
+semesters 1──* lectures 1──* reviews     admins             audit_log (who did what)
+trainers  1──* lectures                  rate_limits        (hashed, short-lived counters)
+                                         policy_sync_cache  (last verified Arena policy snapshot)
+                                         test_reactions     (sandboxed test-admin side effects)
 ```
 
 ---
@@ -212,12 +214,12 @@ trainers  1──* lectures                  rate_limits     (hashed, short-live
 | Path | What it is |
 | --- | --- |
 | [`src/`](src/README.md) | All application code |
-| [`src/app/`](src/app/README.md) | Routes (pages, layouts, route handlers incl. `/api/health`) and Server Actions |
-| [`src/app/admin/`](src/app/admin/README.md) | Committee panel, admin login, admin invites, test accounts, admin actions |
+| [`src/app/`](src/app/README.md) | Routes (pages, layouts, route handlers incl. `/api/health`, `/api/policy/sync`) and Server Actions |
+| [`src/app/admin/`](src/app/admin/README.md) | Committee panel, admin login, admin invites, policy sync status, test accounts, admin actions |
 | [`src/app/trainer/`](src/app/trainer/README.md) | Trainer portal, trainer login, trainer actions |
 | [`src/components/`](src/components/README.md) | Shared UI (PXL mascot, windows, buttons, meters, `AttendanceChart`, `SemesterNav`, `TestModeBanner`, `LookFx`) |
 | [`src/components/portal/`](src/components/portal/README.md) | Screens shared by the admin panel and the trainer portal |
-| [`src/lib/`](src/lib/README.md) | Business logic: auth, access checks, stats, cache, semesters, trend, moderation, CSV, rate limits, test accounts |
+| [`src/lib/`](src/lib/README.md) | Business logic: auth, access checks, policy sync, stats, cache, semesters, trend, moderation, CSV, rate limits, test accounts |
 | [`src/db/`](src/db/README.md) | Drizzle schema (the source of truth for tables) and the database client |
 | [`drizzle/`](drizzle/README.md) | Generated SQL migrations — committed, applied on container startup by `scripts/migrate.mjs` |
 | `scripts/migrate.mjs` | Startup migration runner guarded by a Postgres advisory lock |
@@ -262,7 +264,7 @@ Useful scripts:
 | `npm run dev` | Dev server with hot reload |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Generates Next's route types, then `tsc --noEmit` |
-| `npm test` | Unit tests in `src/lib/*.test.ts` (moderation, trend, criteria, db-errors, semester-slug, test-presets) |
+| `npm test` | Unit tests in `src/lib/*.test.ts` + shared `packages/pxl-policy/src/*.test.ts` |
 | `npm run db:local` | Local Postgres (PGlite) on port 5433, data kept in `.pglite/` |
 | `npm run db:generate` | Create a migration from changes to `src/db/schema.ts` |
 | `npm run db:migrate` | Apply pending migrations to `DATABASE_URL` |
@@ -284,6 +286,10 @@ Values are secrets; never commit them. See [`infra/DEPLOY.md`](../../infra/DEPLO
 | `APP_SECRET` | yes | 32+ random characters; key for every HMAC (see [Architecture](#architecture)). |
 | `ADMIN_PASSWORD` | first setup | Shared password for creating the very first admin account. Ignored once an admin exists. |
 | `NEXT_PUBLIC_APP_URL` | yes in prod | `https://reviews.psutacm.com` — used to build QR and invite links. **Mark as Build Variable in Coolify.** |
+| `PXL_SSO_SECRET` | for central sync | Shared 32+ char HMAC secret matching Arena's `PXL_SSO_SECRET` (enables staff Arena SSO and central `@pxl/policy` sync). |
+| `NEXT_PUBLIC_ARENA_URL` | — | Arena base URL (defaults to `https://arena.psutacm.com`). |
+| `ARENA_POLICY_SNAPSHOT_URL` | — | Override pull URL for central policy snapshots (recommended internal Docker URL: `http://pxl-arena-prod:3000/api/policy/snapshot?app=reviews`). |
+| `POLICY_SYNC_MODE` | — | Set to `local` to bypass central Arena sync and evaluate purely from Reviews' local DB. |
 | `DATABASE_POOL_MAX` | — | Connections per container (default 5 in production, 1 locally; set `10` on VPS). |
 | `APP_ENV` / `PREVIEW_DATABASE_URL` | for previews | When `APP_ENV=preview`, forces `PREVIEW_DATABASE_URL` so previews can never touch live data. |
 | `SKIP_MIGRATIONS` | — | Set to `1` to skip `scripts/migrate.mjs` on container startup. |

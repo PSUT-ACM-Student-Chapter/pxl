@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Window } from "@/components/Window";
 import { fullDateFmt } from "@/components/format";
-import type { FeatureDecision } from "@/lib/policy-engine";
+import type { FeatureDecision } from "@pxl/policy";
 
 /**
  * Retro PXL status screen shown when a feature is disabled, scheduled, or

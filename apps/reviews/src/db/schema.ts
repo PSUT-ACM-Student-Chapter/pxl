@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   index,
   integer,
@@ -12,7 +13,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
+import type { AudienceRule, FeatureMode, OverrideEffect } from "@pxl/policy";
 
 export const levelEnum = pgEnum("level", ["level_0", "level_1", "level_2"]);
 export const difficultyEnum = pgEnum("difficulty", ["too_easy", "just_right", "too_hard"]);
@@ -272,6 +273,14 @@ export const featureActorOverrides = pgTable(
     index("feature_actor_overrides_feature_idx").on(t.featureKey),
   ],
 );
+
+export const policySyncCache = pgTable("policy_sync_cache", {
+  app: text("app").primaryKey(),
+  version: bigint("version", { mode: "number" }).notNull().default(0),
+  etag: text("etag"),
+  token: text("token").notNull(),
+  syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export type Admin = typeof admins.$inferSelect;
 export type Semester = typeof semesters.$inferSelect;

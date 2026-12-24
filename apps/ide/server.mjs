@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import next from "next";
 import { WebSocketServer } from "ws";
+import { createIdeServerPolicyCache } from "./server/policy.mjs";
 import { createRoomHub, isValidRoomId } from "./server/rooms.mjs";
 import { createRoomStore } from "./server/store.mjs";
 
@@ -108,6 +109,8 @@ async function main() {
   await store.init();
   console.log(`[pxl-ide] room store ready (${store.kind})`);
 
+  const policyCache = createIdeServerPolicyCache();
+
   // In standalone production builds, Next.js strips build-time modules (including
   // next/dist/compiled/webpack/webpack-lib) and expects the pre-serialized config
   // from .next/required-server-files.json in __NEXT_PRIVATE_STANDALONE_CONFIG.
@@ -121,7 +124,9 @@ async function main() {
     }
   }
 
-  const hub = createRoomHub(store);
+  const hub = createRoomHub(store, {
+    getCollabPolicy: () => policyCache.getFeature("ide.collab"),
+  });
   const app = next({ dev, dir, hostname, port });
   await app.prepare();
   const handle = app.getRequestHandler();
@@ -136,8 +141,27 @@ async function main() {
       return;
     }
 
+    // Serve cached public IDE policy snapshot (same-origin fallback when Arena is restarting)
+    if (pathname === "/api/policy" && req.method === "GET") {
+      sendJson(res, 200, policyCache.getStatus());
+      return;
+    }
+
     // Create a new collaborative workspace
     if (pathname === "/api/rooms" && req.method === "POST") {
+      const collabGate = policyCache.getFeature("ide.collab");
+      if (!collabGate.visible) {
+        sendJson(res, 503, {
+          error: collabGate.message || "Collaborative rooms are temporarily disabled by admins.",
+        });
+        return;
+      }
+      if (!collabGate.canWrite) {
+        sendJson(res, 403, {
+          error: collabGate.message || "Collaborative rooms are currently read-only — creating new rooms is paused.",
+        });
+        return;
+      }
       if (!checkCreateRateLimit(clientIp(req))) {
         sendJson(res, 429, { error: "Too many workspaces created. Please wait a minute." });
         return;
@@ -155,6 +179,13 @@ async function main() {
     // Fetch public room metadata (never leaks code or secrets)
     const roomMatch = pathname.match(/^\/api\/rooms\/([^/]+)$/);
     if (roomMatch && req.method === "GET") {
+      const collabGate = policyCache.getFeature("ide.collab");
+      if (!collabGate.visible) {
+        sendJson(res, 503, {
+          error: collabGate.message || "Collaborative rooms are temporarily disabled by admins.",
+        });
+        return;
+      }
       const id = safeDecode(roomMatch[1]);
       if (!id || !isValidRoomId(id)) {
         sendJson(res, 404, { error: "Workspace not found." });
@@ -166,7 +197,13 @@ async function main() {
           sendJson(res, 404, { error: "Workspace not found." });
           return;
         }
-        sendJson(res, 200, info);
+        sendJson(
+          res,
+          200,
+          collabGate.readOnly
+            ? { ...info, policyReadOnly: true, policyMessage: collabGate.message }
+            : info,
+        );
       } catch {
         sendJson(res, 500, { error: "Could not load workspace info." });
       }
@@ -185,6 +222,12 @@ async function main() {
     const match = pathname.match(/^\/ws\/rooms\/([^/]+)$/);
     if (!match) {
       return handleUpgrade(req, socket, head);
+    }
+    const collabGate = policyCache.getFeature("ide.collab");
+    if (!collabGate.visible) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
     }
     const roomId = safeDecode(match[1]);
     if (!roomId) {
@@ -211,6 +254,8 @@ async function main() {
 
   server.listen(port, hostname, () => {
     console.log(`[pxl-ide] listening on http://${hostname}:${port}`);
+    // Non-blocking background warm-up so IDE boots cleanly even when Arena is offline.
+    policyCache.warm();
   });
 }
 

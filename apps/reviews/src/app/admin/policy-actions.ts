@@ -6,6 +6,7 @@ import { admins, db, trainers } from "@/db";
 import { asActor, audit } from "@/lib/audit";
 import {
   deleteCustomRole,
+  isCentralPolicyActive,
   removeActorFeatureOverride,
   requireCapability,
   resetFeaturePolicy,
@@ -15,7 +16,8 @@ import {
   upsertRole,
 } from "@/lib/policy";
 import { isReviewsFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
-import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@/lib/policy-engine";
+import { forceSyncPolicyFromArena } from "@/lib/policy-sync";
+import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@pxl/policy";
 import { setUndoToast } from "@/lib/undo-toast";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
@@ -34,6 +36,7 @@ function parseDate(raw: string): Date | null {
 
 export async function saveRoleAction(form: FormData) {
   const { admin } = await requireCapability("policy.manage");
+  if (await isCentralPolicyActive()) return;
   const slug = str(form, "slug").toLowerCase();
   const name = str(form, "name").slice(0, 48);
   const description = str(form, "description").slice(0, 200) || null;
@@ -51,6 +54,7 @@ export async function saveRoleAction(form: FormData) {
 
 export async function deleteRoleAction(form: FormData) {
   const { admin } = await requireCapability("policy.manage");
+  if (await isCentralPolicyActive()) return;
   const slug = str(form, "slug");
   if (!slug) return;
   const res = await deleteCustomRole(slug);
@@ -67,6 +71,7 @@ export async function deleteRoleAction(form: FormData) {
 
 export async function updateAdminRolesAction(form: FormData) {
   const { admin } = await requireCapability("admins.manage");
+  if (await isCentralPolicyActive()) return;
   const targetAdminId = str(form, "adminId");
   if (!targetAdminId) return;
   const nextSlugs = form.getAll("roles").filter((v): v is string => typeof v === "string");
@@ -88,6 +93,7 @@ export async function updateAdminRolesAction(form: FormData) {
 
 export async function saveFeaturePolicyAction(form: FormData) {
   const { admin } = await requireCapability("policy.manage");
+  if (await isCentralPolicyActive()) return;
   const key = str(form, "key");
   const modeRaw = str(form, "mode");
   if (!isReviewsFeatureKey(key) || !isFeatureMode(modeRaw)) return;
@@ -123,6 +129,7 @@ export async function saveFeaturePolicyAction(form: FormData) {
 
 export async function resetFeaturePolicyAction(form: FormData) {
   const { admin } = await requireCapability("policy.manage");
+  if (await isCentralPolicyActive()) return;
   const key = str(form, "key");
   if (!isReviewsFeatureKey(key)) return;
   await resetFeaturePolicy(key);
@@ -133,6 +140,7 @@ export async function resetFeaturePolicyAction(form: FormData) {
 
 export async function setActorOverrideAction(form: FormData) {
   const { admin } = await requireCapability("policy.manage");
+  if (await isCentralPolicyActive()) return;
   const featureKey = str(form, "featureKey");
   const actorTypeRaw = str(form, "actorType");
   const actorId = str(form, "actorId");
@@ -177,6 +185,7 @@ export async function setActorOverrideAction(form: FormData) {
 
 export async function removeActorOverrideAction(form: FormData) {
   const { admin } = await requireCapability("policy.manage");
+  if (await isCentralPolicyActive()) return;
   const actorTypeRaw = str(form, "actorType");
   const actorId = str(form, "actorId");
   const featureKey = str(form, "featureKey");
@@ -184,6 +193,19 @@ export async function removeActorOverrideAction(form: FormData) {
 
   await removeActorFeatureOverride(actorTypeRaw, actorId, featureKey);
   await audit(asActor("admin", admin), "policy.override.remove", { type: actorTypeRaw, id: actorId, label: featureKey });
+  revalidatePath("/admin", "layout");
+  revalidatePath("/trainer", "layout");
+}
+
+export async function syncPolicyNowAction() {
+  const { admin } = await requireCapability("policy.manage");
+  const res = await forceSyncPolicyFromArena();
+  await audit(
+    asActor("admin", admin),
+    "policy.sync.manual",
+    { type: "policy", id: "reviews", label: "Arena Policy Sync" },
+    res.ok ? { ok: true, version: res.version } : { ok: false, error: res.error },
+  );
   revalidatePath("/admin", "layout");
   revalidatePath("/trainer", "layout");
 }

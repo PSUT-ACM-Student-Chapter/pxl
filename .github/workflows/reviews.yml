@@ -11,6 +11,7 @@ on:
     paths:
       - "apps/reviews/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-policy/**"
       - ".dockerignore"
       - ".github/workflows/reviews.yml"
       - ".github/actions/build-and-push/**"
@@ -19,6 +20,7 @@ on:
     paths:
       - "apps/reviews/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-policy/**"
       - ".dockerignore"
       - ".github/workflows/reviews.yml"
       - ".github/actions/build-and-push/**"

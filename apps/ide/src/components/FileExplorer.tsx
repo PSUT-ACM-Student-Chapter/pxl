@@ -49,7 +49,6 @@ export function FileExplorer({
   onSetDefaultTemplate,
   onDeleteTemplate,
   onResetBuiltInDefault,
-  catNook,
 }: {
   files: IdeFile[];
   folders: string[];
@@ -88,7 +87,6 @@ export function FileExplorer({
   onSetDefaultTemplate: (id: string) => void;
   onDeleteTemplate: (id: string) => void;
   onResetBuiltInDefault: (lang: Language) => void;
-  catNook?: React.ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [addingFolder, setAddingFolder] = useState(false);
@@ -658,7 +656,6 @@ export function FileExplorer({
           </div>
         </div>
       )}
-      {catNook}
     </aside>
   );
 }

@@ -16,6 +16,7 @@
 | `admins` | Committee accounts (same login fields as trainers, plus `test_expires_at` / `test_group_id` for ephemeral test admins) |
 | `audit_log` | Activity log: when, who (snapshot of the name), action, target, the trainer concerned, details |
 | `rate_limits` | Hashed per-network counters that expire after their window |
+| `policy_sync_cache` | Last verified HMAC-signed `@pxl/policy` snapshot synced from Arena (`0017_policy_sync_cache.sql`), used as Tier 2 offline fallback across container restarts |
 | `test_reactions` | Intercepted side effects from ephemeral sandboxed test admin accounts |
 
 Deleting a trainer deletes their lectures, and deleting a lecture deletes its reviews (`ON DELETE CASCADE`);

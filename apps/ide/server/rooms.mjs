@@ -198,7 +198,18 @@ function pruneOfflineMembers(room) {
   }
 }
 
-export function createRoomHub(store) {
+const DEFAULT_COLLAB_GATE = {
+  access: "full",
+  mode: "enabled",
+  visible: true,
+  canWrite: true,
+  readOnly: false,
+  message: null,
+};
+
+export function createRoomHub(store, opts = {}) {
+  const getCollabPolicy = typeof opts.getCollabPolicy === "function" ? opts.getCollabPolicy : () => DEFAULT_COLLAB_GATE;
+  const collabGate = () => getCollabPolicy() || DEFAULT_COLLAB_GATE;
   /** @type {Map<string, any>} */
   const rooms = new Map();
   /** @type {Map<string, Promise<any>>} */
@@ -208,8 +219,31 @@ export function createRoomHub(store) {
   /** @type {Map<string, { count: number; resetAt: number }>} */
   const pwAttempts = new Map();
 
-  // Periodic WebSocket ping/pong liveness sweep to clean up half-open connections.
+  // Periodic WebSocket ping/pong liveness & live policy sweep.
   const heartbeat = setInterval(() => {
+    const gate = collabGate();
+    if (!gate.visible) {
+      const pausedMsg = encodeControl({
+        type: "error",
+        code: "policy_disabled",
+        message: gate.message || "Live rooms are temporarily paused.",
+      });
+      for (const room of rooms.values()) {
+        for (const c of Array.from(room.clients)) {
+          sendRaw(c.ws, pausedMsg);
+          try {
+            c.ws.close(4403, "policy_disabled");
+          } catch {}
+        }
+        for (const p of Array.from(room.pending.values())) {
+          sendRaw(p.ws, pausedMsg);
+          try {
+            p.ws.close(4403, "policy_disabled");
+          } catch {}
+        }
+      }
+      return;
+    }
     for (const room of rooms.values()) {
       for (const c of Array.from(room.clients)) {
         if (!c.alive) {
@@ -593,6 +627,16 @@ export function createRoomHub(store) {
         // 1. Join handshake (allowed before admission)
         if (payload.type === "join") {
           if (client.admitted || client.joining || client.closed) return;
+          const joinGate = collabGate();
+          if (!joinGate.visible) {
+            sendControl(ws, {
+              type: "error",
+              code: "policy_disabled",
+              message: joinGate.message || "Live rooms are temporarily paused.",
+            });
+            ws.close(4403, "policy_disabled");
+            return;
+          }
           client.joining = true;
           try {
             const room = await getOrLoadRoom(roomId);
@@ -627,10 +671,23 @@ export function createRoomHub(store) {
             client.arena = arena ?? room.meta.members[tokenHash]?.arena ?? null;
             client.color = pickColor(tokenHash);
 
+            const liveGate = collabGate();
+            if (!liveGate.visible) {
+              sendControl(ws, {
+                type: "error",
+                code: "policy_disabled",
+                message: liveGate.message || "Live rooms are temporarily paused.",
+              });
+              ws.close(4403, "policy_disabled");
+              return;
+            }
+
             if (isOwnerToken) {
               client.role = "owner";
-              room.meta.members[tokenHash] = { name, role: "owner", ...(client.arena ? { arena: client.arena } : {}) };
-              void persistMeta(room);
+              if (liveGate.canWrite) {
+                room.meta.members[tokenHash] = { name, role: "owner", ...(client.arena ? { arena: client.arena } : {}) };
+                void persistMeta(room);
+              }
               admitClient(room, client);
               return;
             }
@@ -638,7 +695,7 @@ export function createRoomHub(store) {
             const existing = room.meta.members[tokenHash];
             if (existing) {
               client.role = existing.role;
-              if (existing.name !== name || (arena && JSON.stringify(existing.arena ?? null) !== JSON.stringify(arena))) {
+              if (liveGate.canWrite && (existing.name !== name || (arena && JSON.stringify(existing.arena ?? null) !== JSON.stringify(arena)))) {
                 room.meta.members[tokenHash] = { ...existing, name, ...(client.arena ? { arena: client.arena } : {}) };
                 void persistMeta(room);
               }
@@ -667,6 +724,14 @@ export function createRoomHub(store) {
 
             // Approval mode: place in waiting room
             if (room.meta.join_mode === "approval") {
+              if (!collabGate().canWrite) {
+                sendControl(ws, {
+                  type: "error",
+                  code: "policy_read_only",
+                  message: collabGate().message || "Live rooms are currently read-only.",
+                });
+                return;
+              }
               if (room.pending.size >= MAX_PENDING_PER_ROOM && !room.pending.has(tokenHash)) {
                 sendControl(ws, { type: "error", code: "queue_full", message: "Too many pending join requests." });
                 return;
@@ -683,10 +748,13 @@ export function createRoomHub(store) {
               return;
             }
 
-            // Open mode: admit immediately with default role
-            client.role = room.meta.default_role;
-            room.meta.members[tokenHash] = { name, role: client.role, ...(client.arena ? { arena: client.arena } : {}) };
-            void persistMeta(room);
+            // Open mode: admit immediately with default role (in-memory viewer without persisting during read-only)
+            const openGate = collabGate();
+            client.role = openGate.canWrite ? room.meta.default_role : "viewer";
+            if (openGate.canWrite) {
+              room.meta.members[tokenHash] = { name, role: client.role, ...(client.arena ? { arena: client.arena } : {}) };
+              void persistMeta(room);
+            }
             admitClient(room, client);
           } finally {
             client.joining = false;
@@ -696,6 +764,24 @@ export function createRoomHub(store) {
 
         // All other control messages require admission
         if (!client.admitted || !client.room || client.room.deleted) return;
+        const ctrlGate = collabGate();
+        if (!ctrlGate.visible) {
+          sendControl(ws, {
+            type: "error",
+            code: "policy_disabled",
+            message: ctrlGate.message || "Live rooms are temporarily paused.",
+          });
+          ws.close(4403, "policy_disabled");
+          return;
+        }
+        if (!ctrlGate.canWrite) {
+          sendControl(ws, {
+            type: "error",
+            code: "policy_read_only",
+            message: ctrlGate.message || "Live rooms are currently read-only.",
+          });
+          return;
+        }
         const room = client.room;
         const isOwner = client.role === "owner";
         const isStaff = isOwner || client.role === "admin";
@@ -875,6 +961,16 @@ export function createRoomHub(store) {
       const room = client.room;
 
       if (msgType === MSG_SYNC) {
+        const syncGate = collabGate();
+        if (!syncGate.visible) {
+          sendControl(ws, {
+            type: "error",
+            code: "policy_disabled",
+            message: syncGate.message || "Live rooms are temporarily paused.",
+          });
+          ws.close(4403, "policy_disabled");
+          return;
+        }
         const peek = decoding.clone(decoder);
         let syncType;
         try {
@@ -883,8 +979,8 @@ export function createRoomHub(store) {
           return;
         }
 
-        // Viewers may only request state (SyncStep1 = 0), never push updates
-        if (client.role === "viewer" && syncType !== syncProtocol.messageYjsSyncStep1) {
+        // Viewers (and everyone during policy read-only mode) may only request state (SyncStep1 = 0), never push updates
+        if ((client.role === "viewer" || !syncGate.canWrite) && syncType !== syncProtocol.messageYjsSyncStep1) {
           return;
         }
 

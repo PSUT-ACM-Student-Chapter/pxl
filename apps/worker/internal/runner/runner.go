@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/checker"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/client"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/peercas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
 )
 
@@ -157,31 +159,85 @@ func (c *parsedGroupCache) moveToFrontLocked(e *groupCacheEntry) {
 
 // Runner executes claimed jobs (`submission`, `ide_run`, `shadow_testcase`) using
 // local CAS, parsed-group cache, parallel compile+download, sandbox, custom/standard
-// checkers, kill-rate ordering, and background progress heartbeats.
+// checkers, kill-rate ordering, background progress heartbeats, and disk result spooling.
 type Runner struct {
 	cli           *client.MultiArenaClient
 	casStore      *cas.Store
 	engine        *sandbox.Engine
 	killTracker   *checker.KillRateTracker
 	groupCache    *parsedGroupCache
+	spool         *ResultSpool
+	peerPool      *peercas.Pool
 	cpuScaleMilli int
 	slots         int
 }
 
+// SetPeerPool attaches an optional LAN P2P CAS peer pool tried before Arena/cas-proxy (#591).
+func (r *Runner) SetPeerPool(pool *peercas.Pool) {
+	if r != nil {
+		r.peerPool = pool
+	}
+}
+
 func New(cli *client.MultiArenaClient, store *cas.Store, eng *sandbox.Engine, cpuScaleMilli, slots int) *Runner {
+	var spool *ResultSpool
+	if store != nil && store.RootDir() != "" {
+		if sp, err := OpenResultSpool(filepath.Join(store.RootDir(), "pending-results")); err == nil {
+			spool = sp
+		} else {
+			log.Printf("[runner] warning: failed to open pending-results spool: %v", err)
+		}
+	}
 	return &Runner{
 		cli:           cli,
 		casStore:      store,
 		engine:        eng,
 		killTracker:   checker.NewKillRateTracker(),
 		groupCache:    newParsedGroupCache(maxCachedGroupNodes),
+		spool:         spool,
 		cpuScaleMilli: cpuScaleMilli,
 		slots:         slots,
 	}
 }
 
+// FlushSpool retries any previously spooled completed judge results persisted on local disk,
+// deleting each entry once Arena confirms (200 OK) or fences it as stale (409 Conflict).
+func (r *Runner) FlushSpool(ctx context.Context) int {
+	if r == nil || r.spool == nil || r.cli == nil {
+		return 0
+	}
+	pending := r.spool.ListPending()
+	if len(pending) == 0 {
+		return 0
+	}
+	flushed := 0
+	for _, req := range pending {
+		if ctx.Err() != nil {
+			break
+		}
+		postCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		status, err := r.cli.PostResult(postCtx, req)
+		cancel()
+		if err == nil {
+			r.spool.Delete(req.JobID, req.AttemptEpoch)
+			flushed++
+			log.Printf("[spool] flushed spooled result job=%s verdict=%s status=%s", req.JobID, req.Verdict, status)
+			continue
+		}
+		if errors.Is(err, client.ErrStaleEpoch) || errors.Is(err, client.ErrPermanentReject) {
+			r.spool.Delete(req.JobID, req.AttemptEpoch)
+			flushed++
+			log.Printf("[spool] discarded non-retryable spooled result job=%s epoch=%d: %v", req.JobID, req.AttemptEpoch, err)
+			continue
+		}
+		// Arena still unreachable; stop early this pass and retry on next background tick.
+		break
+	}
+	return flushed
+}
+
 // Execute runs a single claimed job with automatic progress-coupled heartbeats,
-// hard-deadline capping, 409 lease cancellation, and transient PostResult retries.
+// hard-deadline capping, 409 lease cancellation, local disk spooling, and jittered PostResult retries.
 func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
 	var jobCtx context.Context
 	var cancel context.CancelFunc
@@ -249,24 +305,41 @@ func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
 		resReq.InternalError = resReq.InternalError[:480]
 	}
 
-	// Retry PostResult up to 3 times on transient network/5xx errors (never retry 409 stale epoch).
+	// Mark in-flight BEFORE saving so background FlushSpool never races Execute's active upload loop.
+	if r.spool != nil {
+		r.spool.MarkInFlight(resReq.JobID, resReq.AttemptEpoch)
+		defer r.spool.UnmarkInFlight(resReq.JobID, resReq.AttemptEpoch)
+		if err := r.spool.Save(resReq); err != nil {
+			log.Printf("[job %s] warning: failed to spool result locally: %v", job.JobID, err)
+		}
+	}
+
+	// Retry PostResult up to 3 times with jitter on transient network/5xx errors (never retry 409 or permanent 4xx).
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		postCtx, postCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		status, err := r.cli.PostResult(postCtx, resReq)
 		postCancel()
 		if err == nil {
+			if r.spool != nil {
+				r.spool.Delete(resReq.JobID, resReq.AttemptEpoch)
+			}
 			log.Printf("[job %s] kind=%s verdict=%s status=%s", job.JobID, job.Kind, resReq.Verdict, status)
 			return
 		}
-		if errors.Is(err, client.ErrStaleEpoch) {
-			log.Printf("[job %s] result discarded (stale epoch %d)", job.JobID, job.AttemptEpoch)
+		if errors.Is(err, client.ErrStaleEpoch) || errors.Is(err, client.ErrPermanentReject) {
+			if r.spool != nil {
+				r.spool.Delete(resReq.JobID, resReq.AttemptEpoch)
+			}
+			log.Printf("[job %s] result discarded (%v)", job.JobID, err)
 			return
 		}
 		lastErr = err
-		time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+		if attempt < 2 {
+			time.Sleep(JitterDuration(time.Duration(attempt+1)*500*time.Millisecond, 0.30))
+		}
 	}
-	log.Printf("[job %s] failed posting result after retries: %v", job.JobID, lastErr)
+	log.Printf("[job %s] failed posting result after retries (kept in local disk spool for retry): %v", job.JobID, lastErr)
 }
 
 func isCustomCheckerSpec(spec CheckerSpec) bool {
@@ -378,9 +451,12 @@ func (r *Runner) startCasSyncAsync(
 			}
 		}
 
-		// Cold fast-path: if any group node (or custom checker file) is missing and we have a manifest hash,
-		// attempt a single-RTT streaming manifest-pack pull (which delivers manifest -> checker -> sample -> secret).
+		// Cold fast-path: try LAN P2P peers first (#591), then attempt a single-RTT streaming manifest-pack pull
+		// from Arena/cas-proxy (which delivers manifest -> checker -> sample -> secret in one round-trip).
 		metaMissing := r.casStore.Missing(append(append([]string(nil), groupHashes...), checkerHashes...))
+		if len(metaMissing) > 0 && r.peerPool != nil {
+			_, metaMissing = r.peerPool.FetchMissing(dlCtx, r.casStore, metaMissing)
+		}
 		if len(metaMissing) > 0 && cas.ValidHash(manifestHash) && r.cli != nil {
 			// Best-effort 1-RTT cold packfile fetch; if unavailable (e.g. 403/404 on legacy Arena), fall through to fetchMissing.
 			_, _, _, _ = r.cli.StreamManifestPack(dlCtx, contestID, manifestHash, "", r.casStore.UnpackBatchReader)
@@ -1058,6 +1134,12 @@ func (r *Runner) runShadowTestcaseJob(
 		source = strField(job.Payload, "sourceCode")
 	}
 
+	if !cas.ValidHash(inHash) || !cas.ValidHash(ansHash) {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "invalid preview testcase sha256 hash"
+		return baseReq
+	}
+
 	var customSpec *CheckerSpec
 	if job.ManifestJSON != nil {
 		if manifest, mErr := r.loadManifest(job); mErr == nil && isCustomCheckerSpec(manifest.Checker) {
@@ -1180,6 +1262,15 @@ func (r *Runner) fetchMissing(ctx context.Context, contestID string, hashes []st
 	missing := r.casStore.Missing(hashes)
 	if len(missing) == 0 {
 		return nil
+	}
+	if r.peerPool != nil {
+		fetched, rem := r.peerPool.FetchMissing(ctx, r.casStore, missing)
+		if fetched > 0 {
+			missing = rem
+		}
+		if len(missing) == 0 {
+			return nil
+		}
 	}
 	if r.cli == nil {
 		return fmt.Errorf("missing %d CAS blob(s) with no Arena client configured", len(missing))

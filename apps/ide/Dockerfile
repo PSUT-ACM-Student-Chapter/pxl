@@ -3,6 +3,8 @@
 FROM node:24-bookworm-slim AS deps
 WORKDIR /repo/apps/ide
 COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
+COPY packages/pxl-policy/package.json /repo/packages/pxl-policy/package.json
+COPY packages/pxl-ide-protocol/package.json /repo/packages/pxl-ide-protocol/package.json
 COPY apps/ide/package.json apps/ide/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
@@ -10,6 +12,8 @@ FROM node:24-bookworm-slim AS builder
 WORKDIR /repo/apps/ide
 COPY --from=deps /repo/apps/ide/node_modules ./node_modules
 COPY packages/pxl-ui /repo/packages/pxl-ui
+COPY packages/pxl-policy /repo/packages/pxl-policy
+COPY packages/pxl-ide-protocol /repo/packages/pxl-ide-protocol
 COPY apps/ide ./
 ARG NEXT_PUBLIC_RUN_URL=https://arena.psutacm.com/api/ide/public-run
 ARG NEXT_PUBLIC_CF_BEACON_TOKEN=

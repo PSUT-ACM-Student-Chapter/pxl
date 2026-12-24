@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evaluatePolicy, normalizeAudienceRule, type FeatureDefinition, type PolicySnapshot } from "./policy-engine";
+import {
+  evaluatePolicy,
+  isFeatureMode,
+  isPxlApp,
+  normalizeAudienceRule,
+  type FeatureDefinition,
+  type PolicySnapshot,
+} from "./engine";
 
-type Cap = "forms.manage" | "admin.log" | "policy.manage";
-type Feat = "duels" | "tournaments" | "shop" | "coaching";
+type Cap = "forms.manage" | "admin.log" | "policy.manage" | "moderation.manage";
+type Feat = "duels" | "tournaments" | "shop" | "coaching" | "reviews.submissions";
 
 const DEFS: readonly FeatureDefinition<Feat>[] = [
   { key: "duels", label: "Duels", group: "compete", description: "1v1 duels", defaultMode: "enabled", supportsReadOnly: true },
   { key: "tournaments", label: "Tournaments", group: "compete", description: "Brackets", defaultMode: "enabled", supportsReadOnly: true },
   { key: "shop", label: "Shop", group: "practice", description: "GP shop", defaultMode: "enabled", defaultAudience: { requiresHandle: true } },
   { key: "coaching", label: "Coaching", group: "coach", description: "1:1 coaching", defaultMode: "enabled", defaultAudience: { requiresAuth: true } },
+  { key: "reviews.submissions", label: "Review Submissions", group: "public", description: "Anonymous lecture reviews", defaultMode: "enabled" },
 ];
 
 const SNAPSHOT: PolicySnapshot = {
@@ -17,6 +25,7 @@ const SNAPSHOT: PolicySnapshot = {
     { slug: "admin", name: "Admin", description: "Super admin", color: "bg-console text-paper", isSystem: true, isSuper: true, capabilities: ["*"], priority: 100 },
     { slug: "committee", name: "Committee", description: "Events", color: "bg-grape text-white", isSystem: true, isSuper: false, capabilities: ["forms.manage"], priority: 50 },
     { slug: "developer", name: "Developer", description: "Devs", color: "bg-crt text-phosphor", isSystem: true, isSuper: false, capabilities: ["admin.log"], priority: 40 },
+    { slug: "moderator", name: "Moderator", description: "Comments", color: "bg-signal text-white", isSystem: true, isSuper: false, capabilities: ["moderation.manage"], priority: 60 },
   ],
   features: {
     tournaments: {
@@ -37,6 +46,15 @@ const SNAPSHOT: PolicySnapshot = {
       message: "Paused for exams",
       navVisible: true,
     },
+    "reviews.submissions": {
+      key: "reviews.submissions",
+      mode: "disabled",
+      audience: {},
+      startsAt: null,
+      endsAt: null,
+      message: "Reviews are paused between semesters.",
+      navVisible: true,
+    },
   },
 };
 
@@ -49,6 +67,8 @@ test("capabilities: super role, explicit role, extra contextual capability, and 
   assert.equal(comm.can("forms.manage"), true);
   assert.equal(comm.explainCapability("forms.manage").reason, "role:committee");
   assert.equal(comm.can("admin.log"), false);
+  assert.equal(comm.canAny(["admin.log", "forms.manage"]), true);
+  assert.equal(comm.canAny(["admin.log", "policy.manage"]), false);
 
   const head = evaluatePolicy<Cap, Feat>(SNAPSHOT, DEFS, {
     signedIn: true,
@@ -79,6 +99,8 @@ test("features: targeted, read_only, disabled, default audience, and overrides",
   assert.equal(student.feature("shop").access, "hidden");
   assert.equal(student.feature("shop").reason, "audience:requires_handle");
   assert.equal(student.feature("coaching").access, "full");
+  assert.equal(student.feature("reviews.submissions").access, "hidden");
+  assert.equal(student.feature("reviews.submissions").message, "Reviews are paused between semesters.");
 
   const dev = evaluatePolicy<Cap, Feat>(SNAPSHOT, DEFS, { signedIn: true, hasHandle: true, roles: ["developer"] });
   assert.equal(dev.feature("tournaments").access, "full");
@@ -137,7 +159,7 @@ test("features: schedule windows and fail-closed empty targeted audience", () =>
   assert.equal(after.feature("duels").reason, "schedule:after_end");
 });
 
-test("normalizeAudienceRule sanitizes malformed input", () => {
+test("normalizeAudienceRule, isFeatureMode, and isPxlApp sanitize malformed input", () => {
   assert.deepEqual(normalizeAudienceRule(null), {});
   assert.deepEqual(
     normalizeAudienceRule({
@@ -154,4 +176,39 @@ test("normalizeAudienceRule sanitizes malformed input", () => {
       batches: [2024, 2025],
     },
   );
+  assert.equal(isFeatureMode("read_only"), true);
+  assert.equal(isFeatureMode("bogus"), false);
+  assert.equal(isPxlApp("arena"), true);
+  assert.equal(isPxlApp("reviews"), true);
+  assert.equal(isPxlApp("ide"), true);
+  assert.equal(isPxlApp("unknown"), false);
+});
+
+test("evaluatePolicy guards prototype-chain keys and matches memberKinds and batches", () => {
+  const snap: PolicySnapshot = {
+    roles: SNAPSHOT.roles,
+    features: {
+      tournaments: {
+        key: "tournaments",
+        mode: "targeted",
+        audience: { memberKinds: ["alumni"], batches: [2024] },
+        startsAt: null,
+        endsAt: null,
+        message: null,
+        navVisible: true,
+      },
+    },
+  };
+  const alumni = evaluatePolicy<Cap, Feat>(snap, DEFS, { signedIn: true, kind: "alumni", batch: 2022, roles: [] });
+  assert.equal(alumni.feature("tournaments").access, "full");
+  assert.equal(alumni.feature("tournaments").reason, "audience:kind:alumni");
+
+  const batch24 = evaluatePolicy<Cap, Feat>(snap, DEFS, { signedIn: true, kind: "student", batch: 2024, roles: [] });
+  assert.equal(batch24.feature("tournaments").access, "full");
+  assert.equal(batch24.feature("tournaments").reason, "audience:batch:2024");
+
+  // Prototype-chain keys like "toString" / "constructor" must not collide with Object.prototype
+  const protoEval = evaluatePolicy<string, string>({ roles: [], features: {} }, [], { signedIn: true, roles: [], featureOverrides: {} });
+  assert.equal(protoEval.feature("toString").access, "full");
+  assert.equal(protoEval.feature("constructor").reason, "mode:enabled");
 });

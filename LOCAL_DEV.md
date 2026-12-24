@@ -191,7 +191,7 @@ npm install
 npm run dev                  # http://localhost:3000 (Python runs in-browser via Pyodide)
 ```
 
-To test **C++ / Java** against a local Arena instead of production `arena.psutacm.com`:
+To test **C++ / Java** (and central IDE policy sync) against a local Arena instead of production `arena.psutacm.com`:
 
 ```bash
 # Terminal 1 (apps/arena)
@@ -200,6 +200,15 @@ IDE_LOCAL_RUNNER=1 npm run dev -- -p 3100
 # Terminal 2 (apps/ide)
 NEXT_PUBLIC_RUN_URL=http://localhost:3100/api/ide/public-run npm run dev
 ```
+
+### Testing Cross-App Policy Sync Locally (Arena → Reviews & IDE)
+
+By default, Reviews works completely standalone without Arena (`PXL_SSO_SECRET` unset or `POLICY_SYNC_MODE=local`), and IDE falls back to open defaults if Arena is unreachable. To test live policy sync end to end across local servers:
+
+1. Generate one shared secret (`openssl rand -base64 32`) and set **`PXL_SSO_SECRET=<shared-secret>`** in `apps/arena/.env.local`, `apps/reviews/.env.local`, and (optionally) `apps/ide`'s shell env.
+2. Start **Arena** on `:3100` with `REVIEWS_POLICY_SYNC_URL=http://localhost:3101/api/policy/sync` so policy saves in `/admin?section=policy` push immediately to Reviews.
+3. Start **Reviews** on `:3101` with `ARENA_POLICY_SNAPSHOT_URL=http://localhost:3100/api/policy/snapshot?app=reviews` (and `NEXT_PUBLIC_ARENA_URL=http://localhost:3100`). Check `/admin/policy` in Reviews to inspect sync health and trigger a manual **Sync now**.
+4. Start **IDE** on `:3000` with `NEXT_PUBLIC_RUN_URL=http://localhost:3100/api/ide/public-run` (its server automatically resolves `http://localhost:3100/api/policy/snapshot?app=ide`, or override with `IDE_POLICY_SNAPSHOT_URL`). Toggle any `ide.*` feature in Arena `/admin?section=policy` → **IDE** tab to see live gating in ~30 seconds.
 
 ---
 

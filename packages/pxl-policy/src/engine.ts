@@ -1,7 +1,11 @@
-// Pure, zero-dependency Policy Engine core shared by PXL Arena and PXL Reviews.
+// Pure, zero-dependency Policy Engine core shared across PSUT ACM PXL apps
+// (Arena, Reviews, IDE, and future apps).
 // Evaluates capabilities (RBAC + contextual grants + bootstrap super-admin) and
 // feature/experience policies (modes, audience rules, schedule windows, user overrides)
 // with full explainability for the Admin Policy Inspector.
+
+export const PXL_APPS = ["arena", "reviews", "ide"] as const;
+export type PxlApp = (typeof PXL_APPS)[number];
 
 export const FEATURE_MODES = ["enabled", "targeted", "read_only", "disabled"] as const;
 export type FeatureMode = (typeof FEATURE_MODES)[number];
@@ -48,6 +52,7 @@ export type FeatureDefinition<Feat extends string = string> = {
   defaultAudience?: AudienceRule;
   supportsReadOnly?: boolean;
   navVisible?: boolean;
+  app?: PxlApp;
 };
 
 export type CapabilityDefinition<Cap extends string = string> = {
@@ -55,11 +60,22 @@ export type CapabilityDefinition<Cap extends string = string> = {
   label: string;
   group: string;
   description: string;
+  app?: PxlApp;
+};
+
+export type PolicyPrincipalRecord = {
+  email: string;
+  name?: string | null;
+  roles: string[];
+  isSuper?: boolean;
+  featureOverrides?: Record<string, OverrideEffect>;
 };
 
 export type PolicySnapshot = {
   roles: RoleRecord[];
   features: Record<string, FeaturePolicyRecord>;
+  /** Optional app-scoped staff principal assignments (never anonymous users). */
+  principals?: PolicyPrincipalRecord[];
 };
 
 export type PolicyActor = {
@@ -139,6 +155,71 @@ export function normalizeAudienceRule(raw: unknown): AudienceRule {
 
 export function isFeatureMode(value: unknown): value is FeatureMode {
   return typeof value === "string" && (FEATURE_MODES as readonly string[]).includes(value);
+}
+
+export function isPxlApp(value: unknown): value is PxlApp {
+  return typeof value === "string" && (PXL_APPS as readonly string[]).includes(value);
+}
+
+function isAllowedInternalHttpHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1") return true;
+  if (h.startsWith("169.254.")) return false;
+  // Single-label internal Docker Compose / Coolify service hostnames (e.g. "pxl-arena", "pxl-reviews").
+  return /^[a-z0-9][a-z0-9-]{0,62}$/.test(h);
+}
+
+/**
+ * Shared SSRF-safe policy sync URL resolver for both push and pull endpoints.
+ * Enforces exact pathname, required query parameters, no embedded credentials,
+ * HTTPS for public hosts, and loopback or single-label Docker service hosts for HTTP.
+ */
+export function resolvePolicySyncUrl(opts: {
+  explicitUrl?: string | null;
+  baseUrl?: string | null;
+  expectedPath: string;
+  requiredQuery?: Readonly<Record<string, string>>;
+  nodeEnv?: string;
+}): string | null {
+  const applyQuery = (parsed: URL) => {
+    if (opts.requiredQuery) {
+      for (const [k, v] of Object.entries(opts.requiredQuery)) {
+        parsed.searchParams.set(k, v);
+      }
+    }
+    return parsed.toString();
+  };
+
+  const explicit = opts.explicitUrl?.trim();
+  if (explicit) {
+    try {
+      const parsed = new URL(explicit);
+      if (parsed.username || parsed.password) return null;
+      if (parsed.pathname !== opts.expectedPath) return null;
+      if (parsed.protocol === "https:") return applyQuery(parsed);
+      if (parsed.protocol === "http:" && isAllowedInternalHttpHost(parsed.hostname)) {
+        return applyQuery(parsed);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  const base = opts.baseUrl?.trim();
+  if (!base) return null;
+  try {
+    const parsed = new URL(base);
+    if (parsed.username || parsed.password) return null;
+    const target = new URL(opts.expectedPath, parsed.origin);
+    if (parsed.protocol === "https:") return applyQuery(target);
+    if (opts.nodeEnv !== "production" && parsed.protocol === "http:" && isAllowedInternalHttpHost(parsed.hostname)) {
+      return applyQuery(target);
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -237,7 +318,7 @@ export function evaluatePolicy<Cap extends string, Feat extends string>(
     if (cachedDecision) return cachedDecision;
 
     const def = defByKey.get(key);
-    const row = snapshot.features[key];
+    const row = Object.hasOwn(snapshot.features, key) ? snapshot.features[key] : undefined;
     const mode: FeatureMode = row?.mode ?? def?.defaultMode ?? "enabled";
     const audience: AudienceRule = row ? normalizeAudienceRule(row.audience) : normalizeAudienceRule(def?.defaultAudience ?? {});
     const startsAt = row?.startsAt ?? null;
@@ -265,7 +346,8 @@ export function evaluatePolicy<Cap extends string, Feat extends string>(
     };
 
     // 1. Per-actor explicit override always takes precedence.
-    const override = actor.featureOverrides?.[key];
+    const override =
+      actor.featureOverrides && Object.hasOwn(actor.featureOverrides, key) ? actor.featureOverrides[key] : undefined;
     if (override === "deny") return build("hidden", "user_override:deny");
     if (override === "allow") {
       return mode === "read_only" ? build("read_only", "user_override:allow_read_only") : build("full", "user_override:allow");

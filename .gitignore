@@ -9,3 +9,7 @@ SPEC-*.md
 PLAN.md
 PLAN-*.md
 .env.lan
+.lab-manifest.json
+tools/icpc-lab/.lab-data/
+tools/icpc-lab/icpc-lab
+tools/icpc-lab/icpc-lab.exe

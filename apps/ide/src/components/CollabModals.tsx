@@ -49,6 +49,10 @@ export function ShareModal({
   arenaName,
   busy,
   error,
+  collabAccess = "full",
+  collabMessage = null,
+  shareLinksAccess = "full",
+  shareLinksMessage = null,
   onClose,
   onCopySnapshot,
   onCreateRoom,
@@ -60,11 +64,17 @@ export function ShareModal({
   arenaName: string | null;
   busy: boolean;
   error: string | null;
+  collabAccess?: "full" | "read_only" | "hidden";
+  collabMessage?: string | null;
+  shareLinksAccess?: "full" | "hidden";
+  shareLinksMessage?: string | null;
   onClose: () => void;
   onCopySnapshot: () => Promise<void>;
   onCreateRoom: (opts: CreateRoomOptions) => void;
 }) {
-  const [tab, setTab] = useState<"live" | "snapshot">("live");
+  const collabCanCreate = collabAccess === "full";
+  const shareLinksAllowed = shareLinksAccess === "full";
+  const [tab, setTab] = useState<"live" | "snapshot">(!collabCanCreate && shareLinksAllowed ? "snapshot" : "live");
   const [seedCurrentTabs, setSeedCurrentTabs] = useState(true);
   const [title, setTitle] = useState("Shared Workspace");
   const [ownerName, setOwnerName] = useState(arenaName || defaultName || "");
@@ -76,7 +86,7 @@ export function ShareModal({
 
   const submitLive = (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !collabCanCreate) return;
     onCreateRoom({
       seedCurrentTabs,
       title: title.trim() || "Shared Workspace",
@@ -88,6 +98,7 @@ export function ShareModal({
   };
 
   const handleCopySnapshot = async () => {
+    if (!shareLinksAllowed) return;
     await onCopySnapshot();
     setCopiedSnapshot(true);
     setTimeout(() => setCopiedSnapshot(false), 2000);
@@ -107,57 +118,133 @@ export function ShareModal({
         </div>
 
         {/* Mode switch */}
-        <div role="tablist" aria-label="Share type" className="mt-3 grid grid-cols-2 gap-2 font-mono text-xs">
+        <div
+          role="tablist"
+          aria-label="Share type"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+              e.preventDefault();
+              setTab((cur) => (cur === "live" ? "snapshot" : "live"));
+            }
+          }}
+          className="mt-3 grid grid-cols-2 gap-2 font-mono text-xs"
+        >
           <button
+            id="share-tab-live"
             type="button"
             role="tab"
             aria-selected={tab === "live"}
+            aria-controls="share-panel-live"
             onClick={() => setTab("live")}
-            className={`border-2 px-3 py-2 text-left transition-colors ${tab === "live" ? "border-acm bg-acm/15 font-semibold" : "border-line/40 bg-surface hover:border-line"}`}
+            className={`border-2 px-3 py-2 text-left transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${tab === "live" ? "border-acm bg-acm/15 font-semibold text-title" : "border-line/40 bg-surface hover:border-line"} ${!collabCanCreate ? "opacity-75" : ""}`}
           >
             <div className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-phosphor" />
+              <span aria-hidden="true" className={`h-2 w-2 rounded-full ${collabCanCreate ? "bg-phosphor" : "bg-amber"}`} />
               <span>Live room</span>
             </div>
-            <div className="mt-0.5 text-[11px] font-normal text-ink/65">Code together in real time</div>
+            <div className="mt-0.5 text-[11px] font-normal text-ink/70">
+              {collabAccess === "read_only" ? "Read-only right now" : collabAccess === "hidden" ? "Currently paused" : "Code together in real time"}
+            </div>
           </button>
           <button
+            id="share-tab-snapshot"
             type="button"
             role="tab"
             aria-selected={tab === "snapshot"}
+            aria-controls="share-panel-snapshot"
             onClick={() => setTab("snapshot")}
-            className={`border-2 px-3 py-2 text-left transition-colors ${tab === "snapshot" ? "border-acm bg-acm/15 font-semibold" : "border-line/40 bg-surface hover:border-line"}`}
+            className={`border-2 px-3 py-2 text-left transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${tab === "snapshot" ? "border-acm bg-acm/15 font-semibold text-title" : "border-line/40 bg-surface hover:border-line"} ${!shareLinksAllowed ? "opacity-75" : ""}`}
           >
             <div>Snapshot link</div>
-            <div className="mt-0.5 text-[11px] font-normal text-ink/65">Static copy of this file</div>
+            <div className="mt-0.5 text-[11px] font-normal text-ink/70">
+              {shareLinksAllowed ? "Static copy of this file" : "Currently paused"}
+            </div>
           </button>
         </div>
 
         {tab === "snapshot" ? (
-          <div className="mt-4 space-y-3.5 text-sm">
-            <div className="border-2 border-line/40 bg-surface p-3 font-mono text-xs">
-              <div className="font-semibold text-ink">
-                {fileName || "untitled"} <span className="font-normal text-acm">({fileLangLabel})</span>
+          <div id="share-panel-snapshot" role="tabpanel" aria-labelledby="share-tab-snapshot" className="mt-4 space-y-3.5 text-sm">
+            {!shareLinksAllowed ? (
+              <div className="border-2 border-amber bg-amber/15 p-3 font-mono text-xs text-title">
+                <p className="font-semibold">Snapshot links are currently paused</p>
+                <p className="mt-1 text-ink">
+                  {shareLinksMessage || "Snapshot links are temporarily paused."}
+                </p>
               </div>
-              <p className="mt-1.5 leading-relaxed text-ink/75">
-                Packs this file&apos;s code and input directly into the URL. Anyone who opens the link gets their own local copy — nothing is saved on a server, and future edits won&apos;t sync.
+            ) : (
+              <div className="border-2 border-line/40 bg-surface p-3 font-mono text-xs">
+                <div className="font-semibold text-ink">
+                  {fileName || "untitled"} <span className="font-normal text-acm">({fileLangLabel})</span>
+                </div>
+                <p className="mt-1.5 leading-relaxed text-ink/75">
+                  Packs this file&apos;s code and input directly into the URL. Anyone who opens the link gets their own local copy — nothing is saved on a server, and future edits won&apos;t sync.
+                </p>
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 font-mono text-xs">
+              <button
+                type="button"
+                onClick={onClose}
+                className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
+                Close
+              </button>
+              {shareLinksAllowed ? (
+                <button
+                  type="button"
+                  onClick={() => void handleCopySnapshot()}
+                  aria-live="polite"
+                  className="border-2 border-line bg-acm px-3.5 py-1.5 font-semibold text-white hover:brightness-110 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                >
+                  {copiedSnapshot ? "✓ Link copied" : "Copy snapshot link"}
+                </button>
+              ) : collabCanCreate ? (
+                <button
+                  type="button"
+                  onClick={() => setTab("live")}
+                  className="border-2 border-line bg-acm px-3.5 py-1.5 font-semibold text-white hover:brightness-110 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                >
+                  Start a live room instead
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : !collabCanCreate ? (
+          <div id="share-panel-live" role="tabpanel" aria-labelledby="share-tab-live" className="mt-4 space-y-3.5 text-sm">
+            <div className="border-2 border-amber bg-amber/15 p-3 font-mono text-xs text-title">
+              <p className="font-semibold">
+                {collabAccess === "read_only"
+                  ? "Live rooms are read-only"
+                  : "Live rooms are currently paused"}
+              </p>
+              <p className="mt-1 text-ink">
+                {collabMessage ||
+                  (collabAccess === "read_only"
+                    ? "Existing rooms remain viewable, but creating new live rooms is temporarily paused."
+                    : "Live rooms are temporarily paused.")}
               </p>
             </div>
             <div className="flex items-center justify-end gap-2 font-mono text-xs">
-              <button type="button" onClick={onClose} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
-                Close
-              </button>
               <button
                 type="button"
-                onClick={() => void handleCopySnapshot()}
-                className="border-2 border-line bg-acm px-3.5 py-1.5 font-semibold text-white hover:brightness-110"
+                onClick={onClose}
+                className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
               >
-                {copiedSnapshot ? "✓ Link copied" : "Copy snapshot link"}
+                Close
               </button>
+              {shareLinksAllowed && (
+                <button
+                  type="button"
+                  onClick={() => setTab("snapshot")}
+                  className="border-2 border-line bg-acm px-3.5 py-1.5 font-semibold text-white hover:brightness-110 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                >
+                  Use snapshot link instead
+                </button>
+              )}
             </div>
           </div>
         ) : (
-          <form onSubmit={submitLive} className="mt-4 space-y-3.5 text-sm">
+          <form id="share-panel-live" role="tabpanel" aria-labelledby="share-tab-live" onSubmit={submitLive} className="mt-4 space-y-3.5 text-sm">
             {/* Seed choice */}
             <fieldset className="space-y-1.5">
               <legend className="font-mono text-[11px] font-semibold uppercase tracking-wide text-ink/70">Start with</legend>
@@ -313,6 +400,8 @@ export function RoomGate({
   arenaName,
   arenaProfile,
   canSaveCopy,
+  policyReadOnly = false,
+  policyMessage = null,
   onJoin,
   onSaveLocalCopy,
   onLeave,
@@ -324,6 +413,8 @@ export function RoomGate({
   arenaName: string | null;
   arenaProfile: ArenaProfile | null;
   canSaveCopy: boolean;
+  policyReadOnly?: boolean;
+  policyMessage?: string | null;
   onJoin: (name: string, password: string) => void;
   onSaveLocalCopy: () => void;
   onLeave: () => void;
@@ -347,7 +438,7 @@ export function RoomGate({
       <div className="w-full max-w-sm border-[3px] border-line bg-panel p-5 shadow-[6px_6px_0_0_var(--color-shadow)]">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-pixel text-[8px] tracking-widest text-acm">
-            <span className="h-2 w-2 rounded-full bg-phosphor" />
+            <span aria-hidden="true" className={`h-2 w-2 rounded-full ${policyReadOnly ? "bg-amber" : "bg-phosphor"}`} />
             PXL LIVE ROOM
           </span>
           {room && room.onlineCount > 0 && (
@@ -361,10 +452,16 @@ export function RoomGate({
             <span className="border border-line/40 bg-surface px-2 py-0.5">
               {room.joinMode === "approval" ? "Host approves" : "Open link"}
             </span>
-            <span className="border border-line/40 bg-surface px-2 py-0.5">
-              {room.defaultRole === "viewer" ? "View only" : "Can edit"}
+            <span className={`border px-2 py-0.5 ${policyReadOnly ? "border-amber bg-amber/15 font-semibold text-title" : "border-line/40 bg-surface"}`}>
+              {policyReadOnly ? "Read-only" : room.defaultRole === "viewer" ? "View only" : "Can edit"}
             </span>
             {room.hasPassword && <span className="border border-line/40 bg-surface px-2 py-0.5">Passcode locked</span>}
+          </div>
+        )}
+
+        {policyReadOnly && showJoinForm && (
+          <div className="mt-3 border-2 border-amber bg-amber/15 px-2.5 py-2 font-mono text-xs text-title">
+            {policyMessage || "Live rooms are currently read-only — you can view and copy files, but editing is paused."}
           </div>
         )}
 
@@ -476,6 +573,8 @@ const ROLE_BADGE: Record<CollabRole, { label: string; cls: string }> = {
 export function RoomPanelModal({
   state,
   roomUrl,
+  policyReadOnly = false,
+  policyMessage = null,
   onClose,
   onCopyLink,
   onRenameSelf,
@@ -490,6 +589,8 @@ export function RoomPanelModal({
 }: {
   state: CollabState;
   roomUrl: string;
+  policyReadOnly?: boolean;
+  policyMessage?: string | null;
   onClose: () => void;
   onCopyLink: () => void;
   onRenameSelf: (name: string) => void;
@@ -502,8 +603,8 @@ export function RoomPanelModal({
   onSaveLocalCopy: () => void;
   onLeave: () => void;
 }) {
-  const isOwner = state.role === "owner";
-  const staff = isStaff(state.role);
+  const isOwner = !policyReadOnly && state.role === "owner";
+  const staff = !policyReadOnly && isStaff(state.role);
   const [showSettings, setShowSettings] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingName, setEditingName] = useState(false);
@@ -515,12 +616,14 @@ export function RoomPanelModal({
   const [confirmClearPasscode, setConfirmClearPasscode] = useState(false);
 
   const saveTitle = () => {
+    if (policyReadOnly) return;
     const clean = titleDraft.trim();
     if (clean && clean !== state.room?.title) onUpdateSettings({ title: clean });
   };
 
   const commitSelfName = () => {
     setEditingName(false);
+    if (policyReadOnly) return;
     const clean = nameDraft.trim();
     if (clean && clean !== state.myName) onRenameSelf(clean);
   };
@@ -534,7 +637,7 @@ export function RoomPanelModal({
         <div className="flex items-center justify-between gap-2 border-b-2 border-line/25 pb-2.5">
           <div className="min-w-0">
             <p className="inline-flex items-center gap-1.5 font-pixel text-[8px] tracking-widest text-acm">
-              <span className="h-2 w-2 rounded-full bg-phosphor" />
+              <span aria-hidden="true" className={`h-2 w-2 rounded-full ${policyReadOnly ? "bg-amber" : "bg-phosphor"}`} />
               LIVE ROOM
             </p>
             <h2 className="mt-0.5 truncate font-mono text-base font-bold text-title">{state.room?.title || "Shared Workspace"}</h2>
@@ -543,6 +646,15 @@ export function RoomPanelModal({
             close
           </button>
         </div>
+
+        {policyReadOnly && (
+          <div className="mt-3 border-2 border-amber bg-amber/15 p-2.5 font-mono text-xs text-title">
+            <p className="font-semibold">Live rooms are currently read-only</p>
+            <p className="mt-0.5 text-ink">
+              {policyMessage || "Room edits, role changes, and settings are temporarily paused. You can still copy the invite link or save a local copy."}
+            </p>
+          </div>
+        )}
 
         {/* Invite Link */}
         <div className="mt-3.5 flex items-center gap-2">
@@ -571,7 +683,7 @@ export function RoomPanelModal({
                 : "Anyone with link"}
           </span>
           <span className="border border-line/35 bg-surface px-2 py-0.5">
-            Default: {state.room?.defaultRole === "viewer" ? "View only" : "Can edit"}
+            Default: {policyReadOnly ? "Read-only" : state.room?.defaultRole === "viewer" ? "View only" : "Can edit"}
           </span>
           {state.room?.hasPassword && <span className="border border-line/35 bg-surface px-2 py-0.5">Passcode locked</span>}
         </div>
@@ -654,7 +766,7 @@ export function RoomPanelModal({
                     style={{ backgroundColor: m.color }}
                     title={m.online ? "Online" : "Offline"}
                   />
-                  {isSelf && editingName ? (
+                  {isSelf && editingName && !policyReadOnly ? (
                     <input
                       autoFocus
                       value={nameDraft}
@@ -675,16 +787,18 @@ export function RoomPanelModal({
                       {isSelf && (
                         <>
                           <span className="text-ink/55">(you)</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setNameDraft(state.myName);
-                              setEditingName(true);
-                            }}
-                            className="text-[11px] text-acm hover:underline"
-                          >
-                            edit
-                          </button>
+                          {!policyReadOnly && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNameDraft(state.myName);
+                                setEditingName(true);
+                              }}
+                              className="text-[11px] text-acm hover:underline"
+                            >
+                              edit
+                            </button>
+                          )}
                         </>
                       )}
                     </span>

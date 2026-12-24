@@ -342,7 +342,9 @@ export async function stageTestcasePreview(params: {
 
   // Expose the two draft CAS hashes to scoped contest workers immediately.
   bumpCasRevisionGen();
-  if (totalTargets > 0) notifyWorkersOfNewJob();
+  if (totalTargets > 0) {
+    notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, totalTargets) });
+  }
 
   return { previewId, totalTargets };
 }
@@ -1100,7 +1102,9 @@ export async function commitTestcasePreview(params: {
   bumpIcpcCacheGen();
   invalidateJudgeConsoleCache(params.contestId);
   if (txOutcome.balloonChanged) invalidateBalloonQueueCache(params.contestId);
-  if (txOutcome.requeuedCount > 0) notifyWorkersOfNewJob();
+  if (txOutcome.requeuedCount > 0) {
+    notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, txOutcome.requeuedCount) });
+  }
   publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   for (const n of txOutcome.contestantNotifications) {
     publishIcpcContestantEvent({
@@ -1409,7 +1413,9 @@ export async function enqueueSurgicalRejudge(params: {
     if (balloonChanged) invalidateBalloonQueueCache(params.contestId);
     publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   }
-  if (enqueued > 0) notifyWorkersOfNewJob();
+  if (enqueued > 0) {
+    notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, enqueued) });
+  }
   return { matched: subs.length, enqueued, memoApplied, skippedLocked, truncated };
 }
 

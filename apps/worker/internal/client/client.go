@@ -16,7 +16,10 @@ import (
 	"time"
 )
 
-var ErrStaleEpoch = errors.New("stale attempt_epoch or revoked lease")
+var (
+	ErrStaleEpoch      = errors.New("stale attempt_epoch or revoked lease")
+	ErrPermanentReject = errors.New("permanent non-retryable result rejection")
+)
 
 // MultiArenaClient speaks outbound HTTPS to one or more Arena nodes (e.g. LAN + Cloud1 + Cloud2),
 // automatically preferring the active healthy endpoint and failing over in <1s on outage.
@@ -52,6 +55,18 @@ func New(endpoints []string, token string) (*MultiArenaClient, error) {
 	}, nil
 }
 
+type PeerInfo struct {
+	WorkerID     string   `json:"workerId"`
+	PeerURL      string   `json:"peerUrl"`
+	PeerSite     string   `json:"peerSite,omitempty"`
+	WarmProblems []string `json:"warmProblems,omitempty"`
+}
+
+type PeerAuthTokens struct {
+	Current  string `json:"current"`
+	Previous string `json:"previous"`
+}
+
 type RegisterRequest struct {
 	Name          string   `json:"name,omitempty"`
 	Pool          string   `json:"pool,omitempty"`
@@ -60,6 +75,8 @@ type RegisterRequest struct {
 	CPUScaleMilli int      `json:"cpuScaleMilli,omitempty"`
 	Slots         int      `json:"slots,omitempty"`
 	WarmProblems  []string `json:"warmProblems,omitempty"`
+	PeerURL       string   `json:"peerUrl,omitempty"`
+	PeerSite      string   `json:"peerSite,omitempty"`
 }
 
 type RegisterResponse struct {
@@ -71,12 +88,15 @@ type RegisterResponse struct {
 		CPUScaleMilli int    `json:"cpuScaleMilli"`
 		LeaseTtlMs    int    `json:"leaseTtlMs"`
 	} `json:"worker"`
-	Error string `json:"error,omitempty"`
+	Peers          []PeerInfo      `json:"peers,omitempty"`
+	PeerAuthTokens *PeerAuthTokens `json:"peerAuthTokens,omitempty"`
+	Error          string          `json:"error,omitempty"`
 }
 
 type ClaimRequest struct {
 	WarmProblems []string `json:"warmProblems,omitempty"`
 	WaitMs       int      `json:"waitMs,omitempty"`
+	MaxJobs      int      `json:"maxJobs,omitempty"`
 }
 
 type ClaimedJob struct {
@@ -97,10 +117,34 @@ type ClaimedJob struct {
 }
 
 type ClaimResponse struct {
-	OK           bool        `json:"ok"`
-	WorkerStatus string      `json:"workerStatus"`
-	Job          *ClaimedJob `json:"job"`
-	Error        string      `json:"error,omitempty"`
+	OK           bool          `json:"ok"`
+	WorkerStatus string        `json:"workerStatus"`
+	Job          *ClaimedJob   `json:"job"`
+	Jobs         []*ClaimedJob `json:"jobs,omitempty"`
+	Error        string        `json:"error,omitempty"`
+}
+
+// ClaimedJobs returns all jobs claimed in this response, remaining backward-compatible with older
+// Arena servers that only populate the singular `job` field.
+func (r *ClaimResponse) ClaimedJobs() []*ClaimedJob {
+	if r == nil {
+		return nil
+	}
+	if len(r.Jobs) > 0 {
+		out := make([]*ClaimedJob, 0, len(r.Jobs))
+		for _, j := range r.Jobs {
+			if j != nil {
+				out = append(out, j)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if r.Job != nil {
+		return []*ClaimedJob{r.Job}
+	}
+	return nil
 }
 
 type HeartbeatRequest struct {
@@ -214,6 +258,10 @@ func (c *MultiArenaClient) PostResult(ctx context.Context, req ResultRequest) (s
 	}
 	if status == http.StatusConflict || out.Stale {
 		return "", ErrStaleEpoch
+	}
+	if status == http.StatusRequestEntityTooLarge ||
+		((status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && out.Error != "") {
+		return "", fmt.Errorf("%w (%d): %s", ErrPermanentReject, status, out.Error)
 	}
 	if status >= 400 || !out.OK {
 		return "", fmt.Errorf("post result failed (%d): %s", status, out.Error)
@@ -332,12 +380,25 @@ type PrewarmResponse struct {
 	OK                    bool            `json:"ok"`
 	PrewarmRequestedAtIso string          `json:"prewarmRequestedAtIso,omitempty"`
 	Targets               []PrewarmTarget `json:"targets"`
+	Peers                 []PeerInfo      `json:"peers,omitempty"`
+	PeerAuthTokens        *PeerAuthTokens `json:"peerAuthTokens,omitempty"`
 	Error                 string          `json:"error,omitempty"`
 }
 
-// FetchPrewarmTargets asks Arena for active/scheduled contest problem manifests within this worker's scope.
-func (c *MultiArenaClient) FetchPrewarmTargets(ctx context.Context) (*PrewarmResponse, error) {
-	resp, err := c.doFailover(ctx, http.MethodGet, "/api/judge-workers/prewarm", nil, nil)
+// FetchPrewarmTargets asks Arena for active/scheduled contest problem manifests within this worker's scope,
+// optionally re-advertising this worker's LAN P2P CAS URL and site tag so Arena restarts self-heal the peer mesh.
+func (c *MultiArenaClient) FetchPrewarmTargets(ctx context.Context, peerURL, peerSite string) (*PrewarmResponse, error) {
+	headers := make(map[string]string, 2)
+	if u := strings.TrimSpace(peerURL); u != "" {
+		headers["X-Pxl-Peer-Url"] = u
+	}
+	if s := strings.TrimSpace(peerSite); s != "" {
+		headers["X-Pxl-Peer-Site"] = s
+	}
+	if len(headers) == 0 {
+		headers = nil
+	}
+	resp, err := c.doFailover(ctx, http.MethodGet, "/api/judge-workers/prewarm", nil, headers)
 	if err != nil {
 		return nil, err
 	}

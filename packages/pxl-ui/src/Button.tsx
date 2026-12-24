@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from "react";
+import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { mergeBlankRel, resolveSafeHref } from "./href";
 
 export type ButtonVariant = "primary" | "secondary" | "selected" | "ghost" | "danger" | "danger-outline";
@@ -45,6 +45,7 @@ export function buttonClasses({
 }
 
 export type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> & {
+  ref?: Ref<HTMLButtonElement>;
   variant?: ButtonVariant;
   size?: ButtonSize;
   fullWidth?: boolean;

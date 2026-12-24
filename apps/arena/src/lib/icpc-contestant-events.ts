@@ -45,13 +45,19 @@ type SubscriptionEntry = {
 
 export const MAX_CONTESTANT_LISTENERS_PER_CONTEST = 512;
 export const MAX_CONTESTANT_LISTENERS_PER_ACTOR = 4;
+export const MAX_RELAY_LISTENERS_PER_CONTEST = 16;
 export const MAX_CONTESTANT_TRACKED_CONTESTS = 64;
 
 const globalForContestantEvents = globalThis as typeof globalThis & {
   __pxlIcpcContestantListeners?: Map<string, Set<SubscriptionEntry>>;
+  __pxlIcpcRelayListeners?: Map<string, Set<SubscriptionEntry>>;
 };
 
 const listenersByContest = (globalForContestantEvents.__pxlIcpcContestantListeners ??= new Map<
+  string,
+  Set<SubscriptionEntry>
+>());
+const relayListenersByContest = (globalForContestantEvents.__pxlIcpcRelayListeners ??= new Map<
   string,
   Set<SubscriptionEntry>
 >());
@@ -71,38 +77,44 @@ export function subscribeIcpcContestantEvents(
     actorId: string;
     teamId: string | null;
     userId: string | null;
+    isRelay?: boolean;
     onEvict?: () => void;
   },
 ): () => void {
-  let set = listenersByContest.get(contestId);
+  const targetMap = opts.isRelay ? relayListenersByContest : listenersByContest;
+  const maxPerContest = opts.isRelay ? MAX_RELAY_LISTENERS_PER_CONTEST : MAX_CONTESTANT_LISTENERS_PER_CONTEST;
+
+  let set = targetMap.get(contestId);
   if (!set) {
-    if (listenersByContest.size >= MAX_CONTESTANT_TRACKED_CONTESTS) {
-      const oldestKey = listenersByContest.keys().next().value;
+    if (targetMap.size >= MAX_CONTESTANT_TRACKED_CONTESTS) {
+      const oldestKey = targetMap.keys().next().value;
       if (oldestKey !== undefined) {
-        const evicted = listenersByContest.get(oldestKey);
-        listenersByContest.delete(oldestKey);
+        const evicted = targetMap.get(oldestKey);
+        targetMap.delete(oldestKey);
         if (evicted) {
           for (const entry of [...evicted]) safeEvict(entry);
         }
       }
     }
     set = new Set<SubscriptionEntry>();
-    listenersByContest.set(contestId, set);
+    targetMap.set(contestId, set);
   }
 
-  // Cap per-actor open SSE tabs so a single browser can't exhaust contest slots.
-  const actorEntries: SubscriptionEntry[] = [];
-  for (const existing of set) {
-    if (existing.actorId === opts.actorId) actorEntries.push(existing);
-  }
-  while (actorEntries.length >= MAX_CONTESTANT_LISTENERS_PER_ACTOR) {
-    const oldest = actorEntries.shift();
-    if (!oldest) break;
-    set.delete(oldest);
-    safeEvict(oldest);
+  // Cap per-actor open SSE tabs for contestants so a single browser can't exhaust contest slots.
+  if (!opts.isRelay) {
+    const actorEntries: SubscriptionEntry[] = [];
+    for (const existing of set) {
+      if (existing.actorId === opts.actorId) actorEntries.push(existing);
+    }
+    while (actorEntries.length >= MAX_CONTESTANT_LISTENERS_PER_ACTOR) {
+      const oldest = actorEntries.shift();
+      if (!oldest) break;
+      set.delete(oldest);
+      safeEvict(oldest);
+    }
   }
 
-  while (set.size >= MAX_CONTESTANT_LISTENERS_PER_CONTEST) {
+  while (set.size >= maxPerContest) {
     const oldest = set.values().next().value;
     if (!oldest) break;
     set.delete(oldest);
@@ -122,10 +134,10 @@ export function subscribeIcpcContestantEvents(
   return () => {
     if (unsubscribed) return;
     unsubscribed = true;
-    const current = listenersByContest.get(contestId);
+    const current = targetMap.get(contestId);
     if (!current) return;
     current.delete(entry);
-    if (current.size === 0) listenersByContest.delete(contestId);
+    if (current.size === 0) targetMap.delete(contestId);
   };
 }
 
@@ -133,7 +145,8 @@ export function publishIcpcContestantEvent(
   event: Omit<IcpcContestantEvent, "at"> & { at?: number },
 ): number {
   const set = listenersByContest.get(event.contestId);
-  if (!set || set.size === 0) return 0;
+  const relaySet = relayListenersByContest.get(event.contestId);
+  if ((!set || set.size === 0) && (!relaySet || relaySet.size === 0)) return 0;
 
   const payload: IcpcContestantEvent = {
     ...event,
@@ -143,21 +156,37 @@ export function publishIcpcContestantEvent(
   const isScoped = Boolean(payload.teamId || payload.userId);
   let delivered = 0;
 
-  for (const entry of [...set]) {
-    if (isScoped) {
-      const teamMatch = payload.teamId && entry.teamId && payload.teamId === entry.teamId;
-      const userMatch = !payload.teamId && payload.userId && entry.userId && payload.userId === entry.userId;
-      if (!teamMatch && !userMatch) continue;
+  if (set && set.size > 0) {
+    for (const entry of [...set]) {
+      if (isScoped) {
+        const teamMatch = payload.teamId && entry.teamId && payload.teamId === entry.teamId;
+        const userMatch = !payload.teamId && payload.userId && entry.userId && payload.userId === entry.userId;
+        if (!teamMatch && !userMatch) continue;
+      }
+      try {
+        entry.listener(payload);
+        delivered += 1;
+      } catch {
+        set.delete(entry);
+        safeEvict(entry);
+      }
     }
-    try {
-      entry.listener(payload);
-      delivered += 1;
-    } catch {
-      set.delete(entry);
-      safeEvict(entry);
-    }
+    if (set.size === 0) listenersByContest.delete(event.contestId);
   }
 
-  if (set.size === 0) listenersByContest.delete(event.contestId);
+  // Only unscoped public contest events are ever delivered to public SSE relay subscribers.
+  if (!isScoped && relaySet && relaySet.size > 0) {
+    for (const entry of [...relaySet]) {
+      try {
+        entry.listener(payload);
+        delivered += 1;
+      } catch {
+        relaySet.delete(entry);
+        safeEvict(entry);
+      }
+    }
+    if (relaySet.size === 0) relayListenersByContest.delete(event.contestId);
+  }
+
   return delivered;
 }

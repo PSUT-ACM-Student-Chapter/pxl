@@ -236,6 +236,11 @@ func (s *Store) removeEntryLocked(d Digest) (*casEntry, bool) {
 	return e, true
 }
 
+// RootDir returns the absolute local CAS root directory.
+func (s *Store) RootDir() string {
+	return s.rootDir
+}
+
 // ValidHash checks whether h is a lowercase 64-char hex SHA-256 digest.
 func ValidHash(h string) bool {
 	_, ok := ParseDigest(h)

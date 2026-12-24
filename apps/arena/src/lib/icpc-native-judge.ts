@@ -884,7 +884,9 @@ export async function submitNativeSolution(params: {
   });
 
   if (!created.deduplicated) {
-    if (!isPureManual && !created.usedMemo) notifyWorkersOfNewJob();
+    if (!isPureManual && !created.usedMemo) {
+      notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: 2 });
+    }
     const prevGen = getIcpcCacheGen();
     const nextGen = bumpIcpcCacheGen();
     if (created.balloonChanged) invalidateBalloonQueueCache(params.contestId);
@@ -1188,7 +1190,9 @@ export async function switchJudgingModeLive(params: {
     return { publishedImmediately, queuedForAuto, preservedManualLocked };
   });
 
-  if (stats.queuedForAuto > 0) notifyWorkersOfNewJob();
+  if (stats.queuedForAuto > 0) {
+    notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, stats.queuedForAuto) });
+  }
   bumpIcpcCacheGen();
   publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   return stats;

@@ -49,19 +49,27 @@ export interface DisablePrompt {
   confirmLabel: string;
 }
 
+export type SelectedPetPreference = "auto" | CatId;
+
 export const CATS_DISABLED_KEY = "pxl-cats-disabled";
 export const CATS_PREF_EVENT = "pxl:cats-pref";
+export const CATS_SELECTED_KEY = "pxl-pet-selected";
+export const CATS_SELECTED_EVENT = "pxl:pet-selected";
 
-/** 1 minute of inactivity triggers a cat visit. */
-export const IDLE_TRIGGER_MS = 60_000;
-/** Random pop-up / pass-by interval bounds (ms). */
-export const RANDOM_MIN_MS = 85_000;
-export const RANDOM_MAX_MS = 165_000;
-/** Initial random visit delay so users discover the cats naturally soon after opening. */
-export const INITIAL_RANDOM_MIN_MS = 22_000;
-export const INITIAL_RANDOM_MAX_MS = 40_000;
+/** 90 seconds of inactivity triggers a quiet pet stroll. */
+export const IDLE_TRIGGER_MS = 90_000;
+/** Calm random pass-by interval bounds (ms) so pets stay unobtrusive while coding. */
+export const RANDOM_MIN_MS = 240_000;
+export const RANDOM_MAX_MS = 360_000;
+/** Initial pass-by delay so first load stays calm. */
+export const INITIAL_RANDOM_MIN_MS = 90_000;
+export const INITIAL_RANDOM_MAX_MS = 140_000;
 
 export const CAT_IDS: readonly CatId[] = ["luna", "whiskers", "socks"];
+
+export function isCatId(v: unknown): v is CatId {
+  return typeof v === "string" && (CAT_IDS as readonly string[]).includes(v);
+}
 
 export const MESSAGE_KIND_META: Record<CatMessageKind, { label: string; icon: string }> = {
   tip: { label: "TIP", icon: "💡" },

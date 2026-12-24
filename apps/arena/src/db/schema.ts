@@ -19,7 +19,7 @@ import {
 import type { CoachingMode, GoalConfig, GoalKind, SoloItemSource, TeamGoalRule, TeamItemSource } from "@/lib/coach-goals-types";
 import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
-import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
+import type { AudienceRule, FeatureMode, OverrideEffect } from "@pxl/policy";
 import type { FormNudgeRecommendedSnapshot, FormTeamMemberSnapshot } from "../lib/form-nudge-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import {

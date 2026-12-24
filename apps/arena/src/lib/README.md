@@ -26,7 +26,7 @@ database or network access and are safe to import from client components and uni
 | `search.ts` | Command palette search: members and problems |
 | `today.ts`, `home-blocks.ts` | Home page's "Today" data and **pure** draggable/customizable home-block registry, normalization and ordering |
 | `feedback.ts`, `github-issues.ts` | `/help` reports (5/day), admin inbox/replies, and `OPEN AS GITHUB ISSUE` integration |
-| `ide.ts`, `ide-runner.ts` | PXL IDE backend for `ide.psutacm.com`: languages/limits; primary native `pxl-worker` fleet (default unless `IDE_NATIVE_WORKER_POOL=0`) with optional Piston fallback (`IDE_RUNNER_URL`, plus `IDE_LOCAL_RUNNER=1` dev fallback) and `public_runs` usage stats |
+| `ide.ts`, `ide-runner.ts`, `ide-workspace.ts`, `ide-contest*.ts`, `ide-policy.ts` | PXL IDE backend for `ide.psutacm.com`: `ide.ts` re-exports `@pxl/ide-protocol/ide`; `ide-runner.ts` routes to the primary native `pxl-worker` fleet (default unless `IDE_NATIVE_WORKER_POOL=0`) with optional Piston fallback (`IDE_RUNNER_URL`, `IDE_LOCAL_RUNNER=1`); `ide-workspace.ts` validates cloud workspaces; `ide-contest*.ts` powers Contest Mode & audit scoring; `ide-policy.ts` evaluates `ide.*` feature gates & capabilities (`ide.unlimited_runs`, `ide.contest_host`) |
 | `sync.ts` | Codeforces sync: light sync, daily problemset refresh, one-member refresh/import |
 | `kv.ts` | Small `kv` table: `getKv` / `setKv` for settings, caches, "posted once" markers, and `tryLock` / `unlock` |
 | `atcoder.ts`, `atcoder-parse.ts` | Upcoming AtCoder contests scraped at most every 3 h (parser is pure and tested) |
@@ -43,7 +43,7 @@ database or network access and are safe to import from client components and uni
 | `shop.ts`, `shop-catalog.ts` | Cosmetic shop purchases, mystery packages (random unowned item, odds ∝ 1 / price), equipped cosmetics, wallet balance, and ~125-item catalog with holiday and season (e.g. winter) limited editions |
 | `duels.ts` | 1v1 CPC duels: challenge → accept → live polling → finish (Elo) → resign |
 | `minidiv.ts` | Mini Div contests: lobby, problem pick, polling, ICPC standings, finish |
-| `tournaments.ts`, `tournament-engine.ts` | Knockout (with byes) & Swiss (with Buchholz) tournaments, auto-seeding, curated problem banks, scheduled duel slots, site banner, and **pure** bracket/seeding engine |
+| `tournaments.ts`, `tournament-engine.ts` | Knockout (with byes) & Swiss (with Buchholz) tournaments, auto-seeded, curated problem banks, scheduled duel slots, site banner, and **pure** bracket/seeding engine |
 | `quests.ts`, `gitgud.ts` | GIT GUD quests (by rating, range, or BY LETTER) and **pure** picker/range helpers |
 | `daily.ts` | Daily Gud: 4 daily problems at 00:00 Amman, first bloods, calendar |
 | `hiit.ts`, `hiit-rules.ts` | HIIT daily problem campaigns: editions, midnight unlocks, hints, editorials, on-time vs upsolve streaks, leaderboard |
@@ -68,6 +68,7 @@ database or network access and are safe to import from client components and uni
 | Module | What |
 | --- | --- |
 | `auth.ts` | Sessions (signed cookie, checked against DB each request), `requireUser` / `requireMember` / `requireAdmin` / `requireDeveloper`, `isCommittee`, `admit()`, and ephemeral test-account impersonation (`startTestSession` / `restoreReturnSession`) |
+| `policy.ts`, `policy-sync.ts`, `policy-sync-core.ts` | Central `@pxl/policy` control plane: role/feature/override queries & transactional version bumps (`kv:policy:version`), `REPEATABLE READ` signed snapshot builders for Reviews (`?app=reviews`, staff principals) and IDE (`?app=ide`, zero-PII), and best-effort Reviews push notifications |
 | `google.ts` | Google OAuth with PKCE, hand-rolled |
 | `crypto.ts` | HMAC signing with `APP_SECRET`, constant-time compare, AES-256-GCM for stored API keys |
 | `cache.ts` | Next.js `unstable_cache` wrapper with automatic fallback outside Next runtime (tests) |
@@ -77,7 +78,7 @@ database or network access and are safe to import from client components and uni
 
 ## Tests
 
-`npm test` runs all `src/lib/*.test.ts` unit tests (~30 files) with Node's test runner via `tsx`.
+`npm test` runs all `src/lib/*.test.ts` unit tests plus the shared `packages/pxl-policy/src/*.test.ts` and `packages/pxl-ide-protocol/src/*.test.ts` suites with Node's test runner via `tsx --preserve-symlinks --test`.
 Characterization tests in `src/lib/characterization/*.test.ts` pin down `kv`/locks, `visibleMember`, and Discord
 helpers against a migrated local PGlite instance (run with `--conditions=react-server`, see root `CLAUDE.md`).
 Rule changes in `scoring.ts` or other pure modules should come with unit tests.

@@ -1,0 +1,312 @@
+# PXL ICPC Lab — Composable Local / VPS-Capped / Hybrid Cloud+LAN Test Topology
+#
+# Launch with ./start-lab.sh (or docker compose --env-file presets/4gb.env up -d).
+# Profiles:
+#   default             -> postgres + arena (VPS-capped) + toxiproxy (zero-root TCP fault proxy)
+#   --profile cas-proxy -> LAN CAS edge cache proxy (:8090)
+#   --profile lan       -> LAN Arena (:3001) + LAN Postgres (:55433) + cluster-sync daemon (:8095)
+#   --profile workers   -> heterogeneous workers (reference, fast, throttled slow, IDE)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    cpus: ${PG_CPUS:-2.0}
+    mem_limit: ${PG_MEM_LIMIT:-1024m}
+    environment:
+      POSTGRES_USER: ${LAB_PG_USER:-pxl_lab}
+      POSTGRES_PASSWORD: ${LAB_PG_PASS:-pxl_lab_local_only}
+      POSTGRES_DB: ${LAB_PG_DB:-pxl_lab}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-256MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-100}
+    ports:
+      - "127.0.0.1:${LAB_PG_PORT:-55432}:5432"
+    volumes:
+      - lab_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LAB_PG_USER:-pxl_lab} -d ${LAB_PG_DB:-pxl_lab}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  arena:
+    build:
+      context: ../..
+      dockerfile: apps/arena/Dockerfile
+    restart: unless-stopped
+    cpus: ${ARENA_CPUS:-2.0}
+    mem_limit: ${ARENA_MEM_LIMIT:-1800m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: ${ARENA_NODE_OPTIONS:---max-old-space-size=1280}
+      DATABASE_URL: postgresql://${LAB_PG_USER:-pxl_lab}:${LAB_PG_PASS:-pxl_lab_local_only}@postgres:5432/${LAB_PG_DB:-pxl_lab}
+      APP_SECRET: ${LAB_APP_SECRET:-pxl_lab_dev_app_secret_do_not_use_in_prod_32bytes}
+      SESSION_SECRET: ${LAB_SESSION_SECRET:-pxl_lab_dev_session_secret_do_not_use_in_prod_32b}
+      NEXT_PUBLIC_APP_URL: http://localhost:${LAB_ARENA_PORT:-3000}
+      PUBLIC_IDE_ORIGINS: http://127.0.0.1:${LAB_ARENA_PORT:-3000},http://localhost:${LAB_ARENA_PORT:-3000}
+      PXL_NODE_ID: lab-cloud-primary
+      PXL_CAS_DIR: /app/data/cas
+      ICPC_STORAGE_DIR: /app/.icpc-data
+    ports:
+      - "${LAB_ARENA_BIND:-0.0.0.0}:${LAB_ARENA_PORT:-3000}:3000"
+    volumes:
+      - ./.lab-data/arena:/app/data
+      - ./.lab-data/arena-icpc:/app/.icpc-data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/icpc').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "127.0.0.1:8474:8474"
+      - "127.0.0.1:18080:18080" # cloud_sync -> arena:3000 (local only)
+      - "${LAB_PROXY_BIND:-0.0.0.0}:18081:18081" # worker_ingress -> arena:3000 (usable by extra laptops)
+      - "${LAB_PROXY_BIND:-0.0.0.0}:18082:18082" # cas_proxy -> cas-proxy:8090
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  cas-proxy:
+    profiles: ["cas-proxy"]
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+      target: slim
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      arena:
+        condition: service_healthy
+    environment:
+      GOMEMLIMIT: 192MiB
+    command:
+      - cas-proxy
+      - --upstream
+      - http://arena:3000
+      - --listen
+      - 0.0.0.0:8090
+      - --cas-dir
+      - /tmp/pxl-cas-proxy
+    ports:
+      - "${LAB_ARENA_BIND:-0.0.0.0}:8090:8090"
+
+  postgres-lan:
+    profiles: ["lan"]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: ${LAB_PG_USER:-pxl_lab}
+      POSTGRES_PASSWORD: ${LAB_PG_PASS:-pxl_lab_local_only}
+      POSTGRES_DB: ${LAB_PG_DB:-pxl_lab}_lan
+    ports:
+      - "127.0.0.1:${LAB_PG_LAN_PORT:-55433}:5432"
+    volumes:
+      - lab_pg_lan_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LAB_PG_USER:-pxl_lab} -d ${LAB_PG_DB:-pxl_lab}_lan"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  arena-lan:
+    profiles: ["lan"]
+    build:
+      context: ../..
+      dockerfile: apps/arena/Dockerfile
+    restart: unless-stopped
+    cpus: 1.5
+    mem_limit: 1200m
+    depends_on:
+      postgres-lan:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=900
+      DATABASE_URL: postgresql://${LAB_PG_USER:-pxl_lab}:${LAB_PG_PASS:-pxl_lab_local_only}@postgres-lan:5432/${LAB_PG_DB:-pxl_lab}_lan
+      APP_SECRET: ${LAB_APP_SECRET:-pxl_lab_dev_app_secret_do_not_use_in_prod_32bytes}
+      SESSION_SECRET: ${LAB_SESSION_SECRET:-pxl_lab_dev_session_secret_do_not_use_in_prod_32b}
+      NEXT_PUBLIC_APP_URL: http://localhost:3001
+      ARENA_PROFILE: lan-contest
+      PXL_NODE_ID: lab-lan-node
+      PXL_CAS_DIR: /app/data/cas
+      ICPC_STORAGE_DIR: /app/.icpc-data
+    ports:
+      - "${LAB_ARENA_BIND:-0.0.0.0}:3001:3000"
+    volumes:
+      - ./.lab-data/arena-lan:/app/data
+      - ./.lab-data/arena-lan-icpc:/app/.icpc-data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/icpc').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  cluster-sync:
+    profiles: ["lan"]
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+      target: slim
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      arena-lan:
+        condition: service_healthy
+      toxiproxy:
+        condition: service_healthy
+    environment:
+      GOMEMLIMIT: 192MiB
+      PXL_NODE_TOKEN: ${LAB_CLUSTER_SYNC_TOKEN:-}
+      PXL_LOCAL_NODE_TOKEN: ${LAB_CLUSTER_SYNC_TOKEN:-}
+    command:
+      - cluster-sync
+      - --primary
+      - http://toxiproxy:18080
+      - --local
+      - http://arena-lan:3000
+      - --contest-id
+      - ${LAB_CONTEST_ID:-}
+      - --allow-insecure-primary
+      - --health-listen
+      - 0.0.0.0:8095
+    ports:
+      - "127.0.0.1:8095:8095"
+
+  worker-ref:
+    profiles: ["workers"]
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    privileged: true
+    cpus: 2.0
+    mem_limit: 1500m
+    depends_on:
+      toxiproxy:
+        condition: service_healthy
+    environment:
+      PXL_WORKER_TOKEN: ${LAB_WORKER_TOKEN_REF:-}
+    command:
+      - join
+      - --arenas
+      - ${LAB_WORKER_ARENAS:-http://toxiproxy:18081}
+      - --pool
+      - reference
+      - --slots
+      - "2"
+      - --name
+      - lab-ref-1
+      - --cas-dir
+      - /var/lib/pxl-worker/cas
+    volumes:
+      - lab_worker_ref:/var/lib/pxl-worker/cas
+
+  worker-fast:
+    profiles: ["workers"]
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    privileged: true
+    cpus: 2.0
+    mem_limit: 1500m
+    depends_on:
+      toxiproxy:
+        condition: service_healthy
+    environment:
+      PXL_WORKER_TOKEN: ${LAB_WORKER_TOKEN_OFFICIAL:-}
+    command:
+      - join
+      - --arenas
+      - ${LAB_WORKER_ARENAS:-http://toxiproxy:18081}
+      - --pool
+      - official
+      - --slots
+      - "3"
+      - --name
+      - lab-fast-1
+      - --cas-dir
+      - /var/lib/pxl-worker/cas
+    volumes:
+      - lab_worker_fast:/var/lib/pxl-worker/cas
+
+  worker-slow:
+    profiles: ["workers"]
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    privileged: true
+    cpus: 0.75
+    mem_limit: 1024m
+    depends_on:
+      toxiproxy:
+        condition: service_healthy
+    environment:
+      PXL_WORKER_TOKEN: ${LAB_WORKER_TOKEN_OFFICIAL_SLOW:-}
+    command:
+      - join
+      - --arenas
+      - ${LAB_WORKER_ARENAS:-http://toxiproxy:18081}
+      - --pool
+      - official
+      - --slots
+      - "1"
+      - --name
+      - lab-slow-1
+      - --cas-dir
+      - /var/lib/pxl-worker/cas
+    volumes:
+      - lab_worker_slow:/var/lib/pxl-worker/cas
+
+  worker-ide:
+    profiles: ["workers"]
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 1024m
+    depends_on:
+      toxiproxy:
+        condition: service_healthy
+    environment:
+      PXL_WORKER_TOKEN: ${LAB_WORKER_TOKEN_IDE:-}
+    command:
+      - join
+      - --arenas
+      - ${LAB_WORKER_ARENAS:-http://toxiproxy:18081}
+      - --pool
+      - ide
+      - --slots
+      - "2"
+      - --name
+      - lab-ide-1
+      - --cas-dir
+      - /var/lib/pxl-worker/cas
+    volumes:
+      - lab_worker_ide:/var/lib/pxl-worker/cas
+
+volumes:
+  lab_pg_data:
+  lab_pg_lan_data:
+  lab_worker_ref:
+  lab_worker_fast:
+  lab_worker_slow:
+  lab_worker_ide:
