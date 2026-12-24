@@ -1,14 +1,16 @@
 # syntax=docker/dockerfile:1
 
 FROM node:24-bookworm-slim AS deps
-WORKDIR /app
-COPY package.json package-lock.json ./
+WORKDIR /repo/apps/reviews
+COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
+COPY apps/reviews/package.json apps/reviews/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 FROM node:24-bookworm-slim AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY . .
+WORKDIR /repo/apps/reviews
+COPY --from=deps /repo/apps/reviews/node_modules ./node_modules
+COPY packages/pxl-ui /repo/packages/pxl-ui
+COPY apps/reviews ./
 ARG NEXT_PUBLIC_APP_URL=https://reviews.psutacm.com
 ARG NEXT_PUBLIC_CF_BEACON_TOKEN=
 ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
@@ -16,7 +18,7 @@ ENV NEXT_PUBLIC_CF_BEACON_TOKEN=$NEXT_PUBLIC_CF_BEACON_TOKEN
 ENV NEXT_TELEMETRY_DISABLED=1
 ARG SKIP_TYPECHECK=0
 ENV SKIP_TYPECHECK=$SKIP_TYPECHECK
-RUN --mount=type=cache,target=/app/.next/cache npm run build
+RUN --mount=type=cache,target=/repo/apps/reviews/.next/cache npm run build
 
 FROM node:24-bookworm-slim AS runner
 WORKDIR /app
@@ -27,14 +29,14 @@ ENV HOSTNAME=0.0.0.0
 
 RUN groupadd --system --gid 1001 nodejs && useradd --system --uid 1001 --gid nodejs nextjs
 
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
-COPY --from=builder --chown=nextjs:nodejs /app/drizzle/*.sql ./drizzle/
-COPY --from=builder --chown=nextjs:nodejs /app/drizzle/meta/_journal.json ./drizzle/meta/_journal.json
-COPY --from=builder --chown=nextjs:nodejs /app/scripts/migrate.mjs ./scripts/migrate.mjs
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/reviews/.next/standalone/apps/reviews ./
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/reviews/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/reviews/drizzle/*.sql ./drizzle/
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/reviews/drizzle/meta/_journal.json ./drizzle/meta/_journal.json
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/reviews/scripts/migrate.mjs ./scripts/migrate.mjs
 # Ensure drizzle-orm/postgres-js/migrator and postgres are always available for startup migrations.
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules/drizzle-orm ./node_modules/drizzle-orm
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules/postgres ./node_modules/postgres
+COPY --from=deps --chown=nextjs:nodejs /repo/apps/reviews/node_modules/drizzle-orm ./node_modules/drizzle-orm
+COPY --from=deps --chown=nextjs:nodejs /repo/apps/reviews/node_modules/postgres ./node_modules/postgres
 
 USER nextjs
 EXPOSE 3000

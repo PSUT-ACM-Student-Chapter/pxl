@@ -1,4 +1,7 @@
+import path from "node:path";
 import type { NextConfig } from "next";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
 // Security headers for every response (pages, API routes, assets). The
 // Content-Security-Policy is set per request in src/proxy.ts (it needs a nonce).
@@ -16,6 +19,9 @@ const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingRoot: REPO_ROOT,
+  transpilePackages: ["@pxl/ui"],
+  turbopack: { root: REPO_ROOT },
   poweredByHeader: false,
   // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).
   skipTrailingSlashRedirect: true,

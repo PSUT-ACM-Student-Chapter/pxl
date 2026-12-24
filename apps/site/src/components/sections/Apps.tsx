@@ -1,3 +1,4 @@
+import { buttonClasses } from "@pxl/ui";
 import { Pxl } from "@/components/Pxl";
 import { SectionHead } from "@/components/SectionHead";
 import { ARENA_URL, REVIEWS_URL } from "@/data/site";
@@ -36,7 +37,9 @@ export function Apps({ upcoming }: { upcoming: Upcoming[] }) {
               during rated rounds. Sign in with your PSUT Google account.
             </p>
             <span className="h-5" />
-            <span className="btn mt-auto !text-[9px] group-hover:bg-acm-dark">▶ PLAY</span>
+            <span className={buttonClasses({ variant: "primary", size: "sm", className: "mt-auto group-hover:bg-acm-hover" })}>
+              ▶ Play
+            </span>
           </div>
         </a>
         <a href={REVIEWS_URL} className="window lift group flex flex-col">
@@ -52,7 +55,9 @@ export function Apps({ upcoming }: { upcoming: Upcoming[] }) {
               comments, never who wrote them.
             </p>
             <span className="h-5" />
-            <span className="btn btn-ghost mt-auto !text-[9px]">★ RATE A LECTURE</span>
+            <span className={buttonClasses({ variant: "secondary", size: "sm", className: "mt-auto group-hover:bg-subtle" })}>
+              ★ Rate a lecture
+            </span>
           </div>
         </a>
         <div className="crt flex flex-col p-4">

@@ -1,7 +1,13 @@
+import path from "node:path";
 import type { NextConfig } from "next";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingRoot: REPO_ROOT,
+  transpilePackages: ["@pxl/ui"],
+  turbopack: { root: REPO_ROOT },
   typescript: {
     // CI runs `npm run typecheck` before building Docker images, so Docker sets SKIP_TYPECHECK=1.
     ignoreBuildErrors: process.env.SKIP_TYPECHECK === "1",

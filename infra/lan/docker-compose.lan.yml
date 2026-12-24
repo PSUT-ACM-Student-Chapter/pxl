@@ -27,8 +27,8 @@ services:
 
   arena-lan:
     build:
-      context: ../../apps/arena
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: apps/arena/Dockerfile
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

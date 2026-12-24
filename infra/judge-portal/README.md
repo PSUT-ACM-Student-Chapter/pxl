@@ -21,7 +21,7 @@ Requests arriving for `Host: judge.psutacm.com` render the lean Judge-only chrom
 ## Mode 2 — Full Contest-Day Isolation (Dedicated Container + Postgres + CAS Volume)
 Best for big contests or a dedicated contest VPS / campus server (`>= 6 GB` RAM):
 
-Use [docker-compose.judge.yml](./docker-compose.judge.yml) or create a second Coolify app pointing at `apps/arena/Dockerfile` with:
+Use [docker-compose.judge.yml](./docker-compose.judge.yml) or create a second Coolify app with Base Directory `/` and Dockerfile path `apps/arena/Dockerfile` (repo-root context is required for `packages/pxl-ui`) with:
 - `ARENA_PROFILE=judge-portal`
 - `NEXT_PUBLIC_APP_URL=https://arena.psutacm.com`
 - `NEXT_PUBLIC_JUDGE_URL=https://judge.psutacm.com`

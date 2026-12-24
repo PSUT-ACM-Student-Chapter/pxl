@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@pxl/ui/tokens.css";
 
 @custom-variant dark {
   &:where([data-theme="dark"], [data-theme="dark"] *) {
@@ -12,51 +13,18 @@
 }
 
 /*
- * Palette pulled from @psutacm posts: ACM logo blue, navy event posters,
- * pale sky/halftone backgrounds, cream "notebook paper", and PXL himself —
- * a beige retro computer with a phosphor-green CRT face.
+ * Arena typography layered on top of @pxl/ui's shared Calm Retro palette & semantic tokens.
  */
 @theme {
-  --color-acm: #0085ca;
-  --color-acm-dark: #005f91;
-  --color-acm-hover: #005f91;
-  --color-navy: #0b1f4b;
-  --color-ink: #13162b;
-  --color-sky: #cfe8f7;
-  --color-paper: #f5f0e3;
-  --color-beige: #d9c9a0;
-  --color-beige-dark: #a8956a;
-  --color-crt: #0f2a1a;
-  --color-phosphor: #3ddc5f;
-  --color-grape: #5b4b9a;
-  --color-signal: #d7263d;
-  --color-amber: #f2b134;
-
-  /* Semantic colors: these are what light/dark mode and the designs swap. */
-  --color-page: #cfe8f7; /* behind everything */
-  --color-panel: #f5f0e3; /* window bodies */
-  --color-surface: #ffffff; /* cards and fields inside them */
-  --color-subtle: #ebe5d5; /* Level 3 inset strips, filter bars, soft callouts */
-  --color-title: #0b1f4b; /* headings */
-  --color-console: #13162b; /* always-dark strips (footer, terminals) */
-  --color-shadow: #13162b; /* the hard pixel shadow */
-  --color-line: #13162b; /* borders: ink in light mode, a softer line in dark */
-  --color-line-soft: rgb(19 22 43 / 0.16); /* Level 2 flat card & divider borders */
-  --color-control: #13162b; /* borders of things you use (fields, chips, buttons): always 3:1 or more */
-  --color-glow: #cfe8f7; /* light text on navy and terminal panels (never darkens) */
-
   --font-pixel: var(--font-press-start), ui-monospace, monospace;
   --font-term: var(--font-vt323), ui-monospace, monospace;
   --font-sans: var(--font-plex-sans), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-plex-mono), ui-monospace, monospace;
 
-  --shadow-pixel: 3px 3px 0 0 var(--color-shadow);
-
   --text-xs: 0.75rem;
   --text-xs--line-height: 1.45;
   --text-sm: 0.875rem;
   --text-sm--line-height: 1.5;
-  --shadow-pixel-sm: 2px 2px 0 0 var(--color-shadow);
 }
 
 body {
@@ -557,30 +525,11 @@ body {
 }
 
 /* ───────────────────────── Dark mode ─────────────────────────
- * The same tokens, darker. "system" follows the device setting; both use the
- * same values. `paper` stays light on purpose: it's the text on navy bars.
+ * Shared Calm Retro surface/border tokens live in `@pxl/ui/tokens.css`.
+ * Below are Arena-specific rank, chart, and heatmap dark-mode overrides
+ * (repeated in both `[data-theme="dark"]` and `prefers-color-scheme: dark`).
  */
 :root[data-theme="dark"] {
-  color-scheme: dark;
-  /* Layers: page (deepest) → panel (windows) → surface (cards, fields) → subtle (inset strips). */
-  --color-page: #090c17;
-  --color-panel: #10142a;
-  --color-surface: #171c35;
-  --color-subtle: #1d2342;
-  --color-ink: #e7e9f3;
-  --color-line: #343c5e;
-  --color-line-soft: rgb(169 220 255 / 0.16);
-  --color-control: #6e78a6;
-  --color-title: #a9dcff;
-  --color-sky: #1a3152;
-  --color-navy: #0c1532;
-  --color-acm-dark: #74c4f4;
-  --color-acm-hover: #006da6;
-  --color-grape: #9a8ae6;
-  --color-amber: #e8ab35;
-  --color-phosphor: #3ccb5c;
-  --color-beige: #d2c294;
-  --color-shadow: #03050c;
   --rank-newbie: #a8abba;
   --rank-pupil: #63d46f;
   --rank-specialist: #43d9ce;
@@ -652,26 +601,6 @@ body {
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
-    color-scheme: dark;
-    /* Layers: page (deepest) → panel (windows) → surface (cards, fields) → subtle (inset strips). */
-    --color-page: #090c17;
-    --color-panel: #10142a;
-    --color-surface: #171c35;
-    --color-subtle: #1d2342;
-    --color-ink: #e7e9f3;
-    --color-line: #343c5e;
-    --color-line-soft: rgb(169 220 255 / 0.16);
-    --color-control: #6e78a6;
-    --color-title: #a9dcff;
-    --color-sky: #1a3152;
-    --color-navy: #0c1532;
-    --color-acm-dark: #74c4f4;
-    --color-acm-hover: #006da6;
-    --color-grape: #9a8ae6;
-    --color-amber: #e8ab35;
-    --color-phosphor: #3ccb5c;
-    --color-beige: #d2c294;
-    --color-shadow: #03050c;
     --rank-newbie: #a8abba;
     --rank-pupil: #63d46f;
     --rank-specialist: #43d9ce;

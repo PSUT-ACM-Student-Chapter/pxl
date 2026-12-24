@@ -11,12 +11,16 @@ on:
     branches: [main]
     paths:
       - "apps/arena/**"
+      - "packages/pxl-ui/**"
+      - ".dockerignore"
       - ".github/workflows/arena.yml"
       - ".github/actions/build-and-push/**"
   pull_request:
     branches: [main]
     paths:
       - "apps/arena/**"
+      - "packages/pxl-ui/**"
+      - ".dockerignore"
       - ".github/workflows/arena.yml"
       - ".github/actions/build-and-push/**"
   workflow_dispatch: # "Run workflow" button to redeploy dev by hand
@@ -72,7 +76,8 @@ jobs:
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
         uses: ./.github/actions/build-and-push
         with:
-          context: apps/arena
+          context: .
+          file: apps/arena/Dockerfile
           image: pxl-arena
           tag: dev
           sha: ${{ github.sha }}

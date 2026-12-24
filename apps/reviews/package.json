@@ -12,10 +12,11 @@
     "db:studio": "drizzle-kit studio",
     "db:local": "pglite-server --db=.pglite --port=5433 --max-connections=10",
     "db:seed": "tsx scripts/seed.ts",
-    "test": "tsx --test src/lib/*.test.ts",
+    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts",
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@pxl/ui": "file:../../packages/pxl-ui",
     "drizzle-orm": "^0.45.3",
     "next": "16.5.0",
     "obscenity": "^0.4.6",

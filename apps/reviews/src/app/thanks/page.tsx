@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { ButtonLink } from "@pxl/ui";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 
@@ -9,7 +9,9 @@ export default function Thanks() {
       <Window title="SUCCESS.LOG" className="max-w-md">
         <p className="font-pixel text-xs leading-relaxed text-navy">REVIEW SAVED!</p>
         <p className="mt-3">Thanks — your feedback helps our trainers level up. See you next session.</p>
-        <Link href="/" className="btn btn-ghost mt-5">◀ HOME</Link>
+        <ButtonLink href="/" variant="secondary" size="sm" className="mt-5">
+          ◀ Home
+        </ButtonLink>
       </Window>
     </div>
   );
