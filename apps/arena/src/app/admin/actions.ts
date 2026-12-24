@@ -50,7 +50,16 @@ import { currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
 import { emailReplyTo, sendEmail } from "@/lib/email";
 import { getNotifyConfig, notifyUser, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
-import { isTargetUserSuper, requireCapability, requireSuperAdmin, rolesForUsers, setUserRoles } from "@/lib/policy";
+import {
+  bumpPolicyVersion,
+  invalidatePolicyCache,
+  isTargetUserSuper,
+  requireCapability,
+  requireSuperAdmin,
+  rolesForUsers,
+  setUserRoles,
+} from "@/lib/policy";
+import { pushPolicyToReviewsBestEffort } from "@/lib/policy-sync";
 import { setProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import {
   ACTIVE_NOTIFY_CATEGORY_KEYS,
@@ -441,7 +450,10 @@ export async function updateMember(form: FormData) {
     const res = await setUserRoles(admin.id, id, [...nextSlugs], policy.isSuper);
     if (!res.ok) return;
     clearJudgeAuthCache();
-    after(() => syncJudgeAccessBestEffort());
+    after(() => {
+      void syncJudgeAccessBestEffort();
+      void pushPolicyToReviewsBestEffort();
+    });
   } else {
     const bump = { sessionVersion: sql`${users.sessionVersion} + 1` };
     const patch = {
@@ -452,11 +464,24 @@ export async function updateMember(form: FormData) {
       unhide: { hidden: false },
       "sign-out": bump,
     }[action as "ban" | "unban" | "hide" | "unhide" | "sign-out"];
-    await db.update(users).set(patch).where(eq(users.id, id));
+    if (action === "ban" || action === "unban") {
+      await db.transaction(async (tx) => {
+        await tx.update(users).set(patch).where(eq(users.id, id));
+        await bumpPolicyVersion(tx);
+      });
+      invalidatePolicyCache();
+    } else {
+      await db.update(users).set(patch).where(eq(users.id, id));
+    }
     if (action === "ban" || action === "unban" || action === "hide" || action === "unhide") bustTag("boards");
     if (action === "ban" || action === "unban" || action === "sign-out") {
       clearJudgeAuthCache();
-      if (action !== "sign-out") after(() => syncJudgeAccessBestEffort());
+      if (action !== "sign-out") {
+        after(() => {
+          void syncJudgeAccessBestEffort();
+          void pushPolicyToReviewsBestEffort();
+        });
+      }
     }
   }
   await logAdmin(admin, `member.${action}`, label);

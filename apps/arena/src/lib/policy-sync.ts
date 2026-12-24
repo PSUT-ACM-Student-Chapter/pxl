@@ -1,0 +1,293 @@
+import "server-only";
+import { asc, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { db, featurePolicies, featureUserOverrides, kv, roles, userRoles, users } from "@/db";
+import {
+  DEFAULT_ARENA_ROLES,
+  REVIEWS_FEATURE_KEYS,
+  isFeatureMode,
+  normalizeAudienceRule,
+  projectCapabilitiesForApp,
+  type FeaturePolicyRecord,
+  type OverrideEffect,
+  type RoleRecord,
+} from "@pxl/policy";
+import {
+  derivePolicyPullAuthToken,
+  derivePolicyPushAuthToken,
+  mintPolicySnapshotToken,
+  normalizeSecret,
+  type SignedPolicySnapshotResult,
+} from "@pxl/policy/tokens";
+import { bootstrapAdminEmails, POLICY_VERSION_KV_KEY } from "./policy";
+import {
+  projectSnapshotForApp,
+  resolveReviewsPolicySyncUrl,
+  type ArenaStaffCandidate,
+} from "./policy-sync-core";
+
+const PUSH_TIMEOUT_MS = 2_500;
+const SNAPSHOT_CACHE_TTL_MS = 30_000;
+
+const globalForSync = globalThis as unknown as {
+  arenaReviewsSnapshotCache?: { result: SignedPolicySnapshotResult; cachedAt: number; epoch: number };
+  arenaReviewsSnapshotEpoch?: number;
+};
+
+function currentSnapshotEpoch(): number {
+  return globalForSync.arenaReviewsSnapshotEpoch ?? 0;
+}
+
+export function reviewsPolicySecret(): string | null {
+  return normalizeSecret(process.env.PXL_SSO_SECRET);
+}
+
+export function reviewsPolicyPullAuthToken(): string | null {
+  return derivePolicyPullAuthToken("reviews", reviewsPolicySecret());
+}
+
+export function reviewsPolicyPushAuthToken(): string | null {
+  return derivePolicyPushAuthToken("reviews", reviewsPolicySecret());
+}
+
+export function isReviewsPolicySyncConfigured(): boolean {
+  return Boolean(reviewsPolicySecret() && resolveReviewsPolicySyncUrl());
+}
+
+type DbLike = Pick<typeof db, "select">;
+
+/**
+ * Load only the narrow set of Arena users who could hold Reviews staff access
+ * sequentially inside the caller's REPEATABLE READ transaction so version, roles,
+ * feature rows, and staff rows come from one atomic Postgres snapshot.
+ */
+async function loadReviewsStaffCandidates(
+  tx: DbLike,
+  relevantRoleSlugs: string[],
+  bootstrapEmails: string[],
+): Promise<ArenaStaffCandidate[]> {
+  const roleAssignments =
+    relevantRoleSlugs.length > 0
+      ? await tx
+          .select({ userId: userRoles.userId, roleSlug: userRoles.roleSlug })
+          .from(userRoles)
+          .where(inArray(userRoles.roleSlug, relevantRoleSlugs))
+      : [];
+
+  const overrideRows = await tx
+    .select({
+      userId: featureUserOverrides.userId,
+      featureKey: featureUserOverrides.featureKey,
+      effect: featureUserOverrides.effect,
+    })
+    .from(featureUserOverrides)
+    .where(inArray(featureUserOverrides.featureKey, [...REVIEWS_FEATURE_KEYS]));
+
+  const adminUsers = await tx
+    .select({
+      id: users.id,
+      email: users.email,
+      name: users.name,
+      isAdmin: users.isAdmin,
+      isDeveloper: users.isDeveloper,
+      isCommittee: users.isCommittee,
+      banned: users.banned,
+      testExpiresAt: users.testExpiresAt,
+    })
+    .from(users)
+    .where(
+      bootstrapEmails.length > 0
+        ? or(
+            eq(users.isAdmin, true),
+            eq(users.isDeveloper, true),
+            eq(users.isCommittee, true),
+            sql`lower(${users.email}) IN (${sql.join(
+              bootstrapEmails.map((e) => sql`${e}`),
+              sql`, `,
+            )})`,
+          )
+        : or(eq(users.isAdmin, true), eq(users.isDeveloper, true), eq(users.isCommittee, true)),
+    );
+
+  const userMap = new Map(adminUsers.map((u) => [u.id, u]));
+  const missingUserIds = new Set<string>();
+  for (const r of roleAssignments) {
+    if (!userMap.has(r.userId)) missingUserIds.add(r.userId);
+  }
+  for (const o of overrideRows) {
+    if (!userMap.has(o.userId)) missingUserIds.add(o.userId);
+  }
+
+  if (missingUserIds.size > 0) {
+    const extraUsers = await tx
+      .select({
+        id: users.id,
+        email: users.email,
+        name: users.name,
+        isAdmin: users.isAdmin,
+        isDeveloper: users.isDeveloper,
+        isCommittee: users.isCommittee,
+        banned: users.banned,
+        testExpiresAt: users.testExpiresAt,
+      })
+      .from(users)
+      .where(inArray(users.id, [...missingUserIds]));
+    for (const u of extraUsers) userMap.set(u.id, u);
+  }
+
+  const rolesByUser = new Map<string, string[]>();
+  for (const r of roleAssignments) {
+    const list = rolesByUser.get(r.userId) ?? [];
+    list.push(r.roleSlug);
+    rolesByUser.set(r.userId, list);
+  }
+
+  const overridesByUser = new Map<string, Record<string, OverrideEffect>>();
+  for (const o of overrideRows) {
+    if (o.effect !== "allow" && o.effect !== "deny") continue;
+    const rec = overridesByUser.get(o.userId) ?? {};
+    rec[o.featureKey] = o.effect;
+    overridesByUser.set(o.userId, rec);
+  }
+
+  const candidates: ArenaStaffCandidate[] = [];
+  for (const u of userMap.values()) {
+    candidates.push({
+      email: u.email,
+      name: u.name,
+      isAdmin: u.isAdmin,
+      isDeveloper: u.isDeveloper,
+      isCommittee: u.isCommittee,
+      banned: u.banned,
+      testExpiresAt: u.testExpiresAt,
+      roleSlugs: rolesByUser.get(u.id) ?? [],
+      featureOverrides: overridesByUser.get(u.id) ?? {},
+    });
+  }
+  return candidates;
+}
+
+/**
+ * Build and sign the current Reviews PolicySnapshot envelope inside a single
+ * REPEATABLE READ read-only transaction (atomic snapshot of version + roles +
+ * features + staff), guarded by a monotonic invalidation epoch so an in-flight
+ * build can never poison the cache with a stale version after a concurrent write.
+ */
+export async function buildSignedReviewsPolicySnapshot(opts?: { bypassCache?: boolean }): Promise<SignedPolicySnapshotResult | null> {
+  const secret = reviewsPolicySecret();
+  if (!secret) return null;
+
+  const startEpoch = currentSnapshotEpoch();
+  const nowMs = Date.now();
+  const cached = globalForSync.arenaReviewsSnapshotCache;
+  if (
+    !opts?.bypassCache &&
+    cached &&
+    cached.epoch === startEpoch &&
+    nowMs - cached.cachedAt < SNAPSHOT_CACHE_TTL_MS
+  ) {
+    return cached.result;
+  }
+
+  const bootstrapEmails = bootstrapAdminEmails();
+
+  const { version, projected } = await db.transaction(
+    async (tx) => {
+      const [versionRow] = await tx.select({ value: kv.value }).from(kv).where(eq(kv.key, POLICY_VERSION_KV_KEY)).limit(1);
+      const roleRows = await tx.select().from(roles).orderBy(desc(roles.priority), asc(roles.name));
+      const featureRows = await tx.select().from(featurePolicies);
+
+      const parsedVersion = versionRow ? Number.parseInt(versionRow.value, 10) : 1;
+      const ver = Number.isSafeInteger(parsedVersion) && parsedVersion >= 1 ? parsedVersion : 1;
+
+      const roleList: RoleRecord[] = roleRows.length
+        ? roleRows.map((r) => ({
+            slug: r.slug,
+            name: r.name,
+            description: r.description,
+            color: r.color,
+            isSystem: r.isSystem,
+            isSuper: r.isSuper,
+            capabilities: r.capabilities ?? [],
+            priority: r.priority,
+          }))
+        : [...DEFAULT_ARENA_ROLES];
+
+      const features: Record<string, FeaturePolicyRecord> = {};
+      for (const f of featureRows) {
+        features[f.key] = {
+          key: f.key,
+          mode: isFeatureMode(f.mode) ? f.mode : "enabled",
+          audience: normalizeAudienceRule(f.audience),
+          startsAt: f.startsAt ? f.startsAt.toISOString() : null,
+          endsAt: f.endsAt ? f.endsAt.toISOString() : null,
+          message: f.message ?? null,
+          navVisible: f.navVisible,
+        };
+      }
+
+      const relevantRoleSlugs = roleList
+        .filter((r) => r.isSuper || r.capabilities.includes("*") || projectCapabilitiesForApp(r.capabilities, "reviews").length > 0)
+        .map((r) => r.slug);
+
+      const staffCandidates = await loadReviewsStaffCandidates(tx, relevantRoleSlugs, bootstrapEmails);
+      const proj = projectSnapshotForApp({
+        app: "reviews",
+        roles: roleList,
+        features,
+        staffCandidates,
+        bootstrapAdminEmails: bootstrapEmails,
+      });
+
+      return { version: ver, projected: proj };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+
+  const signed = mintPolicySnapshotToken(
+    {
+      aud: "reviews",
+      version,
+      snapshot: projected,
+    },
+    { secret },
+  );
+  if (signed && currentSnapshotEpoch() === startEpoch) {
+    globalForSync.arenaReviewsSnapshotCache = { result: signed, cachedAt: Date.now(), epoch: startEpoch };
+  }
+  return signed;
+}
+
+/** Push the latest signed policy snapshot to Reviews (best-effort, derived push auth, tight timeout, no redirects). */
+export async function pushPolicyToReviewsBestEffort(): Promise<{ ok: true; version: number } | { ok: false; error: string }> {
+  if (process.env.REVIEWS_POLICY_SYNC_ENABLED === "0") {
+    return { ok: false, error: "Reviews policy push disabled." };
+  }
+  const url = resolveReviewsPolicySyncUrl();
+  if (!url) return { ok: false, error: "Reviews policy sync URL is not configured." };
+
+  const pushAuth = reviewsPolicyPushAuthToken();
+  if (!pushAuth) return { ok: false, error: "PXL_SSO_SECRET is not configured." };
+
+  const signed = await buildSignedReviewsPolicySnapshot({ bypassCache: true });
+  if (!signed) return { ok: false, error: "Unable to sign policy snapshot." };
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${pushAuth}`,
+      },
+      body: JSON.stringify({ token: signed.token }),
+      redirect: "error",
+      signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Reviews sync returned HTTP ${res.status}.` };
+    }
+    return { ok: true, version: signed.payload.version };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Network error pushing policy to Reviews." };
+  }
+}

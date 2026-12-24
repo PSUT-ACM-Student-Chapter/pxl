@@ -19,8 +19,16 @@ import {
   upsertRole,
 } from "@/lib/policy";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort, syncJudgeAccessToCloudflare } from "@/lib/judge-access";
-import { ARENA_FEATURES, isArenaFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
-import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@pxl/policy";
+import { ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
+import { pushPolicyToReviewsBestEffort } from "@/lib/policy-sync";
+import {
+  CROSS_APP_FEATURES,
+  isCrossAppFeatureKey,
+  isFeatureMode,
+  isReviewsFeatureKey,
+  type AudienceRule,
+  type OverrideEffect,
+} from "@pxl/policy";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 const VALID_COLORS = new Set<string>(ROLE_COLOR_CHOICES.map((c) => c.value));
@@ -53,7 +61,10 @@ export async function saveRoleAction(form: FormData) {
   await upsertRole({ slug, name, description, color, priority, capabilities });
   clearJudgeAuthCache();
   await logAdmin(admin, "policy.role.save", slug, `${name} (${capabilities.length} caps)`);
-  after(() => syncJudgeAccessBestEffort());
+  after(() => {
+    void syncJudgeAccessBestEffort();
+    void pushPolicyToReviewsBestEffort();
+  });
   revalidatePath("/admin");
   revalidatePath("/", "layout");
 }
@@ -66,7 +77,10 @@ export async function installPresetRolesAction() {
   if (added.length > 0) {
     clearJudgeAuthCache();
     await logAdmin(admin, "policy.role.presets", null, `installed: ${added.join(", ")}`);
-    after(() => syncJudgeAccessBestEffort());
+    after(() => {
+      void syncJudgeAccessBestEffort();
+      void pushPolicyToReviewsBestEffort();
+    });
     revalidatePath("/admin");
     revalidatePath("/", "layout");
   }
@@ -82,7 +96,10 @@ export async function deleteRoleAction(form: FormData) {
   if (res.ok) {
     clearJudgeAuthCache();
     await logAdmin(admin, "policy.role.delete", slug);
-    after(() => syncJudgeAccessBestEffort());
+    after(() => {
+      void syncJudgeAccessBestEffort();
+      void pushPolicyToReviewsBestEffort();
+    });
     revalidatePath("/admin");
     revalidatePath("/", "layout");
   }
@@ -107,7 +124,10 @@ export async function updateMemberRolesAction(form: FormData) {
       res.removed.length ? `-${res.removed.join(", -")}` : "",
     ].filter(Boolean);
     await logAdmin(admin, "member.roles", target.cfHandle ?? target.email, parts.join(" · "));
-    after(() => syncJudgeAccessBestEffort());
+    after(() => {
+      void syncJudgeAccessBestEffort();
+      void pushPolicyToReviewsBestEffort();
+    });
     revalidatePath("/admin");
     revalidatePath("/", "layout");
   }
@@ -119,7 +139,7 @@ export async function saveFeaturePolicyAction(form: FormData) {
   if (isTestUser(admin)) return;
   const key = str(form, "key");
   const modeRaw = str(form, "mode");
-  if (!isArenaFeatureKey(key) || !isFeatureMode(modeRaw)) return;
+  if (!isCrossAppFeatureKey(key) || !isFeatureMode(modeRaw)) return;
 
   const rolesList = form.getAll("roles").filter((v): v is string => typeof v === "string" && v.trim().length > 0);
   const kindsList = form.getAll("memberKinds").filter((v): v is string => typeof v === "string" && v.trim().length > 0);
@@ -129,13 +149,16 @@ export async function saveFeaturePolicyAction(form: FormData) {
     .map((s) => Number.parseInt(s, 10))
     .filter((n) => Number.isInteger(n) && n >= 2000 && n <= 2100);
 
-  const audience: AudienceRule = {
-    ...(form.get("requiresAuth") === "on" ? { requiresAuth: true } : {}),
-    ...(form.get("requiresHandle") === "on" ? { requiresHandle: true } : {}),
-    ...(rolesList.length ? { roles: rolesList } : {}),
-    ...(kindsList.length ? { memberKinds: kindsList } : {}),
-    ...(batches.length ? { batches } : {}),
-  };
+  const audience: AudienceRule =
+    key === "reviews.submissions"
+      ? {}
+      : {
+          ...(form.get("requiresAuth") === "on" ? { requiresAuth: true } : {}),
+          ...(form.get("requiresHandle") === "on" ? { requiresHandle: true } : {}),
+          ...(rolesList.length ? { roles: rolesList } : {}),
+          ...(kindsList.length ? { memberKinds: kindsList } : {}),
+          ...(batches.length ? { batches } : {}),
+        };
 
   const startsAt = parseDate(str(form, "startsAt"));
   const endsAt = parseDate(str(form, "endsAt"));
@@ -154,6 +177,11 @@ export async function saveFeaturePolicyAction(form: FormData) {
   });
 
   await logAdmin(admin, "policy.feature.save", key, `mode=${modeRaw}${navVisible ? "" : " · nav=hidden"}`);
+  if (isReviewsFeatureKey(key)) {
+    after(() => {
+      void pushPolicyToReviewsBestEffort();
+    });
+  }
   revalidatePath("/admin");
   revalidatePath("/", "layout");
 }
@@ -164,17 +192,17 @@ export async function quickSetFeatureModeAction(form: FormData) {
   if (isTestUser(admin)) return;
   const key = str(form, "key");
   const modeRaw = str(form, "mode");
-  if (!isArenaFeatureKey(key) || !isFeatureMode(modeRaw)) return;
+  if (!isCrossAppFeatureKey(key) || !isFeatureMode(modeRaw)) return;
 
   const snapshot = await getPolicySnapshot();
-  const saved = snapshot.features[key];
-  const def = ARENA_FEATURES.find((f) => f.key === key);
+  const saved = Object.hasOwn(snapshot.features, key) ? snapshot.features[key] : undefined;
+  const def = CROSS_APP_FEATURES.find((f) => f.key === key);
   const defaultAudience = def && "defaultAudience" in def ? def.defaultAudience : {};
 
   await saveFeaturePolicy({
     key,
     mode: modeRaw,
-    audience: saved?.audience ?? defaultAudience ?? {},
+    audience: key === "reviews.submissions" ? {} : (saved?.audience ?? defaultAudience ?? {}),
     startsAt: saved?.startsAt ? new Date(saved.startsAt) : null,
     endsAt: saved?.endsAt ? new Date(saved.endsAt) : null,
     message: saved?.message ?? null,
@@ -183,6 +211,11 @@ export async function quickSetFeatureModeAction(form: FormData) {
   });
 
   await logAdmin(admin, "policy.feature.mode", key, `mode=${modeRaw}`);
+  if (isReviewsFeatureKey(key)) {
+    after(() => {
+      void pushPolicyToReviewsBestEffort();
+    });
+  }
   revalidatePath("/admin");
   revalidatePath("/", "layout");
 }
@@ -192,9 +225,14 @@ export async function resetFeaturePolicyAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
   if (isTestUser(admin)) return;
   const key = str(form, "key");
-  if (!isArenaFeatureKey(key)) return;
+  if (!isCrossAppFeatureKey(key)) return;
   await resetFeaturePolicy(key);
   await logAdmin(admin, "policy.feature.reset", key);
+  if (isReviewsFeatureKey(key)) {
+    after(() => {
+      void pushPolicyToReviewsBestEffort();
+    });
+  }
   revalidatePath("/admin");
   revalidatePath("/", "layout");
 }
@@ -207,7 +245,9 @@ export async function setFeatureOverrideAction(form: FormData) {
   const query = str(form, "who").toLowerCase();
   const effectRaw = str(form, "effect");
   const note = str(form, "note").slice(0, 140) || null;
-  if (!isArenaFeatureKey(featureKey) || !query || (effectRaw !== "allow" && effectRaw !== "deny")) return;
+  if (!isCrossAppFeatureKey(featureKey) || featureKey === "reviews.submissions" || !query || (effectRaw !== "allow" && effectRaw !== "deny")) {
+    return;
+  }
 
   const [target] = await db
     .select({ id: users.id, email: users.email, cfHandle: users.cfHandle })
@@ -224,6 +264,11 @@ export async function setFeatureOverrideAction(form: FormData) {
   });
 
   await logAdmin(admin, "policy.override.set", `${featureKey}:${target.cfHandle ?? target.email}`, effectRaw);
+  if (isReviewsFeatureKey(featureKey)) {
+    after(() => {
+      void pushPolicyToReviewsBestEffort();
+    });
+  }
   revalidatePath("/admin");
   revalidatePath("/", "layout");
 }
@@ -237,8 +282,27 @@ export async function removeFeatureOverrideAction(form: FormData) {
   if (!userId || !featureKey) return;
   await removeFeatureUserOverride(userId, featureKey);
   await logAdmin(admin, "policy.override.remove", `${featureKey}:${userId}`);
+  if (isReviewsFeatureKey(featureKey)) {
+    after(() => {
+      void pushPolicyToReviewsBestEffort();
+    });
+  }
   revalidatePath("/admin");
   revalidatePath("/", "layout");
+}
+
+/** Manually push the latest signed policy snapshot to PXL Reviews. */
+export async function pushReviewsPolicyAction() {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
+  const res = await pushPolicyToReviewsBestEffort();
+  await logAdmin(
+    admin,
+    "policy.reviews.push",
+    "reviews",
+    res.ok ? `pushed v${res.version}` : `failed: ${res.error}`,
+  );
+  revalidatePath("/admin");
 }
 
 /** Manually sync all `judge.access` emails to the configured Cloudflare Access Group. */

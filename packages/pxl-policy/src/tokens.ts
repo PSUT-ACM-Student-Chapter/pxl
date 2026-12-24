@@ -267,10 +267,43 @@ export type SignedPolicySnapshotResult = {
   payload: PolicySnapshotPayload;
 };
 
-/** Compute a deterministic strong HTTP ETag from a signed snapshot token. */
+/**
+ * Compute a deterministic strong HTTP ETag from the snapshot's content
+ * (aud + version + snapshot, intentionally excluding `issuedAt` so repeated
+ * mints of an unchanged snapshot match `If-None-Match` -> 304 Not Modified).
+ */
+export function snapshotContentEtag(input: { aud: PxlApp; version: number; snapshot: PolicySnapshot }): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify({ v: 1, aud: input.aud, version: input.version, snapshot: input.snapshot }))
+    .digest("hex")
+    .slice(0, 20);
+  return `"pxl-pol-${digest}"`;
+}
+
+/** Compute a deterministic strong HTTP ETag from a raw token string. */
 export function snapshotEtag(token: string): string {
   const digest = createHash("sha256").update(token).digest("hex").slice(0, 20);
   return `"pxl-pol-${digest}"`;
+}
+
+/**
+ * Derive a domain-separated bearer auth token for `GET /api/policy/snapshot?app=<aud>`
+ * so the raw HMAC signing secret is never transmitted over HTTP headers.
+ */
+export function derivePolicyPullAuthToken(aud: PxlApp, rawSecret: string | null | undefined): string | null {
+  const secret = normalizeSecret(rawSecret);
+  if (!secret || !isPxlApp(aud)) return null;
+  return createHmac("sha256", secret).update(`pxl-policy-pull:v1:${aud}`).digest("base64url");
+}
+
+/**
+ * Derive a domain-separated bearer auth token for `POST /api/policy/sync` push webhooks
+ * so subscribers can reject unauthenticated requests before buffering/parsing JSON bodies.
+ */
+export function derivePolicyPushAuthToken(aud: PxlApp, rawSecret: string | null | undefined): string | null {
+  const secret = normalizeSecret(rawSecret);
+  if (!secret || !isPxlApp(aud)) return null;
+  return createHmac("sha256", secret).update(`pxl-policy-push:v1:${aud}`).digest("base64url");
 }
 
 function sanitizeRoleRecord(raw: unknown): RoleRecord | null {
@@ -327,7 +360,7 @@ function sanitizePrincipalRecord(raw: unknown): PolicyPrincipalRecord | null {
   };
 }
 
-/** Mint a signed, versioned PolicySnapshot token + ETag for a target PXL app. */
+/** Mint a signed, versioned PolicySnapshot token + content-based ETag for a target PXL app. */
 export function mintPolicySnapshotToken(
   input: { aud: PxlApp; version: number; snapshot: PolicySnapshot; issuedAt?: number },
   opts: { secret: string | null | undefined },
@@ -345,7 +378,7 @@ export function mintPolicySnapshotToken(
   };
   const token = encodeAndSign(SNAPSHOT_DOMAIN, payload, secret, MAX_SNAPSHOT_TOKEN_BYTES);
   if (!token) return null;
-  return { token, etag: snapshotEtag(token), payload };
+  return { token, etag: snapshotContentEtag({ aud: input.aud, version: input.version, snapshot: input.snapshot }), payload };
 }
 
 /**

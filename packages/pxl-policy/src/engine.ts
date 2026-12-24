@@ -161,6 +161,67 @@ export function isPxlApp(value: unknown): value is PxlApp {
   return typeof value === "string" && (PXL_APPS as readonly string[]).includes(value);
 }
 
+function isAllowedInternalHttpHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1") return true;
+  if (h.startsWith("169.254.")) return false;
+  // Single-label internal Docker Compose / Coolify service hostnames (e.g. "pxl-arena", "pxl-reviews").
+  return /^[a-z0-9][a-z0-9-]{0,62}$/.test(h);
+}
+
+/**
+ * Shared SSRF-safe policy sync URL resolver for both push and pull endpoints.
+ * Enforces exact pathname, required query parameters, no embedded credentials,
+ * HTTPS for public hosts, and loopback or single-label Docker service hosts for HTTP.
+ */
+export function resolvePolicySyncUrl(opts: {
+  explicitUrl?: string | null;
+  baseUrl?: string | null;
+  expectedPath: string;
+  requiredQuery?: Readonly<Record<string, string>>;
+  nodeEnv?: string;
+}): string | null {
+  const applyQuery = (parsed: URL) => {
+    if (opts.requiredQuery) {
+      for (const [k, v] of Object.entries(opts.requiredQuery)) {
+        parsed.searchParams.set(k, v);
+      }
+    }
+    return parsed.toString();
+  };
+
+  const explicit = opts.explicitUrl?.trim();
+  if (explicit) {
+    try {
+      const parsed = new URL(explicit);
+      if (parsed.username || parsed.password) return null;
+      if (parsed.pathname !== opts.expectedPath) return null;
+      if (parsed.protocol === "https:") return applyQuery(parsed);
+      if (parsed.protocol === "http:" && isAllowedInternalHttpHost(parsed.hostname)) {
+        return applyQuery(parsed);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  const base = opts.baseUrl?.trim();
+  if (!base) return null;
+  try {
+    const parsed = new URL(base);
+    if (parsed.username || parsed.password) return null;
+    const target = new URL(opts.expectedPath, parsed.origin);
+    if (parsed.protocol === "https:") return applyQuery(target);
+    if (opts.nodeEnv !== "production" && parsed.protocol === "http:" && isAllowedInternalHttpHost(parsed.hostname)) {
+      return applyQuery(target);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Build a pure, request-scoped PolicyEvaluator from a cached PolicySnapshot,
  * static feature defaults, and the resolved actor.

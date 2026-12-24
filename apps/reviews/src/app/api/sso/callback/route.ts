@@ -4,7 +4,7 @@ import { adminRoles, admins, db, trainers } from "@/db";
 import { asActor, audit } from "@/lib/audit";
 import { startAdminSession, startTrainerSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
-import { invalidatePolicyCache } from "@/lib/policy";
+import { findSyncedReviewsPrincipal, invalidatePolicyCache, isCentralPolicyActive } from "@/lib/policy";
 import { SSO_PASSWORD_SENTINEL, verifySsoToken } from "@/lib/sso";
 
 // GET /api/sso/callback?token=<signed-arena-token>
@@ -26,7 +26,18 @@ export async function GET(request: Request) {
   const email = payload.email.trim().toLowerCase();
 
   if (payload.portal === "admin") {
-    const [existing] = await db.select().from(admins).where(eq(admins.email, email));
+    const [centralActive, syncedPrincipal, [existing]] = await Promise.all([
+      isCentralPolicyActive(),
+      findSyncedReviewsPrincipal(email),
+      db.select().from(admins).where(eq(admins.email, email)),
+    ]);
+    const hasSyncedAccess = Boolean(syncedPrincipal && (syncedPrincipal.isSuper || syncedPrincipal.roles.length > 0));
+
+    // When central Arena policy sync is active, fail closed if the user's Reviews roles were revoked in Arena.
+    if (centralActive && !payload.isSuper && !hasSyncedAccess) {
+      return NextResponse.redirect(new URL("/admin/login?sso=not_authorized", origin), { headers: NO_STORE });
+    }
+
     if (existing) {
       if (!existing.active) {
         return NextResponse.redirect(new URL("/admin/login?sso=inactive", origin), { headers: NO_STORE });
@@ -39,8 +50,8 @@ export async function GET(request: Request) {
       return NextResponse.redirect(new URL("/admin", origin), { headers: NO_STORE });
     }
 
-    // Auto-provision verified Arena super-admins on first SSO sign-in.
-    if (payload.isSuper) {
+    // Auto-provision verified Arena super-admins or staff holding a centrally synced Reviews role.
+    if (payload.isSuper || hasSyncedAccess) {
       const [created] = await db
         .insert(admins)
         .values({
@@ -51,7 +62,9 @@ export async function GET(request: Request) {
         })
         .returning();
       if (created) {
-        await db.insert(adminRoles).values({ adminId: created.id, roleSlug: "super_admin" }).onConflictDoNothing();
+        if (payload.isSuper || syncedPrincipal?.isSuper) {
+          await db.insert(adminRoles).values({ adminId: created.id, roleSlug: "super_admin" }).onConflictDoNothing();
+        }
         invalidatePolicyCache();
         await startAdminSession(created);
         await audit(asActor("admin", created), "admin.sso_provision", undefined, { via: "arena" });
