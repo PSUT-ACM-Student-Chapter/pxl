@@ -34,7 +34,7 @@ import {
   type SubmissionDetailPayload,
 } from "./icpc-submission-policy";
 import { ARENA_FEATURES, getPolicySnapshot, policyForUser } from "./policy";
-import { evaluatePolicy } from "./policy-engine";
+import { evaluatePolicy } from "@pxl/policy";
 
 const MAX_SOURCE_CHARS = 128 * 1024;
 const SUB_DETAILS_OVERRIDE_TTL_MS = 20_000;

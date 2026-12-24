@@ -20,7 +20,7 @@ import {
 } from "@/lib/policy";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort, syncJudgeAccessToCloudflare } from "@/lib/judge-access";
 import { ARENA_FEATURES, isArenaFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
-import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@/lib/policy-engine";
+import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@pxl/policy";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 const VALID_COLORS = new Set<string>(ROLE_COLOR_CHOICES.map((c) => c.value));
