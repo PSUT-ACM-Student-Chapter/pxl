@@ -1705,11 +1705,7 @@ export async function getContestNativeEngineSummary(contestId: string) {
       if (!chk) continue;
       const isCustom = chk.kind === "custom" || (Array.isArray(chk.files) && chk.files.length > 0 && chk.kind !== "default");
       const protocol =
-        isCustom && (chk.protocol === "testlib" || chk.protocol === "icpc")
-          ? chk.protocol
-          : isCustom
-            ? "icpc"
-            : null;
+        isCustom && (chk.protocol === "testlib" || chk.protocol === "icpc") ? chk.protocol : null;
       checkerByManifest.set(row.manifestSha256, {
         checkerKind: isCustom ? "custom" : "default",
         checkerProtocol: protocol,

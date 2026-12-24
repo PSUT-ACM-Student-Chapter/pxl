@@ -478,11 +478,15 @@ export function NativeEnginePanel({
                   <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2">
                     <span className="font-mono text-[11px] uppercase text-ink/80">Checker</span>
                     {p.checkerKind === "custom" ? (
-                      <span className="border border-sky-700/60 bg-sky-500/12 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:border-sky-400/60 dark:text-sky-200">
-                        Custom · {p.checkerProtocol === "testlib" ? "testlib.h" : "ICPC"}
+                      <span className="shrink-0 whitespace-nowrap border border-sky-700/60 bg-sky-500/12 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-900 dark:border-sky-400/60 dark:text-sky-200">
+                        {p.checkerProtocol === "testlib"
+                          ? "Custom · testlib.h"
+                          : p.checkerProtocol === "icpc"
+                            ? "Custom · ICPC"
+                            : "Custom"}
                       </span>
                     ) : p.checkerKind === "default" ? (
-                      <span className="border border-control/70 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold text-ink/85">
+                      <span className="shrink-0 whitespace-nowrap border border-control/70 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold text-ink/85">
                         {p.checkerFlags?.toLowerCase().includes("1e-9")
                           ? "Float ±1e-9"
                           : p.checkerFlags?.toLowerCase().includes("1e-6")
@@ -492,7 +496,7 @@ export function NativeEnginePanel({
                               : "Standard"}
                       </span>
                     ) : (
-                      <span className="font-mono text-[11px] text-ink/60">Not synced</span>
+                      <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-ink/75">Not synced</span>
                     )}
                   </div>
                   <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2">

@@ -1025,6 +1025,9 @@ func (p *Proxy) streamPackedBlobs(
 	for _, it := range selected {
 		f, err := os.Open(it.path)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				p.store.Invalidate(it.hash)
+			}
 			log.Printf("[cas-proxy] stream open failed for %s: %v", it.hash, err)
 			streamFailed = true
 			serverReadErr = true

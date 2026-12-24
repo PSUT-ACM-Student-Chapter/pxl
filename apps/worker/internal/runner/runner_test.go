@@ -305,3 +305,62 @@ sys.exit(43)
 	}
 }
 
+func TestRunnerFetchMissingBisectsOn413(t *testing.T) {
+	blobs := map[string][]byte{}
+	hashes := make([]string, 0, 4)
+	for _, s := range []string{"blob-1", "blob-2", "blob-3", "blob-4"} {
+		h := cas.SHA256Hex([]byte(s))
+		blobs[h] = []byte(s)
+		hashes = append(hashes, h)
+	}
+
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var req struct {
+			Hashes []string `json:"hashes"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Hashes) > 2 {
+			http.Error(w, "batch exceeds 32 MiB", http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Pxl-Cas-Compression", "none")
+		var hdr [36]byte
+		for _, h := range req.Hashes {
+			data := blobs[h]
+			d, _ := cas.ParseDigest(h)
+			copy(hdr[0:32], d[:])
+			hdr[32] = byte(len(data) >> 24)
+			hdr[33] = byte(len(data) >> 16)
+			hdr[34] = byte(len(data) >> 8)
+			hdr[35] = byte(len(data))
+			_, _ = w.Write(hdr[:])
+			_, _ = w.Write(data)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := cas.Open(t.TempDir(), 16*1024*1024)
+	if err != nil {
+		t.Fatalf("cas.Open: %v", err)
+	}
+	cli, err := client.New([]string{srv.URL}, "test-token")
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	r := New(cli, store, nil, 1000, 2)
+	if err := r.fetchMissing(context.Background(), "contest-1", hashes); err != nil {
+		t.Fatalf("fetchMissing with 413 bisection failed: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 calls (1x 413 + 2x bisected halves), got %d", calls)
+	}
+	for _, h := range hashes {
+		if !store.Has(h) {
+			t.Fatalf("expected blob %s cached after bisection", h)
+		}
+	}
+}
+

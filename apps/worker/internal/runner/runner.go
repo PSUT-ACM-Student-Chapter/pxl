@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,23 +74,21 @@ const maxCachedGroupNodes = 256
 type groupCacheEntry struct {
 	digest cas.Digest
 	cases  []flattenedCase
-	prev   *groupCacheEntry
-	next   *groupCacheEntry
 }
 
 // parsedGroupCache is a bounded O(1) LRU cache mapping immutable group treeHash digests
 // to their decoded flattenedCase slices, eliminating per-submission JSON disk reads.
 type parsedGroupCache struct {
 	mu    sync.Mutex
-	items map[cas.Digest]*groupCacheEntry
-	head  *groupCacheEntry
-	tail  *groupCacheEntry
+	items map[cas.Digest]*list.Element
+	lru   *list.List
 	cap   int
 }
 
 func newParsedGroupCache(capacity int) *parsedGroupCache {
 	return &parsedGroupCache{
-		items: make(map[cas.Digest]*groupCacheEntry, 32),
+		items: make(map[cas.Digest]*list.Element, 32),
+		lru:   list.New(),
 		cap:   capacity,
 	}
 }
@@ -97,64 +96,29 @@ func newParsedGroupCache(capacity int) *parsedGroupCache {
 func (c *parsedGroupCache) Get(d cas.Digest) ([]flattenedCase, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.items[d]
+	el, ok := c.items[d]
 	if !ok {
 		return nil, false
 	}
-	c.moveToFrontLocked(e)
-	return e.cases, true
+	c.lru.MoveToFront(el)
+	return el.Value.(*groupCacheEntry).cases, true
 }
 
 func (c *parsedGroupCache) Put(d cas.Digest, cases []flattenedCase) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.items[d]; ok {
-		e.cases = cases
-		c.moveToFrontLocked(e)
+	if el, ok := c.items[d]; ok {
+		el.Value.(*groupCacheEntry).cases = cases
+		c.lru.MoveToFront(el)
 		return
 	}
-	if len(c.items) >= c.cap && c.tail != nil {
-		oldest := c.tail
-		c.unlinkLocked(oldest)
-		delete(c.items, oldest.digest)
+	if len(c.items) >= c.cap {
+		if oldest := c.lru.Back(); oldest != nil {
+			c.lru.Remove(oldest)
+			delete(c.items, oldest.Value.(*groupCacheEntry).digest)
+		}
 	}
-	e := &groupCacheEntry{digest: d, cases: cases}
-	c.items[d] = e
-	c.pushFrontLocked(e)
-}
-
-func (c *parsedGroupCache) pushFrontLocked(e *groupCacheEntry) {
-	e.prev = nil
-	e.next = c.head
-	if c.head != nil {
-		c.head.prev = e
-	} else {
-		c.tail = e
-	}
-	c.head = e
-}
-
-func (c *parsedGroupCache) unlinkLocked(e *groupCacheEntry) {
-	if e.prev != nil {
-		e.prev.next = e.next
-	} else if c.head == e {
-		c.head = e.next
-	}
-	if e.next != nil {
-		e.next.prev = e.prev
-	} else if c.tail == e {
-		c.tail = e.prev
-	}
-	e.prev = nil
-	e.next = nil
-}
-
-func (c *parsedGroupCache) moveToFrontLocked(e *groupCacheEntry) {
-	if c.head == e {
-		return
-	}
-	c.unlinkLocked(e)
-	c.pushFrontLocked(e)
+	c.items[d] = c.lru.PushFront(&groupCacheEntry{digest: d, cases: cases})
 }
 
 // Runner executes claimed jobs (`submission`, `ide_run`, `shadow_testcase`) using
@@ -1199,8 +1163,12 @@ func (r *Runner) runShadowTestcaseJob(
 				return baseReq
 			}
 			if chk.CompileError {
+				msg := strings.TrimSpace(chk.CompileOutput)
+				if len(msg) > 320 {
+					msg = msg[:320]
+				}
 				baseReq.Verdict = "JUDGE_ERROR"
-				baseReq.InternalError = "custom checker failed to compile"
+				baseReq.InternalError = "custom checker failed to compile: " + msg
 				return baseReq
 			}
 			customChecker = chk
@@ -1284,11 +1252,30 @@ func (r *Runner) fetchMissing(ctx context.Context, contestID string, hashes []st
 		if end > len(missing) {
 			end = len(missing)
 		}
-		if _, err := r.cli.StreamCasBatch(ctx, contestID, missing[i:end], r.casStore.UnpackBatchReader); err != nil {
+		if err := r.fetchChunkAdaptive(ctx, contestID, missing[i:end]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (r *Runner) fetchChunkAdaptive(ctx context.Context, contestID string, chunk []string) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	_, err := r.cli.StreamCasBatch(ctx, contestID, chunk, r.casStore.UnpackBatchReader)
+	if err == nil {
+		return nil
+	}
+	// Arena caps each fetch-batch at 32 MiB (HTTP 413): bisect cleanly when a chunk contains large blobs.
+	if errors.Is(err, client.ErrBatchTooLarge) && len(chunk) > 1 {
+		mid := len(chunk) / 2
+		if leftErr := r.fetchChunkAdaptive(ctx, contestID, chunk[:mid]); leftErr != nil {
+			return leftErr
+		}
+		return r.fetchChunkAdaptive(ctx, contestID, chunk[mid:])
+	}
+	return err
 }
 
 func (r *Runner) orderCasesForFailFast(problemID string, cases []flattenedCase, canonicalOnly bool) []flattenedCase {

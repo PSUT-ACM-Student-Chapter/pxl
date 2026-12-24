@@ -80,6 +80,7 @@ type Store struct {
 	compileCacheDir string
 	maxBytes        int64
 
+	diskMu     sync.Mutex // serializes object rename (Put) vs unlink (PruneLRU) without blocking warm reads
 	idxMu      sync.RWMutex
 	index      map[Digest]*casEntry
 	lruHead    *casEntry // most recently used
@@ -424,6 +425,7 @@ func (s *Store) Put(data []byte, expectedHash string) (string, error) {
 		s.idxMu.Lock()
 		if e, ok := s.index[sum]; ok {
 			e.lastTouched = now
+			e.touchedInMem = true
 			s.moveToFrontLocked(e)
 			s.idxMu.Unlock()
 			return actual, nil
@@ -432,12 +434,6 @@ func (s *Store) Put(data []byte, expectedHash string) (string, error) {
 	}
 
 	dest := filepath.Join(s.objectsRoot, actual[0:2], actual[2:4], actual)
-	if info, err := os.Stat(dest); err == nil && info.Mode().IsRegular() {
-		s.idxMu.Lock()
-		s.upsertEntryLocked(sum, info.Size(), time.Now(), false)
-		s.idxMu.Unlock()
-		return actual, nil
-	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return "", err
 	}
@@ -449,19 +445,24 @@ func (s *Store) Put(data []byte, expectedHash string) (string, error) {
 		return "", err
 	}
 	_ = os.Chmod(tmpPath, 0o444)
+
+	s.diskMu.Lock()
 	if err := os.Rename(tmpPath, dest); err != nil {
 		_ = os.Remove(tmpPath)
 		if info, statErr := os.Stat(dest); statErr == nil && info.Mode().IsRegular() {
 			s.idxMu.Lock()
-			s.upsertEntryLocked(sum, info.Size(), time.Now(), false)
+			s.upsertEntryLocked(sum, info.Size(), time.Now(), true)
 			s.idxMu.Unlock()
+			s.diskMu.Unlock()
 			return actual, nil
 		}
+		s.diskMu.Unlock()
 		return "", err
 	}
 	s.idxMu.Lock()
-	s.upsertEntryLocked(sum, int64(len(data)), time.Now(), false)
+	s.upsertEntryLocked(sum, int64(len(data)), time.Now(), true)
 	s.idxMu.Unlock()
+	s.diskMu.Unlock()
 	return actual, nil
 }
 
@@ -493,6 +494,7 @@ func (s *Store) putStreamVerified(r io.Reader, byteLen int64, expectedDigest Dig
 		s.idxMu.Lock()
 		if e, ok := s.index[expectedDigest]; ok {
 			e.lastTouched = now
+			e.touchedInMem = true
 			s.moveToFrontLocked(e)
 		}
 		s.idxMu.Unlock()
@@ -544,19 +546,23 @@ func (s *Store) putStreamVerified(r io.Reader, byteLen int64, expectedDigest Dig
 	}
 
 	_ = os.Chmod(tmpPath, 0o444)
+	s.diskMu.Lock()
 	if err := os.Rename(tmpPath, dest); err != nil {
 		if info, statErr := os.Stat(dest); statErr == nil && info.Mode().IsRegular() {
 			s.idxMu.Lock()
-			s.upsertEntryLocked(expectedDigest, info.Size(), time.Now(), false)
+			s.upsertEntryLocked(expectedDigest, info.Size(), time.Now(), true)
 			s.idxMu.Unlock()
+			s.diskMu.Unlock()
 			return nil
 		}
+		s.diskMu.Unlock()
 		return err
 	}
 	cleanupTmp = false
 	s.idxMu.Lock()
-	s.upsertEntryLocked(expectedDigest, byteLen, time.Now(), false)
+	s.upsertEntryLocked(expectedDigest, byteLen, time.Now(), true)
 	s.idxMu.Unlock()
+	s.diskMu.Unlock()
 	return nil
 }
 
@@ -706,36 +712,25 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 		}
 	}
 
-	// 2. Prune CAS objects above maxBytes using the in-memory LRU tail (zero WalkDir syscalls).
-	type evictCandidate struct {
-		digest       Digest
-		size         int64
-		lastTouched  time.Time
-		touchedInMem bool
-	}
-	var candidates []evictCandidate
+	// 2. Prune CAS objects above maxBytes from the in-memory LRU tail in O(evicted) with zero WalkDir/stat scans.
+	var candidates []Digest
 	s.idxMu.RLock()
 	overBudget := s.totalBytes > s.maxBytes
 	target := int64(float64(s.maxBytes) * 0.85)
 	if overBudget {
 		projected := s.totalBytes
 		for cur := s.lruTail; cur != nil && projected > target; cur = cur.prev {
-			candidates = append(candidates, evictCandidate{
-				digest:       cur.digest,
-				size:         cur.size,
-				lastTouched:  cur.lastTouched,
-				touchedInMem: cur.touchedInMem,
-			})
-			// Only count toward projected savings if already eligible in RAM; untouched entries
-			// may still be inspected for external backdating below.
-			if !cur.lastTouched.After(evictCutoff) {
-				projected -= cur.size
+			if cur.lastTouched.After(evictCutoff) {
+				// List is ordered MRU -> LRU; everything closer to head is even newer.
+				break
 			}
+			candidates = append(candidates, cur.digest)
+			projected -= cur.size
 		}
 	}
 	s.idxMu.RUnlock()
 
-	for _, c := range candidates {
+	for _, dg := range candidates {
 		s.idxMu.RLock()
 		stillOver := s.totalBytes > target
 		s.idxMu.RUnlock()
@@ -743,39 +738,24 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 			break
 		}
 
-		objPath := s.objectPathForDigest(c.digest)
-		if c.lastTouched.After(evictCutoff) {
-			// Active in-memory touches are always protected.
-			if c.touchedInMem {
-				continue
-			}
-			// Untouched entries may have been externally backdated on disk (e.g. tests or restarts).
-			if info, err := os.Stat(objPath); err != nil || info.ModTime().After(evictCutoff) {
-				continue
-			}
-		}
-
-		// Re-check under write lock right before unlinking so a concurrent Touch/Get never races.
+		objPath := s.objectPathForDigest(dg)
+		// Serialize disk unlink against concurrent Put/putStreamVerified rename using diskMu.
+		s.diskMu.Lock()
 		s.idxMu.Lock()
-		live, exists := s.index[c.digest]
-		if !exists || (live.touchedInMem && live.lastTouched.After(evictCutoff)) {
+		live, exists := s.index[dg]
+		if !exists || live.lastTouched.After(evictCutoff) {
 			s.idxMu.Unlock()
+			s.diskMu.Unlock()
 			continue
 		}
-		s.removeEntryLocked(c.digest)
-		s.idxMu.Unlock()
-
 		_ = os.Chmod(objPath, 0o600)
-		if err := os.Remove(objPath); err == nil || errors.Is(err, os.ErrNotExist) {
+		rmErr := os.Remove(objPath)
+		if rmErr == nil || errors.Is(rmErr, os.ErrNotExist) {
+			s.removeEntryLocked(dg)
 			removed++
-		} else {
-			// Restore index entry if unlink failed unexpectedly so index stays consistent with disk.
-			if info, sErr := os.Stat(objPath); sErr == nil && info.Mode().IsRegular() {
-				s.idxMu.Lock()
-				s.upsertEntryLocked(c.digest, info.Size(), c.lastTouched, c.touchedInMem)
-				s.idxMu.Unlock()
-			}
 		}
+		s.idxMu.Unlock()
+		s.diskMu.Unlock()
 	}
 
 	// 3. Prune compile-cache directories above 25% of maxBytes (capped cleanly for small quotas).
@@ -858,7 +838,7 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 
 func removeTreeWritable(root string) error {
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err == nil {
+		if err == nil && d.Type()&os.ModeSymlink == 0 {
 			if d.IsDir() {
 				_ = os.Chmod(p, 0o700)
 			} else {

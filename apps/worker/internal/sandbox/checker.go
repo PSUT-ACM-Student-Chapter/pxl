@@ -43,8 +43,9 @@ type CustomCheckerSpec struct {
 
 // CompiledChecker holds a cached compiled custom checker binary (or validated Python script).
 type CompiledChecker struct {
-	Protocol      string // "testlib" | "icpc"
-	Runtime       string // "cpp" | "python"
+	Protocol      string   // "testlib" | "icpc"
+	Runtime       string   // "cpp" | "python"
+	Flags         []string // safely tokenized validator_flags for ICPC validators
 	CompileKey    string
 	Dir           string
 	EntryName     string // filename inside Dir (e.g. "checker" / "checker.exe" / "checker.py")
@@ -60,7 +61,8 @@ type CheckerExecResult struct {
 	ExitCode int
 }
 
-// sanitizeCheckerRelPath validates a relative path inside output_validators/ (no traversal, no absolute paths).
+// sanitizeCheckerRelPath validates a relative path inside output_validators/ (no traversal,
+// no absolute paths, and no leading '-' segments that could inject compiler/interpreter flags).
 func sanitizeCheckerRelPath(raw string) (string, error) {
 	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
 	if norm == "" || strings.ContainsRune(norm, 0) || strings.HasPrefix(norm, "/") {
@@ -69,6 +71,11 @@ func sanitizeCheckerRelPath(raw string) (string, error) {
 	cleaned := path.Clean(norm)
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.Contains(cleaned, "/../") {
 		return "", fmt.Errorf("checker file path escapes root: %q", raw)
+	}
+	for _, seg := range strings.Split(cleaned, "/") {
+		if seg == "" || strings.HasPrefix(seg, "-") {
+			return "", fmt.Errorf("checker file path has unsafe segment %q", seg)
+		}
 	}
 	return cleaned, nil
 }
@@ -136,6 +143,20 @@ func checkerBinaryName() string {
 	return "checker"
 }
 
+func tokenizeValidatorFlags(raw string) []string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) > 32 {
+		fields = fields[:32]
+	}
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if len(f) <= 128 && !strings.ContainsRune(f, 0) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func resolveTestlibIncludeDir() string {
 	if d := strings.TrimSpace(os.Getenv("PXL_TESTLIB_DIR")); d != "" {
 		if info, err := os.Stat(d); err == nil && info.IsDir() {
@@ -188,7 +209,7 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 	var pySources []string
 	for _, f := range cleaned {
 		base := strings.ToLower(path.Base(f.Path))
-		if base == "build" || base == "run" {
+		if base == "build" || base == "run" || strings.HasPrefix(base, ".pxl-checker-") {
 			continue
 		}
 		if isCppSourceExt(f.Path) {
@@ -218,13 +239,27 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 		return nil, errors.New("custom checker contains no supported C++ (.cpp/.cc/.cxx) or Python (.py) validator source")
 	}
 
-	protocol := detectCheckerProtocol(spec.Protocol, cleaned)
+	// Filter out reserved cache markers and (for C++ builds) any pre-built output binary colliding with entryName.
+	stageFiles := make([]CheckerFile, 0, len(cleaned))
+	for _, f := range cleaned {
+		base := path.Base(f.Path)
+		if strings.HasPrefix(base, ".pxl-checker-") {
+			continue
+		}
+		if runtime == "cpp" && f.Path == entryName {
+			continue
+		}
+		stageFiles = append(stageFiles, f)
+	}
+
+	protocol := detectCheckerProtocol(spec.Protocol, stageFiles)
+	flags := tokenizeValidatorFlags(spec.Flags)
 	testlibDir := resolveTestlibIncludeDir()
 
 	// Derive deterministic compile cache key from toolchain, isolation mode, protocol, runtime, and file digests.
 	keyHash := sha256.New()
 	fmt.Fprintf(keyHash, "pxl-checker-v1|%s|%s|%s|%s|%s|", e.toolchainHash, e.mode, protocol, runtime, testlibDir)
-	for _, f := range cleaned {
+	for _, f := range stageFiles {
 		h := f.Sha256
 		if h == "" {
 			h = cas.SHA256Hex(f.Bytes)
@@ -240,7 +275,7 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 	unlock := e.lockCompileKey(compileKey)
 	defer unlock()
 
-	if cached := readCachedChecker(protocol, runtime, compileKey, cacheDir, entryName); cached != nil {
+	if cached := readCachedChecker(protocol, runtime, flags, compileKey, cacheDir, entryName); cached != nil {
 		e.compileHits.Add(1)
 		return cached, nil
 	}
@@ -254,9 +289,9 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 	var compileOut string
 	var isCE bool
 	if e.mode == "linux_isolate" {
-		compileOut, isCE, err = e.compileCheckerInIsolate(ctx, runtime, cleaned, cppSources, entryName, testlibDir, stageDir)
+		compileOut, isCE, err = e.compileCheckerInIsolate(ctx, runtime, stageFiles, cppSources, entryName, testlibDir, stageDir)
 	} else {
-		compileOut, isCE, err = e.compileCheckerInProcessDev(ctx, runtime, cleaned, cppSources, entryName, testlibDir, stageDir)
+		compileOut, isCE, err = e.compileCheckerInProcessDev(ctx, runtime, stageFiles, cppSources, entryName, testlibDir, stageDir)
 	}
 	if err != nil {
 		return nil, err
@@ -272,7 +307,7 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 
 	_ = removeAllWritable(cacheDir)
 	if renameErr := os.Rename(stageDir, cacheDir); renameErr != nil {
-		if cached := readCachedChecker(protocol, runtime, compileKey, cacheDir, entryName); cached != nil {
+		if cached := readCachedChecker(protocol, runtime, flags, compileKey, cacheDir, entryName); cached != nil {
 			e.compileHits.Add(1)
 			return cached, nil
 		}
@@ -283,6 +318,7 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 	return &CompiledChecker{
 		Protocol:      protocol,
 		Runtime:       runtime,
+		Flags:         flags,
 		CompileKey:    compileKey,
 		Dir:           cacheDir,
 		EntryName:     entryName,
@@ -292,7 +328,7 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 	}, nil
 }
 
-func readCachedChecker(protocol, runtime, compileKey, cacheDir, entryName string) *CompiledChecker {
+func readCachedChecker(protocol, runtime string, flags []string, compileKey, cacheDir, entryName string) *CompiledChecker {
 	okMarker := filepath.Join(cacheDir, ".pxl-checker-ok")
 	if out, err := os.ReadFile(okMarker); err == nil {
 		now := time.Now()
@@ -301,6 +337,7 @@ func readCachedChecker(protocol, runtime, compileKey, cacheDir, entryName string
 		return &CompiledChecker{
 			Protocol:      protocol,
 			Runtime:       runtime,
+			Flags:         flags,
 			CompileKey:    compileKey,
 			Dir:           cacheDir,
 			EntryName:     entryName,
@@ -317,6 +354,7 @@ func readCachedChecker(protocol, runtime, compileKey, cacheDir, entryName string
 		return &CompiledChecker{
 			Protocol:      protocol,
 			Runtime:       runtime,
+			Flags:         flags,
 			CompileKey:    compileKey,
 			Dir:           cacheDir,
 			EntryName:     entryName,
@@ -340,8 +378,13 @@ func writeCheckerSourcesToDir(baseDir string, files []CheckerFile) error {
 		if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("checker path escaped staging directory: %q", f.Path)
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		parentDir := filepath.Dir(target)
+		// Use 0755 so ioi/isolate's unprivileged box UID can traverse nested validator subdirectories.
+		if err := os.MkdirAll(parentDir, 0o755); err != nil {
 			return err
+		}
+		for d := parentDir; d != absBase && strings.HasPrefix(d, absBase+string(filepath.Separator)); d = filepath.Dir(d) {
+			_ = os.Chmod(d, 0o755)
 		}
 		if err := os.WriteFile(target, f.Bytes, 0o444); err != nil {
 			return err
@@ -414,10 +457,12 @@ func (e *Engine) compileCheckerInIsolate(
 			gppArgs = append(gppArgs, "-I"+testlibDir)
 		}
 		gppArgs = append(gppArgs, "-o", entryName)
-		gppArgs = append(gppArgs, cppSources...)
+		for _, src := range cppSources {
+			gppArgs = append(gppArgs, "./"+src)
+		}
 		args = append(args, gppArgs...)
 	case "python":
-		args = append(args, "/usr/bin/python3", "-m", "py_compile", entryName)
+		args = append(args, "/usr/bin/python3", "-m", "py_compile", "./"+entryName)
 	default:
 		return "", false, fmt.Errorf("unsupported checker runtime %q", runtime)
 	}
@@ -441,10 +486,14 @@ func (e *Engine) compileCheckerInIsolate(
 		return "", false, fmt.Errorf("isolate checker compiler internal failure: %s (%v)", meta.message, runErr)
 	}
 	output := combined.String()
+	// Transient timeouts or signals/OOM return a non-nil error so we never poison `.pxl-checker-ce`.
 	if meta.status == "TO" {
-		return "Custom checker compilation timed out.\n" + output, true, nil
+		return "", false, errors.New("custom checker compilation timed out")
 	}
-	if runErr != nil || meta.exitCode != 0 || meta.status == "SG" || meta.status == "RE" {
+	if meta.status == "SG" || meta.cgOomKilled {
+		return "", false, fmt.Errorf("custom checker compiler killed (signal %d / OOM)", meta.exitSig)
+	}
+	if runErr != nil || meta.exitCode != 0 || meta.status == "RE" {
 		return output, true, nil
 	}
 
@@ -486,11 +535,11 @@ func (e *Engine) compileCheckerInProcessDev(
 		}
 		args = append(args, "-o", filepath.Join(stageDir, entryName))
 		for _, src := range cppSources {
-			args = append(args, filepath.FromSlash(src))
+			args = append(args, "."+string(filepath.Separator)+filepath.FromSlash(src))
 		}
 		cmd = exec.CommandContext(compCtx, e.tools.Gpp, args...)
 	case "python":
-		cmd = exec.CommandContext(compCtx, e.tools.Python, "-m", "py_compile", filepath.FromSlash(entryName))
+		cmd = exec.CommandContext(compCtx, e.tools.Python, "-m", "py_compile", "."+string(filepath.Separator)+filepath.FromSlash(entryName))
 	default:
 		return "", false, fmt.Errorf("unsupported checker runtime %q", runtime)
 	}
@@ -509,11 +558,11 @@ func (e *Engine) compileCheckerInProcessDev(
 		return "", false, ctx.Err()
 	}
 	if compCtx.Err() == context.DeadlineExceeded {
-		return "Custom checker compilation timed out.\n" + output, true, nil
+		return "", false, errors.New("custom checker compilation timed out")
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) {
+		if errors.As(runErr, &exitErr) && exitErr.ExitCode() > 0 {
 			return output, true, nil
 		}
 		return "", false, runErr
@@ -578,11 +627,12 @@ func (e *Engine) runCustomCheckerIsolate(
 
 	// Stage testcase in/out/ans into a dedicated host directory bind-mounted read-only into /data
 	// so the checker can never read any other CAS objects or host files and cannot modify CAS blobs.
+	// Use os.RemoveAll (NEVER chmod walk) so hardlinked 0444 CAS inodes are never stripped of world-read!
 	roDir, err := os.MkdirTemp(e.casStore.TmpDir(), "chk-data-*")
 	if err != nil {
 		return nil, err
 	}
-	defer removeAllWritable(roDir)
+	defer os.RemoveAll(roDir)
 	_ = os.Chmod(roDir, 0o755)
 	if err := hardlinkOrCopy(inPath, filepath.Join(roDir, "in.txt"), 0o444); err != nil {
 		return nil, fmt.Errorf("stage checker input: %w", err)
@@ -596,11 +646,16 @@ func (e *Engine) runCustomCheckerIsolate(
 		}
 	}
 
-	feedbackHostDir := filepath.Join(workDir, "feedback")
+	// Keep feedback directory OUTSIDE writable workDir and bind-mount it into /feedback:rw so
+	// a malicious validator cannot replace the directory itself with a symlink to host files.
+	feedbackHostDir := ""
 	if chk.Protocol == "icpc" {
-		if err := os.MkdirAll(feedbackHostDir, 0o777); err != nil {
-			return nil, err
+		var fbErr error
+		feedbackHostDir, fbErr = os.MkdirTemp(e.casStore.TmpDir(), "chk-fb-*")
+		if fbErr != nil {
+			return nil, fbErr
 		}
+		defer os.RemoveAll(feedbackHostDir)
 		_ = os.Chmod(feedbackHostDir, 0o777)
 	}
 
@@ -629,19 +684,23 @@ func (e *Engine) runCustomCheckerIsolate(
 		"--fsize=16384",
 		"--dir=/etc/alternatives:maybe",
 		"--dir=/data=" + roDir,
-		"--run", "--",
 	}
+	if feedbackHostDir != "" {
+		args = append(args, "--dir=/feedback="+feedbackHostDir+":rw")
+	}
+	args = append(args, "--run", "--")
 
 	var progCmd []string
 	if chk.Runtime == "cpp" {
 		progCmd = []string{"./" + chk.EntryName}
 	} else {
-		progCmd = []string{"/usr/bin/python3", chk.EntryName}
+		progCmd = []string{"/usr/bin/python3", "-B", chk.EntryName}
 	}
 	if chk.Protocol == "testlib" {
 		progCmd = append(progCmd, "/data/in.txt", "/data/out.txt", "/data/ans.txt")
 	} else {
-		progCmd = append(progCmd, "/data/in.txt", "/data/ans.txt", "feedback")
+		progCmd = append(progCmd, "/data/in.txt", "/data/ans.txt", "/feedback/")
+		progCmd = append(progCmd, chk.Flags...)
 	}
 	args = append(args, progCmd...)
 
@@ -688,7 +747,7 @@ func (e *Engine) runCustomCheckerIsolate(
 
 	feedbackMsg := ""
 	if chk.Protocol == "icpc" {
-		feedbackMsg = readBoundedRegularFile(filepath.Join(feedbackHostDir, "judgemessage.txt"), MaxCheckerMessageBytes)
+		feedbackMsg = readBoundedFeedbackFile(feedbackHostDir, "judgemessage.txt", MaxCheckerMessageBytes)
 	}
 	return interpretCheckerExit(chk.Protocol, meta.exitCode, feedbackMsg, stderrBuf.String(), stdoutBuf.String()), nil
 }
@@ -717,13 +776,19 @@ func (e *Engine) runCustomCheckerProcessDev(
 		if chk.Runtime == "cpp" {
 			cmd = exec.CommandContext(runCtx, entryAbs, inPath, outPath, ansPath)
 		} else {
-			cmd = exec.CommandContext(runCtx, e.tools.Python, entryAbs, inPath, outPath, ansPath)
+			cmd = exec.CommandContext(runCtx, e.tools.Python, "-B", entryAbs, inPath, outPath, ansPath)
 		}
 	} else {
+		feedbackArg := feedbackDir + string(filepath.Separator)
+		cmdArgs := make([]string, 0, 5+len(chk.Flags))
 		if chk.Runtime == "cpp" {
-			cmd = exec.CommandContext(runCtx, entryAbs, inPath, ansPath, feedbackDir)
+			cmdArgs = append(cmdArgs, inPath, ansPath, feedbackArg)
+			cmdArgs = append(cmdArgs, chk.Flags...)
+			cmd = exec.CommandContext(runCtx, entryAbs, cmdArgs...)
 		} else {
-			cmd = exec.CommandContext(runCtx, e.tools.Python, entryAbs, inPath, ansPath, feedbackDir)
+			cmdArgs = append(cmdArgs, "-B", entryAbs, inPath, ansPath, feedbackArg)
+			cmdArgs = append(cmdArgs, chk.Flags...)
+			cmd = exec.CommandContext(runCtx, e.tools.Python, cmdArgs...)
 		}
 		outF, openErr := os.Open(outPath)
 		if openErr != nil {
@@ -765,7 +830,7 @@ func (e *Engine) runCustomCheckerProcessDev(
 
 	feedbackMsg := ""
 	if chk.Protocol == "icpc" {
-		feedbackMsg = readBoundedRegularFile(filepath.Join(feedbackDir, "judgemessage.txt"), MaxCheckerMessageBytes)
+		feedbackMsg = readBoundedFeedbackFile(feedbackDir, "judgemessage.txt", MaxCheckerMessageBytes)
 	}
 	return interpretCheckerExit(chk.Protocol, exitCode, feedbackMsg, stderrBuf.String(), stdoutBuf.String()), nil
 }
@@ -831,7 +896,11 @@ func stageCheckerIntoDir(chk *CompiledChecker, dstDir string) error {
 		}
 		dst := filepath.Join(dstDir, rel)
 		if d.IsDir() {
-			return os.MkdirAll(dst, 0o755)
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				return err
+			}
+			_ = os.Chmod(dst, 0o755)
+			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil
@@ -840,16 +909,23 @@ func stageCheckerIntoDir(chk *CompiledChecker, dstDir string) error {
 	})
 }
 
-func readBoundedRegularFile(filePath string, maxBytes int) string {
-	info, err := os.Lstat(filePath)
-	if err != nil || !info.Mode().IsRegular() {
+// readBoundedFeedbackFile opens `name` strictly beneath `dir` via Go 1.24 os.OpenRoot (rejecting
+// symlinks and path escapes at the kernel level without Lstat->Open TOCTOU races) and reads up to maxBytes.
+func readBoundedFeedbackFile(dir, name string, maxBytes int) string {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return ""
 	}
-	f, err := os.Open(filePath)
+	defer root.Close()
+	f, err := root.Open(name)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
 	buf := make([]byte, maxBytes)
 	n, _ := f.Read(buf)
 	return string(buf[:n])

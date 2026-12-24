@@ -182,3 +182,99 @@ sys.exit(43)
 		t.Fatalf("expected JUDGE_ERROR on unexpected exit 1, got res=%+v err=%v", resCrash, err)
 	}
 }
+
+func TestCustomCheckerHardeningEdgeCases(t *testing.T) {
+	store, err := cas.Open(t.TempDir(), 32*1024*1024)
+	if err != nil {
+		t.Fatalf("cas.Open: %v", err)
+	}
+	eng, err := NewEngine(store, "process", 2)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	ctx := context.Background()
+
+	// 1. Reject flag-prefixed filename that could inject compiler/interpreter flags.
+	if _, err := eng.CompileCustomChecker(ctx, CustomCheckerSpec{
+		Files: []CheckerFile{{Path: "val/-O0.cpp", Bytes: []byte("int main(){return 0;}")}},
+	}); err == nil {
+		t.Fatal("expected rejection of leading-dash filename")
+	}
+
+	// 2. Nested header subdirectory + pre-existing colliding `checker` file + trailing slash & validator_flags.
+	header := `#pragma once
+inline bool check_val(int a, int b) { return a + b == 7; }
+`
+	validatorCpp := `
+#include <fstream>
+#include <iostream>
+#include <string>
+#include "include/helper.h"
+int main(int argc, char* argv[]) {
+    if (argc < 5) return 9;
+    std::string fb = argv[3];
+    std::string flag = argv[4];
+    int a = 0, b = 0;
+    std::cin >> a >> b;
+    std::ofstream msg(fb + "judgemessage.txt");
+    if (flag == "strict" && check_val(a, b)) {
+        msg << "nested ok";
+        return 42;
+    }
+    msg << "nested wa";
+    return 43;
+}
+`
+	compiled, err := eng.CompileCustomChecker(ctx, CustomCheckerSpec{
+		Protocol: "icpc",
+		Flags:    "strict",
+		Files: []CheckerFile{
+			{Path: "v/checker", Sha256: cas.SHA256Hex([]byte("stale-binary")), Bytes: []byte("stale-binary")},
+			{Path: "v/include/helper.h", Sha256: cas.SHA256Hex([]byte(header)), Bytes: []byte(header)},
+			{Path: "v/validator.cpp", Sha256: cas.SHA256Hex([]byte(validatorCpp)), Bytes: []byte(validatorCpp)},
+		},
+	})
+	if err != nil || compiled.CompileError {
+		t.Fatalf("expected nested validator with colliding binary to compile cleanly: err=%v out=%s", err, compiled.CompileOutput)
+	}
+
+	tmp := t.TempDir()
+	inPath := filepath.Join(tmp, "in.txt")
+	ansPath := filepath.Join(tmp, "ans.txt")
+	outPath := filepath.Join(tmp, "out.txt")
+	_ = os.WriteFile(inPath, []byte("7\n"), 0o600)
+	_ = os.WriteFile(ansPath, []byte("3 4\n"), 0o600)
+	_ = os.WriteFile(outPath, []byte("2 5\n"), 0o600)
+
+	res, err := eng.RunCustomChecker(ctx, compiled, inPath, outPath, ansPath)
+	if err != nil || res.Verdict != "AC" || res.Message != "nested ok" {
+		t.Fatalf("expected AC with trailing-slash feedback & flag forwarding, got res=%+v err=%v", res, err)
+	}
+
+	// 3. Verify shared read-only (0444) CAS blobs keep world-read permissions across concurrent checker runs.
+	inHash, err := store.Put([]byte("7\n"), "")
+	if err != nil {
+		t.Fatalf("store.Put in: %v", err)
+	}
+	ansHash, err := store.Put([]byte("3 4\n"), "")
+	if err != nil {
+		t.Fatalf("store.Put ans: %v", err)
+	}
+	casIn, _ := store.ObjectPath(inHash)
+	casAns, _ := store.ObjectPath(ansHash)
+	for i := 0; i < 4; i++ {
+		r, rErr := eng.RunCustomChecker(ctx, compiled, casIn, outPath, casAns)
+		if rErr != nil || r.Verdict != "AC" {
+			t.Fatalf("run %d expected AC, got res=%+v err=%v", i, r, rErr)
+		}
+	}
+	for _, p := range []string{casIn, casAns} {
+		info, sErr := os.Stat(p)
+		if sErr != nil {
+			t.Fatalf("stat %s: %v", p, sErr)
+		}
+		if info.Mode().Perm()&0o444 != 0o444 {
+			t.Fatalf("expected CAS blob %s to retain 0444 read permissions, got %o", p, info.Mode().Perm())
+		}
+	}
+}

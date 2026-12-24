@@ -142,6 +142,7 @@ export async function stageTestcasePreview(params: {
         id: icpcProblems.id,
         letter: icpcProblems.letter,
         activeRevisionId: icpcProblems.activeRevisionId,
+        manifestSha256: icpcProblems.manifestSha256,
         timeLimitMs: icpcProblems.timeLimitMs,
         memoryLimitMb: icpcProblems.memoryLimitMb,
       })

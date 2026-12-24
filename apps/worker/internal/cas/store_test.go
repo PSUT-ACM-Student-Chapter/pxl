@@ -120,11 +120,15 @@ func TestPruneLRUEvictsOldestCompileCacheAndObjects(t *testing.T) {
 	oldTime := time.Now().Add(-30 * time.Minute)
 	veryOldTmp := time.Now().Add(-2 * time.Hour)
 
-	// 1. Seed two CAS objects: backdate hOld >10m ago, keep hNew fresh (must never be evicted).
+	// 1. Seed two CAS objects: backdate hOld >10m ago on disk and re-open store to hydrate historical mtimes.
 	hOld, _ := store.Put(bytes.Repeat([]byte("a"), 2800), "")
 	hNew, _ := store.Put(bytes.Repeat([]byte("b"), 2800), "")
 	oldObjPath, _ := store.ObjectPath(hOld)
 	_ = os.Chtimes(oldObjPath, oldTime, oldTime)
+	store, err = Open(dir, 4096)
+	if err != nil {
+		t.Fatalf("Re-open failed: %v", err)
+	}
 
 	// 2. Seed two compile-cache entries exceeding 1024B budget: backdate kOld >10m, keep kHot fresh.
 	kOld := SHA256Hex([]byte("old-binary"))
@@ -180,6 +184,12 @@ func TestStoreIndexHydrationSelfHealingAndLRUOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Put B: %v", err)
 	}
+	// Backdate both objects >10m on disk before restart so startup hydration loads aged timestamps.
+	oldTime := time.Now().Add(-30 * time.Minute)
+	pA0, _ := s1.ObjectPath(hA)
+	pB0, _ := s1.ObjectPath(hB)
+	_ = os.Chtimes(pA0, oldTime, oldTime)
+	_ = os.Chtimes(pB0, oldTime, oldTime)
 
 	// Re-open on same directory: startup scan must hydrate both objects and total size.
 	s2, err := Open(dir, 3000)
@@ -194,11 +204,8 @@ func TestStoreIndexHydrationSelfHealingAndLRUOrder(t *testing.T) {
 		t.Fatalf("unexpected Size(hA): sz=%d ok=%v", sz, ok)
 	}
 
-	// Touch hA in RAM so hB becomes least-recently-used; backdate hB on disk & prune.
+	// Touch hA in RAM so hA is protected MRU while aged hB is evicted by PruneLRU.
 	s2.Touch(hA)
-	oldTime := time.Now().Add(-30 * time.Minute)
-	pB, _ := s2.ObjectPath(hB)
-	_ = os.Chtimes(pB, oldTime, oldTime)
 	removed, err := s2.PruneLRU()
 	if err != nil || removed < 1 {
 		t.Fatalf("PruneLRU expected >=1 removal, got removed=%d err=%v", removed, err)
@@ -258,6 +265,48 @@ func TestStoreStreamingUnpackBatchReader(t *testing.T) {
 	badFrame[len(badFrame)-1] ^= 0xff
 	if _, err := store.UnpackBatchReader(bytes.NewReader(badFrame), "none"); err == nil {
 		t.Fatal("expected hash mismatch error on tampered streamed batch")
+	}
+}
+
+func TestStoreConcurrentPutAndPruneLRU(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 4096)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	payloads := make([][]byte, 12)
+	for i := range payloads {
+		payloads[i] = bytes.Repeat([]byte{byte('a' + i)}, 1024)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 40; i++ {
+			_, _ = store.pruneLRUWithAge(0)
+		}
+	}()
+
+	for round := 0; round < 5; round++ {
+		for _, p := range payloads {
+			h, err := store.Put(p, "")
+			if err != nil {
+				t.Fatalf("concurrent Put failed: %v", err)
+			}
+			store.Touch(h)
+		}
+	}
+	<-done
+
+	// Every remaining indexed entry must still exist on disk (no dangling index entries).
+	for _, p := range payloads {
+		h := SHA256Hex(p)
+		if store.Has(h) {
+			if got, err := store.Get(h); err != nil || !bytes.Equal(got, p) {
+				t.Fatalf("dangling or corrupt indexed entry for %s: err=%v", h, err)
+			}
+		}
 	}
 }
 
