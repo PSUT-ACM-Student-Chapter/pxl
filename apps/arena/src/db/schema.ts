@@ -16,6 +16,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { CoachingMode, GoalConfig, GoalKind, SoloItemSource, TeamGoalRule, TeamItemSource } from "@/lib/coach-goals-types";
 import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
@@ -1083,6 +1084,9 @@ export const coaches = pgTable("coaches", {
   // How many trainees at once (1–5 picked by the coach, up to 10 by a manager).
   capacity: integer("capacity").notNull().default(2),
   bio: text("bio"),
+  // Opt-in availability toggles (any approved coach can coach 1:1, teams, or both).
+  acceptsSolo: boolean("accepts_solo").notNull().default(true),
+  acceptsTeams: boolean("accepts_teams").notNull().default(false),
   // Null while waiting for a manager.
   approvedAt: timestamp("approved_at", { withTimezone: true }),
   approvedBy: uuid("approved_by").references(() => users.id, { onDelete: "set null" }),
@@ -1138,14 +1142,15 @@ export const coachOffers = pgTable(
   ],
 );
 
-/** A coach and a trainee. Active while ended_at is null; carries over between semesters. */
+/** A coach and a trainee (`mode = "paired"`), or a student's self-coach plan (`mode = "self"`, `coachId = null`). */
 export const coachings = pgTable(
   "coachings",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    // Null only once that member's account was deleted.
+    // Null for self-coach plans, or once that member's account was deleted.
     coachId: uuid("coach_id").references(() => users.id, { onDelete: "set null" }),
     traineeId: uuid("trainee_id").references(() => users.id, { onDelete: "set null" }),
+    mode: text("mode").$type<CoachingMode>().notNull().default("paired"),
     // The semester it started in (for the archive and the new-semester question).
     startedSemesterId: uuid("started_semester_id")
       .notNull()
@@ -1156,7 +1161,8 @@ export const coachings = pgTable(
     endedBy: uuid("ended_by").references(() => users.id, { onDelete: "set null" }),
   },
   (t) => [
-    uniqueIndex("coachings_one_coach_idx").on(t.traineeId).where(sql`${t.endedAt} is null`),
+    uniqueIndex("coachings_one_paired_idx").on(t.traineeId).where(sql`${t.endedAt} is null and ${t.mode} = 'paired'`),
+    uniqueIndex("coachings_one_self_idx").on(t.traineeId).where(sql`${t.endedAt} is null and ${t.mode} = 'self'`),
     index("coachings_coach_idx").on(t.coachId),
   ],
 );
@@ -1249,8 +1255,8 @@ export const coachRules = pgTable(
 );
 
 /**
- * A problem or plain link (its URL is the key) the coach assigned. A problem is done once the trainee has a solve
- * for it, a link once they mark it done; removing it is a soft delete.
+ * A problem or plain link (its URL is the key) assigned by a coach (`source = "coach"`)
+ * or added by the trainee themselves (`source = "self"`). Self items never trigger coach overdue flags.
  */
 export const coachAssignments = pgTable(
   "coach_assignments",
@@ -1279,6 +1285,8 @@ export const coachAssignments = pgTable(
     position: integer("position"),
     // When the trainee marked a plain link done (always null for problems: their solves decide).
     doneAt: timestamp("done_at", { withTimezone: true }),
+    source: text("source").$type<SoloItemSource>().notNull().default("coach"),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );
@@ -1300,7 +1308,18 @@ export const coachHints = pgTable(
   (t) => [uniqueIndex("coach_hints_assignment_position_idx").on(t.assignmentId, t.position)],
 );
 
-export const coachGoalKindEnum = pgEnum("coach_goal_kind", ["rating", "solves", "tle", "custom"]);
+export const coachGoalKindEnum = pgEnum("coach_goal_kind", [
+  "rating",
+  "solves",
+  "tle",
+  "hiit",
+  "contests",
+  "streak",
+  "gitgud",
+  "track",
+  "study_time",
+  "custom",
+]);
 
 export const coachGoals = pgTable(
   "coach_goals",
@@ -1311,11 +1330,15 @@ export const coachGoals = pgTable(
       .references(() => coachings.id, { onDelete: "cascade" }),
     kind: coachGoalKindEnum("kind").notNull(),
     title: text("title").notNull(),
-    // The rating to reach, number of solves, or TLE problems to solve (null for custom goals).
+    // Numeric target for measurable goals (null for custom goals).
     target: integer("target"),
-    // For TLE CP-31 range goals: inclusive sheet rating range (800–1900).
+    // Legacy TLE CP-31 range columns (kept in sync with config.tleFrom / config.tleTo).
     tleFrom: integer("tle_from"),
     tleTo: integer("tle_to"),
+    // Extensible JSONB config for HIIT, filtered solves, contests, streaks, gitgud, tracks, etc.
+    config: jsonb("config").$type<GoalConfig>(),
+    source: text("source").$type<SoloItemSource>().notNull().default("coach"),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
     dueAt: timestamp("due_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     // Ticked by hand (custom goals).
@@ -3061,7 +3084,7 @@ export const teamCoaches = pgTable(
   ],
 );
 
-/** Practice problems, Codeforces gyms, or study links assigned by a team coach. */
+/** Practice problems, Codeforces gyms, or study links assigned by a team coach or added by team members. */
 export const teamCoachAssignments = pgTable(
   "team_coach_assignments",
   {
@@ -3071,6 +3094,7 @@ export const teamCoachAssignments = pgTable(
       .references(() => teams.id, { onDelete: "cascade" }),
     createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
     kind: text("kind", { enum: ["problem", "gym", "link"] }).notNull().default("problem"),
+    source: text("source").$type<TeamItemSource>().notNull().default("coach"),
     title: text("title").notNull(),
     problemKey: text("problem_key"),
     url: text("url"),
@@ -3084,7 +3108,7 @@ export const teamCoachAssignments = pgTable(
   (t) => [index("team_coach_assignments_team_idx").on(t.teamId, t.removedAt, t.createdAt)],
 );
 
-/** Team coaching milestones & targets. */
+/** Team coaching milestones & auto-tracked targets (shared Goal Engine with solo/self coaching). */
 export const teamCoachGoals = pgTable(
   "team_coach_goals",
   {
@@ -3093,7 +3117,12 @@ export const teamCoachGoals = pgTable(
       .notNull()
       .references(() => teams.id, { onDelete: "cascade" }),
     createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    kind: text("kind").$type<GoalKind>().notNull().default("custom"),
     title: text("title").notNull(),
+    target: integer("target"),
+    config: jsonb("config").$type<GoalConfig>(),
+    teamRule: text("team_rule").$type<TeamGoalRule>().notNull().default("team_total"),
+    source: text("source").$type<TeamItemSource>().notNull().default("coach"),
     dueAt: timestamp("due_at", { withTimezone: true }),
     doneAt: timestamp("done_at", { withTimezone: true }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
@@ -3102,7 +3131,7 @@ export const teamCoachGoals = pgTable(
   (t) => [index("team_coach_goals_team_idx").on(t.teamId, t.deletedAt, t.createdAt)],
 );
 
-/** Session feedback (shared with the team) and private coach-only notes. */
+/** Session feedback / team playbook notes (shared with the team) and private coach-only notes. */
 export const teamCoachNotes = pgTable(
   "team_coach_notes",
   {
@@ -3112,11 +3141,59 @@ export const teamCoachNotes = pgTable(
       .references(() => teams.id, { onDelete: "cascade" }),
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     visibility: text("visibility", { enum: ["shared", "coach_only"] }).notNull().default("shared"),
+    source: text("source").$type<TeamItemSource>().notNull().default("coach"),
     body: text("body").notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("team_coach_notes_team_idx").on(t.teamId, t.visibility, t.deletedAt, t.createdAt)],
+);
+
+/** Competition teams currently looking for a team coach (#509). */
+export const teamCoachPool = pgTable("team_coach_pool", {
+  teamId: uuid("team_id")
+    .primaryKey()
+    .references(() => teams.id, { onDelete: "cascade" }),
+  note: text("note"),
+  joinedById: uuid("joined_by_id").references(() => users.id, { onDelete: "set null" }),
+  joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** A team in the pool starred a coach they'd like (#509). */
+export const teamCoachStars = pgTable(
+  "team_coach_stars",
+  {
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    coachId: uuid("coach_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.teamId, t.coachId] }), index("team_coach_stars_coach_idx").on(t.coachId)],
+);
+
+/** Offers sent by approved coaches to teams waiting in the team coaching pool (#509). */
+export const teamCoachOffers = pgTable(
+  "team_coach_offers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    coachId: uuid("coach_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: coachOfferStatusEnum("status").notNull().default("pending"),
+    message: text("message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("team_coach_offers_one_pending_idx").on(t.coachId, t.teamId).where(sql`${t.status} = 'pending'`),
+    index("team_coach_offers_team_idx").on(t.teamId, t.status),
+  ],
 );
 
 // ---------------------------------------------------------------------------

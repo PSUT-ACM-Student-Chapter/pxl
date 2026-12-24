@@ -7,7 +7,8 @@ import { z } from "zod";
 import { coachings, db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, coachRow, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, getCoachCapacityConfig, isManager, joinPool, leavePool, markLink, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveCoachCapacityConfig, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, coachRow, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, getCoachCapacityConfig, isManager, joinPool, leavePool, markLink, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveCoachCapacityConfig, saveHints, sendOffer, startAssignment, startSelfCoaching, stopSelfCoaching, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { GOAL_KINDS } from "@/lib/coach-goals-types";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
 import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, HARD_MAX_CAPACITY, HARD_MIN_CAPACITY, MAX_HINTS, normalizeLetterTargets, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
@@ -18,7 +19,6 @@ import { readNotifyOverrides } from "@/lib/notify-rules";
 import { guardFeatureWrite } from "@/lib/policy";
 import { trackServer } from "@/lib/posthog-server";
 import { dayKey } from "@/lib/scoring";
-import { tleGoalTitle } from "@/lib/tle-sheet";
 import { ammanDateTime } from "@/lib/track-input";
 import { setArenaUndoToast } from "@/lib/undo-toast";
 import { cleanText } from "@/lib/user-text";
@@ -73,6 +73,7 @@ export async function volunteerAction(_prev: CoachState, form: FormData): Promis
   const me = await requireMember();
   const fg = await guardFeatureWrite("coaching");
   if (!fg.ok) return { error: fg.error };
+  const hasModeFields = form.has("acceptsModePresent");
   const parsed = z
     .object({
       capacity: z.coerce.number().int().min(HARD_MIN_CAPACITY, "Pick at least 1.").max(HARD_MAX_CAPACITY),
@@ -80,7 +81,11 @@ export async function volunteerAction(_prev: CoachState, form: FormData): Promis
     })
     .safeParse({ capacity: form.get("capacity"), bio: form.get("bio") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const r = await volunteer(me, parsed.data);
+  const r = await volunteer(me, {
+    ...parsed.data,
+    acceptsSolo: hasModeFields ? form.get("acceptsSolo") === "on" : undefined,
+    acceptsTeams: hasModeFields ? form.get("acceptsTeams") === "on" : undefined,
+  });
   if ("ok" in r && r.ok.toLowerCase().includes("approv")) {
     after(async () => {
       await notifyAdmins({
@@ -101,6 +106,22 @@ export async function stopCoachingAction() {
   const fg = await guardFeatureWrite("coaching");
   if (!fg.ok) return;
   await stopCoaching(me.id);
+  refresh();
+}
+
+export async function startSelfCoachingAction() {
+  const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
+  await startSelfCoaching(me);
+  refresh();
+}
+
+export async function stopSelfCoachingAction() {
+  const me = await requireMember();
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return;
+  await stopSelfCoaching(me);
   refresh();
 }
 
@@ -267,10 +288,29 @@ export async function assignListAction(_prev: CoachState, form: FormData): Promi
   if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
   const parsed = z
-    .object({ pair: uuid, list: z.string().trim().min(1, "Paste problem links or IDs.").max(5000, "That's too long: paste up to 30 problems."), block, topic })
-    .safeParse({ pair: form.get("pair"), list: form.get("list") ?? "", block: form.get("block") ?? "", topic: form.get("topic") ?? "" });
+    .object({
+      pair: uuid,
+      list: z.string().trim().min(1, "Paste problem links or IDs.").max(5000, "That's too long: paste up to 30 problems."),
+      note: text.max(300, "Keep notes under 300 characters."),
+      due: z.string().trim(),
+      block,
+      topic,
+    })
+    .safeParse({
+      pair: form.get("pair"),
+      list: form.get("list") ?? "",
+      note: form.get("note") ?? "",
+      due: form.get("due") ?? "",
+      block: form.get("block") ?? "",
+      topic: form.get("topic") ?? "",
+    });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const r = await assignMany(me, parsed.data.pair, parsed.data.list, parsed.data.block, parsed.data.topic);
+  const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
+  if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
+  const r = await assignMany(me, parsed.data.pair, parsed.data.list, parsed.data.block, parsed.data.topic, {
+    note: parsed.data.note,
+    dueAt,
+  });
   refresh();
   return r;
 }
@@ -401,15 +441,11 @@ export async function addGoalAction(_prev: CoachState, form: FormData): Promise<
   const fg = await guardFeatureWrite("coaching");
   if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
-  const optRating = z.union([z.literal("").transform(() => null), z.coerce.number().int()]);
   const parsed = z
     .object({
       pair: uuid,
-      kind: z.enum(["rating", "solves", "tle", "custom"]),
+      kind: z.enum(GOAL_KINDS),
       title: text.max(200, "Keep it under 200 characters."),
-      target: z.union([z.literal(""), z.coerce.number().int().min(1, "Pick a target above 0.").max(4000, "Pick a target up to 4000.")]),
-      tleFrom: optRating,
-      tleTo: optRating,
       due: z.string().trim(),
       block,
     })
@@ -417,33 +453,44 @@ export async function addGoalAction(_prev: CoachState, form: FormData): Promise<
       pair: form.get("pair"),
       kind: form.get("kind"),
       title: form.get("title") ?? "",
-      target: form.get("target") ?? "",
-      tleFrom: form.get("tleFrom") ?? "",
-      tleTo: form.get("tleTo") ?? "",
-      due: form.get("due") ?? "",
+      due: form.get("due") ?? form.get("dueDate") ?? "",
       block: form.get("block") ?? "",
     });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
-  if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
-  const target = parsed.data.target || null;
+  const dueStr = parsed.data.due;
+  let dueAt: Date | null = null;
+  if (dueStr) {
+    dueAt = /^\d{4}-\d{2}-\d{2}$/.test(dueStr) ? new Date(`${dueStr}T23:59:59+03:00`) : ammanDateTime(dueStr);
+    if (!dueAt || Number.isNaN(dueAt.getTime())) return { error: "Pick a valid due date." };
+  }
+
+  const targetRaw = String(form.get("target") ?? "");
   const r = await addGoal(me, parsed.data.pair, {
     kind: parsed.data.kind,
     title: parsed.data.title,
-    target,
-    tleFrom: parsed.data.tleFrom,
-    tleTo: parsed.data.tleTo,
+    target: targetRaw,
+    tleFrom: String(form.get("tleFrom") ?? ""),
+    tleTo: String(form.get("tleTo") ?? ""),
+    minRating: String(form.get("minRating") ?? ""),
+    maxRating: String(form.get("maxRating") ?? ""),
+    tag: String(form.get("tag") ?? ""),
+    soloOnly: form.get("soloOnly") === "on",
+    hiitEditionId: String(form.get("hiitEditionId") ?? ""),
+    hiitEditionSlug: String(form.get("hiitEditionSlug") ?? ""),
+    hiitEditionName: String(form.get("hiitEditionName") ?? ""),
+    hiitMetric: String(form.get("hiitMetric") ?? ""),
+    contestMode: String(form.get("contestMode") ?? ""),
+    streakMode: String(form.get("streakMode") ?? ""),
+    windowDays: String(form.get("windowDays") ?? ""),
+    gitgudMetric: String(form.get("gitgudMetric") ?? ""),
+    trackId: String(form.get("trackId") ?? ""),
+    trackName: String(form.get("trackName") ?? ""),
+    trackMetric: String(form.get("trackMetric") ?? ""),
     dueAt,
     blockId: parsed.data.block,
   });
   if ("ok" in r && form.get("notifyTrainee") === "on") {
-    const label =
-      parsed.data.title ||
-      (parsed.data.kind === "rating"
-        ? `Reach ${target} rating`
-        : parsed.data.kind === "tle" && parsed.data.tleFrom && parsed.data.tleTo
-          ? tleGoalTitle(parsed.data.tleFrom, parsed.data.tleTo, target)
-          : `Solve ${target} problems`);
+    const label = r.title || parsed.data.title || `New ${parsed.data.kind} goal`;
     notifyTraineeOfPair(parsed.data.pair, me, {
       title: `${me.cfHandle} set a new coaching goal`,
       body: label,
