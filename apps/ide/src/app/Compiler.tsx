@@ -2519,6 +2519,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented && (e.target as HTMLElement | null)?.closest?.(".cm-editor")) return;
         setPendingConfirm((prev) => {
           if (prev) return null;
           setShowTrash(false);

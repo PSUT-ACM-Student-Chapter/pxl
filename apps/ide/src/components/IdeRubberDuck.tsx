@@ -111,7 +111,10 @@ function IdeRubberDuckBody({
   useEffect(() => {
     inputRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.(".cm-editor")) return;
+      onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {

@@ -105,12 +105,12 @@ export function PetToyOverlay({ enabled, floorOffset = 34 }: { enabled: boolean;
   useEffect(() => {
     if (mode === "none") return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setMode("none");
-        setBall(null);
-        setTrail([]);
-        dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
-      }
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if ((e.target as HTMLElement | null)?.closest?.(".cm-editor")) return;
+      setMode("none");
+      setBall(null);
+      setTrail([]);
+      dispatchToyState({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
