@@ -2,12 +2,20 @@ import { eq } from "drizzle-orm";
 import { db, judgeWorkers } from "@/db";
 import { resolveWorkerPrincipal } from "@/lib/cas-auth";
 import { listWorkerPrewarmTargets } from "@/lib/cas-gc";
+import {
+  listWorkerPeers,
+  mintPeerCasAuthTokens,
+  removeWorkerPeer,
+  touchWorkerPeer,
+  upsertWorkerPeer,
+} from "@/lib/icpc-worker-peers";
 
 export const dynamic = "force-dynamic";
 
 /**
  * GET /api/judge-workers/prewarm
  * Returns active/scheduled problem manifests within the authenticated worker's scope
+ * (plus active same-scope LAN P2P CAS peers and rotating auth tokens for #591)
  * so trusted contest workers can prefetch 100% of testcases into local NVMe CAS before minute 0:00.
  * Strictly denies quarantined/draining/revoked workers and returns empty targets for untrusted `ide` pool workers.
  */
@@ -32,18 +40,33 @@ export async function GET(request: Request) {
     worker.status === "draining" ||
     worker.status === "revoked"
   ) {
+    removeWorkerPeer(principal.nodeId);
     return Response.json(
       { ok: false, error: "Worker is not eligible for CAS pre-warming." },
       { status: 403, headers: { "Cache-Control": "no-store" } },
     );
   }
 
-  // IDE/burst laptops never judge secret contest submissions — do not hand them secret testcases.
+  // IDE/burst laptops never judge secret contest submissions — do not hand them secret testcases or P2P peer tokens.
   if (worker.pool === "ide") {
+    removeWorkerPeer(principal.nodeId);
     return Response.json(
       { ok: true, prewarmRequestedAtIso: null, targets: [] },
       { headers: { "Cache-Control": "no-store" } },
     );
+  }
+
+  // Re-register peer URL if provided in header so Arena restarts or missed prewarms self-heal the P2P mesh.
+  const advertisedPeerUrl = request.headers.get("x-pxl-peer-url");
+  if (advertisedPeerUrl) {
+    upsertWorkerPeer({
+      workerId: principal.nodeId,
+      scopedContestId: principal.scopedContestId,
+      pool: worker.pool,
+      peerUrl: advertisedPeerUrl,
+    });
+  } else {
+    touchWorkerPeer(principal.nodeId);
   }
 
   const { targets, prewarmRequestedAtIso } = await listWorkerPrewarmTargets(principal.scopedContestId);
@@ -52,6 +75,11 @@ export async function GET(request: Request) {
       ok: true,
       prewarmRequestedAtIso,
       targets,
+      peers: listWorkerPeers({
+        excludeWorkerId: principal.nodeId,
+        scopedContestId: principal.scopedContestId,
+      }),
+      peerAuthTokens: mintPeerCasAuthTokens(principal.scopedContestId),
     },
     { headers: { "Cache-Control": "no-store" } },
   );
