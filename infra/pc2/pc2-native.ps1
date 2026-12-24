@@ -40,6 +40,7 @@ param(
 
   [string]$ContestPassword = $(if ($env:PC2_CONTEST_PASSWORD) { $env:PC2_CONTEST_PASSWORD } else { "change-me-local-contest" }),
   [string]$TsAuthKey = $env:TS_AUTHKEY,
+  [string]$ArchivePath = $env:PC2_ARCHIVE,
   [string]$InstallDir = $(if ($env:PC2_HOME) { $env:PC2_HOME } else { Join-Path $env:LOCALAPPDATA "pxl-pc2-9.10.0" })
 )
 
@@ -147,21 +148,37 @@ function Ensure-Pc2Installed {
   }
 
   New-Item -ItemType Directory -Force -Path $pc2Root, $wtiRoot | Out-Null
-  $tmpTar = Join-Path ([System.IO.Path]::GetTempPath()) "pc2-$Pc2Version.tar.gz"
+  $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+  $localCandidates = @(
+    $ArchivePath,
+    (Join-Path $scriptDir "pc2-$Pc2Version.tar.gz"),
+    (Join-Path $scriptDir "cache\pc2-$Pc2Version.tar.gz")
+  ) | Where-Object { $_ -and (Test-Path $_) }
+  $localArchive = $localCandidates | Select-Object -First 1
+
+  $tmpTar = $null
+  $tarToUse = $null
 
   try {
-    Write-Host "[pc2-native] Downloading PC^2 v$Pc2Version..."
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $Pc2Url -OutFile $tmpTar -UseBasicParsing
+    if ($localArchive) {
+      Write-Host "[pc2-native] Using pre-cached offline archive: $localArchive"
+      $tarToUse = $localArchive
+    } else {
+      $tmpTar = Join-Path ([System.IO.Path]::GetTempPath()) "pc2-$Pc2Version.tar.gz"
+      Write-Host "[pc2-native] Downloading PC^2 v$Pc2Version..."
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      Invoke-WebRequest -Uri $Pc2Url -OutFile $tmpTar -UseBasicParsing
+      $tarToUse = $tmpTar
+    }
 
     Write-Host "[pc2-native] Verifying SHA256..."
-    $hash = (Get-FileHash -Path $tmpTar -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = (Get-FileHash -Path $tarToUse -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($hash -ne $Pc2Sha256) {
       throw "SHA256 mismatch! Expected $Pc2Sha256, got $hash"
     }
 
     Write-Host "[pc2-native] Extracting PC^2 into $pc2Root..."
-    & tar -xzf $tmpTar -C $pc2Root --strip-components=1 $Pc2DirName
+    & tar -xzf $tarToUse -C $pc2Root --strip-components=1 $Pc2DirName
     if ($LASTEXITCODE -ne 0) { throw "Failed to extract PC^2 archive." }
 
     $wtiTarPath = Join-Path $pc2Root "projects\$WtiArchive"
@@ -171,7 +188,7 @@ function Ensure-Pc2Installed {
 
     Write-Host "[pc2-native] PC^2 + WTI ready at $InstallDir"
   } finally {
-    if (Test-Path $tmpTar) { Remove-Item -Force $tmpTar }
+    if ($tmpTar -and (Test-Path $tmpTar)) { Remove-Item -Force $tmpTar }
   }
 }
 
