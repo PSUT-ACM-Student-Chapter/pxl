@@ -18,7 +18,7 @@ import {
   simulatePolicy,
 } from "@/lib/policy";
 import { ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
-import { FEATURE_MODES, type FeatureMode } from "@/lib/policy-engine";
+import { FEATURE_MODES, type FeatureMode } from "@pxl/policy";
 import {
   deleteRoleAction,
   removeActorOverrideAction,

@@ -13,7 +13,7 @@ import {
   type ArenaCapability,
   type ArenaFeatureKey,
 } from "./policy-catalog";
-import { evaluatePolicy } from "./policy-engine";
+import { evaluatePolicy } from "@pxl/policy";
 
 describe("Arena policy catalog & per-tab gating", () => {
   it("maps every tab in ADMIN_TABS to a valid ArenaCapability", () => {

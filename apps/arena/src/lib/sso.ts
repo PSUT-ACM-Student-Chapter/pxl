@@ -1,7 +1,22 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  SSO_TTL_MS,
+  isValidJudgeSsoState,
+  mintJudgeSsoToken as mintJudgeTokenShared,
+  mintReviewsSsoToken,
+  normalizeSecret,
+  verifyJudgeSsoToken as verifyJudgeTokenShared,
+  verifyReviewsSsoToken,
+  type JudgeSsoPayload,
+  type SsoPayload,
+  type SsoPortal,
+} from "@pxl/policy/tokens";
 
 // ---------------------------------------------------------------------------
-// Cross-app SSO handoff tokens (Arena -> Reviews).
+// Cross-app SSO handoff tokens (Arena -> Reviews & Arena -> Judge Portal).
+//
+// Core HMAC-SHA256 minting & verification lives in `@pxl/policy/tokens`.
+// This module binds Arena's per-app environment secrets and canonical origin
+// allowlists.
 //
 // Why one-time signed handoff tokens instead of a wildcard `.psutacm.com` cookie:
 // PXL Reviews MUST stay strictly anonymous for students submitting lecture
@@ -10,41 +25,14 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 // committee admins and trainers one-click sign-in via PXL Arena.
 // ---------------------------------------------------------------------------
 
-export type SsoPortal = "admin" | "trainer";
-
-export type SsoPayload = {
-  v: 1;
-  aud: "reviews";
-  portal: SsoPortal;
-  sub: string;
-  email: string;
-  name: string;
-  handle: string | null;
-  roles: string[];
-  isSuper: boolean;
-  exp: number;
-  nonce: string;
-};
-
-export const SSO_TTL_MS = 60_000; // 60 seconds
+export { SSO_TTL_MS, isValidJudgeSsoState, type JudgeSsoPayload, type SsoPayload, type SsoPortal };
 
 function ssoSecret(): string | null {
-  const s = process.env.PXL_SSO_SECRET?.trim();
-  return s && s.length >= 16 ? s : null;
+  return normalizeSecret(process.env.PXL_SSO_SECRET);
 }
 
 export function isSsoConfigured(): boolean {
   return Boolean(ssoSecret());
-}
-
-function signSegment(encoded: string, secret: string): string {
-  return createHmac("sha256", secret).update(`pxl-sso:v1:${encoded}`).digest("base64url");
-}
-
-function safeCompare(a: string, b: string): boolean {
-  const ba = Buffer.from(a);
-  const bb = Buffer.from(b);
-  return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
 /** Mint a 60-second HMAC-signed SSO handoff token for Reviews. */
@@ -52,75 +40,22 @@ export function mintSsoToken(
   input: Omit<SsoPayload, "v" | "aud" | "exp" | "nonce">,
   opts?: { secret?: string; nowMs?: number; ttlMs?: number },
 ): string | null {
-  const secret = opts?.secret ?? ssoSecret();
-  if (!secret) return null;
-  const nowMs = opts?.nowMs ?? Date.now();
-  const payload: SsoPayload = {
-    v: 1,
-    aud: "reviews",
-    portal: input.portal,
-    sub: input.sub,
-    email: input.email.trim().toLowerCase(),
-    name: input.name.trim().slice(0, 80),
-    handle: input.handle,
-    roles: [...new Set(input.roles)],
-    isSuper: Boolean(input.isSuper),
-    exp: nowMs + (opts?.ttlMs ?? SSO_TTL_MS),
-    nonce: randomBytes(12).toString("base64url"),
-  };
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = signSegment(encoded, secret);
-  return `${encoded}.${sig}`;
+  return mintReviewsSsoToken(input, {
+    secret: opts?.secret ?? ssoSecret(),
+    nowMs: opts?.nowMs,
+    ttlMs: opts?.ttlMs,
+  });
 }
 
-/** Verify a signed SSO handoff token and return its payload, or null if invalid/expired. */
+/** Verify a signed Reviews SSO handoff token and return its payload, or null if invalid/expired. */
 export function verifySsoToken(
   token: string | null | undefined,
   opts?: { secret?: string; nowMs?: number },
 ): SsoPayload | null {
-  if (!token) return null;
-  const secret = opts?.secret ?? ssoSecret();
-  if (!secret) return null;
-  const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [encoded, sig] = parts;
-  if (!encoded || !sig) return null;
-  const expected = signSegment(encoded, secret);
-  if (!safeCompare(sig, expected)) return null;
-
-  try {
-    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<SsoPayload>;
-    const nowMs = opts?.nowMs ?? Date.now();
-    if (
-      parsed.v !== 1 ||
-      parsed.aud !== "reviews" ||
-      (parsed.portal !== "admin" && parsed.portal !== "trainer") ||
-      typeof parsed.sub !== "string" ||
-      !parsed.sub ||
-      typeof parsed.email !== "string" ||
-      !parsed.email.includes("@") ||
-      typeof parsed.name !== "string" ||
-      typeof parsed.exp !== "number" ||
-      parsed.exp <= nowMs
-    ) {
-      return null;
-    }
-    return {
-      v: 1,
-      aud: "reviews",
-      portal: parsed.portal,
-      sub: parsed.sub,
-      email: parsed.email.trim().toLowerCase(),
-      name: parsed.name.trim().slice(0, 80) || parsed.email.split("@")[0],
-      handle: typeof parsed.handle === "string" ? parsed.handle : null,
-      roles: Array.isArray(parsed.roles) ? parsed.roles.filter((r): r is string => typeof r === "string") : [],
-      isSuper: Boolean(parsed.isSuper),
-      exp: parsed.exp,
-      nonce: typeof parsed.nonce === "string" ? parsed.nonce : "",
-    };
-  } catch {
-    return null;
-  }
+  return verifyReviewsSsoToken(token, {
+    secret: opts?.secret ?? ssoSecret(),
+    nowMs: opts?.nowMs,
+  });
 }
 
 /** Allowed Reviews origins for SSO redirect handoff. */
@@ -153,29 +88,8 @@ export function resolveReviewsSsoOrigin(rawReturnTo: string | null, envReviewsUr
 // plus `aud: "judge"` and a CSRF `state` bound to a Judge Portal HttpOnly cookie.
 // ---------------------------------------------------------------------------
 
-export type JudgeSsoPayload = {
-  v: 1;
-  aud: "judge";
-  sub: string;
-  email: string;
-  name: string;
-  handle: string | null;
-  roles: string[];
-  isSuper: boolean;
-  state: string;
-  exp: number;
-  nonce: string;
-};
-
-const STATE_RE = /^[A-Za-z0-9_-]{16,64}$/;
-
-export function isValidJudgeSsoState(state: string | null | undefined): state is string {
-  return typeof state === "string" && STATE_RE.test(state);
-}
-
 function judgeSsoSecret(): string | null {
-  const dedicated = process.env.PXL_JUDGE_SSO_SECRET?.trim();
-  return dedicated && dedicated.length >= 16 ? dedicated : null;
+  return normalizeSecret(process.env.PXL_JUDGE_SSO_SECRET);
 }
 
 export function isJudgeSsoConfigured(): boolean {
@@ -187,25 +101,11 @@ export function mintJudgeSsoToken(
   input: Omit<JudgeSsoPayload, "v" | "aud" | "exp" | "nonce">,
   opts?: { secret?: string; nowMs?: number; ttlMs?: number },
 ): string | null {
-  const secret = opts?.secret ?? judgeSsoSecret();
-  if (!secret || !isValidJudgeSsoState(input.state)) return null;
-  const nowMs = opts?.nowMs ?? Date.now();
-  const payload: JudgeSsoPayload = {
-    v: 1,
-    aud: "judge",
-    sub: input.sub,
-    email: input.email.trim().toLowerCase(),
-    name: input.name.trim().slice(0, 80),
-    handle: input.handle,
-    roles: [...new Set(input.roles)],
-    isSuper: Boolean(input.isSuper),
-    state: input.state,
-    exp: nowMs + (opts?.ttlMs ?? SSO_TTL_MS),
-    nonce: randomBytes(12).toString("base64url"),
-  };
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = signSegment(encoded, secret);
-  return `${encoded}.${sig}`;
+  return mintJudgeTokenShared(input, {
+    secret: opts?.secret ?? judgeSsoSecret(),
+    nowMs: opts?.nowMs,
+    ttlMs: opts?.ttlMs,
+  });
 }
 
 /** Verify a signed Judge Portal SSO handoff token and return its payload, or null if invalid/expired. */
@@ -213,51 +113,10 @@ export function verifyJudgeSsoToken(
   token: string | null | undefined,
   opts?: { secret?: string; nowMs?: number },
 ): JudgeSsoPayload | null {
-  if (!token) return null;
-  const secret = opts?.secret ?? judgeSsoSecret();
-  if (!secret) return null;
-  const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [encoded, sig] = parts;
-  if (!encoded || !sig) return null;
-  const expected = signSegment(encoded, secret);
-  if (!safeCompare(sig, expected)) return null;
-
-  try {
-    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<JudgeSsoPayload>;
-    const nowMs = opts?.nowMs ?? Date.now();
-    if (
-      parsed.v !== 1 ||
-      parsed.aud !== "judge" ||
-      typeof parsed.sub !== "string" ||
-      !parsed.sub ||
-      typeof parsed.email !== "string" ||
-      !parsed.email.includes("@") ||
-      typeof parsed.name !== "string" ||
-      !isValidJudgeSsoState(parsed.state) ||
-      typeof parsed.exp !== "number" ||
-      parsed.exp <= nowMs ||
-      typeof parsed.nonce !== "string" ||
-      parsed.nonce.length < 8
-    ) {
-      return null;
-    }
-    return {
-      v: 1,
-      aud: "judge",
-      sub: parsed.sub,
-      email: parsed.email.trim().toLowerCase(),
-      name: parsed.name.trim().slice(0, 80) || parsed.email.split("@")[0],
-      handle: typeof parsed.handle === "string" ? parsed.handle : null,
-      roles: Array.isArray(parsed.roles) ? parsed.roles.filter((r): r is string => typeof r === "string") : [],
-      isSuper: Boolean(parsed.isSuper),
-      state: parsed.state,
-      exp: parsed.exp,
-      nonce: parsed.nonce,
-    };
-  } catch {
-    return null;
-  }
+  return verifyJudgeTokenShared(token, {
+    secret: opts?.secret ?? judgeSsoSecret(),
+    nowMs: opts?.nowMs,
+  });
 }
 
 /** Allowed Judge Portal origins for SSO redirect handoff (returns canonical allowlisted origin). */

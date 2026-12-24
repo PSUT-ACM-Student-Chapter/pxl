@@ -28,7 +28,7 @@ import {
   type PolicyEvaluator,
   type PolicySnapshot,
   type RoleRecord,
-} from "./policy-engine";
+} from "@pxl/policy";
 
 export type ReviewsPolicy = PolicyEvaluator<ReviewsCapability, ReviewsFeatureKey>;
 

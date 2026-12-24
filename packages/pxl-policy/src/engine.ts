@@ -1,7 +1,11 @@
-// Pure, zero-dependency Policy Engine core shared by PXL Arena and PXL Reviews.
+// Pure, zero-dependency Policy Engine core shared across PSUT ACM PXL apps
+// (Arena, Reviews, IDE, and future apps).
 // Evaluates capabilities (RBAC + contextual grants + bootstrap super-admin) and
 // feature/experience policies (modes, audience rules, schedule windows, user overrides)
 // with full explainability for the Admin Policy Inspector.
+
+export const PXL_APPS = ["arena", "reviews", "ide"] as const;
+export type PxlApp = (typeof PXL_APPS)[number];
 
 export const FEATURE_MODES = ["enabled", "targeted", "read_only", "disabled"] as const;
 export type FeatureMode = (typeof FEATURE_MODES)[number];
@@ -48,6 +52,7 @@ export type FeatureDefinition<Feat extends string = string> = {
   defaultAudience?: AudienceRule;
   supportsReadOnly?: boolean;
   navVisible?: boolean;
+  app?: PxlApp;
 };
 
 export type CapabilityDefinition<Cap extends string = string> = {
@@ -55,11 +60,22 @@ export type CapabilityDefinition<Cap extends string = string> = {
   label: string;
   group: string;
   description: string;
+  app?: PxlApp;
+};
+
+export type PolicyPrincipalRecord = {
+  email: string;
+  name?: string | null;
+  roles: string[];
+  isSuper?: boolean;
+  featureOverrides?: Record<string, OverrideEffect>;
 };
 
 export type PolicySnapshot = {
   roles: RoleRecord[];
   features: Record<string, FeaturePolicyRecord>;
+  /** Optional app-scoped staff principal assignments (never anonymous users). */
+  principals?: PolicyPrincipalRecord[];
 };
 
 export type PolicyActor = {
@@ -139,6 +155,10 @@ export function normalizeAudienceRule(raw: unknown): AudienceRule {
 
 export function isFeatureMode(value: unknown): value is FeatureMode {
   return typeof value === "string" && (FEATURE_MODES as readonly string[]).includes(value);
+}
+
+export function isPxlApp(value: unknown): value is PxlApp {
+  return typeof value === "string" && (PXL_APPS as readonly string[]).includes(value);
 }
 
 /**
@@ -237,7 +257,7 @@ export function evaluatePolicy<Cap extends string, Feat extends string>(
     if (cachedDecision) return cachedDecision;
 
     const def = defByKey.get(key);
-    const row = snapshot.features[key];
+    const row = Object.hasOwn(snapshot.features, key) ? snapshot.features[key] : undefined;
     const mode: FeatureMode = row?.mode ?? def?.defaultMode ?? "enabled";
     const audience: AudienceRule = row ? normalizeAudienceRule(row.audience) : normalizeAudienceRule(def?.defaultAudience ?? {});
     const startsAt = row?.startsAt ?? null;
@@ -265,7 +285,8 @@ export function evaluatePolicy<Cap extends string, Feat extends string>(
     };
 
     // 1. Per-actor explicit override always takes precedence.
-    const override = actor.featureOverrides?.[key];
+    const override =
+      actor.featureOverrides && Object.hasOwn(actor.featureOverrides, key) ? actor.featureOverrides[key] : undefined;
     if (override === "deny") return build("hidden", "user_override:deny");
     if (override === "allow") {
       return mode === "read_only" ? build("read_only", "user_override:allow_read_only") : build("full", "user_override:allow");
