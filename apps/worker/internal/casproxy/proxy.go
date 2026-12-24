@@ -539,16 +539,17 @@ func (p *Proxy) fetchChunkAdaptive(authHeader, contestID string, chunk []string)
 		cancel()
 		return fmt.Errorf("upstream fetch-batch failed: %w", err)
 	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, cas.MaxBatchBytes+1))
-	_ = resp.Body.Close()
-	cancel()
-	if readErr != nil {
-		return fmt.Errorf("read upstream fetch-batch: %w", readErr)
-	}
+	defer func() {
+		_ = resp.Body.Close()
+		cancel()
+	}()
 
 	// Upstream Arena enforces a 32 MiB per-batch cap and returns 413 when a chunk exceeds it:
 	// bisect recursively (or pull single object directly if len == 1).
 	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		cancel()
 		if len(chunk) > 1 {
 			mid := len(chunk) / 2
 			if err := p.fetchChunkAdaptive(authHeader, contestID, chunk[:mid]); err != nil {
@@ -560,10 +561,8 @@ func (p *Proxy) fetchChunkAdaptive(authHeader, contestID string, chunk []string)
 	}
 
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("upstream fetch-batch (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	if len(body) > cas.MaxBatchBytes {
-		return errors.New("upstream fetch-batch exceeded 64 MiB safety ceiling")
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("upstream fetch-batch (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	enc := resp.Header.Get("X-Pxl-Cas-Compression")
 	if enc == "" {
@@ -572,7 +571,7 @@ func (p *Proxy) fetchChunkAdaptive(authHeader, contestID string, chunk []string)
 	if enc == "" {
 		enc = resp.Header.Get("Content-Encoding")
 	}
-	stored, err := p.store.UnpackBatch(body, enc)
+	stored, err := p.store.UnpackBatchReader(io.LimitReader(resp.Body, cas.MaxBatchBytes+1), enc)
 	if err != nil {
 		return fmt.Errorf("unpack upstream fetch-batch: %w", err)
 	}
@@ -839,8 +838,9 @@ func (p *Proxy) handleFetchBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var reqBody struct {
-		ContestID string   `json:"contestId"`
-		Hashes    []string `json:"hashes"`
+		ContestID   string   `json:"contestId"`
+		Hashes      []string `json:"hashes"`
+		Compression string   `json:"compression"`
 	}
 	if err := json.Unmarshal(rawBody, &reqBody); err != nil || len(reqBody.Hashes) == 0 || len(reqBody.Hashes) > maxFetchBatchHashes {
 		http.Error(w, "invalid fetch-batch request", http.StatusBadRequest)
@@ -923,7 +923,8 @@ func (p *Proxy) handleFetchBatch(w http.ResponseWriter, r *http.Request) {
 		p.casHits.Add(uint64(preHitCount))
 	}
 
-	p.streamPackedBlobs(w, uniqueHashes, maxBatchOutBytes, true, false)
+	useGzip := strings.ToLower(strings.TrimSpace(reqBody.Compression)) != "none"
+	p.streamPackedBlobs(w, uniqueHashes, maxBatchOutBytes, useGzip, false)
 }
 
 // streamPackedBlobs streams binary CAS frames directly to `w` (or gzip.NewWriter(w)) without
@@ -950,17 +951,21 @@ func (p *Proxy) streamPackedBlobs(
 		if err != nil {
 			continue
 		}
-		// Refresh mtime BEFORE os.Stat so concurrent PruneLRU() sees a fresh timestamp and never unlinks it.
+		// Refresh in-memory LRU recency before reading size so concurrent PruneLRU() protects it.
 		p.store.Touch(h)
-		info, err := os.Stat(objPath)
-		if err != nil {
-			continue
+		size, ok := p.store.Size(h)
+		if !ok {
+			info, sErr := os.Stat(objPath)
+			if sErr != nil {
+				continue
+			}
+			size = info.Size()
 		}
 		rawHashBytes, err := hex.DecodeString(h)
 		if err != nil || len(rawHashBytes) != 32 {
 			continue
 		}
-		frameLen := int64(36) + info.Size()
+		frameLen := int64(36) + size
 		if len(selected) > 0 && totalBytes+frameLen > int64(maxUncompressed) {
 			if !allowPartialChunk {
 				http.Error(w, "requested CAS batch exceeds 64 MiB limit; split hashes into smaller batches", http.StatusRequestEntityTooLarge)
@@ -972,7 +977,7 @@ func (p *Proxy) streamPackedBlobs(
 		item.hash = h
 		copy(item.rawHash[:], rawHashBytes)
 		item.path = objPath
-		item.size = info.Size()
+		item.size = size
 		selected = append(selected, item)
 		totalBytes += frameLen
 	}
@@ -987,6 +992,13 @@ func (p *Proxy) streamPackedBlobs(
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Vary", "Authorization")
+	if allowPartialChunk {
+		remaining := len(hashes) - len(selected)
+		if remaining < 0 {
+			remaining = 0
+		}
+		w.Header().Set("X-Pxl-Cas-Remaining", fmt.Sprintf("%d", remaining))
+	}
 
 	var dst io.Writer = w
 	var gz *gzip.Writer

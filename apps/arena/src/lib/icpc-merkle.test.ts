@@ -110,4 +110,38 @@ describe("icpc-merkle 4-level Merkle DAG", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("auto-detects testlib.h vs ICPC custom checker protocols in output_validators/", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "pxl-merkle-chk-"));
+    try {
+      const cas = new LocalCasStore(dir);
+      const testlibRev = await ingestCdpZipToCas(
+        cas,
+        makeSampleCdpZip({
+          "output_validators/checker/checker.cpp": '#include "testlib.h"\nint main(int argc, char** argv){ registerTestlibCmd(argc, argv); quitf(_ok, "ok"); }\n',
+          "output_validators/checker/testlib.h": "// testlib stub\n",
+        }),
+        { problemId: "prob-tl", revision: 1, timeLimitMs: 2000, memoryLimitMb: 256 },
+      );
+      assert.equal(testlibRev.manifest.checker.kind, "custom");
+      if (testlibRev.manifest.checker.kind === "custom") {
+        assert.equal(testlibRev.manifest.checker.protocol, "testlib");
+        assert.equal(testlibRev.manifest.checker.files.length, 2);
+      }
+
+      const icpcRev = await ingestCdpZipToCas(
+        cas,
+        makeSampleCdpZip({
+          "output_validators/val/validator.cpp": "#include <iostream>\nint main(){ return 42; }\n",
+        }),
+        { problemId: "prob-icpc", revision: 1, timeLimitMs: 2000, memoryLimitMb: 256 },
+      );
+      assert.equal(icpcRev.manifest.checker.kind, "custom");
+      if (icpcRev.manifest.checker.kind === "custom") {
+        assert.equal(icpcRev.manifest.checker.protocol, "icpc");
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

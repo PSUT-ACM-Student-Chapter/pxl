@@ -166,4 +166,99 @@ func TestPruneLRUEvictsOldestCompileCacheAndObjects(t *testing.T) {
 	}
 }
 
+func TestStoreIndexHydrationSelfHealingAndLRUOrder(t *testing.T) {
+	dir := t.TempDir()
+	s1, err := Open(dir, 1024*1024)
+	if err != nil {
+		t.Fatalf("Open s1: %v", err)
+	}
+	hA, err := s1.Put(bytes.Repeat([]byte("A"), 2000), "")
+	if err != nil {
+		t.Fatalf("Put A: %v", err)
+	}
+	hB, err := s1.Put(bytes.Repeat([]byte("B"), 2000), "")
+	if err != nil {
+		t.Fatalf("Put B: %v", err)
+	}
+
+	// Re-open on same directory: startup scan must hydrate both objects and total size.
+	s2, err := Open(dir, 3000)
+	if err != nil {
+		t.Fatalf("Open s2: %v", err)
+	}
+	cnt, total := s2.IndexStats()
+	if cnt != 2 || total != 4000 {
+		t.Fatalf("expected hydrated (2, 4000), got (%d, %d)", cnt, total)
+	}
+	if sz, ok := s2.Size(hA); !ok || sz != 2000 {
+		t.Fatalf("unexpected Size(hA): sz=%d ok=%v", sz, ok)
+	}
+
+	// Touch hA in RAM so hB becomes least-recently-used; backdate hB on disk & prune.
+	s2.Touch(hA)
+	oldTime := time.Now().Add(-30 * time.Minute)
+	pB, _ := s2.ObjectPath(hB)
+	_ = os.Chtimes(pB, oldTime, oldTime)
+	removed, err := s2.PruneLRU()
+	if err != nil || removed < 1 {
+		t.Fatalf("PruneLRU expected >=1 removal, got removed=%d err=%v", removed, err)
+	}
+	if !s2.Has(hA) || s2.Has(hB) {
+		t.Fatalf("expected hA retained (MRU) and hB evicted (LRU): hasA=%v hasB=%v", s2.Has(hA), s2.Has(hB))
+	}
+
+	// External file removal: Get must self-heal the in-memory index.
+	pA, _ := s2.ObjectPath(hA)
+	_ = os.Chmod(pA, 0o600)
+	_ = os.Remove(pA)
+	if _, err := s2.Get(hA); err == nil {
+		t.Fatal("expected Get error after external file deletion")
+	}
+	if s2.Has(hA) {
+		t.Fatal("expected Get to self-heal and evict missing entry from in-memory index")
+	}
+}
+
+func TestStoreStreamingUnpackBatchReader(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 1024*1024)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	b1 := []byte("streaming payload one")
+	b2 := bytes.Repeat([]byte("Z"), 96*1024) // spans multiple 32 KiB copy buffers
+	var raw bytes.Buffer
+	var lenBuf [4]byte
+	for _, b := range [][]byte{b1, b2} {
+		h := SHA256Hex(b)
+		rawHash, _ := hex.DecodeString(h)
+		raw.Write(rawHash)
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(b)))
+		raw.Write(lenBuf[:])
+		raw.Write(b)
+	}
+
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write(raw.Bytes())
+	_ = zw.Close()
+
+	n, err := store.UnpackBatchReader(bytes.NewReader(gz.Bytes()), "gzip")
+	if err != nil || n != 2 {
+		t.Fatalf("UnpackBatchReader failed: n=%d err=%v", n, err)
+	}
+	got2, err := store.Get(SHA256Hex(b2))
+	if err != nil || !bytes.Equal(got2, b2) {
+		t.Fatalf("streamed blob 2 mismatch: len=%d err=%v", len(got2), err)
+	}
+
+	// Tampered frame body must fail hash verification even when streaming directly to disk.
+	badFrame := append([]byte(nil), raw.Bytes()...)
+	badFrame[len(badFrame)-1] ^= 0xff
+	if _, err := store.UnpackBatchReader(bytes.NewReader(badFrame), "none"); err == nil {
+		t.Fatal("expected hash mismatch error on tampered streamed batch")
+	}
+}
+
 

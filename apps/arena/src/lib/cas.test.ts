@@ -112,4 +112,22 @@ describe("LocalCasStore", () => {
     assert.equal(j1, j2);
     assert.equal(sha256Hex(j1), sha256Hex(j2));
   });
+
+  it("caches and retrieves pre-compressed cold manifest packfiles safely", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "pxl-cas-pack-"));
+    try {
+      const cas = new LocalCasStore(dir);
+      const manifestHash = "a".repeat(64);
+      const payload = Buffer.from("compressed-pack-bytes");
+      assert.equal(await cas.getCachedPack(manifestHash, "gzip"), null);
+      await cas.putCachedPack(manifestHash, "gzip", payload);
+      const hit = await cas.getCachedPack(manifestHash, "gzip");
+      assert.ok(hit);
+      assert.deepEqual(hit, payload);
+      // Rejects invalid manifest hash without throwing or escaping pack-cache/
+      assert.equal(await cas.getCachedPack("../evil", "gzip"), null);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

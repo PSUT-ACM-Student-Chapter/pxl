@@ -85,15 +85,11 @@ export type TestcasePreviewSummary = {
 
 /**
  * Resolve standard checker kind matching Go worker `runner.go:resolveCheckerKind`.
- * Rejects custom output validators explicitly rather than silently falling back to `wcmp`.
+ * Returns `"custom"` when the problem uses a custom output validator (checked via `checker` spec in payload).
  */
 function resolvePreviewCheckerKind(checker: MerkleCheckerSpec | undefined): string {
   if (!checker) return "wcmp";
-  if (checker.kind === "custom") {
-    throw new Error(
-      "This problem uses a custom output validator. Single-testcase dry-run preview currently supports standard checkers (default / float tolerance) only.",
-    );
-  }
+  if (checker.kind === "custom") return "custom";
   const flags = (checker.flags ?? "").toLowerCase();
   if (flags.includes("1e-9")) return "rcmp9";
   if (flags.includes("1e-6")) return "rcmp6";
@@ -298,6 +294,7 @@ export async function stageTestcasePreview(params: {
           sourceCode: m.sourceCode,
           inSha256: inPut.hash,
           ansSha256: ansPut.hash,
+          manifestSha256: problem.manifestSha256 ?? null,
           checkerKind,
           timeLimitMs: problem.timeLimitMs,
           memoryLimitMb: problem.memoryLimitMb,
@@ -326,6 +323,7 @@ export async function stageTestcasePreview(params: {
           language: s.language,
           inSha256: inPut.hash,
           ansSha256: ansPut.hash,
+          manifestSha256: problem.manifestSha256 ?? null,
           checkerKind,
           timeLimitMs: problem.timeLimitMs,
           memoryLimitMb: problem.memoryLimitMb,

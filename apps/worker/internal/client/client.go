@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -218,11 +221,48 @@ func (c *MultiArenaClient) PostResult(ctx context.Context, req ResultRequest) (s
 	return out.Status, nil
 }
 
+// preferredCasCompression selects "none" on plain HTTP loopback/RFC1918 LAN endpoints (such as
+// campus cas-proxy over 1 Gbps Ethernet, where gzip CPU is slower than wire speed) and "gzip" on WAN.
+func (c *MultiArenaClient) preferredCasCompression() string {
+	c.mu.Lock()
+	ep := c.endpoints[c.activeIdx]
+	c.mu.Unlock()
+	if isLanPlainHTTP(ep) {
+		return "none"
+	}
+	return "gzip"
+}
+
+func isLanPlainHTTP(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
+func casEncodingFromHeaders(h http.Header) string {
+	enc := h.Get("X-Pxl-Cas-Compression")
+	if enc == "" {
+		enc = h.Get("X-Cas-Encoding")
+	}
+	if enc == "" {
+		enc = h.Get("Content-Encoding")
+	}
+	return enc
+}
+
 // FetchCasBatch downloads missing CAS objects in a single compressed HTTP round-trip.
 func (c *MultiArenaClient) FetchCasBatch(ctx context.Context, contestID string, hashes []string) ([]byte, string, error) {
 	payload, err := json.Marshal(map[string]any{
-		"contestId": contestID,
-		"hashes":    hashes,
+		"contestId":   contestID,
+		"hashes":      hashes,
+		"compression": c.preferredCasCompression(),
 	})
 	if err != nil {
 		return nil, "", err
@@ -246,14 +286,38 @@ func (c *MultiArenaClient) FetchCasBatch(ctx context.Context, contestID string, 
 	if len(body) > maxPackBytes {
 		return nil, "", errors.New("cas fetch-batch response exceeded 64 MiB safety limit")
 	}
-	encoding := resp.Header.Get("X-Pxl-Cas-Compression")
-	if encoding == "" {
-		encoding = resp.Header.Get("X-Cas-Encoding")
+	return body, casEncodingFromHeaders(resp.Header), nil
+}
+
+// StreamCasBatch downloads missing CAS objects and streams resp.Body directly into unpack
+// without buffering the entire batch payload in RAM.
+func (c *MultiArenaClient) StreamCasBatch(
+	ctx context.Context,
+	contestID string,
+	hashes []string,
+	unpack func(r io.Reader, encoding string) (int, error),
+) (int, error) {
+	payload, err := json.Marshal(map[string]any{
+		"contestId":   contestID,
+		"hashes":      hashes,
+		"compression": c.preferredCasCompression(),
+	})
+	if err != nil {
+		return 0, err
 	}
-	if encoding == "" {
-		encoding = resp.Header.Get("Content-Encoding")
+	resp, err := c.doFailover(ctx, http.MethodPost, "/api/cas/fetch-batch", payload, map[string]string{
+		"Accept-Encoding": "identity",
+	})
+	if err != nil {
+		return 0, err
 	}
-	return body, encoding, nil
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, fmt.Errorf("cas fetch-batch (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	const maxPackBytes = 64 * 1024 * 1024
+	return unpack(io.LimitReader(resp.Body, maxPackBytes+1), casEncodingFromHeaders(resp.Header))
 }
 
 type PrewarmTarget struct {
@@ -303,7 +367,7 @@ func (c *MultiArenaClient) FetchManifestPack(
 	reqPayload := map[string]any{
 		"contestId":      contestID,
 		"manifestSha256": manifestSha256,
-		"compression":    "gzip",
+		"compression":    c.preferredCasCompression(),
 	}
 	if haveBitsetBase64 != "" {
 		reqPayload["haveBitsetBase64"] = haveBitsetBase64
@@ -334,11 +398,53 @@ func (c *MultiArenaClient) FetchManifestPack(
 	if len(body) > maxPackBytes {
 		return nil, "", resp.StatusCode, errors.New("cas manifest-pack response exceeded 64 MiB safety limit")
 	}
-	encoding := resp.Header.Get("X-Pxl-Cas-Compression")
-	if encoding == "" {
-		encoding = resp.Header.Get("Content-Encoding")
+	return body, casEncodingFromHeaders(resp.Header), resp.StatusCode, nil
+}
+
+// StreamManifestPack performs a single-round-trip (or chunked) bitset CAS sync and streams resp.Body
+// directly into unpack without buffering up to 64 MiB in RAM. Returns (stored, remaining, status, err).
+func (c *MultiArenaClient) StreamManifestPack(
+	ctx context.Context,
+	contestID string,
+	manifestSha256 string,
+	haveBitsetBase64 string,
+	unpack func(r io.Reader, encoding string) (int, error),
+) (int, int, int, error) {
+	reqPayload := map[string]any{
+		"contestId":      contestID,
+		"manifestSha256": manifestSha256,
+		"compression":    c.preferredCasCompression(),
 	}
-	return body, encoding, resp.StatusCode, nil
+	if haveBitsetBase64 != "" {
+		reqPayload["haveBitsetBase64"] = haveBitsetBase64
+	}
+	payload, err := json.Marshal(reqPayload)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	resp, err := c.doFailover(ctx, http.MethodPost, "/api/cas/manifest-pack", payload, map[string]string{
+		"Accept-Encoding": "identity",
+	})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return 0, 0, http.StatusNoContent, nil
+	}
+	if resp.StatusCode >= 400 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, 0, resp.StatusCode, fmt.Errorf("cas manifest-pack (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	remaining := 0
+	if remHdr := strings.TrimSpace(resp.Header.Get("X-Pxl-Cas-Remaining")); remHdr != "" {
+		if v, pErr := strconv.Atoi(remHdr); pErr == nil && v > 0 {
+			remaining = v
+		}
+	}
+	const maxPackBytes = 64 * 1024 * 1024
+	stored, err := unpack(io.LimitReader(resp.Body, maxPackBytes+1), casEncodingFromHeaders(resp.Header))
+	return stored, remaining, resp.StatusCode, err
 }
 
 func (c *MultiArenaClient) postJSON(ctx context.Context, path string, reqBody any, dst any) (int, error) {

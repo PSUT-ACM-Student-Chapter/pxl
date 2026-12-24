@@ -119,6 +119,23 @@ describe("CAS mark-and-sweep garbage collector safety invariants", () => {
       assert.equal(await cas.has(oldGarbage.hash), false);
       assert.equal(await cas.has(keepRef.hash), true);
       assert.equal(await cas.has(keepRecent.hash), true);
+
+      // Verify pack-cache sweep removes aged unreferenced manifest packs while keeping referenced ones.
+      const keepManifest = "1".repeat(64);
+      const staleManifest = "2".repeat(64);
+      await cas.putCachedPack(keepManifest, "gzip", Buffer.from("keep-pack"));
+      await cas.putCachedPack(staleManifest, "gzip", Buffer.from("stale-pack"));
+      await utimes(path.join(tmp, "pack-cache", `${keepManifest}.gzip`), oldTime, oldTime);
+      await utimes(path.join(tmp, "pack-cache", `${staleManifest}.gzip`), oldTime, oldTime);
+
+      const packSweep = await sweepUnreferencedCasObjects(cas, new Set([keepRef.hash, keepManifest]), {
+        dryRun: false,
+        gracePeriodMs: MIN_CAS_GC_GRACE_MS,
+        nowMs,
+      });
+      assert.equal(packSweep.deletedObjects, 1);
+      assert.ok(await cas.getCachedPack(keepManifest, "gzip"));
+      assert.equal(await cas.getCachedPack(staleManifest, "gzip"), null);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

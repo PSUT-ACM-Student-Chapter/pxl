@@ -174,9 +174,33 @@ export async function POST(request: Request) {
   }
 
   const remainingCount = Math.max(0, missingHashes.length - chunkHashes.length);
+  const canUseColdPackCache =
+    missingHashes.length === ordered.length && remainingCount === 0 && chunkHashes.length === ordered.length;
 
   try {
+    if (canUseColdPackCache) {
+      const cachedPack = await cas.getCachedPack(rev.manifestSha256, compression);
+      if (cachedPack) {
+        return new Response(bufferToBodyView(cachedPack), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Pxl-Cas-Total": String(ordered.length),
+            "X-Pxl-Cas-Compression": compression,
+            "X-Pxl-Cas-Found": String(chunkHashes.length),
+            "X-Pxl-Cas-Missing": "0",
+            "X-Pxl-Cas-Remaining": "0",
+            "X-Pxl-Cas-Pack-Cache": "hit",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+    }
+
     const batch = await cas.packBatch(chunkHashes, compression);
+    if (canUseColdPackCache && batch.missing.length === 0) {
+      await cas.putCachedPack(rev.manifestSha256, compression, batch.payload);
+    }
     return new Response(bufferToBodyView(batch.payload), {
       status: 200,
       headers: {
@@ -186,6 +210,7 @@ export async function POST(request: Request) {
         "X-Pxl-Cas-Found": String(batch.found),
         "X-Pxl-Cas-Missing": String(batch.missing.length),
         "X-Pxl-Cas-Remaining": String(remainingCount),
+        "X-Pxl-Cas-Pack-Cache": canUseColdPackCache ? "miss" : "bypass",
         "Cache-Control": "no-store",
       },
     });

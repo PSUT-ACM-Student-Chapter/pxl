@@ -145,15 +145,19 @@ export function resolveDefaultCasDir(): string {
  * Git-style immutable local Content-Addressable Storage (CAS) directory:
  * `<root>/objects/sha256/<aa>/<bb>/<full-64-hex>`
  */
+export const PACK_CACHE_KEY_RE = /^[a-f0-9]{64}\.(zstd|gzip|none)$/;
+
 export class LocalCasStore {
   readonly rootDir: string;
   private readonly objectsRoot: string;
   private readonly tmpDir: string;
+  private readonly packCacheDir: string;
 
   constructor(rootDir = resolveDefaultCasDir()) {
     this.rootDir = path.resolve(rootDir);
     this.objectsRoot = path.join(this.rootDir, "objects", "sha256");
     this.tmpDir = path.join(this.rootDir, "tmp");
+    this.packCacheDir = path.join(this.rootDir, "pack-cache");
   }
 
   /** Resolve a validated SHA-256 hash to its immutable file path with containment check. */
@@ -166,6 +170,52 @@ export class LocalCasStore {
       throw new CasClientError(400, "CAS object path escaped root directory.");
     }
     return resolved;
+  }
+
+  /** Resolve a validated `<manifestSha256>.<compression>` key inside `<root>/pack-cache/`. */
+  private packCachePath(manifestSha256: string, compression: CasCompression): string {
+    const key = `${manifestSha256}.${compression}`;
+    if (!PACK_CACHE_KEY_RE.test(key)) {
+      throw new CasClientError(400, "Invalid CAS pack-cache key.");
+    }
+    const resolved = path.resolve(this.packCacheDir, key);
+    if (!resolved.startsWith(this.packCacheDir + path.sep)) {
+      throw new CasClientError(400, "CAS pack-cache path escaped root directory.");
+    }
+    return resolved;
+  }
+
+  /** Return a pre-compressed full-manifest packfile if cached locally, or null on miss. */
+  async getCachedPack(manifestSha256: string, compression: CasCompression): Promise<Buffer | null> {
+    if (!isValidSha256(manifestSha256)) return null;
+    try {
+      return await readFile(this.packCachePath(manifestSha256, compression));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Atomically persist a pre-compressed full-manifest packfile (best-effort, skips when disk is low). */
+  async putCachedPack(manifestSha256: string, compression: CasCompression, payload: Buffer): Promise<void> {
+    if (!isValidSha256(manifestSha256) || payload.byteLength === 0 || payload.byteLength > MAX_CAS_BATCH_BYTES + 1024 * 1024) {
+      return;
+    }
+    try {
+      await this.ensureFreeDiskSpace();
+      const target = this.packCachePath(manifestSha256, compression);
+      await mkdir(this.packCacheDir, { recursive: true });
+      await mkdir(this.tmpDir, { recursive: true });
+      const tmpPath = path.join(this.tmpDir, `pack-${manifestSha256.slice(0, 12)}-${randomUUID()}.tmp`);
+      try {
+        await writeFile(tmpPath, payload);
+        await chmod(tmpPath, 0o444).catch(() => {});
+        await rename(tmpPath, target);
+      } catch {
+        await rm(tmpPath, { force: true }).catch(() => {});
+      }
+    } catch {
+      // Best-effort cache write — never fail the live manifest-pack response.
+    }
   }
 
   /** Refuse batch writes if available disk space on the VPS drops below `minFreeBytes`. */
@@ -424,7 +474,7 @@ export async function compressBatchAsync(raw: Buffer, compression: CasCompressio
     }
     return Buffer.from(await zstdCompressAsync(raw));
   }
-  if (compression === "gzip") return Buffer.from(await gzipAsync(raw, { level: 6 }));
+  if (compression === "gzip") return Buffer.from(await gzipAsync(raw, { level: 1 }));
   return raw;
 }
 
