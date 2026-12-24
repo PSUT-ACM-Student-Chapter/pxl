@@ -307,6 +307,45 @@ Point campus workers at `--arenas "http://10.0.0.10:8090,https://judge.psutacm.c
 - **Zero-trust scope enforcement:** Every `/api/cas/*` request verifies its `Authorization: Bearer ...` token against upstream `/api/judge-workers/prewarm` (15s TTL), ensuring revoked or cross-contest workers never read cached secret blobs.
 - **Automatic cloud failover:** If the LAN proxy machine restarts, `MultiArenaClient` transparently fails over to `https://judge.psutacm.com` in `< 1s`.
 
+#### Sharing CAS Across a Remote Site or Second VPS Over HTTPS (`cas-proxy` + TLS)
+Because LAN P2P (`--peer-listen`) intentionally blocks public IPs so secret testcases are never sent in plaintext over the public internet, use **`pxl-worker cas-proxy` behind TLS** whenever you want a second cloud VPS or a remote campus to cache testcases for its local or nearby workers:
+
+1. **Run `cas-proxy` bound to localhost on the second VPS / remote site:**
+   ```bash
+   pxl-worker cas-proxy \
+     --upstream "https://judge.psutacm.com" \
+     --listen "127.0.0.1:8090" \
+     --cas-dir "/var/lib/pxl-cas-proxy" \
+     --cas-max-gb 16
+   ```
+2. **Terminate HTTPS in front of `127.0.0.1:8090`** with Caddy (automatic Let's Encrypt TLS) or Nginx:
+   ```caddyfile
+   # Caddyfile (automatic HTTPS)
+   cas-vps2.example.com {
+     reverse_proxy 127.0.0.1:8090
+   }
+   ```
+   ```nginx
+   # Nginx equivalent (inside your 443 ssl server block)
+   location / {
+     proxy_pass http://127.0.0.1:8090;
+     proxy_http_version 1.1;
+     proxy_set_header Host $host;
+     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+     proxy_set_header X-Forwarded-Proto $scheme;
+     client_max_body_size 64m;
+     proxy_buffering off;
+   }
+   ```
+3. **Point workers at the HTTPS proxy first, with automatic failover to your primary VPS:**
+   ```bash
+   PXL_WORKER_TOKEN="pxl_wrk_<token>" pxl-worker join \
+     --arenas "https://cas-vps2.example.com,https://judge.psutacm.com" \
+     --pool "official" \
+     --slots 4
+   ```
+- **Why this is safe over the public internet:** All testcase traffic is encrypted over HTTPS; `cas-proxy` still verifies every worker's `Authorization: Bearer` token and contest scope against the primary VPS before serving any cached blob (so unauthenticated or other-contest requests are rejected); and if the second VPS goes down, every worker fails over to `https://judge.psutacm.com` in `< 1s`.
+
 ### 6.2 Zero-Copy 64 KiB Streaming Output Checker
 Built-in standard ICPC checkers (`wcmp`, `ncmp`, `yesno`, `rcmp4/6/9`, `lcmp`) stream both the CAS `.ans` file and host-staged contestant stdout through 64 KiB `bufio.Reader` buffers (`checker.CheckStandardReader`), validating 50 MiB outputs in a few milliseconds with `< 2 MiB` heap allocations (zero full-file `os.ReadFile` or `strings.Fields` spikes).
 
@@ -383,7 +422,36 @@ PXL_NODE_TOKEN="pxl_node_<token>" pxl-worker cluster-sync \
    - `ide`: optional dedicated pool for `ide.psutacm.com` / Arena IDE runs (never receives secret contest testcases).
 3. **Set `--slots` conservatively:** Default is `max(1, numCPU/2)` (e.g. `2` slots on a 4-core laptop, `4` slots on an 8-core lab PC) so compilation + sandboxed runs stay crisp without CPU thrashing.
 4. **Multiple workers on the same machine?** Usually you only need **1** `pxl-worker` process with `--slots N`. If you do run two worker processes on the same host (e.g., one `official` + one `ide`), you can safely point both at the **same `--cas-dir`** — CAS writes are atomic (`tmp` → `chmod 0444` → `rename`), so they never pull testcases twice or corrupt each other.
-5. **Joining extra laptops on the same LAN:** Pass `--arenas "http://<cas-proxy-ip>:8090,https://judge.psutacm.com"` and/or enable `--peer-listen 0.0.0.0:8092 --peer-advertise http://<this-laptop-lan-ip>:8092`.
+5. **Joining extra laptops on the same LAN:** Pass `--arenas "http://<cas-proxy-ip>:8090,https://judge.psutacm.com"` and/or enable `--peer-site <lab-name> --peer-listen 0.0.0.0:8092 --peer-advertise http://<this-laptop-lan-ip>:8092`.
+
+#### Quick Recipe: Connect a Random PC or Laptop to Your VPS Contest
+No VPN, no Tailscale, no port-forwarding, and no Docker required — the laptop makes outbound HTTPS requests to your VPS (port `443`) just like a normal browser:
+
+1. **Create a token on your VPS:** Open your contest in Arena → **Admin Studio → Judge Workers & Queue → + Add Worker**, give it a name (e.g. `My-Laptop`), choose pool `official`, and copy the `pxl_wrk_...` token.
+2. **Download the worker binary** (or `pxl-worker-usb-kit.zip`) from **GitHub Releases** (`worker-v*`) onto the PC/laptop.
+3. **Run one command** (omit `--peer-site` / `--peer-listen` for a standalone home/remote laptop; only add `--peer-site` if multiple laptops share the same local Wi-Fi/LAN):
+   ```bash
+   # Linux / macOS / USB kit
+   PXL_WORKER_TOKEN="pxl_wrk_<token>" ./pxl-worker join \
+     --arenas "https://<your-vps-domain>" \
+     --name "My-Laptop" \
+     --pool "official" \
+     --slots 2
+   ```
+   ```powershell
+   # Windows PowerShell (zero WSL2, zero Docker, zero admin)
+   $env:PXL_WORKER_TOKEN="pxl_wrk_<token>"
+   .\pxl-worker-windows-amd64.exe join --arenas "https://<your-vps-domain>" --name "My-Laptop" --pool "official" --slots 2
+   ```
+   ```bash
+   # Optional: Docker on Linux
+   docker run -d --restart unless-stopped --privileged --cgroupns=private \
+     -e PXL_WORKER_TOKEN="pxl_wrk_<token>" \
+     -v pxl-worker-cas:/var/lib/pxl-cas \
+     ghcr.io/psut-acm-student-chapter/pxl-worker:latest \
+     join --arenas "https://<your-vps-domain>" --name "My-Laptop" --pool "official" --slots 2
+   ```
+4. **Verify:** Within ~5 seconds the laptop appears as **Online** in **Admin Studio → Judge Workers & Queue**, pre-warms contest testcases into its local cache, and immediately starts judging submissions. To stop it safely later, press `Ctrl+C` (it drains any in-flight submission first) or click **Drain / Revoke** in Admin Studio.
 
 ### 7.2 Why Adding 10, 30, or 50+ Workers Does Not Overload Arena or Postgres
 Unlike legacy judge systems where adding judgehosts amplifies DB locks and testcase BLOB reads, PXL is engineered so adding workers increases throughput **linearly without crashing the control plane**:

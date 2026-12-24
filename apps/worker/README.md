@@ -80,6 +80,22 @@ PXL_WORKER_TOKEN="pxl_wrk_..." pxl-worker join \
 - **Strict Upstream Auth & Scope Isolation:** Every `/api/cas/*` request requires a valid `Authorization: Bearer ...` token verified against upstream Arena (`GET /api/judge-workers/prewarm` with 15s scope cache); unauthenticated or cross-contest tokens are rejected or forwarded directly to upstream and never served cached secret blobs.
 - **Health & Metrics:** `GET http://10.0.0.10:8090/healthz` reports `casHits`, `casMisses`, `upstreamBlobFetches`, and `singleflightCoalesced`.
 
+### Remote Site / Second VPS Over HTTPS (`cas-proxy` + Caddy/Nginx)
+
+LAN P2P blocks public IPs so secret testcases never travel in plaintext over the internet. To share cached testcases across a second VPS or a remote site safely, bind `cas-proxy` to `127.0.0.1:8090` behind TLS (e.g. Caddy `cas-vps2.example.com { reverse_proxy 127.0.0.1:8090 }`) and point workers there first:
+
+```bash
+# On the second VPS (behind Caddy/Nginx HTTPS on cas-vps2.example.com):
+pxl-worker cas-proxy --upstream "https://judge.psutacm.com" --listen "127.0.0.1:8090" --cas-dir "/var/lib/pxl-cas-proxy"
+
+# On workers using that remote cache (automatic <1s failover to primary VPS):
+PXL_WORKER_TOKEN="pxl_wrk_..." pxl-worker join \
+  --arenas "https://cas-vps2.example.com,https://judge.psutacm.com" \
+  --pool "official" \
+  --slots 4
+```
+Every request stays encrypted via HTTPS, `cas-proxy` still checks each worker's bearer token and contest scope against the primary VPS, and full Caddy + Nginx snippets live in [`infra/NATIVE_JUDGING_GUIDE.md`](../../infra/NATIVE_JUDGING_GUIDE.md#sharing-cas-across-a-remote-site-or-second-vps-over-https-cas-proxy--tls).
+
 ## Cloud <-> LAN Background Sync (`cluster-sync`)
 
 Run alongside a Slim LAN Arena (`infra/lan/docker-compose.lan.yml` `--profile sync`) for fast, low-footprint bidirectional HLC/Merkle event & CAS synchronization:
