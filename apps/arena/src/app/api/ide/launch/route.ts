@@ -17,6 +17,7 @@ import {
   mintIdeToken,
 } from "@/lib/ide-contest";
 import { isAllowedIdeOrigin } from "@/lib/ide-cors";
+import { evaluateIdePolicyForUser } from "@/lib/ide-policy";
 import { checkFeature } from "@/lib/policy";
 import { normalizeIdeRoomId } from "@/lib/team-rules";
 import { resolveTeamIdeRoomForLaunch } from "@/lib/teams";
@@ -109,11 +110,13 @@ export async function GET(request: Request) {
 
     // 2. Linked Arena teammate or contest staff
     if (user) {
+      const idePolicy = await evaluateIdePolicyForUser(user);
+      const ideTokenClaims = idePolicy.caps.length ? { caps: idePolicy.caps } : undefined;
       let icpcToken: string | null = null;
       const isStaff = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contest.id);
       if (isStaff) {
         // IDE user token preserves BOTH staff privileges and any linked test-team membership.
-        icpcToken = mintIdeToken(user);
+        icpcToken = mintIdeToken(user, ideTokenClaims);
       } else {
         const team = await findOrLinkIcpcTeamForUser(contest.id, user);
         if (team) icpcToken = mintTeamSessionToken(contest.id, team.id);
@@ -137,7 +140,7 @@ export async function GET(request: Request) {
         const hashParts = [
           `icpc=${encodeURIComponent(contest.slug)}`,
           `icpc-token=${encodeURIComponent(icpcToken)}`,
-          `arena-auth=${encodeURIComponent(mintIdeToken(user))}`,
+          `arena-auth=${encodeURIComponent(mintIdeToken(user, ideTokenClaims))}`,
           arenaFlag,
         ];
         if (icpcProblem) hashParts.push(`icpc-problem=${encodeURIComponent(icpcProblem)}`);
@@ -159,11 +162,14 @@ export async function GET(request: Request) {
     return NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(next)}`, origin), { headers: NO_STORE });
   }
 
+  const idePolicy = await evaluateIdePolicyForUser(user);
+  const ideTokenClaims = idePolicy.caps.length ? { caps: idePolicy.caps } : undefined;
+
   let resolvedRoom = room;
   let roomSecret: string | null = null;
   if (room) {
     const gate = await checkFeature("teams");
-    if (!gate.visible) {
+    if (!gate.visible || !idePolicy.feature("ide.collab").visible) {
       return NextResponse.redirect(new URL("/teams", origin), { headers: NO_STORE });
     }
     const check = await resolveTeamIdeRoomForLaunch(user, room);
@@ -174,7 +180,7 @@ export async function GET(request: Request) {
     roomSecret = check.roomSecret;
   }
 
-  const token = mintIdeToken(user);
+  const token = mintIdeToken(user, ideTokenClaims);
   const hashParts = [`arena-auth=${encodeURIComponent(token)}`];
   if (code) hashParts.push(`contest=${encodeURIComponent(code)}`);
   if (roomSecret) hashParts.push(`room-key=${encodeURIComponent(roomSecret)}`);

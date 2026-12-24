@@ -72,6 +72,20 @@ export type ContestPollResult = {
   user: ArenaUser | null;
   activeSession: ActiveContestSession | null;
   globalContestOpen: boolean;
+  idePolicy?: {
+    features?: Record<
+      string,
+      {
+        access?: "full" | "read_only" | "hidden";
+        mode?: "enabled" | "targeted" | "read_only" | "disabled";
+        visible?: boolean;
+        canWrite?: boolean;
+        readOnly?: boolean;
+        message?: string | null;
+      }
+    >;
+    caps?: string[];
+  };
 };
 
 export type ContestEventPayload = {

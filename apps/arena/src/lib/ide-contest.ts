@@ -46,28 +46,48 @@ import {
   type SimilarityPair,
   type SnapshotReason,
 } from "./ide-contest-rules";
+import type { IdeCapability } from "@pxl/policy";
+import { evaluateIdePolicyForUser } from "./ide-policy";
 import { currentSemester, isCurrentHead } from "./semesters";
 import { manageableTracks } from "./tracks";
 
 // ---------------------------------------------------------------------------
 // Permissions:
-// - Admins, developers, committee members, and current heads of training can
-//   manage and audit ALL Contest Mode sessions (including global).
+// - Admins, developers, committee members, current heads of training, and
+//   roles granting `ide.contest_host` can manage and audit ALL Contest Mode
+//   sessions (including global).
 // - Track trainers can manage/audit sessions they created or scoped to their tracks.
 // - Regular players CANNOT view audits (including their own).
 // ---------------------------------------------------------------------------
 
-type ContestRoleUser = Pick<User, "id" | "isAdmin" | "isDeveloper" | "isCommittee">;
+type ContestRoleUser = Pick<User, "id" | "isAdmin" | "isDeveloper" | "isCommittee"> &
+  Partial<Pick<User, "email" | "cfHandle" | "kind" | "batch">>;
+
+async function hasIdeContestHostCap(user: ContestRoleUser): Promise<boolean> {
+  const pol = await evaluateIdePolicyForUser({
+    id: user.id,
+    email: user.email ?? "",
+    cfHandle: user.cfHandle ?? null,
+    kind: user.kind ?? "student",
+    batch: user.batch ?? null,
+    isAdmin: user.isAdmin,
+    isDeveloper: user.isDeveloper,
+    isCommittee: user.isCommittee,
+  });
+  return pol.can("ide.contest_host");
+}
 
 export async function canManageGlobalIdeContest(user: ContestRoleUser | null | undefined): Promise<boolean> {
   if (!user) return false;
   if (user.isAdmin || user.isDeveloper || user.isCommittee) return true;
+  if (await hasIdeContestHostCap(user)) return true;
   return isCurrentHead(user.id);
 }
 
 export async function canManageIdeContest(user: ContestRoleUser | null | undefined): Promise<boolean> {
   if (!user) return false;
   if (user.isAdmin || user.isDeveloper || user.isCommittee) return true;
+  if (await hasIdeContestHostCap(user)) return true;
   const sem = await currentSemester();
   // manageableTracks already returns all tracks for a current head of training.
   const managed = await manageableTracks(user, sem);
@@ -99,13 +119,19 @@ type IdeIdentityPayload = {
   uid: string;
   v: number;
   exp: number;
+  caps?: IdeCapability[];
 };
 
-export function mintIdeToken(user: Pick<User, "id" | "sessionVersion">): string {
+export function mintIdeToken(
+  user: Pick<User, "id" | "sessionVersion">,
+  claims?: { caps?: readonly IdeCapability[] },
+): string {
+  const caps = claims?.caps?.length ? Array.from(new Set(claims.caps)) : undefined;
   const payload: IdeIdentityPayload = {
     uid: user.id,
     v: user.sessionVersion,
     exp: Date.now() + IDE_TOKEN_TTL_MS,
+    ...(caps ? { caps } : {}),
   };
   const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = hmac(`ide-token:${b64}`);

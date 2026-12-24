@@ -90,6 +90,8 @@ export type IcpcHeaderBridge = {
   language: Language;
   hasFile: boolean;
   running: boolean;
+  runPaused?: boolean;
+  runPausedMessage?: string | null;
   onRun: () => void;
   onChangeLanguage: (lang: Language) => void;
   onNewFile: () => void;
@@ -1529,13 +1531,32 @@ export function IcpcCockpit({
       <button
         type="button"
         onClick={headerBridge.onRun}
-        disabled={headerBridge.running || !headerBridge.hasFile}
+        disabled={headerBridge.running || !headerBridge.hasFile || Boolean(headerBridge.runPaused)}
         aria-busy={headerBridge.running}
-        title="Compile & run code (Ctrl/⌘+Enter)"
-        className="inline-flex h-8 shrink-0 items-center gap-1.5 border border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy transition-colors hover:brightness-105 disabled:opacity-50"
+        title={
+          headerBridge.runPaused
+            ? headerBridge.runPausedMessage || "Code execution is temporarily paused."
+            : "Compile & run code (Ctrl/⌘+Enter)"
+        }
+        className={`inline-flex h-8 shrink-0 items-center gap-1.5 border px-3 font-mono text-xs font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+          headerBridge.runPaused
+            ? "cursor-not-allowed border-amber/70 bg-amber/20 text-amber"
+            : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-50"
+        }`}
       >
-        <span>{headerBridge.running ? "⟳" : "▶"}</span>
-        <span>{headerBridge.running ? "Running…" : "Run"}</span>
+        <span aria-hidden="true">{headerBridge.running ? "⟳" : headerBridge.runPaused ? "⏸" : "▶"}</span>
+        <span>
+          {headerBridge.running ? (
+            "Running…"
+          ) : headerBridge.runPaused ? (
+            <>
+              <span className="sm:hidden">Paused</span>
+              <span className="hidden sm:inline">Run Paused</span>
+            </>
+          ) : (
+            "Run"
+          )}
+        </span>
       </button>
       <label className="sr-only" htmlFor="icpc-file-lang">
         Language
@@ -1747,7 +1768,7 @@ export function IcpcCockpit({
         boundedActiveSamples,
       );
 
-      if (!opts?.skipSampleGate && onRunSamples && boundedActiveSamples.length > 0) {
+      if (!opts?.skipSampleGate && !headerBridge.runPaused && onRunSamples && boundedActiveSamples.length > 0) {
         if (activeSampleSummary?.status !== "passed") {
           setSubmitBanner(null);
           const summary = await runAllSamples();
@@ -2066,7 +2087,10 @@ export function IcpcCockpit({
                   ? isContestEnded
                     ? "Contest has ended — submissions are closed."
                     : "Submissions open while the contest is running with a linked team"
-                  : Boolean(onRunSamples) && (activeProblem?.samples.length ?? 0) > 0 && activeSampleSummary?.status !== "passed"
+                  : !headerBridge.runPaused &&
+                      Boolean(onRunSamples) &&
+                      (activeProblem?.samples.length ?? 0) > 0 &&
+                      activeSampleSummary?.status !== "passed"
                     ? `Verifies ${activeProblem?.samples.length ?? 0} sample test${(activeProblem?.samples.length ?? 0) === 1 ? "" : "s"} first, then submits if all pass`
                     : `Submit Problem ${activeProblem?.letter ?? ""} to the judge`
             }
@@ -2553,7 +2577,7 @@ export function IcpcCockpit({
         activeSampleSummary={activeSampleSummary}
         hasSampleGateBanner={Boolean(activeSampleGatePaused)}
         testingSamples={testingSamples}
-        canRunSamples={Boolean(onRunSamples && currentCode?.trim())}
+        canRunSamples={Boolean(!headerBridge.runPaused && onRunSamples && currentCode?.trim())}
         onRunAllSamples={handleQuickRunSamples}
         onLoadSample={onLoadSample}
         canSubmitNow={canSubmitNow}
