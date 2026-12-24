@@ -9,6 +9,7 @@ import {
 } from "@/app/icpc/actions";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
 import type { ClusterPeerHealthStatus } from "@/lib/icpc-cluster-sync-policy";
+import { psQuote, shellQuote } from "@/lib/icpc-worker-policy";
 
 const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber";
@@ -45,14 +46,6 @@ function formatRelativeAgo(iso: string | null, serverNowMs: number): string {
   if (mins < 60) return `${mins}m ago`;
   const hrs = Math.round(mins / 60);
   return `${hrs}h ago`;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
-function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
 }
 
 type LanLaunchMode = "docker" | "portableLinux" | "portableWin";

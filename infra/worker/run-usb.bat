@@ -12,16 +12,20 @@ REM   run-usb.bat   (auto-loads pxl-worker.env if present next to this file)
 
 set "SCRIPT_DIR=%~dp0"
 
-REM Load optional pxl-worker.env safely (delayed expansion disabled while reading %%B so '!' is preserved).
+REM Load optional pxl-worker.env safely (delayed expansion stays disabled so '!' in tokens is preserved).
 if exist "%SCRIPT_DIR%pxl-worker.env" (
   for /f "usebackq tokens=1* delims==" %%A in ("%SCRIPT_DIR%pxl-worker.env") do (
     call :load_env_pair "%%A" "%%B"
   )
 )
 
-REM Auto-detect portable USB toolchain folder if present
+REM Auto-detect portable USB toolchain folder and resolve relative PXL_TOOLCHAIN_DIR against SCRIPT_DIR.
 if not defined PXL_TOOLCHAIN_DIR (
   if exist "%SCRIPT_DIR%toolchain" set "PXL_TOOLCHAIN_DIR=%SCRIPT_DIR%toolchain"
+) else (
+  if not "%PXL_TOOLCHAIN_DIR:~1,1%"==":" if not "%PXL_TOOLCHAIN_DIR:~0,2%"=="\\" (
+    if exist "%SCRIPT_DIR%%PXL_TOOLCHAIN_DIR%" set "PXL_TOOLCHAIN_DIR=%SCRIPT_DIR%%PXL_TOOLCHAIN_DIR%"
+  )
 )
 
 set "SRC_BIN="
@@ -40,13 +44,13 @@ if not defined LOCAL_BASE set "LOCAL_BASE=%TEMP%"
 set "RUN_DIR=%LOCAL_BASE%\pxl-worker-usb"
 if not exist "%RUN_DIR%" mkdir "%RUN_DIR%" >nul 2>&1
 
-REM Name the local binary by source file size to avoid sharing violations when running concurrently (e.g. doctor + join).
-for %%F in ("%SRC_BIN%") do set "SRC_SIZE=%%~zF"
-set "RUN_BIN=%RUN_DIR%\pxl-worker-%SRC_SIZE%.exe"
+REM Stage into a size+timestamp keyed filename via atomic temp+move to avoid concurrent sharing violations.
+for %%F in ("%SRC_BIN%") do set "SRC_KEY=%%~zF"
+set "RUN_BIN=%RUN_DIR%\pxl-worker-%SRC_KEY%.exe"
 if not exist "%RUN_BIN%" (
-  copy /y "%SRC_BIN%" "%RUN_BIN%" >nul
+  call :stage_binary "%SRC_BIN%" "%RUN_DIR%" "%RUN_BIN%"
   if errorlevel 1 (
-    echo [pxl-usb] Error: could not copy pxl-worker.exe to %RUN_DIR%.
+    echo [pxl-usb] Error: could not stage pxl-worker.exe into %RUN_DIR%.
     exit /b 1
   )
 )
@@ -84,16 +88,32 @@ goto :collect_join_args
 "%RUN_BIN%" join --isolation process%JOIN_ARGS%
 exit /b %errorlevel%
 
+:stage_binary
+set "S_SRC=%~1"
+set "S_DIR=%~2"
+set "S_DST=%~3"
+set "S_TMP=%S_DIR%\pxl-worker-%RANDOM%-%RANDOM%.tmp"
+copy /y "%S_SRC%" "%S_TMP%" >nul
+if errorlevel 1 exit /b 1
+move /y "%S_TMP%" "%S_DST%" >nul 2>&1
+if errorlevel 1 (
+  del /f /q "%S_TMP%" >nul 2>&1
+  if not exist "%S_DST%" exit /b 1
+)
+exit /b 0
+
 :load_env_pair
 set "K=%~1"
 set "V=%~2"
-if "%K%"=="" exit /b 0
+if not defined K exit /b 0
 if "%K:~0,1%"=="#" exit /b 0
 if /i not "%K:~0,4%"=="PXL_" exit /b 0
-REM Strip matching surrounding single or double quotes when length >= 2
-if not "%V%"=="" if not "%V:~1%"=="" (
-  if "%V:~0,1%%V:~-1%"=="''" set "V=%V:~1,-1%"
-  if "%V:~0,1%%V:~-1%"=="""""" set "V=%V:~1,-1%"
+if not defined V exit /b 0
+REM Strip matching surrounding single quotes when length >= 2 (double quotes already stripped by %~2).
+if not "%V:~1%"=="" (
+  set "FIRST_CH=%V:~0,1%"
+  set "LAST_CH=%V:~-1%"
+  if [%FIRST_CH%]==['] if [%LAST_CH%]==['] set "V=%V:~1,-1%"
 )
 if not defined %K% set "%K%=%V%"
 exit /b 0

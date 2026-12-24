@@ -11,42 +11,9 @@ import (
 	"syscall"
 )
 
-type toolchainBins struct {
-	gpp    string
-	javac  string
-	java   string
-	python string
-}
-
-func resolveToolchain() toolchainBins {
-	tools := toolchainBins{
-		gpp:    "g++",
-		javac:  "javac",
-		java:   "java",
-		python: "python3",
-	}
-	if p, err := exec.LookPath("g++"); err == nil {
-		tools.gpp = p
-	}
-	if p, err := exec.LookPath("javac"); err == nil {
-		tools.javac = p
-	}
-	if p, err := exec.LookPath("java"); err == nil {
-		tools.java = p
-	}
-	if p, err := exec.LookPath("python3"); err == nil {
-		tools.python = p
-	} else if p, err := exec.LookPath("python"); err == nil {
-		tools.python = p
-	}
-	return tools
-}
-
 func cppBinaryName() string {
 	return "main"
 }
-
-func applyToolchainEnv(_ *exec.Cmd, _ toolchainBins) {}
 
 func prepareCmdForGroupKill(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -5,8 +5,8 @@
 # Automatically searches mounted USB / Ventoy / media partitions (and mounts the Ventoy
 # data partition read-only if Ubuntu Desktop hasn't mounted it yet at multi-user.target),
 # loads an explicit allowlist of PXL_* keys from `pxl-worker.env`, assigns a unique per-PC
-# worker name (pxl-live-<mac4>) if unset, mounts fast RAM-backed CAS on >=6 GiB hosts,
-# and starts `pxl-worker join --isolation isolate`.
+# worker name (pxl-live-<mac4>) if unset, mounts fast RAM-backed CAS on >=6 GiB hosts with
+# a matching bounded LRU cap, and fails closed requiring `ioi/isolate` when running as root.
 #
 # Usage:
 #   sudo pxl-live-boot [--config /path/to/pxl-worker.env] [--once]
@@ -27,7 +27,7 @@ while [[ $# -gt 0 ]]; do
     --config) require_arg "$@"; CONFIG_PATH="$2"; shift 2 ;;
     --once) RUN_ONCE=1; shift ;;
     -h|--help)
-      sed -n '2,12p' "$0"
+      sed -n '2,13p' "$0"
       exit 0
       ;;
     *) echo "Unknown flag: $1" >&2; exit 2 ;;
@@ -48,9 +48,9 @@ load_safe_env() {
       if (( ${#val} >= 2 )) && [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]]; then
         val="${val:1:${#val}-2}"
       fi
-      # Explicit allowlist so plugging in an untrusted USB can never inject arbitrary env vars into root.
+      # Strict allowlist: never allow USB `.env` to override isolation mode or host CAS path under root.
       case "$key" in
-        PXL_ARENAS|PXL_WORKER_TOKEN|PXL_WORKER_NAME|PXL_WORKER_POOL|PXL_WORKER_SLOTS|PXL_ISOLATION|PXL_CAS_DIR|PXL_CAS_MAX_GB)
+        PXL_ARENAS|PXL_WORKER_TOKEN|PXL_WORKER_NAME|PXL_WORKER_POOL|PXL_WORKER_SLOTS|PXL_CAS_MAX_GB)
           if [[ -z "${!key:-}" ]]; then
             export "$key=$val"
           fi
@@ -63,15 +63,17 @@ load_safe_env() {
 
 # Mount unmounted Ventoy/USB data partitions read-only at boot so systemd multi-user.target
 # does not depend on desktop auto-mounting under /media.
+# Uses NAME,MOUNTPOINT + blkid so empty or space-containing labels never misalign columns.
 probe_unmounted_usb_partitions() {
   [[ "$EUID" -eq 0 ]] || return 0
   command -v lsblk >/dev/null 2>&1 || return 0
+  command -v blkid >/dev/null 2>&1 || return 0
   local probe_root="/run/pxl-usb-probe"
   mkdir -p "$probe_root"
-  local dev label mnt target
-  while read -r dev label mnt; do
+  local dev mnt label target
+  while read -r dev mnt; do
     [[ -n "$dev" && -z "$mnt" ]] || continue
-    # Prioritize Ventoy partition or removable USB partitions
+    label="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
     if [[ "$label" == "Ventoy" || "$label" == "PXL_LIVE" || "$label" == "PXL-LIVE" ]]; then
       target="${probe_root}/$(basename "$dev")"
       mkdir -p "$target"
@@ -79,7 +81,7 @@ probe_unmounted_usb_partitions() {
         mount -o ro,nosuid,nodev,noexec "$dev" "$target" 2>/dev/null || true
       fi
     fi
-  done < <(lsblk -rnpo NAME,LABEL,MOUNTPOINT 2>/dev/null || true)
+  done < <(lsblk -rnpo NAME,MOUNTPOINT 2>/dev/null || true)
 }
 
 find_config() {
@@ -147,14 +149,27 @@ if [[ -z "${PXL_WORKER_SLOTS:-}" ]]; then
   export PXL_WORKER_SLOTS="$DEFAULT_SLOTS"
 fi
 
-# Prefer fast local RAM-backed CAS on Live USBs (avoids slow USB 2.0 writes & flash wear).
-if [[ -z "${PXL_CAS_DIR:-}" ]]; then
+# Pin CAS to /var/lib/pxl-cas under root (never let an untrusted USB redirect root CAS pruning).
+if [[ "$EUID" -eq 0 ]]; then
   export PXL_CAS_DIR="/var/lib/pxl-cas"
-  mkdir -p "$PXL_CAS_DIR"
-  if [[ "$EUID" -eq 0 ]] && ! mountpoint -q "$PXL_CAS_DIR"; then
+else
+  export PXL_CAS_DIR="${PXL_CAS_DIR:-/tmp/pxl-cas-$(id -u)}"
+fi
+mkdir -p "$PXL_CAS_DIR"
+chmod 0700 "$PXL_CAS_DIR" 2>/dev/null || true
+
+# Prefer fast local RAM-backed CAS on Live USBs (avoids slow USB 2.0 writes & flash wear).
+# Clamp PXL_CAS_MAX_GB to 1 GiB inside the 2 GiB tmpfs so LRU eviction triggers before ENOSPC.
+if [[ "$EUID" -eq 0 ]]; then
+  if ! mountpoint -q "$PXL_CAS_DIR"; then
     TOTAL_MEM_KB="$(awk '/MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
     if (( TOTAL_MEM_KB >= 6 * 1024 * 1024 )); then
       mount -t tmpfs -o size=2G,mode=0700 tmpfs "$PXL_CAS_DIR" 2>/dev/null || true
+    fi
+  fi
+  if mountpoint -q "$PXL_CAS_DIR"; then
+    if ! [[ "${PXL_CAS_MAX_GB:-}" =~ ^[0-9]+$ ]] || (( PXL_CAS_MAX_GB < 1 || PXL_CAS_MAX_GB > 1 )); then
+      export PXL_CAS_MAX_GB=1
     fi
   fi
 fi
@@ -163,21 +178,26 @@ fi
 [[ -z "${PXL_CPP_PCH_DIR:-}" && -f /opt/pxl-pch/bits/stdc++.h.gch ]] && export PXL_CPP_PCH_DIR="/opt/pxl-pch"
 [[ -z "${PXL_JAVA_CDS_ARCHIVE:-}" && -f /opt/pxl-jvm/pxl.jsa ]] && export PXL_JAVA_CDS_ARCHIVE="/opt/pxl-jvm/pxl.jsa"
 
-ISOLATION="${PXL_ISOLATION:-isolate}"
-case "$ISOLATION" in
-  auto|isolate|process) ;;
-  *)
-    echo "[pxl-live] Error: invalid PXL_ISOLATION value '${ISOLATION}' (must be auto, isolate, or process)." >&2
-    exit 2
-    ;;
-esac
-if [[ "$ISOLATION" == "isolate" ]] && ! command -v isolate >/dev/null 2>&1; then
-  echo "[pxl-live] Warning: isolate not found; falling back to --isolation process" >&2
-  ISOLATION="process"
+# Fail closed as root: never execute untrusted submissions in unsandboxed `--isolation process` as UID 0.
+if [[ "$EUID" -eq 0 ]]; then
+  if ! command -v isolate >/dev/null 2>&1; then
+    echo "[pxl-live] Error: ioi/isolate is required when running as root (refusing unsandboxed --isolation process as UID 0)." >&2
+    exit 1
+  fi
+  ISOLATION="isolate"
+else
+  ISOLATION="${PXL_ISOLATION:-auto}"
+  case "$ISOLATION" in
+    auto|isolate|process) ;;
+    *)
+      echo "[pxl-live] Error: invalid PXL_ISOLATION value '${ISOLATION}' (must be auto, isolate, or process)." >&2
+      exit 2
+      ;;
+  esac
 fi
 
 echo "[pxl-live] Running host doctor check..."
 /usr/local/bin/pxl-worker doctor --cas-dir "$PXL_CAS_DIR" || true
 
-echo "[pxl-live] Joining ${PXL_ARENAS} as ${PXL_WORKER_NAME} (pool=${PXL_WORKER_POOL}, slots=${PXL_WORKER_SLOTS}, isolation=${ISOLATION})..."
+echo "[pxl-live] Joining ${PXL_ARENAS} as ${PXL_WORKER_NAME} (pool=${PXL_WORKER_POOL}, slots=${PXL_WORKER_SLOTS}, isolation=${ISOLATION}, cas-max-gb=${PXL_CAS_MAX_GB:-4})..."
 exec /usr/local/bin/pxl-worker join --isolation "$ISOLATION"

@@ -69,6 +69,14 @@ $nodeToken = if ($Token) { $Token } else { $env:PXL_NODE_TOKEN }
 $effectiveNodeId = if ($NodeId) { $NodeId } elseif ($env:PXL_NODE_ID) { $env:PXL_NODE_ID } else { 'lan-usb-win-1' }
 $httpPort = if ($Port -gt 0) { $Port } elseif ($env:PORT) { [int]$env:PORT } else { 3000 }
 $dbPort = if ($DbPort -gt 0) { $DbPort } elseif ($env:PGLITE_PORT) { [int]$env:PGLITE_PORT } else { 5434 }
+if ($httpPort -lt 1 -or $httpPort -gt 65535) {
+  Write-Error "Port must be an integer between 1 and 65535 (got $httpPort)."
+  exit 2
+}
+if ($dbPort -lt 1 -or $dbPort -gt 65535) {
+  Write-Error "DbPort must be an integer between 1 and 65535 (got $dbPort)."
+  exit 2
+}
 $dataRoot = if ($DataDir) { $DataDir } elseif ($env:PXL_LAN_DATA_DIR) { $env:PXL_LAN_DATA_DIR } else { Join-Path $scriptDir 'data' }
 
 $pgliteDir = Join-Path $dataRoot 'pglite'
@@ -99,7 +107,9 @@ if (-not $pgliteCli -or -not (Test-Path $pgliteCli)) {
 }
 
 Write-Host "[portable-lan] Starting embedded PGlite Postgres on 127.0.0.1:$dbPort ($pgliteDir)..." -ForegroundColor Cyan
-$pgliteProc = Start-Process -FilePath $nodeBin -ArgumentList @($pgliteCli, "--db=$pgliteDir", "--host=127.0.0.1", "--port=$dbPort", "--max-connections=10") -PassThru -NoNewWindow
+# Explicitly quote paths so Windows PowerShell 5.1 preserves spaces in user/USB paths.
+$pgliteArgString = ('"{0}" "--db={1}" --host=127.0.0.1 --port={2} --max-connections=10' -f $pgliteCli, $pgliteDir, $dbPort)
+$pgliteProc = Start-Process -FilePath $nodeBin -ArgumentList $pgliteArgString -PassThru -NoNewWindow
 
 try {
   $ready = $false

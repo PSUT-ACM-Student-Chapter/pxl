@@ -455,12 +455,12 @@ export class HierarchicalTokenBucket {
 }
 
 /** Escape a string safely for POSIX single-quoted shell arguments. */
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 /** Escape a string safely for PowerShell single-quoted strings. */
-function psQuote(value: string): string {
+export function psQuote(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 

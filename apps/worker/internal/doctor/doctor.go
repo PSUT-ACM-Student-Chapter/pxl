@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/toolchain"
 )
 
 // CheckResult is one structured diagnostic line emitted by `pxl-worker doctor`.
@@ -91,7 +93,7 @@ func Run(casDir string) Report {
 
 	// 3. Compilers & runtimes (g++, javac/java, python3/python)
 	checkTool := func(name string, required bool, args ...string) {
-		p, ok := findTool(name)
+		p, ok := toolchain.Find(name)
 		if !ok {
 			st := "warn"
 			if required {
@@ -105,7 +107,9 @@ func Run(casDir string) Report {
 			})
 			return
 		}
-		out, _ := exec.Command(p, args...).CombinedOutput()
+		cmd := exec.Command(p, args...)
+		toolchain.ApplyEnv(cmd, p)
+		out, _ := cmd.CombinedOutput()
 		rep.Checks = append(rep.Checks, CheckResult{
 			Name:   name,
 			Status: "ok",

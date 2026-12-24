@@ -46,9 +46,11 @@ load_env_file() {
 
 load_env_file "${SCRIPT_DIR}/pxl-worker.env"
 
-# Support optional USB-bundled compilers in ./toolchain/bin
+# Support optional USB-bundled compilers in ./toolchain/bin and resolve relative PXL_TOOLCHAIN_DIR against SCRIPT_DIR
 if [[ -z "${PXL_TOOLCHAIN_DIR:-}" && -d "${SCRIPT_DIR}/toolchain/bin" ]]; then
   export PXL_TOOLCHAIN_DIR="${SCRIPT_DIR}/toolchain"
+elif [[ -n "${PXL_TOOLCHAIN_DIR:-}" && "${PXL_TOOLCHAIN_DIR}" != /* && -d "${SCRIPT_DIR}/${PXL_TOOLCHAIN_DIR}" ]]; then
+  export PXL_TOOLCHAIN_DIR="$(cd "${SCRIPT_DIR}/${PXL_TOOLCHAIN_DIR}" && pwd)"
 fi
 if [[ -n "${PXL_TOOLCHAIN_DIR:-}" ]]; then
   if [[ -d "${PXL_TOOLCHAIN_DIR}/bin" ]]; then

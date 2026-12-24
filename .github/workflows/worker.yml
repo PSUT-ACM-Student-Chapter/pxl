@@ -44,10 +44,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
-      - name: Vet (Linux & Windows)
+      - name: Vet & compile-check tests (Linux & Windows)
         run: |
           go vet ./...
           GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=windows GOARCH=amd64 go test -c -o /dev/null ./internal/sandbox
+          GOOS=windows GOARCH=amd64 go test -c -o /dev/null ./internal/toolchain
       - name: Test (with race detector)
         run: go test -race -v ./...
       - name: Streaming 50 MiB Checker Benchmark
@@ -65,9 +67,12 @@ jobs:
           chmod +x infra/worker/build-usb-kit.sh infra/worker/run-usb.sh
           ./infra/worker/build-usb-kit.sh --bin-dir apps/worker/dist --out-dir apps/worker/dist
           (cd apps/worker/dist && sha256sum pxl-worker-linux-amd64 pxl-worker-linux-arm64 pxl-worker-windows-amd64.exe pxl-worker-usb-kit.zip > SHA256SUMS.txt)
-      - name: Smoke test static Linux binary & USB launcher (zero Node/Docker)
+      - name: Smoke test static Linux binary, USB launcher & infra scripts
         working-directory: .
         run: |
+          for f in infra/worker/*.sh infra/lan/*.sh infra/live-usb/*.sh infra/pc2/*.sh; do
+            bash -n "$f"
+          done
           ./apps/worker/dist/pxl-worker-linux-amd64 version
           ./apps/worker/dist/pxl-worker-linux-amd64 doctor --cas-dir /tmp/pxl-ci-cas --json
           ./apps/worker/dist/pxl-worker-linux-amd64 calibrate

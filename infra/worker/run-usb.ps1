@@ -48,10 +48,15 @@ if (Test-Path $envFile) {
   }
 }
 
-# Detect optional USB-bundled portable toolchain folder
+# Detect optional USB-bundled portable toolchain folder and resolve relative PXL_TOOLCHAIN_DIR against scriptDir
 $usbToolchain = Join-Path $scriptDir 'toolchain'
 if (-not $env:PXL_TOOLCHAIN_DIR -and (Test-Path $usbToolchain)) {
   $env:PXL_TOOLCHAIN_DIR = $usbToolchain
+} elseif ($env:PXL_TOOLCHAIN_DIR -and -not [System.IO.Path]::IsPathRooted($env:PXL_TOOLCHAIN_DIR)) {
+  $resolvedToolchain = Join-Path $scriptDir $env:PXL_TOOLCHAIN_DIR
+  if (Test-Path $resolvedToolchain) {
+    $env:PXL_TOOLCHAIN_DIR = (Resolve-Path $resolvedToolchain).Path
+  }
 }
 
 # Locate native Windows worker binary
@@ -70,12 +75,20 @@ if (-not $srcBin) {
 $localBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
 $runDir = Join-Path $localBase 'pxl-worker-usb'
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
-$srcHash = (Get-FileHash -Path $srcBin -Algorithm SHA256).Hash.Substring(0, 12).ToLowerInvariant()
+$fullHash = (Get-FileHash -Path $srcBin -Algorithm SHA256).Hash.ToLowerInvariant()
+$srcHash = $fullHash.Substring(0, 12)
 $runBin = Join-Path $runDir "pxl-worker-$srcHash.exe"
 if (-not (Test-Path $runBin)) {
-  $tmpBin = Join-Path $runDir "pxl-worker-$PID.tmp"
+  $tmpBin = Join-Path $runDir "pxl-worker-$PID-$(Get-Random).tmp"
   Copy-Item -Force -Path $srcBin -Destination $tmpBin
-  Move-Item -Force -Path $tmpBin -Destination $runBin
+  try {
+    Move-Item -Force -Path $tmpBin -Destination $runBin
+  } catch {
+    if (Test-Path $tmpBin) { Remove-Item -Force -Path $tmpBin -ErrorAction SilentlyContinue }
+    if (-not (Test-Path $runBin) -or ((Get-FileHash -Path $runBin -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fullHash)) {
+      throw
+    }
+  }
 }
 
 if ($Arenas) { $env:PXL_ARENAS = $Arenas }

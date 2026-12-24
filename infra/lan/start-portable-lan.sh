@@ -122,9 +122,16 @@ fi
 
 mkdir -p "${DATA_DIR}/pglite" "${DATA_DIR}/cas" "${DATA_DIR}/icpc-data"
 
+# Warn if PGlite + CAS are stored on a FAT32/exFAT USB stick (slower under contest bursts).
+DATA_FSTYPE="$(df -T "$DATA_DIR" 2>/dev/null | awk 'NR==2 {print $2}' || true)"
+if [[ "$DATA_FSTYPE" == "vfat" || "$DATA_FSTYPE" == "msdos" || "$DATA_FSTYPE" == "exfat" ]]; then
+  echo "[portable-lan] Tip: ${DATA_DIR} is on ${DATA_FSTYPE}; for 50+ contestants pass --data-dir /tmp/pxl-lan-data (local SSD) for faster DB/CAS writes." >&2
+fi
+
 # Persist a stable 32+ char APP_SECRET so sessions survive restarts (regenerate if file is truncated).
 SECRET_FILE="${DATA_DIR}/.app-secret"
-if [[ -z "${APP_SECRET:-}" ]]; then
+APP_SECRET="${APP_SECRET:-}"
+if (( ${#APP_SECRET} < 32 )); then
   if [[ -f "$SECRET_FILE" ]]; then
     APP_SECRET="$(tr -d '\r\n' < "$SECRET_FILE")"
   fi

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/toolchain"
 )
 
 const (
@@ -69,7 +70,7 @@ type Engine struct {
 	casStore      *cas.Store
 	mode          string // "linux_isolate" or "process_dev"
 	isolatePath   string
-	tools         toolchainBins
+	tools         toolchain.Bins
 	toolchainHash string
 	pchIncludeDir string // optional precompiled bits/stdc++.h.gch directory
 	javaCDSPath   string // optional pre-baked JVM Class Data Sharing archive
@@ -108,7 +109,7 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 		return nil, fmt.Errorf("unknown isolation mode %q", requestedMode)
 	}
 
-	tools := resolveToolchain()
+	tools := toolchain.Resolve()
 
 	pchDir := os.Getenv("PXL_CPP_PCH_DIR")
 	if pchDir == "" {
@@ -198,10 +199,12 @@ func compilerFlagsKey(lang, pchDir string) string {
 	}
 }
 
-func computeToolchainHash(tools toolchainBins) string {
+func computeToolchainHash(tools toolchain.Bins) string {
 	var sb strings.Builder
-	for _, cmd := range [][]string{{tools.gpp, "--version"}, {tools.javac, "-version"}, {tools.python, "--version"}} {
-		out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput()
+	for _, spec := range [][]string{{tools.Gpp, "--version"}, {tools.Javac, "-version"}, {tools.Python, "--version"}} {
+		cmd := exec.Command(spec[0], spec[1:]...)
+		toolchain.ApplyEnv(cmd, spec[0])
+		out, err := cmd.CombinedOutput()
 		if err == nil {
 			firstLine := strings.SplitN(string(out), "\n", 2)[0]
 			sb.WriteString(strings.TrimSpace(firstLine))
@@ -460,25 +463,25 @@ func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stag
 			args = append(args, "-I"+e.pchIncludeDir)
 		}
 		args = append(args, "-o", binPath, srcPath)
-		cmd = exec.CommandContext(compCtx, e.tools.gpp, args...)
+		cmd = exec.CommandContext(compCtx, e.tools.Gpp, args...)
 	case "java":
 		srcPath := filepath.Join(stageDir, "Main.java")
 		if err := os.WriteFile(srcPath, []byte(sourceCode), 0o444); err != nil {
 			return "", false, err
 		}
-		cmd = exec.CommandContext(compCtx, e.tools.javac, "-encoding", "UTF-8", "-d", stageDir, srcPath)
+		cmd = exec.CommandContext(compCtx, e.tools.Javac, "-encoding", "UTF-8", "-d", stageDir, srcPath)
 	case "python":
 		srcPath := filepath.Join(stageDir, "main.py")
 		if err := os.WriteFile(srcPath, []byte(sourceCode), 0o444); err != nil {
 			return "", false, err
 		}
-		cmd = exec.CommandContext(compCtx, e.tools.python, "-m", "py_compile", srcPath)
+		cmd = exec.CommandContext(compCtx, e.tools.Python, "-m", "py_compile", srcPath)
 	default:
 		return "", false, fmt.Errorf("unsupported language %q", lang)
 	}
 
 	cmd.Dir = stageDir
-	applyToolchainEnv(cmd, e.tools)
+	toolchain.ApplyEnv(cmd, e.tools.Gpp, e.tools.Javac, e.tools.Java, e.tools.Python)
 	prepareCmdForGroupKill(cmd)
 	var combined limitedBuffer
 	combined.max = MaxCompileOutputBytes
@@ -726,14 +729,14 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 	case "cpp":
 		cmd = exec.CommandContext(runCtx, spec.Artifact.EntryPath)
 	case "java":
-		cmd = exec.CommandContext(runCtx, e.tools.java, "-XX:+UseSerialGC", "-Xss64m", fmt.Sprintf("-Xmx%dm", spec.MemoryLimitMb), "-cp", spec.Artifact.Dir, "Main")
+		cmd = exec.CommandContext(runCtx, e.tools.Java, "-XX:+UseSerialGC", "-Xss64m", fmt.Sprintf("-Xmx%dm", spec.MemoryLimitMb), "-cp", spec.Artifact.Dir, "Main")
 	case "python":
-		cmd = exec.CommandContext(runCtx, e.tools.python, spec.Artifact.EntryPath)
+		cmd = exec.CommandContext(runCtx, e.tools.Python, spec.Artifact.EntryPath)
 	default:
 		return nil, fmt.Errorf("unsupported language %q", spec.Artifact.Language)
 	}
 
-	applyToolchainEnv(cmd, e.tools)
+	toolchain.ApplyEnv(cmd, e.tools.Gpp, e.tools.Javac, e.tools.Java, e.tools.Python)
 	prepareCmdForGroupKill(cmd)
 	if spec.StdinPath != "" {
 		f, err := os.Open(spec.StdinPath)
