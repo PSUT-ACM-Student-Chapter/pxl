@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
@@ -31,7 +29,7 @@ type CompiledArtifact struct {
 	Language      string
 	CompileKey    string
 	Dir           string
-	EntryPath     string // ./main for cpp, Main for java, main.py for python
+	EntryPath     string // ./main (or main.exe on Windows) for cpp, Main for java, main.py for python
 	CompileOutput string
 	CompileError  bool
 	CacheHit      bool
@@ -66,11 +64,12 @@ type compileLockEntry struct {
 	refs int
 }
 
-// Engine abstracts Linux ioi/isolate and non-root process_dev execution.
+// Engine abstracts Linux ioi/isolate and cross-platform non-root process_dev execution.
 type Engine struct {
 	casStore      *cas.Store
 	mode          string // "linux_isolate" or "process_dev"
 	isolatePath   string
+	tools         toolchainBins
 	toolchainHash string
 	pchIncludeDir string // optional precompiled bits/stdc++.h.gch directory
 	javaCDSPath   string // optional pre-baked JVM Class Data Sharing archive
@@ -96,7 +95,7 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 	switch strings.ToLower(strings.TrimSpace(requestedMode)) {
 	case "isolate", "linux_isolate":
 		if isolatePath == "" {
-			return nil, errors.New("isolate binary not found in PATH (install ioi/isolate or use --isolation=process for IDE/dev)")
+			return nil, errors.New("isolate binary not found in PATH (install ioi/isolate on Linux/WSL2, boot the PXL Live Linux USB, or use --isolation=process)")
 		}
 		mode = "linux_isolate"
 	case "auto", "":
@@ -108,6 +107,8 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 	default:
 		return nil, fmt.Errorf("unknown isolation mode %q", requestedMode)
 	}
+
+	tools := resolveToolchain()
 
 	pchDir := os.Getenv("PXL_CPP_PCH_DIR")
 	if pchDir == "" {
@@ -127,7 +128,8 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 		casStore:      store,
 		mode:          mode,
 		isolatePath:   isolatePath,
-		toolchainHash: computeToolchainHash(),
+		tools:         tools,
+		toolchainHash: computeToolchainHash(tools),
 		pchIncludeDir: pchDir,
 		javaCDSPath:   cdsPath,
 		freeBox:       make(chan int, boxCount),
@@ -196,9 +198,9 @@ func compilerFlagsKey(lang, pchDir string) string {
 	}
 }
 
-func computeToolchainHash() string {
+func computeToolchainHash(tools toolchainBins) string {
 	var sb strings.Builder
-	for _, cmd := range [][]string{{"g++", "--version"}, {"javac", "-version"}, {"python3", "--version"}} {
+	for _, cmd := range [][]string{{tools.gpp, "--version"}, {tools.javac, "-version"}, {tools.python, "--version"}} {
 		out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput()
 		if err == nil {
 			firstLine := strings.SplitN(string(out), "\n", 2)[0]
@@ -238,7 +240,7 @@ func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*Com
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(stageDir)
+	defer removeAllWritable(stageDir)
 
 	var compileOut string
 	var isCE bool
@@ -262,7 +264,7 @@ func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*Com
 
 	// Clean any corrupt markerless leftover directory under our exclusive key lock so rename never
 	// fails permanently with ENOTEMPTY.
-	_ = os.RemoveAll(cacheDir)
+	_ = removeAllWritable(cacheDir)
 	if renameErr := os.Rename(stageDir, cacheDir); renameErr != nil {
 		if cached := readCachedArtifact(lang, compileKey, cacheDir); cached != nil {
 			e.compileHits.Add(1)
@@ -449,7 +451,7 @@ func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stag
 	switch lang {
 	case "cpp":
 		srcPath := filepath.Join(stageDir, "main.cpp")
-		binPath := filepath.Join(stageDir, "main")
+		binPath := filepath.Join(stageDir, cppBinaryName())
 		if err := os.WriteFile(srcPath, []byte(sourceCode), 0o444); err != nil {
 			return "", false, err
 		}
@@ -458,25 +460,25 @@ func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stag
 			args = append(args, "-I"+e.pchIncludeDir)
 		}
 		args = append(args, "-o", binPath, srcPath)
-		cmd = exec.CommandContext(compCtx, "g++", args...)
+		cmd = exec.CommandContext(compCtx, e.tools.gpp, args...)
 	case "java":
 		srcPath := filepath.Join(stageDir, "Main.java")
 		if err := os.WriteFile(srcPath, []byte(sourceCode), 0o444); err != nil {
 			return "", false, err
 		}
-		cmd = exec.CommandContext(compCtx, "javac", "-encoding", "UTF-8", "-d", stageDir, srcPath)
+		cmd = exec.CommandContext(compCtx, e.tools.javac, "-encoding", "UTF-8", "-d", stageDir, srcPath)
 	case "python":
 		srcPath := filepath.Join(stageDir, "main.py")
 		if err := os.WriteFile(srcPath, []byte(sourceCode), 0o444); err != nil {
 			return "", false, err
 		}
-		cmd = exec.CommandContext(compCtx, "python3", "-m", "py_compile", srcPath)
+		cmd = exec.CommandContext(compCtx, e.tools.python, "-m", "py_compile", srcPath)
 	default:
 		return "", false, fmt.Errorf("unsupported language %q", lang)
 	}
 
 	cmd.Dir = stageDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	prepareCmdForGroupKill(cmd)
 	var combined limitedBuffer
 	combined.max = MaxCompileOutputBytes
 	cmd.Stdout = &combined
@@ -498,7 +500,7 @@ func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stag
 		return "", false, runErr
 	}
 	if lang == "cpp" {
-		_ = os.Chmod(filepath.Join(stageDir, "main"), 0o555)
+		_ = os.Chmod(filepath.Join(stageDir, cppBinaryName()), 0o555)
 	}
 	return output, false, nil
 }
@@ -723,14 +725,14 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 	case "cpp":
 		cmd = exec.CommandContext(runCtx, spec.Artifact.EntryPath)
 	case "java":
-		cmd = exec.CommandContext(runCtx, "java", "-XX:+UseSerialGC", "-Xss64m", fmt.Sprintf("-Xmx%dm", spec.MemoryLimitMb), "-cp", spec.Artifact.Dir, "Main")
+		cmd = exec.CommandContext(runCtx, e.tools.java, "-XX:+UseSerialGC", "-Xss64m", fmt.Sprintf("-Xmx%dm", spec.MemoryLimitMb), "-cp", spec.Artifact.Dir, "Main")
 	case "python":
-		cmd = exec.CommandContext(runCtx, "python3", spec.Artifact.EntryPath)
+		cmd = exec.CommandContext(runCtx, e.tools.python, spec.Artifact.EntryPath)
 	default:
 		return nil, fmt.Errorf("unsupported language %q", spec.Artifact.Language)
 	}
 
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	prepareCmdForGroupKill(cmd)
 	if spec.StdinPath != "" {
 		f, err := os.Open(spec.StdinPath)
 		if err != nil {
@@ -812,27 +814,6 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 	return res, nil
 }
 
-// runWithProcessGroupKill starts cmd in its own process group and kills the entire group (-pid)
-// on context cancellation/timeout so forked child processes never leak in process_dev mode.
-func runWithProcessGroupKill(ctx context.Context, cmd *exec.Cmd) error {
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return <-done
-	}
-}
-
 func normalizeLanguage(lang string) string {
 	switch strings.ToLower(strings.TrimSpace(lang)) {
 	case "cpp", "c++", "g++", "cxx":
@@ -860,7 +841,7 @@ func sourceFileName(lang string) string {
 func entryPathFor(lang, dir string) string {
 	switch lang {
 	case "cpp":
-		return filepath.Join(dir, "main")
+		return filepath.Join(dir, cppBinaryName())
 	case "java":
 		return "Main"
 	default:
@@ -871,7 +852,7 @@ func entryPathFor(lang, dir string) string {
 func stageArtifactIntoBox(art *CompiledArtifact, boxDir string) error {
 	switch art.Language {
 	case "cpp":
-		return hardlinkOrCopy(filepath.Join(art.Dir, "main"), filepath.Join(boxDir, "main"), 0o555)
+		return hardlinkOrCopy(filepath.Join(art.Dir, cppBinaryName()), filepath.Join(boxDir, cppBinaryName()), 0o555)
 	case "python":
 		return hardlinkOrCopy(filepath.Join(art.Dir, "main.py"), filepath.Join(boxDir, "main.py"), 0o444)
 	case "java":
@@ -898,31 +879,6 @@ func hardlinkOrCopy(src, dst string, mode os.FileMode) error {
 		return nil
 	}
 	return copyRegularNoFollow(src, dst, mode)
-}
-
-func copyRegularNoFollow(src, dst string, mode os.FileMode) error {
-	fd, err := syscall.Open(src, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return err
-	}
-	in := os.NewFile(uintptr(fd), src)
-	defer in.Close()
-	info, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("refusing to copy non-regular file %s", src)
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	if _, err := io.Copy(out, in); err != nil {
-		return err
-	}
-	return os.Chmod(dst, mode)
 }
 
 type isolateMeta struct {
