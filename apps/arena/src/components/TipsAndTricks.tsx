@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { Badge, Button, ButtonLink, Card, Inset, type BadgeTone } from "@pxl/ui";
+import { Badge, Button, ButtonLink, Card, Inset, buttonClasses, type BadgeTone } from "@pxl/ui";
 import { pickTipIndex, tipsForSurface, type ArenaTip, type TipBadge } from "@/lib/tips";
 import { useTourContext } from "./PxlTour";
 
@@ -69,16 +69,13 @@ function TipLink({ tip }: { tip: ArenaTip }) {
   const label = tip.hrefLabel ?? (tip.external ? "Open ↗" : "Open");
   if (tip.href.startsWith("/auth/")) {
     return (
-      <a
-        href={tip.href}
-        className="inline-flex min-h-7 items-center rounded-[2px] border border-control bg-surface px-2 py-0.5 font-mono text-xs font-semibold text-ink hover:bg-subtle"
-      >
+      <a href={tip.href} className={buttonClasses({ variant: "secondary", size: "sm" })}>
         {label}
       </a>
     );
   }
   return (
-    <ButtonLink href={tip.href} external={tip.external} variant="secondary" size="sm" className="min-h-7 px-2 py-0.5">
+    <ButtonLink href={tip.href} external={tip.external} variant="secondary" size="sm">
       {label}
     </ButtonLink>
   );
@@ -117,7 +114,6 @@ export function HomeTipsBanner({ seed = 0 }: { seed?: number }) {
           <Button
             size="sm"
             variant="secondary"
-            className="min-h-7 px-2 py-0.5"
             onClick={() => {
               setDisabled(false);
               setJustHidden(false);
@@ -128,7 +124,7 @@ export function HomeTipsBanner({ seed = 0 }: { seed?: number }) {
           <Button
             size="icon"
             variant="ghost"
-            className="min-h-7 min-w-7 p-1 text-xs"
+            className="text-xs"
             onClick={() => setJustHidden(false)}
             aria-label="Close notice"
           >
@@ -164,7 +160,7 @@ export function HomeTipsBanner({ seed = 0 }: { seed?: number }) {
           <Button
             size="icon"
             variant="ghost"
-            className="min-h-7 min-w-7 p-1 text-xs"
+            className="text-xs"
             onClick={() => setOffset((n) => (n + 1) % tips.length)}
             aria-label="Next tip"
             title="Next tip"
@@ -175,7 +171,7 @@ export function HomeTipsBanner({ seed = 0 }: { seed?: number }) {
         <Button
           size="icon"
           variant="ghost"
-          className="min-h-7 min-w-7 p-1 text-xs"
+          className="text-xs"
           onClick={() => {
             setDisabled(true);
             setJustHidden(true);

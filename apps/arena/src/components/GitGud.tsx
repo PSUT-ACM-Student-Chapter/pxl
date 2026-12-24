@@ -91,9 +91,8 @@ export function GitGud({
   }, [skew]);
   const doubleWeek = isDoubleWeek(new Date(now));
 
-  const run = (action: () => Promise<ActionResult>, _isSolve = false) =>
+  const run = (action: () => Promise<ActionResult>) =>
     start(async () => {
-      void _isSolve;
       const res = await action();
       setResult(res);
       setShowTags(false);
@@ -308,7 +307,7 @@ export function GitGud({
       </div>
 
       <div className="flex flex-wrap gap-3">
-        <button type="button" disabled={pending} aria-busy={pending} className="btn" onClick={() => run(solvedIt, true)}>
+        <button type="button" disabled={pending} aria-busy={pending} className="btn" onClick={() => run(solvedIt)}>
           {pending ? "CHECKING…" : "✔ I SOLVED IT"}
         </button>
         <button

@@ -1,9 +1,9 @@
 import type { TourContext } from "./tours";
 
 /** Surfaces where PXL Tips & Tricks can appear. */
-export type TipSurface = "home" | "post-problem" | "post-form" | "settings" | "notifications";
+export type TipSurface = "home";
 
-export type TipBadge = "PRO TIP" | "SETUP" | "STUDENT" | "COACH" | "TRAINER" | "MANAGER" | "ADMIN";
+export type TipBadge = "PRO TIP" | "SETUP" | "STUDENT" | "COACH" | "ADMIN";
 
 export type ArenaTip = {
   id: string;
@@ -41,7 +41,7 @@ export const ARENA_TIPS: ArenaTip[] = [
     badge: "SETUP",
     title: "Connect Discord",
     text: "Link Discord for instant duel invites, coaching reminders, and round alerts.",
-    surfaces: ["home", "settings"],
+    surfaces: ["home"],
     href: "/me#discord",
     hrefLabel: "Connect",
     when: (ctx) => ctx.member && !ctx.hasDiscord,

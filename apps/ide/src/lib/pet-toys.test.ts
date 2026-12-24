@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   clampThrowVelocity,
+  createSnowflakes,
   matchSecretCodeBuffer,
+  pickTargetSnowflake,
   stepBallPhysics,
   stepPendulum,
   stepPetChase,
+  stepSnowflakesInPlace,
 } from "./pet-toys";
 
 describe("IDE interactive pet toy physics & secret codes", () => {
@@ -59,5 +62,48 @@ describe("IDE interactive pet toy physics & secret codes", () => {
       { targetX: 50, spriteWidth: 54, viewportWidth: 1000, dt: 0.016, nowMs: 1250 },
     );
     assert.equal(allowedFlip.dir, -1);
+
+    const staring = stepPetChase(chase, {
+      targetX: 500,
+      spriteWidth: 54,
+      viewportWidth: 1000,
+      dt: 0.016,
+      nowMs: 1500,
+      laserStill: true,
+    });
+    assert.equal(staring.staring, true);
+    assert.equal(staring.chasing, false);
+  });
+
+  it("advances falling snowflakes in-place, wraps/clamps, recycles landed flakes, and picks the lowest reachable target", () => {
+    const flakes = createSnowflakes(6, 1000, 600, () => 0.4);
+    assert.equal(flakes.length, 6);
+
+    const startY = flakes[0].y;
+    stepSnowflakesInPlace(flakes, 0.04, { width: 1000, height: 600, floorOffset: 34 }, 1.0, () => 0.5);
+    assert.ok(flakes[0].y > startY);
+
+    const hugeDtFlake = [{ ...flakes[0], y: 100, vy: 100 }];
+    stepSnowflakesInPlace(hugeDtFlake, 5.0, { width: 1000, height: 600, floorOffset: 34 }, 0, () => 0.5);
+    assert.equal(hugeDtFlake[0].y, 105);
+
+    const edgeFlake = [{ ...flakes[0], x: 10, y: 100, swayAmp: 0 }];
+    stepSnowflakesInPlace(edgeFlake, 0.04, { width: 1000, height: 600, floorOffset: 34 }, 0, () => 0.5);
+    assert.equal(edgeFlake[0].x, 980);
+
+    const landed = [{ ...flakes[0], y: 590 }];
+    stepSnowflakesInPlace(landed, 0.04, { width: 1000, height: 600, floorOffset: 34 }, 1.0, () => 0.5);
+    assert.ok(landed[0].y < 0);
+
+    const target = pickTargetSnowflake(
+      [
+        { ...flakes[0], id: 1, x: 200, y: 100 },
+        { ...flakes[0], id: 2, x: 400, y: 420 },
+        { ...flakes[0], id: 3, x: 960, y: 500 },
+      ],
+      600,
+      1000,
+    );
+    assert.equal(target?.id, 2);
   });
 });

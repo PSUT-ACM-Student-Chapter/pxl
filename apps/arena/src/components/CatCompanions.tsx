@@ -48,6 +48,7 @@ import {
 } from "@/lib/panda";
 import {
   PET_BAT_BALL_EVENT,
+  PET_CATCH_SNOW_EVENT,
   PET_SNACK_EVENT,
   PET_TOY_STATE_EVENT,
   markSkipDisableConfirmToday,
@@ -291,11 +292,14 @@ interface StoredWardrobeState {
 const DEFAULT_WARDROBE_RAW = "";
 
 function subscribeWardrobe(cb: () => void) {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === CATS_WARDROBE_KEY) cb();
+  };
   window.addEventListener(CATS_WARDROBE_EVENT, cb);
-  window.addEventListener("storage", cb);
+  window.addEventListener("storage", onStorage);
   return () => {
     window.removeEventListener(CATS_WARDROBE_EVENT, cb);
-    window.removeEventListener("storage", cb);
+    window.removeEventListener("storage", onStorage);
   };
 }
 
@@ -316,7 +320,7 @@ function useCatWardrobe(): StoredWardrobeState {
       const unlocked = Array.isArray(parsed.unlockedCats) ? parsed.unlockedCats.filter(isCatId) : [];
       return {
         wardrobe: parsed.wardrobe && typeof parsed.wardrobe === "object" ? parsed.wardrobe : {},
-        unlockedCats: unlocked.length >= CAT_IDS.length ? unlocked : [...CAT_IDS],
+        unlockedCats: Array.from(new Set([...CAT_IDS, ...unlocked])),
       };
     } catch {
       return { wardrobe: {}, unlockedCats: [...CAT_IDS] };
@@ -349,6 +353,7 @@ export function CatCompanions() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [promptSeed, setPromptSeed] = useState(0);
   const [toyActive, setToyActive] = useState(false);
+  const [bubbleSeq, setBubbleSeq] = useState(0);
 
   const activeRef = useRef<ActivePet | null>(null);
   const walkerRef = useRef<HTMLButtonElement | null>(null);
@@ -372,6 +377,8 @@ export function CatCompanions() {
   const petTimerRef = useRef<number | null>(null);
   const bubbleTimerRef = useRef<number | null>(null);
   const leaveTimerRef = useRef<number | null>(null);
+  const wakeTimerRef = useRef<number | null>(null);
+  const kickLoopRef = useRef<(() => void) | null>(null);
   const toyStateRef = useRef<ToyBroadcast>({ mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false });
   const lastBatAtRef = useRef<number>(0);
   const boClickRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
@@ -402,9 +409,11 @@ export function CatCompanions() {
     if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
     if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
     if (leaveTimerRef.current) window.clearTimeout(leaveTimerRef.current);
+    if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
     petTimerRef.current = null;
     bubbleTimerRef.current = null;
     leaveTimerRef.current = null;
+    wakeTimerRef.current = null;
   }, []);
 
   const sendHome = useCallback(() => {
@@ -550,18 +559,24 @@ export function CatCompanions() {
     }
   }, [activeVisitId]);
 
-  // Stop immediately when disabled.
+  // Stop immediately when disabled or entering /contest-mode (resets ghost toy state too).
+  const inContestPath = pathname.startsWith("/contest-mode");
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || inContestPath) {
       clearTimers();
-      const t = window.setTimeout(() => setActive(null), 0);
+      toyStateRef.current = { mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false };
+      activeRef.current = null;
+      const t = window.setTimeout(() => {
+        setToyActive(false);
+        setActive(null);
+      }, 0);
       return () => window.clearTimeout(t);
     }
-  }, [clearTimers, enabled]);
+  }, [clearTimers, enabled, inContestPath]);
 
   // Activity tracking (90s idle) + calm random pass-by scheduler + summon listeners.
   useEffect(() => {
-    if (!hydrated || !enabled) return;
+    if (!hydrated || !enabled || inContestPath) return;
 
     lastActivityRef.current = Date.now();
     let idleTimer: number | null = null;
@@ -631,11 +646,11 @@ export function CatCompanions() {
       document.removeEventListener(PANDA_SUMMON_EVENT, onSummonBo);
       clearTimers();
     };
-  }, [clearTimers, enabled, hydrated, sendHome, spawnPet]);
+  }, [clearTimers, enabled, hydrated, inContestPath, sendHome, spawnPet]);
 
   // Interactive toy listener, bamboo snack Easter egg, secret "icpc"/"2018" code, and window.PetCompanion API.
   useEffect(() => {
-    if (!hydrated || !enabled) return;
+    if (!hydrated || !enabled || inContestPath) return;
 
     const onToyState = (e: Event) => {
       const detail = (e as CustomEvent<ToyBroadcast>).detail;
@@ -643,6 +658,11 @@ export function CatCompanions() {
       const wasActive = toyStateRef.current.active;
       toyStateRef.current = detail;
       if (detail.active !== wasActive) setToyActive(detail.active);
+      if (!detail.active && wasActive) {
+        motionRef.current = { ...motionRef.current, vx: 0, chasing: false, staring: false };
+        setActive((prev) => (prev && (prev.chasing || prev.staring) ? { ...prev, chasing: false, staring: false } : prev));
+        return;
+      }
       if (detail.active && !wasActive) {
         const cur = activeRef.current;
         if (!cur || cur.phase === "leaving") {
@@ -651,6 +671,7 @@ export function CatCompanions() {
           setActive((prev) => (prev ? { ...prev, showBubble: false } : null));
         }
       }
+      if (detail.active) kickLoopRef.current?.();
     };
 
     const onSnack = () => {
@@ -661,6 +682,7 @@ export function CatCompanions() {
         const lines = PET_LINES[cur.cat];
         const msg = lines[Math.floor(Math.random() * lines.length)] ?? lines[0];
         setBubbleX(motionRef.current.x);
+        setBubbleSeq((s) => s + 1);
         setActive((prev) =>
           prev ? { ...prev, phase: "resting", petted: true, petMessage: `🌿 ${msg}`, showBubble: true } : null,
         );
@@ -728,6 +750,7 @@ export function CatCompanions() {
           const tip = pickArenaCatTip(cur.cat, pathnameRef.current, lastTipRef.current);
           lastTipRef.current = tip.id;
           setBubbleX(motionRef.current.x);
+          setBubbleSeq((s) => s + 1);
           setActive((prev) => (prev ? { ...prev, tip, showBubble: true } : null));
         } else {
           const preferred = selectedPetRef.current;
@@ -752,31 +775,33 @@ export function CatCompanions() {
       window.removeEventListener("keydown", onSecretKey);
       delete window.PetCompanion;
     };
-  }, [enabled, hydrated, spawnPet]);
+  }, [enabled, hydrated, inContestPath, spawnPet]);
 
   // Smooth GPU-composited rAF movement loop (updates DOM transform directly; React state only on discrete changes).
   const activePhase = active?.phase;
   const isLoopNeeded =
-    active !== null && (activePhase === "entering" || activePhase === "leaving" || toyActive);
+    !inContestPath && active !== null && (activePhase === "entering" || activePhase === "leaving" || toyActive);
 
   useEffect(() => {
-    if (!isLoopNeeded) return;
+    if (!isLoopNeeded || prefersReducedMotion()) return;
     let raf = 0;
     let prev = performance.now();
     let strideAcc = 0;
+    let lastFrame: 0 | 1 = activeRef.current?.walkFrame ?? 0;
+    let lastDir: 1 | -1 = activeRef.current?.dir ?? 1;
+    let lastChasing = activeRef.current?.chasing ?? false;
+    let lastStaring = activeRef.current?.staring ?? false;
+    let lastPhase = activeRef.current?.phase ?? "resting";
 
     const tick = (now: number) => {
+      raf = 0;
+      if (document.hidden) return;
       const cur = activeRef.current;
       if (!cur) return;
 
       const toy = toyStateRef.current;
       const chasingToy = toy.active && toy.mode !== "none" && cur.phase !== "leaving";
-      if (!chasingToy && cur.phase !== "entering" && cur.phase !== "leaving") {
-        if (cur.chasing || cur.staring) {
-          setActive((p) => (p ? { ...p, chasing: false, staring: false } : null));
-        }
-        return;
-      }
+      if (!chasingToy && cur.phase !== "entering" && cur.phase !== "leaving") return;
 
       const dt = Math.min(0.05, (now - prev) / 1000);
       prev = now;
@@ -801,7 +826,7 @@ export function CatCompanions() {
           walkerRef.current.style.transform = `translate3d(${nextM.x.toFixed(1)}px, 0, 0)`;
         }
 
-        // Bat resting/low ball when close
+        // Bat resting/low ball or catch falling snowflake when close
         const centerX = nextM.x + SPRITE_SIZE / 2;
         if (
           toy.mode === "ball" &&
@@ -812,49 +837,76 @@ export function CatCompanions() {
         ) {
           lastBatAtRef.current = now;
           document.dispatchEvent(new CustomEvent(PET_BAT_BALL_EVENT, { detail: { dir: nextM.dir } }));
+        } else if (
+          toy.mode === "snow" &&
+          Math.abs(toy.x - centerX) < 36 &&
+          toy.y > vh - 145 &&
+          now - lastBatAtRef.current > 950
+        ) {
+          lastBatAtRef.current = now;
+          document.dispatchEvent(new CustomEvent(PET_CATCH_SNOW_EVENT, { detail: { flakeId: toy.flakeId } }));
+          setActive((p) => (p ? { ...p, petted: true } : null));
+          if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
+          petTimerRef.current = window.setTimeout(() => {
+            setActive((p) => (p ? { ...p, petted: false } : null));
+          }, 650);
         }
 
-        let nextFrame = cur.walkFrame;
+        let nextFrame: 0 | 1 = lastFrame;
         if (nextM.chasing) {
           strideAcc += dt;
           if (strideAcc >= 0.14) {
             strideAcc = 0;
-            nextFrame = cur.walkFrame === 0 ? 1 : 0;
+            nextFrame = lastFrame === 0 ? 1 : 0;
           }
         } else {
           strideAcc = 0;
         }
 
         if (
-          nextFrame !== cur.walkFrame ||
-          nextM.dir !== cur.dir ||
-          nextM.chasing !== cur.chasing ||
-          nextM.staring !== cur.staring ||
-          cur.phase !== "resting"
+          nextFrame !== lastFrame ||
+          nextM.dir !== lastDir ||
+          nextM.chasing !== lastChasing ||
+          nextM.staring !== lastStaring ||
+          lastPhase !== "resting"
         ) {
-          const updated: ActivePet = {
-            ...cur,
-            phase: "resting",
-            dir: nextM.dir,
-            walkFrame: nextFrame,
-            chasing: nextM.chasing,
-            staring: nextM.staring,
-            showBubble: false,
-          };
-          activeRef.current = updated;
-          setActive(updated);
+          lastFrame = nextFrame;
+          lastDir = nextM.dir;
+          lastChasing = nextM.chasing;
+          lastStaring = nextM.staring;
+          lastPhase = "resting";
+          setActive((p) =>
+            p
+              ? {
+                  ...p,
+                  phase: "resting",
+                  dir: nextM.dir,
+                  walkFrame: nextFrame,
+                  chasing: nextM.chasing,
+                  staring: nextM.staring,
+                  showBubble: false,
+                }
+              : null,
+          );
         }
 
-        raf = window.requestAnimationFrame(tick);
+        const shouldContinue =
+          nextM.chasing ||
+          Math.abs(nextM.vx) > 0.5 ||
+          toy.mode === "snow" ||
+          (toy.mode === "ball" && (Math.abs(toy.vx) > 0.5 || Math.abs(toy.vy) > 0.5));
+        if (shouldContinue) {
+          raf = window.requestAnimationFrame(tick);
+        }
         return;
       }
 
       // Entering or leaving stroll (smooth constant pace, zero jitter).
       strideAcc += dt;
-      let nextFrame = cur.walkFrame;
+      let nextFrame: 0 | 1 = lastFrame;
       if (strideAcc >= 0.24) {
         strideAcc = 0;
-        nextFrame = cur.walkFrame === 0 ? 1 : 0;
+        nextFrame = lastFrame === 0 ? 1 : 0;
       }
 
       const nextX = m.x + cur.dir * WALK_SPEED_PX_PER_SEC * dt;
@@ -870,21 +922,15 @@ export function CatCompanions() {
           if (walkerRef.current) {
             walkerRef.current.style.transform = `translate3d(${cur.targetX.toFixed(1)}px, 0, 0)`;
           }
-          const updated: ActivePet = {
-            ...cur,
-            phase: "resting",
-            chasing: false,
-            staring: false,
-            showBubble: cur.showBubble,
-          };
-          activeRef.current = updated;
-          setActive(updated);
+          lastPhase = "resting";
+          lastChasing = false;
+          lastStaring = false;
+          setActive((p) => (p ? { ...p, phase: "resting", chasing: false, staring: false } : null));
           return;
         }
-        if (nextFrame !== cur.walkFrame) {
-          const updated = { ...cur, walkFrame: nextFrame };
-          activeRef.current = updated;
-          setActive(updated);
+        if (nextFrame !== lastFrame) {
+          lastFrame = nextFrame;
+          setActive((p) => (p ? { ...p, walkFrame: nextFrame } : null));
         }
       } else if (cur.phase === "leaving") {
         const gone = cur.dir === 1 ? nextX > vw + 20 : nextX < -SPRITE_SIZE - 20;
@@ -893,21 +939,42 @@ export function CatCompanions() {
           setActive(null);
           return;
         }
-        if (nextFrame !== cur.walkFrame) {
-          const updated = { ...cur, walkFrame: nextFrame };
-          activeRef.current = updated;
-          setActive(updated);
+        if (nextFrame !== lastFrame) {
+          lastFrame = nextFrame;
+          setActive((p) => (p ? { ...p, walkFrame: nextFrame } : null));
         }
       }
 
       raf = window.requestAnimationFrame(tick);
     };
 
-    raf = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(raf);
+    const start = () => {
+      if (document.hidden || raf) return;
+      prev = performance.now();
+      raf = window.requestAnimationFrame(tick);
+    };
+    kickLoopRef.current = start;
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (raf) {
+          window.cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else {
+        start();
+      }
+    };
+
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      kickLoopRef.current = null;
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (raf) window.cancelAnimationFrame(raf);
+    };
   }, [activePhase, activeVisitId, isLoopNeeded]);
 
-  // Auto-hide open click bubbles after 6.5s (pauses on hover).
+  // Auto-hide open click bubbles after 6.5s (pauses on hover; resets timer on fresh click/tip).
   const isBubbleShown = Boolean(active?.showBubble);
   useEffect(() => {
     if (!isBubbleShown) return;
@@ -924,7 +991,7 @@ export function CatCompanions() {
     return () => {
       if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
     };
-  }, [isBubbleShown, activeVisitId]);
+  }, [isBubbleShown, activeVisitId, bubbleSeq]);
 
   // Auto-nap on idle visits or leave calmly after a quiet rest (only for random visits, never while playing with a toy).
   useEffect(() => {
@@ -957,6 +1024,7 @@ export function CatCompanions() {
     const cur = activeRef.current;
     if (!cur || cur.phase === "leaving") return;
     setBubbleX(motionRef.current.x);
+    setBubbleSeq((s) => s + 1);
 
     setActive((prev) => {
       if (!prev) return null;
@@ -1022,6 +1090,7 @@ export function CatCompanions() {
 
   const handleAskTip = () => {
     setBubbleX(motionRef.current.x);
+    setBubbleSeq((s) => s + 1);
     setActive((cur) => {
       if (!cur) return null;
       if (cur.isBo) {
@@ -1048,12 +1117,22 @@ export function CatCompanions() {
     setConfirmOpen(true);
   }, [setDisabled]);
 
+  const handleWakeSilent = useCallback(() => {
+    if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
+    wakeTimerRef.current = null;
+    setDisabled(false);
+  }, [setDisabled]);
+
   const handleToggleEnabled = useCallback(() => {
     if (enabled) {
       openDisableModal();
     } else {
       setDisabled(false);
-      window.setTimeout(() => summonCat(), 100);
+      if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
+      wakeTimerRef.current = window.setTimeout(() => {
+        wakeTimerRef.current = null;
+        summonCat();
+      }, 100);
     }
   }, [enabled, openDisableModal, setDisabled]);
 
@@ -1062,7 +1141,9 @@ export function CatCompanions() {
       setSelectedPet(next);
       if (!enabled) {
         setDisabled(false);
-        window.setTimeout(() => {
+        if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
+        wakeTimerRef.current = window.setTimeout(() => {
+          wakeTimerRef.current = null;
           summonCat(next === "auto" ? undefined : next);
         }, 80);
       } else {
@@ -1074,7 +1155,6 @@ export function CatCompanions() {
 
   if (!hydrated) return null;
 
-  const inContestPath = pathname.startsWith("/contest-mode");
   const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
   const bubbleWidth = 264;
   const bubbleLeft = Math.max(
@@ -1134,12 +1214,13 @@ export function CatCompanions() {
         selectedPet={selectedPet}
         onSelectPet={handleSelectPet}
         onToggleEnabled={handleToggleEnabled}
+        onWakeSilent={handleWakeSilent}
       />
 
       {enabled && !inContestPath && active && profile && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed inset-x-0 bottom-16 z-30 md:bottom-2"
+          className="pointer-events-none fixed inset-x-0 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-30 md:bottom-2"
           onPointerEnter={() => {
             hoveredRef.current = true;
           }}
@@ -1155,31 +1236,29 @@ export function CatCompanions() {
             >
               <div className="flex items-center justify-between gap-1.5">
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className="inline-flex items-center gap-1 rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-white"
-                    style={{ backgroundColor: profile.accent }}
-                  >
+                  <Badge tone="info">
                     {isBo ? "🐼" : "🐾"} {profile.name}
-                  </span>
+                  </Badge>
                   {isBo && <Badge tone="warning">Secret</Badge>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={handleAskTip}
-                    className="cursor-pointer rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink/70 hover:bg-subtle hover:text-acm"
+                    className="cursor-pointer rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink/70 hover:bg-subtle hover:text-acm focus-visible:outline-2 focus-visible:outline-amber pointer-coarse:min-h-11"
                     title="Ask for a tip"
                   >
                     💡 Tip
                   </button>
-                  <button
-                    type="button"
+                  <Button
+                    size="icon"
+                    variant="ghost"
                     onClick={() => setActive((p) => (p ? { ...p, showBubble: false, petMessage: null } : null))}
-                    className="cursor-pointer px-1 font-mono text-sm leading-none text-ink/70 hover:text-ink"
+                    className="h-6 w-6 text-sm leading-none pointer-coarse:h-11 pointer-coarse:w-11"
                     aria-label={`Close ${profile.name}'s message`}
                   >
                     ×
-                  </button>
+                  </Button>
                 </div>
               </div>
 
@@ -1223,7 +1302,7 @@ export function CatCompanions() {
                 <PandaSprite
                   pose={pandaPose}
                   size={SPRITE_SIZE}
-                  flip={active.dir === -1 && isWalking}
+                  flip={active.dir === -1 && (isWalking || active.staring)}
                   animate={false}
                   decorative
                 />
@@ -1240,7 +1319,7 @@ export function CatCompanions() {
                   pose={pose}
                   outfit={active.outfit}
                   size={SPRITE_SIZE}
-                  flip={active.dir === -1 && isWalking}
+                  flip={active.dir === -1 && (isWalking || active.staring)}
                   animate={false}
                   decorative
                 />
@@ -1268,6 +1347,13 @@ export function CatFooterButton() {
   const { hydrated, enabled, setDisabled } = useCatsPreference();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [promptSeed, setPromptSeed] = useState(0);
+  const wakeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
+    };
+  }, []);
 
   if (!hydrated) return null;
 
@@ -1285,7 +1371,11 @@ export function CatFooterButton() {
             setConfirmOpen(true);
           } else {
             setDisabled(false);
-            window.setTimeout(() => summonCat(), 100);
+            if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
+            wakeTimerRef.current = window.setTimeout(() => {
+              wakeTimerRef.current = null;
+              summonCat();
+            }, 100);
           }
         }}
         className="hover:text-paper hover:underline"
@@ -1318,10 +1408,12 @@ export function CatPreferenceToggle() {
   const [promptSeed, setPromptSeed] = useState(0);
   const [pettedCat, setPettedCat] = useState<CatId | null>(null);
   const petTimerRef = useRef<number | null>(null);
+  const wakeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
+      if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
     };
   }, []);
 
@@ -1334,7 +1426,11 @@ export function CatPreferenceToggle() {
     setSelectedPet(id);
     if (!enabled) {
       setDisabled(false);
-      window.setTimeout(() => summonCat(id), 100);
+      if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
+      wakeTimerRef.current = window.setTimeout(() => {
+        wakeTimerRef.current = null;
+        summonCat(id);
+      }, 100);
     } else {
       summonCat(id);
     }
@@ -1366,7 +1462,11 @@ export function CatPreferenceToggle() {
                 setConfirmOpen(true);
               } else {
                 setDisabled(false);
-                window.setTimeout(() => summonCat(), 100);
+                if (wakeTimerRef.current) window.clearTimeout(wakeTimerRef.current);
+                wakeTimerRef.current = window.setTimeout(() => {
+                  wakeTimerRef.current = null;
+                  summonCat();
+                }, 100);
               }
             }}
           >
@@ -1394,7 +1494,12 @@ export function CatPreferenceToggle() {
               >
                 <CatSprite cat={id} pose={isHappy ? "happy" : "sit"} outfit={PERCH_OUTFITS[id]} size={50} decorative />
                 <div className="min-w-0">
-                  <p className="font-mono text-xs font-bold" style={{ color: c.accent }}>
+                  <p className="flex items-center gap-1.5 font-mono text-xs font-bold text-title">
+                    <span
+                      className="inline-block h-2 w-2 shrink-0 rounded-[1px]"
+                      style={{ backgroundColor: c.accent }}
+                      aria-hidden="true"
+                    />
                     {c.name}
                   </p>
                   <p className="text-[11px] leading-snug text-ink/75">{c.tagline}</p>
@@ -1540,7 +1645,12 @@ export function LectureFriendCat({
       </button>
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-pixel text-[9px]" style={{ color: profile.accent }}>
+          <span className="inline-flex items-center gap-1.5 font-pixel text-[9px] text-title">
+            <span
+              className="inline-block h-2 w-2 shrink-0 rounded-[1px]"
+              style={{ backgroundColor: profile.accent }}
+              aria-hidden="true"
+            />
             {profile.name.toUpperCase()}
           </span>
           <Badge tone="neutral">🐾 Lecture Friend</Badge>

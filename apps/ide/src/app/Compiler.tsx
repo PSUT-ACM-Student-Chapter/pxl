@@ -4352,10 +4352,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       {!inContestMode && cats.hydrated && (
         <PetToyOverlay
           enabled={cats.enabled}
-          visible={!presenting && !icpcLockdown && !(globalContestOpen && !arenaUser)}
+          visible={!presenting && !icpcLockdown && !(globalContestOpen && !arenaUser) && !duckOpen}
           selectedPet={cats.selectedPet}
           onSelectPet={cats.selectPet}
           onToggleEnabled={cats.requestToggle}
+          onWakeSilent={cats.wakeSilent}
           duckOpen={duckOpen}
           onToggleDuck={() =>
             duckOpen

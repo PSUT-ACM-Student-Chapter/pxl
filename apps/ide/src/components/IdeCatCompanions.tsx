@@ -41,6 +41,7 @@ import {
 } from "@/lib/panda";
 import {
   PET_BAT_BALL_EVENT,
+  PET_CATCH_SNOW_EVENT,
   PET_SNACK_EVENT,
   PET_TOY_STATE_EVENT,
   markSkipDisableConfirmToday,
@@ -270,6 +271,7 @@ export function useIdeCatController({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [promptSeed, setPromptSeed] = useState(0);
   const [toyActive, setToyActive] = useState(false);
+  const [bubbleSeq, setBubbleSeq] = useState(0);
 
   const activeRef = useRef<ActiveIdeCat | null>(null);
   const walkerRef = useRef<HTMLButtonElement | null>(null);
@@ -292,6 +294,7 @@ export function useIdeCatController({
   const petTimerRef = useRef<number | null>(null);
   const bubbleTimerRef = useRef<number | null>(null);
   const leaveTimerRef = useRef<number | null>(null);
+  const kickLoopRef = useRef<(() => void) | null>(null);
   const toyRef = useRef<ToyBroadcast>({
     mode: "none",
     x: 0,
@@ -469,12 +472,17 @@ export function useIdeCatController({
     }
   }, [enabled, hydrated, spawnCat]);
 
-  // Clear immediately when disabled or in presentation/contest mode.
+  // Clear immediately when disabled or in presentation/contest mode (resets ghost toy state too).
   useEffect(() => {
     if (!enabled || presenting || blocked) {
       clearVisitTimers();
       hoveredRef.current = false;
-      const t = window.setTimeout(() => setActive(null), 0);
+      toyRef.current = { mode: "none", x: 0, y: 0, vx: 0, vy: 0, active: false };
+      activeRef.current = null;
+      const t = window.setTimeout(() => {
+        setToyActive(false);
+        setActive(null);
+      }, 0);
       return () => window.clearTimeout(t);
     }
   }, [blocked, clearVisitTimers, enabled, presenting]);
@@ -548,6 +556,11 @@ export function useIdeCatController({
       const wasActive = toyRef.current.active;
       toyRef.current = detail;
       if (detail.active !== wasActive) setToyActive(detail.active);
+      if (!detail.active && wasActive) {
+        motionRef.current = { ...motionRef.current, vx: 0, chasing: false, staring: false };
+        setActive((prev) => (prev && (prev.chasing || prev.staring) ? { ...prev, chasing: false, staring: false } : prev));
+        return;
+      }
       if (detail.active && !wasActive) {
         const cur = activeRef.current;
         if (!cur || cur.phase === "leaving") {
@@ -556,6 +569,7 @@ export function useIdeCatController({
           setActive((prev) => (prev ? { ...prev, showBubble: false } : null));
         }
       }
+      if (detail.active) kickLoopRef.current?.();
     };
 
     const onSnack = () => {
@@ -564,6 +578,7 @@ export function useIdeCatController({
         const lines = PET_LINES[cur.cat];
         const msg = lines[Math.floor(Math.random() * lines.length)] ?? lines[0];
         setBubbleX(motionRef.current.x);
+        setBubbleSeq((s) => s + 1);
         setActive((prev) =>
           prev ? { ...prev, phase: "resting", petted: true, petMessage: `🌿 ${msg}`, showBubble: true } : null,
         );
@@ -635,6 +650,7 @@ export function useIdeCatController({
           const tip = pickIdeCatTip(cur.cat, lastTipRef.current);
           lastTipRef.current = tip.id;
           setBubbleX(motionRef.current.x);
+          setBubbleSeq((s) => s + 1);
           setActive((prev) => (prev ? { ...prev, tip, showBubble: true } : null));
         } else {
           const preferred = selectedPetRef.current;
@@ -664,26 +680,28 @@ export function useIdeCatController({
   // Smooth GPU-composited rAF movement loop (identical to Arena's zero-jank engine).
   const activePhase = active?.phase;
   const isLoopNeeded =
-    active !== null && (activePhase === "entering" || activePhase === "leaving" || toyActive);
+    !presenting && !blocked && active !== null && (activePhase === "entering" || activePhase === "leaving" || toyActive);
 
   useEffect(() => {
-    if (!isLoopNeeded) return;
+    if (!isLoopNeeded || prefersReducedMotion()) return;
     let raf = 0;
     let prev = performance.now();
     let strideAcc = 0;
+    let lastFrame: 0 | 1 = activeRef.current?.walkFrame ?? 0;
+    let lastDir: 1 | -1 = activeRef.current?.dir ?? 1;
+    let lastChasing = activeRef.current?.chasing ?? false;
+    let lastStaring = activeRef.current?.staring ?? false;
+    let lastPhase = activeRef.current?.phase ?? "resting";
 
     const tick = (now: number) => {
+      raf = 0;
+      if (document.hidden) return;
       const cur = activeRef.current;
       if (!cur) return;
 
       const toy = toyRef.current;
       const chasingToy = toy.active && toy.mode !== "none" && cur.phase !== "leaving";
-      if (!chasingToy && cur.phase !== "entering" && cur.phase !== "leaving") {
-        if (cur.chasing || cur.staring) {
-          setActive((p) => (p ? { ...p, chasing: false, staring: false } : null));
-        }
-        return;
-      }
+      if (!chasingToy && cur.phase !== "entering" && cur.phase !== "leaving") return;
 
       const dt = Math.min(0.05, (now - prev) / 1000);
       prev = now;
@@ -718,48 +736,75 @@ export function useIdeCatController({
         ) {
           lastBatRef.current = now;
           document.dispatchEvent(new CustomEvent(PET_BAT_BALL_EVENT, { detail: { dir: nextM.dir } }));
+        } else if (
+          toy.mode === "snow" &&
+          Math.abs(toy.x - centerX) < 36 &&
+          toy.y > vh - 160 &&
+          now - lastBatRef.current > 950
+        ) {
+          lastBatRef.current = now;
+          document.dispatchEvent(new CustomEvent(PET_CATCH_SNOW_EVENT, { detail: { flakeId: toy.flakeId } }));
+          setActive((p) => (p ? { ...p, petted: true } : null));
+          if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
+          petTimerRef.current = window.setTimeout(() => {
+            setActive((p) => (p ? { ...p, petted: false } : null));
+          }, 650);
         }
 
-        let nextFrame = cur.walkFrame;
+        let nextFrame: 0 | 1 = lastFrame;
         if (nextM.chasing) {
           strideAcc += dt;
           if (strideAcc >= 0.14) {
             strideAcc = 0;
-            nextFrame = cur.walkFrame === 0 ? 1 : 0;
+            nextFrame = lastFrame === 0 ? 1 : 0;
           }
         } else {
           strideAcc = 0;
         }
 
         if (
-          nextFrame !== cur.walkFrame ||
-          nextM.dir !== cur.dir ||
-          nextM.chasing !== cur.chasing ||
-          nextM.staring !== cur.staring ||
-          cur.phase !== "resting"
+          nextFrame !== lastFrame ||
+          nextM.dir !== lastDir ||
+          nextM.chasing !== lastChasing ||
+          nextM.staring !== lastStaring ||
+          lastPhase !== "resting"
         ) {
-          const updated: ActiveIdeCat = {
-            ...cur,
-            phase: "resting",
-            dir: nextM.dir,
-            walkFrame: nextFrame,
-            chasing: nextM.chasing,
-            staring: nextM.staring,
-            showBubble: false,
-          };
-          activeRef.current = updated;
-          setActive(updated);
+          lastFrame = nextFrame;
+          lastDir = nextM.dir;
+          lastChasing = nextM.chasing;
+          lastStaring = nextM.staring;
+          lastPhase = "resting";
+          setActive((p) =>
+            p
+              ? {
+                  ...p,
+                  phase: "resting",
+                  dir: nextM.dir,
+                  walkFrame: nextFrame,
+                  chasing: nextM.chasing,
+                  staring: nextM.staring,
+                  showBubble: false,
+                }
+              : null,
+          );
         }
 
-        raf = window.requestAnimationFrame(tick);
+        const shouldContinue =
+          nextM.chasing ||
+          Math.abs(nextM.vx) > 0.5 ||
+          toy.mode === "snow" ||
+          (toy.mode === "ball" && (Math.abs(toy.vx) > 0.5 || Math.abs(toy.vy) > 0.5));
+        if (shouldContinue) {
+          raf = window.requestAnimationFrame(tick);
+        }
         return;
       }
 
       strideAcc += dt;
-      let nextFrame = cur.walkFrame;
+      let nextFrame: 0 | 1 = lastFrame;
       if (strideAcc >= 0.24) {
         strideAcc = 0;
-        nextFrame = cur.walkFrame === 0 ? 1 : 0;
+        nextFrame = lastFrame === 0 ? 1 : 0;
       }
 
       const nextX = m.x + cur.dir * WALK_SPEED * dt;
@@ -775,20 +820,15 @@ export function useIdeCatController({
           if (walkerRef.current) {
             walkerRef.current.style.transform = `translate3d(${cur.targetX.toFixed(1)}px, 0, 0)`;
           }
-          const updated: ActiveIdeCat = {
-            ...cur,
-            phase: "resting",
-            chasing: false,
-            staring: false,
-          };
-          activeRef.current = updated;
-          setActive(updated);
+          lastPhase = "resting";
+          lastChasing = false;
+          lastStaring = false;
+          setActive((p) => (p ? { ...p, phase: "resting", chasing: false, staring: false } : null));
           return;
         }
-        if (nextFrame !== cur.walkFrame) {
-          const updated = { ...cur, walkFrame: nextFrame };
-          activeRef.current = updated;
-          setActive(updated);
+        if (nextFrame !== lastFrame) {
+          lastFrame = nextFrame;
+          setActive((p) => (p ? { ...p, walkFrame: nextFrame } : null));
         }
       } else if (cur.phase === "leaving") {
         const gone = cur.dir === 1 ? nextX > vw + 20 : nextX < -SPRITE_SIZE - 20;
@@ -797,21 +837,42 @@ export function useIdeCatController({
           setActive(null);
           return;
         }
-        if (nextFrame !== cur.walkFrame) {
-          const updated = { ...cur, walkFrame: nextFrame };
-          activeRef.current = updated;
-          setActive(updated);
+        if (nextFrame !== lastFrame) {
+          lastFrame = nextFrame;
+          setActive((p) => (p ? { ...p, walkFrame: nextFrame } : null));
         }
       }
 
       raf = window.requestAnimationFrame(tick);
     };
 
-    raf = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(raf);
+    const start = () => {
+      if (document.hidden || raf) return;
+      prev = performance.now();
+      raf = window.requestAnimationFrame(tick);
+    };
+    kickLoopRef.current = start;
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (raf) {
+          window.cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else {
+        start();
+      }
+    };
+
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      kickLoopRef.current = null;
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (raf) window.cancelAnimationFrame(raf);
+    };
   }, [activePhase, activeVisitId, isLoopNeeded]);
 
-  // Auto-hide open click bubble after 6.5s.
+  // Auto-hide open click bubble after 6.5s (resets on fresh click/tip).
   const isBubbleShown = Boolean(active?.showBubble);
   useEffect(() => {
     if (!isBubbleShown) return;
@@ -828,7 +889,7 @@ export function useIdeCatController({
     return () => {
       if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
     };
-  }, [isBubbleShown, activeVisitId]);
+  }, [isBubbleShown, activeVisitId, bubbleSeq]);
 
   // Auto-nap on idle visits or leave calmly after resting.
   useEffect(() => {
@@ -861,6 +922,7 @@ export function useIdeCatController({
     const cur = activeRef.current;
     if (!cur || cur.phase === "leaving") return;
     setBubbleX(motionRef.current.x);
+    setBubbleSeq((s) => s + 1);
 
     setActive((prev) => {
       if (!prev) return null;
@@ -925,6 +987,7 @@ export function useIdeCatController({
 
   const askTip = useCallback(() => {
     setBubbleX(motionRef.current.x);
+    setBubbleSeq((s) => s + 1);
     setActive((cur) => {
       if (!cur) return null;
       if (cur.isBo) {
@@ -959,6 +1022,11 @@ export function useIdeCatController({
     [enabled, setDisabled, setSelectedPet, spawnCat],
   );
 
+  const wakeSilent = useCallback(() => {
+    pendingSummonRef.current = null;
+    setDisabled(false);
+  }, [setDisabled]);
+
   const requestToggle = useCallback(() => {
     if (enabled) {
       if (shouldSkipDisableConfirm()) {
@@ -991,6 +1059,7 @@ export function useIdeCatController({
     enabled,
     selectedPet,
     selectPet,
+    wakeSilent,
     active,
     walkerRef,
     bubbleX,
@@ -1081,31 +1150,29 @@ export function IdeCatWalker({
         >
           <div className="flex items-center justify-between gap-1.5">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span
-                className="inline-flex items-center gap-1 rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-white"
-                style={{ backgroundColor: profile.accent }}
-              >
+              <Badge tone="info">
                 {isBo ? "🐼" : "🐾"} {profile.name}
-              </span>
+              </Badge>
               {isBo && <Badge tone="warning">Secret</Badge>}
             </div>
             <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 onClick={onAskTip}
-                className="cursor-pointer rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink/70 hover:bg-subtle hover:text-acm"
+                className="cursor-pointer rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink/70 hover:bg-subtle hover:text-acm focus-visible:outline-2 focus-visible:outline-amber pointer-coarse:min-h-11"
                 title="Ask for a tip"
               >
                 💡 Tip
               </button>
-              <button
-                type="button"
+              <Button
+                size="icon"
+                variant="ghost"
                 onClick={onCloseBubble}
-                className="cursor-pointer px-1 font-mono text-sm leading-none text-ink/70 hover:text-ink"
+                className="h-6 w-6 text-sm leading-none pointer-coarse:h-11 pointer-coarse:w-11"
                 aria-label={`Close ${profile.name}'s message`}
               >
                 ×
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -1133,7 +1200,7 @@ export function IdeCatWalker({
             <PandaSprite
               pose={pandaPose}
               size={SPRITE_SIZE}
-              flip={active.dir === -1 && isWalking}
+              flip={active.dir === -1 && (isWalking || active.staring)}
               animate={false}
               decorative
             />
@@ -1150,7 +1217,7 @@ export function IdeCatWalker({
               pose={pose}
               outfit={active.outfit}
               size={SPRITE_SIZE}
-              flip={active.dir === -1 && isWalking}
+              flip={active.dir === -1 && (isWalking || active.staring)}
               animate={false}
               decorative
             />
@@ -1236,7 +1303,12 @@ export function IdeWaitingCats({
               <span className={running ? "pet-walk-bob" : ""}>
                 <CatSprite cat={id} pose={pose} outfit={outfits[id]} size={56} decorative />
               </span>
-              <span className="font-mono text-[10px] font-semibold" style={{ color: c.accent }}>
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-title">
+                <span
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-[1px]"
+                  style={{ backgroundColor: c.accent }}
+                  aria-hidden="true"
+                />
                 {c.name}
               </span>
             </button>

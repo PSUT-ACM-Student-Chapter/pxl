@@ -33,7 +33,7 @@ export function ThemedPetImg({
         height={height}
         alt={decorative ? "" : alt}
         aria-hidden={decorative || undefined}
-        loading="eager"
+        loading="lazy"
         decoding="sync"
         draggable={false}
         className={`pet-img pet-img-light select-none ${className}`}
@@ -46,7 +46,7 @@ export function ThemedPetImg({
         height={height}
         alt={decorative ? "" : alt}
         aria-hidden={decorative || undefined}
-        loading="eager"
+        loading="lazy"
         decoding="sync"
         draggable={false}
         className={`pet-img pet-img-dark select-none ${className}`}

@@ -1,11 +1,11 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Badge } from "./Badge";
 import { Button, ButtonLink } from "./Button";
 import { usePopover } from "./usePopover";
 
-export type PettingZooToyMode = "none" | "ball" | "laser" | "wand";
+export type PettingZooToyMode = "none" | "ball" | "laser" | "wand" | "snow";
 
 export interface PettingZooPet {
   id: string;
@@ -40,10 +40,10 @@ export interface PettingZooProps {
   onToggleBall: () => void;
   onToggleLaser: () => void;
   onToggleWand: () => void;
+  onToggleSnow: () => void;
   onClearToy: () => void;
   onFeedTreat: () => void;
   treatIcon: ReactNode;
-  treatPulsing?: boolean;
   /** Compact face/icon shown inside the collapsed corner pill. */
   activePetIcon: ReactNode;
   /** Short label shown inside the collapsed corner pill (e.g. "Luna", "Mix", "Pets off"). */
@@ -74,19 +74,20 @@ export function PettingZoo({
   onToggleBall,
   onToggleLaser,
   onToggleWand,
+  onToggleSnow,
   onClearToy,
   onFeedTreat,
   treatIcon,
-  treatPulsing = false,
   activePetIcon,
   activePetLabel,
   onToggleEnabled,
   extraAction,
   shopHref,
   shopLabel = "Cat Shop",
-  positionClassName = "right-3 bottom-16 md:bottom-3",
+  positionClassName = "right-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-3",
 }: PettingZooProps) {
-  const { open, box, panel, id, toggle, close } = usePopover({ arrows: false });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const { open, box, panel, id, toggle, close } = usePopover({ arrows: false, triggerRef });
 
   const activeToyBadge =
     activeToy === "ball"
@@ -97,9 +98,9 @@ export function PettingZoo({
         ? "🔴 Laser"
         : activeToy === "wand"
           ? "🪶 Wand"
-          : null;
-
-  const gridColsClass = pets.length + 1 <= 4 ? "grid-cols-2" : "grid-cols-3";
+          : activeToy === "snow"
+            ? "❄️ Snow"
+            : null;
 
   return (
     <div ref={box} className={`fixed z-30 flex flex-col items-end ${positionClassName}`}>
@@ -109,10 +110,10 @@ export function PettingZoo({
           id={id}
           role="dialog"
           aria-label="Petting Zoo"
-          className="mb-2 flex w-[304px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[2px] border-2 border-line bg-panel text-ink shadow-[var(--shadow-pixel)]"
+          className="mb-2 flex max-h-[calc(100dvh-6rem)] w-[304px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[2px] border-2 border-line bg-panel text-ink shadow-[var(--shadow-pixel)]"
         >
           {/* Header */}
-          <header className="flex items-center justify-between gap-2 border-b-2 border-line-soft bg-panel px-3 py-2">
+          <header className="flex shrink-0 items-center justify-between gap-2 border-b-2 border-line-soft bg-panel px-3 py-2">
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate font-pixel text-[9px] tracking-[0.06em] text-title">
                 🐾 PETTING ZOO
@@ -121,18 +122,19 @@ export function PettingZoo({
                 {enabled ? "Awake" : "Napping"}
               </Badge>
             </div>
-            <button
-              type="button"
+            <Button
+              size="icon"
+              variant="ghost"
               onClick={close}
               aria-label="Close Petting Zoo"
-              className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[2px] border border-line/30 bg-surface font-mono text-xs font-bold text-ink/75 transition-colors hover:border-line hover:text-ink focus-visible:outline-2 focus-visible:outline-amber"
+              className="text-xs"
             >
               ✕
-            </button>
+            </Button>
           </header>
 
-          {/* Body */}
-          <div className="space-y-3 bg-surface p-3">
+          {/* Scrollable Body */}
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-surface p-3">
             {/* Pet selector */}
             <section aria-label="Pick your pet" className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -144,7 +146,7 @@ export function PettingZoo({
                 </span>
               </div>
 
-              <div className={`grid gap-1.5 ${gridColsClass}`}>
+              <div className="grid grid-cols-2 gap-1.5">
                 {pets.map((pet) => {
                   const selected = enabled && selectedPetId === pet.id;
                   return (
@@ -154,7 +156,7 @@ export function PettingZoo({
                       onClick={() => onSelectPet(pet.id)}
                       aria-pressed={selected}
                       title={`${pet.name} — ${pet.tagline}`}
-                      className={`group flex cursor-pointer items-center gap-2 rounded-[2px] border-[1.5px] px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-amber ${
+                      className={`group flex min-h-10 cursor-pointer items-center gap-2 rounded-[2px] border-[1.5px] px-2 py-1.5 text-left transition-colors pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-amber ${
                         selected
                           ? "border-acm bg-sky/55 text-title shadow-[var(--shadow-pixel-sm)]"
                           : "border-line-soft bg-panel text-ink hover:border-line/60 hover:bg-subtle"
@@ -162,8 +164,13 @@ export function PettingZoo({
                     >
                       <span className="shrink-0">{pet.icon}</span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate font-mono text-[11px] font-bold leading-tight">
-                          {pet.name}
+                        <span className="flex items-center gap-1 truncate font-mono text-[11px] font-bold leading-tight text-title">
+                          <span
+                            aria-hidden
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: pet.accent }}
+                          />
+                          <span className="truncate">{pet.name}</span>
                         </span>
                         <span className="block truncate font-mono text-[9px] text-ink/60">
                           {pet.rare ? "★ Rare" : selected ? "Active" : "Select"}
@@ -178,7 +185,7 @@ export function PettingZoo({
                   onClick={() => onSelectPet("auto")}
                   aria-pressed={enabled && selectedPetId === "auto"}
                   title="Let any unlocked pet visit one at a time"
-                  className={`flex cursor-pointer items-center gap-2 rounded-[2px] border-[1.5px] px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-amber ${
+                  className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-[2px] border-[1.5px] px-2 py-1.5 text-left transition-colors pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-amber ${
                     enabled && selectedPetId === "auto"
                       ? "border-acm bg-sky/55 text-title shadow-[var(--shadow-pixel-sm)]"
                       : "border-line-soft bg-panel text-ink hover:border-line/60 hover:bg-subtle"
@@ -191,7 +198,7 @@ export function PettingZoo({
                     🎲
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-[11px] font-bold leading-tight">
+                    <span className="block truncate font-mono text-[11px] font-bold leading-tight text-title">
                       Mix
                     </span>
                     <span className="block truncate font-mono text-[9px] text-ink/60">
@@ -212,7 +219,7 @@ export function PettingZoo({
                   <button
                     type="button"
                     onClick={onClearToy}
-                    className="cursor-pointer font-mono text-[10px] font-semibold text-acm hover:underline"
+                    className="cursor-pointer rounded-[2px] px-1 py-0.5 font-mono text-[10px] font-semibold text-acm pointer-coarse:min-h-11 hover:underline focus-visible:outline-2 focus-visible:outline-amber"
                   >
                     Put away (Esc)
                   </button>
@@ -267,6 +274,23 @@ export function PettingZoo({
 
                 <Button
                   size="sm"
+                  variant={activeToy === "snow" ? "selected" : "secondary"}
+                  fullWidth
+                  onClick={() => {
+                    onToggleSnow();
+                    if (activeToy !== "snow") close();
+                  }}
+                  aria-pressed={activeToy === "snow"}
+                  title={activeToy === "snow" ? "Stop snow flurry" : "Let your pet chase falling snow"}
+                >
+                  <span aria-hidden>❄️</span>
+                  <span>Snow</span>
+                </Button>
+              </div>
+
+              <div className={extraAction ? "grid grid-cols-2 gap-1.5" : ""}>
+                <Button
+                  size="sm"
                   variant="secondary"
                   fullWidth
                   onClick={() => {
@@ -275,33 +299,33 @@ export function PettingZoo({
                   }}
                   title="Give a treat"
                 >
-                  <span className={treatPulsing ? "cat-toy-bounce inline-flex" : "inline-flex"} aria-hidden>
+                  <span className="inline-flex" aria-hidden>
                     {treatIcon}
                   </span>
-                  <span>Treat</span>
+                  <span>{extraAction ? "Treat" : "Give Treat"}</span>
                 </Button>
-              </div>
 
-              {extraAction && (
-                <Button
-                  size="sm"
-                  variant={extraAction.active ? "selected" : "secondary"}
-                  fullWidth
-                  onClick={() => {
-                    extraAction.onClick();
-                    close();
-                  }}
-                  title={extraAction.title}
-                >
-                  <span aria-hidden>{extraAction.icon}</span>
-                  <span>{extraAction.label}</span>
-                </Button>
-              )}
+                {extraAction && (
+                  <Button
+                    size="sm"
+                    variant={extraAction.active ? "selected" : "secondary"}
+                    fullWidth
+                    onClick={() => {
+                      extraAction.onClick();
+                      close();
+                    }}
+                    title={extraAction.title}
+                  >
+                    <span aria-hidden>{extraAction.icon}</span>
+                    <span>{extraAction.label}</span>
+                  </Button>
+                )}
+              </div>
             </section>
           </div>
 
           {/* Footer */}
-          <footer className="flex items-center justify-between gap-2 border-t border-line-soft bg-panel px-3 py-2">
+          <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-line-soft bg-panel px-3 py-2">
             {shopHref ? (
               <ButtonLink href={shopHref} variant="ghost" size="sm" onClick={close}>
                 🛍 {shopLabel}
@@ -331,7 +355,7 @@ export function PettingZoo({
             variant="selected"
             onClick={onClearToy}
             title="Put active toy away (Esc)"
-            className="min-h-7 px-2 py-1 text-[11px]"
+            className="px-2 py-1 text-[11px]"
           >
             <span>{activeToyBadge}</span>
             <span className="text-[10px] opacity-75">✕</span>
@@ -339,6 +363,7 @@ export function PettingZoo({
         )}
 
         <Button
+          ref={triggerRef}
           size="sm"
           variant={open ? "selected" : "secondary"}
           onClick={toggle}
@@ -346,7 +371,7 @@ export function PettingZoo({
           aria-controls={open ? id : undefined}
           aria-label={enabled ? `Petting Zoo — ${activePetLabel}` : "Petting Zoo (pets napping)"}
           title="Open Petting Zoo — pick your pet & toys"
-          className={`min-h-8 gap-1.5 bg-panel/95 px-2.5 py-1 text-[11px] ${
+          className={`gap-1.5 bg-panel/95 px-2.5 py-1 text-[11px] ${
             !enabled ? "opacity-80 hover:opacity-100" : ""
           }`}
         >

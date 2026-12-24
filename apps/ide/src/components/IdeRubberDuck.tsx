@@ -390,7 +390,7 @@ function IdeRubberDuckBody({
 const SPOT_CLASSES: Record<RunReactionSpot, string> = {
   "bottom-left": "bottom-10 left-3",
   "bottom-center": "bottom-10 left-1/2 -translate-x-1/2",
-  "bottom-right": "bottom-10 right-3",
+  "bottom-right": "bottom-20 right-3",
   "top-right": "top-16 right-4",
 };
 
