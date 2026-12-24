@@ -49,8 +49,8 @@ import {
   type ArenaEndpoints,
   type WorkspaceStorageKeys,
 } from "@/lib/arena-target";
-import { ARENA_TOKEN_KEY, parseArenaAuthHash, randomId } from "@/lib/contest-mode";
-import { downloadName, firstDiff, LANGUAGES, LIMITS, type CompareOptions, type Language, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
+import { ARENA_TOKEN_KEY, parseArenaAuthHash, randomId, type ContestPollResult } from "@/lib/contest-mode";
+import { downloadName, firstDiff, LANGUAGES, LIMITS, type CompareOptions, type Language, type PublicRunRequest, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import {
   DEFAULT_IDE_POLICY_STATE,
@@ -196,11 +196,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           cache: "no-store",
         });
         if (!cancelled && res.ok) {
-          const data = (await res.json()) as {
-            ok?: boolean;
-            authenticated?: boolean;
-            idePolicy?: { features?: Record<string, Record<string, unknown>>; caps?: string[] };
-          };
+          const data = (await res.json()) as ContestPollResult;
           if (data?.ok && data.idePolicy) {
             const next = mergeUserIdePolicy(idePolicyRef.current, data.idePolicy, {
               authenticated: Boolean(data.authenticated),
@@ -565,7 +561,11 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           "content-type": "application/json",
           ...(arenaTokenRef.current ? { authorization: `Bearer ${arenaTokenRef.current}` } : {}),
         },
-        body: JSON.stringify({ language: file.language, code: liveCode, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
+        body: JSON.stringify({
+          language: file.language,
+          code: liveCode,
+          inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }],
+        } satisfies PublicRunRequest),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
       if (data.ok) lastRunRef.current = { key: cacheKey, data };

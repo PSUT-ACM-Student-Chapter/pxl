@@ -1,3 +1,4 @@
+import { IDE_SNAPSHOT_REASONS, type ContestEventsBatchResponse } from "@pxl/ide-protocol/contest";
 import { z } from "zod";
 import { hmac } from "@/lib/crypto";
 import { verifyTeamSessionToken } from "@/lib/icpc";
@@ -32,7 +33,7 @@ const snapshotSchema = z.object({
   fileName: z.string().min(1).max(80),
   language: z.string().min(1).max(20),
   code: z.string().max(32_768),
-  reason: z.enum(["periodic", "run", "paste", "final"]).optional(),
+  reason: z.enum(IDE_SNAPSHOT_REASONS).optional(),
   at: z.string().max(40).optional(),
 });
 
@@ -50,7 +51,7 @@ export function OPTIONS(request: Request) {
 export async function POST(request: Request) {
   const origin = request.headers.get("origin");
   const headers = ideCorsHeaders(origin, "POST, OPTIONS");
-  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers });
+  const reply = (data: ContestEventsBatchResponse, status = 200) => Response.json(data, { status, headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
   const token = extractBearerToken(request);

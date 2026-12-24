@@ -1,9 +1,43 @@
 // Client-side ICPC Contest Cockpit helpers for PXL IDE:
 // URL hash handoff (#icpc=<slug>&icpc-token=<token>), countdown formatting,
 // problem verdict mapping, and resilient typed Arena ICPC API calls.
+// Shared wire contracts live in `@pxl/ide-protocol/icpc`.
 
-import type { IdeContestRestrictions } from "./contest-mode";
+import type {
+  IcpcAnnouncementItem,
+  IcpcAnnouncementSeverity,
+  IcpcBalloonStatus,
+  IcpcClarificationItem,
+  IcpcClarificationsResponse,
+  IcpcContestState,
+  IcpcProblemInfo,
+  IcpcProblemVerdict,
+  IcpcSample,
+  IcpcScoreboardData,
+  IcpcScoreboardProblem,
+  IcpcScoreboardProblemCell,
+  IcpcScoreboardRow,
+  IcpcSubmissionInfo,
+} from "@pxl/ide-protocol/icpc";
 import type { IcpcProblemStatement } from "./icpc-statement";
+import type { Language } from "./ide";
+
+export type {
+  IcpcAnnouncementItem,
+  IcpcAnnouncementSeverity,
+  IcpcBalloonStatus,
+  IcpcClarificationItem,
+  IcpcClarificationsResponse,
+  IcpcContestState,
+  IcpcProblemInfo,
+  IcpcProblemVerdict,
+  IcpcSample,
+  IcpcScoreboardData,
+  IcpcScoreboardProblem,
+  IcpcScoreboardProblemCell,
+  IcpcScoreboardRow,
+  IcpcSubmissionInfo,
+};
 
 export const ICPC_SESSION_KEY = "pxl-ide:icpc-session";
 
@@ -11,90 +45,6 @@ export type IcpcSessionCreds = {
   slug: string;
   token: string;
   initialProblemLetter?: string;
-};
-
-export type IcpcSample = {
-  name: string;
-  input: string;
-  output: string;
-};
-
-export type IcpcProblemInfo = {
-  id: string;
-  letter: string;
-  title: string;
-  balloonColor: string;
-  balloonLabel: string;
-  timeLimitMs: number;
-  memoryLimitMb: number;
-  statementVersion: number;
-  hasStatementPdf: boolean;
-  hasStatementText?: boolean;
-  samples: IcpcSample[];
-  solvedCount?: number | null;
-  attemptedCount?: number | null;
-};
-
-export type IcpcSubmissionInfo = {
-  id: string;
-  problemId: string;
-  problemLetter: string;
-  language: string;
-  verdict: string;
-  maxRunTimeMs: number | null;
-  contestTime: string;
-  time: string;
-};
-
-export type IcpcAnnouncementItem = {
-  id: string;
-  severity: "info" | "warning" | "urgent";
-  text: string;
-  createdAt: string;
-};
-
-export type IcpcContestState = {
-  ok: true;
-  degraded?: boolean;
-  solveStatsDegraded?: boolean;
-  serverNowMs: number;
-  contest: {
-    id: string;
-    slug: string;
-    shortCode: string;
-    title: string;
-    status: string;
-    isFrozen: boolean;
-    contestLockdown?: boolean;
-    idePolicy: "strict_ide" | "open_ide";
-    ideRestrictions?: Partial<IdeContestRestrictions>;
-    judgingMode?: "auto" | "auto_manual";
-    allowScoreboard?: boolean;
-    allowClarifications?: boolean;
-    upsolving?: {
-      active: boolean;
-      enabled: boolean;
-      codeforcesUrl: string | null;
-      note: string | null;
-    };
-    blockPostAcSubmissions?: boolean;
-    showSubmissionDetails?: boolean;
-    submissionCooldownSec?: number;
-    announcements?: IcpcAnnouncementItem[];
-    startsAt: string;
-    endsAt: string;
-  };
-  actor: {
-    teamId: string | null;
-    teamName: string | null;
-    lab: string | null;
-    seat: string | null;
-    isStaff: boolean;
-    canViewSubmissionDetails?: boolean;
-  };
-  problems: IcpcProblemInfo[];
-  problemVerdicts?: Record<string, "AC" | "PENDING" | "ATTEMPTED">;
-  submissions: IcpcSubmissionInfo[];
 };
 
 export type IcpcStateFetchResult =
@@ -118,42 +68,6 @@ export type IcpcScoreboardFetchResult =
   | { ok: true; notModified: true; etag: string | null; serverNowMs: number | null }
   | { ok: true; notModified: false; etag: string | null; serverNowMs: number | null; data: IcpcScoreboardData }
   | { ok: false };
-
-export type IcpcClarificationItem = {
-  id: string;
-  fromJudge: boolean;
-  isBroadcast: boolean;
-  problemLetter: string | null;
-  text: string;
-  time: string;
-  contestTime: string;
-  replyToId: string | null;
-};
-
-export type IcpcScoreboardData = {
-  ok: true;
-  degraded?: boolean;
-  isFrozen: boolean;
-  contestTime?: string;
-  problems: Array<{ id: string; letter: string; balloonColor: string }>;
-  rows: Array<{
-    rank: number;
-    teamId: string;
-    teamName: string;
-    affiliation: string | null;
-    isMe: boolean;
-    solved: number;
-    penalty: number;
-    problems: Array<{
-      letter: string;
-      solved: boolean;
-      attempts: number;
-      pending: number;
-      time: number | null;
-      firstToSolve: boolean;
-    }>;
-  }>;
-};
 
 /** Parse `#icpc=<slug>&icpc-token=<token>[&icpc-problem=<letter>]` from location.hash if present. */
 export function parseIcpcHash(hash: string): IcpcSessionCreds | null {
@@ -204,8 +118,8 @@ export function saveIcpcSession(creds: IcpcSessionCreds | null): void {
 /** Map problemId -> aggregate status ("AC" | "PENDING" | "ATTEMPTED"). */
 export function problemVerdictMap(
   submissions: readonly Pick<IcpcSubmissionInfo, "problemId" | "verdict">[],
-): Map<string, "AC" | "PENDING" | "ATTEMPTED"> {
-  const map = new Map<string, "AC" | "PENDING" | "ATTEMPTED">();
+): Map<string, IcpcProblemVerdict> {
+  const map = new Map<string, IcpcProblemVerdict>();
   for (const s of submissions) {
     const prev = map.get(s.problemId);
     if (prev === "AC") continue;
@@ -539,7 +453,7 @@ export async function submitIcpcSolution(
   creds: IcpcSessionCreds,
   payload: {
     problemId: string;
-    language: "cpp" | "java" | "python";
+    language: Language;
     code: string;
     filename?: string;
     allowDuplicate?: boolean;
@@ -603,11 +517,7 @@ export async function fetchIcpcClarifications(
       };
     }
     if (!res.ok) return { ok: false };
-    const data = (await res.json()) as {
-      ok: boolean;
-      degraded?: boolean;
-      clarifications?: IcpcClarificationItem[];
-    };
+    const data = (await res.json()) as Partial<IcpcClarificationsResponse>;
     return data.ok
       ? {
           ok: true,

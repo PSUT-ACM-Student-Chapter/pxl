@@ -1,3 +1,4 @@
+import type { IcpcScoreboardData } from "@pxl/ide-protocol/icpc";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, getIcpcRolePolicy, hasAnyIcpcPermission } from "@/lib/icpc";
 import { computeEffectiveFreezeMinutes } from "@/lib/icpc-blind-hour";
@@ -117,17 +118,18 @@ export async function GET(
 
   if (!isStaff && !effective.statementsOpen) {
     const hashPayload = {
-      ok: true,
+      ok: true as const,
       ...stableMeta,
       isFrozen: effective.isEffectivelyFrozen,
       hasUnofficialTeams: false,
       problems: [],
       rows: [],
     };
+    const fullPayload = { ...hashPayload, serverNowMs: effective.nowMs } satisfies IcpcScoreboardData;
     return applyProtectionCache(
       jsonWithEtag(
         request,
-        { ...hashPayload, serverNowMs: effective.nowMs },
+        fullPayload,
         { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
       ),
     );
@@ -144,7 +146,7 @@ export async function GET(
       ttlMs: protectionMode ? 15_000 : undefined,
     });
     const hashPayload = {
-      ok: true,
+      ok: true as const,
       degraded: false,
       ...stableMeta,
       isFrozen: effective.isEffectivelyFrozen,
@@ -152,22 +154,23 @@ export async function GET(
       problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: board.rows,
     };
+    const fullPayload = { ...hashPayload, serverNowMs: effective.nowMs } satisfies IcpcScoreboardData;
     return applyProtectionCache(
       jsonWithEtag(
         request,
-        { ...hashPayload, serverNowMs: effective.nowMs },
+        fullPayload,
         { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
       ),
     );
   } catch {
     return reply({
-      ok: true,
+      ok: true as const,
       degraded: true,
       ...meta,
       isFrozen: effective.isEffectivelyFrozen,
       hasUnofficialTeams: false,
       problems: [],
       rows: [],
-    });
+    } satisfies IcpcScoreboardData);
   }
 }

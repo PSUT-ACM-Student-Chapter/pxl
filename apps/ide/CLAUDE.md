@@ -26,7 +26,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 ## It depends on PXL Arena
 - Code runs on the Arena's `POST /api/ide/public-run`, which routes to the native `pxl-worker` fleet by default (falling back to Piston if 0 workers are online or `IDE_NATIVE_WORKER_POOL=0` is set; usage & fleet status show in Arena's `/admin → IDE`).
   Changes to what's sent or returned change `apps/arena` too: do both in one PR.
-- `src/lib/ide.ts` is a copy of the Arena's `src/lib/ide.ts` (only the header comment differs): change both together.
+- Shared wire contracts, languages, limits, comparison helpers, and restriction types live in `packages/pxl-ide-protocol` (`@pxl/ide-protocol`), imported by both `apps/arena` and `apps/ide` (`src/lib/ide.ts` re-exports from `@pxl/ide-protocol/ide`). Keep wire changes additive (optional fields) across rolling deploys.
 - Contest Cockpit submissions (`src/lib/icpc-cockpit.ts`) send an idempotent `clientDedupKey` so offline retries never double-submit.
 - Every public run shares the club's anti-abuse caps (400 runs/hour per network, plus Contest Protection Mode load shedding during live ICPC contests), enforced in `apps/arena`'s `public-run` route.
 

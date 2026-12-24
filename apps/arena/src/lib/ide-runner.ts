@@ -2,7 +2,7 @@ import "server-only";
 import { count, gte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, publicRuns } from "@/db";
-import { type Language, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
+import { type Language, LANGUAGE_IDS, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
 import { getPistonConcurrencyGate, RunnerQueueError } from "./ide-runner-queue";
 import { getGlobalTtlCache } from "./icpc-runtime-cache";
 
@@ -411,7 +411,7 @@ async function runLocally(language: Language, code: string, inputs: { input: str
 /** What a run endpoint takes: { language, code, inputs: [{ input, expected? }] }, at most `maxInputs` inputs. */
 export const runBody = (maxInputs: number) =>
   z.object({
-    language: z.enum(["cpp", "java", "python"]),
+    language: z.enum(LANGUAGE_IDS),
     code: z.string().min(1).max(LIMITS.codeChars),
     inputs: z
       .array(z.object({ input: z.string().max(LIMITS.inputChars), expected: z.string().max(LIMITS.inputChars).optional() }))

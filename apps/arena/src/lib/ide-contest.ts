@@ -1,5 +1,6 @@
 import "server-only";
 import { randomInt } from "node:crypto";
+import type { IdeContestScope } from "@pxl/ide-protocol/contest";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import {
   db,
@@ -184,7 +185,7 @@ export function extractBearerToken(request: Request): string | null {
 // Cached active sessions (avoids DB writes/reads on every Arena page load).
 // ---------------------------------------------------------------------------
 
-export type IdeContestScope = "global" | "users" | "track" | "minidiv" | "duel" | "tournament" | "icpc";
+export type { IdeContestScope };
 
 type CachedSession = {
   id: string;
