@@ -42,8 +42,9 @@ no Codeforces link. Part of the PSUT ACM apps:
   - That endpoint only accepts calls from allowed origins (CORS, `PUBLIC_IDE_ORIGINS` in Arena) and caps each network
     at 400 runs/hour. Each run is recorded anonymously (an HMAC of network + day; no IP stored) and tracked in Arena's
     `/admin` → **IDE**.
-- **Shared files:** Languages, starter code, and limits (`src/lib/ide.ts`), diagnostics, `Editor.tsx`, `OutputDiff.tsx`,
-  and `IdeTimer.tsx` are copied from `apps/arena`: keep both copies in step.
+- **Shared protocol & files:** Languages, starter code, limits, comparison helpers, and Arena ↔ IDE wire types live
+  in `packages/pxl-ide-protocol` (`@pxl/ide-protocol`, re-exported by `src/lib/ide.ts`); UI components (`Editor.tsx`,
+  `OutputDiff.tsx`, `IdeTimer.tsx`) remain app-local.
 - **Strict CSP (`next.config.ts`):** Only allows `connect-src` to `'self'`, the Arena run origin, and `cdn.jsdelivr.net`
   (for Pyodide), with `frame-ancestors 'none'`.
 

@@ -12,28 +12,30 @@ import {
   type TrashedRoomItem,
 } from "./workspace";
 
+import {
+  CLOUD_PUT_BUDGET_BYTES,
+  MAX_CLOUD_FILES,
+  type CloudWorkspaceData,
+  type IdeWorkspaceGetResponse,
+  type IdeWorkspacePatchPayload,
+  type IdeWorkspacePayload,
+  type IdeWorkspaceWriteResponse,
+  type WorkspaceSnapshot,
+} from "@pxl/ide-protocol/workspace";
+
+export { CLOUD_PUT_BUDGET_BYTES, MAX_CLOUD_FILES };
+export type {
+  CloudWorkspaceData,
+  IdeWorkspaceGetResponse,
+  IdeWorkspacePatchPayload,
+  IdeWorkspacePayload,
+  IdeWorkspaceWriteResponse,
+  WorkspaceSnapshot,
+};
+
 const TEXT_ENCODER = new TextEncoder();
 
 export type CloudSyncStatus = "idle" | "loading" | "saving" | "synced" | "offline";
-
-export const CLOUD_PUT_BUDGET_BYTES = 1_400_000;
-export const MAX_CLOUD_FILES = 50;
-
-export type WorkspaceSnapshot = {
-  files: IdeFile[];
-  folders: string[];
-  templates: IdeTemplate[];
-  trash: TrashItem[];
-};
-
-export type CloudWorkspaceData = {
-  files: IdeFile[];
-  folders: string[];
-  templates: IdeTemplate[];
-  trash?: TrashItem[];
-  version: number;
-  updatedAt?: string;
-};
 
 export function workspaceEndpointUrl(arenaOrigin: string): string {
   return `${arenaOrigin.replace(/\/+$/, "")}/api/ide/workspace`;
@@ -489,7 +491,8 @@ export async function syncTrashedRoomToCloud(
       headers: { authorization: `Bearer ${token}` },
     });
     if (!getRes.ok) return false;
-    const data = (await getRes.json()) as { ok?: boolean; workspace?: CloudWorkspaceData | null };
+    const data = (await getRes.json()) as IdeWorkspaceGetResponse;
+    if (!data.ok || data.unchanged) return false;
     let cloud = data.workspace ?? null;
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -505,7 +508,7 @@ export async function syncTrashedRoomToCloud(
         templates: baseTemplates,
         trash: nextTrash,
         ...(cloud?.version !== undefined ? { expectedVersion: cloud.version } : {}),
-      });
+      } satisfies IdeWorkspacePayload);
       const putRes = await fetch(url, {
         method: "PUT",
         ...(encoded.byteLength <= 60_000 ? { keepalive: true } : {}),
@@ -518,8 +521,8 @@ export async function syncTrashedRoomToCloud(
       });
       if (putRes.ok) return true;
       if (putRes.status === 409 && attempt === 0) {
-        const conflict = (await putRes.json().catch(() => null)) as { workspace?: CloudWorkspaceData | null } | null;
-        if (conflict?.workspace) {
+        const conflict = (await putRes.json().catch(() => null)) as IdeWorkspaceWriteResponse | null;
+        if (conflict && !conflict.ok && conflict.conflict && conflict.workspace) {
           cloud = conflict.workspace;
           continue;
         }

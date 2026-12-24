@@ -5,7 +5,7 @@ import { db, icpcContests, icpcTeamMembers, icpcTeams, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
 import { isIcpcContestPriorityActive, verifyTeamSessionToken } from "@/lib/icpc";
 import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
-import { LIMITS } from "@/lib/ide";
+import { LIMITS, type RunResult } from "@/lib/ide";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 import { getIdeContestFairnessGuard } from "@/lib/ide-contest-fairness";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
@@ -113,7 +113,7 @@ export async function POST(request: Request) {
     "Access-Control-Allow-Origin" in baseCors
       ? { ...baseCors, "Access-Control-Expose-Headers": "Retry-After" }
       : baseCors;
-  const reply = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+  const reply = (data: RunResult, status = 200, extraHeaders?: Record<string, string>) =>
     Response.json(data, {
       status,
       headers: extraHeaders ? { ...headers, ...extraHeaders } : headers,

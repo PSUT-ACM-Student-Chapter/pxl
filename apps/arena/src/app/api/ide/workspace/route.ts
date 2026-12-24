@@ -1,4 +1,9 @@
 import { gunzipSync } from "node:zlib";
+import type {
+  CloudWorkspaceData,
+  IdeWorkspaceGetResponse,
+  IdeWorkspaceWriteResponse,
+} from "@pxl/ide-protocol/workspace";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { codeFiles, db, ideWorkspaces, users } from "@/db";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
@@ -22,7 +27,7 @@ import { getKv, setKv } from "@/lib/kv";
 const ALLOWED_METHODS = "GET, PUT, PATCH, OPTIONS";
 const checkRateLimit = createWorkspaceRateLimiter();
 
-function serializeRow(row: typeof ideWorkspaces.$inferSelect) {
+function serializeRow(row: typeof ideWorkspaces.$inferSelect): CloudWorkspaceData {
   return {
     files: row.files,
     folders: row.folders,
@@ -116,7 +121,7 @@ export function OPTIONS(request: Request) {
 export async function GET(request: Request) {
   const origin = request.headers.get("origin");
   const headers = { ...ideCorsHeaders(origin, ALLOWED_METHODS), "Cache-Control": "no-store" };
-  const reply = (data: unknown, status = 200, extra?: Record<string, string>) =>
+  const reply = (data: IdeWorkspaceGetResponse, status = 200, extra?: Record<string, string>) =>
     Response.json(data, { status, headers: extra ? { ...headers, ...extra } : headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
@@ -263,7 +268,7 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   const origin = request.headers.get("origin");
   const headers = { ...ideCorsHeaders(origin, ALLOWED_METHODS), "Cache-Control": "no-store" };
-  const reply = (data: unknown, status = 200, extra?: Record<string, string>) =>
+  const reply = (data: IdeWorkspaceWriteResponse, status = 200, extra?: Record<string, string>) =>
     Response.json(data, { status, headers: extra ? { ...headers, ...extra } : headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
@@ -357,7 +362,7 @@ export async function PUT(request: Request) {
 export async function PATCH(request: Request) {
   const origin = request.headers.get("origin");
   const headers = { ...ideCorsHeaders(origin, ALLOWED_METHODS), "Cache-Control": "no-store" };
-  const reply = (data: unknown, status = 200, extra?: Record<string, string>) =>
+  const reply = (data: IdeWorkspaceWriteResponse, status = 200, extra?: Record<string, string>) =>
     Response.json(data, { status, headers: extra ? { ...headers, ...extra } : headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 

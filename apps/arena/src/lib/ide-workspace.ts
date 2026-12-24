@@ -1,59 +1,42 @@
 // Pure validation & sanitization for cross-device PXL IDE cloud workspaces.
 // Used by /api/ide/workspace (GET / PUT) in PXL Arena.
+// Shared wire limits & types live in `@pxl/ide-protocol/workspace`.
 
-export const IDE_WORKSPACE_LIMITS = {
-  maxFiles: 50,
-  maxFolders: 30,
-  maxTemplates: 20,
-  maxTrash: 30,
-  maxRevisionsPerFile: 15,
-  maxCodeChars: 64_000,
-  maxIoChars: 16_000,
-  maxNameChars: 64,
-  maxTotalBytes: 1_536_000,
-  trashTtlMs: 30 * 86_400_000,
-  maxGetsPerMinute: 20,
-  maxPutsPerMinute: 15,
-} as const;
+import { isLanguage, type Language, type TimerState } from "@pxl/ide-protocol/ide";
+import {
+  IDE_WORKSPACE_LIMITS,
+  isIdeRevisionReason,
+  LEGACY_ARCHIVE_FOLDER,
+  normalizeFolderPath,
+  type IdeFile,
+  type IdeFileRevision,
+  type IdeLineDelta,
+  type IdeRevisionReason,
+  type IdeTemplate,
+  type IdeWorkspacePatchPayload,
+  type IdeWorkspacePayload,
+  type TrashedFileItem,
+  type TrashedFolderItem,
+  type TrashedRoomItem,
+  type TrashedTemplateItem,
+  type TrashItem,
+} from "@pxl/ide-protocol/workspace";
 
-export const LEGACY_ARCHIVE_FOLDER = "Arena Archive";
+export { IDE_WORKSPACE_LIMITS, LEGACY_ARCHIVE_FOLDER, normalizeFolderPath };
+export type { IdeWorkspacePatchPayload, IdeWorkspacePayload };
 
-export type IdeCloudLanguage = "cpp" | "java" | "python";
-
-export type IdeCloudRevisionReason = "auto" | "run" | "template" | "reset" | "restore" | "conflict";
-
-export type IdeCloudLineDelta = {
-  s: number;
-  d: number;
-  i: string[];
-};
-
-export type IdeCloudFileRevision = {
-  id: string;
-  at: number;
-  code: string;
-  language: IdeCloudLanguage;
-  reason?: IdeCloudRevisionReason;
-  delta?: IdeCloudLineDelta;
-};
-
-export type IdeCloudTimer = {
-  ms: number;
-  since: number | null;
-};
-
-export type IdeCloudFile = {
-  id: string;
-  name: string;
-  language: IdeCloudLanguage;
-  code: string;
-  input: string;
-  expected: string;
-  folder?: string;
-  updatedAt?: number;
-  history?: IdeCloudFileRevision[];
-  timer?: IdeCloudTimer;
-};
+export type IdeCloudLanguage = Language;
+export type IdeCloudRevisionReason = IdeRevisionReason;
+export type IdeCloudLineDelta = IdeLineDelta;
+export type IdeCloudFileRevision = IdeFileRevision;
+export type IdeCloudTimer = TimerState;
+export type IdeCloudFile = IdeFile;
+export type IdeCloudTemplate = IdeTemplate;
+export type IdeCloudTrashFile = TrashedFileItem;
+export type IdeCloudTrashFolder = TrashedFolderItem;
+export type IdeCloudTrashTemplate = TrashedTemplateItem;
+export type IdeCloudTrashRoom = TrashedRoomItem;
+export type IdeCloudTrashItem = TrashItem;
 
 export type LegacyCodeFileRow = {
   id: string;
@@ -65,65 +48,8 @@ export type LegacyCodeFileRow = {
   updatedAt: Date;
 };
 
-export type IdeCloudTemplate = {
-  id: string;
-  name: string;
-  language: IdeCloudLanguage;
-  code: string;
-  isDefault?: boolean;
-};
-
-export type IdeCloudTrashFile = IdeCloudFile & {
-  kind: "file";
-  deletedAt: number;
-};
-
-export type IdeCloudTrashFolder = {
-  kind: "folder";
-  id: string;
-  path: string;
-  subfolders?: string[];
-  files: IdeCloudFile[];
-  deletedAt: number;
-};
-
-export type IdeCloudTrashTemplate = IdeCloudTemplate & {
-  kind: "template";
-  deletedAt: number;
-};
-
-export type IdeCloudTrashRoom = {
-  kind: "room";
-  id: string;
-  title: string;
-  files: IdeCloudFile[];
-  deletedAt: number;
-};
-
-export type IdeCloudTrashItem =
-  | IdeCloudTrashFile
-  | IdeCloudTrashFolder
-  | IdeCloudTrashTemplate
-  | IdeCloudTrashRoom;
-
-export type IdeWorkspacePayload = {
-  files: IdeCloudFile[];
-  folders: string[];
-  templates: IdeCloudTemplate[];
-  trash?: IdeCloudTrashItem[];
-  expectedVersion?: number;
-};
-
-const VALID_LANGS = new Set<string>(["cpp", "java", "python"]);
-const VALID_REASONS = new Set<string>(["auto", "run", "template", "reset", "restore", "conflict"]);
-
-function isLang(v: unknown): v is IdeCloudLanguage {
-  return typeof v === "string" && VALID_LANGS.has(v);
-}
-
-function isReason(v: unknown): v is IdeCloudRevisionReason {
-  return typeof v === "string" && VALID_REASONS.has(v);
-}
+const isLang = isLanguage;
+const isReason = isIdeRevisionReason;
 
 function sanitizeTimestamp(raw: unknown): number | undefined {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return undefined;
@@ -227,16 +153,6 @@ function sanitizeHistory(raw: unknown, fallbackLang: IdeCloudLanguage): IdeCloud
     });
   }
   return out.length ? out : undefined;
-}
-
-export function normalizeFolderPath(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const parts = raw
-    .split(/[\\/]+/)
-    .map((p) => p.trim().replace(/^\.+$/, "").slice(0, 32))
-    .filter(Boolean)
-    .slice(0, 4);
-  return parts.length ? parts.join("/") : undefined;
 }
 
 function sanitizeFile(item: unknown, seenIds?: Set<string>): IdeCloudFile | null {
@@ -580,11 +496,6 @@ export function createWorkspaceRateLimiter(maxEntries = 2_000) {
     return { allowed: true };
   };
 }
-
-export type IdeWorkspacePatchPayload = {
-  upsertFiles: IdeCloudFile[];
-  expectedVersion: number;
-};
 
 /** Validate and sanitize an untrusted PATCH /api/ide/workspace request body (per-file incremental upsert). */
 export function parseWorkspacePatchPayload(

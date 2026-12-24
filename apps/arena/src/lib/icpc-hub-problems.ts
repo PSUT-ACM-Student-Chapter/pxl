@@ -2,11 +2,13 @@
 // freeze-safe solve count aggregation, layout/sort persistence parsers,
 // status filtering, deterministic sorting, and per-problem clarification counts.
 
+import type { IcpcBalloonStatus, IcpcProblemVerdict } from "@pxl/ide-protocol/icpc";
+
 export type ProblemLayoutMode = "vertical" | "cards" | "split";
 export type ProblemSortMode = "letter" | "solves_desc" | "solves_asc" | "unsolved_first";
 export type ProblemFilterMode = "all" | "unsolved" | "attempted" | "solved";
-export type ProblemPersonalVerdict = "AC" | "PENDING" | "ATTEMPTED";
-export type ProblemBalloonStatus = "unclaimed" | "claimed" | "delivered";
+export type ProblemPersonalVerdict = IcpcProblemVerdict;
+export type ProblemBalloonStatus = IcpcBalloonStatus;
 
 export type ProblemSolveStats = {
   solvedCount: number;

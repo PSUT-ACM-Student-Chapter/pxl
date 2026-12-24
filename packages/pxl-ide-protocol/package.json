@@ -1,0 +1,15 @@
+{
+  "name": "@pxl/ide-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared zero-dependency wire contracts, languages, limits, comparison helpers, and protocol types between PXL Arena and PXL IDE.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./ide": "./src/ide.ts",
+    "./contest": "./src/contest.ts",
+    "./workspace": "./src/workspace.ts",
+    "./icpc": "./src/icpc.ts"
+  }
+}

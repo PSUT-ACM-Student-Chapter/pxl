@@ -44,12 +44,16 @@ import {
   buildEncodedJsonBody,
   computeWorkspacePatch,
   indexSyncedWorkspace,
+  MAX_CLOUD_FILES,
   mergeWorkspaces,
   pruneWorkspaceToBudget,
   workspaceEndpointUrl,
   workspaceFingerprint,
   type CloudSyncStatus,
-  type CloudWorkspaceData,
+  type IdeWorkspaceGetResponse,
+  type IdeWorkspacePatchPayload,
+  type IdeWorkspacePayload,
+  type IdeWorkspaceWriteResponse,
   type SyncedWorkspaceIndex,
 } from "@/lib/cloud-sync";
 import {
@@ -65,6 +69,8 @@ import {
   type ActiveContestSession,
   type ArenaUser,
   type ContestEventPayload,
+  type ContestEventsBatchRequest,
+  type ContestEventsBatchResponse,
   type ContestPollResult,
   type ContestSnapshotPayload,
   type IdeContestRestrictions,
@@ -80,6 +86,7 @@ import {
   TEMPLATES,
   type CompareOptions,
   type Language,
+  type PublicRunRequest,
   type RunOutput,
   type RunResult,
 } from "@/lib/ide";
@@ -132,7 +139,7 @@ const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor)
 const MAX_UPLOAD_BYTES = 512_000;
 
 const DEFAULT_RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
-const MAX_FILES = 50;
+const MAX_FILES = MAX_CLOUD_FILES;
 const PANEL = "pxl-ide:panel";
 const IO_DOCK = "pxl-ide:io-dock";
 const CONTEST_IO_DOCK = "pxl-ide:contest-io-dock";
@@ -492,8 +499,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         };
 
         const markSynced = async (res: Response, syncedFp: string, syncedIdx: SyncedWorkspaceIndex) => {
-          const data = (await res.json().catch(() => null)) as { version?: number } | null;
-          if (typeof data?.version === "number") cloudVersionRef.current = data.version;
+          const data = (await res.json().catch(() => null)) as IdeWorkspaceWriteResponse | null;
+          if (data?.ok && typeof data.version === "number") cloudVersionRef.current = data.version;
           lastSyncedFpRef.current = syncedFp;
           lastSyncedIndexRef.current = syncedIdx;
           const now = Date.now();
@@ -512,20 +519,21 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               ? computeWorkspacePatch(lastSyncedIndexRef.current, bounded, nextIndex)
               : null;
           const method: "PATCH" | "PUT" = patchFiles ? "PATCH" : "PUT";
-          const requestPayload = patchFiles
-            ? { upsertFiles: patchFiles, expectedVersion: cloudVersionRef.current }
-            : {
-                files: bounded.files,
-                folders: bounded.folders,
-                templates: bounded.templates,
-                trash: bounded.trash,
-                ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
-              };
+          const requestPayload: IdeWorkspacePatchPayload | IdeWorkspacePayload =
+            patchFiles && cloudVersionRef.current !== undefined
+              ? { upsertFiles: patchFiles, expectedVersion: cloudVersionRef.current }
+              : {
+                  files: bounded.files,
+                  folders: bounded.folders,
+                  templates: bounded.templates,
+                  trash: bounded.trash,
+                  ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
+                };
 
           const res = await sendEncoded(method, requestPayload, keepalive);
           if (res.status === 409) {
-            const conflictBody = (await res.json().catch(() => null)) as { workspace?: CloudWorkspaceData | null } | null;
-            if (conflictBody?.workspace) {
+            const conflictBody = (await res.json().catch(() => null)) as IdeWorkspaceWriteResponse | null;
+            if (conflictBody && !conflictBody.ok && conflictBody.conflict && conflictBody.workspace) {
               cloudVersionRef.current = conflictBody.workspace.version;
               const merged = mergeWorkspaces(latestWorkspaceRef.current, conflictBody.workspace);
               setFiles(merged.files);
@@ -560,7 +568,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     templates: retryBounded.templates,
                     trash: retryBounded.trash,
                     expectedVersion: cloudVersionRef.current,
-                  },
+                  } satisfies IdeWorkspacePayload,
                   false,
                 );
                 if (retryRes.ok) {
@@ -589,7 +597,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   folders: bounded.folders,
                   templates: bounded.templates,
                   trash: bounded.trash,
-                },
+                } satisfies IdeWorkspacePayload,
                 false,
               );
               if (fallbackRes.ok) {
@@ -711,15 +719,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           if (announce) setNote({ text: "Cloud sync failed — changes are still saved locally." });
           return;
         }
-        const data = (await res.json()) as {
-          ok?: boolean;
-          unchanged?: boolean;
-          version?: number;
-          readOnly?: boolean;
-          policyMessage?: string | null;
-          workspace?: CloudWorkspaceData | null;
-          legacyImported?: number;
-        };
+        const data = (await res.json()) as IdeWorkspaceGetResponse;
+        if (!data.ok) {
+          setSyncStatus("offline");
+          markConnectivityLost();
+          if (announce) setNote({ text: data.error || "Cloud sync failed — changes are still saved locally." });
+          return;
+        }
 
         if (data.unchanged) {
           if (hasLocalEdits && !data.readOnly && idePolicyRef.current.features["ide.workspaces"].canWrite) {
@@ -996,11 +1002,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           clientInstanceId: clientInstanceRef.current || "default",
           events: batch,
           ...(snapBatch.length ? { snapshots: snapBatch } : {}),
-        }),
+        } satisfies ContestEventsBatchRequest),
         keepalive,
       });
       if (res.ok) {
-        const data = (await res.json().catch(() => null)) as { ok?: boolean; active?: boolean } | null;
+        const data = (await res.json().catch(() => null)) as ContestEventsBatchResponse | null;
         if (data && data.active === false) {
           setActiveContest(null);
           setNote({ text: `Contest Mode "${session.title}" has ended.` });
@@ -2383,7 +2389,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           "content-type": "application/json",
           ...(runToken ? { Authorization: `Bearer ${runToken}` } : {}),
         },
-        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }] }),
+        body: JSON.stringify({
+          language: file.language,
+          code: file.code,
+          inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }],
+        } satisfies PublicRunRequest),
       });
       markConnectivityOk();
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
@@ -2480,7 +2490,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             language: file.language,
             code: file.code,
             inputs: bounded.map((s) => ({ input: s.input, expected: s.expected })),
-          }),
+          } satisfies PublicRunRequest),
         });
         markConnectivityOk();
         const data = (await res.json().catch(() => ({

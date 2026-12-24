@@ -1,3 +1,4 @@
+import type { ContestPollResult } from "@pxl/ide-protocol/contest";
 import { verifyTeamSessionToken } from "@/lib/icpc";
 import {
   extractBearerToken,
@@ -22,7 +23,8 @@ export function OPTIONS(request: Request) {
 export async function GET(request: Request) {
   const origin = request.headers.get("origin");
   const headers = { ...ideCorsHeaders(origin, "GET, OPTIONS"), "Cache-Control": "no-store" };
-  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers });
+  const reply = (data: ContestPollResult | { ok: false; error: string }, status = 200) =>
+    Response.json(data, { status, headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
   const token = extractBearerToken(request);
@@ -61,7 +63,7 @@ export async function GET(request: Request) {
           : null,
         globalContestOpen: false,
         idePolicy: { features: idePolicy.features, caps: idePolicy.caps },
-      });
+      } satisfies ContestPollResult);
     }
   }
 
@@ -79,7 +81,7 @@ export async function GET(request: Request) {
       activeSession: null,
       globalContestOpen,
       idePolicy: { features: idePolicy.features, caps: idePolicy.caps },
-    });
+    } satisfies ContestPollResult);
   }
 
   const session = contestAllowed ? await findActiveContestForUser(user.id, code) : null;
@@ -106,5 +108,5 @@ export async function GET(request: Request) {
       : null,
     globalContestOpen: false,
     idePolicy: { features: idePolicy.features, caps: idePolicy.caps },
-  });
+  } satisfies ContestPollResult);
 }

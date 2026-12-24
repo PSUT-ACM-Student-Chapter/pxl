@@ -1,3 +1,4 @@
+import type { IcpcContestState, IcpcProblemVerdict, IcpcSubmissionInfo } from "@pxl/ide-protocol/icpc";
 import { eq } from "drizzle-orm";
 import { db, icpcTeams } from "@/db";
 import {
@@ -132,18 +133,8 @@ export async function GET(
   const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
   const probById = new Map(problems.map((p) => [p.id, { id: p.id, letter: p.letter }]));
 
-  type TeamSubView = {
-    id: string;
-    problemId: string;
-    problemLetter: string;
-    language: string;
-    verdict: string;
-    maxRunTimeMs: number | null;
-    contestTime: string;
-    time: string;
-  };
-  let submissions: TeamSubView[] = [];
-  let problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
+  let submissions: IcpcSubmissionInfo[] = [];
+  let problemVerdicts: Record<string, IcpcProblemVerdict> = {};
   let djVerdictsLoaded = false;
   let degraded = false;
 
@@ -236,7 +227,7 @@ export async function GET(
   });
 
   const bodyWithoutNow = {
-    ok: true,
+    ok: true as const,
     degraded,
     solveStatsDegraded,
     contest: {
@@ -305,7 +296,7 @@ export async function GET(
     submissions,
   };
 
-  const fullPayload = { ...bodyWithoutNow, serverNowMs: effective.nowMs };
+  const fullPayload = { ...bodyWithoutNow, serverNowMs: effective.nowMs } satisfies IcpcContestState;
   if (degraded || solveStatsDegraded) {
     return reply(fullPayload);
   }
