@@ -1,0 +1,1294 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PXL ICPC Lab</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("pxl-lab-theme");
+        var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.setAttribute("data-theme", saved || (dark ? "dark" : "light"));
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f5f1;
+      --surface: #ffffff;
+      --surface-soft: #f0eee7;
+      --border: #dfdbd0;
+      --text: #1c1b18;
+      --muted: #646158;
+      --accent: #1d4ed8;
+      --on-accent: #ffffff;
+      --accent-soft: #e0ebff;
+      --ok: #15803d;
+      --ok-soft: #dcfce7;
+      --warn: #92400e;
+      --warn-soft: #fef3c7;
+      --err: #b91c1c;
+      --on-err: #ffffff;
+      --err-soft: #fee2e2;
+      --shadow: 0 1px 2px rgba(20, 20, 18, 0.05);
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #111317;
+      --surface: #181c23;
+      --surface-soft: #202631;
+      --border: #2c3340;
+      --text: #f2f4f8;
+      --muted: #98a2b3;
+      --accent: #60a5fa;
+      --on-accent: #0b1120;
+      --accent-soft: rgba(96, 165, 250, 0.16);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.14);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.15);
+      --err: #f87171;
+      --on-err: #0b1120;
+      --err-soft: rgba(248, 113, 113, 0.16);
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.92em;
+      background: var(--surface-soft);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 18px 48px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--on-accent);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: -0.02em;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+    .brand p {
+      margin: 1px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .pill.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+    .pill.ok .dot { background: var(--ok); }
+    .pill.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+    .pill.warn .dot { background: var(--warn); }
+    .pill.err { background: var(--err-soft); border-color: transparent; color: var(--err); }
+    .pill.err .dot { background: var(--err); }
+
+    button, .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font: inherit;
+      cursor: pointer;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+    }
+    button:not(:disabled):hover, .btn:hover { background: var(--surface-soft); }
+    button:not(:disabled):active, .btn:active { transform: translateY(1px); }
+    button:focus-visible, .btn:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    button.primary, .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--on-accent);
+    }
+    button.primary:not(:disabled):hover, .btn.primary:hover { filter: brightness(1.06); background: var(--accent); }
+    button.danger, .btn.danger {
+      background: var(--err);
+      border-color: var(--err);
+      color: var(--on-err);
+    }
+    button.danger:not(:disabled):hover, .btn.danger:hover { filter: brightness(1.06); background: var(--err); }
+    button.soft, .btn.soft {
+      background: var(--surface-soft);
+      border-color: transparent;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 18px;
+      overflow-x: auto;
+      padding-bottom: 8px;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 14px;
+      border-radius: 8px;
+      white-space: nowrap;
+    }
+    .tab-btn[aria-selected="true"] {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .panel[hidden] { display: none; }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    @media (max-width: 840px) {
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: 1fr; }
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .card h2 {
+      margin: 0 0 4px;
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .card .sub {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .kpi-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .kpi-value { font-size: 26px; font-weight: 750; letter-spacing: -0.02em; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+    .kpi-note { font-size: 12px; color: var(--muted); }
+
+    .slider-row {
+      margin-bottom: 14px;
+    }
+    .slider-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 6px;
+    }
+    .slider-head strong { font-variant-numeric: tabular-nums; }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    input[type="range"]:disabled { opacity: 0.45; cursor: not-allowed; }
+    input[type="text"], select {
+      font: inherit;
+      font-size: 13px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .spacer { flex: 1; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+    .banner {
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      font-size: 13px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: none;
+    }
+    .banner.show { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .banner.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+    .banner.err { background: var(--err-soft); border-color: transparent; color: var(--err); }
+    .banner.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+
+    .chart-box {
+      width: 100%;
+      height: 155px;
+      background: var(--surface-soft);
+      border-radius: 10px;
+      padding: 8px;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .chart-box svg { width: 100%; height: 100%; display: block; }
+    .chart-empty {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      color: var(--muted);
+      text-align: center;
+      padding: 12px;
+      pointer-events: none;
+    }
+    .chart-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+
+    .scenario-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      transition: border-color 140ms ease;
+    }
+    .scenario-card.active-scenario {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .scenario-card h3 { margin: 0; font-size: 14px; }
+    .scenario-card p { margin: 0; font-size: 12.5px; color: var(--muted); }
+
+    .code-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      word-break: break-all;
+      margin-bottom: 10px;
+    }
+
+    .inv-list { display: flex; flex-direction: column; gap: 8px; }
+    .inv-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 13px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      flex-wrap: wrap;
+    }
+    .inv-title { font-weight: 650; font-size: 13.5px; }
+    .inv-detail { font-size: 12.5px; color: var(--muted); }
+
+    .log-list {
+      max-height: 220px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .log-row { color: var(--muted); }
+    .log-row.warn { color: var(--warn); }
+    .log-row.error { color: var(--err); }
+    .log-row.success { color: var(--ok); }
+
+    .verdict-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .chip {
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: var(--surface-soft);
+      font-size: 12.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--text);
+      color: var(--bg);
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 150ms ease, transform 150ms ease;
+      pointer-events: none;
+      z-index: 50;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">LAB</div>
+        <div>
+          <h1>PXL ICPC Lab</h1>
+          <p id="targetSubtitle">Connecting to local lab engine...</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="pill" id="arenaPill"><span class="dot" aria-hidden="true"></span><span id="arenaPillText">Arena: checking</span></span>
+        <span class="pill" id="runPill"><span class="dot" aria-hidden="true"></span><span id="runPillText">Idle</span></span>
+        <button type="button" id="btnStartStop" class="primary">Start Load</button>
+        <button type="button" id="btnReset" class="soft" title="Clear counters and charts">Reset</button>
+        <button type="button" id="btnTheme" class="soft" aria-pressed="false">Dark mode</button>
+      </div>
+    </header>
+
+    <div id="disconnectBanner" class="banner err" role="alert">
+      <span><strong>Connection lost to local lab server.</strong> Waiting to reconnect automatically...</span>
+    </div>
+    <div id="manifestBanner" class="banner warn">
+      <span><strong>No test contest loaded yet.</strong> Run <code>./tools/icpc-lab/start-lab.sh</code> to seed a contest and connect automatically.</span>
+    </div>
+    <div id="breakingBanner" class="banner" role="alert"></div>
+
+    <nav class="tabs" role="tablist" aria-label="ICPC Lab sections">
+      <button type="button" class="tab-btn" id="tabbtn-overview" role="tab" aria-selected="true" aria-controls="tab-overview" tabindex="0" data-tab="overview">1. Overview &amp; Load</button>
+      <button type="button" class="tab-btn" id="tabbtn-chaos" role="tab" aria-selected="false" aria-controls="tab-chaos" tabindex="-1" data-tab="chaos">2. Chaos &amp; Scenarios</button>
+      <button type="button" class="tab-btn" id="tabbtn-laptops" role="tab" aria-selected="false" aria-controls="tab-laptops" tabindex="-1" data-tab="laptops">3. Connect Extra Laptops</button>
+      <button type="button" class="tab-btn" id="tabbtn-results" role="tab" aria-selected="false" aria-controls="tab-results" tabindex="-1" data-tab="results">4. Results &amp; Report</button>
+    </nav>
+
+    <!-- TAB 1: OVERVIEW & LOAD -->
+    <section id="tab-overview" class="panel" role="tabpanel" aria-labelledby="tabbtn-overview">
+      <div class="grid-4">
+        <div class="card">
+          <div class="kpi-label">Submissions Accepted</div>
+          <div class="kpi-value" id="kpiSubs">0</div>
+          <div class="kpi-note" id="kpiSubsNote">0 waiting in queue · 0 safe retries</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Judging Speed (p95 / p99)</div>
+          <div class="kpi-value" id="kpiVerdictLat">0 ms</div>
+          <div class="kpi-note" id="kpiSubmitLat">Submit response p95: 0 ms</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Live Spectators</div>
+          <div class="kpi-value" id="kpiSSE">0</div>
+          <div class="kpi-note" id="kpiSSENote">0 disconnected · 0 scoreboard updates</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Verdict Accuracy &amp; Errors</div>
+          <div class="kpi-value" id="kpiAccuracy">—</div>
+          <div class="kpi-note" id="kpiErrors">0.0% errors · 0 IDE runs paused</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>Live Traffic Controls</h2>
+          <p class="sub">Adjust load while the test is running — changes apply right away.</p>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="slSubs">Contest Submissions / minute</label>
+              <strong id="valSubs">60 / min</strong>
+            </div>
+            <input id="slSubs" type="range" min="0" max="1200" step="10" value="60" />
+            <div class="hint" id="rampHint" hidden>Auto-Ramp is active — submission rate steps up automatically.</div>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="slSpec">Live Spectators Watching (SSE)</label>
+              <strong id="valSpec">40</strong>
+            </div>
+            <input id="slSpec" type="range" min="0" max="1500" step="10" value="40" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="slIde">Public IDE Runs / minute</label>
+              <strong id="valIde">10 / min</strong>
+            </div>
+            <input id="slIde" type="range" min="0" max="300" step="5" value="10" />
+          </div>
+
+          <div class="row" style="margin-top: 12px;">
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+              <input id="chkRamp" type="checkbox" />
+              <span><strong>Auto-Ramp</strong> (step load up until judging slows down or errors spike)</span>
+            </label>
+          </div>
+
+          <div class="row" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);">
+            <button type="button" data-burst="minute_zero" title="Simulates all teams submitting at contest start">Minute 0:00 Burst</button>
+            <button type="button" data-burst="freeze_panic" title="Simulates last-10-minute rush with many WA and TLE submissions">Freeze Panic Burst</button>
+            <button type="button" data-burst="ide_storm" title="Sends 40 public IDE runs to test overload protection">Public IDE Storm</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Live Throughput &amp; Latency</h2>
+          <p class="sub">Last 6 minutes sampled every 2 seconds.</p>
+          <div class="chart-box">
+            <svg id="liveChart" role="img" viewBox="0 0 500 130" preserveAspectRatio="none" aria-label="Live submissions per minute, verdict latency, and pending queue chart"></svg>
+            <div id="chartEmpty" class="chart-empty">Click Start Load or pick a Scenario to see live traffic.</div>
+          </div>
+          <div class="chart-legend" id="chartLegend">
+            <span><span class="swatch" aria-hidden="true" style="background:var(--accent)"></span><span id="legSubs">Subs/min: 0</span></span>
+            <span><span class="swatch" aria-hidden="true" style="background:var(--warn)"></span><span id="legLat">Verdict p95: 0ms</span></span>
+            <span><span class="swatch" aria-hidden="true" style="background:var(--err)"></span><span id="legPend">Queue: 0</span></span>
+          </div>
+          <div class="verdict-chips" id="verdictChips"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: CHAOS & SCENARIOS -->
+    <section id="tab-chaos" class="panel" role="tabpanel" aria-labelledby="tabbtn-chaos" hidden>
+      <div class="card" style="margin-bottom: 16px;">
+        <h2>One-Click Game-Day Scenarios</h2>
+        <p class="sub">Pick a realistic contest situation — PXL Lab configures the load and starts automatically.</p>
+        <div class="grid-3" style="margin-bottom:0;">
+          <div class="scenario-card" data-scenario-card="steady_regional">
+            <div>
+              <h3>Steady Regional Contest</h3>
+              <p>100 subs/min, 150 live spectators, balanced mix of correct, wrong, slow, and failing solutions.</p>
+            </div>
+            <button type="button" data-scenario="steady_regional">Run Scenario</button>
+          </div>
+          <div class="scenario-card" data-scenario-card="minute_zero_rush">
+            <div>
+              <h3>Minute 0:00 Stampede</h3>
+              <p>220 subs/min plus an immediate simultaneous burst across all contest teams.</p>
+            </div>
+            <button type="button" data-scenario="minute_zero_rush">Run Scenario</button>
+          </div>
+          <div class="scenario-card" data-scenario-card="push_to_break">
+            <div>
+              <h3>Push to Breaking Point</h3>
+              <p>Starts at 60 subs/min and steps up +60 every 15s until judging slows down or errors spike.</p>
+            </div>
+            <button type="button" data-scenario="push_to_break" class="primary">Find Breaking Point</button>
+          </div>
+          <div class="scenario-card" data-scenario-card="isp_blackout">
+            <div>
+              <h3>Campus ISP Outage Drill</h3>
+              <p>Cuts the Cloud↔LAN sync link during live judging so you can restore it and verify 100% scoreboard parity.</p>
+            </div>
+            <button type="button" data-scenario="isp_blackout">Run Drill</button>
+          </div>
+          <div class="scenario-card" data-scenario-card="rogue_worker_drill">
+            <div>
+              <h3>Frozen / Rogue Judge Drill</h3>
+              <p>Simulates a misbehaving judge to prove Arena reassigns work and blocks late results (HTTP 409).</p>
+            </div>
+            <button type="button" data-scenario="rogue_worker_drill">Run Drill</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>Network Fault Switches (Toxiproxy)</h2>
+          <p class="sub" id="toxiSubtitle">Inject real network outages, slow uplinks, or flaky Wi-Fi — zero admin privileges required.</p>
+          <div class="row" style="margin-bottom:10px;">
+            <button type="button" data-chaos="cut_cloud_lan">Cut Cloud ↔ LAN Link</button>
+            <button type="button" data-chaos="restore_cloud_lan">Restore Cloud ↔ LAN</button>
+            <button type="button" data-chaos="throttle_uplink">Throttle Uplink (5 Mbps)</button>
+            <button type="button" data-chaos="flaky_wifi">Flaky Lab Wi-Fi</button>
+            <button type="button" data-chaos="kill_cas_proxy">Disable Local Test-Case Cache</button>
+            <button type="button" data-chaos="reset_all" class="primary">Clear All Network Faults</button>
+          </div>
+          <div id="toxiList" class="inv-detail"></div>
+        </div>
+
+        <div class="card">
+          <h2>Judge Failure Simulator</h2>
+          <p class="sub">Simulate a frozen or crashing judge to prove Arena reassigns work and blocks late results.</p>
+          <div class="row" style="margin-bottom:12px;">
+            <button type="button" id="btnZombieStall">Simulate Stuck Judge (Frozen)</button>
+            <button type="button" id="btnZombiePoison">Simulate Crashing Judge</button>
+            <button type="button" id="btnZombieStop" class="soft" disabled>Stop Simulator</button>
+          </div>
+          <div class="inv-item">
+            <div>
+              <div class="inv-title" id="zombieTitle">Idle</div>
+              <div class="inv-detail" id="zombieDetail">No simulated failing judge running.</div>
+            </div>
+            <span class="pill" id="zombieBadge">0 late verdicts blocked</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CONNECT EXTRA LAPTOPS -->
+    <section id="tab-laptops" class="panel" role="tabpanel" aria-labelledby="tabbtn-laptops" hidden>
+      <div class="card" style="margin-bottom:16px;">
+        <h2>Add Extra Laptops or PCs as Judge Workers</h2>
+        <p class="sub">Copy any command below and paste it into Terminal, PowerShell, or CMD on another computer on the same Wi-Fi/LAN.</p>
+
+        <div class="row" style="margin-bottom:6px;">
+          <label style="font-size:13px;">
+            Pool
+            <select id="selPool">
+              <option value="official">Official (general judging)</option>
+              <option value="reference">Reference (high-trust / tie-breaker)</option>
+              <option value="ide">IDE (public runner)</option>
+            </select>
+          </label>
+          <label style="font-size:13px;">
+            Host LAN IP
+            <input id="inpLanHost" type="text" placeholder="Auto-detected" style="width:165px;" />
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+            <input id="chkViaChaos" type="checkbox" />
+            <span id="lblViaChaos">Route laptops through Chaos Proxy (inject Wi-Fi faults live)</span>
+          </label>
+        </div>
+        <div class="hint" style="margin-bottom:14px;">Tip: Make sure Host LAN IP is your Wi-Fi or Ethernet address (e.g. <code>192.168.x.x</code>), not a Docker bridge IP like <code>172.17.x.x</code>.</div>
+
+        <div style="margin-bottom:12px;">
+          <div class="row" style="margin-bottom:4px;">
+            <strong style="font-size:13px;">Linux / macOS</strong>
+            <span class="spacer"></span>
+            <button type="button" class="soft" data-copy="cmdLinux">Copy</button>
+          </div>
+          <div class="code-box" id="cmdLinux">Loading...</div>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <div class="row" style="margin-bottom:4px;">
+            <strong style="font-size:13px;">Windows (PowerShell or CMD)</strong>
+            <span class="spacer"></span>
+            <button type="button" class="soft" data-copy="cmdWindows">Copy</button>
+          </div>
+          <div class="code-box" id="cmdWindows">Loading...</div>
+        </div>
+
+        <div>
+          <div class="row" style="margin-bottom:4px;">
+            <strong style="font-size:13px;">Docker (Any OS)</strong>
+            <span class="spacer"></span>
+            <button type="button" class="soft" data-copy="cmdDocker">Copy</button>
+          </div>
+          <div class="code-box" id="cmdDocker">Loading...</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Connected Infrastructure Health</h2>
+        <p class="sub">Live status of Primary Arena, LAN Mirror, Local Test-Case Cache, and Cloud↔LAN Sync.</p>
+        <div class="grid-4" style="margin-bottom:0;" id="infraGrid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: RESULTS & REPORT -->
+    <section id="tab-results" class="panel" role="tabpanel" aria-labelledby="tabbtn-results" hidden>
+      <div class="card" style="margin-bottom:16px;">
+        <div class="row" style="margin-bottom:12px;">
+          <div>
+            <h2>Pass / Fail Safety Checks</h2>
+            <p class="sub" style="margin-bottom:0;">Verified automatically throughout load tests and network fault drills.</p>
+          </div>
+          <span class="spacer"></span>
+          <a href="/api/report.md" download class="btn primary">Download Markdown Report</a>
+          <a href="/api/report.json" download class="btn soft">Download JSON</a>
+        </div>
+        <div class="inv-list" id="invList"></div>
+      </div>
+
+      <div class="card">
+        <h2>Recent Activity Log</h2>
+        <p class="sub">Latest load steps, network switches, and auto-ramp milestones.</p>
+        <div class="log-list" id="eventLog"></div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      const $ = (id) => document.getElementById(id);
+      const ALLOWED_LEVELS = { info: 1, warn: 1, error: 1, success: 1 };
+      let latestState = null;
+      let wasManifestLoaded = false;
+      let sliderTimer = null;
+      let sliderPointerActive = false;
+      let configEpoch = 0;
+      let pollFailCount = 0;
+
+      // Safe localStorage wrapper
+      function getSavedTheme() {
+        try { return localStorage.getItem("pxl-lab-theme"); } catch (_) { return null; }
+      }
+      function saveTheme(theme) {
+        try { localStorage.setItem("pxl-lab-theme", theme); } catch (_) {}
+      }
+
+      const root = document.documentElement;
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      function applyTheme(theme) {
+        const isDark = theme === "dark";
+        root.setAttribute("data-theme", isDark ? "dark" : "light");
+        saveTheme(isDark ? "dark" : "light");
+        $("btnTheme").textContent = isDark ? "Light mode" : "Dark mode";
+        $("btnTheme").setAttribute("aria-pressed", String(isDark));
+      }
+      applyTheme(getSavedTheme() || (prefersDark ? "dark" : "light"));
+      $("btnTheme").addEventListener("click", () => {
+        applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      });
+
+      function showToast(msg) {
+        const el = $("toast");
+        el.textContent = msg;
+        el.classList.add("show");
+        clearTimeout(showToast._t);
+        showToast._t = setTimeout(() => el.classList.remove("show"), 2600);
+      }
+
+      async function copyText(text, sourceEl) {
+        if (navigator.clipboard && window.isSecureContext) {
+          try {
+            await navigator.clipboard.writeText(text);
+            showToast("Copied to clipboard");
+            return;
+          } catch (_) {}
+        }
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.left = "-9999px";
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+          if (ok) {
+            showToast("Copied to clipboard");
+            return;
+          }
+        } catch (_) {}
+        if (sourceEl && window.getSelection) {
+          const range = document.createRange();
+          range.selectNodeContents(sourceEl);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        showToast("Selected — press Ctrl+C or Cmd+C to copy");
+      }
+
+      async function apiPost(path, body, btn) {
+        if (btn) btn.disabled = true;
+        try {
+          const res = await fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body || {}),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.ok === false) {
+            showToast(data.error || ("Request failed (" + res.status + ")"));
+            return null;
+          }
+          return data;
+        } catch (err) {
+          showToast("Network error: " + err.message);
+          return null;
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      }
+
+      // WAI-ARIA Tabs + ArrowLeft/ArrowRight/Home/End keyboard navigation
+      const tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
+      function switchTab(name, focusTab) {
+        tabButtons.forEach((b) => {
+          const active = b.dataset.tab === name;
+          b.setAttribute("aria-selected", String(active));
+          b.setAttribute("tabindex", active ? "0" : "-1");
+          if (active && focusTab) b.focus();
+        });
+        document.querySelectorAll(".panel").forEach((p) => {
+          p.hidden = p.id !== "tab-" + name;
+        });
+        if (name === "laptops") refreshJoinCommands();
+      }
+      tabButtons.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab, false)));
+      document.querySelector(".tabs").addEventListener("keydown", (e) => {
+        const idx = tabButtons.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let next = -1;
+        if (e.key === "ArrowRight") next = (idx + 1) % tabButtons.length;
+        else if (e.key === "ArrowLeft") next = (idx - 1 + tabButtons.length) % tabButtons.length;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = tabButtons.length - 1;
+        if (next !== -1) {
+          e.preventDefault();
+          switchTab(tabButtons[next].dataset.tab, true);
+        }
+      });
+
+      // Start / Stop / Reset
+      $("btnStartStop").addEventListener("click", async () => {
+        if (latestState && latestState.running) {
+          if (await apiPost("/api/stop", {}, $("btnStartStop"))) showToast("Load stopped — draining active judgments");
+        } else {
+          if (await apiPost("/api/start", {}, $("btnStartStop"))) showToast("Load started");
+        }
+        pollState();
+      });
+
+      $("btnReset").addEventListener("click", async () => {
+        if (await apiPost("/api/reset", {}, $("btnReset"))) showToast("Metrics reset");
+        pollState();
+      });
+
+      // Live sliders with drag-guard and Auto-Ramp coordination
+      function pushConfigSoon(changedId) {
+        if (!latestState || !latestState.config) return;
+        const myEpoch = ++configEpoch;
+        if (changedId === "slSubs" && $("chkRamp").checked) {
+          $("chkRamp").checked = false;
+          showToast("Auto-Ramp paused — manual rate set");
+        }
+        $("valSubs").textContent = $("slSubs").value + " / min";
+        $("valSpec").textContent = $("slSpec").value;
+        $("valIde").textContent = $("slIde").value + " / min";
+        clearTimeout(sliderTimer);
+        sliderTimer = setTimeout(async () => {
+          const base = JSON.parse(JSON.stringify(latestState.config));
+          base.autoRamp = base.autoRamp || {};
+          base.autoRamp.enabled = $("chkRamp").checked;
+          if (!base.autoRamp.enabled || changedId === "slSubs") {
+            base.subsPerMin = Number($("slSubs").value);
+          }
+          base.spectatorCount = Number($("slSpec").value);
+          base.ideRunsPerMin = Number($("slIde").value);
+          await apiPost("/api/config", base);
+          if (myEpoch === configEpoch) pollState();
+        }, 180);
+      }
+
+      ["slSubs", "slSpec", "slIde"].forEach((id) => {
+        const el = $(id);
+        el.addEventListener("pointerdown", () => { sliderPointerActive = true; });
+        el.addEventListener("pointerup", () => { sliderPointerActive = false; });
+        el.addEventListener("pointercancel", () => { sliderPointerActive = false; });
+        el.addEventListener("blur", () => { sliderPointerActive = false; });
+        el.addEventListener("input", () => pushConfigSoon(id));
+      });
+      $("chkRamp").addEventListener("change", () => pushConfigSoon("chkRamp"));
+
+      // Burst, scenario, chaos buttons
+      document.querySelectorAll("[data-burst]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const r = await apiPost("/api/burst", { kind: btn.dataset.burst }, btn);
+          if (r) showToast("Burst fired (" + r.count + " requests)");
+          pollState();
+        });
+      });
+      document.querySelectorAll("[data-scenario]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const r = await apiPost("/api/scenario", { preset: btn.dataset.scenario }, btn);
+          if (r) {
+            showToast("Scenario started");
+            switchTab("overview", false);
+          }
+          pollState();
+        });
+      });
+      document.querySelectorAll("[data-chaos]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const r = await apiPost("/api/chaos", { action: btn.dataset.chaos }, btn);
+          if (r) showToast("Network fault updated");
+          pollState();
+        });
+      });
+
+      // Judge failure simulator controls
+      $("btnZombieStall").addEventListener("click", async () => {
+        if (await apiPost("/api/zombie", { action: "start", mode: "stalled_heartbeat" }, $("btnZombieStall"))) {
+          showToast("Stuck-judge simulator started");
+        }
+        pollState();
+      });
+      $("btnZombiePoison").addEventListener("click", async () => {
+        if (await apiPost("/api/zombie", { action: "start", mode: "poison_pill" }, $("btnZombiePoison"))) {
+          showToast("Crashing-judge simulator started");
+        }
+        pollState();
+      });
+      $("btnZombieStop").addEventListener("click", async () => {
+        if (await apiPost("/api/zombie", { action: "stop" }, $("btnZombieStop"))) {
+          showToast("Judge failure simulator stopped");
+        }
+        pollState();
+      });
+
+      // Laptop join commands
+      async function refreshJoinCommands() {
+        const pool = encodeURIComponent($("selPool").value);
+        const chaos = (!$("chkViaChaos").disabled && $("chkViaChaos").checked) ? "1" : "0";
+        const host = encodeURIComponent($("inpLanHost").value.trim());
+        try {
+          const res = await fetch("/api/join-commands?pool=" + pool + "&chaos=" + chaos + "&host=" + host);
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            const msg = data.error || "Unable to build join commands";
+            $("cmdLinux").textContent = msg;
+            $("cmdWindows").textContent = msg;
+            $("cmdDocker").textContent = msg;
+            return;
+          }
+          if (!$("inpLanHost").value.trim() && data.detectedIp) {
+            $("inpLanHost").placeholder = data.detectedIp;
+          }
+          $("cmdLinux").textContent = data.linuxCmd;
+          $("cmdWindows").textContent = data.windowsCmd;
+          $("cmdDocker").textContent = data.dockerCmd;
+        } catch (_) {
+          $("cmdLinux").textContent = "Offline — could not reach local lab server.";
+          $("cmdWindows").textContent = "Offline — could not reach local lab server.";
+          $("cmdDocker").textContent = "Offline — could not reach local lab server.";
+        }
+      }
+      ["selPool", "chkViaChaos"].forEach((id) => $(id).addEventListener("change", refreshJoinCommands));
+      $("inpLanHost").addEventListener("input", () => {
+        clearTimeout(refreshJoinCommands._t);
+        refreshJoinCommands._t = setTimeout(refreshJoinCommands, 250);
+      });
+      document.querySelectorAll("[data-copy]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const box = $(btn.dataset.copy);
+          copyText(box.textContent, box);
+        });
+      });
+
+      function renderChart(series) {
+        const svg = $("liveChart");
+        const empty = $("chartEmpty");
+        svg.textContent = "";
+        const hasData = series && series.length >= 2 && series.some((s) => (s.subsPerMinActual || 0) > 0 || (s.verdictP95Ms || 0) > 0 || (s.pendingCount || 0) > 0);
+        empty.hidden = hasData;
+        if (!hasData) {
+          $("legSubs").textContent = "Subs/min: 0";
+          $("legLat").textContent = "Verdict p95: 0ms";
+          $("legPend").textContent = "Queue: 0";
+          return;
+        }
+
+        const W = 500, H = 130, pad = 8;
+        const subVals = series.map((s) => s.subsPerMinActual || 0);
+        const latVals = series.map((s) => s.verdictP95Ms || 0);
+        const pendVals = series.map((s) => s.pendingCount || 0);
+
+        const maxSubs = Math.max(20, ...subVals);
+        const maxLat = Math.max(500, ...latVals);
+        const maxPend = Math.max(0, ...pendVals);
+        const last = series[series.length - 1];
+
+        $("legSubs").textContent = "Subs/min: " + Math.round(last.subsPerMinActual || 0) + " (peak " + Math.round(Math.max(...subVals)) + ")";
+        $("legLat").textContent = "Verdict p95: " + (last.verdictP95Ms || 0) + "ms (peak " + Math.max(...latVals) + "ms)";
+        $("legPend").textContent = "Queue: " + (last.pendingCount || 0) + " (peak " + maxPend + ")";
+
+        // Subtle horizontal reference gridlines
+        [0.25, 0.5, 0.75].forEach((ratio) => {
+          const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+          const y = (pad + ratio * (H - 2 * pad)).toFixed(1);
+          line.setAttribute("x1", String(pad));
+          line.setAttribute("x2", String(W - pad));
+          line.setAttribute("y1", y);
+          line.setAttribute("y2", y);
+          line.setAttribute("stroke", "var(--border)");
+          line.setAttribute("stroke-width", "1");
+          line.setAttribute("vector-effect", "non-scaling-stroke");
+          svg.appendChild(line);
+        });
+
+        function makeLine(vals, maxVal, color) {
+          const pts = vals.map((v, i) => {
+            const x = pad + (i / (vals.length - 1)) * (W - 2 * pad);
+            const y = H - pad - Math.min(1, (v || 0) / maxVal) * (H - 2 * pad);
+            return x.toFixed(1) + "," + y.toFixed(1);
+          }).join(" ");
+          const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+          poly.setAttribute("fill", "none");
+          poly.setAttribute("stroke", color);
+          poly.setAttribute("stroke-width", "2.2");
+          poly.setAttribute("stroke-linejoin", "round");
+          poly.setAttribute("vector-effect", "non-scaling-stroke");
+          poly.setAttribute("points", pts);
+          svg.appendChild(poly);
+        }
+
+        makeLine(subVals, maxSubs, "var(--accent)");
+        makeLine(latVals, maxLat, "var(--warn)");
+        if (maxPend > 0) {
+          makeLine(pendVals, Math.max(10, maxPend), "var(--err)");
+        }
+      }
+
+      function setPill(id, textId, cls, text) {
+        const el = $(id);
+        el.className = "pill" + (cls ? " " + cls : "");
+        $(textId).textContent = text;
+      }
+
+      function renderState(s, expectedEpoch) {
+        latestState = s;
+
+        const m = s.manifest || {};
+        const loaded = Boolean(m.loaded);
+        $("manifestBanner").classList.toggle("show", !loaded);
+        if (loaded && !wasManifestLoaded) {
+          wasManifestLoaded = true;
+          refreshJoinCommands();
+        }
+        if (loaded) {
+          $("targetSubtitle").textContent = (m.contestSlug || "contest") + " · " + m.targetUrl + " · " + m.teamCount + " teams · " + m.problemCount + " problems";
+        } else {
+          $("targetSubtitle").textContent = "Waiting for .lab-manifest.json";
+        }
+
+        if (s.arenaHealth && s.arenaHealth.reachable) {
+          setPill("arenaPill", "arenaPillText", "ok", "Arena OK (" + s.arenaHealth.latencyMs + "ms)");
+        } else {
+          setPill("arenaPill", "arenaPillText", "err", "Arena unreachable");
+        }
+        if (s.running) {
+          setPill("runPill", "runPillText", "ok", s.config.autoRamp && s.config.autoRamp.enabled ? "Auto-Ramping" : "Running");
+          $("btnStartStop").textContent = "Stop Load";
+          $("btnStartStop").className = "danger";
+          $("btnStartStop").disabled = false;
+        } else {
+          setPill("runPill", "runPillText", "", "Idle");
+          $("btnStartStop").textContent = "Start Load";
+          $("btnStartStop").className = "primary";
+          $("btnStartStop").disabled = !loaded;
+        }
+
+        // Disable burst/scenario/zombie start controls cleanly when no manifest is loaded
+        document.querySelectorAll("[data-burst], [data-scenario]").forEach((b) => { b.disabled = !loaded; });
+        document.querySelectorAll("[data-scenario-card]").forEach((c) => {
+          c.classList.toggle("active-scenario", Boolean(s.running && s.activeScenario && c.dataset.scenarioCard === s.activeScenario));
+        });
+
+        const bpEl = $("breakingBanner");
+        if (s.breakingPoint) {
+          bpEl.textContent = "";
+          const strong = document.createElement("strong");
+          strong.textContent = s.breakingPoint.breachSubsPerMin > 0
+            ? "Breaking Point Found: " + s.breakingPoint.breachSubsPerMin + " subs/min (peak stable: " + s.breakingPoint.peakStableSubsPerMin + "/min) — "
+            : "Auto-Ramp Complete: ";
+          const span = document.createElement("span");
+          span.textContent = s.breakingPoint.reason;
+          bpEl.appendChild(strong);
+          bpEl.appendChild(span);
+          bpEl.className = "banner show " + (s.breakingPoint.breachSubsPerMin > 0 ? "err" : "ok");
+        } else {
+          bpEl.className = "banner";
+        }
+
+        const st = s.stats || {};
+        $("kpiSubs").textContent = String(st.submittedOk || 0);
+        $("kpiSubsNote").textContent = (st.pendingCount || 0) + " waiting in queue · " + (st.dedupVerified || 0) + " safe retries";
+        $("kpiVerdictLat").textContent = (st.verdictP95Ms || 0) + " / " + (st.verdictP99Ms || 0) + " ms";
+        $("kpiSubmitLat").textContent = "Submit response p95: " + (st.submitP95Ms || 0) + " ms";
+        $("kpiSSE").textContent = String(st.sseConnected || 0);
+        $("kpiSSENote").textContent = (st.sseEvicted || 0) + " disconnected · " + (st.scoreboardDeltas || 0) + " scoreboard updates";
+        const acc = st.verdictsReceived > 0
+          ? ((st.verdictsMatched * 100) / st.verdictsReceived).toFixed(1) + "%"
+          : "—";
+        $("kpiAccuracy").textContent = acc;
+        $("kpiErrors").textContent = (st.errorRatePct || 0).toFixed(2) + "% errors · " + (st.ideShed503 || 0) + " IDE runs paused";
+
+        // Sync sliders only when user isn't dragging and no newer edit is pending
+        const ramping = Boolean(s.config && s.config.autoRamp && s.config.autoRamp.enabled);
+        $("rampHint").hidden = !ramping;
+        if (!sliderPointerActive && expectedEpoch === configEpoch && s.config) {
+          if (s.config.subsPerMin > Number($("slSubs").max)) $("slSubs").max = String(s.config.subsPerMin);
+          if (s.config.spectatorCount > Number($("slSpec").max)) $("slSpec").max = String(s.config.spectatorCount);
+          if (s.config.ideRunsPerMin > Number($("slIde").max)) $("slIde").max = String(s.config.ideRunsPerMin);
+          $("slSubs").value = s.config.subsPerMin;
+          $("valSubs").textContent = s.config.subsPerMin + " / min";
+          $("slSpec").value = s.config.spectatorCount;
+          $("valSpec").textContent = String(s.config.spectatorCount);
+          $("slIde").value = s.config.ideRunsPerMin;
+          $("valIde").textContent = s.config.ideRunsPerMin + " / min";
+          $("chkRamp").checked = ramping;
+        }
+
+        renderChart(s.series || []);
+        const chips = $("verdictChips");
+        chips.textContent = "";
+        const vc = st.verdictCounts || {};
+        ["AC", "WA", "TLE", "MLE", "RTE", "CE", "PENDING"].forEach((k) => {
+          if (vc[k]) {
+            const c = document.createElement("span");
+            c.className = "chip";
+            c.textContent = k + ": " + vc[k];
+            chips.appendChild(c);
+          }
+        });
+
+        // Toxiproxy availability & controls
+        const toxiReady = Boolean(s.toxiproxy && Object.keys(s.toxiproxy).length > 0);
+        document.querySelectorAll("[data-chaos]").forEach((b) => { b.disabled = !toxiReady; });
+        const toxiList = $("toxiList");
+        if (toxiReady) {
+          const parts = Object.values(s.toxiproxy).map((p) => {
+            const state = p.enabled ? (p.toxics && p.toxics.length ? p.toxics.length + " fault(s)" : "healthy") : "CUT";
+            return p.name + ": " + state;
+          });
+          toxiList.textContent = "Active links — " + parts.join(" · ");
+        } else {
+          toxiList.textContent = m.toxiproxyUrl
+            ? "Connecting to Toxiproxy..."
+            : "Start with Docker Lab mode (./tools/icpc-lab/start-lab.sh) to enable live network fault switches.";
+        }
+        $("chkViaChaos").disabled = !m.toxiproxyUrl;
+        if (!m.toxiproxyUrl && $("chkViaChaos").checked) {
+          $("chkViaChaos").checked = false;
+          refreshJoinCommands();
+        }
+        $("lblViaChaos").textContent = m.toxiproxyUrl
+          ? "Route laptops through Chaos Proxy (inject Wi-Fi faults live)"
+          : "Route laptops through Chaos Proxy (requires Docker Lab mode)";
+
+        // Judge failure simulator
+        const z = s.zombie || {};
+        $("btnZombieStall").disabled = !loaded;
+        $("btnZombiePoison").disabled = !loaded;
+        $("btnZombieStop").disabled = !z.active;
+        $("zombieTitle").textContent = z.active ? ("Running (" + (z.mode === "poison_pill" ? "Crashing Judge" : "Stuck Judge") + ")") : "Idle";
+        $("zombieDetail").textContent = z.lastMessage || "No simulated failing judge running.";
+        const zb = $("zombieBadge");
+        zb.textContent = (z.fenced409Count || 0) + " late verdicts blocked";
+        zb.className = "pill" + ((z.fenced409Count > 0 || z.quarantinedSeen) ? " ok" : "");
+
+        // Infrastructure health grid
+        const infra = $("infraGrid");
+        infra.textContent = "";
+        const nodes = [
+          { name: "Primary Arena", ok: s.arenaHealth && s.arenaHealth.reachable, configured: true, note: s.arenaHealth && s.arenaHealth.reachable ? (s.arenaHealth.latencyMs + "ms") : (s.arenaHealth && s.arenaHealth.error || "offline") },
+          { name: "LAN Mirror Arena", ok: s.lanHealth && s.lanHealth.reachable, configured: s.lanHealth && s.lanHealth.configured, note: s.lanHealth && s.lanHealth.configured ? (s.lanHealth.reachable ? s.lanHealth.latencyMs + "ms" : "offline") : "not enabled" },
+          { name: "Local Test-Case Cache", ok: s.casProxyHealth && s.casProxyHealth.reachable, configured: s.casProxyHealth && s.casProxyHealth.configured, note: s.casProxyHealth && s.casProxyHealth.configured ? (s.casProxyHealth.reachable ? s.casProxyHealth.latencyMs + "ms" : "offline") : "not enabled" },
+          { name: "Cloud ↔ LAN Sync", ok: s.clusterSyncHealth && s.clusterSyncHealth.reachable, configured: s.clusterSyncHealth && s.clusterSyncHealth.configured, note: s.clusterSyncHealth && s.clusterSyncHealth.configured ? (s.clusterSyncHealth.reachable ? "syncing" : "offline") : "not enabled" },
+        ];
+        nodes.forEach((n) => {
+          const card = document.createElement("div");
+          card.className = "card";
+          card.style.padding = "12px";
+          const lbl = document.createElement("div");
+          lbl.className = "kpi-label";
+          lbl.textContent = n.name;
+          const pill = document.createElement("span");
+          pill.className = "pill " + (!n.configured ? "" : n.ok ? "ok" : "err");
+          pill.style.marginTop = "6px";
+          pill.textContent = !n.configured ? "Off" : n.ok ? "Online" : "Down";
+          const note = document.createElement("div");
+          note.className = "kpi-note";
+          note.style.marginTop = "6px";
+          note.textContent = n.note;
+          card.appendChild(lbl);
+          card.appendChild(pill);
+          card.appendChild(note);
+          infra.appendChild(card);
+        });
+
+        // Safety checks list
+        const invList = $("invList");
+        invList.textContent = "";
+        const invs = s.invariants || [];
+        if (invs.length === 0) {
+          const emptyInv = document.createElement("div");
+          emptyInv.className = "inv-detail";
+          emptyInv.textContent = "Waiting for first health check...";
+          invList.appendChild(emptyInv);
+        } else {
+          invs.forEach((inv) => {
+            const row = document.createElement("div");
+            row.className = "inv-item";
+            const left = document.createElement("div");
+            const t = document.createElement("div");
+            t.className = "inv-title";
+            t.textContent = inv.title;
+            const d = document.createElement("div");
+            d.className = "inv-detail";
+            d.textContent = inv.detail;
+            left.appendChild(t);
+            left.appendChild(d);
+
+            const right = document.createElement("div");
+            right.className = "row";
+            const cur = document.createElement("span");
+            cur.className = "inv-detail";
+            cur.textContent = inv.current;
+            const badge = document.createElement("span");
+            const cls = inv.status === "pass" ? "ok" : inv.status === "fail" ? "err" : inv.status === "pending" ? "warn" : "";
+            badge.className = "pill " + cls;
+            badge.textContent = inv.status === "not_applicable" ? "N/A" : inv.status.toUpperCase();
+            right.appendChild(cur);
+            right.appendChild(badge);
+
+            row.appendChild(left);
+            row.appendChild(right);
+            invList.appendChild(row);
+          });
+        }
+
+        // Activity log (strictly allowlisted CSS level)
+        const log = $("eventLog");
+        log.textContent = "";
+        const evs = (s.events || []).slice().reverse();
+        if (evs.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "log-row";
+          empty.textContent = "No events yet.";
+          log.appendChild(empty);
+        } else {
+          evs.forEach((ev) => {
+            const div = document.createElement("div");
+            const safeLvl = ALLOWED_LEVELS[ev.level] ? ev.level : "";
+            div.className = "log-row" + (safeLvl ? " " + safeLvl : "");
+            const ts = ev.at ? new Date(ev.at).toLocaleTimeString() : "";
+            div.textContent = "[" + ts + "] " + ev.message;
+            log.appendChild(div);
+          });
+        }
+      }
+
+      async function pollState() {
+        const snapEpoch = configEpoch;
+        try {
+          const res = await fetch("/api/state", { cache: "no-store" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const data = await res.json();
+          pollFailCount = 0;
+          $("disconnectBanner").classList.remove("show");
+          renderState(data, snapEpoch);
+        } catch (_) {
+          pollFailCount++;
+          if (pollFailCount >= 2) {
+            $("disconnectBanner").classList.add("show");
+            setPill("arenaPill", "arenaPillText", "err", "Lab server offline");
+          }
+        }
+      }
+
+      pollState();
+      refreshJoinCommands();
+      setInterval(pollState, 1500);
+    })();
+  </script>
+</body>
+</html>
