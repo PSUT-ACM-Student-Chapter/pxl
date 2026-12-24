@@ -10,12 +10,16 @@ on:
     branches: [main]
     paths:
       - "apps/ide/**"
+      - "packages/pxl-ui/**"
+      - ".dockerignore"
       - ".github/workflows/ide.yml"
       - ".github/actions/build-and-push/**"
   pull_request:
     branches: [main]
     paths:
       - "apps/ide/**"
+      - "packages/pxl-ui/**"
+      - ".dockerignore"
       - ".github/workflows/ide.yml"
       - ".github/actions/build-and-push/**"
   workflow_dispatch: # "Run workflow" button to redeploy main by hand
@@ -71,7 +75,8 @@ jobs:
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
         uses: ./.github/actions/build-and-push
         with:
-          context: apps/ide
+          context: .
+          file: apps/ide/Dockerfile
           image: pxl-ide
           tag: latest
           sha: ${{ github.sha }}

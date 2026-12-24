@@ -1,3 +1,4 @@
+import { ButtonLink } from "@pxl/ui";
 import { Pxl } from "@/components/Pxl";
 import { ARENA_URL, STATS, TICKER } from "@/data/site";
 
@@ -26,12 +27,12 @@ export function Hero() {
             and IEEEXtreme champions.
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
-            <a href={ARENA_URL} className="btn">
-              ▶ ENTER THE ARENA
-            </a>
-            <a href="#join" className="btn btn-ghost">
-              JOIN US
-            </a>
+            <ButtonLink href={ARENA_URL} target="_self" variant="primary" size="md">
+              ▶ Enter the Arena
+            </ButtonLink>
+            <ButtonLink href="#join" variant="secondary" size="md">
+              Join Us
+            </ButtonLink>
           </div>
         </div>
 

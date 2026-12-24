@@ -1,0 +1,95 @@
+/*
+ * @pxl/ui — Calm Retro design tokens shared across PXL web apps
+ * (Arena, Reviews, Site, IDE).
+ *
+ * `@source "./";` tells Tailwind CSS v4 to scan `@pxl/ui` components even when
+ * imported via `node_modules/@pxl/ui`.
+ */
+@source "./";
+
+@theme {
+  /* PSUT ACM brand palette */
+  --color-acm: #0085ca;
+  --color-acm-dark: #005f91;
+  --color-acm-hover: #005f91;
+  --color-navy: #0b1f4b;
+  --color-ink: #13162b;
+  --color-sky: #cfe8f7;
+  --color-paper: #f5f0e3;
+  --color-beige: #d9c9a0;
+  --color-beige-dark: #a8956a;
+  --color-crt: #0f2a1a;
+  --color-phosphor: #3ddc5f;
+  --color-grape: #5b4b9a;
+  --color-signal: #d7263d;
+  --color-amber: #f2b134;
+
+  /* Calm Retro semantic surfaces & borders (light mode default) */
+  --color-page: #cfe8f7;
+  --color-panel: #f5f0e3;
+  --color-surface: #ffffff;
+  --color-subtle: #ebe5d5;
+  --color-title: #0b1f4b;
+  --color-console: #13162b;
+  --color-shadow: #13162b;
+  --color-line: #13162b;
+  --color-line-soft: rgb(19 22 43 / 0.16);
+  --color-control: #13162b;
+  --color-glow: #cfe8f7;
+
+  /* Shared retro shadows (apps may override typography or shadows in their own @theme) */
+  --shadow-pixel: 3px 3px 0 0 var(--color-shadow);
+  --shadow-pixel-sm: 2px 2px 0 0 var(--color-shadow);
+}
+
+/*
+ * Dark-mode semantic tokens appear twice on purpose: once for explicit
+ * `data-theme="dark"` and once inside `@media (prefers-color-scheme: dark)`
+ * for `data-theme="system"`. Apps without a dark toggle omit `data-theme` on
+ * `<html>` and stay light.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-page: #090c17;
+  --color-panel: #10142a;
+  --color-surface: #171c35;
+  --color-subtle: #1d2342;
+  --color-ink: #e7e9f3;
+  --color-line: #343c5e;
+  --color-line-soft: rgb(169 220 255 / 0.16);
+  --color-control: #6e78a6;
+  --color-title: #a9dcff;
+  --color-sky: #1a3152;
+  --color-navy: #0c1532;
+  --color-acm-dark: #74c4f4;
+  --color-acm-hover: #006da6;
+  --color-grape: #9a8ae6;
+  --color-amber: #e8ab35;
+  --color-phosphor: #3ccb5c;
+  --color-beige: #d2c294;
+  --color-shadow: #03050c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    color-scheme: dark;
+    --color-page: #090c17;
+    --color-panel: #10142a;
+    --color-surface: #171c35;
+    --color-subtle: #1d2342;
+    --color-ink: #e7e9f3;
+    --color-line: #343c5e;
+    --color-line-soft: rgb(169 220 255 / 0.16);
+    --color-control: #6e78a6;
+    --color-title: #a9dcff;
+    --color-sky: #1a3152;
+    --color-navy: #0c1532;
+    --color-acm-dark: #74c4f4;
+    --color-acm-hover: #006da6;
+    --color-grape: #9a8ae6;
+    --color-amber: #e8ab35;
+    --color-phosphor: #3ccb5c;
+    --color-beige: #d2c294;
+    --color-shadow: #03050c;
+  }
+}

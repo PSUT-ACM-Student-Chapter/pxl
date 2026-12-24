@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { buttonClasses, type ButtonSize, type ButtonVariant } from "@/components/ui/Button";
-import { mergeBlankRel, normalizeMenuDividers, resolveSafeHref } from "@/components/ui/href";
-import { tabCountClasses, tabItemClasses } from "@/components/ui/Tabs";
+import { buttonClasses, type ButtonSize, type ButtonVariant } from "@pxl/ui/Button";
+import { mergeBlankRel, normalizeMenuDividers, resolveSafeHref } from "@pxl/ui/href";
+import { tabCountClasses, tabItemClasses } from "@pxl/ui/Tabs";
+
+const PXL_UI_ROOT = path.resolve(import.meta.dirname, "../../../../packages/pxl-ui");
+const ARENA_ROOT = path.resolve(import.meta.dirname, "../..");
 
 describe("Calm Retro @pxl/ui primitives", () => {
   it("builds distinct, non-empty classes for every Button variant and size without !important hacks", () => {
-    const variants: ButtonVariant[] = ["primary", "secondary", "ghost", "danger", "danger-outline"];
+    const variants: ButtonVariant[] = ["primary", "secondary", "selected", "ghost", "danger", "danger-outline"];
     const sizes: ButtonSize[] = ["sm", "md", "icon"];
     for (const variant of variants) {
       for (const size of sizes) {
@@ -20,6 +23,7 @@ describe("Calm Retro @pxl/ui primitives", () => {
     }
     assert.ok(buttonClasses({ fullWidth: true }).includes("w-full"));
     assert.ok(buttonClasses({ variant: "primary" }).includes("hover:bg-acm-hover"));
+    assert.ok(buttonClasses({ variant: "selected" }).includes("border-acm"));
   });
 
   it("validates hrefs safely and blocks javascript:, data:, vbscript:, protocol-relative, backslash, and control-char bypasses", () => {
@@ -81,25 +85,45 @@ describe("Calm Retro @pxl/ui primitives", () => {
     assert.ok(tabItemClasses(true).includes("border-acm"));
   });
 
-  it("defines Calm Retro semantic tokens in light mode and both dark-mode blocks", () => {
-    const css = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
+  it("defines Calm Retro semantic tokens in @pxl/ui/tokens.css across light mode and both dark-mode blocks", () => {
+    const tokensCss = readFileSync(path.join(PXL_UI_ROOT, "src/tokens.css"), "utf8");
+    const arenaCss = readFileSync(path.join(ARENA_ROOT, "src/app/globals.css"), "utf8");
+    const repoRoot = path.resolve(PXL_UI_ROOT, "../..");
+    assert.ok(tokensCss.includes('@source "./";'), "expected @source directive in @pxl/ui/tokens.css for Tailwind v4 scanning");
+    for (const app of ["arena", "reviews", "site", "ide"]) {
+      const appCss = readFileSync(path.join(repoRoot, "apps", app, "src/app/globals.css"), "utf8");
+      assert.ok(appCss.includes('@import "@pxl/ui/tokens.css";'), `expected apps/${app}/src/app/globals.css to import @pxl/ui/tokens.css`);
+    }
     for (const token of ["--color-subtle:", "--color-line-soft:", "--color-acm-hover:"]) {
-      const matches = css.match(new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) ?? [];
+      const matches = tokensCss.match(new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) ?? [];
       assert.equal(matches.length, 3, `expected ${token} in @theme, [data-theme="dark"], and prefers-color-scheme: dark`);
     }
-    assert.ok(css.includes("@layer components"), "expected .btn/.chip/.window inside @layer components");
+    assert.ok(arenaCss.includes("@layer components"), "expected .btn/.chip/.window inside @layer components");
   });
 
-  it("exports ProblemRow from the server-safe @/components/ui barrel", () => {
-    const barrel = readFileSync(path.join(process.cwd(), "src/components/ui/index.ts"), "utf8");
-    const problemRow = readFileSync(path.join(process.cwd(), "src/components/ui/ProblemRow.tsx"), "utf8");
+  it("keeps @pxl/ui free of runtime dependencies so Next.js standalone Docker copies stay self-contained", () => {
+    const pkg = JSON.parse(readFileSync(path.join(PXL_UI_ROOT, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
+    assert.equal(
+      Object.keys(pkg.dependencies ?? {}).length,
+      0,
+      "packages/pxl-ui must remain peer-dependency-only so apps/*/.next/standalone/apps/<app> stays self-contained",
+    );
+  });
+
+  it("exports ProblemRow from the server-safe @pxl/ui barrel", () => {
+    const barrel = readFileSync(path.join(PXL_UI_ROOT, "src/index.ts"), "utf8");
+    const problemRow = readFileSync(path.join(PXL_UI_ROOT, "src/ProblemRow.tsx"), "utf8");
+    const arenaShim = readFileSync(path.join(ARENA_ROOT, "src/components/ui/index.ts"), "utf8");
     assert.ok(barrel.includes('export { ProblemRow, type ProblemRowProps } from "./ProblemRow";'));
     assert.ok(!barrel.includes('"use client"'), "server-safe barrel must not include a client directive");
     assert.ok(!problemRow.includes('"use client"'), "ProblemRow must remain a server-safe component");
+    assert.ok(!arenaShim.includes('"use client"'), "arena ui barrel shim must remain server-safe");
   });
 
   it("enforces guardFeatureWrite across every exported coaching server action", () => {
-    const src = readFileSync(path.join(process.cwd(), "src/app/coach/actions.ts"), "utf8");
+    const src = readFileSync(path.join(ARENA_ROOT, "src/app/coach/actions.ts"), "utf8");
     const exported = src.match(/^export async function /gm) ?? [];
     const guarded = src.match(/guardFeatureWrite\("coaching"\)/g) ?? [];
     assert.ok(exported.length >= 40, "expected coaching actions to exist");

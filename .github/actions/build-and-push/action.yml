@@ -3,8 +3,12 @@ description: Builds a linux/amd64 Docker image with Buildx GHA caching and pushe
 
 inputs:
   context:
-    description: Docker build context directory (e.g. apps/arena)
+    description: Docker build context directory (e.g. . or apps/arena)
     required: true
+  file:
+    description: Optional Dockerfile path (defaults to <context>/Dockerfile)
+    required: false
+    default: ""
   image:
     description: Package name under ghcr.io/<owner>/ (e.g. pxl-arena)
     required: true
@@ -36,9 +40,9 @@ runs:
         IMAGE: ${{ inputs.image }}
         TAG: ${{ inputs.tag }}
         SHA: ${{ inputs.sha }}
-        CACHE_SCOPE: ${{ inputs.cache_scope }}
         EXTRA_CACHE_FROM: ${{ inputs.extra_cache_from }}
         EXTRA_BUILD_ARGS: ${{ inputs.build_args }}
+        CACHE_SCOPE: ${{ inputs.cache_scope }}
       run: |
         set -euo pipefail
         OWNER="${GITHUB_REPOSITORY_OWNER,,}"
@@ -87,6 +91,7 @@ runs:
       uses: docker/build-push-action@v6
       with:
         context: ${{ inputs.context }}
+        file: ${{ inputs.file || format('{0}/Dockerfile', inputs.context) }}
         platforms: linux/amd64
         push: true
         tags: ${{ steps.meta.outputs.tags }}

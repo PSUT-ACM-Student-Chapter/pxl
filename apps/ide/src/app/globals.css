@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@pxl/ui/tokens.css";
 
 @custom-variant dark {
   &:where([data-theme="dark"], [data-theme="dark"] *) {
@@ -12,39 +13,13 @@
 }
 
 /*
- * Palette pulled from @psutacm posts: ACM logo blue, navy event posters,
- * pale sky/halftone backgrounds, cream "notebook paper", and PXL himself —
- * a beige retro computer with a phosphor-green CRT face.
+ * IDE typography and shadow scale layered on top of @pxl/ui's shared Calm Retro tokens.
  */
 @theme {
-  --color-acm: #0085ca;
-  --color-acm-dark: #005f91;
-  --color-navy: #0b1f4b;
-  --color-ink: #13162b;
-  --color-sky: #cfe8f7;
-  --color-paper: #f5f0e3;
-  --color-beige: #d9c9a0;
-  --color-beige-dark: #a8956a;
-  --color-crt: #0f2a1a;
-  --color-phosphor: #3ddc5f;
-  --color-grape: #5b4b9a;
-  --color-signal: #d7263d;
-  --color-amber: #f2b134;
-
-  /* Semantic colors: these are what light/dark mode and the designs swap. */
-  --color-page: #cfe8f7; /* behind everything */
-  --color-panel: #f5f0e3; /* window bodies */
-  --color-surface: #ffffff; /* cards and fields inside them */
-  --color-title: #0b1f4b; /* headings */
-  --color-console: #13162b; /* always-dark strips (footer, terminals) */
-  --color-shadow: #13162b; /* the hard pixel shadow */
-  --color-line: #13162b; /* borders: ink in light mode, a softer line in dark */
-  --color-control: #13162b; /* borders of things you use (fields, chips, buttons): always 3:1 or more */
-  --color-glow: #cfe8f7; /* light text on navy and terminal panels (never darkens) */
-
   --font-pixel: var(--font-press-start), ui-monospace, monospace;
   --font-term: var(--font-vt323), ui-monospace, monospace;
   --font-sans: var(--font-plex-mono), ui-monospace, monospace;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
 
   --shadow-pixel: 4px 4px 0 0 var(--color-shadow);
 
@@ -53,7 +28,6 @@
   --text-xs--line-height: 1.45;
   --text-sm: 0.9375rem;
   --text-sm--line-height: 1.5;
-  --shadow-pixel-sm: 2px 2px 0 0 var(--color-shadow);
 }
 
 body {
@@ -521,27 +495,11 @@ summary.chip::-webkit-details-marker {
 }
 
 /* ───────────────────────── Dark mode ─────────────────────────
- * The same tokens, darker. "system" follows the device setting; both use the
- * same values. `paper` stays light on purpose: it's the text on navy bars.
+ * Shared Calm Retro surface/border tokens live in `@pxl/ui/tokens.css`.
+ * Below are IDE-specific syntax, rank, and chart dark-mode overrides
+ * (repeated in both `[data-theme="dark"]` and `prefers-color-scheme: dark`).
  */
 :root[data-theme="dark"] {
-  color-scheme: dark;
-  /* Layers: page (deepest) → panel (windows) → surface (cards, fields). */
-  --color-page: #090c17;
-  --color-panel: #10142a;
-  --color-surface: #171c35;
-  --color-ink: #e7e9f3;
-  --color-line: #343c5e;
-  --color-control: #6e78a6;
-  --color-title: #a9dcff;
-  --color-sky: #1a3152;
-  --color-navy: #0c1532;
-  --color-acm-dark: #74c4f4;
-  --color-grape: #9a8ae6;
-  --color-amber: #e8ab35;
-  --color-phosphor: #3ccb5c;
-  --color-beige: #d2c294;
-  --color-shadow: #03050c;
   --rank-newbie: #a8abba;
   --rank-pupil: #63d46f;
   --rank-specialist: #43d9ce;
@@ -612,23 +570,6 @@ summary.chip::-webkit-details-marker {
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
-    color-scheme: dark;
-    /* Layers: page (deepest) → panel (windows) → surface (cards, fields). */
-    --color-page: #090c17;
-    --color-panel: #10142a;
-    --color-surface: #171c35;
-    --color-ink: #e7e9f3;
-    --color-line: #343c5e;
-    --color-control: #6e78a6;
-    --color-title: #a9dcff;
-    --color-sky: #1a3152;
-    --color-navy: #0c1532;
-    --color-acm-dark: #74c4f4;
-    --color-grape: #9a8ae6;
-    --color-amber: #e8ab35;
-    --color-phosphor: #3ccb5c;
-    --color-beige: #d2c294;
-    --color-shadow: #03050c;
     --rank-newbie: #a8abba;
     --rank-pupil: #63d46f;
     --rank-specialist: #43d9ce;
@@ -933,6 +874,13 @@ summary.chip::-webkit-details-marker {
   --code-function: #268bd2;
   --code-meta: #cb4b16;
   --code-def: #93a1a1;
+}
+/* Derive @pxl/ui Calm Retro semantic tokens for non-PXL editor palettes. */
+:root[data-palette]:not([data-palette^="pxl-"]) {
+  --color-acm-hover: color-mix(in srgb, var(--color-acm) 84%, black);
+  --color-subtle: color-mix(in srgb, var(--color-surface) 78%, var(--color-panel));
+  --color-line-soft: color-mix(in srgb, var(--color-ink) 18%, transparent);
+  --color-sky: color-mix(in srgb, var(--color-acm) 24%, var(--color-surface));
 }
 
 /* ───────────────────────── ICPC visual alerts (silent-PC fallback) ───────────────────────── */

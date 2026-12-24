@@ -1,6 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
+import { Button } from "@pxl/ui";
 import { useKeptForm } from "@/lib/use-kept-form";
 import { joinLecture } from "./actions";
 
@@ -32,7 +33,9 @@ export function JoinForm({ initialError, label = "Code on screen" }: { initialEr
           placeholder="e.g. K7Q2MX"
           className="field font-pixel text-sm uppercase tracking-widest"
         />
-        <button className="btn shrink-0" disabled={pending}>{pending ? "…" : "GO ▶"}</button>
+        <Button type="submit" variant="primary" size="md" className="shrink-0" disabled={pending}>
+          {pending ? "…" : "Go ▶"}
+        </Button>
       </div>
       {state.error && <p role="alert" className="font-term text-lg text-signal">! {state.error}</p>}
       <p className="font-term text-lg text-ink/70">

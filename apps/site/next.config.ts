@@ -1,4 +1,7 @@
+import path from "node:path";
 import type { NextConfig } from "next";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
 // The page is prerendered (static, served from the CDN), so a per-request
 // nonce isn't possible: Next's inline bootstrap scripts need 'unsafe-inline'.
@@ -32,6 +35,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingRoot: REPO_ROOT,
+  transpilePackages: ["@pxl/ui"],
+  turbopack: { root: REPO_ROOT },
   poweredByHeader: false,
   typescript: {
     // CI runs `npm run typecheck` before building Docker images, so Docker sets SKIP_TYPECHECK=1.

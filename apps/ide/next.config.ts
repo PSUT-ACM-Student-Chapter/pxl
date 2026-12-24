@@ -1,4 +1,7 @@
+import path from "node:path";
 import type { NextConfig } from "next";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
 // Code runs on PXL Arena's sandboxed runner (no login), so the
 // page may connect there (or dev-arena for staging), to Pyodide, and to its own origin. Next's inline
@@ -39,6 +42,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingRoot: REPO_ROOT,
+  transpilePackages: ["@pxl/ui"],
+  turbopack: { root: REPO_ROOT },
   poweredByHeader: false,
   // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).
   skipTrailingSlashRedirect: true,

@@ -1,20 +1,22 @@
 # syntax=docker/dockerfile:1
 
 FROM node:24-bookworm-slim AS deps
-WORKDIR /app
-COPY package.json package-lock.json ./
+WORKDIR /repo/apps/site
+COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
+COPY apps/site/package.json apps/site/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 FROM node:24-bookworm-slim AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY . .
+WORKDIR /repo/apps/site
+COPY --from=deps /repo/apps/site/node_modules ./node_modules
+COPY packages/pxl-ui /repo/packages/pxl-ui
+COPY apps/site ./
 ARG NEXT_PUBLIC_CF_BEACON_TOKEN=
 ENV NEXT_PUBLIC_CF_BEACON_TOKEN=$NEXT_PUBLIC_CF_BEACON_TOKEN
 ENV NEXT_TELEMETRY_DISABLED=1
 ARG SKIP_TYPECHECK=0
 ENV SKIP_TYPECHECK=$SKIP_TYPECHECK
-RUN --mount=type=cache,target=/app/.next/cache npm run build
+RUN --mount=type=cache,target=/repo/apps/site/.next/cache npm run build
 
 FROM node:24-bookworm-slim AS runner
 WORKDIR /app
@@ -25,9 +27,9 @@ ENV HOSTNAME=0.0.0.0
 
 RUN groupadd --system --gid 1001 nodejs && useradd --system --uid 1001 --gid nodejs nextjs
 
-COPY --from=builder --chown=nextjs:nodejs /app/public ./public
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/site/public ./public
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/site/.next/standalone/apps/site ./
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/site/.next/static ./.next/static
 
 USER nextjs
 EXPOSE 3000

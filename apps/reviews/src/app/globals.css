@@ -1,31 +1,16 @@
 @import "tailwindcss";
+@import "@pxl/ui/tokens.css";
 
 /*
- * Palette pulled from @psutacm posts: ACM logo blue, navy event posters,
- * pale sky/halftone backgrounds, cream "notebook paper", and PXL himself —
- * a beige retro computer with a phosphor-green CRT face.
+ * Reviews typography and shadows layered on top of @pxl/ui's shared Calm Retro tokens.
  */
 @theme {
-  --color-acm: #0085ca;
-  --color-acm-dark: #005f91;
-  --color-navy: #0b1f4b;
-  --color-ink: #13162b;
-  --color-sky: #cfe8f7;
-  --color-paper: #f5f0e3;
-  --color-beige: #d9c9a0;
-  --color-beige-dark: #a8956a;
-  --color-crt: #0f2a1a;
-  --color-phosphor: #3ddc5f;
-  --color-grape: #5b4b9a;
-  --color-signal: #d7263d;
-  --color-amber: #f2b134;
-
   --font-pixel: var(--font-press-start), ui-monospace, monospace;
   --font-term: var(--font-vt323), ui-monospace, monospace;
   --font-sans: var(--font-plex-mono), ui-monospace, monospace;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
 
   --shadow-pixel: 4px 4px 0 0 var(--color-ink);
-  --shadow-pixel-sm: 2px 2px 0 0 var(--color-ink);
 }
 
 body {

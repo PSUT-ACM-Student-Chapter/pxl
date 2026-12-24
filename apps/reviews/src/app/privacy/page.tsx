@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { ButtonLink } from "@pxl/ui";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 
@@ -59,7 +59,9 @@ export default function PrivacyPage() {
         </p>
       </Window>
 
-      <Link href="/" className="btn btn-ghost">◀ HOME</Link>
+      <ButtonLink href="/" variant="secondary" size="sm">
+        ◀ Home
+      </ButtonLink>
     </div>
   );
 }

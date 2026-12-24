@@ -1,3 +1,4 @@
+import { ButtonLink } from "@pxl/ui";
 import { SectionHead } from "@/components/SectionHead";
 import { Window } from "@/components/Window";
 import { ARENA_URL, FAQ, SOCIAL } from "@/data/site";
@@ -13,7 +14,7 @@ const JOIN_STEPS = [
     n: "2",
     t: "Make your Arena account",
     d: "Sign in with your PSUT Google account and link your Codeforces handle to get on the PSUT scoreboards.",
-    cta: { href: ARENA_URL, label: "OPEN ARENA" },
+    cta: { href: ARENA_URL, label: "Open Arena" },
   },
   {
     n: "3",
@@ -39,9 +40,9 @@ export function Join() {
                 <h3 className="font-semibold">{s.t}</h3>
                 <p className="text-sm text-ink/80">{s.d}</p>
                 {s.cta && (
-                  <a href={s.cta.href} rel="noopener" className="btn btn-ghost mt-3 !px-3 !py-2 !text-[9px]">
+                  <ButtonLink href={s.cta.href} target="_self" variant="secondary" size="sm" className="mt-3">
                     {s.cta.label} →
-                  </a>
+                  </ButtonLink>
                 )}
               </div>
             </li>
