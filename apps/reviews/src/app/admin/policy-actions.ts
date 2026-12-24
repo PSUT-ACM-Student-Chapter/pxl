@@ -15,7 +15,7 @@ import {
   upsertRole,
 } from "@/lib/policy";
 import { isReviewsFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
-import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@/lib/policy-engine";
+import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@pxl/policy";
 import { setUndoToast } from "@/lib/undo-toast";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;

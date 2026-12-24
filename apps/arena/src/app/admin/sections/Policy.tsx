@@ -17,7 +17,7 @@ import {
   simulatePolicy,
 } from "@/lib/policy";
 import { DEFAULT_ARENA_ROLES, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
-import { FEATURE_MODES, type FeatureMode } from "@/lib/policy-engine";
+import { FEATURE_MODES, type FeatureMode } from "@pxl/policy";
 import { ConfirmButton } from "../forms";
 import {
   deleteRoleAction,

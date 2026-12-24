@@ -5,13 +5,14 @@ Rules every committee member (and every Claude session) follows, for every app. 
 
 ## Where things are
 - `apps/arena` (arena.psutacm.com), `apps/reviews` (reviews.psutacm.com), `apps/site` (psutacm.com),
-  `apps/ide` (ide.psutacm.com), plus `packages/pxl-ui` (`@pxl/ui`, shared Calm Retro UI primitives & design tokens)
+  `apps/ide` (ide.psutacm.com), plus `packages/pxl-ui` (`@pxl/ui`, shared Calm Retro UI primitives & design tokens),
+  `packages/pxl-policy` (`@pxl/policy`, shared policy engine, cross-app catalog & HMAC SSO/snapshot tokens),
   and `apps/worker` (zero-Docker Go `pxl-worker` judging & IDE runner binary).
   Each web app is its own Next.js project: run `npm` commands **inside its folder**; run `go test ./...` inside `apps/worker`.
 - CI and deploys: `.github/workflows/<app>.yml` (plus `arena-prod`, `arena-sync`, `worker.yml`).
 
 ## Architecture
-Four separate Next.js 16 / React 19 apps self-hosted on Coolify, sharing the `packages/pxl-ui` (`@pxl/ui`) Calm Retro UI package, plus a horizontally scalable Go `pxl-worker` fleet.
+Four separate Next.js 16 / React 19 apps self-hosted on Coolify, sharing `packages/pxl-ui` (`@pxl/ui`) and `packages/pxl-policy` (`@pxl/policy`), plus a horizontally scalable Go `pxl-worker` fleet.
 The web apps share no database or logins; the only runtime link between them is HTTP: the IDE runs code on the Arena's
 `/api/ide/public-run`, and the site reads the Arena's contest calendar (`/api/contests.ics`).
 

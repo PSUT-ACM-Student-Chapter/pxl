@@ -30,7 +30,7 @@ import {
   type PolicyEvaluator,
   type PolicySnapshot,
   type RoleRecord,
-} from "./policy-engine";
+} from "@pxl/policy";
 import { isCurrentHead } from "./semesters";
 
 export type ArenaPolicy = PolicyEvaluator<ArenaCapability, ArenaFeatureKey>;
