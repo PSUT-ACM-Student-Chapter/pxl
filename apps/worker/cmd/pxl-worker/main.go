@@ -73,7 +73,7 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  PXL_WORKER_TOKEN=... pxl-worker join --arenas <url1,url2> [--name <name>] [--pool reference|official|ide] [--slots N] [--cas-dir /var/lib/pxl-cas] [--cas-max-gb 4] [--isolation auto|isolate|process] [--peer-listen 0.0.0.0:8092 --peer-advertise http://<lan-ip>:8092]")
+	fmt.Println("  PXL_WORKER_TOKEN=... pxl-worker join --arenas <url1,url2> [--name <name>] [--pool reference|official|ide] [--slots N] [--cas-dir /var/lib/pxl-cas] [--cas-max-gb 4] [--isolation auto|isolate|process] [--peer-site <lan-site>] [--peer-listen 0.0.0.0:8092 --peer-advertise http://<lan-ip>:8092]")
 	fmt.Println("  pxl-worker cas-proxy --upstream <url> [--listen 0.0.0.0:8090] [--cas-dir /var/lib/pxl-cas-proxy] [--cas-max-gb 16]")
 	fmt.Println("  PXL_NODE_TOKEN=... pxl-worker cluster-sync --primary <url> --local <url> --contest-id <uuid> [--health-listen 127.0.0.1:8095]")
 	fmt.Println("  PXL_PROJECTOR_KEY=... pxl-worker sse-relay --upstream <url> --slug <contest-slug> [--listen 0.0.0.0:8096] [--max-clients 10000]")
@@ -108,6 +108,7 @@ func runJoin(args []string) error {
 	casDirFlag := fs.String("cas-dir", envStrOrDefault("PXL_CAS_DIR", defaultCasDir()), "Local immutable CAS directory")
 	casMaxGbFlag := fs.Int("cas-max-gb", envIntOrDefault("PXL_CAS_MAX_GB", 4), "Maximum local CAS disk quota in GiB")
 	isoFlag := fs.String("isolation", envStrOrDefault("PXL_ISOLATION", "auto"), "Sandbox isolation mode: auto, isolate, or process")
+	peerSiteFlag := fs.String("peer-site", strings.TrimSpace(os.Getenv("PXL_PEER_SITE")), "Optional LAN site tag for P2P CAS discovery (e.g. psut-lab-a). Omit on cloud VPS / remote workers so they never dial unreachable campus LAN IPs")
 	peerListenFlag := fs.String("peer-listen", strings.TrimSpace(os.Getenv("PXL_PEER_LISTEN")), "Optional LAN listen address to serve cached CAS blobs to trusted peer workers (e.g. 0.0.0.0:8092)")
 	peerAdvertiseFlag := fs.String("peer-advertise", strings.TrimSpace(os.Getenv("PXL_PEER_ADVERTISE")), "Optional LAN URL advertised to peer workers (e.g. http://192.168.1.24:8092)")
 	if err := fs.Parse(args); err != nil {
@@ -159,6 +160,17 @@ func runJoin(args []string) error {
 		}
 		peerAdvertise = validPeer
 	}
+	peerSiteRaw := strings.TrimSpace(*peerSiteFlag)
+	peerSite, err := peercas.NormalizePeerSite(peerSiteRaw)
+	if err != nil {
+		return fmt.Errorf("invalid --peer-site: %w", err)
+	}
+	if peerSiteRaw != "" && peerSite == "" && peerAdvertise != "" {
+		return fmt.Errorf("--peer-site cannot be %q when --peer-listen/--peer-advertise is enabled", peerSiteRaw)
+	}
+	if peerSite == "" && peerAdvertise != "" {
+		peerSite = "default"
+	}
 
 	log.Printf("Running CPU calibration suite...")
 	cal := calibrate.Run()
@@ -177,6 +189,7 @@ func runJoin(args []string) error {
 		Slots:         slots,
 		WarmProblems:  store.WarmManifests(),
 		PeerURL:       peerAdvertise,
+		PeerSite:      peerSite,
 	}
 
 	regResp, err := cli.Register(ctx, regReq)
@@ -190,7 +203,8 @@ func runJoin(args []string) error {
 	log.Printf("Connected as worker %s (pool=%s, status=%s, slots=%d, scale=%d)",
 		regResp.Worker.WorkerID, regResp.Worker.Pool, regResp.Worker.Status, slots, effectiveScale)
 
-	// Leaderless LAN P2P CAS client pool + optional read-only LAN server (non-IDE workers only).
+	// Leaderless LAN P2P CAS client pool + optional read-only LAN server (non-IDE workers with an active LAN site only).
+	// Cloud VPS and remote home workers omit --peer-site/--peer-listen so peerPool stays nil with zero wasted LAN dials.
 	peerTokens := &peercas.TokenRing{}
 	var peerPool *peercas.Pool
 	var peerSrv *http.Server
@@ -207,7 +221,7 @@ func runJoin(args []string) error {
 			}
 		})
 	}
-	if regResp.Worker.Pool != "ide" {
+	if regResp.Worker.Pool != "ide" && peerSite != "" {
 		peerPool = peercas.NewPool(peerAdvertise, peerTokens)
 		applyPeerDiscovery(peerPool, regResp.Peers, regResp.PeerAuthTokens)
 		defer peerPool.CloseIdleConnections()
@@ -225,11 +239,13 @@ func runJoin(args []string) error {
 				IdleTimeout:       60 * time.Second,
 			}
 			go func() {
-				log.Printf("[peercas] serving read-only authenticated LAN CAS on %s (advertised=%s)", ln.Addr().String(), peerAdvertise)
+				log.Printf("[peercas] serving read-only authenticated LAN CAS on %s (site=%s, advertised=%s)", ln.Addr().String(), peerSite, peerAdvertise)
 				if err := peerSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 					log.Printf("[peercas] server error: %v", err)
 				}
 			}()
+		} else {
+			log.Printf("[peercas] LAN P2P CAS client enabled (site=%s, read-only)", peerSite)
 		}
 	}
 
@@ -247,7 +263,7 @@ func runJoin(args []string) error {
 	bgWg.Add(1)
 	go func() {
 		defer bgWg.Done()
-		runPrewarmPass(ctx, cli, store, peerPool, peerAdvertise, &peerStopped, &workerStatus)
+		runPrewarmPass(ctx, cli, store, peerPool, peerAdvertise, peerSite, &peerStopped, &workerStatus)
 		ticker := time.NewTicker(90 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -255,7 +271,7 @@ func runJoin(args []string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				runPrewarmPass(ctx, cli, store, peerPool, peerAdvertise, &peerStopped, &workerStatus)
+				runPrewarmPass(ctx, cli, store, peerPool, peerAdvertise, peerSite, &peerStopped, &workerStatus)
 			}
 		}
 	}()
@@ -447,7 +463,7 @@ func applyPeerDiscovery(pool *peercas.Pool, peers []client.PeerInfo, tokens *cli
 	pool.Update(urls, cur, prev)
 }
 
-func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *cas.Store, peerPool *peercas.Pool, peerAdvertise string, peerStopped *atomic.Bool, statusVal *atomic.Value) {
+func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *cas.Store, peerPool *peercas.Pool, peerAdvertise, peerSite string, peerStopped *atomic.Bool, statusVal *atomic.Value) {
 	isBlocked := func() bool {
 		s, _ := statusVal.Load().(string)
 		return s == "draining" || s == "quarantined" || s == "revoked"
@@ -459,10 +475,12 @@ func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *ca
 	defer cancel()
 
 	advertise := peerAdvertise
+	activeSite := peerSite
 	if peerStopped != nil && peerStopped.Load() {
 		advertise = ""
+		activeSite = ""
 	}
-	resp, err := cli.FetchPrewarmTargets(prewarmCtx, advertise)
+	resp, err := cli.FetchPrewarmTargets(prewarmCtx, advertise, activeSite)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("[prewarm] fetch targets skipped: %v", err)

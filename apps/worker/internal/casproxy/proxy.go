@@ -389,6 +389,12 @@ func (p *Proxy) handlePrewarmPassThrough(w http.ResponseWriter, r *http.Request)
 	if authHeader != "" {
 		req.Header.Set("Authorization", authHeader)
 	}
+	if peerURL := strings.TrimSpace(r.Header.Get("X-Pxl-Peer-Url")); peerURL != "" {
+		req.Header.Set("X-Pxl-Peer-Url", peerURL)
+	}
+	if peerSite := strings.TrimSpace(r.Header.Get("X-Pxl-Peer-Site")); peerSite != "" {
+		req.Header.Set("X-Pxl-Peer-Site", peerSite)
+	}
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
 		if r.Context().Err() != nil {
