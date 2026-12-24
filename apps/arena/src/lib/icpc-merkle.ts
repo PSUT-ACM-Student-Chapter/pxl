@@ -24,13 +24,29 @@ export type MerkleTestcaseGroupNode = {
   cases: MerkleTestcaseLeaf[];
 };
 
+export type MerkleCheckerProtocol = "testlib" | "icpc";
+
 export type MerkleCheckerSpec =
   | { kind: "default"; flags: string | null }
   | {
       kind: "custom";
+      protocol?: MerkleCheckerProtocol;
       flags: string | null;
       files: Array<{ path: string; sha256: string; bytes: number }>;
     };
+
+export function detectCustomCheckerProtocol(
+  files: ReadonlyArray<{ relPath: string; bytes: Uint8Array }>,
+): MerkleCheckerProtocol {
+  for (const f of files) {
+    if (!/\.(cpp|cc|cxx|h|hpp|hh)$/i.test(f.relPath)) continue;
+    const sample = Buffer.from(f.bytes.subarray(0, Math.min(f.bytes.byteLength, 128 * 1024))).toString("utf8");
+    if (sample.includes("registerTestlibCmd") || sample.includes("testlib.h")) {
+      return "testlib";
+    }
+  }
+  return "icpc";
+}
 
 export type ProblemRevisionManifest = {
   schema: 1;
@@ -169,7 +185,12 @@ export async function ingestCdpZipToCas(
       const res = await storeBlob(vf.bytes);
       storedFiles.push({ path: vf.relPath, sha256: res.hash, bytes: res.bytes });
     }
-    checker = { kind: "custom", flags: validatorFlags, files: storedFiles };
+    checker = {
+      kind: "custom",
+      protocol: detectCustomCheckerProtocol(validatorFiles),
+      flags: validatorFlags,
+      files: storedFiles,
+    };
   } else {
     checker = { kind: "default", flags: validatorFlags };
   }

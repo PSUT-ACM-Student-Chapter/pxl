@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { access, chmod, mkdir, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { access, chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import * as zlib from "node:zlib";
 
@@ -21,6 +23,7 @@ export const MAX_CAS_BATCH_HASHES = 4096;
 export const MAX_CAS_BATCH_BYTES = 32 * 1024 * 1024; // 32 MB VPS-safe batch cap
 export const MAX_CAS_INGEST_ZIP_BYTES = 64 * 1024 * 1024; // 64 MB guard for in-memory ZIP ingest
 export const MIN_CAS_FREE_DISK_BYTES = 256 * 1024 * 1024; // Refuse put-batch if VPS disk < 256 MB free
+export const MAX_PACK_CACHE_BYTES = 256 * 1024 * 1024; // 256 MB LRU disk cap for pre-compressed cold pack-cache
 const MAX_CONCURRENT_BATCH_OPS = 3;
 
 export type CasCompression = "zstd" | "gzip" | "none";
@@ -145,15 +148,19 @@ export function resolveDefaultCasDir(): string {
  * Git-style immutable local Content-Addressable Storage (CAS) directory:
  * `<root>/objects/sha256/<aa>/<bb>/<full-64-hex>`
  */
+export const PACK_CACHE_KEY_RE = /^[a-f0-9]{64}\.(zstd|gzip)$/;
+
 export class LocalCasStore {
   readonly rootDir: string;
   private readonly objectsRoot: string;
   private readonly tmpDir: string;
+  private readonly packCacheDir: string;
 
   constructor(rootDir = resolveDefaultCasDir()) {
     this.rootDir = path.resolve(rootDir);
     this.objectsRoot = path.join(this.rootDir, "objects", "sha256");
     this.tmpDir = path.join(this.rootDir, "tmp");
+    this.packCacheDir = path.join(this.rootDir, "pack-cache");
   }
 
   /** Resolve a validated SHA-256 hash to its immutable file path with containment check. */
@@ -166,6 +173,119 @@ export class LocalCasStore {
       throw new CasClientError(400, "CAS object path escaped root directory.");
     }
     return resolved;
+  }
+
+  /** Resolve a validated `<manifestSha256>.<compression>` key inside `<root>/pack-cache/` (compressed packs only). */
+  private packCachePath(manifestSha256: string, compression: CasCompression): string {
+    const key = `${manifestSha256}.${compression}`;
+    if (!PACK_CACHE_KEY_RE.test(key)) {
+      throw new CasClientError(400, "Invalid CAS pack-cache key.");
+    }
+    const resolved = path.resolve(this.packCacheDir, key);
+    if (!resolved.startsWith(this.packCacheDir + path.sep)) {
+      throw new CasClientError(400, "CAS pack-cache path escaped root directory.");
+    }
+    return resolved;
+  }
+
+  /** Return a pre-compressed full-manifest packfile Buffer if cached locally, or null on miss. */
+  async getCachedPack(manifestSha256: string, compression: CasCompression): Promise<Buffer | null> {
+    if (compression === "none" || !isValidSha256(manifestSha256)) return null;
+    try {
+      const p = this.packCachePath(manifestSha256, compression);
+      const data = await readFile(p);
+      const now = new Date();
+      await utimes(p, now, now).catch(() => {});
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Open a Web ReadableStream over a cached pre-compressed packfile (~64 KiB/conn RAM instead of
+   * buffering 32 MiB Buffers in Node heap across 25 concurrent cold workers).
+   */
+  async getCachedPackStream(
+    manifestSha256: string,
+    compression: CasCompression,
+  ): Promise<{ stream: ReadableStream<Uint8Array>; size: number } | null> {
+    if (compression === "none" || !isValidSha256(manifestSha256)) return null;
+    try {
+      const p = this.packCachePath(manifestSha256, compression);
+      const st = await lstat(p);
+      if (!st.isFile() || st.isSymbolicLink() || st.size === 0) return null;
+      const now = new Date();
+      await utimes(p, now, now).catch(() => {});
+      const nodeStream = createReadStream(p, { highWaterMark: 64 * 1024 });
+      return {
+        stream: Readable.toWeb(nodeStream) as unknown as ReadableStream<Uint8Array>,
+        size: st.size,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Atomically persist a pre-compressed full-manifest packfile and enforce LRU disk cap (skips `none`). */
+  async putCachedPack(
+    manifestSha256: string,
+    compression: CasCompression,
+    payload: Buffer,
+    maxCacheBytes = MAX_PACK_CACHE_BYTES,
+  ): Promise<void> {
+    if (
+      compression === "none" ||
+      !isValidSha256(manifestSha256) ||
+      payload.byteLength === 0 ||
+      payload.byteLength > MAX_CAS_BATCH_BYTES + 1024 * 1024
+    ) {
+      return;
+    }
+    try {
+      await this.ensureFreeDiskSpace();
+      const target = this.packCachePath(manifestSha256, compression);
+      await mkdir(this.packCacheDir, { recursive: true });
+      await mkdir(this.tmpDir, { recursive: true });
+      const tmpPath = path.join(this.tmpDir, `pack-${manifestSha256.slice(0, 12)}-${randomUUID()}.tmp`);
+      try {
+        await writeFile(tmpPath, payload);
+        await chmod(tmpPath, 0o444).catch(() => {});
+        await rename(tmpPath, target);
+      } catch {
+        await rm(tmpPath, { force: true }).catch(() => {});
+        return;
+      }
+      await this.prunePackCache(maxCacheBytes, path.basename(target));
+    } catch {
+      // Best-effort cache write — never fail the live manifest-pack response.
+    }
+  }
+
+  /** Enforce total disk budget on `<root>/pack-cache/` by evicting oldest packfiles (LRU by mtime). */
+  private async prunePackCache(maxCacheBytes: number, keepFilename?: string): Promise<void> {
+    const entries = await readdir(this.packCacheDir, { withFileTypes: true }).catch(() => []);
+    const items: Array<{ name: string; fullPath: string; size: number; mtimeMs: number }> = [];
+    let total = 0;
+    for (const ent of entries) {
+      if (!ent.isFile() || !PACK_CACHE_KEY_RE.test(ent.name)) continue;
+      const fullPath = path.join(this.packCacheDir, ent.name);
+      const st = await lstat(fullPath).catch(() => null);
+      if (!st || !st.isFile() || st.isSymbolicLink()) continue;
+      total += st.size;
+      items.push({ name: ent.name, fullPath, size: st.size, mtimeMs: st.mtimeMs });
+    }
+    if (total <= maxCacheBytes) return;
+    items.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const target = Math.floor(maxCacheBytes * 0.85);
+    for (const it of items) {
+      if (total <= target) break;
+      if (it.name === keepFilename) continue;
+      const ok = await rm(it.fullPath, { force: true })
+        .then(() => true)
+        .catch(() => false);
+      if (ok) total -= it.size;
+    }
   }
 
   /** Refuse batch writes if available disk space on the VPS drops below `minFreeBytes`. */
@@ -424,7 +544,7 @@ export async function compressBatchAsync(raw: Buffer, compression: CasCompressio
     }
     return Buffer.from(await zstdCompressAsync(raw));
   }
-  if (compression === "gzip") return Buffer.from(await gzipAsync(raw, { level: 6 }));
+  if (compression === "gzip") return Buffer.from(await gzipAsync(raw, { level: 1 }));
   return raw;
 }
 

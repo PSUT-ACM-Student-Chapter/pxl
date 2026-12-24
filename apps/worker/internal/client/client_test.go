@@ -96,3 +96,45 @@ func TestClaimedJobsBackwardCompatAndPostResultClassification(t *testing.T) {
 		t.Fatalf("expected retryable error on 503, got %v", err)
 	}
 }
+
+func TestLanVsWanCompressionAndFailover(t *testing.T) {
+	if got := preferredCasCompressionForEndpoint("http://10.0.0.10:8090"); got != "none" {
+		t.Fatalf("expected LAN RFC1918 http endpoint to choose none, got %q", got)
+	}
+	if got := preferredCasCompressionForEndpoint("http://127.0.0.1:8090"); got != "none" {
+		t.Fatalf("expected loopback http endpoint to choose none, got %q", got)
+	}
+	if got := preferredCasCompressionForEndpoint("https://judge.psutacm.com"); got != "gzip" {
+		t.Fatalf("expected WAN https endpoint to choose gzip, got %q", got)
+	}
+	if got := preferredCasCompressionForEndpoint("https://10.0.0.10:8443"); got != "gzip" {
+		t.Fatalf("expected https LAN endpoint to choose gzip, got %q", got)
+	}
+
+	// Verify doFailoverDynamic rebuilds request body per attempted endpoint (e.g. LAN 502 -> fallback endpoint).
+	var seenEndpoints []string
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer bad.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer good.Close()
+
+	cli, err := New([]string{bad.URL, good.URL}, "tok-1")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	resp, err := cli.doFailoverDynamic(context.Background(), http.MethodPost, "/api/cas/manifest-pack", func(ep string) ([]byte, error) {
+		seenEndpoints = append(seenEndpoints, ep)
+		return []byte(`{"compression":"` + preferredCasCompressionForEndpoint(ep) + `"}`), nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("doFailoverDynamic: %v", err)
+	}
+	_ = resp.Body.Close()
+	if len(seenEndpoints) != 2 || seenEndpoints[0] != bad.URL || seenEndpoints[1] != good.URL {
+		t.Fatalf("expected per-endpoint payload builder called for both endpoints, got %v", seenEndpoints)
+	}
+}

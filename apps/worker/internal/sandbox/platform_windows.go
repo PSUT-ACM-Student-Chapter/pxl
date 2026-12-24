@@ -175,7 +175,7 @@ func copyRegularNoFollow(src, dst string, mode os.FileMode) error {
 // removeAllWritable clears Windows read-only attributes before removing staged directories.
 func removeAllWritable(path string) error {
 	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
-		if err == nil {
+		if err == nil && d.Type()&os.ModeSymlink == 0 {
 			if d.IsDir() {
 				_ = os.Chmod(p, 0o700)
 			} else {

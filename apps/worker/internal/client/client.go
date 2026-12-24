@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +19,7 @@ import (
 var (
 	ErrStaleEpoch      = errors.New("stale attempt_epoch or revoked lease")
 	ErrPermanentReject = errors.New("permanent non-retryable result rejection")
+	ErrBatchTooLarge   = errors.New("cas batch exceeds server byte cap (413)")
 )
 
 // MultiArenaClient speaks outbound HTTPS to one or more Arena nodes (e.g. LAN + Cloud1 + Cloud2),
@@ -266,42 +270,70 @@ func (c *MultiArenaClient) PostResult(ctx context.Context, req ResultRequest) (s
 	return out.Status, nil
 }
 
-// FetchCasBatch downloads missing CAS objects in a single compressed HTTP round-trip.
-func (c *MultiArenaClient) FetchCasBatch(ctx context.Context, contestID string, hashes []string) ([]byte, string, error) {
-	payload, err := json.Marshal(map[string]any{
-		"contestId": contestID,
-		"hashes":    hashes,
-	})
-	if err != nil {
-		return nil, "", err
+// preferredCasCompressionForEndpoint selects "none" on plain HTTP loopback/RFC1918 LAN endpoints
+// (such as campus cas-proxy over 1 Gbps Ethernet, where gzip CPU is slower than wire speed) and "gzip" on WAN.
+func preferredCasCompressionForEndpoint(endpoint string) string {
+	if isLanPlainHTTP(endpoint) {
+		return "none"
 	}
-	resp, err := c.doFailover(ctx, http.MethodPost, "/api/cas/fetch-batch", payload, map[string]string{
+	return "gzip"
+}
+
+func isLanPlainHTTP(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
+func casEncodingFromHeaders(h http.Header) string {
+	enc := h.Get("X-Pxl-Cas-Compression")
+	if enc == "" {
+		enc = h.Get("X-Cas-Encoding")
+	}
+	if enc == "" {
+		enc = h.Get("Content-Encoding")
+	}
+	return enc
+}
+
+// StreamCasBatch downloads missing CAS objects and streams resp.Body directly into unpack
+// without buffering the entire batch payload in RAM.
+func (c *MultiArenaClient) StreamCasBatch(
+	ctx context.Context,
+	contestID string,
+	hashes []string,
+	unpack func(r io.Reader, encoding string) (int, error),
+) (int, error) {
+	resp, err := c.doFailoverDynamic(ctx, http.MethodPost, "/api/cas/fetch-batch", func(ep string) ([]byte, error) {
+		return json.Marshal(map[string]any{
+			"contestId":   contestID,
+			"hashes":      hashes,
+			"compression": preferredCasCompressionForEndpoint(ep),
+		})
+	}, map[string]string{
 		"Accept-Encoding": "identity",
 	})
 	if err != nil {
-		return nil, "", err
+		return 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, fmt.Errorf("%w: %s", ErrBatchTooLarge, strings.TrimSpace(string(msg)))
+	}
 	if resp.StatusCode >= 400 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, "", fmt.Errorf("cas fetch-batch (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return 0, fmt.Errorf("cas fetch-batch (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	const maxPackBytes = 64 * 1024 * 1024
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPackBytes+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if len(body) > maxPackBytes {
-		return nil, "", errors.New("cas fetch-batch response exceeded 64 MiB safety limit")
-	}
-	encoding := resp.Header.Get("X-Pxl-Cas-Compression")
-	if encoding == "" {
-		encoding = resp.Header.Get("X-Cas-Encoding")
-	}
-	if encoding == "" {
-		encoding = resp.Header.Get("Content-Encoding")
-	}
-	return body, encoding, nil
+	return unpack(io.LimitReader(resp.Body, maxPackBytes+1), casEncodingFromHeaders(resp.Header))
 }
 
 type PrewarmTarget struct {
@@ -353,6 +385,18 @@ func (c *MultiArenaClient) FetchPrewarmTargets(ctx context.Context, peerURL, pee
 	return &out, nil
 }
 
+func buildManifestPackPayload(contestID, manifestSha256, haveBitsetBase64, endpoint string) ([]byte, error) {
+	reqPayload := map[string]any{
+		"contestId":      contestID,
+		"manifestSha256": manifestSha256,
+		"compression":    preferredCasCompressionForEndpoint(endpoint),
+	}
+	if haveBitsetBase64 != "" {
+		reqPayload["haveBitsetBase64"] = haveBitsetBase64
+	}
+	return json.Marshal(reqPayload)
+}
+
 // FetchManifestPack performs a single-round-trip (or chunked) bitset CAS sync for one problem manifest.
 // Returns status 204 (and empty body) when the worker already holds every blob.
 func (c *MultiArenaClient) FetchManifestPack(
@@ -361,45 +405,58 @@ func (c *MultiArenaClient) FetchManifestPack(
 	manifestSha256 string,
 	haveBitsetBase64 string,
 ) ([]byte, string, int, error) {
-	reqPayload := map[string]any{
-		"contestId":      contestID,
-		"manifestSha256": manifestSha256,
-		"compression":    "gzip",
-	}
-	if haveBitsetBase64 != "" {
-		reqPayload["haveBitsetBase64"] = haveBitsetBase64
-	}
-	payload, err := json.Marshal(reqPayload)
-	if err != nil {
-		return nil, "", 0, err
-	}
-	resp, err := c.doFailover(ctx, http.MethodPost, "/api/cas/manifest-pack", payload, map[string]string{
+	var body []byte
+	var enc string
+	_, _, status, err := c.StreamManifestPack(ctx, contestID, manifestSha256, haveBitsetBase64, func(r io.Reader, encoding string) (int, error) {
+		const maxPackBytes = 64 * 1024 * 1024
+		b, readErr := io.ReadAll(r)
+		if readErr != nil {
+			return 0, readErr
+		}
+		if len(b) > maxPackBytes {
+			return 0, errors.New("cas manifest-pack response exceeded 64 MiB safety limit")
+		}
+		body = b
+		enc = encoding
+		return 0, nil
+	})
+	return body, enc, status, err
+}
+
+// StreamManifestPack performs a single-round-trip (or chunked) bitset CAS sync and streams resp.Body
+// directly into unpack without buffering up to 64 MiB in RAM. Returns (stored, remaining, status, err).
+func (c *MultiArenaClient) StreamManifestPack(
+	ctx context.Context,
+	contestID string,
+	manifestSha256 string,
+	haveBitsetBase64 string,
+	unpack func(r io.Reader, encoding string) (int, error),
+) (int, int, int, error) {
+	resp, err := c.doFailoverDynamic(ctx, http.MethodPost, "/api/cas/manifest-pack", func(ep string) ([]byte, error) {
+		return buildManifestPackPayload(contestID, manifestSha256, haveBitsetBase64, ep)
+	}, map[string]string{
 		"Accept-Encoding": "identity",
 	})
 	if err != nil {
-		return nil, "", 0, err
+		return 0, 0, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNoContent {
-		return nil, "", http.StatusNoContent, nil
+		return 0, 0, http.StatusNoContent, nil
 	}
 	if resp.StatusCode >= 400 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, "", resp.StatusCode, fmt.Errorf("cas manifest-pack (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return 0, 0, resp.StatusCode, fmt.Errorf("cas manifest-pack (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	remaining := 0
+	if remHdr := strings.TrimSpace(resp.Header.Get("X-Pxl-Cas-Remaining")); remHdr != "" {
+		if v, pErr := strconv.Atoi(remHdr); pErr == nil && v > 0 {
+			remaining = v
+		}
 	}
 	const maxPackBytes = 64 * 1024 * 1024
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPackBytes+1))
-	if err != nil {
-		return nil, "", resp.StatusCode, err
-	}
-	if len(body) > maxPackBytes {
-		return nil, "", resp.StatusCode, errors.New("cas manifest-pack response exceeded 64 MiB safety limit")
-	}
-	encoding := resp.Header.Get("X-Pxl-Cas-Compression")
-	if encoding == "" {
-		encoding = resp.Header.Get("Content-Encoding")
-	}
-	return body, encoding, resp.StatusCode, nil
+	stored, err := unpack(io.LimitReader(resp.Body, maxPackBytes+1), casEncodingFromHeaders(resp.Header))
+	return stored, remaining, resp.StatusCode, err
 }
 
 func (c *MultiArenaClient) postJSON(ctx context.Context, path string, reqBody any, dst any) (int, error) {
@@ -423,6 +480,20 @@ func (c *MultiArenaClient) postJSON(ctx context.Context, path string, reqBody an
 }
 
 func (c *MultiArenaClient) doFailover(ctx context.Context, method, path string, body []byte, extraHeaders map[string]string) (*http.Response, error) {
+	if body == nil {
+		return c.doFailoverDynamic(ctx, method, path, nil, extraHeaders)
+	}
+	return c.doFailoverDynamic(ctx, method, path, func(string) ([]byte, error) {
+		return body, nil
+	}, extraHeaders)
+}
+
+func (c *MultiArenaClient) doFailoverDynamic(
+	ctx context.Context,
+	method, path string,
+	buildBody func(endpoint string) ([]byte, error),
+	extraHeaders map[string]string,
+) (*http.Response, error) {
 	c.mu.Lock()
 	startIdx := c.activeIdx
 	c.mu.Unlock()
@@ -431,19 +502,28 @@ func (c *MultiArenaClient) doFailover(ctx context.Context, method, path string, 
 	n := len(c.endpoints)
 	for attempt := 0; attempt < n; attempt++ {
 		idx := (startIdx + attempt) % n
-		url := c.endpoints[idx] + path
+		ep := c.endpoints[idx]
+		reqURL := ep + path
 
 		var bodyReader io.Reader
-		if body != nil {
-			bodyReader = bytes.NewReader(body)
+		hasBody := false
+		if buildBody != nil {
+			body, err := buildBody(ep)
+			if err != nil {
+				return nil, err
+			}
+			if body != nil {
+				bodyReader = bytes.NewReader(body)
+				hasBody = true
+			}
 		}
-		req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
+		req, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		req.Header.Set("Authorization", "Bearer "+c.token)
-		if body != nil {
+		if hasBody {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		for k, v := range extraHeaders {
@@ -457,7 +537,7 @@ func (c *MultiArenaClient) doFailover(ctx context.Context, method, path string, 
 		}
 		if resp.StatusCode >= 502 && resp.StatusCode <= 504 && attempt+1 < n {
 			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("upstream %s returned %d", c.endpoints[idx], resp.StatusCode)
+			lastErr = fmt.Errorf("upstream %s returned %d", ep, resp.StatusCode)
 			continue
 		}
 		if idx != startIdx {

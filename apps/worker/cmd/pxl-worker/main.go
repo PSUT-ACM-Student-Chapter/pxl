@@ -527,8 +527,20 @@ func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *ca
 				}
 				break
 			}
-			b64 := base64.StdEncoding.EncodeToString(bitset)
-			body, enc, status, err := cli.FetchManifestPack(prewarmCtx, target.ContestID, target.ManifestSha256, b64)
+			b64 := ""
+			for _, b := range bitset {
+				if b != 0 {
+					b64 = base64.StdEncoding.EncodeToString(bitset)
+					break
+				}
+			}
+			n, _, status, err := cli.StreamManifestPack(
+				prewarmCtx,
+				target.ContestID,
+				target.ManifestSha256,
+				b64,
+				store.UnpackBatchReader,
+			)
 			if err != nil {
 				log.Printf("[prewarm] problem %s manifest pack error: %v", target.Letter, err)
 				break
@@ -541,14 +553,6 @@ func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *ca
 						warmedNow++
 					}
 				}
-				break
-			}
-			if len(body) == 0 {
-				break
-			}
-			n, unpackErr := store.UnpackBatch(body, enc)
-			if unpackErr != nil {
-				log.Printf("[prewarm] problem %s unpack error: %v", target.Letter, unpackErr)
 				break
 			}
 			blobsFetched += n

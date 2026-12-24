@@ -1677,6 +1677,43 @@ export async function getContestNativeEngineSummary(contestId: string) {
   const canonicalSet = parseCanonicalOrderIds(canonicalKvRow?.value);
   const indexedProblems = problems.filter((p) => Boolean(p.manifestSha256)).length;
 
+  const manifestHashes = problems
+    .map((p) => p.manifestSha256)
+    .filter((h): h is string => typeof h === "string" && h.length > 0);
+  const checkerByManifest = new Map<
+    string,
+    { checkerKind: "default" | "custom"; checkerProtocol: "testlib" | "icpc" | null; checkerFlags: string | null }
+  >();
+  if (manifestHashes.length > 0) {
+    const revRows = await db
+      .select({
+        manifestSha256: icpcProblemRevisions.manifestSha256,
+        manifestJson: icpcProblemRevisions.manifestJson,
+      })
+      .from(icpcProblemRevisions)
+      .where(
+        and(
+          eq(icpcProblemRevisions.contestId, contestId),
+          inArray(icpcProblemRevisions.manifestSha256, manifestHashes),
+        ),
+      );
+    for (const row of revRows) {
+      const m = row.manifestJson as {
+        checker?: { kind?: string; protocol?: string; flags?: string | null; files?: unknown[] };
+      } | null;
+      const chk = m?.checker;
+      if (!chk) continue;
+      const isCustom = chk.kind === "custom" || (Array.isArray(chk.files) && chk.files.length > 0 && chk.kind !== "default");
+      const protocol =
+        isCustom && (chk.protocol === "testlib" || chk.protocol === "icpc") ? chk.protocol : null;
+      checkerByManifest.set(row.manifestSha256, {
+        checkerKind: isCustom ? "custom" : "default",
+        checkerProtocol: protocol,
+        checkerFlags: typeof chk.flags === "string" ? chk.flags : null,
+      });
+    }
+  }
+
   return {
     judgeBackend: (contestRow?.judgeBackend ?? "domjudge") as IcpcJudgeBackend,
     judgingMode: (contestRow?.judgingMode ?? "auto") as IcpcJudgingMode,
@@ -1688,16 +1725,22 @@ export async function getContestNativeEngineSummary(contestId: string) {
     totalWorkerSlots: workerAgg.totalWorkerSlots,
     pendingJobs: pendingJobsRow,
     nativeSubmissions: nativeSubCountRow,
-    problems: problems.map((p) => ({
-      id: p.id,
-      letter: p.letter,
-      title: p.title,
-      judgingMode: p.judgingMode as IcpcJudgingMode | null,
-      canonicalCaseOrder: canonicalSet.has(p.id),
-      manifestSha256: p.manifestSha256,
-      judgeSpecHash: p.judgeSpecHash,
-      hasPackage: Boolean(p.packagePath),
-    })),
+    problems: problems.map((p) => {
+      const chkInfo = p.manifestSha256 ? checkerByManifest.get(p.manifestSha256) : undefined;
+      return {
+        id: p.id,
+        letter: p.letter,
+        title: p.title,
+        judgingMode: p.judgingMode as IcpcJudgingMode | null,
+        canonicalCaseOrder: canonicalSet.has(p.id),
+        manifestSha256: p.manifestSha256,
+        judgeSpecHash: p.judgeSpecHash,
+        hasPackage: Boolean(p.packagePath),
+        checkerKind: chkInfo?.checkerKind ?? null,
+        checkerProtocol: chkInfo?.checkerProtocol ?? null,
+        checkerFlags: chkInfo?.checkerFlags ?? null,
+      };
+    }),
   };
 }
 
