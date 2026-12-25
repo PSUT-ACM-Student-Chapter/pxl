@@ -40,8 +40,7 @@ import {
 } from "./arena-rating-rules";
 import { bustTag, cached } from "./cache";
 import { notHidden } from "./filters";
-import { computeCachedContestScoreboard } from "./icpc-control-plane";
-import { resolveEffectiveContestState } from "./icpc-rules";
+import { computeCachedContestScoreboard, getEffectiveContestState } from "./icpc-control-plane";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { allSemesters, currentSemester } from "./semesters";
 
@@ -49,6 +48,7 @@ const CONFIG_KV_KEY = "arena_rating:config";
 const REPLAY_LOCK_NAME = "arena-rating-replay";
 
 export type ArenaRatingEventRow = typeof arenaRatingEvents.$inferSelect;
+type AdminActor = { id: string; email: string; cfHandle: string | null };
 
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -72,7 +72,7 @@ export async function getArenaRatingConfig(): Promise<ArenaRatingConfig> {
 }
 
 export async function saveArenaRatingConfig(
-  actor: { id: string; email: string; cfHandle?: string | null },
+  actor: AdminActor,
   rawConfig: unknown,
 ): Promise<Result<{ config: ArenaRatingConfig }>> {
   const config = normalizeRatingConfig(rawConfig);
@@ -136,13 +136,7 @@ export async function extractIcpcSoloEvent(
     return { ok: false, error: "This contest was not created as an Arena Rated round." };
   }
 
-  const effective = resolveEffectiveContestState({
-    status: contest.status,
-    startsAt: contest.startsAt,
-    endsAt: contest.endsAt,
-    freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
-    isFrozen: contest.isFrozen,
-  });
+  const effective = await getEffectiveContestState(contest);
 
   if (effective.status !== "ended" && effective.status !== "archived") {
     return { ok: false, error: "Wait until the contest has ended before publishing ratings." };
@@ -205,7 +199,7 @@ export async function extractIcpcSoloEvent(
 
   // Block rating publication if any official seat still has pending verdicts.
   const pendingOfficial = board.rows.filter(
-    (r) => r.category === "official" && !r.isDisqualified && Object.values(r.cells).some((c) => c.pending > 0),
+    (r) => r.category === "official" && !r.isDisqualified && r.problems.some((c) => c.pending > 0),
   );
   if (pendingOfficial.length > 0) {
     return {
@@ -230,7 +224,7 @@ export async function extractIcpcSoloEvent(
   const teamMeta = new Map(teams.map((t) => [t.id, t]));
   const candidates: SoloScoreboardCandidate[] = board.rows.map((row) => {
     const t = teamMeta.get(row.teamId);
-    const cellActivity = Object.values(row.cells).some((c) => c.solved || c.attempts > 0 || c.pending > 0);
+    const cellActivity = row.problems.some((c) => c.solved || c.attempts > 0 || c.pending > 0);
     return {
       teamId: row.teamId,
       teamName: t?.name ?? row.teamName,
@@ -238,7 +232,7 @@ export async function extractIcpcSoloEvent(
       isDisqualified: t?.isDisqualified ?? row.isDisqualified,
       rank: row.rank,
       solved: row.solved,
-      penalty: row.totalTime,
+      penalty: row.penalty,
       hasSubmission: cellActivity || submittedTeams.has(row.teamId),
       linkedUserIds: usersByTeam.get(row.teamId) ?? [],
     };
@@ -373,6 +367,7 @@ export async function extractTournamentEvent(
 // ---------------------------------------------------------------------------
 
 export type PreviewChangeRow = RatingChangeResult & {
+  userId: string;
   handle: string | null;
   name: string;
   oldTierName: string;
@@ -406,6 +401,7 @@ function mapChangesWithUsers(
     const tierPromoted = Boolean(oldTier && newTier && newTier.minRating > oldTier.minRating);
     return {
       ...c,
+      userId: c.entityId,
       handle: u?.cfHandle ?? null,
       name: u?.name ?? "Member",
       oldTierName: tierDisplayName(oldTier, config.rankLadder),
@@ -726,7 +722,7 @@ async function persistSoloReplayTx(
  * Publish or recalculate ratings for a Solo ICPC contest or Tournament.
  */
 export async function publishSourceRatingEvent(
-  actor: { id: string; email: string; cfHandle?: string | null },
+  actor: AdminActor,
   sourceType: "icpc" | "tournament",
   sourceId: string,
 ): Promise<Result<{ eventId: string; ratedCount: number; totalEvents: number }>> {
@@ -802,7 +798,7 @@ export async function publishSourceRatingEvent(
  * Void a previously published rating event and replay all remaining events cleanly.
  */
 export async function voidSourceRatingEvent(
-  actor: { id: string; email: string; cfHandle?: string | null },
+  actor: AdminActor,
   sourceType: "icpc" | "tournament",
   sourceId: string,
 ): Promise<Result<{ totalEvents: number }>> {
@@ -889,7 +885,7 @@ export async function previewGlobalRecompute(): Promise<{
 }
 
 export async function recomputeAllRatingsWithCurrentConfig(
-  actor: { id: string; email: string; cfHandle?: string | null },
+  actor: AdminActor,
 ): Promise<Result<{ eventCount: number; ratedUsers: number }>> {
   const locked = await tryLock(REPLAY_LOCK_NAME, 90_000);
   if (!locked) return { ok: false, error: "Another rating recalculation is running. Please try again in a few seconds." };

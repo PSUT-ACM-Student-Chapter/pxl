@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import { CONTEST_CLASSES, type ContestClassId, type RankLadderPresetId } from "@pxl/rating";
 import { ArenaTierBadge, MascotClassIcon } from "@/components/ArenaRatingUi";
 import { Badge, Button, ButtonLink, Card, Inset } from "@/components/ui";
-import { selfRegisterSoloIcpcAction, withdrawSoloIcpcAction } from "../solo-actions";
+import { selfRegisterSoloIcpcAction, withdrawSoloIcpcAction } from "../../solo-actions";
 
 export function SoloSelfRegisterCard({
   slug,

@@ -337,7 +337,7 @@ describe("@pxl/rating Elo-MMR engine", () => {
   });
 
   it("handles n < 2, duplicate entityId, and all-tied standings cleanly", () => {
-    const solo = rateStandingsEvent([{ entityId: "only", rank: 1 }], new Map());
+    const solo = rateStandingsEvent([{ entityId: "only", rank: 1 }], new Map(), { weight: 1.0 });
     assert.equal(solo.changes.length, 0);
 
     const dup = rateStandingsEvent(
@@ -347,6 +347,7 @@ describe("@pxl/rating Elo-MMR engine", () => {
         { entityId: "u2", rank: 2 },
       ],
       new Map(),
+      { weight: 1.0 },
     );
     assert.equal(dup.changes.length, 2);
     assert.equal(dup.changes[0].entityId, "u1");
@@ -360,6 +361,7 @@ describe("@pxl/rating Elo-MMR engine", () => {
         { entityId: "d", rank: 1 },
       ],
       new Map(),
+      { weight: 1.0 },
     );
     assert.equal(allTied.changes.length, 4);
     assert.ok(allTied.changes.every((c) => c.newRating === allTied.changes[0].newRating));

@@ -8,7 +8,7 @@ import { db, icpcContests, icpcSubmissionArchives, icpcSubmissions, icpcTeamMemb
 import { isTestUser, requireUser } from "@/lib/auth";
 import { encryptPasscode, getIcpcContestBySlug, hashPasscode, invalidateIcpcCache } from "@/lib/icpc";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
-import { resolveEffectiveContestState } from "@/lib/icpc-rules";
+import { resolveIcpcContestStatus } from "@/lib/icpc-rules";
 import { invalidateIncrementalScoreboard } from "@/lib/icpc-scoreboard-delta";
 import { guardFeatureWrite } from "@/lib/policy";
 
@@ -76,8 +76,6 @@ export async function selfRegisterSoloIcpcAction(
         status: icpcContests.status,
         startsAt: icpcContests.startsAt,
         endsAt: icpcContests.endsAt,
-        isFrozen: icpcContests.isFrozen,
-        freezeMinutesBeforeEnd: icpcContests.freezeMinutesBeforeEnd,
       })
       .from(icpcContests)
       .where(eq(icpcContests.id, contest.id))
@@ -85,11 +83,11 @@ export async function selfRegisterSoloIcpcAction(
     if (!freshContest) {
       return { blocked: "Contest not found." as const };
     }
-    const freshEffective = resolveEffectiveContestState(freshContest, Date.now());
-    if (freshEffective.status === "draft") {
+    const freshStatus = resolveIcpcContestStatus(freshContest.status, freshContest.startsAt, freshContest.endsAt);
+    if (freshStatus === "draft") {
       return { blocked: "Registration has not opened yet." as const };
     }
-    if (freshEffective.status === "ended" || freshEffective.status === "archived") {
+    if (freshStatus === "ended" || freshStatus === "archived") {
       return { blocked: "This contest has already ended." as const };
     }
 
@@ -193,16 +191,14 @@ export async function withdrawSoloIcpcAction(
         status: icpcContests.status,
         startsAt: icpcContests.startsAt,
         endsAt: icpcContests.endsAt,
-        freezeMinutesBeforeEnd: icpcContests.freezeMinutesBeforeEnd,
-        isFrozen: icpcContests.isFrozen,
       })
       .from(icpcContests)
       .where(eq(icpcContests.id, contest.id))
       .limit(1);
     if (!fresh) return { ok: false as const, error: "Contest not found." };
 
-    const eff = resolveEffectiveContestState(fresh);
-    if (eff.status !== "scheduled" && eff.status !== "draft") {
+    const effStatus = resolveIcpcContestStatus(fresh.status, fresh.startsAt, fresh.endsAt);
+    if (effStatus !== "scheduled" && effStatus !== "draft") {
       return { ok: false as const, error: "You can only withdraw before the contest starts." };
     }
 
