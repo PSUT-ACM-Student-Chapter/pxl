@@ -111,3 +111,57 @@ export function isInternalVimBurst(
 
   return false;
 }
+
+export type IdeGlobalShortcut =
+  | "save-sync"
+  | "search-files"
+  | "toggle-present"
+  | "toggle-explorer"
+  | "toggle-io"
+  | "new-file"
+  | "share"
+  | "download";
+
+export interface ShortcutKeyEventLike {
+  code: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  isComposing?: boolean;
+  getModifierState?: (keyArg: string) => boolean;
+}
+
+/**
+ * Matches non-Escape global workspace shortcuts handled in the window capture phase
+ * so editor plugins (like @replit/codemirror-vim on macOS Option+<key>) cannot
+ * stopPropagation() or start Dead-key composition before the IDE handles them.
+ */
+export function matchIdeGlobalShortcut(e: ShortcutKeyEventLike): IdeGlobalShortcut | null {
+  if (e.isComposing) return null;
+  if (e.getModifierState?.("AltGraph")) return null;
+
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    if (!e.shiftKey && e.code === "KeyS") return "save-sync";
+    if (e.shiftKey && e.code === "KeyF") return "search-files";
+    return null;
+  }
+
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
+  switch (e.code) {
+    case "KeyP":
+      return "toggle-present";
+    case "KeyB":
+      return "toggle-explorer";
+    case "KeyJ":
+      return "toggle-io";
+    case "KeyN":
+      return "new-file";
+    case "KeyS":
+      return "share";
+    case "KeyD":
+      return "download";
+    default:
+      return null;
+  }
+}

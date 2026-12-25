@@ -37,7 +37,7 @@ import {
 } from "@/lib/arena-target";
 import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
 import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts";
-import { useVimMode } from "@/lib/vim-mode";
+import { matchIdeGlobalShortcut, useVimMode } from "@/lib/vim-mode";
 import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
@@ -2673,58 +2673,64 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     shortcuts.current = { addFile: () => addFile(), openShareModal, download, togglePresent, saveAndSync };
   });
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (e.defaultPrevented && (e.target as HTMLElement | null)?.closest?.(".cm-editor")) return;
-        setPendingConfirm((prev) => {
-          if (prev) return null;
-          setShowTrash(false);
-          setShowHistory(false);
-          setShowShareModal(false);
-          setPendingReset(false);
-          setPendingDelete(null);
-          return null;
-        });
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyS") {
-        e.preventDefault();
-        shortcuts.current.saveAndSync();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyF") {
-        e.preventDefault();
-        setIcpcCloseSideSignal((n) => n + 1);
-        setShowExplorer(true);
-        setExplorerTab("search");
-        setSearchFocusSignal((n) => n + 1);
-        return;
-      }
-      if (!e.altKey || e.ctrlKey || e.metaKey) return;
-      if (e.code === "KeyP") {
-        e.preventDefault();
-        shortcuts.current.togglePresent();
-      } else if (e.code === "KeyB") {
-        e.preventDefault();
-        const next = !showExplorerRef.current;
-        setShowExplorer(next);
-        if (next) setIcpcCloseSideSignal((n) => n + 1);
-      } else if (e.code === "KeyJ") {
-        e.preventDefault();
-        setShowIo((v) => !v);
-      } else if (e.code === "KeyN") {
-        e.preventDefault();
-        shortcuts.current.addFile();
-      } else if (e.code === "KeyS") {
-        e.preventDefault();
-        shortcuts.current.openShareModal();
-      } else if (e.code === "KeyD") {
-        e.preventDefault();
-        shortcuts.current.download();
+    const onCaptureKey = (e: KeyboardEvent) => {
+      const action = matchIdeGlobalShortcut(e);
+      if (!action) return;
+      e.preventDefault();
+      switch (action) {
+        case "save-sync":
+          shortcuts.current.saveAndSync();
+          break;
+        case "search-files":
+          setIcpcCloseSideSignal((n) => n + 1);
+          setShowExplorer(true);
+          setExplorerTab("search");
+          setSearchFocusSignal((n) => n + 1);
+          break;
+        case "toggle-present":
+          shortcuts.current.togglePresent();
+          break;
+        case "toggle-explorer": {
+          const next = !showExplorerRef.current;
+          setShowExplorer(next);
+          if (next) setIcpcCloseSideSignal((n) => n + 1);
+          break;
+        }
+        case "toggle-io":
+          setShowIo((v) => !v);
+          break;
+        case "new-file":
+          shortcuts.current.addFile();
+          break;
+        case "share":
+          shortcuts.current.openShareModal();
+          break;
+        case "download":
+          shortcuts.current.download();
+          break;
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+
+    const onBubbleKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (e.defaultPrevented && (e.target as HTMLElement | null)?.closest?.(".cm-editor")) return;
+      setPendingConfirm((prev) => {
+        if (prev) return null;
+        setShowTrash(false);
+        setShowHistory(false);
+        setShowShareModal(false);
+        setPendingReset(false);
+        setPendingDelete(null);
+        return null;
+      });
+    };
+
+    window.addEventListener("keydown", onCaptureKey, true);
+    window.addEventListener("keydown", onBubbleKey);
+    return () => {
+      window.removeEventListener("keydown", onCaptureKey, true);
+      window.removeEventListener("keydown", onBubbleKey);
+    };
   }, []);
 
   const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);

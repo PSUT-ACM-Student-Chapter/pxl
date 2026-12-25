@@ -342,20 +342,6 @@ export function PrefsMenu({
               </button>
             )}
             <div className="my-1 border-t-2 border-line/30" />
-            <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">EDITOR</p>
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={vimMode}
-              onClick={toggleVim}
-              className={ITEM}
-              title="Toggle Vim keybindings (Normal, Insert, Visual, Ex commands)"
-            >
-              <span className="w-3.5 shrink-0 text-center font-bold">{vimMode ? "✓" : ""}</span>
-              <span>Vim motions</span>
-              <span className={KBD}>VIM</span>
-            </button>
-            <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">TIMER</p>
             <button type="button" role="menuitemcheckbox" aria-checked={autoTimer} onClick={onToggleAutoTimer} className={ITEM} title="Automatically start the timer whenever you create a new file">
               <span className="w-3.5 shrink-0 text-center">{autoTimer ? "✓" : "⏱"}</span>
