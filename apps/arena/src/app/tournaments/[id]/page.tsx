@@ -2,17 +2,21 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { after } from "next/server";
+import { ArenaRatingChangesView } from "@/components/ArenaRatingWidgets";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { Flash } from "@/components/Flash";
 import { PlayerPxl } from "@/components/PlayerPxl";
+import { SourceRatingPublishBox } from "@/components/SourceRatingPublishBox";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Tabs } from "@/components/Tabs";
+import { Badge } from "@/components/ui";
 import { UndoForm } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import { weekdayTimeFmt } from "@/components/format";
+import { getArenaRatingConfig, getPublishedSourceRatingChanges } from "@/lib/arena-rating";
 import { currentUser } from "@/lib/auth";
 import { canManageIdeContest, findSessionForTarget } from "@/lib/ide-contest";
-import { currentPolicy } from "@/lib/policy";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { getTournamentTitle, getTournamentView, processDueTournamentSlots } from "@/lib/tournaments";
 import {
   cancelTournamentAction,
@@ -45,17 +49,25 @@ export default async function TournamentDetailPage({
   const me = await currentUser();
   after(() => processDueTournamentSlots(id).catch((e) => console.error("[tournaments] tick failed", e)));
 
-  const [view, canProctor, contestSession, policy] = await Promise.all([
+  const [view, canProctor, contestSession, policy, arenaRatingsGate] = await Promise.all([
     getTournamentView(id, me),
     canManageIdeContest(me),
     findSessionForTarget({ tournamentId: id }),
     currentPolicy(),
+    checkFeature("arena_ratings"),
   ]);
   if (!view) notFound();
 
   const t = view.tournament;
   const isManager = Boolean(me && (policy.can("tournaments.manage") || t.createdBy === me.id));
+  const canManageRatings = policy.can("ratings.manage");
   const tab = isManager && (sp.tab === "bank" || sp.tab === "manage") ? sp.tab : "bracket";
+  const ratingsVisible = arenaRatingsGate.visible;
+
+  const [arenaRatingConfig, publishedRatings] =
+    t.arenaRated && ratingsVisible
+      ? await Promise.all([getArenaRatingConfig(), getPublishedSourceRatingChanges("tournament", t.id)])
+      : [null, null];
 
   const gateLabel =
     t.minRating != null && t.maxRating != null
@@ -76,6 +88,7 @@ export default async function TournamentDetailPage({
           <span className="border-2 border-line bg-surface px-2 py-0.5 font-pixel text-[8px]">
             {t.format.toUpperCase()} · {t.maxPlayers}P
           </span>
+          {t.arenaRated && ratingsVisible && <Badge tone="info">ARENA RATED</Badge>}
           <span className="border-2 border-line bg-panel px-2 py-0.5 font-semibold">{gateLabel}</span>
           <span className="border-2 border-line bg-panel px-2 py-0.5">⏱ {t.matchDurationMin}m duels</span>
           {t.ideContestMode && (
@@ -190,63 +203,107 @@ export default async function TournamentDetailPage({
               {t.regClosesAt && <span>Reg closes: {weekdayTimeFmt.format(new Date(t.regClosesAt))}</span>}
               {t.startsAt && <span>Kickoff: {weekdayTimeFmt.format(new Date(t.startsAt))}</span>}
             </div>
-            <span>{t.ratedDuels ? "Rated Arena Duels" : "Unrated Arena Duels"}</span>
+            <span>
+              {t.arenaRated ? "PXL Arena Rated" : "Unrated for Arena Rating"} · {t.ratedDuels ? "Rated Duels" : "Unrated Duels"}
+            </span>
           </div>
+
+          {t.arenaRated && t.status === "finished" && (isManager || canManageRatings) && arenaRatingConfig && (
+            <SourceRatingPublishBox
+              sourceType="tournament"
+              sourceId={t.id}
+              revalidateHref={`/tournaments/${t.id}`}
+              canPublish={canManageRatings}
+              isPublished={publishedRatings?.event?.status === "finalized"}
+              existingStatus={publishedRatings?.event?.status ?? null}
+              publishedAtIso={publishedRatings?.event?.publishedAt?.toISOString() ?? null}
+              rankLadder={arenaRatingConfig.rankLadder}
+              provisionalCount={arenaRatingConfig.provisionalCount}
+            />
+          )}
+
+          {publishedRatings?.event?.status === "finalized" && arenaRatingConfig && (
+            <Window title="ARENA RATING CHANGES">
+              <ArenaRatingChangesView
+                sourceType="tournament"
+                semesterName={publishedRatings.semesterName}
+                rankLadder={arenaRatingConfig.rankLadder}
+                provisionalCount={arenaRatingConfig.provisionalCount}
+                allTime={publishedRatings.allTime}
+                semester={publishedRatings.semester}
+              />
+            </Window>
+          )}
         </div>
       )}
 
       {tab === "bank" && isManager && <BracketProblemBank view={view} />}
 
       {tab === "manage" && isManager && (
-        <Window title="BRACKET_CONTROLS.CFG">
-          <div className="space-y-5">
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="border-2 border-line bg-surface p-3">
-                <div className="font-pixel text-[9px] text-ink/70">REGISTERED PXLS</div>
-                <div className="mt-1 font-term text-3xl text-title">
-                  {view.players.length} / {t.maxPlayers}
+        <div className="space-y-6">
+          {t.arenaRated && arenaRatingConfig && (
+            <SourceRatingPublishBox
+              sourceType="tournament"
+              sourceId={t.id}
+              revalidateHref={`/tournaments/${t.id}`}
+              canPublish={canManageRatings}
+              isPublished={publishedRatings?.event?.status === "finalized"}
+              existingStatus={publishedRatings?.event?.status ?? null}
+              publishedAtIso={publishedRatings?.event?.publishedAt?.toISOString() ?? null}
+              rankLadder={arenaRatingConfig.rankLadder}
+              provisionalCount={arenaRatingConfig.provisionalCount}
+            />
+          )}
+          <Window title="BRACKET_CONTROLS.CFG">
+            <div className="space-y-5">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="border-2 border-line bg-surface p-3">
+                  <div className="font-pixel text-[9px] text-ink/70">REGISTERED PXLS</div>
+                  <div className="mt-1 font-term text-3xl text-title">
+                    {view.players.length} / {t.maxPlayers}
+                  </div>
+                </div>
+                <div className="border-2 border-line bg-surface p-3">
+                  <div className="font-pixel text-[9px] text-ink/70">BRACKET PROBLEM BANK</div>
+                  <div className="mt-1 font-term text-2xl text-title">
+                    🟢 {view.pool.filter((p) => p.difficulty === "easy" && !p.usedInMatchId).length} · 🟡{" "}
+                    {view.pool.filter((p) => p.difficulty === "medium" && !p.usedInMatchId).length} · 🔴{" "}
+                    {view.pool.filter((p) => p.difficulty === "hard" && !p.usedInMatchId).length}
+                  </div>
+                </div>
+                <div className="border-2 border-line bg-surface p-3">
+                  <div className="font-pixel text-[9px] text-ink/70">STATUS</div>
+                  <div className="mt-1 font-term text-3xl uppercase text-acm-dark">{t.status}</div>
                 </div>
               </div>
-              <div className="border-2 border-line bg-surface p-3">
-                <div className="font-pixel text-[9px] text-ink/70">BRACKET PROBLEM BANK</div>
-                <div className="mt-1 font-term text-2xl text-title">
-                  🟢 {view.pool.filter((p) => p.difficulty === "easy" && !p.usedInMatchId).length} · 🟡{" "}
-                  {view.pool.filter((p) => p.difficulty === "medium" && !p.usedInMatchId).length} · 🔴{" "}
-                  {view.pool.filter((p) => p.difficulty === "hard" && !p.usedInMatchId).length}
-                </div>
-              </div>
-              <div className="border-2 border-line bg-surface p-3">
-                <div className="font-pixel text-[9px] text-ink/70">STATUS</div>
-                <div className="mt-1 font-term text-3xl uppercase text-acm-dark">{t.status}</div>
-              </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-3 border-t-2 border-ink/10 pt-4">
-              {t.status === "registration" && (
-                <form action={lockBracketAction}>
-                  <input type="hidden" name="tournamentId" value={t.id} />
-                  <SubmitButton pendingText="SEEDING…">⚡ LOCK, SHUFFLE &amp; BUILD TREE</SubmitButton>
-                </form>
-              )}
-              <Link href={`/tournaments/${t.id}?tab=bank`} className="btn btn-ghost text-xs">
-                📚 EDIT THIS BRACKET&apos;S PROBLEM BANK
-              </Link>
-              {t.status !== "finished" && t.status !== "cancelled" && (
-                <form action={cancelTournamentAction}>
-                  <input type="hidden" name="tournamentId" value={t.id} />
-                  <ConfirmButton
-                    title="CANCEL TOURNAMENT BRACKET"
-                    message={`Cancel "${t.title}" for all ${view.players.length} registered players? Active matches will stop and this cannot be undone.`}
-                    confirmLabel="CANCEL BRACKET"
-                    className="btn btn-danger text-xs"
-                  >
-                    ✕ CANCEL BRACKET
-                  </ConfirmButton>
-                </form>
-              )}
+              <div className="flex flex-wrap items-center gap-3 border-t-2 border-ink/10 pt-4">
+                {t.status === "registration" && (
+                  <form action={lockBracketAction}>
+                    <input type="hidden" name="tournamentId" value={t.id} />
+                    <SubmitButton pendingText="SEEDING…">⚡ LOCK, SHUFFLE &amp; BUILD TREE</SubmitButton>
+                  </form>
+                )}
+                <Link href={`/tournaments/${t.id}?tab=bank`} className="btn btn-ghost text-xs">
+                  📚 EDIT THIS BRACKET&apos;S PROBLEM BANK
+                </Link>
+                {t.status !== "finished" && t.status !== "cancelled" && (
+                  <form action={cancelTournamentAction}>
+                    <input type="hidden" name="tournamentId" value={t.id} />
+                    <ConfirmButton
+                      title="CANCEL TOURNAMENT BRACKET"
+                      message={`Cancel "${t.title}" for all ${view.players.length} registered players? Active matches will stop and this cannot be undone.`}
+                      confirmLabel="CANCEL BRACKET"
+                      className="btn btn-danger text-xs"
+                    >
+                      ✕ CANCEL BRACKET
+                    </ConfirmButton>
+                  </form>
+                )}
+              </div>
             </div>
-          </div>
-        </Window>
+          </Window>
+        </div>
       )}
     </div>
   );

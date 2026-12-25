@@ -164,6 +164,31 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     rawJudgeBackend === "domjudge" || rawJudgeBackend === "shadow" ? rawJudgeBackend : "native";
   const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
   const showSubmissionDetails = formData.get("showSubmissionDetails") === "on";
+  const participantMode = formData.get("participantMode") === "solo" ? "solo" : "team";
+  const registrationMode =
+    participantMode === "solo" && formData.get("registrationMode") === "self_register"
+      ? "self_register"
+      : "staff_managed";
+  const arenaRated = participantMode === "solo" && formData.get("arenaRated") === "on";
+  const rawContestClass = String(formData.get("contestClass") ?? "").trim();
+  const contestClass =
+    participantMode === "solo"
+      ? rawContestClass === "socks" || rawContestClass === "whiskers" || rawContestClass === "luna" || rawContestClass === "bo"
+        ? rawContestClass
+        : "bo"
+      : null;
+  const parseOptionalInt = (raw: FormDataEntryValue | null) => {
+    const s = String(raw ?? "").trim();
+    if (!s) return null;
+    const n = Number.parseInt(s, 10);
+    return Number.isFinite(n) ? Math.max(0, Math.min(4000, n)) : null;
+  };
+  const ratedMinRating = arenaRated ? parseOptionalInt(formData.get("ratedMinRating")) : null;
+  const ratedMaxRating = arenaRated ? parseOptionalInt(formData.get("ratedMaxRating")) : null;
+  const allowUnrated = arenaRated ? formData.get("allowUnrated") === "on" : true;
+  if (ratedMinRating != null && ratedMaxRating != null && ratedMinRating > ratedMaxRating) {
+    return { ok: false, error: "Min Arena Rating cannot be greater than Max Arena Rating." };
+  }
   const rawSeatMapTemplateId = String(formData.get("seatMapTemplateId") ?? "").trim();
   const seatMapTemplateId = isValidSeatMapTemplateId(rawSeatMapTemplateId) ? rawSeatMapTemplateId : null;
 
@@ -276,6 +301,13 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
         shadowDomjudgeEnabled: judgeBackend === "shadow",
         blockPostAcSubmissions,
         showSubmissionDetails,
+        participantMode,
+        registrationMode,
+        arenaRated,
+        contestClass,
+        ratedMinRating,
+        ratedMaxRating,
+        allowUnrated,
         createdBy: user.id,
       })
       .returning({ id: icpcContests.id });

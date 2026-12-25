@@ -1,6 +1,8 @@
 import { Suspense, type ReactNode } from "react";
 import { eq } from "drizzle-orm";
 import { db, handleChecks } from "@/db";
+import { ArenaRatingProfileWindow } from "@/components/ArenaRatingProfileWindow";
+import { ArenaTierBadge } from "@/components/ArenaRatingUi";
 import { CatPreferenceToggle } from "@/components/CatCompanions";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { CopyButton } from "@/components/CopyButton";
@@ -12,13 +14,14 @@ import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { Button, buttonClasses, ButtonLink, Card, PageHeader } from "@/components/ui";
 import { getSetupOrder } from "@/lib/admin";
+import { getMemberArenaRatingProfile } from "@/lib/arena-rating";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { emailConfigured } from "@/lib/email";
 import { getNotifyConfig, getUserNotifyContext, sanitizeNotifySource, unreadNotificationCount } from "@/lib/notify";
 import { visibleCategoriesForRoles } from "@/lib/notify-rules";
-import { allowedAdminSections, currentPolicy } from "@/lib/policy";
+import { allowedAdminSections, checkFeature, currentPolicy } from "@/lib/policy";
 import { batchFromStudentEmail } from "@/lib/batch";
 import type { SetupBlockId } from "@/lib/setup-blocks";
 import { CHECK_MINUTES } from "@/lib/verify";
@@ -31,12 +34,13 @@ import { unlinkDiscord } from "../link/discord/actions";
 
 export default async function MePage({ searchParams }: PageProps<"/me">) {
   const [user, policy, sp, nowMs] = await Promise.all([requireUser(), currentPolicy(), searchParams, serverNow()]);
-  const [[check], notifyCtx, notifyGlobal, setupOrder, unreadNotifications] = await Promise.all([
+  const [[check], notifyCtx, notifyGlobal, setupOrder, unreadNotifications, arenaRatingData] = await Promise.all([
     db.select().from(handleChecks).where(eq(handleChecks.userId, user.id)),
     getUserNotifyContext(user),
     getNotifyConfig(),
     getSetupOrder(),
     unreadNotificationCount(user.id),
+    checkFeature("arena_ratings").then((g) => (g.visible ? getMemberArenaRatingProfile(user.id) : null)),
   ]);
   const checkLive = check && check.expiresAt.getTime() > nowMs;
   const visibleCategories = visibleCategoriesForRoles(notifyCtx.roles);
@@ -327,6 +331,16 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
       <PageHeader
         icon={<Pxl mood={user.cfHandle ? "happy" : "think"} size={56} />}
         title={user.name}
+        badge={
+          arenaRatingData && arenaRatingData.allTime.rating != null ? (
+            <ArenaTierBadge
+              rating={arenaRatingData.allTime.rating}
+              rankLadder={arenaRatingData.config.rankLadder}
+              provisional={arenaRatingData.allTime.provisional}
+              showRating
+            />
+          ) : undefined
+        }
         subtitle={`${user.email} · ${user.kind}`}
         actions={
           <>
@@ -341,6 +355,10 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
           </>
         }
       />
+
+      {!user.cfHandle && arenaRatingData && arenaRatingData.allTime.ratedCount > 0 && (
+        <ArenaRatingProfileWindow data={arenaRatingData} />
+      )}
 
       <Suspense fallback={null}>
         <MeTabs

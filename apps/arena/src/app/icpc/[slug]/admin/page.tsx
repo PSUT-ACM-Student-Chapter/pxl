@@ -37,6 +37,8 @@ import { getPolicySnapshot, policyForUser } from "@/lib/policy";
 import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { vapidPublicKey } from "@/lib/web-push";
 import { suggestFormImportMapping, type FormImportFieldHint } from "@/lib/icpc-rules";
+import { getArenaRatingConfig, getPublishedSourceRatingChanges } from "@/lib/arena-rating";
+import { SourceRatingPublishBox } from "@/components/SourceRatingPublishBox";
 import { AdminContestStudio } from "./AdminContestStudio";
 import { loadDomjudgeHealth } from "./domjudge-health";
 
@@ -251,8 +253,14 @@ export default async function IcpcAdminStudioPage({
       serverNowMs,
     );
 
+  const [arenaRatingConfig, publishedRating] =
+    contest.participantMode === "solo" && contest.arenaRated
+      ? await Promise.all([getArenaRatingConfig(), getPublishedSourceRatingChanges("icpc", contest.id)])
+      : [null, null];
+
   return (
-    <AdminContestStudio
+    <div className="space-y-6">
+      <AdminContestStudio
       initialTab={initialTab}
       initialAnchor={initialAnchor}
       arrivedFromFlow={arrivedFromFlow}
@@ -379,5 +387,19 @@ export default async function IcpcAdminStudioPage({
       initialProdDeployPaused={Boolean(prodDeployPause?.paused)}
       canPauseProdDeploys={Boolean(user.isAdmin && !isTestUser(user))}
     />
+      {contest.participantMode === "solo" && contest.arenaRated && arenaRatingConfig ? (
+        <SourceRatingPublishBox
+          sourceType="icpc"
+          sourceId={contest.id}
+          revalidateHref={`/icpc/${encodeURIComponent(contest.slug)}`}
+          canPublish={policy.can("ratings.manage")}
+          isPublished={publishedRating?.event?.status === "finalized"}
+          existingStatus={publishedRating?.event?.status ?? null}
+          publishedAtIso={publishedRating?.event?.publishedAt?.toISOString() ?? null}
+          rankLadder={arenaRatingConfig.rankLadder}
+          provisionalCount={arenaRatingConfig.provisionalCount}
+        />
+      ) : null}
+    </div>
   );
 }

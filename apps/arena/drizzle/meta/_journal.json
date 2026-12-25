@@ -673,6 +673,13 @@
       "when": 1799433600000,
       "tag": "0095_unified_coaching",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1799520000000,
+      "tag": "0096_arena_rating_v1",
+      "breakpoints": true
     }
   ]
 }

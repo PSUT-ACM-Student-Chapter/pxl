@@ -1,6 +1,8 @@
 import { and, eq, ne, or } from "drizzle-orm";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ArenaRatingProfileWindow } from "@/components/ArenaRatingProfileWindow";
+import { ArenaTierBadge } from "@/components/ArenaRatingUi";
 import { Avatar } from "@/components/Avatar";
 import { Backdrop } from "@/components/Backdrop";
 import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Badges";
@@ -26,6 +28,7 @@ import { Badge, ButtonLink, Card, PageHeader } from "@/components/ui";
 import { ClientTabs } from "@/components/ui/ClientTabs";
 import { Window } from "@/components/Window";
 import { db, duels, memberKinds, problems, quests, solves, users } from "@/db";
+import { getMemberArenaRatingProfile } from "@/lib/arena-rating";
 import { currentUser } from "@/lib/auth";
 import { clubCatalog, earnedBadges, measureBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
@@ -178,7 +181,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const isMe = viewer?.id === member.id;
   const needBadges = tab === "overview" || member.showcase.length > 0;
   // Everything below needs only the member, so it's fetched at once, and only for the tab that shows it.
-  const [now, discord, [semester, roles, trainees], shop, owned, prog, toMark, tleSummary, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna, profileTeams] = await Promise.all([
+  const [now, discord, [semester, roles, trainees], shop, owned, prog, toMark, tleSummary, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna, profileTeams, arenaRatingData] = await Promise.all([
     serverNow(),
     // Their Discord username, so members can message them (signed-in viewers only).
     viewer && member.discordId ? discordName(member.discordId) : null,
@@ -225,6 +228,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "overview"
       ? checkFeature("teams").then((g) => (g.visible ? listProfileTeams(member.id, viewer) : []))
       : Promise.resolve([]),
+    checkFeature("arena_ratings").then((g) => (g.visible ? getMemberArenaRatingProfile(member.id) : null)),
   ]);
   const paint = equippedItem(member.equipped, "name");
   const glow = equippedItem(member.equipped, "effect");
@@ -410,9 +414,33 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         </div>
       </section>
 
-      {/* Four focused KPI tiles */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Rating" value={member.cfRating ?? "—"} sub={`max ${member.cfMaxRating ?? "—"} · ${p.contests} contests`} />
+      {/* Focused KPI tiles */}
+      <div className={`grid grid-cols-2 gap-3 ${arenaRatingData ? "sm:grid-cols-3 lg:grid-cols-5" : "sm:grid-cols-4"}`}>
+        {arenaRatingData && (
+          <div className="col-span-2 sm:col-span-1">
+            <Stat
+              label="Arena Rating"
+              value={
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <span>{arenaRatingData.allTime.rating ?? "—"}</span>
+                  {arenaRatingData.allTime.rating != null && (
+                    <ArenaTierBadge
+                      rating={arenaRatingData.allTime.rating}
+                      rankLadder={arenaRatingData.config.rankLadder}
+                      provisional={arenaRatingData.allTime.provisional}
+                    />
+                  )}
+                </span>
+              }
+              sub={
+                arenaRatingData.allTime.ratedCount > 0
+                  ? `max ${arenaRatingData.allTime.maxRating ?? "—"} · sem ${arenaRatingData.currentSemester.rating ?? "—"}`
+                  : "Not rated yet"
+              }
+            />
+          </div>
+        )}
+        <Stat label="CF Rating" value={member.cfRating ?? "—"} sub={`max ${member.cfMaxRating ?? "—"} · ${p.contests} contests`} />
         <Stat
           label="Solved"
           value={p.totalSolved}
@@ -443,6 +471,10 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
       {tab === "overview" && (
         <>
+          {arenaRatingData && arenaRatingData.allTime.ratedCount > 0 && (
+            <ArenaRatingProfileWindow data={arenaRatingData} />
+          )}
+
           {profileTeams.length > 0 && (
             <Window title={`Competition Teams (${profileTeams.length})`}>
               <div className="grid gap-2.5 sm:grid-cols-2">
@@ -577,6 +609,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
       {tab === "progress" && (
         <div className="space-y-6">
+          {arenaRatingData && <ArenaRatingProfileWindow data={arenaRatingData} />}
           <Card padding="md">
             <ClientTabs
               label="Profile analytics charts"

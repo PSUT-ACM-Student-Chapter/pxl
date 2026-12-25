@@ -40,6 +40,7 @@ export const ARENA_CAPABILITIES = [
   { key: "club.badges", label: "Club Badges", group: "CLUB & EXPERIENCES", description: "Create, award, revoke, and delete event badges", app: "arena" },
   { key: "club.home_layout", label: "Global Home Layout", group: "CLUB & EXPERIENCES", description: "Set the default home block order and visibility for everyone", app: "arena" },
   { key: "club.games", label: "Games Moderation", group: "CLUB & EXPERIENCES", description: "Reroll Daily Gud problems and cancel open duels or Mini Divs", app: "arena" },
+  { key: "ratings.manage", label: "Arena Ratings", group: "CLUB & EXPERIENCES", description: "Configure Arena Rating settings, preview/publish contest & tournament ratings, and recompute history", app: "arena" },
   { key: "notifications.broadcast", label: "Notifications & Broadcasts", group: "CLUB & EXPERIENCES", description: "Configure channels, send broadcasts, and inspect delivery logs", app: "arena" },
 
   // Training & Community
@@ -81,6 +82,7 @@ export const ARENA_FEATURES = [
   { key: "teams", label: "Teams", group: "COMPETE", description: "Form competition teams, track rosters, and launch shared PXL IDE rooms", defaultMode: "enabled", supportsReadOnly: true, app: "arena" },
   { key: "icpc", label: "ICPC Contests", group: "COMPETE", description: "Hosted ICPC-style team contests backed by DOMjudge with IDE cockpit, judging, and balloon queues", defaultMode: "disabled", supportsReadOnly: true, navVisible: false, app: "arena" },
   { key: "icpc_submission_details", label: "ICPC Submission Details", group: "COMPETE", description: "Allow contestants to open their own ICPC submissions (code, verdict, time/memory, per-testcase status & sample I/O only). Judges & admins always have full access.", defaultMode: "enabled", supportsReadOnly: false, navVisible: false, app: "arena" },
+  { key: "arena_ratings", label: "PXL Arena Ratings", group: "COMPETE", description: "Chapter-internal Elo-MMR Solo Arena Ratings (All-Time & Semester) for Solo ICPC rounds and Tournaments", defaultMode: "enabled", supportsReadOnly: true, navVisible: false, app: "arena" },
 
   { key: "wrapped", label: "PXL Rewind (Wrapped)", group: "COMMUNITY", description: "Annual personal & club wrapped slideshows, PXL Champions, and trading cards", defaultMode: "enabled", supportsReadOnly: true, app: "arena" },
   { key: "forms", label: "Forms & Events", group: "COMMUNITY", description: "Event registrations, memberships, and custom forms", defaultMode: "enabled", supportsReadOnly: true, app: "arena" },

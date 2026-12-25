@@ -290,9 +290,13 @@ export function CreateTournamentForm({
             <input type="checkbox" name="cfFallback" defaultChecked />
             CF fallback if this bracket&apos;s bank runs dry
           </label>
+          <label className="flex items-center gap-2 font-medium">
+            <input type="checkbox" name="arenaRated" defaultChecked />
+            Count toward PXL Arena Rating (All-Time &amp; Semester)
+          </label>
           <label className="flex items-center gap-2">
             <input type="checkbox" name="ratedDuels" />
-            Count matches toward Duel Elo
+            Also count matches toward 1v1 Duel Elo
           </label>
         </div>
       </div>

@@ -1,0 +1,13 @@
+{
+  "name": "@pxl/rating",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency Elo-MMR rating engine, presets, rank ladders, and deterministic multi-track replay for PXL Arena.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "../../apps/arena/node_modules/.bin/tsx --test src/*.test.ts"
+  }
+}

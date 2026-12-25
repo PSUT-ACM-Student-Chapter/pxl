@@ -51,6 +51,7 @@ export const ADMIN_TAB_CAPABILITY: Record<string, Record<string, ArenaCapability
     badges: "club.badges",
     contests: "club.games",
     games: "club.games",
+    ratings: "ratings.manage",
   },
   comms: {
     notifications: "notifications.broadcast",

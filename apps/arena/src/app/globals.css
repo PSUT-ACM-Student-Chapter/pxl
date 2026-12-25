@@ -486,6 +486,21 @@ body {
   --rank-cm: #aa00aa;
   --rank-master: #ff8c00;
   --rank-gm: #ff0000;
+  /* PXL Arena Rating tiers (Bit -> Peta), distinct from Codeforces colors. */
+  --arena-tier-bit: #5a6375;
+  --arena-tier-byte: #15803d;
+  --arena-tier-kilo: #0e7490;
+  --arena-tier-mega: #2563eb;
+  --arena-tier-giga: #9333ea;
+  --arena-tier-tera: #9a4e00;
+  --arena-tier-peta: #b91c1c;
+  --arena-band-bit: #eceef2;
+  --arena-band-byte: #dcfce7;
+  --arena-band-kilo: #cffafe;
+  --arena-band-mega: #dbeafe;
+  --arena-band-giga: #f3e8ff;
+  --arena-band-tera: #fef3c7;
+  --arena-band-peta: #fee2e2;
 }
 
 /* Charts (RatingChart, GitGudStats, GitGudProgress, Heatmap): labels, grid,
@@ -537,6 +552,20 @@ body {
   --rank-cm: #e384e3;
   --rank-master: #ffad52;
   --rank-gm: #ff7070;
+  --arena-tier-bit: #9aa4b8;
+  --arena-tier-byte: #4ade80;
+  --arena-tier-kilo: #38bdf8;
+  --arena-tier-mega: #818cf8;
+  --arena-tier-giga: #d884ff;
+  --arena-tier-tera: #fbbf24;
+  --arena-tier-peta: #fb7185;
+  --arena-band-bit: #1d2130;
+  --arena-band-byte: #122b1e;
+  --arena-band-kilo: #102a36;
+  --arena-band-mega: #172347;
+  --arena-band-giga: #2b1a42;
+  --arena-band-tera: #352711;
+  --arena-band-peta: #3b1720;
   --code-bg: #0d1124;
   --chart-label: #a7abc2;
   --chart-grid: rgb(231 233 243 / 0.08);
@@ -608,6 +637,20 @@ body {
     --rank-cm: #e384e3;
     --rank-master: #ffad52;
     --rank-gm: #ff7070;
+    --arena-tier-bit: #9aa4b8;
+    --arena-tier-byte: #4ade80;
+    --arena-tier-kilo: #38bdf8;
+    --arena-tier-mega: #818cf8;
+    --arena-tier-giga: #d884ff;
+    --arena-tier-tera: #fbbf24;
+    --arena-tier-peta: #fb7185;
+    --arena-band-bit: #1d2130;
+    --arena-band-byte: #122b1e;
+    --arena-band-kilo: #102a36;
+    --arena-band-mega: #172347;
+    --arena-band-giga: #2b1a42;
+    --arena-band-tera: #352711;
+    --arena-band-peta: #3b1720;
     --code-bg: #0d1124;
     --chart-label: #a7abc2;
     --chart-grid: rgb(231 233 243 / 0.08);
