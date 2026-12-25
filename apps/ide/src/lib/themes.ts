@@ -5,10 +5,12 @@
 
 export const THEMES = [
   { id: "pxl-light", label: "PXL Light", dark: false },
+  { id: "catppuccin-latte", label: "Catppuccin Latte", dark: false },
   { id: "github-light", label: "GitHub Light", dark: false },
   { id: "one-light", label: "One Light", dark: false },
   { id: "solarized-light", label: "Solarized Light", dark: false },
   { id: "pxl-dark", label: "PXL Dark", dark: true },
+  { id: "catppuccin-mocha", label: "Catppuccin Mocha", dark: true },
   { id: "github-dark", label: "GitHub Dark", dark: true },
   { id: "one-dark", label: "One Dark", dark: true },
   { id: "dracula", label: "Dracula", dark: true },

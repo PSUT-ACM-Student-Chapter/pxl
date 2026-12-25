@@ -686,6 +686,27 @@ summary.chip::-webkit-details-marker {
  * (data-theme) and sets the window's layers, the title and status bars (navy,
  * acm) and the editor's colors. PXL Light and PXL Dark are the tokens above.
  */
+:root[data-palette="catppuccin-latte"] {
+  --color-page: #dce0e8;
+  --color-panel: #e6e9ef;
+  --color-surface: #eff1f5;
+  --color-ink: #4c4f69;
+  --color-line: #ccd0da;
+  --color-control: #8c8fa1;
+  --color-title: #8839ef;
+  --color-navy: #4c4f69;
+  --color-acm: #8839ef;
+  --code-bg: #eff1f5;
+  --code-muted: #7c7f93;
+  --code-keyword: #8839ef;
+  --code-type: #df8e1d;
+  --code-string: #40a02b;
+  --code-number: #fe640b;
+  --code-comment: #7c7f93;
+  --code-function: #1e66f5;
+  --code-meta: #ea76cb;
+  --code-def: #4c4f69;
+}
 :root[data-palette="github-light"] {
   --color-page: #f6f8fa;
   --color-panel: #f6f8fa;
@@ -748,6 +769,27 @@ summary.chip::-webkit-details-marker {
   --code-function: #268bd2;
   --code-meta: #cb4b16;
   --code-def: #586e75;
+}
+:root[data-palette="catppuccin-mocha"] {
+  --color-page: #11111b;
+  --color-panel: #181825;
+  --color-surface: #313244;
+  --color-ink: #cdd6f4;
+  --color-line: #45475a;
+  --color-control: #6c7086;
+  --color-title: #cba6f7;
+  --color-navy: #11111b;
+  --color-acm: #8839ef;
+  --code-bg: #1e1e2e;
+  --code-muted: #7f849c;
+  --code-keyword: #cba6f7;
+  --code-type: #f9e2af;
+  --code-string: #a6e3a1;
+  --code-number: #fab387;
+  --code-comment: #7f849c;
+  --code-function: #89b4fa;
+  --code-meta: #f5c2e7;
+  --code-def: #cdd6f4;
 }
 :root[data-palette="github-dark"] {
   --color-page: #010409;

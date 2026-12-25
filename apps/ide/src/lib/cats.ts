@@ -599,6 +599,13 @@ export function pickIdeThemeReaction(
       text: `${name} put on a cozy scarf for ${theme.label}. "Brrr, crisp arctic syntax highlighting!"`,
     };
   }
+  if (theme.id.startsWith("catppuccin-")) {
+    return {
+      outfit: theme.dark ? "beanie" : "bowtie",
+      caption: `${name} purrs in ${theme.label}!`,
+      text: `${name}: "${theme.label}?! It literally has CAT in the name — officially our signature theme!"`,
+    };
+  }
   if (!theme.dark) {
     const lines = [
       `${name} immediately deployed emergency pixel sunglasses for ${theme.label}. "MY EYES!!"`,
