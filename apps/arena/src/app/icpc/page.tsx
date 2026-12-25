@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ContestClassBadge } from "@/components/ArenaRatingUi";
 import { dateTimeFmt } from "@/components/format";
 import { ICPC_TABS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
@@ -141,11 +142,17 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
             <Card key={c.id} padding="md" className="flex flex-col justify-between gap-4 transition-colors hover:border-control">
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Badge tone={STATUS_TONE[c.status] ?? "neutral"} className="uppercase">
-                    {c.status === "running" ? "● LIVE" : c.status}
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge tone={STATUS_TONE[c.status] ?? "neutral"} className="uppercase">
+                      {c.status === "running" ? "● LIVE" : c.status}
+                    </Badge>
+                    {c.participantMode === "solo" && (
+                      <ContestClassBadge contestClass={c.contestClass ?? "bo"} rated={c.arenaRated} />
+                    )}
+                  </div>
                   <span className="font-mono text-xs text-ink/65">
-                    /c/{c.shortCode} · {c.idePolicy === "strict_ide" ? "Strict IDE" : "Open IDE"}
+                    {c.registrationMode === "self_register" ? "Online Solo" : `/c/${c.shortCode}`} ·{" "}
+                    {c.idePolicy === "strict_ide" ? "Strict IDE" : "Open IDE"}
                     {canManage && ` · ${c.judgeBackend === "native" ? "Native" : c.judgeBackend === "shadow" ? "Shadow" : "DOMjudge"}`}
                   </span>
                 </div>
@@ -157,20 +164,30 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
               </div>
 
               <div className="flex flex-wrap items-center gap-2 border-t border-line-soft pt-3">
-                <ButtonLink href={`/c/${encodeURIComponent(c.shortCode)}`} variant="primary" size="sm">
-                  Lab login
-                </ButtonLink>
-                <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}`} variant="secondary" size="sm">
-                  Contest hub
-                </ButtonLink>
+                {c.participantMode === "solo" && c.registrationMode === "self_register" ? (
+                  <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}`} variant="primary" size="sm">
+                    {c.status === "ended" || c.status === "archived" ? "View results" : "Register / Enter"}
+                  </ButtonLink>
+                ) : (
+                  <>
+                    <ButtonLink href={`/c/${encodeURIComponent(c.shortCode)}`} variant="primary" size="sm">
+                      Lab login
+                    </ButtonLink>
+                    <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}`} variant="secondary" size="sm">
+                      Contest hub
+                    </ButtonLink>
+                  </>
+                )}
                 {canManage && (
                   <>
                     <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/admin`} variant="ghost" size="sm">
                       Admin studio
                     </ButtonLink>
-                    <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/print`} variant="ghost" size="sm">
-                      Print packets
-                    </ButtonLink>
+                    {c.registrationMode !== "self_register" && (
+                      <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/print`} variant="ghost" size="sm">
+                        Print packets
+                      </ButtonLink>
+                    )}
                   </>
                 )}
               </div>

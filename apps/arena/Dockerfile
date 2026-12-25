@@ -3,6 +3,7 @@
 FROM node:24-bookworm-slim AS deps
 WORKDIR /repo/apps/arena
 COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
+COPY packages/pxl-rating/package.json /repo/packages/pxl-rating/package.json
 COPY apps/arena/package.json apps/arena/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
@@ -10,6 +11,7 @@ FROM node:24-bookworm-slim AS builder
 WORKDIR /repo/apps/arena
 COPY --from=deps /repo/apps/arena/node_modules ./node_modules
 COPY packages/pxl-ui /repo/packages/pxl-ui
+COPY packages/pxl-rating /repo/packages/pxl-rating
 COPY apps/arena ./
 ARG NEXT_PUBLIC_APP_URL=https://arena.psutacm.com
 ARG NEXT_PUBLIC_REVIEWS_URL=https://reviews.psutacm.com

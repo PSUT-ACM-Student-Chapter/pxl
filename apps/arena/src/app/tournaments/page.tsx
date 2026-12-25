@@ -56,6 +56,7 @@ function TournamentCard({ t, canManage }: { t: TournamentRow; canManage: boolean
               <Badge tone="neutral" className="uppercase">
                 {t.format} · {t.maxPlayers}P
               </Badge>
+              {t.arenaRated && <Badge tone="info">ARENA RATED</Badge>}
             </div>
             <Link href={`/tournaments/${t.id}`} className="block font-pixel text-sm leading-snug text-title hover:underline">
               {t.title}

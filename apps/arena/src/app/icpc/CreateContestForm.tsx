@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { CONTEST_CLASSES, CONTEST_CLASS_ORDER, type ContestClassId } from "@pxl/rating";
+import { MascotClassIcon } from "@/components/ArenaRatingUi";
 import type { SeatMapTemplateMeta } from "@/lib/icpc-seat-map";
-import { Button } from "@/components/ui";
+import { Badge, Button } from "@/components/ui";
 import { Dialog } from "@/components/ui/Dialog";
 import { createIcpcContestAction } from "./actions";
 
@@ -15,14 +17,33 @@ export function CreateContestForm({
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [participantMode, setParticipantMode] = useState<"team" | "solo">("team");
+  const [registrationMode, setRegistrationMode] = useState<"staff_managed" | "self_register">("staff_managed");
+  const [arenaRated, setArenaRated] = useState(true);
+  const [contestClass, setContestClass] = useState<ContestClassId>("bo");
+  const [ratedMin, setRatedMin] = useState<string>("");
+  const [ratedMax, setRatedMax] = useState<string>("");
+  const [allowUnrated, setAllowUnrated] = useState(true);
   const [judgeBackend, setJudgeBackend] = useState<"native" | "shadow" | "domjudge">("native");
   const [linkExistingDj, setLinkExistingDj] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
 
+  function selectMascotClass(id: ContestClassId) {
+    const def = CONTEST_CLASSES[id];
+    setContestClass(id);
+    setRatedMin(def.defaultMinRating != null ? String(def.defaultMinRating) : "");
+    setRatedMax(def.defaultMaxRating != null ? String(def.defaultMaxRating) : "");
+    setAllowUnrated(def.defaultAllowUnrated);
+  }
+
   function handleClose() {
     if (pending) return;
     setError(null);
+    setParticipantMode("team");
+    setRegistrationMode("staff_managed");
+    setArenaRated(true);
+    selectMascotClass("bo");
     setJudgeBackend("native");
     setLinkExistingDj(false);
     setOpen(false);
@@ -69,6 +90,10 @@ export function CreateContestForm({
                 setError(res.error);
                 return;
               }
+              setParticipantMode("team");
+              setRegistrationMode("staff_managed");
+              setArenaRated(true);
+              selectMascotClass("bo");
               setJudgeBackend("native");
               setLinkExistingDj(false);
               setOpen(false);
@@ -89,9 +114,149 @@ export function CreateContestForm({
             id="create-contest-title"
             name="title"
             required
-            placeholder="e.g. PSUT Winter ICPC 2026"
+            placeholder={participantMode === "solo" ? "e.g. PXL Round #1 (Bo)" : "e.g. PSUT Winter ICPC 2026"}
             className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
           />
+        </div>
+
+        {/* Participant Format & Solo Online Arena Rating */}
+        <div className="space-y-3 rounded-[2px] border border-line-soft bg-surface/70 p-3 sm:col-span-2">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor="create-participant-mode" className="block font-term text-sm uppercase text-ink/75">
+                Contest Format
+              </label>
+              <select
+                id="create-participant-mode"
+                name="participantMode"
+                value={participantMode}
+                onChange={(e) => {
+                  const next = e.target.value === "solo" ? "solo" : "team";
+                  setParticipantMode(next);
+                  setRegistrationMode(next === "solo" ? "self_register" : "staff_managed");
+                }}
+                className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
+              >
+                <option value="team">Team ICPC Contest (1–3 members)</option>
+                <option value="solo">Solo Round (Individual · Arena Rated)</option>
+              </select>
+            </div>
+
+            {participantMode === "solo" ? (
+              <div className="space-y-1">
+                <label htmlFor="create-registration-mode" className="block font-term text-sm uppercase text-ink/75">
+                  Registration Flow
+                </label>
+                <select
+                  id="create-registration-mode"
+                  name="registrationMode"
+                  value={registrationMode}
+                  onChange={(e) =>
+                    setRegistrationMode(e.target.value === "staff_managed" ? "staff_managed" : "self_register")
+                  }
+                  className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
+                >
+                  <option value="self_register">Online Self-Register (1-Click Arena Login)</option>
+                  <option value="staff_managed">Staff-Managed (Lab Passcodes)</option>
+                </select>
+              </div>
+            ) : (
+              <input type="hidden" name="registrationMode" value="staff_managed" />
+            )}
+          </div>
+
+          {participantMode === "solo" ? (
+            <div className="space-y-3 border-t border-line-soft pt-3">
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-ink">
+                <input
+                  type="checkbox"
+                  name="arenaRated"
+                  checked={arenaRated}
+                  onChange={(e) => setArenaRated(e.target.checked)}
+                  className="h-4 w-4 accent-acm"
+                />
+                <span className="font-mono text-xs font-bold uppercase">Count toward PXL Arena Rating</span>
+                <Badge tone="info">ALL-TIME + SEMESTER</Badge>
+              </label>
+
+              <input type="hidden" name="contestClass" value={contestClass} />
+              <div className="space-y-1.5">
+                <p className="font-term text-xs uppercase text-ink/75">Mascot Contest Class (auto-fills rating band)</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {CONTEST_CLASS_ORDER.map((id) => {
+                    const def = CONTEST_CLASSES[id];
+                    const selected = contestClass === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => selectMascotClass(id)}
+                        className={`flex cursor-pointer items-center gap-2.5 rounded-[2px] border-2 px-2.5 py-2 text-left transition-colors focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2 pointer-coarse:min-h-11 ${
+                          selected
+                            ? "border-acm bg-acm/10"
+                            : "border-line-soft bg-surface hover:border-control hover:bg-beige/30"
+                        }`}
+                      >
+                        <MascotClassIcon contestClass={id} size={24} />
+                        <div className="min-w-0">
+                          <div className="font-mono text-xs font-bold text-ink">{def.name}</div>
+                          <div className="truncate text-[11px] text-ink/65">{def.tagline}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {arenaRated ? (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <label htmlFor="create-rated-min" className="block font-term text-xs uppercase text-ink/75">
+                      Min Arena Rating
+                    </label>
+                    <input
+                      id="create-rated-min"
+                      name="ratedMinRating"
+                      type="number"
+                      min={0}
+                      max={4000}
+                      placeholder="No floor"
+                      value={ratedMin}
+                      onChange={(e) => setRatedMin(e.target.value)}
+                      className="w-full border border-control bg-surface px-2.5 py-1.5 font-mono text-xs focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="create-rated-max" className="block font-term text-xs uppercase text-ink/75">
+                      Max Arena Rating
+                    </label>
+                    <input
+                      id="create-rated-max"
+                      name="ratedMaxRating"
+                      type="number"
+                      min={0}
+                      max={4000}
+                      placeholder="No cap"
+                      value={ratedMax}
+                      onChange={(e) => setRatedMax(e.target.value)}
+                      className="w-full border border-control bg-surface px-2.5 py-1.5 font-mono text-xs focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
+                    />
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2 self-end pb-1.5 text-xs text-ink">
+                    <input
+                      type="checkbox"
+                      name="allowUnrated"
+                      checked={allowUnrated}
+                      onChange={(e) => setAllowUnrated(e.target.checked)}
+                      className="h-4 w-4 accent-acm"
+                    />
+                    <span>Unrated members rated</span>
+                  </label>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <div className="space-y-1">

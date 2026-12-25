@@ -31,6 +31,7 @@ export const ARENA_CAPABILITIES = [
   { key: "club.badges", label: "Club Badges", group: "CLUB & EXPERIENCES", description: "Create, award, revoke, and delete event badges" },
   { key: "club.home_layout", label: "Global Home Layout", group: "CLUB & EXPERIENCES", description: "Set the default home block order and visibility for everyone" },
   { key: "club.games", label: "Games Moderation", group: "CLUB & EXPERIENCES", description: "Reroll Daily Gud problems and cancel open duels or Mini Divs" },
+  { key: "ratings.manage", label: "Arena Ratings", group: "CLUB & EXPERIENCES", description: "Configure Arena Rating settings, preview/publish contest & tournament ratings, and recompute history" },
   { key: "notifications.broadcast", label: "Notifications & Broadcasts", group: "CLUB & EXPERIENCES", description: "Configure channels, send broadcasts, and inspect delivery logs" },
 
   // Training & Community
@@ -74,6 +75,7 @@ export const ADMIN_TAB_CAPABILITY: Record<string, Record<string, ArenaCapability
     badges: "club.badges",
     contests: "club.games",
     games: "club.games",
+    ratings: "ratings.manage",
   },
   comms: {
     notifications: "notifications.broadcast",
@@ -138,6 +140,7 @@ export const ARENA_FEATURES = [
   { key: "teams", label: "Teams", group: "COMPETE", description: "Form competition teams, track rosters, and launch shared PXL IDE rooms", defaultMode: "enabled", supportsReadOnly: true },
   { key: "icpc", label: "ICPC Contests", group: "COMPETE", description: "Hosted ICPC-style team contests backed by DOMjudge with IDE cockpit, judging, and balloon queues", defaultMode: "disabled", supportsReadOnly: true, navVisible: false },
   { key: "icpc_submission_details", label: "ICPC Submission Details", group: "COMPETE", description: "Allow contestants to open their own ICPC submissions (code, verdict, time/memory, per-testcase status & sample I/O only). Judges & admins always have full access.", defaultMode: "enabled", supportsReadOnly: false, navVisible: false },
+  { key: "arena_ratings", label: "Arena Ratings", group: "COMPETE", description: "PXL Arena Elo-MMR rating system across solo ICPC rounds and tournaments (All-Time & Semester)", defaultMode: "enabled", supportsReadOnly: true, navVisible: false },
 
   { key: "wrapped", label: "PXL Rewind (Wrapped)", group: "COMMUNITY", description: "Annual personal & club wrapped slideshows, PXL Champions, and trading cards", defaultMode: "enabled", supportsReadOnly: true },
   { key: "forms", label: "Forms & Events", group: "COMMUNITY", description: "Event registrations, memberships, and custom forms", defaultMode: "enabled", supportsReadOnly: true },

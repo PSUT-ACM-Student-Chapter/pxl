@@ -1,30 +1,33 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ArenaDeltaText, ArenaTierBadge } from "@/components/ArenaRatingUi";
 import { Avatar } from "@/components/Avatar";
 import { BoardTable } from "@/components/BoardTable";
 import { Empty } from "@/components/Empty";
+import { FeatureUnavailable } from "@/components/FeatureGate";
 import { formatValue, unitLabel } from "@/components/format";
 import { PaginationLinks } from "@/components/PaginationLinks";
 import { Podium } from "@/components/Podium";
 import { ScopeSelect } from "@/components/ScopeSelect";
 import { GP_PERIODS as PERIODS, LEADERBOARD_VIEWS as VIEWS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
-import { ButtonLink, FilterBar, PageHeader } from "@/components/ui";
+import { Badge, ButtonLink, FilterBar, PageHeader } from "@/components/ui";
+import { getArenaLeaderboard } from "@/lib/arena-rating";
 import { currentUser } from "@/lib/auth";
 import { arenaMembers, batches, board, type BoardId, lastSyncedLabel, rankMoves, resetsAt, seasonGains, semesterBoard } from "@/lib/boards";
 import { paginate, parsePageParam } from "@/lib/pagination";
+import { checkFeature } from "@/lib/policy";
 import { rankInk } from "@/lib/scoring";
 import { allSemesters } from "@/lib/semesters";
 import { syncIfStale } from "@/lib/sync";
 import { WeeklyWrapupView } from "./WeeklyWrapupView";
 
-// Four scoreboards plus the weekly wrap-up archive, one page: GIT GUD points
-// (this week, month or all time), Codeforces rating (with this season's gain),
-// streaks, duels, and the weekly wrap-up calendar. Everyone who isn't on a
-// board yet is listed underneath, so nobody is left out.
+// Scoreboards plus the weekly wrap-up archive, one page: GIT GUD points,
+// PXL Arena Rating (All-Time & Semester), Codeforces rating, streaks, duels,
+// and the weekly wrap-up calendar.
 
 type View = keyof typeof VIEWS;
-type BoardView = Exclude<View, "weekly">;
+type BoardView = Exclude<View, "weekly" | "arena">;
 type Period = keyof typeof PERIODS;
 
 // Older links (?board=gg-month, improved, zzz…) land on the matching view.
@@ -100,6 +103,264 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
           week={typeof sp.week === "string" ? sp.week : undefined}
           month={typeof sp.month === "string" ? sp.month : undefined}
         />
+      </div>
+    );
+  }
+
+  if (view === "arena") {
+    const [gate, semesterList, years, user] = await Promise.all([
+      checkFeature("arena_ratings"),
+      allSemesters(),
+      batches(),
+      currentUser(),
+    ]);
+    if (!gate.visible) return <FeatureUnavailable title="Arena Ratings" decision={gate} />;
+
+    const track = sp.track === "semester" ? "semester" : "all_time";
+    const activeSemester =
+      track === "semester"
+        ? (typeof sp.semester === "string"
+            ? semesterList.find((s) => s.slug === sp.semester)
+            : undefined) ??
+          semesterList.find((s) => s.isCurrent) ??
+          semesterList[0] ??
+          null
+        : null;
+    const hideProvisional = sp.provisional === "0";
+    const requestedPage = parsePageParam(sp.page);
+
+    const { rows: arenaRows, config } = await getArenaLeaderboard({
+      track,
+      semesterId: activeSemester?.id ?? null,
+      batch: scope.batch,
+      hideProvisional,
+    });
+
+    const paged = paginate(arenaRows, requestedPage, PAGE);
+    const scopeOptions = [
+      { value: "all", label: "All PSUT" },
+      ...years.map((y) => ({ value: `batch:${y}`, label: `Batch ${y}`, group: "Batch" })),
+    ];
+
+    const arenaHref = (patch: Record<string, string | undefined>) => {
+      const q = new URLSearchParams();
+      const next: Record<string, string | undefined> = {
+        view: "arena",
+        track,
+        semester: track === "semester" ? activeSemester?.slug : undefined,
+        scope: scope.value === "all" ? undefined : scope.value,
+        provisional: hideProvisional ? "0" : undefined,
+        ...patch,
+      };
+      for (const [k, v] of Object.entries(next)) if (v !== undefined) q.set(k, v);
+      return `/leaderboard?${q}`;
+    };
+
+    const myRow = user ? arenaRows.find((r) => r.userId === user.id) ?? null : null;
+
+    return (
+      <div className="space-y-5">
+        <PageHeader
+          title="High Scores"
+          subtitle={meta.blurb}
+          actions={years.length > 0 ? <ScopeSelect value={scope.value} options={scopeOptions} /> : undefined}
+        />
+
+        <Tabs
+          label="Scoreboards"
+          tour="lb-tabs"
+          wrap
+          tabs={(Object.keys(VIEWS) as View[]).map((v) => ({
+            icon: VIEWS[v].icon,
+            label: VIEWS[v].label,
+            href: tabHref(v),
+            current: v === view,
+          }))}
+        />
+
+        <section className="window" aria-labelledby="arena-board-title" data-tour="lb-board">
+          <header className="window-bar flex-wrap gap-2">
+            <h2 id="arena-board-title">
+              PXL Arena Rating · {track === "semester" && activeSemester ? activeSemester.name : "All-Time"}
+            </h2>
+            <span role="group" aria-label="Arena Rating track" className="ml-auto flex flex-wrap gap-1 font-sans">
+              <Link
+                href={arenaHref({ track: "all_time", semester: undefined, page: undefined })}
+                aria-current={track === "all_time" ? "page" : undefined}
+                className={`inline-flex min-h-7 items-center rounded-[2px] border-2 px-2.5 py-0.5 font-mono text-xs font-semibold tracking-normal transition-colors focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2 pointer-coarse:min-h-11 ${
+                  track === "all_time"
+                    ? "border-control bg-acm text-white"
+                    : "border-line-soft bg-surface text-ink hover:bg-beige/40"
+                }`}
+              >
+                All-Time
+              </Link>
+              <Link
+                href={arenaHref({
+                  track: "semester",
+                  semester: (semesterList.find((s) => s.isCurrent) ?? semesterList[0])?.slug,
+                  page: undefined,
+                })}
+                aria-current={track === "semester" ? "page" : undefined}
+                className={`inline-flex min-h-7 items-center rounded-[2px] border-2 px-2.5 py-0.5 font-mono text-xs font-semibold tracking-normal transition-colors focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2 pointer-coarse:min-h-11 ${
+                  track === "semester"
+                    ? "border-control bg-acm text-white"
+                    : "border-line-soft bg-surface text-ink hover:bg-beige/40"
+                }`}
+              >
+                Semester
+              </Link>
+            </span>
+          </header>
+
+          <div className="space-y-4 p-4 sm:p-5">
+            <FilterBar className="justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                {track === "semester" && semesterList.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-xs uppercase text-ink/65">Semester:</span>
+                    {semesterList.map((s) => (
+                      <Link
+                        key={s.id}
+                        href={arenaHref({ track: "semester", semester: s.slug, page: undefined })}
+                        aria-current={activeSemester?.id === s.id ? "page" : undefined}
+                        className={`inline-flex items-center rounded-[2px] border px-2 py-0.5 font-mono text-xs font-semibold transition-colors focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2 pointer-coarse:min-h-11 ${
+                          activeSemester?.id === s.id
+                            ? "border-control bg-acm text-white"
+                            : "border-line-soft bg-surface text-ink/75 hover:bg-beige/40"
+                        }`}
+                      >
+                        {s.name}
+                      </Link>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="font-mono text-xs text-ink/70">
+                    Ranked by Elo-MMR · {arenaRows.length} rated member{arenaRows.length === 1 ? "" : "s"}
+                  </span>
+                )}
+              </div>
+
+              <Link
+                href={arenaHref({ provisional: hideProvisional ? undefined : "0", page: undefined })}
+                className={`inline-flex items-center rounded-[2px] border px-2.5 py-1 font-mono text-xs font-semibold transition-colors focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2 pointer-coarse:min-h-11 ${
+                  hideProvisional
+                    ? "border-control bg-acm text-white"
+                    : "border-line-soft bg-surface text-ink/75 hover:bg-beige/40"
+                }`}
+              >
+                {hideProvisional ? "✓ Hiding provisional" : `Hide provisional (< ${config.provisionalCount} events)`}
+              </Link>
+            </FilterBar>
+
+            {myRow ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border-2 border-acm/50 bg-acm/10 px-3.5 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="info">YOUR RANK #{myRow.rank}</Badge>
+                  <ArenaTierBadge
+                    rating={myRow.rating}
+                    rankLadder={config.rankLadder}
+                    provisional={myRow.provisional}
+                    showRating
+                  />
+                  <span className="font-mono text-ink/75">
+                    Peak {myRow.maxRating} · {myRow.ratedCount} event{myRow.ratedCount === 1 ? "" : "s"}
+                  </span>
+                </div>
+                {myRow.lastDelta != null ? (
+                  <span className="font-mono text-ink/75">
+                    Last: <ArenaDeltaText delta={myRow.lastDelta} oldRating={myRow.lastOldRating} />
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+
+            {paged.items.length === 0 ? (
+              <Empty action={{ href: "/icpc", label: "Explore Solo ICPC Contests ▶" }}>
+                {track === "semester" && activeSemester
+                  ? `No rated Solo ICPC contests or Tournaments have been published for ${activeSemester.name} yet.`
+                  : "Play a rated Solo ICPC round or Tournament to appear on the PXL Arena Rating leaderboard."}
+              </Empty>
+            ) : (
+              <>
+                <div className="overflow-x-auto rounded-[2px] border border-line-soft bg-surface">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-line-soft bg-beige/30 font-mono text-xs uppercase text-ink/70">
+                        <th className="px-3 py-2">#</th>
+                        <th className="px-3 py-2">Member</th>
+                        <th className="px-3 py-2">Tier</th>
+                        <th className="px-3 py-2 text-right">Rating</th>
+                        <th className="px-3 py-2 text-right">Peak</th>
+                        <th className="px-3 py-2 text-right">Events</th>
+                        <th className="px-3 py-2 text-right">Last Δ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line-soft/60">
+                      {paged.items.map((r) => {
+                        const isMe = user?.id === r.userId;
+                        return (
+                          <tr key={r.userId} className={isMe ? "bg-acm/10" : "hover:bg-beige/20"}>
+                            <td className="px-3 py-2.5 font-mono text-xs font-bold tabular-nums text-ink/75">
+                              {r.rank <= 3 ? (r.rank === 1 ? "🥇" : r.rank === 2 ? "🥈" : "🥉") : r.rank}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="flex items-center gap-2.5">
+                                <Avatar seed={r.handle ?? r.name} size={28} />
+                                <div className="min-w-0">
+                                  {r.handle ? (
+                                    <Link href={`/u/${encodeURIComponent(r.handle)}`} className="font-semibold text-ink hover:underline">
+                                      {r.name}
+                                    </Link>
+                                  ) : (
+                                    <span className="font-semibold text-ink">{r.name}</span>
+                                  )}
+                                  <div className="font-mono text-[11px] text-ink/60">
+                                    {r.handle ?? "No CF handle"}
+                                    {r.batch ? ` · Batch ${r.batch}` : ""}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <ArenaTierBadge rating={r.rating} rankLadder={config.rankLadder} provisional={r.provisional} />
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-sm font-bold tabular-nums text-title">
+                              {r.rating}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-ink/70">
+                              {r.maxRating}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-ink/70">
+                              {r.ratedCount}
+                            </td>
+                            <td className="px-3 py-2.5 text-right text-xs">
+                              {r.lastDelta != null ? (
+                                <ArenaDeltaText delta={r.lastDelta} oldRating={r.lastOldRating} />
+                              ) : (
+                                <span className="font-mono text-ink/40">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {paged.totalPages > 1 ? (
+                  <PaginationLinks
+                    page={paged.page}
+                    total={arenaRows.length}
+                    pageSize={PAGE}
+                    itemLabel="members"
+                    hrefFor={(p) => arenaHref({ page: p > 1 ? String(p) : undefined })}
+                  />
+                ) : null}
+              </>
+            )}
+          </div>
+        </section>
       </div>
     );
   }

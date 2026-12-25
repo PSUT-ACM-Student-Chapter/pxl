@@ -4,6 +4,7 @@ import {
   bigint,
   boolean,
   date,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -16,6 +17,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { ArenaRatingConfig, ContestClassId, ReplayEventPayload } from "@pxl/rating";
 import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
@@ -118,6 +120,13 @@ export const users = pgTable(
     duelLosses: integer("duel_losses").notNull().default(0),
     duelDraws: integer("duel_draws").notNull().default(0),
 
+    // Denormalized All-Time PXL Arena Rating (Elo-MMR across Solo ICPC & Tournaments).
+    arenaRating: integer("arena_rating"),
+    arenaMaxRating: integer("arena_max_rating"),
+    arenaMu: doublePrecision("arena_mu"),
+    arenaSigma: doublePrecision("arena_sigma"),
+    arenaRatedCount: integer("arena_rated_count").notNull().default(0),
+
     // Denormalized max(solves.solved_at) so boards don't have to scan all solves.
     lastSolvedAt: timestamp("last_solved_at", { withTimezone: true }),
 
@@ -132,6 +141,7 @@ export const users = pgTable(
   },
   (t) => [
     index("users_rating_idx").on(t.cfRating),
+    index("users_arena_rating_idx").on(t.arenaRating).where(sql`${t.arenaRating} IS NOT NULL`),
     index("users_test_expires_idx").on(t.testExpiresAt),
     index("users_student_id_idx").on(t.studentId).where(sql`${t.studentId} IS NOT NULL`),
   ],
@@ -1612,6 +1622,7 @@ export const tournaments = pgTable(
     allowUnrated: boolean("allow_unrated").notNull().default(true),
     matchDurationMin: integer("match_duration_min").notNull().default(45),
     ratedDuels: boolean("rated_duels").notNull().default(false),
+    arenaRated: boolean("arena_rated").notNull().default(false),
     ideContestMode: boolean("ide_contest_mode").notNull().default(false),
     ideStrictMode: boolean("ide_strict_mode").notNull().default(false),
     // Adaptive difficulty cutoffs based on the average rating of the two players in a match.
@@ -2517,6 +2528,14 @@ export const icpcContests = pgTable(
     ideContestSessionId: uuid("ide_contest_session_id").references(() => ideContestSessions.id, { onDelete: "set null" }),
     sourceFormId: uuid("source_form_id").references(() => forms.id, { onDelete: "set null" }),
     balloonRules: jsonb("balloon_rules").$type<IcpcBalloonRules>().notNull().default(DEFAULT_ICPC_BALLOON_RULES),
+    // Solo ICPC mode, online self-registration, and PXL Arena Rating mascot classes (Bo / Socks / Whiskers / Luna).
+    participantMode: text("participant_mode", { enum: ["team", "solo"] }).notNull().default("team"),
+    registrationMode: text("registration_mode", { enum: ["staff_managed", "self_register"] }).notNull().default("staff_managed"),
+    arenaRated: boolean("arena_rated").notNull().default(false),
+    contestClass: text("contest_class", { enum: ["bo", "socks", "whiskers", "luna"] }).$type<ContestClassId>(),
+    ratedMinRating: integer("rated_min_rating"),
+    ratedMaxRating: integer("rated_max_rating"),
+    allowUnrated: boolean("allow_unrated").notNull().default(true),
     status: text("status", { enum: ["draft", "scheduled", "running", "ended", "archived"] }).notNull().default("draft"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -3455,4 +3474,91 @@ export const icpcTestcasePreviewResults = pgTable(
   },
   (t) => [index("icpc_testcase_preview_results_preview_idx").on(t.previewId, t.verdictChanged)],
 );
+
+// ---------------------------------------------------------------------------
+// PXL Arena Rating System (Elo-MMR, append-only ledger + deterministic replay)
+// ---------------------------------------------------------------------------
+
+/** Published (or voided) rated events across Solo ICPC contests, Tournaments, and future v2 Mini Divs / Team contests. */
+export const arenaRatingEvents = pgTable(
+  "arena_rating_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    scope: text("scope", { enum: ["solo", "team"] }).notNull().default("solo"),
+    sourceType: text("source_type", { enum: ["icpc", "tournament", "minidiv"] }).notNull(),
+    sourceId: uuid("source_id").notNull(),
+    semesterId: uuid("semester_id")
+      .notNull()
+      .references(() => semesters.id, { onDelete: "restrict" }),
+    title: text("title").notNull(),
+    contestClass: text("contest_class", { enum: ["bo", "socks", "whiskers", "luna"] }).$type<ContestClassId>(),
+    weight: doublePrecision("weight").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    status: text("status", { enum: ["finalized", "voided"] }).notNull().default("finalized"),
+    configSnapshot: jsonb("config_snapshot").$type<ArenaRatingConfig>().notNull(),
+    participantsSnapshot: jsonb("participants_snapshot").$type<ReplayEventPayload>().notNull(),
+    ratedCount: integer("rated_count").notNull().default(0),
+    publishedBy: uuid("published_by").references(() => users.id, { onDelete: "set null" }),
+    publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("arena_rating_events_source_uniq").on(t.scope, t.sourceType, t.sourceId),
+    index("arena_rating_events_scope_time_idx").on(t.scope, t.status, t.occurredAt),
+    index("arena_rating_events_semester_idx").on(t.semesterId, t.occurredAt),
+  ],
+);
+
+/** Deterministic per-competitor rating change rows produced by replaying `arena_rating_events` on All-Time & Semester tracks. */
+export const arenaRatingChanges = pgTable(
+  "arena_rating_changes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    eventId: uuid("event_id")
+      .notNull()
+      .references(() => arenaRatingEvents.id, { onDelete: "cascade" }),
+    track: text("track", { enum: ["all_time", "semester"] }).notNull(),
+    semesterId: uuid("semester_id").references(() => semesters.id, { onDelete: "restrict" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id").references(() => teams.id, { onDelete: "cascade" }),
+    rank: integer("rank").notNull(),
+    oldRating: integer("old_rating"),
+    newRating: integer("new_rating").notNull(),
+    delta: integer("delta").notNull(),
+    performance: integer("performance").notNull(),
+    muAfter: doublePrecision("mu_after").notNull(),
+    sigmaAfter: doublePrecision("sigma_after").notNull(),
+    ratedCountAfter: integer("rated_count_after").notNull(),
+    meta: jsonb("meta").$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (t) => [
+    index("arena_rating_changes_event_track_idx").on(t.eventId, t.track, t.rank),
+    index("arena_rating_changes_user_track_idx").on(t.userId, t.track, t.eventId),
+    index("arena_rating_changes_semester_user_idx").on(t.semesterId, t.userId),
+  ],
+);
+
+/** Current & peak Arena Rating per member per semester (replayed fresh per semester, archived forever). */
+export const arenaSemesterRatings = pgTable(
+  "arena_semester_ratings",
+  {
+    semesterId: uuid("semester_id")
+      .notNull()
+      .references(() => semesters.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    rating: integer("rating").notNull(),
+    maxRating: integer("max_rating").notNull(),
+    mu: doublePrecision("mu").notNull(),
+    sigma: doublePrecision("sigma").notNull(),
+    ratedCount: integer("rated_count").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.semesterId, t.userId] }),
+    index("arena_semester_ratings_board_idx").on(t.semesterId, t.rating.desc()),
+  ],
+);
+
 

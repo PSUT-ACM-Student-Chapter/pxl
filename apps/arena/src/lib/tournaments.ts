@@ -239,6 +239,7 @@ export type CreateTournamentInput = {
   allowUnrated?: boolean;
   matchDurationMin?: number;
   ratedDuels?: boolean;
+  arenaRated?: boolean;
   ideContestMode?: boolean;
   ideStrictMode?: boolean;
   easyMaxRating?: number;
@@ -275,6 +276,7 @@ export async function createTournament(creatorId: string, input: CreateTournamen
       allowUnrated: input.allowUnrated ?? true,
       matchDurationMin: Math.min(120, Math.max(15, input.matchDurationMin ?? 45)),
       ratedDuels: input.ratedDuels ?? false,
+      arenaRated: input.arenaRated ?? false,
       ideContestMode,
       ideStrictMode,
       easyMaxRating: easyMax,

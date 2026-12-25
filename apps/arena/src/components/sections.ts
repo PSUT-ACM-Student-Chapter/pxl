@@ -31,6 +31,7 @@ export const MINIDIV_TABS = {
 // /leaderboard?view= (and ?period= for GIT GUD points).
 export const LEADERBOARD_VIEWS = {
   gp: { label: "GIT GUD POINTS", icon: "★", unit: "GP", blurb: "Points from gitguds: harder, faster, no rerolls and combos pay more." },
+  arena: { label: "ARENA RATING", icon: "◆", unit: "", blurb: "PXL Arena Elo-MMR rating across Solo ICPC rounds and Tournaments (All-Time & Semester)." },
   rating: { label: "CODEFORCES RATING", icon: "▲", unit: "", blurb: "Codeforces rating, with what each member gained this season." },
   streak: { label: "STREAKS", icon: "▶", unit: "days", blurb: "Days in a row with at least one new solve." },
   duel: { label: "DUELS", icon: "⚔", unit: "", blurb: "Duel rating from 1v1 races (everyone starts at 1200)." },
@@ -117,7 +118,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
   {
     title: "OPERATIONS",
     items: [
-      { id: "club", label: "CLUB & SITE", hint: "banner, home, badges, games", icon: "★", color: "bg-grape text-white" },
+      { id: "club", label: "CLUB & SITE", hint: "banner, home, badges, games, ratings", icon: "★", color: "bg-grape text-white" },
       { id: "comms", label: "COMMS", hint: "notifications and Discord bot", icon: "◆", color: "bg-acm text-white" },
       { id: "policy", label: "POLICY", hint: "features, roles and inspector", icon: "⚿", color: "bg-console text-paper" },
       { id: "system", label: "SYSTEM", hint: "sync, IDE, test accounts, log", icon: "⚙", color: "bg-panel" },
@@ -146,6 +147,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
     { id: "badges", label: "CLUB BADGES", icon: "★", hint: "create and award event badges" },
     { id: "contests", label: "CONTESTS", icon: "▲", hint: "hide long or ignored contests" },
     { id: "games", label: "GAMES", icon: "⚔", hint: "daily gud, duels, mini divs" },
+    { id: "ratings", label: "ARENA RATINGS", icon: "◆", hint: "Elo-MMR presets, rank ladder, simulator & ledger" },
   ],
   comms: [
     { id: "notifications", label: "NOTIFICATIONS", icon: "🔔", hint: "channels, reminders, broadcasts and log" },

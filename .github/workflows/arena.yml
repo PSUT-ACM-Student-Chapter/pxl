@@ -12,6 +12,7 @@ on:
     paths:
       - "apps/arena/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-rating/**"
       - ".dockerignore"
       - ".github/workflows/arena.yml"
       - ".github/actions/build-and-push/**"
@@ -20,6 +21,7 @@ on:
     paths:
       - "apps/arena/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-rating/**"
       - ".dockerignore"
       - ".github/workflows/arena.yml"
       - ".github/actions/build-and-push/**"
@@ -50,6 +52,8 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: npm test
+        working-directory: packages/pxl-rating
 
   deploy-dev:
     needs: check
