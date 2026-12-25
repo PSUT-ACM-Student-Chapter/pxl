@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isInternalVimBurst, parseVimMode } from "./vim-mode";
+import {
+  isInternalVimBurst,
+  matchIdeGlobalShortcut,
+  parseVimMode,
+  type ShortcutKeyEventLike,
+} from "./vim-mode";
 
 describe("parseVimMode", () => {
   it("parses truthy storage values", () => {
@@ -99,5 +104,80 @@ describe("isInternalVimBurst", () => {
       }),
       false,
     );
+  });
+});
+
+function keyEvent(overrides: Partial<ShortcutKeyEventLike> & { code: string }): ShortcutKeyEventLike {
+  return {
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    ...overrides,
+  };
+}
+
+describe("matchIdeGlobalShortcut", () => {
+  it("matches bare Alt workspace shortcuts by physical key code", () => {
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyP", altKey: true })), "toggle-present");
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyB", altKey: true })), "toggle-explorer");
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyJ", altKey: true })), "toggle-io");
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyN", altKey: true })), "new-file");
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyS", altKey: true })), "share");
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyD", altKey: true })), "download");
+  });
+
+  it("matches Ctrl/Meta save-sync and search-files shortcuts", () => {
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyS", ctrlKey: true })), "save-sync");
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyS", metaKey: true })), "save-sync");
+    assert.equal(
+      matchIdeGlobalShortcut(keyEvent({ code: "KeyF", ctrlKey: true, shiftKey: true })),
+      "search-files",
+    );
+    assert.equal(
+      matchIdeGlobalShortcut(keyEvent({ code: "KeyF", metaKey: true, shiftKey: true })),
+      "search-files",
+    );
+    assert.equal(
+      matchIdeGlobalShortcut(keyEvent({ code: "KeyS", ctrlKey: true, shiftKey: true })),
+      null,
+    );
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyF", ctrlKey: true })), null);
+  });
+
+  it("ignores Alt+Shift, Ctrl+Alt, Meta+Alt, AltGraph, and composing events", () => {
+    assert.equal(
+      matchIdeGlobalShortcut(keyEvent({ code: "KeyP", altKey: true, shiftKey: true })),
+      null,
+    );
+    assert.equal(
+      matchIdeGlobalShortcut(keyEvent({ code: "KeyP", altKey: true, ctrlKey: true })),
+      null,
+    );
+    assert.equal(
+      matchIdeGlobalShortcut(keyEvent({ code: "KeyJ", altKey: true, metaKey: true })),
+      null,
+    );
+    assert.equal(
+      matchIdeGlobalShortcut(
+        keyEvent({
+          code: "KeyS",
+          altKey: true,
+          getModifierState: (mod) => mod === "AltGraph",
+        }),
+      ),
+      null,
+    );
+    assert.equal(
+      matchIdeGlobalShortcut(keyEvent({ code: "KeyN", altKey: true, isComposing: true })),
+      null,
+    );
+  });
+
+  it("ignores unbound Alt keys and Escape", () => {
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyK", altKey: true })), null);
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyL", altKey: true })), null);
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "KeyH", altKey: true })), null);
+    assert.equal(matchIdeGlobalShortcut(keyEvent({ code: "Escape" })), null);
   });
 });
