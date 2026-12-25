@@ -26,6 +26,7 @@ services:
       retries: 10
 
   arena-lan:
+    image: pxl-arena-lan:local
     build:
       context: ../..
       dockerfile: apps/arena/Dockerfile
@@ -46,7 +47,8 @@ services:
       PXL_PRIMARY_URL: ${PXL_PRIMARY_URL:-}
       PXL_NODE_TOKEN: ${PXL_NODE_TOKEN:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-pxl_lan}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pxl_lan}
-      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env.lan}
+      APP_SECRET: ${APP_SECRET:-${SESSION_SECRET:?Set APP_SECRET or SESSION_SECRET in .env.lan}}
+      SESSION_SECRET: ${SESSION_SECRET:-${APP_SECRET:?Set APP_SECRET or SESSION_SECRET in .env.lan}}
       PXL_CAS_DIR: /app/data/cas
       ICPC_STORAGE_DIR: /app/.icpc-data
       IDE_NATIVE_WORKER_POOL: "1"
@@ -81,6 +83,37 @@ services:
       - ./Caddyfile.lan:/etc/caddy/Caddyfile:ro
       - lan_caddy_data:/data
       - lan_caddy_config:/config
+
+  cluster-sync:
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+      target: slim
+    profiles: ["sync"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    depends_on:
+      arena-lan:
+        condition: service_healthy
+    environment:
+      GOMEMLIMIT: 192MiB
+      PXL_PRIMARY_URL: ${PXL_PRIMARY_URL:-}
+      PXL_LOCAL_URL: http://arena-lan:3000
+      PXL_CONTEST_ID: ${PXL_CONTEST_ID:-}
+      PXL_NODE_TOKEN: ${PXL_NODE_TOKEN:-}
+      PXL_LOCAL_NODE_TOKEN: ${PXL_LOCAL_NODE_TOKEN:-}
+      PXL_SYNC_HEALTH_LISTEN: 0.0.0.0:8095
+    ports:
+      - "127.0.0.1:8095:8095"
+    command: ["cluster-sync"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8095/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
 
 volumes:
   lan_pgdata:

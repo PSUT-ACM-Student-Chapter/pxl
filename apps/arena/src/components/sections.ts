@@ -49,17 +49,16 @@ export const PROFILE_TABS = [
 
 // /coach?tab= and /coach/manage?tab=.
 export const COACHING_TABS = {
-  trainee: { label: "GET COACHED", icon: "🎯", hint: "your coach, offers, pool and available coaches" },
-  coach: { label: "COACH DASHBOARD", icon: "🧑‍🏫", hint: "all your trainees at a glance, triage and quick links" },
-  teams: { label: "TEAM COACHING", icon: "👥", hint: "coached competition teams, team plans and shared IDE rooms" },
-  pool: { label: "THE POOL", icon: "🏊", hint: "students looking for a coach and your sent offers" },
-  settings: { label: "COACH SETTINGS", icon: "⚙", hint: "volunteer, capacity, bio and coaching status" },
+  trainee: { label: "MY PLAN", icon: "🎯", hint: "your personal plan, self-coaching, offers, and teams" },
+  coach: { label: "COACHING", icon: "🧑‍🏫", hint: "all your 1:1 trainees and coached teams in one unified roster" },
+  pool: { label: "POOL", icon: "🏊", hint: "students and teams looking for a coach" },
+  settings: { label: "SETTINGS", icon: "⚙", hint: "capacity, bio, 1:1 & team availability" },
 } as const;
 export const MANAGE_TABS = {
   overview: { label: "OVERVIEW", icon: "◉", hint: "club coaching health, approvals, red flags and pool" },
   trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers, filters and red flags" },
   coaches: { label: "COACHES & POOL", icon: "🧑‍🏫", hint: "approve coaches, manage caps, pair members and pool" },
-  teams: { label: "TEAM COACHING", icon: "👥", hint: "assign coaches to competition teams and monitor progress" },
+  teams: { label: "TEAM COACHING", icon: "👥", hint: "assign coaches to competition teams and view team pool" },
   tree: { label: "TREE", icon: "🌳", hint: "who coaches whom across the club" },
 } as const;
 
@@ -70,22 +69,23 @@ export const PAIR_MENU = [
     items: [
       { id: "next", label: "NEXT", hint: "what to work on now", icon: "▶", color: "bg-signal text-white" },
       { id: "plan", label: "PLAN", hint: "blocks, topics and problems", icon: "#", color: "bg-sky" },
-      { id: "targets", label: "TARGETS", hint: "goals and contest rules", icon: "★", color: "bg-amber" },
+      { id: "targets", label: "TARGETS", hint: "goals, HIIT and rules", icon: "★", color: "bg-amber text-console" },
       { id: "progress", label: "PROGRESS", hint: "rating, activity and charts", icon: "↗", color: "bg-acm text-white" },
       { id: "notes", label: "NOTES", hint: "feedback, notebook and notes", icon: "✎", color: "bg-grape text-white" },
     ],
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
 
-// /coach/teams/<slug>?tab=, mirroring PAIR_MENU for unified solo + team coaching UX.
+// /coach/teams/<slug>?tab=, matching PAIR_MENU 1:1 for unified solo, self, and team coaching UX.
 export const TEAM_PAIR_MENU = [
   {
     title: "TEAM COACHING",
     items: [
       { id: "next", label: "NEXT", hint: "roster, IDE rooms and due items", icon: "▶", color: "bg-signal text-white" },
-      { id: "plan", label: "PLAN", hint: "practice problems, gyms and upsolving", icon: "#", color: "bg-sky" },
-      { id: "targets", label: "GOALS", hint: "team milestones and targets", icon: "★", color: "bg-amber" },
-      { id: "notes", label: "NOTES", hint: "session feedback and private notes", icon: "✎", color: "bg-grape text-white" },
+      { id: "plan", label: "PLAN", hint: "practice problems, gyms and links", icon: "#", color: "bg-sky" },
+      { id: "targets", label: "TARGETS", hint: "team goals, HIIT and milestones", icon: "★", color: "bg-amber text-console" },
+      { id: "progress", label: "PROGRESS", hint: "team velocity, topics and analytics", icon: "↗", color: "bg-acm text-white" },
+      { id: "notes", label: "NOTES", hint: "team playbook, feedback and private notes", icon: "✎", color: "bg-grape text-white" },
     ],
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];

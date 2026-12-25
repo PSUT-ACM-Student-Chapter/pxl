@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/toolchain"
 )
 
 // CheckResult is one structured diagnostic line emitted by `pxl-worker doctor`.
@@ -60,7 +62,7 @@ func Run(casDir string) Report {
 		rep.Checks = append(rep.Checks, CheckResult{
 			Name:   "cgroups-v2",
 			Status: "warn",
-			Detail: fmt.Sprintf("host OS is %s (official judging requires Linux or WSL2 with isolate)", runtime.GOOS),
+			Detail: fmt.Sprintf("host OS is %s (native --isolation=process supported for proctored labs; use Linux/WSL2 or PXL Live USB for ioi/isolate)", runtime.GOOS),
 		})
 	}
 
@@ -72,7 +74,7 @@ func Run(casDir string) Report {
 		setuid := statErr == nil && (info.Mode()&os.ModeSetuid) != 0
 		status := "ok"
 		extra := "setuid root"
-		if !setuid && os.Geteuid() != 0 {
+		if !setuid && !isEffectiveRoot() {
 			status = "warn"
 			extra = "not setuid root (run worker as root or chmod u+s isolate)"
 		}
@@ -85,14 +87,14 @@ func Run(casDir string) Report {
 		rep.Checks = append(rep.Checks, CheckResult{
 			Name:   "isolate",
 			Status: "warn",
-			Detail: "not found in PATH (required for official/reference pools; IDE/dev can use --isolation=process)",
+			Detail: "not found in PATH (required for strict cgroups sandboxing; proctored labs/Windows/dev can use --isolation=process)",
 		})
 	}
 
-	// 3. Compilers & runtimes (g++, javac/java, python3)
+	// 3. Compilers & runtimes (g++, javac/java, python3/python)
 	checkTool := func(name string, required bool, args ...string) {
-		p, err := exec.LookPath(name)
-		if err != nil {
+		p, ok := toolchain.Find(name)
+		if !ok {
 			st := "warn"
 			if required {
 				st = "fail"
@@ -101,11 +103,13 @@ func Run(casDir string) Report {
 			rep.Checks = append(rep.Checks, CheckResult{
 				Name:   name,
 				Status: st,
-				Detail: "not found in PATH",
+				Detail: "not found in PATH (or PXL_TOOLCHAIN_DIR)",
 			})
 			return
 		}
-		out, _ := exec.Command(p, args...).CombinedOutput()
+		cmd := exec.Command(p, args...)
+		toolchain.ApplyEnv(cmd, p)
+		out, _ := cmd.CombinedOutput()
 		rep.Checks = append(rep.Checks, CheckResult{
 			Name:   name,
 			Status: "ok",

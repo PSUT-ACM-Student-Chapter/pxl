@@ -215,7 +215,8 @@ export function assignmentSummary(list: { dueAt: Date | null; solvedAt: Date | n
   return n;
 }
 
-export type GoalKind = "rating" | "solves" | "tle" | "custom";
+import type { GoalKind } from "./coach-goals-types";
+export type { GoalKind };
 
 /**
  * How far a goal is: a rating goal measures from the rating when it was set

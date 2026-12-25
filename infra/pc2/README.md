@@ -70,7 +70,7 @@ If the university lab cuts off external internet or does not whitelist `psutacm.
 - **With Docker:**
   - Windows (PowerShell): `.\infra\pc2\start-local.ps1` (stop: `.\infra\pc2\start-local.ps1 -Action stop`)
   - Linux / macOS: `./infra/pc2/start-local.sh` (stop: `./infra/pc2/start-local.sh stop`)
-- **Without Docker (Java 17+ only — auto-downloads, SHA256-verifies, and extracts PC² + WTI):**
+- **Without Docker (Java 17+ only — uses pre-cached `pc2-9.10.0-7065.tar.gz` from the script folder / `PC2_ARCHIVE` / `-ArchivePath` when offline, or auto-downloads & SHA256-verifies from GitHub):**
   - Windows (PowerShell): `.\infra\pc2\pc2-native.ps1 -Mode local -ContestPassword "<strong-pass>"`
   - Linux / macOS: `PC2_CONTEST_PASSWORD="<strong-pass>" ./infra/pc2/pc2-native.sh local`
 

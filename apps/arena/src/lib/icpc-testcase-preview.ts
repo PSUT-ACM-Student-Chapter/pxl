@@ -85,15 +85,11 @@ export type TestcasePreviewSummary = {
 
 /**
  * Resolve standard checker kind matching Go worker `runner.go:resolveCheckerKind`.
- * Rejects custom output validators explicitly rather than silently falling back to `wcmp`.
+ * Returns `"custom"` when the problem uses a custom output validator (checked via `checker` spec in payload).
  */
 function resolvePreviewCheckerKind(checker: MerkleCheckerSpec | undefined): string {
   if (!checker) return "wcmp";
-  if (checker.kind === "custom") {
-    throw new Error(
-      "This problem uses a custom output validator. Single-testcase dry-run preview currently supports standard checkers (default / float tolerance) only.",
-    );
-  }
+  if (checker.kind === "custom") return "custom";
   const flags = (checker.flags ?? "").toLowerCase();
   if (flags.includes("1e-9")) return "rcmp9";
   if (flags.includes("1e-6")) return "rcmp6";
@@ -146,6 +142,7 @@ export async function stageTestcasePreview(params: {
         id: icpcProblems.id,
         letter: icpcProblems.letter,
         activeRevisionId: icpcProblems.activeRevisionId,
+        manifestSha256: icpcProblems.manifestSha256,
         timeLimitMs: icpcProblems.timeLimitMs,
         memoryLimitMb: icpcProblems.memoryLimitMb,
       })
@@ -298,6 +295,7 @@ export async function stageTestcasePreview(params: {
           sourceCode: m.sourceCode,
           inSha256: inPut.hash,
           ansSha256: ansPut.hash,
+          manifestSha256: problem.manifestSha256 ?? null,
           checkerKind,
           timeLimitMs: problem.timeLimitMs,
           memoryLimitMb: problem.memoryLimitMb,
@@ -326,6 +324,7 @@ export async function stageTestcasePreview(params: {
           language: s.language,
           inSha256: inPut.hash,
           ansSha256: ansPut.hash,
+          manifestSha256: problem.manifestSha256 ?? null,
           checkerKind,
           timeLimitMs: problem.timeLimitMs,
           memoryLimitMb: problem.memoryLimitMb,
@@ -344,7 +343,9 @@ export async function stageTestcasePreview(params: {
 
   // Expose the two draft CAS hashes to scoped contest workers immediately.
   bumpCasRevisionGen();
-  if (totalTargets > 0) notifyWorkersOfNewJob();
+  if (totalTargets > 0) {
+    notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, totalTargets) });
+  }
 
   return { previewId, totalTargets };
 }
@@ -1102,7 +1103,9 @@ export async function commitTestcasePreview(params: {
   bumpIcpcCacheGen();
   invalidateJudgeConsoleCache(params.contestId);
   if (txOutcome.balloonChanged) invalidateBalloonQueueCache(params.contestId);
-  if (txOutcome.requeuedCount > 0) notifyWorkersOfNewJob();
+  if (txOutcome.requeuedCount > 0) {
+    notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, txOutcome.requeuedCount) });
+  }
   publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   for (const n of txOutcome.contestantNotifications) {
     publishIcpcContestantEvent({
@@ -1411,7 +1414,9 @@ export async function enqueueSurgicalRejudge(params: {
     if (balloonChanged) invalidateBalloonQueueCache(params.contestId);
     publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   }
-  if (enqueued > 0) notifyWorkersOfNewJob();
+  if (enqueued > 0) {
+    notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, enqueued) });
+  }
   return { matched: subs.length, enqueued, memoApplied, skippedLocked, truncated };
 }
 

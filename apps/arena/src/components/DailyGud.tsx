@@ -7,7 +7,6 @@ import type { DailyView } from "@/lib/daily";
 import { DAILY_TIER_NAMES, rankInk } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
-import { PostActionTip } from "./TipsAndTricks";
 
 function problemHref(key: string) {
   const [c, i] = key.split("-");
@@ -19,7 +18,6 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
   const [skew] = useState(() => serverNow - Date.now());
   const [now, setNow] = useState(() => Date.now() + skew);
   const [result, setResult] = useState<ActionResult | null>(null);
-  const [solvedCount, setSolvedCount] = useState(0);
   const [copied, setCopied] = useState<number | null>(null);
   const [pending, start] = useTransition();
   const live = now < view.end;
@@ -113,7 +111,6 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
               start(async () => {
                 const res = await solvedDaily();
                 setResult(res);
-                if (res.ok) setSolvedCount((n) => n + 1);
               })
             }
           >
@@ -125,15 +122,6 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
         {result?.ok && <Flash kind="ok">{result.message}</Flash>}
         {result && !result.ok && <Flash>{result.error}</Flash>}
       </div>
-      {result?.ok && solvedCount > 0 && (
-        <PostActionTip
-          key={solvedCount}
-          surface="post-problem"
-          variant="popup"
-          heading="DAILY SOLVED! TIP"
-          seed={view.number + solvedCount}
-        />
-      )}
     </div>
   );
 }

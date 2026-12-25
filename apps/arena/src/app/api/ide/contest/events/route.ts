@@ -1,9 +1,11 @@
+import { IDE_SNAPSHOT_REASONS, type ContestEventsBatchResponse } from "@pxl/ide-protocol/contest";
 import { z } from "zod";
 import { hmac } from "@/lib/crypto";
 import { verifyTeamSessionToken } from "@/lib/icpc";
 import { extractBearerToken, recordContestEvents, verifyIdeToken } from "@/lib/ide-contest";
 import { IDE_CONTEST_EVENT_TYPES } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
+import { evaluateIdePolicyForLabTeam, evaluateIdePolicyForUser, idePolicyMessage } from "@/lib/ide-policy";
 
 // POST /api/ide/contest/events — receives batched anti-cheat & activity events
 // from ide.psutacm.com during an active Contest Mode session for a verified
@@ -31,7 +33,7 @@ const snapshotSchema = z.object({
   fileName: z.string().min(1).max(80),
   language: z.string().min(1).max(20),
   code: z.string().max(32_768),
-  reason: z.enum(["periodic", "run", "paste", "final"]).optional(),
+  reason: z.enum(IDE_SNAPSHOT_REASONS).optional(),
   at: z.string().max(40).optional(),
 });
 
@@ -49,13 +51,22 @@ export function OPTIONS(request: Request) {
 export async function POST(request: Request) {
   const origin = request.headers.get("origin");
   const headers = ideCorsHeaders(origin, "POST, OPTIONS");
-  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers });
+  const reply = (data: ContestEventsBatchResponse, status = 200) => Response.json(data, { status, headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
   const token = extractBearerToken(request);
   const teamToken = verifyTeamSessionToken(token ?? undefined);
   const user = teamToken ? null : await verifyIdeToken(token);
   if (!teamToken && !user) return reply({ ok: false, error: "Unauthorized." }, 401);
+
+  const idePolicy = teamToken ? await evaluateIdePolicyForLabTeam() : await evaluateIdePolicyForUser(user);
+  const contestGate = idePolicy.feature("ide.contest_mode");
+  if (!contestGate.visible) {
+    return reply(
+      { ok: false, active: false, error: idePolicyMessage(contestGate, "IDE Contest Mode is currently disabled.") },
+      403,
+    );
+  }
 
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return reply({ ok: false, error: "Invalid event payload." }, 400);

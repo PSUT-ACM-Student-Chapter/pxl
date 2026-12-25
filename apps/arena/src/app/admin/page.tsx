@@ -118,9 +118,15 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             tab === "roles" ? (
               <RolesSection />
             ) : tab === "inspector" ? (
-              <InspectorSection who={str(sp.who)} simRole={str(sp.simRole)} simKind={str(sp.simKind)} simAuth={str(sp.simAuth)} />
+              <InspectorSection
+                who={str(sp.who)}
+                simRole={str(sp.simRole)}
+                simKind={str(sp.simKind)}
+                simAuth={str(sp.simAuth)}
+                appFilter={str(sp.app)}
+              />
             ) : (
-              <FeaturesSection />
+              <FeaturesSection appParam={str(sp.app)} />
             )
           ) : section === "people" ? (
             tab === "access" ? (

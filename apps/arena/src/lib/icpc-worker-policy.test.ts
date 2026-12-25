@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildWorkerJoinCommands,
+  computeEffectiveClaimBatchSize,
   computeJobHardCapMs,
   computeStageCapMs,
+  countEligibleFleetFreeSlots,
   detectStuckRunningJob,
   eligibleJobPoolsForWorker,
   evaluateTimingHomogeneity,
@@ -207,8 +209,79 @@ describe("icpc-worker-policy", () => {
     assert.ok(!cmds.linux.includes("--token"));
     assert.ok(cmds.linux.includes("'https://arena.psutacm.com'"));
     assert.ok(cmds.linux.includes("--pool 'reference' --slots 4"));
+    assert.ok(cmds.usbLinux.includes("bash ./run-usb.sh join"));
+    assert.ok(!cmds.usbLinux.includes("--token"));
+    assert.ok(cmds.windowsUsb.includes("$env:PXL_WORKER_TOKEN='pxl_wrk_secret123'"));
+    assert.ok(cmds.windowsUsb.includes(".\\run-usb.ps1"));
+    assert.ok(!cmds.windowsUsb.includes("-Token"));
+    assert.ok(cmds.usbEnv.includes("PXL_ARENAS=https://arena.psutacm.com"));
+    assert.ok(cmds.usbEnv.includes("PXL_WORKER_TOKEN=pxl_wrk_secret123"));
     assert.ok(cmds.wsl2.includes("-Pool 'reference'"));
     assert.ok(cmds.docker.includes("-e PXL_WORKER_TOKEN"));
     assert.ok(cmds.docker.includes("--privileged --cgroupns=private"));
+  });
+
+  it("caps micro-batch claiming to 1 on shallow queues and scales up to 4 on deep bursts", () => {
+    // Shallow queue: stay at 1 even when worker requests 4
+    assert.equal(
+      computeEffectiveClaimBatchSize({
+        requestedMaxJobs: 4,
+        freeWorkerSlots: 8,
+        candidateCount: 10,
+        totalOnlineFreeSlots: 12,
+      }),
+      1,
+    );
+    // Deep burst: candidateCount >= 2 * totalOnlineFreeSlots -> allow up to 4
+    assert.equal(
+      computeEffectiveClaimBatchSize({
+        requestedMaxJobs: 4,
+        freeWorkerSlots: 8,
+        candidateCount: 32,
+        totalOnlineFreeSlots: 12,
+      }),
+      4,
+    );
+    // Clamped by freeWorkerSlots
+    assert.equal(
+      computeEffectiveClaimBatchSize({
+        requestedMaxJobs: 4,
+        freeWorkerSlots: 2,
+        candidateCount: 32,
+        totalOnlineFreeSlots: 4,
+      }),
+      2,
+    );
+    // Backward-compatible default (requestedMaxJobs omitted -> 1)
+    assert.equal(
+      computeEffectiveClaimBatchSize({
+        freeWorkerSlots: 8,
+        candidateCount: 32,
+        totalOnlineFreeSlots: 4,
+      }),
+      1,
+    );
+    // Large fleet (>16 free slots): full 32-row snapshot still activates micro-batching
+    assert.equal(
+      computeEffectiveClaimBatchSize({
+        requestedMaxJobs: 4,
+        freeWorkerSlots: 8,
+        candidateCount: 32,
+        totalOnlineFreeSlots: 40,
+        candidateLimit: 32,
+      }),
+      4,
+    );
+
+    // countEligibleFleetFreeSlots excludes idle ide workers and other-contest workers for official jobs
+    const fleet = [
+      { pool: "official" as const, scopedContestId: "c1", freeSlots: 4 },
+      { pool: "official" as const, scopedContestId: "c2", freeSlots: 8 },
+      { pool: "reference" as const, scopedContestId: null, freeSlots: 2 },
+      { pool: "ide" as const, scopedContestId: null, freeSlots: 16 },
+    ];
+    assert.equal(countEligibleFleetFreeSlots(fleet, "official", "c1"), 6); // 4 (c1 official) + 2 (global ref)
+    assert.equal(countEligibleFleetFreeSlots(fleet, "reference", "c1"), 2); // only global ref
+    assert.equal(countEligibleFleetFreeSlots(fleet, "ide", null), 18); // global ref (2) + global ide (16), excludes c1/c2 scoped
   });
 });

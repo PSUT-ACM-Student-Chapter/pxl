@@ -49,9 +49,19 @@ import {
   type ArenaEndpoints,
   type WorkspaceStorageKeys,
 } from "@/lib/arena-target";
-import { ARENA_TOKEN_KEY, parseArenaAuthHash, randomId } from "@/lib/contest-mode";
-import { downloadName, firstDiff, LANGUAGES, LIMITS, type CompareOptions, type Language, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
+import { ARENA_TOKEN_KEY, parseArenaAuthHash, randomId, type ContestPollResult } from "@/lib/contest-mode";
+import { downloadName, firstDiff, LANGUAGES, LIMITS, type CompareOptions, type Language, type PublicRunRequest, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
+import {
+  DEFAULT_IDE_POLICY_STATE,
+  evaluateIdePublicSnapshot,
+  fetchIdePolicySnapshot,
+  ideFeatureMessage,
+  mergeUserIdePolicy,
+  readCachedIdePolicy,
+  writeCachedIdePolicy,
+  type IdePolicyState,
+} from "@/lib/policy";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
 import { appendTrashItemToLocalStorage, TRASH_TTL_DAYS, type TrashedRoomItem } from "@/lib/workspace";
 
@@ -98,7 +108,9 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   const [collabFiles, setCollabFiles] = useState<CollabFile[]>([]);
   const [collabTrash, setCollabTrash] = useState<CollabTrashedFile[]>([]);
   const [activeId, setActiveId] = useState<string>("__loading__");
-  const [previewRoom, setPreviewRoom] = useState<RoomInfo | null>(null);
+  const [previewRoom, setPreviewRoom] = useState<(RoomInfo & { policyReadOnly?: boolean; policyMessage?: string | null }) | null>(null);
+  const [idePolicy, setIdePolicy] = useState<IdePolicyState>(DEFAULT_IDE_POLICY_STATE);
+  const [collabDisabledMessage, setCollabDisabledMessage] = useState<string | null>(null);
   const [needsNamePrompt, setNeedsNamePrompt] = useState(false);
   const [showRoomPanel, setShowRoomPanel] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
@@ -136,13 +148,86 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   const uploadRef = useRef<HTMLInputElement>(null);
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
 
+  const idePolicyRef = useRef<IdePolicyState>(DEFAULT_IDE_POLICY_STATE);
+  const policyEtagRef = useRef<string | null>(null);
+  const policyVersionRef = useRef<number>(0);
+  const arenaTokenRef = useRef<string | null>(null);
+
+  const collabPolicy = idePolicy.features["ide.collab"];
+  const runPolicy = idePolicy.features["ide.public_run"];
+  const policyCollabHidden = Boolean(collabDisabledMessage) || !collabPolicy.visible;
+  const policyCollabReadOnly =
+    collabPolicy.readOnly || (idePolicy.source === "defaults" && Boolean(previewRoom?.policyReadOnly));
+  const policyRunDisabled = !runPolicy.visible;
+  const policyCollabReadOnlyMessage =
+    (idePolicy.source === "defaults" ? previewRoom?.policyMessage : null) ||
+    ideFeatureMessage(collabPolicy, "Live rooms are currently read-only — editing is paused.");
+
   const files = collabFiles.length ? collabFiles : [LOADING_FILE];
   const file = files.find((f) => f.id === activeId) ?? files[0];
-  const isViewer = collabState?.phase === "connected" && !canEdit(collabState.role);
+  const isViewer = policyCollabReadOnly || (collabState?.phase === "connected" && !canEdit(collabState.role));
   const runBusy = running || Boolean(file.runningBy);
 
-  // Silently fetch Arena profile to pre-fill display name & attach handle/profile link.
+  // Stop WebSocket reconnect loops immediately when live rooms are paused mid-session.
   useEffect(() => {
+    if (!policyCollabHidden) return;
+    if (collabRef.current) {
+      collabRef.current.destroy();
+      collabRef.current = null;
+      setCollabClient(null);
+    }
+  }, [policyCollabHidden]);
+
+  // Silently fetch Arena profile & poll central IDE policy (ETag-cached + 30s live refresh).
+  useEffect(() => {
+    let cancelled = false;
+    let pollId: ReturnType<typeof setInterval> | null = null;
+
+    const syncCollabPolicy = async () => {
+      if (cancelled || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+      const target = endpointsRef.current.target;
+      const arenaOrigin = endpointsRef.current.arenaOrigin;
+      const tok = arenaTokenRef.current;
+
+      // Prefer authenticated /api/ide/contest/active when a token exists so per-user targeting & overrides apply.
+      try {
+        const res = await fetch(`${arenaOrigin}/api/ide/contest/active`, {
+          headers: tok ? { authorization: `Bearer ${tok}` } : {},
+          cache: "no-store",
+        });
+        if (!cancelled && res.ok) {
+          const data = (await res.json()) as ContestPollResult;
+          if (data?.ok && data.idePolicy) {
+            const next = mergeUserIdePolicy(idePolicyRef.current, data.idePolicy, {
+              authenticated: Boolean(data.authenticated),
+            });
+            idePolicyRef.current = next;
+            setIdePolicy(next);
+            return;
+          }
+        }
+      } catch {}
+
+      // Fallback to public ETag-ed snapshot endpoint.
+      const snapRes = await fetchIdePolicySnapshot(arenaOrigin, {
+        etag: policyEtagRef.current,
+        minVersion: policyVersionRef.current,
+      });
+      if (cancelled) return;
+      if (snapRes.status === "updated") {
+        policyEtagRef.current = snapRes.entry.etag;
+        policyVersionRef.current = snapRes.entry.version;
+        writeCachedIdePolicy(target, snapRes.entry);
+        const next = evaluateIdePublicSnapshot(snapRes.entry.snapshot, {
+          version: snapRes.entry.version,
+          source: "snapshot",
+          signedIn: Boolean(tok),
+        });
+        idePolicyRef.current = next;
+        setIdePolicy(next);
+      }
+    };
+
     const t = setTimeout(() => {
       const target = resolveInitialArenaTarget(window.location.search, window.location.hash, readSessionArenaTarget());
       writeSessionArenaTarget(target);
@@ -150,9 +235,10 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       endpointsRef.current = endpoints;
       storageKeysRef.current = storageKeysForTarget(target);
       setSavedName(getSavedDisplayName());
+
       let token: string | null = null;
       try {
-        token = localStorage.getItem(ARENA_TOKEN_KEY);
+        token = localStorage.getItem(storageKeysRef.current.arenaToken) ?? localStorage.getItem(ARENA_TOKEN_KEY);
       } catch {}
       const rawHash = window.location.hash;
       const hashParams = new URLSearchParams(rawHash.replace(/^#/, ""));
@@ -164,24 +250,47 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       if (authHash) {
         token = authHash.token;
         try {
-          localStorage.setItem(ARENA_TOKEN_KEY, token);
+          localStorage.setItem(storageKeysRef.current.arenaToken, token);
         } catch {}
         history.replaceState(null, "", window.location.pathname + window.location.search);
       } else if (roomKeyFromHash) {
         history.replaceState(null, "", window.location.pathname + window.location.search);
       }
+      arenaTokenRef.current = token;
+
+      const cachedPolicy = readCachedIdePolicy(target);
+      if (cachedPolicy) {
+        policyEtagRef.current = cachedPolicy.etag;
+        policyVersionRef.current = cachedPolicy.version;
+        const hydrated = evaluateIdePublicSnapshot(cachedPolicy.snapshot, {
+          version: cachedPolicy.version,
+          source: "cached",
+          signedIn: Boolean(token),
+        });
+        idePolicyRef.current = hydrated;
+        setIdePolicy(hydrated);
+      }
+
+      void syncCollabPolicy();
+      pollId = setInterval(() => {
+        if (!document.hidden) void syncCollabPolicy();
+      }, 30_000);
+
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
       fetch(`${endpoints.arenaOrigin}/api/ide/me`, { credentials: "include", headers })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { name?: unknown; handle?: unknown; kind?: unknown; profileUrl?: unknown } | null) => {
+          if (cancelled) return;
           if (typeof d?.name === "string" && d.name.trim()) {
             const cleanName = d.name.trim().slice(0, 32);
             setArenaName(cleanName);
             if (roomKeyRef.current && !getSavedDisplayName()) {
               saveDisplayName(cleanName);
               setSavedName(cleanName);
-              collabRef.current?.renameSelf(cleanName);
+              if (!idePolicyRef.current.features["ide.collab"].readOnly) {
+                collabRef.current?.renameSelf(cleanName);
+              }
             }
           }
           const handle = typeof d?.handle === "string" && d.handle.trim() ? d.handle.trim().slice(0, 32) : null;
@@ -191,17 +300,24 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
             const prof: ArenaProfile = { handle, kind, profileUrl };
             arenaProfileRef.current = prof;
             setArenaProfile(prof);
-            collabRef.current?.updateArena(prof);
+            if (!idePolicyRef.current.features["ide.collab"].readOnly) {
+              collabRef.current?.updateArena(prof);
+            }
           }
         })
         .catch(() => {});
     }, 0);
-    return () => clearTimeout(t);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+      if (pollId) clearInterval(pollId);
+    };
   }, []);
 
   // Ensure display name & Arena profile propagate if /api/ide/me resolved before WS connected.
   useEffect(() => {
     if (collabState?.phase !== "connected") return;
+    if (idePolicyRef.current.features["ide.collab"].readOnly) return;
     if (roomKeyRef.current && arenaName) {
       collabRef.current?.renameSelf(arenaName);
     }
@@ -249,6 +365,10 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
     const unsub = client.subscribe((st) => {
       setCollabState(st);
+      if (st.errorCode === "policy_disabled") {
+        setCollabDisabledMessage(st.errorMessage || "Live rooms are temporarily paused.");
+        return;
+      }
       if (st.phase === "connected" && st.errorMessage) setNote({ text: st.errorMessage });
     });
     yOrder.observe(onOrderChange);
@@ -257,6 +377,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
     const t = setTimeout(async () => {
       if (cancelled) return;
+      if (!idePolicyRef.current.features["ide.collab"].visible) return;
       setCollabClient(client);
       setCollabState(client.getState());
       if ((existingToken && existingToken.length >= 16) || initialRoomKey) {
@@ -267,11 +388,16 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       try {
         const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}`);
         if (cancelled) return;
+        if (res.status === 503) {
+          const data = (await res.json().catch(() => null)) as { error?: string } | null;
+          setCollabDisabledMessage(data?.error || "Live rooms are temporarily paused.");
+          return;
+        }
         if (res.status === 404) {
           setCollabState({ ...client.getState(), phase: "not_found", errorMessage: "Workspace not found." });
           return;
         }
-        if (res.ok) setPreviewRoom((await res.json()) as RoomInfo);
+        if (res.ok) setPreviewRoom((await res.json()) as RoomInfo & { policyReadOnly?: boolean; policyMessage?: string | null });
       } catch {}
       if (!cancelled) setNeedsNamePrompt(true);
     }, 0);
@@ -394,6 +520,10 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
   const run = useCallback(async () => {
     if (runBusy || isViewer || !collabRef.current || file.id === "__loading__") return;
+    if (policyRunDisabled) {
+      setNote({ text: ideFeatureMessage(runPolicy, "Code execution is temporarily paused by admins.") });
+      return;
+    }
     setShowIo(true);
     const doc = collabRef.current.doc;
     const liveCode = getFileYText(doc, file.id)?.toString() ?? file.code;
@@ -427,8 +557,15 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       }
       const res = await fetch(endpointsRef.current.runUrl, {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ language: file.language, code: liveCode, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
+        headers: {
+          "content-type": "application/json",
+          ...(arenaTokenRef.current ? { authorization: `Bearer ${arenaTokenRef.current}` } : {}),
+        },
+        body: JSON.stringify({
+          language: file.language,
+          code: liveCode,
+          inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }],
+        } satisfies PublicRunRequest),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
       if (data.ok) lastRunRef.current = { key: cacheKey, data };
@@ -438,7 +575,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     } finally {
       setRunning(false);
     }
-  }, [runBusy, isViewer, collabState?.myName, savedName, file, showExpected]);
+  }, [runBusy, isViewer, policyRunDisabled, runPolicy, collabState?.myName, savedName, file, showExpected]);
 
   const copyRoomLink = useCallback(async () => {
     const url = `${window.location.origin}/r/${roomId}`;
@@ -578,6 +715,34 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     gatePhase === "not_found" ||
     gatePhase === "error";
 
+  if (policyCollabHidden) {
+    const msg =
+      collabDisabledMessage ||
+      ideFeatureMessage(collabPolicy, "Live rooms are temporarily paused.");
+    return (
+      <main className="flex min-h-dvh items-center justify-center bg-page p-6 text-ink">
+        <div className="window w-full max-w-md">
+          <div className="window-bar">
+            <span>LIVE ROOMS PAUSED</span>
+          </div>
+          <div className="space-y-4 p-5 font-mono text-sm">
+            <h1 className="font-semibold text-title">Live rooms are currently unavailable.</h1>
+            <p className="text-xs leading-relaxed text-ink">{msg}</p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={leaveRoom}
+                className="border-2 border-line bg-acm px-3.5 py-1.5 text-xs font-semibold text-white shadow-[3px_3px_0_0_var(--color-shadow)] hover:brightness-110 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
+                ← Back to local IDE
+              </button>
+            </div>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   if (showGate) {
     const gateState: CollabState = collabState ?? {
       phase: "connecting",
@@ -601,6 +766,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         arenaName={arenaName}
         arenaProfile={arenaProfile}
         canSaveCopy={collabFiles.length > 0}
+        policyReadOnly={policyCollabReadOnly}
+        policyMessage={policyCollabReadOnlyMessage}
         onJoin={(name, password) => {
           saveDisplayName(name);
           setSavedName(name);
@@ -681,16 +848,60 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
             <button
               type="button"
               onClick={run}
-              disabled={runBusy}
+              disabled={runBusy || policyRunDisabled}
               aria-busy={runBusy}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
+              title={policyRunDisabled ? ideFeatureMessage(runPolicy, "Code execution is temporarily paused.") : "Compile & run code"}
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 border-2 px-3 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                policyRunDisabled
+                  ? "cursor-not-allowed border-amber/70 bg-amber/20 text-amber"
+                  : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-60"
+              }`}
             >
-              <span>{runBusy ? "⟳" : "▶"}</span>
-              <span>{runBusy ? "RUNNING…" : "RUN"}</span>
+              <span aria-hidden="true">{runBusy ? "⟳" : policyRunDisabled ? "⏸" : "▶"}</span>
+              <span>
+                {runBusy ? (
+                  "RUNNING…"
+                ) : policyRunDisabled ? (
+                  <>
+                    <span className="sm:hidden">PAUSED</span>
+                    <span className="hidden sm:inline">RUN PAUSED</span>
+                  </>
+                ) : (
+                  "RUN"
+                )}
+              </span>
             </button>
           )}
         </span>
       </header>
+
+      <div aria-live="polite" aria-atomic="true">
+        {(policyCollabReadOnly || policyRunDisabled) && (
+          <div
+            role="status"
+            className="flex flex-col gap-1 border-b-2 border-line bg-amber/20 px-3 py-1.5 font-mono text-xs text-title"
+          >
+            {policyCollabReadOnly && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="border border-line bg-panel px-1.5 py-0.5 font-pixel text-[7px] tracking-widest text-title">
+                  READ-ONLY
+                </span>
+                <span className="min-w-0 flex-1 text-ink">{policyCollabReadOnlyMessage}</span>
+              </div>
+            )}
+            {policyRunDisabled && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="border border-line bg-panel px-1.5 py-0.5 font-pixel text-[7px] tracking-widest text-title">
+                  RUN PAUSED
+                </span>
+                <span className="min-w-0 flex-1 text-ink">
+                  {ideFeatureMessage(runPolicy, "Code execution is temporarily paused.")}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {note && (
         <div role="status" className="fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]">
@@ -1080,6 +1291,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         <RoomPanelModal
           state={collabState}
           roomUrl={`${typeof window !== "undefined" ? window.location.origin : ""}/r/${roomId}`}
+          policyReadOnly={policyCollabReadOnly}
+          policyMessage={policyCollabReadOnlyMessage}
           onClose={() => setShowRoomPanel(false)}
           onCopyLink={() => void copyRoomLink()}
           onRenameSelf={(name) => {

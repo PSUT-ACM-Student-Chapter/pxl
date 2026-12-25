@@ -455,12 +455,12 @@ export class HierarchicalTokenBucket {
 }
 
 /** Escape a string safely for POSIX single-quoted shell arguments. */
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 /** Escape a string safely for PowerShell single-quoted strings. */
-function psQuote(value: string): string {
+export function psQuote(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
@@ -477,8 +477,11 @@ export function buildWorkerJoinCommands(input: {
   slots?: number;
 }): {
   linux: string;
+  usbLinux: string;
+  windowsUsb: string;
   wsl2: string;
   docker: string;
+  usbEnv: string;
 } {
   const cleanUrl = input.arenaUrl.replace(/\/+$/, "");
   const slots = Math.max(1, Math.min(32, input.slots ?? 2));
@@ -486,6 +489,16 @@ export function buildWorkerJoinCommands(input: {
     `PXL_WORKER_TOKEN=${shellQuote(input.token)} pxl-worker join ` +
     `--arenas ${shellQuote(cleanUrl)} --name ${shellQuote(input.name)} ` +
     `--pool ${shellQuote(input.pool)} --slots ${slots}`;
+
+  const usbLinux =
+    `PXL_WORKER_TOKEN=${shellQuote(input.token)} bash ./run-usb.sh join ` +
+    `--arenas ${shellQuote(cleanUrl)} --name ${shellQuote(input.name)} ` +
+    `--pool ${shellQuote(input.pool)} --slots ${slots}`;
+
+  const windowsUsb =
+    `$env:PXL_WORKER_TOKEN=${psQuote(input.token)}; .\\run-usb.ps1 ` +
+    `-Arenas ${psQuote(cleanUrl)} -Name ${psQuote(input.name)} ` +
+    `-Pool ${psQuote(input.pool)} -Slots ${slots}`;
 
   const wsl2 =
     `./infra/worker/join-wsl2.ps1 -Arenas ${psQuote(cleanUrl)} -Token ${psQuote(input.token)} ` +
@@ -499,5 +512,75 @@ export function buildWorkerJoinCommands(input: {
     `join --arenas ${shellQuote(cleanUrl)} --name ${shellQuote(input.name)} ` +
     `--pool ${shellQuote(input.pool)} --slots ${slots}`;
 
-  return { linux, wsl2, docker };
+  const sanitizeEnvVal = (val: string) => val.replace(/[\r\n]+/g, " ").trim();
+  const usbEnv = [
+    `PXL_ARENAS=${sanitizeEnvVal(cleanUrl)}`,
+    `PXL_WORKER_TOKEN=${sanitizeEnvVal(input.token)}`,
+    `PXL_WORKER_NAME=${sanitizeEnvVal(input.name)}`,
+    `PXL_WORKER_POOL=${sanitizeEnvVal(input.pool)}`,
+    `PXL_WORKER_SLOTS=${slots}`,
+  ].join("\n");
+
+  return { linux, usbLinux, windowsUsb, wsl2, docker, usbEnv };
+}
+
+export const MAX_CLAIM_BATCH_JOBS = 4;
+
+/**
+ * Determine how many jobs a multi-slot worker may claim in a single transaction (#589).
+ * Preserves per-team DRR fairness and HRW warm affinity on shallow queues by returning 1
+ * unless candidate backlog is deep (>= max(4, 2 * totalOnlineFreeSlots)).
+ */
+export function computeEffectiveClaimBatchSize(input: {
+  requestedMaxJobs?: number;
+  freeWorkerSlots: number;
+  candidateCount: number;
+  totalOnlineFreeSlots: number;
+  candidateLimit?: number;
+}): number {
+  const requested = Math.max(1, Math.min(MAX_CLAIM_BATCH_JOBS, Math.floor(input.requestedMaxJobs ?? 1)));
+  const workerFree = Math.max(0, Math.floor(input.freeWorkerSlots));
+  const candidates = Math.max(0, Math.floor(input.candidateCount));
+  if (workerFree === 0 || candidates === 0) return 0;
+  if (requested <= 1 || workerFree <= 1) return 1;
+
+  const snapshotCap = Math.max(4, Math.floor(input.candidateLimit ?? 32));
+  const fleetFree = Math.max(workerFree, Math.floor(input.totalOnlineFreeSlots));
+  // Cap deepThreshold at snapshotCap so a full 32-row snapshot is treated as deep even on 20+ slot fleets.
+  const deepThreshold = Math.min(snapshotCap, Math.max(4, fleetFree * 2));
+  if (candidates < deepThreshold) {
+    return 1;
+  }
+  return Math.max(1, Math.min(requested, workerFree, Math.floor(candidates / 2)));
+}
+
+/**
+ * Sum free slots strictly across online workers eligible to serve `topRequiredPool` in `topContestId`
+ * (using the same pool/contest rules as HRW eligibility so idle `ide` workers never inflate official thresholds).
+ */
+export function countEligibleFleetFreeSlots(
+  freeWorkers: ReadonlyArray<{ pool: WorkerPool; scopedContestId: string | null; freeSlots: number }>,
+  topRequiredPool: JobPoolRequirement,
+  topContestId: string | null,
+): number {
+  let hasOfficialOrRef = false;
+  if (topRequiredPool === "emergency") {
+    for (const w of freeWorkers) {
+      if (topContestId === null && w.scopedContestId !== null) continue;
+      if (topContestId !== null && w.scopedContestId !== null && w.scopedContestId !== topContestId) continue;
+      if (w.pool === "reference" || w.pool === "official") {
+        hasOfficialOrRef = true;
+        break;
+      }
+    }
+  }
+  let total = 0;
+  for (const w of freeWorkers) {
+    if (w.freeSlots <= 0) continue;
+    if (topContestId === null && w.scopedContestId !== null) continue;
+    if (topContestId !== null && w.scopedContestId !== null && w.scopedContestId !== topContestId) continue;
+    if (!canWorkerServeJobPool(w.pool, topRequiredPool, hasOfficialOrRef)) continue;
+    total += w.freeSlots;
+  }
+  return total;
 }

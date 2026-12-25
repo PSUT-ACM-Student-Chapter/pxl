@@ -205,6 +205,36 @@ export async function sweepUnreferencedCasObjects(
     }
   }
 
+  // Sweep unreferenced pre-compressed cold packfiles in `<cas>/pack-cache/`.
+  const packCacheDir = path.join(cas.rootDir, "pack-cache");
+  const packEntries = await readdir(packCacheDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of packEntries) {
+    if (!entry.isFile()) continue;
+    const match = entry.name.match(/^([a-f0-9]{64})\.(zstd|gzip|none)$/);
+    if (!match) continue;
+    const manifestHash = match[1]!;
+    if (referencedHashes.has(manifestHash)) continue;
+    const packPath = path.join(packCacheDir, entry.name);
+    const st = await lstat(packPath).catch(() => null);
+    if (!st || !st.isFile() || st.isSymbolicLink()) continue;
+    if (st.mtimeMs > cutoffMs) {
+      skippedRecentObjects++;
+      continue;
+    }
+    eligibleObjects++;
+    if (dryRun) {
+      reclaimedBytes += st.size;
+    } else {
+      const removed = await rm(packPath, { force: true })
+        .then(() => true)
+        .catch(() => false);
+      if (removed) {
+        deletedObjects++;
+        reclaimedBytes += st.size;
+      }
+    }
+  }
+
   // Also sweep orphaned stale staging files in `<cas>/tmp/` older than 1 hour.
   const tmpCutoffMs = nowMs - MIN_CAS_GC_GRACE_MS;
   const tmpEntries = await readdir(tmpDir, { withFileTypes: true }).catch(() => []);

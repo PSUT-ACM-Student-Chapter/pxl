@@ -63,6 +63,5 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 ## The other apps in this repo (see the root CLAUDE.md)
 - `apps/worker` (`pxl-worker`) is the zero-Docker Go sandbox runner for Native ICPC Judging (default for new contests) and `ide.psutacm.com` runs (default unless `IDE_NATIVE_WORKER_POOL=0` pins Piston). DOMjudge and PC² are isolated optional backups (`/icpc?tab=domjudge`, `/icpc?tab=pc2`).
 - Slim LAN mode (`ARENA_PROFILE=lan-contest`, optional `LAN_CONTEST_SLUG=<slug>`) enforces a strict contest-only allowlist in `src/proxy.ts` (`src/lib/lan-profile.ts`); deployment kit lives in `infra/lan/`.
-- `apps/ide` (ide.psutacm.com) runs code through `/api/ide/public-run` here and keeps a copy of `src/lib/ide.ts`:
-  change both in the same PR.
+- `apps/ide` (ide.psutacm.com) runs code through `/api/ide/public-run` here and shares wire contracts (`ide.ts`, Contest Mode, Cloud Workspace, and ICPC Cockpit types) via `packages/pxl-ide-protocol` (`@pxl/ide-protocol`). Keep wire changes additive across rolling deploys.
 - `apps/reviews` (reviews.psutacm.com) and `apps/site` (psutacm.com) never share a database or logins with the Arena.

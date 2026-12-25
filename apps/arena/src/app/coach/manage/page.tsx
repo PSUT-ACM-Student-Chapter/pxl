@@ -8,6 +8,7 @@ import { Meter } from "@/components/Meter";
 import { Pxl } from "@/components/Pxl";
 import { MANAGE_TABS } from "@/components/sections";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
+import { Badge } from "@/components/ui";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
@@ -20,6 +21,7 @@ import {
   canManageTeamCoaching,
   listAllTeamsForCoachingManager,
   listEligibleTeamCoaches,
+  managerTeamPoolList,
 } from "@/lib/team-coaching";
 import { ConfirmSubmit } from "../../training/forms";
 import { approveCoachAction, endPairAction, removeCoachAction, setCapacityAction } from "../actions";
@@ -61,7 +63,7 @@ function PendingApprovalsList({ waiting }: { waiting: CoachRow[] }) {
             </form>
             <form action={removeCoachAction}>
               <input type="hidden" name="user" value={c.id} />
-              <ConfirmSubmit message={`Turn ${c.handle} down as a coach?`} className={DECLINE_BTN}>
+              <ConfirmSubmit message={`Turn ${c.handle ?? c.name} down as a coach?`} className={DECLINE_BTN}>
                 DECLINE
               </ConfirmSubmit>
             </form>
@@ -164,7 +166,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
   const needTable = soloMgr && (tab === "overview" || tab === "trainees");
   const needPool = soloMgr && (tab === "overview" || tab === "coaches");
 
-  const [list, tree, loadMap, capacityConfig, pool, managedTeams, eligibleTeamCoaches] = await Promise.all([
+  const [list, tree, loadMap, capacityConfig, pool, managedTeams, eligibleTeamCoaches, teamPool] = await Promise.all([
     soloMgr ? coachList() : Promise.resolve([]),
     soloMgr ? coachingTree() : Promise.resolve([]),
     soloMgr ? coachLoads() : Promise.resolve(new Map()),
@@ -172,6 +174,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
     needPool ? managerPoolList() : Promise.resolve([]),
     teamMgr && tab === "teams" ? listAllTeamsForCoachingManager() : Promise.resolve([]),
     teamMgr && tab === "teams" ? listEligibleTeamCoaches() : Promise.resolve([]),
+    teamMgr && (tab === "teams" || tab === "overview") ? managerTeamPoolList() : Promise.resolve([]),
   ]);
   const table = needTable ? await traineeTable(now, tree) : [];
 
@@ -238,7 +241,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                 label: "TREE",
                 hint: `${roots.length} root${roots.length === 1 ? "" : "s"} · ${tree.length} pairs`,
                 icon: "🌳",
-                color: "bg-phosphor",
+                color: "bg-phosphor text-console",
               },
             ]
           : []),
@@ -247,7 +250,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
               {
                 id: "teams",
                 label: "TEAM COACHING",
-                hint: "assign coaches to teams",
+                hint: teamPool.length > 0 ? `${teamPool.length} in pool` : "assign coaches to teams",
                 icon: "👥",
                 color: "bg-amber text-console",
               },
@@ -297,6 +300,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
           <TeamCoachingManageTab
             teams={managedTeams}
             eligibleCoaches={eligibleTeamCoaches}
+            teamPool={teamPool}
             writable={writable}
           />
         )}
@@ -340,9 +344,15 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                 className="block border-2 border-line bg-panel p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)] transition-colors hover:bg-sky/40"
               >
                 <div className="font-pixel text-[8px] text-ink/70">IN THE POOL ▶</div>
-                <div className="mt-1 font-term text-3xl leading-none font-bold text-title">{pool.length}</div>
+                <div className="mt-1 font-term text-3xl leading-none font-bold text-title">
+                  {pool.length + teamPool.length}
+                </div>
                 <p className="mt-1 text-xs text-ink/75">
-                  {unmatchedPool.length > 0 ? `${unmatchedPool.length} with 0 offers` : "all have offers"}
+                  {teamPool.length > 0
+                    ? `${pool.length} solo · ${teamPool.length} team${teamPool.length === 1 ? "" : "s"}`
+                    : unmatchedPool.length > 0
+                      ? `${unmatchedPool.length} with 0 offers`
+                      : "all have offers"}
                 </p>
               </Link>
 
@@ -529,6 +539,8 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                             <span className="text-ink/70">
                               {c.name} · {c.rating ?? "unrated"}
                             </span>
+                            {c.acceptsSolo && <Badge tone="info">1:1</Badge>}
+                            {c.acceptsTeams && <Badge tone="warning">Teams</Badge>}
                           </div>
                           <div className="max-w-xs space-y-1">
                             <Meter
@@ -566,7 +578,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                             <select
                               name="capacity"
                               defaultValue={c.capacity}
-                              aria-label={`${c.handle}'s cap`}
+                              aria-label={`${c.handle ?? c.name}'s cap`}
                               className="field w-auto py-1"
                             >
                               {Array.from({ length: capSelectMax }, (_, i) => i + 1).map((n) => (
@@ -579,7 +591,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
                           </form>
                           <form action={removeCoachAction}>
                             <input type="hidden" name="user" value={c.id} />
-                            <ConfirmSubmit message={`Remove ${c.handle} as a coach?`}>REMOVE</ConfirmSubmit>
+                            <ConfirmSubmit message={`Remove ${c.handle ?? c.name} as a coach?`}>REMOVE</ConfirmSubmit>
                           </form>
                         </div>
                       </div>
@@ -589,25 +601,39 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
               )}
             </Window>
 
-            {capacityConfig && (
-              <Window title="CAPACITY_SETTINGS.EXE">
-                <div className="space-y-3">
-                  <p className="text-sm text-ink/80">
-                    Configure default and maximum slot limits for coaches. Each active coached team counts as 1 slot (regardless of team size); solo trainees outside a coached team count as 1 slot each.
-                  </p>
-                  <CapacityConfigForm config={capacityConfig} />
-                </div>
-              </Window>
-            )}
+            <div className="grid gap-4 lg:grid-cols-2">
+              {capacityConfig && (
+                <details className="group rounded-[2px] border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 hover:bg-panel/60">
+                    <span className="font-pixel text-[10px] text-title">CAPACITY SETTINGS</span>
+                    <span className="inline-block font-mono text-xs text-ink/65 transition-transform group-open:rotate-180" aria-hidden>
+                      ▾
+                    </span>
+                  </summary>
+                  <div className="space-y-3 border-t-2 border-line-soft p-4">
+                    <p className="text-xs text-ink/80">
+                      Each active coached team counts as 1 slot; each solo trainee counts as 1 slot.
+                    </p>
+                    <CapacityConfigForm config={capacityConfig} />
+                  </div>
+                </details>
+              )}
 
-            <Window title="PAIR_DIRECTLY.EXE">
-              <div className="space-y-3">
-                <p className="text-sm text-ink/80">
-                  Pair an approved coach with any public member who has no coach. Their cap doesn&apos;t apply; nobody can coach someone above them in the tree.
-                </p>
-                <PairForm coachHandles={coachHandles} traineeHandles={poolHandles} />
-              </div>
-            </Window>
+              <details className="group rounded-[2px] border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 hover:bg-panel/60">
+                  <span className="font-pixel text-[10px] text-title">PAIR DIRECTLY</span>
+                  <span className="inline-block font-mono text-xs text-ink/65 transition-transform group-open:rotate-180" aria-hidden>
+                    ▾
+                  </span>
+                </summary>
+                <div className="space-y-3 border-t-2 border-line-soft p-4">
+                  <p className="text-xs text-ink/80">
+                    Pair an approved coach with any public member who has no coach.
+                  </p>
+                  <PairForm coachHandles={coachHandles} traineeHandles={poolHandles} />
+                </div>
+              </details>
+            </div>
 
             <div id="pool" className="scroll-mt-4">
               <Window title={`POOL_DIRECTORY (${pool.length})`}>

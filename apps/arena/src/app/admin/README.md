@@ -17,9 +17,10 @@ URLs continue to resolve via `ADMIN_LEGACY_SECTION` (`src/components/sections.ts
 | COMMUNITY | `people` | `members` (search, roles, ban, delete) · `access` (non-PSUT allowlist) · `kinds` (member types) | `sections/Members.tsx`, `sections/Access.tsx` |
 | COMMUNITY | `training` | Semesters, archive, **START THE NEXT SEMESTER**, head of training, track trainers, descriptions & Discord channels | `sections/Training.tsx` |
 | COMMUNITY | `feedback` | Add-on ideas and bug reports from `/help` (shows open-count badge in sidebar), status, replies, and **OPEN AS GITHUB ISSUE** | `sections/Feedback.tsx` |
+| OPERATIONS | `policy` | Central `@pxl/policy` control plane: chapter roles & capabilities, feature switches & schedule windows across **Arena**, **Reviews** (with live push/pull sync status), and **IDE** (`Auto-sync (~30s)`), plus per-user overrides | `sections/Policy.tsx` |
 | OPERATIONS | `club` | `announce` (top-of-page banner) · `home` (global home layout) · `badges` (club badges) · `games` (Daily Gud reroll, stop open duels/Mini Divs) | `sections/Club.tsx` |
 | OPERATIONS | `comms` | `notifications` (channel switches, smart reminders, broadcasts, delivery log) · `discord` (PXL bot setup, channels, commands) | `sections/Notifications.tsx`, `sections/Discord.tsx` |
-| OPERATIONS | `system` | `data` (sync, season, backups, members CSV) · `ide` (Piston runner & usage) · `test-accounts` (ephemeral sandbox accounts) · `log` (filterable activity log) | `sections/Data.tsx`, `sections/Ide.tsx`, `sections/TestAccounts.tsx`, `sections/Log.tsx` |
+| OPERATIONS | `system` | `data` (sync, season, backups, members CSV) · `ide` (native `pxl-worker` fleet, optional Piston fallback & usage) · `test-accounts` (ephemeral sandbox accounts) · `log` (filterable activity log) | `sections/Data.tsx`, `sections/Ide.tsx`, `sections/TestAccounts.tsx`, `sections/Log.tsx` |
 
 Other files:
 

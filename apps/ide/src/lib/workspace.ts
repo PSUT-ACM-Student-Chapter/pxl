@@ -1,94 +1,45 @@
 import { isLanguage, LIMITS, TEMPLATES, type Language, type TimerState } from "./ide";
+import {
+  IDE_WORKSPACE_LIMITS,
+  isIdeRevisionReason,
+  normalizeFolderPath,
+  type IdeFile,
+  type IdeFileRevision,
+  type IdeLineDelta,
+  type IdeRevisionReason,
+  type IdeTemplate,
+  type TrashedFileItem,
+  type TrashedFolderItem,
+  type TrashedRoomItem,
+  type TrashedTemplateItem,
+  type TrashItem,
+} from "@pxl/ide-protocol/workspace";
 
 // Flat internal file storage with virtual folder hierarchy, logical ordering,
 // open-tab tracking, and multi-template management for PXL IDE.
+// Shared wire types & limits live in `@pxl/ide-protocol/workspace`.
 
-export const MAX_REVISIONS_PER_FILE = 15;
+export type {
+  IdeFile,
+  IdeFileRevision,
+  IdeLineDelta,
+  IdeRevisionReason,
+  IdeTemplate,
+  TrashedFileItem,
+  TrashedFolderItem,
+  TrashedRoomItem,
+  TrashedTemplateItem,
+  TrashItem,
+};
+
+export const MAX_REVISIONS_PER_FILE = IDE_WORKSPACE_LIMITS.maxRevisionsPerFile;
 export const AUTO_SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000;
 
-export type IdeRevisionReason = "auto" | "run" | "template" | "reset" | "restore" | "conflict";
-
-export type IdeLineDelta = {
-  /** 0-based start line index in the newer (base) revision. */
-  s: number;
-  /** Number of lines to delete starting at `s` in the newer (base) revision. */
-  d: number;
-  /** Replacement lines to splice in to reconstruct this older revision. */
-  i: string[];
-};
-
-export type IdeFileRevision = {
-  id: string;
-  at: number;
-  code: string;
-  language: Language;
-  reason?: IdeRevisionReason;
-  /**
-   * Optional line-level hunk delta reconstructing this revision from `history[idx - 1].code`.
-   * When present, `code` is `""` and `materializeHistory` reconstructs full text on demand.
-   * `history[0]` is always stored as a full `code` anchor without `delta`.
-   */
-  delta?: IdeLineDelta;
-};
-
-export type IdeFile = {
-  id: string;
-  name: string;
-  language: Language;
-  code: string;
-  input: string;
-  expected: string;
-  /** Optional virtual folder path, e.g. "dp" or "graphs/trees" (flat internally). */
-  folder?: string;
-  /** Epoch ms of last edit, used for conflict resolution during cloud sync. */
-  updatedAt?: number;
-  /** Newest-first per-file code snapshots (auto, run, before template/reset/restore, sync conflicts). */
-  history?: IdeFileRevision[];
-  /** Synced per-file stopwatch state (accumulated ms + running start timestamp). */
-  timer?: TimerState;
-};
-
-export const MAX_TRASH = 30;
-export const TRASH_TTL_DAYS = 30;
-export const TRASH_TTL_MS = TRASH_TTL_DAYS * 86_400_000;
+export const MAX_TRASH = IDE_WORKSPACE_LIMITS.maxTrash;
+export const TRASH_TTL_MS = IDE_WORKSPACE_LIMITS.trashTtlMs;
+export const TRASH_TTL_DAYS = Math.round(TRASH_TTL_MS / 86_400_000);
 export const TRASH_STORAGE_KEY = "pxl-ide:trash";
 
-export type IdeTemplate = {
-  id: string;
-  name: string;
-  language: Language;
-  code: string;
-  isDefault?: boolean;
-};
-
-export type TrashedFileItem = IdeFile & {
-  kind: "file";
-  deletedAt: number;
-};
-
-export type TrashedFolderItem = {
-  kind: "folder";
-  id: string;
-  path: string;
-  subfolders?: string[];
-  files: IdeFile[];
-  deletedAt: number;
-};
-
-export type TrashedTemplateItem = IdeTemplate & {
-  kind: "template";
-  deletedAt: number;
-};
-
-export type TrashedRoomItem = {
-  kind: "room";
-  id: string;
-  title: string;
-  files: IdeFile[];
-  deletedAt: number;
-};
-
-export type TrashItem = TrashedFileItem | TrashedFolderItem | TrashedTemplateItem | TrashedRoomItem;
 /** Backwards-compatible alias for trashed files. */
 export type TrashedFile = TrashedFileItem;
 
@@ -102,13 +53,7 @@ export type FolderNode = {
 
 /** Normalize a virtual folder path (" /dp//trees/ " -> "dp/trees", "" -> undefined). */
 export function normalizeFolder(raw: string | undefined | null): string | undefined {
-  if (!raw) return undefined;
-  const parts = raw
-    .split(/[\\/]+/)
-    .map((p) => p.trim().replace(/^\.+$/, "").slice(0, 32))
-    .filter(Boolean)
-    .slice(0, 4);
-  return parts.length ? parts.join("/") : undefined;
+  return normalizeFolderPath(raw);
 }
 
 /**
@@ -271,7 +216,6 @@ export function defaultStarterFor(templates: readonly IdeTemplate[], language: L
   return templates.find((t) => t.language === language && t.isDefault)?.code ?? TEMPLATES[language];
 }
 
-const VALID_REASONS = new Set<string>(["auto", "run", "template", "reset", "restore", "conflict"]);
 const DELTA_SAVINGS_RATIO = 0.75;
 
 /** Compute a minimal single-hunk line delta transforming `baseCode` into `targetCode`. */
@@ -400,7 +344,7 @@ export function sanitizeFileHistory(raw: unknown, fallbackLang: Language): IdeFi
       }
       seen.add(id);
       const language = isLanguage(r.language) ? r.language : fallbackLang;
-      const reason = typeof r.reason === "string" && VALID_REASONS.has(r.reason) ? (r.reason as IdeRevisionReason) : undefined;
+      const reason = isIdeRevisionReason(r.reason) ? r.reason : undefined;
       out.push({ id, at, code: "", delta, language, ...(reason ? { reason } : {}) });
       continue;
     }
@@ -411,7 +355,7 @@ export function sanitizeFileHistory(raw: unknown, fallbackLang: Language): IdeFi
     seen.add(id);
     chainBroken = false;
     const language = isLanguage(r.language) ? r.language : fallbackLang;
-    const reason = typeof r.reason === "string" && VALID_REASONS.has(r.reason) ? (r.reason as IdeRevisionReason) : undefined;
+    const reason = isIdeRevisionReason(r.reason) ? r.reason : undefined;
     out.push({ id, at, code, language, ...(reason ? { reason } : {}) });
   }
   return out.length ? out : undefined;
@@ -661,7 +605,7 @@ export function parseWorkspaceBackup(
   const seenIds = new Set<string>();
   const files: IdeFile[] = [];
   for (const item of obj.files) {
-    if (files.length >= 50) break;
+    if (files.length >= IDE_WORKSPACE_LIMITS.maxFiles) break;
     const f = parseIdeFileEntry(item);
     if (!f || seenIds.has(f.id)) continue;
     seenIds.add(f.id);
@@ -669,9 +613,14 @@ export function parseWorkspaceBackup(
   }
 
   const folders = Array.isArray(obj.folders)
-    ? Array.from(new Set(obj.folders.map((p) => normalizeFolder(typeof p === "string" ? p : "")).filter((x): x is string => Boolean(x)))).slice(0, 30)
+    ? Array.from(new Set(obj.folders.map((p) => normalizeFolder(typeof p === "string" ? p : "")).filter((x): x is string => Boolean(x)))).slice(
+        0,
+        IDE_WORKSPACE_LIMITS.maxFolders,
+      )
     : [];
-  const templates = Array.isArray(obj.templates) ? parseStoredTemplates(JSON.stringify(obj.templates)).slice(0, 20) : [];
+  const templates = Array.isArray(obj.templates)
+    ? parseStoredTemplates(JSON.stringify(obj.templates)).slice(0, IDE_WORKSPACE_LIMITS.maxTemplates)
+    : [];
   const trash = Array.isArray(obj.trash) ? parseStoredTrash(JSON.stringify(obj.trash), now) : [];
 
   if (files.length === 0 && templates.length === 0 && trash.length === 0) {

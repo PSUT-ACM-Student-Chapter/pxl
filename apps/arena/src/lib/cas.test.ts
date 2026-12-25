@@ -112,4 +112,40 @@ describe("LocalCasStore", () => {
     assert.equal(j1, j2);
     assert.equal(sha256Hex(j1), sha256Hex(j2));
   });
+
+  it("caches, streams, skips 'none', and LRU-prunes pre-compressed cold manifest packfiles safely", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "pxl-cas-pack-"));
+    try {
+      const cas = new LocalCasStore(dir);
+      const m1 = "a".repeat(64);
+      const m2 = "b".repeat(64);
+      const payload1 = Buffer.from("a".repeat(200));
+      const payload2 = Buffer.from("b".repeat(200));
+
+      assert.equal(await cas.getCachedPack(m1, "gzip"), null);
+      assert.equal(await cas.getCachedPackStream(m1, "gzip"), null);
+
+      // Uncompressed 'none' packs are intentionally not duplicated on disk.
+      await cas.putCachedPack(m1, "none", payload1);
+      assert.equal(await cas.getCachedPack(m1, "none"), null);
+
+      // Compressed pack streams back accurately via ReadableStream.
+      await cas.putCachedPack(m1, "gzip", payload1, 300);
+      const streamed = await cas.getCachedPackStream(m1, "gzip");
+      assert.ok(streamed);
+      assert.equal(streamed.size, payload1.byteLength);
+      const buf = Buffer.from(await new Response(streamed.stream).arrayBuffer());
+      assert.deepEqual(buf, payload1);
+
+      // Adding m2 above the 300-byte LRU budget evicts older m1 while keeping m2.
+      await cas.putCachedPack(m2, "gzip", payload2, 300);
+      assert.equal(await cas.getCachedPack(m1, "gzip"), null);
+      assert.deepEqual(await cas.getCachedPack(m2, "gzip"), payload2);
+
+      // Rejects invalid manifest hash without throwing or escaping pack-cache/
+      assert.equal(await cas.getCachedPack("../evil", "gzip"), null);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

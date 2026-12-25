@@ -5,7 +5,6 @@ import { Flash } from "@/components/Flash";
 import { NotificationCategoryFilter } from "@/components/NotificationCategoryFilter";
 import { NotificationList } from "@/components/NotificationList";
 import { PushToggle } from "@/components/PushToggle";
-import { PostActionTip } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
@@ -141,8 +140,6 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
           </>
         )}
       </Window>
-
-      <PostActionTip surface="notifications" variant="inline" heading="PXL INBOX TIP" />
     </div>
   );
 }

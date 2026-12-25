@@ -442,3 +442,61 @@ func TestLanCasProxy413BisectAnd502Failover(t *testing.T) {
 		}
 	}
 }
+
+func TestPrewarmPassThroughForwardsPeerHeaders(t *testing.T) {
+	var gotPeerURL, gotPeerSite atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/judge-workers/prewarm" {
+			http.NotFound(w, r)
+			return
+		}
+		gotPeerURL.Store(r.Header.Get("X-Pxl-Peer-Url"))
+		gotPeerSite.Store(r.Header.Get("X-Pxl-Peer-Site"))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":      true,
+			"targets": []any{},
+			"peers": []map[string]any{
+				{"workerId": "w2", "peerUrl": "http://192.168.1.25:8092", "peerSite": "psut-lab-a"},
+			},
+			"peerAuthTokens": map[string]string{
+				"current":  "tok-cur",
+				"previous": "tok-prev",
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	store, err := cas.Open(t.TempDir(), 16*1024*1024)
+	if err != nil {
+		t.Fatalf("open cas: %v", err)
+	}
+	proxy, err := New(context.Background(), upstream.URL, store)
+	if err != nil {
+		t.Fatalf("new casproxy: %v", err)
+	}
+	lan := httptest.NewServer(proxy.Handler())
+	defer lan.Close()
+
+	cli, err := client.New([]string{lan.URL}, "pxl_wrk_test_token")
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	resp, err := cli.FetchPrewarmTargets(context.Background(), "http://192.168.1.24:8092", "psut-lab-a")
+	if err != nil {
+		t.Fatalf("fetch prewarm through cas-proxy: %v", err)
+	}
+	if got, _ := gotPeerURL.Load().(string); got != "http://192.168.1.24:8092" {
+		t.Fatalf("upstream X-Pxl-Peer-Url = %q, want http://192.168.1.24:8092", got)
+	}
+	if got, _ := gotPeerSite.Load().(string); got != "psut-lab-a" {
+		t.Fatalf("upstream X-Pxl-Peer-Site = %q, want psut-lab-a", got)
+	}
+	if len(resp.Peers) != 1 || resp.Peers[0].PeerSite != "psut-lab-a" {
+		t.Fatalf("expected proxied peers with peerSite, got %+v", resp.Peers)
+	}
+	if resp.PeerAuthTokens == nil || resp.PeerAuthTokens.Current != "tok-cur" {
+		t.Fatalf("expected proxied peerAuthTokens, got %+v", resp.PeerAuthTokens)
+	}
+}
+

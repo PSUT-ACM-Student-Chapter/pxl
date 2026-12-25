@@ -127,13 +127,33 @@ ensure_installed() {
     return 0
   fi
   mkdir -p "$pc2_root" "$wti_root"
-  local tmp_tar
-  tmp_tar="$(mktemp /tmp/pc2-XXXXXX.tar.gz)"
-  trap 'rm -f "$tmp_tar"' RETURN
-  echo "[pc2-native] Downloading PC^2 v${PC2_VERSION}..."
-  curl -fsSL -o "$tmp_tar" "$PC2_URL"
-  verify_sha256 "$tmp_tar" "$PC2_SHA256"
-  tar -xzf "$tmp_tar" -C "$pc2_root" --strip-components=1 "$PC2_DIR"
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local local_archive=""
+  for candidate in \
+    "${PC2_ARCHIVE:-}" \
+    "${script_dir}/pc2-${PC2_VERSION}.tar.gz" \
+    "${script_dir}/cache/pc2-${PC2_VERSION}.tar.gz"; do
+    if [[ -n "$candidate" && -f "$candidate" ]]; then
+      local_archive="$candidate"
+      break
+    fi
+  done
+
+  local tar_path=""
+  local tmp_tar=""
+  trap '[[ -n "$tmp_tar" ]] && rm -f "$tmp_tar"' RETURN
+  if [[ -n "$local_archive" ]]; then
+    echo "[pc2-native] Using pre-cached offline archive: ${local_archive}"
+    tar_path="$local_archive"
+  else
+    tmp_tar="$(mktemp /tmp/pc2-XXXXXX.tar.gz)"
+    echo "[pc2-native] Downloading PC^2 v${PC2_VERSION}..."
+    curl -fsSL -o "$tmp_tar" "$PC2_URL"
+    tar_path="$tmp_tar"
+  fi
+  verify_sha256 "$tar_path" "$PC2_SHA256"
+  tar -xzf "$tar_path" -C "$pc2_root" --strip-components=1 "$PC2_DIR"
   tar -xzf "${pc2_root}/projects/${WTI_ARCHIVE}" -C "$wti_root" --strip-components=1 "$WTI_DIR"
   echo "[pc2-native] PC^2 + WTI extracted to ${PC2_HOME}"
 }

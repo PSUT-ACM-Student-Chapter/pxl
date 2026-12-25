@@ -1,16 +1,30 @@
-name: Worker CI
+name: Worker CI & Releases
 
 on:
   pull_request:
     paths:
       - "apps/worker/**"
+      - "infra/worker/**"
       - ".github/workflows/worker.yml"
   push:
     branches:
       - main
     paths:
       - "apps/worker/**"
+      - "infra/worker/**"
       - ".github/workflows/worker.yml"
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. worker-v0.4.0) to publish a public GitHub Release"
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag (e.g. worker-v0.4.0) to publish a public GitHub Release with static binaries and USB kit"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -30,26 +44,86 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
-      - name: Vet
-        run: go vet ./...
+      - name: Vet & compile-check tests (Linux & Windows)
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=windows GOARCH=amd64 go test -c -o /dev/null ./internal/sandbox
+          GOOS=windows GOARCH=amd64 go test -c -o /dev/null ./internal/toolchain
       - name: Test (with race detector)
         run: go test -race -v ./...
       - name: Streaming 50 MiB Checker Benchmark
         run: go test -run=^$ -bench=BenchmarkCheckStandardReader50MB -benchtime=1x -benchmem ./internal/checker
-      - name: Build static Linux binaries (amd64 & arm64)
+      - name: Build static binaries (Linux amd64/arm64 & Windows amd64)
         run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/pxl-worker-linux-amd64 ./cmd/pxl-worker
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/pxl-worker-linux-arm64 ./cmd/pxl-worker
-          (cd dist && sha256sum pxl-worker-linux-amd64 pxl-worker-linux-arm64 > SHA256SUMS.txt)
-      - name: Smoke test static Linux amd64 binary (zero Node/Docker)
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/pxl-worker-windows-amd64.exe ./cmd/pxl-worker
+          (cd dist && sha256sum pxl-worker-linux-amd64 pxl-worker-linux-arm64 pxl-worker-windows-amd64.exe > SHA256SUMS.txt)
+      - name: Package portable USB kit (Linux + Windows)
+        working-directory: .
         run: |
-          ./dist/pxl-worker-linux-amd64 version
-          ./dist/pxl-worker-linux-amd64 doctor --cas-dir /tmp/pxl-ci-cas --json
-          ./dist/pxl-worker-linux-amd64 calibrate
+          chmod +x infra/worker/build-usb-kit.sh infra/worker/run-usb.sh
+          ./infra/worker/build-usb-kit.sh --bin-dir apps/worker/dist --out-dir apps/worker/dist
+          (cd apps/worker/dist && sha256sum pxl-worker-linux-amd64 pxl-worker-linux-arm64 pxl-worker-windows-amd64.exe pxl-worker-usb-kit.zip > SHA256SUMS.txt)
+      - name: Smoke test static Linux binary, USB launcher & infra scripts
+        working-directory: .
+        run: |
+          for f in infra/worker/*.sh infra/lan/*.sh infra/live-usb/*.sh infra/pc2/*.sh; do
+            bash -n "$f"
+          done
+          ./apps/worker/dist/pxl-worker-linux-amd64 version
+          ./apps/worker/dist/pxl-worker-linux-amd64 doctor --cas-dir /tmp/pxl-ci-cas --json
+          ./apps/worker/dist/pxl-worker-linux-amd64 calibrate
+          bash ./apps/worker/dist/pxl-worker-usb-kit/run-usb.sh version
+          bash ./apps/worker/dist/pxl-worker-usb-kit/run-usb.sh doctor --cas-dir /tmp/pxl-ci-usb-cas --json
       - name: Upload static release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pxl-worker-linux-binaries
-          path: apps/worker/dist/
+          name: pxl-worker-release-assets
+          path: |
+            apps/worker/dist/pxl-worker-linux-amd64
+            apps/worker/dist/pxl-worker-linux-arm64
+            apps/worker/dist/pxl-worker-windows-amd64.exe
+            apps/worker/dist/pxl-worker-usb-kit.zip
+            apps/worker/dist/SHA256SUMS.txt
           retention-days: 30
+
+  release:
+    needs: test
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pxl-worker-release-assets
+          path: release-assets
+      - name: Publish public GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if ! [[ "$TAG" =~ ^worker-v[0-9A-Za-z._-]+$ ]]; then
+            echo "Error: release tag must match worker-v* (got: $TAG)" >&2
+            exit 1
+          fi
+          NOTES="Portable static PXL Native Judge binaries and USB Flash Drive Kit (zero Docker, zero WSL2, zero sudo required).
+
+          ### Included Assets
+          - \`pxl-worker-usb-kit.zip\` — Plug-and-run flash drive kit (Linux \`run-usb.sh\`, Windows \`run-usb.bat\` / \`run-usb.ps1\`, \`pxl-worker.env.example\`, all 3 static binaries)
+          - \`pxl-worker-linux-amd64\` / \`pxl-worker-linux-arm64\` — Static zero-dependency Linux binaries
+          - \`pxl-worker-windows-amd64.exe\` — Native Windows worker binary (Windows Job Objects + auto lab compiler discovery)
+          - \`SHA256SUMS.txt\` — Checksums for verification"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --target "$TARGET_SHA" \
+              --title "PXL Worker $TAG (Portable USB Kit)" \
+              --notes "$NOTES"
+          fi

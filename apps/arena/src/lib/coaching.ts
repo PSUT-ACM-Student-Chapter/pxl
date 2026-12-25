@@ -2,10 +2,14 @@ import "server-only";
 import { cache } from "react";
 import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, ne, or, type SQL, sql, like } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, teamCoaches, teamMembers, teams, users } from "@/db";
+import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachSessions, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, teamCoaches, teamCoachOffers, teamCoachStars, teamMembers, teams, users } from "@/db";
 import type { User } from "./auth";
 import { bustTag, cached } from "./cache";
-import { assignmentState, blockProblem, blockState, classifyContestType, type CoachCapacityConfig, type CoachLoad, computeCoachLoads, contestsTaken, decidingProblems, DEFAULT_COACH_CAPACITY_CONFIG, EMPTY_COACH_LOAD, type GoalKind, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeCoachCapacityConfig, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { resolveGoalInputMetadata } from "./coach-goals";
+import { type GoalInputRaw, validateUnifiedGoalInput } from "./coach-goals-rules";
+import type { GoalConfig, GoalKind, SoloItemSource } from "./coach-goals-types";
+import { canMutateSoloItem } from "./coaching-access-rules";
+import { assignmentState, blockProblem, blockState, classifyContestType, type CoachCapacityConfig, type CoachLoad, computeCoachLoads, contestsTaken, decidingProblems, DEFAULT_COACH_CAPACITY_CONFIG, EMPTY_COACH_LOAD, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeCoachCapacityConfig, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { md, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { getKv, setKv } from "./kv";
@@ -13,7 +17,6 @@ import { notifyUser } from "./notify";
 import { hasCapabilityByUserId } from "./policy";
 import { addDaysKey, dayKey } from "./scoring";
 import { currentSemester } from "./semesters";
-import { isSheetRating, tleGoalTitle, tleRangeTotal } from "./tle-sheet";
 import { cleanText } from "./user-text";
 
 // Coaching (see the coaching tables in schema.ts): members coach
@@ -75,8 +78,11 @@ export const isActiveCoach = (row: typeof coaches.$inferSelect | null) => Boolea
 // The roster: volunteering, approval, caps, leaving
 // ---------------------------------------------------------------------------
 
-/** Volunteer to coach, or update your cap and bio. New (and returning) coaches wait for a manager. */
-export async function volunteer(user: User, input: { capacity: number; bio: string }): Promise<Result> {
+/** Volunteer to coach, or update your cap, bio, and 1:1 / team availability. New (and returning) coaches wait for a manager. */
+export async function volunteer(
+  user: User,
+  input: { capacity: number; bio: string; acceptsSolo?: boolean; acceptsTeams?: boolean },
+): Promise<Result> {
   if (!canTakePart(user)) return { error: "Link your Codeforces handle (and don't hide your profile) to coach." };
   const [existing, config] = await Promise.all([coachRow(user.id), getCoachCapacityConfig()]);
   const active = existing && !existing.leftAt;
@@ -86,16 +92,53 @@ export async function volunteer(user: User, input: { capacity: number; bio: stri
     return { error: `Pick ${allowedMax} or fewer (the head of training can raise it).` };
   }
   const bio = input.bio || null;
+  const acceptsSolo = input.acceptsSolo ?? (active ? existing.acceptsSolo : true);
+  const acceptsTeams = input.acceptsTeams ?? (active ? existing.acceptsTeams : false);
+  if (!acceptsSolo && !acceptsTeams) {
+    return { error: "Enable at least one option: 1:1 students or teams." };
+  }
   if (active) {
     // Approval is of the member, not the bio: edits go live without a new review.
-    await db.update(coaches).set({ capacity: input.capacity, bio }).where(eq(coaches.userId, user.id));
+    // Serialize under `lockCoaching` so disabling solo/team mode atomically withdraws pending offers.
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await lockCoaching(tx);
+      await tx
+        .update(coaches)
+        .set({ capacity: input.capacity, bio, acceptsSolo, acceptsTeams })
+        .where(eq(coaches.userId, user.id));
+      if (!acceptsSolo) {
+        await tx
+          .update(coachOffers)
+          .set({ status: "withdrawn", decidedAt: now })
+          .where(and(eq(coachOffers.coachId, user.id), eq(coachOffers.status, "pending")));
+      }
+      if (!acceptsTeams) {
+        await tx
+          .update(teamCoachOffers)
+          .set({ status: "withdrawn", decidedAt: now })
+          .where(and(eq(teamCoachOffers.coachId, user.id), eq(teamCoachOffers.status, "pending")));
+      }
+    });
     return { ok: "Saved." };
   }
   // New, or back after leaving or being removed: approval starts over.
   await db
     .insert(coaches)
-    .values({ userId: user.id, capacity: input.capacity, bio })
-    .onConflictDoUpdate({ target: coaches.userId, set: { capacity: input.capacity, bio, approvedAt: null, approvedBy: null, leftAt: null, createdAt: new Date() } });
+    .values({ userId: user.id, capacity: input.capacity, bio, acceptsSolo, acceptsTeams })
+    .onConflictDoUpdate({
+      target: coaches.userId,
+      set: {
+        capacity: input.capacity,
+        bio,
+        acceptsSolo,
+        acceptsTeams,
+        approvedAt: null,
+        approvedBy: null,
+        leftAt: null,
+        createdAt: new Date(),
+      },
+    });
   return { ok: "Thanks! The head of training will approve you soon." };
 }
 
@@ -109,9 +152,12 @@ export async function stopCoaching(userId: string, by = userId) {
     await lockCoaching(tx);
     const now = new Date();
     await tx.update(coaches).set({ leftAt: now }).where(and(eq(coaches.userId, userId), isNull(coaches.leftAt)));
-    const ended = await endPairs(tx, eq(coachings.coachId, userId), by);
+    const ended = await endPairs(tx, and(eq(coachings.coachId, userId), eq(coachings.mode, "paired"))!, by);
     await tx.update(coachOffers).set({ status: "withdrawn", decidedAt: now }).where(and(eq(coachOffers.coachId, userId), eq(coachOffers.status, "pending")));
     await tx.delete(coachStars).where(eq(coachStars.coachId, userId));
+    await tx.update(teamCoaches).set({ endedAt: now }).where(and(eq(teamCoaches.coachId, userId), isNull(teamCoaches.endedAt)));
+    await tx.update(teamCoachOffers).set({ status: "withdrawn", decidedAt: now }).where(and(eq(teamCoachOffers.coachId, userId), eq(teamCoachOffers.status, "pending")));
+    await tx.delete(teamCoachStars).where(eq(teamCoachStars.coachId, userId));
     return ended;
   });
   // A manager removing a coach isn't "the other side" ending the pair, so only a coach leaving tells their trainees.
@@ -141,6 +187,8 @@ export async function coachList() {
       rating: users.cfRating,
       capacity: coaches.capacity,
       bio: coaches.bio,
+      acceptsSolo: coaches.acceptsSolo,
+      acceptsTeams: coaches.acceptsTeams,
       approvedAt: coaches.approvedAt,
       createdAt: coaches.createdAt,
     })
@@ -222,30 +270,72 @@ export async function dm(
   });
 }
 
-/** Each coached member's active coach (the tree's edges). */
+/** Each coached member's active coach (the tree's edges — paired rows only, never self-coach). */
 async function coachOfMap(tx: Tx | typeof db = db) {
-  const rows = await tx.select({ coachId: coachings.coachId, traineeId: coachings.traineeId }).from(coachings).where(and(isNull(coachings.endedAt), isNotNull(coachings.coachId), isNotNull(coachings.traineeId)));
+  const rows = await tx
+    .select({ coachId: coachings.coachId, traineeId: coachings.traineeId })
+    .from(coachings)
+    .where(and(isNull(coachings.endedAt), eq(coachings.mode, "paired"), isNotNull(coachings.coachId), isNotNull(coachings.traineeId)));
   return new Map(rows.map((r) => [r.traineeId!, r.coachId!]));
 }
 
 /** An approved coach who hasn't left and is still public (hidden or banned coaches drop out of matching). */
 async function activeCoach(tx: Tx | typeof db, userId: string) {
   const [row] = await tx
-    .select({ capacity: coaches.capacity })
+    .select({ capacity: coaches.capacity, acceptsSolo: coaches.acceptsSolo, acceptsTeams: coaches.acceptsTeams })
     .from(coaches)
     .innerJoin(users, eq(users.id, coaches.userId))
     .where(and(eq(coaches.userId, userId), isNotNull(coaches.approvedAt), isNull(coaches.leftAt), visibleMember));
   return row ?? null;
 }
 
-/** The member's active pair as a trainee (their coach), if any. */
+/** The member's active human coaching pair as a trainee (their coach), if any. */
 export async function myCoach(userId: string) {
   const [row] = await db
     .select({ id: coachings.id, coachId: coachings.coachId, handle: users.cfHandle, rating: users.cfRating, startedAt: coachings.startedAt })
     .from(coachings)
     .leftJoin(users, eq(users.id, coachings.coachId))
-    .where(and(eq(coachings.traineeId, userId), isNull(coachings.endedAt)));
+    .where(and(eq(coachings.traineeId, userId), eq(coachings.mode, "paired"), isNull(coachings.endedAt)));
   return row ?? null;
+}
+
+/** The member's active self-coaching plan (mode = "self"), if any. */
+export async function mySelfCoaching(userId: string) {
+  const [row] = await db
+    .select({ id: coachings.id, startedAt: coachings.startedAt })
+    .from(coachings)
+    .where(and(eq(coachings.traineeId, userId), eq(coachings.mode, "self"), isNull(coachings.endedAt)));
+  return row ?? null;
+}
+
+/** Start (or return existing) self-coaching workspace for a member. Works even while waiting in the coaching pool. */
+export async function startSelfCoaching(user: User): Promise<Result> {
+  if (!canTakePart(user)) return { error: "Link your Codeforces handle (and don't hide your profile) to start self-coaching." };
+  return db.transaction(async (tx): Promise<Result> => {
+    await lockCoaching(tx);
+    const [paired] = await tx
+      .select({ id: coachings.id })
+      .from(coachings)
+      .where(and(eq(coachings.traineeId, user.id), eq(coachings.mode, "paired"), isNull(coachings.endedAt)));
+    if (paired) {
+      return { ok: "You already have a coach — you can add Self goals and practice items right inside your workspace." };
+    }
+    await tx
+      .insert(coachings)
+      .values({ coachId: null, traineeId: user.id, mode: "self" })
+      .onConflictDoNothing();
+    return { ok: "Self-coaching workspace is ready!" };
+  });
+}
+
+/** End the member's active self-coaching plan (history stays archived; never touches the coaching pool). */
+export async function stopSelfCoaching(user: Who): Promise<Result> {
+  const ended = await db
+    .update(coachings)
+    .set({ endedAt: new Date(), endedBy: user.id })
+    .where(and(eq(coachings.traineeId, user.id), eq(coachings.mode, "self"), isNull(coachings.endedAt)))
+    .returning({ id: coachings.id });
+  return ended.length ? { ok: "Self-coaching paused." } : { error: "You're not in self-coaching mode." };
 }
 
 export async function poolEntry(userId: string) {
@@ -280,7 +370,10 @@ export async function leavePool(userId: string) {
 /** The COACH badge on a profile: an approved coach's number of trainees, or null for anyone else. */
 export async function coachBadge(userId: string) {
   if (!isActiveCoach(await coachRow(userId))) return null;
-  const [row] = await db.select({ n: count() }).from(coachings).where(and(eq(coachings.coachId, userId), isNull(coachings.endedAt)));
+  const [row] = await db
+    .select({ n: count() })
+    .from(coachings)
+    .where(and(eq(coachings.coachId, userId), eq(coachings.mode, "paired"), isNull(coachings.endedAt)));
   return row.n;
 }
 
@@ -292,8 +385,8 @@ export async function coachBadge(userId: string) {
 export async function coachLoads(tx: Tx | typeof db = db, coachIds?: string[]): Promise<Map<string, CoachLoad>> {
   if (coachIds && coachIds.length === 0) return new Map();
   const pairWhere = coachIds
-    ? and(isNull(coachings.endedAt), inArray(coachings.coachId, coachIds))
-    : isNull(coachings.endedAt);
+    ? and(isNull(coachings.endedAt), eq(coachings.mode, "paired"), inArray(coachings.coachId, coachIds))
+    : and(isNull(coachings.endedAt), eq(coachings.mode, "paired"));
   const teamWhere = coachIds
     ? and(isNull(teamCoaches.endedAt), isNull(teams.archivedAt), inArray(teamCoaches.coachId, coachIds))
     : and(isNull(teamCoaches.endedAt), isNull(teams.archivedAt));
@@ -316,8 +409,8 @@ export async function coachLoad(coachId: string): Promise<CoachLoad> {
 }
 
 /**
- * Approved coaches with a free slot that `userId` could have: not themselves
- * and nobody below them in the tree. `starred` marks the ones they starred.
+ * Approved coaches accepting 1:1 students with a free slot that `userId` could have:
+ * not themselves and nobody below them in the tree. `starred` marks the ones they starred.
  */
 export async function openCoaches(userId: string) {
   const [rows, coachOf, load, stars] = await Promise.all([
@@ -325,7 +418,7 @@ export async function openCoaches(userId: string) {
       .select({ id: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, capacity: coaches.capacity, bio: coaches.bio })
       .from(coaches)
       .innerJoin(users, eq(users.id, coaches.userId))
-      .where(and(isNotNull(coaches.approvedAt), isNull(coaches.leftAt), visibleMember))
+      .where(and(isNotNull(coaches.approvedAt), isNull(coaches.leftAt), eq(coaches.acceptsSolo, true), visibleMember))
       .orderBy(asc(users.cfHandleLower)),
     coachOfMap(),
     coachLoads(),
@@ -347,7 +440,8 @@ export async function star(userId: string, coachId: string): Promise<Result> {
     await lockCoaching(tx);
     const [pool] = await tx.select().from(coachPool).where(eq(coachPool.userId, userId));
     if (!pool) return { error: "Join the pool first." };
-    if (!(await activeCoach(tx, coachId))) return { error: "That coach isn't taking trainees." };
+    const c = await activeCoach(tx, coachId);
+    if (!c || !c.acceptsSolo) return { error: "That coach isn't taking 1:1 trainees right now." };
     if (wouldCycle(await coachOfMap(tx), coachId, userId)) return { error: "They can't coach you: you're above them in the coaching tree." };
     await tx.insert(coachStars).values({ traineeId: userId, coachId }).onConflictDoNothing();
     return { ok: "Starred." };
@@ -433,12 +527,12 @@ export async function poolCountsFor(coachId: string) {
 // Matching: offers and pairs
 // ---------------------------------------------------------------------------
 
-/** End the active pairs matching `where`, by `by`; their trainees go back to the pool. */
+/** End the active paired coachings matching `where`, by `by`; their trainees go back to the pool. */
 async function endPairs(tx: Tx, where: SQL, by: string | null) {
   const ended = await tx
     .update(coachings)
     .set({ endedAt: new Date(), endedBy: by })
-    .where(and(where, isNull(coachings.endedAt)))
+    .where(and(where, eq(coachings.mode, "paired"), isNull(coachings.endedAt)))
     .returning({ coachId: coachings.coachId, traineeId: coachings.traineeId });
   const back = ended.flatMap((p) => (p.traineeId ? [{ userId: p.traineeId }] : []));
   if (back.length) await tx.insert(coachPool).values(back).onConflictDoNothing();
@@ -447,14 +541,61 @@ async function endPairs(tx: Tx, where: SQL, by: string | null) {
 
 const endedText = (who: string) => `${who} ended your coaching on PXL Arena. ${SITE}/coach`;
 
-/** Start a pair: the trainee leaves the pool, their stars go and their other open offers are declined. */
+/**
+ * Zero-loss handoff: if `traineeId` has an active self-coaching row, carry over active Self goals,
+ * open Self assignments, and logged study sessions into `newPairId`, and archive the self row.
+ */
+export async function handoffSelfCoachingToPaired(tx: Tx, traineeId: string, newPairId: string, now: Date) {
+  const [activeSelf] = await tx
+    .select({ id: coachings.id })
+    .from(coachings)
+    .where(and(eq(coachings.traineeId, traineeId), eq(coachings.mode, "self"), isNull(coachings.endedAt)));
+
+  if (!activeSelf) return;
+
+  await tx
+    .update(coachGoals)
+    .set({ coachingId: newPairId, blockId: null, source: "self" })
+    .where(and(eq(coachGoals.coachingId, activeSelf.id), isNull(coachGoals.deletedAt)));
+  await tx
+    .update(coachAssignments)
+    .set({ coachingId: newPairId, blockId: null, topicId: null, source: "self" })
+    .where(and(eq(coachAssignments.coachingId, activeSelf.id), isNull(coachAssignments.removedAt)));
+  // Close any running self session so no dangling timer stays open, and move session history so study_time goals keep their progress.
+  await tx
+    .update(coachSessions)
+    .set({ endedAt: now })
+    .where(and(eq(coachSessions.coachingId, activeSelf.id), isNull(coachSessions.endedAt)));
+  await tx
+    .update(coachSessions)
+    .set({ coachingId: newPairId })
+    .where(eq(coachSessions.coachingId, activeSelf.id));
+  await tx
+    .update(coachings)
+    .set({ endedAt: now, endedBy: traineeId })
+    .where(eq(coachings.id, activeSelf.id));
+}
+
+/**
+ * Start a pair: the trainee leaves the pool, their stars go, other open offers are declined,
+ * and any active self-coaching plan's open Self goals, assignments & study sessions carry over cleanly.
+ */
 async function startPair(tx: Tx, coachId: string, traineeId: string) {
-  await tx.insert(coachings).values({ coachId, traineeId });
+  const now = new Date();
+  const [created] = await tx
+    .insert(coachings)
+    .values({ coachId, traineeId, mode: "paired" })
+    .returning({ id: coachings.id });
+
+  if (created) {
+    await handoffSelfCoachingToPaired(tx, traineeId, created.id, now);
+  }
+
   await tx.delete(coachPool).where(eq(coachPool.userId, traineeId));
   await tx.delete(coachStars).where(eq(coachStars.traineeId, traineeId));
   await tx
     .update(coachOffers)
-    .set({ status: "declined", decidedAt: new Date() })
+    .set({ status: "declined", decidedAt: now })
     .where(and(eq(coachOffers.traineeId, traineeId), eq(coachOffers.status, "pending")));
 }
 
@@ -466,6 +607,7 @@ async function startPair(tx: Tx, coachId: string, traineeId: string) {
 async function cantPair(tx: Tx, coachId: string, traineeId: string, anyCap = false) {
   const c = await activeCoach(tx, coachId);
   if (!c) return "That coach isn't coaching any more.";
+  if (!anyCap && !c.acceptsSolo) return "That coach isn't accepting 1:1 students right now.";
   const coachOf = await coachOfMap(tx);
   if (coachOf.has(traineeId)) return "They already have a coach.";
   if (wouldCycle(coachOf, coachId, traineeId)) return "That would make a loop: the trainee is above the coach in the coaching tree.";
@@ -528,14 +670,23 @@ export async function acceptOffer(traineeId: string, offerId: string): Promise<R
   return r;
 }
 
-/** Open offers to a member, newest first, from coaches still public. */
+/** Open offers to a member, newest first, from active coaches still accepting 1:1 students. */
 export async function offersFor(traineeId: string) {
   return db
     .select({ id: coachOffers.id, coachId: coachOffers.coachId, message: coachOffers.message, createdAt: coachOffers.createdAt, handle: users.cfHandle, rating: users.cfRating, bio: coaches.bio })
     .from(coachOffers)
     .innerJoin(users, eq(users.id, coachOffers.coachId))
     .innerJoin(coaches, eq(coaches.userId, coachOffers.coachId))
-    .where(and(eq(coachOffers.traineeId, traineeId), eq(coachOffers.status, "pending"), visibleMember))
+    .where(
+      and(
+        eq(coachOffers.traineeId, traineeId),
+        eq(coachOffers.status, "pending"),
+        isNull(coaches.leftAt),
+        isNotNull(coaches.approvedAt),
+        eq(coaches.acceptsSolo, true),
+        visibleMember,
+      ),
+    )
     .orderBy(desc(coachOffers.createdAt));
 }
 
@@ -545,25 +696,25 @@ export async function sentOffers(coachId: string) {
   return new Map(rows.map((r) => [r.traineeId, r.id]));
 }
 
-/** A coach's active trainees. */
+/** A coach's active 1:1 trainees (paired only). */
 export async function myTrainees(coachId: string) {
   return db
     .select({ id: coachings.id, traineeId: coachings.traineeId, handle: users.cfHandle, rating: users.cfRating, startedAt: coachings.startedAt })
     .from(coachings)
     .leftJoin(users, eq(users.id, coachings.traineeId))
-    .where(and(eq(coachings.coachId, coachId), isNull(coachings.endedAt)))
+    .where(and(eq(coachings.coachId, coachId), eq(coachings.mode, "paired"), isNull(coachings.endedAt)))
     .orderBy(asc(coachings.startedAt));
 }
 
-/** For the menus and search: whether they have a coach, their trainees' handles, and pending offers/renewals needing attention. */
+/** For the menus and search: whether they have a coach/self-plan, their trainees' handles, and pending offers/renewals needing attention. */
 export const coachingMenu = cache(async function coachingMenu(userId: string) {
-  const [coach, trainees] = await Promise.all([myCoach(userId), myTrainees(userId)]);
+  const [coach, selfPlan, trainees] = await Promise.all([myCoach(userId), mySelfCoaching(userId), myTrainees(userId)]);
   const [offers, renewals] = await Promise.all([
     coach ? [] : offersFor(userId),
     coach || trainees.length > 0 ? renewalQuestions(userId) : [],
   ]);
   return {
-    hasCoach: Boolean(coach),
+    hasCoach: Boolean(coach || selfPlan),
     trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])),
     pending: offers.length + renewals.length,
   };
@@ -590,11 +741,14 @@ export async function pairDirectly(manager: Who, coachHandle: string, traineeHan
 }
 
 /**
- * End an active pair: its coach, its trainee or a manager can. The trainee
+ * End an active paired coaching: its coach, its trainee or a manager can. The trainee
  * goes back to the pool. `managed` says a manager did it (for the admin log).
  */
 export async function endPair(user: Who, pairId: string): Promise<{ error: string } | { ok: string; managed: boolean }> {
-  const [pair] = await db.select().from(coachings).where(and(eq(coachings.id, pairId), isNull(coachings.endedAt)));
+  const [pair] = await db
+    .select()
+    .from(coachings)
+    .where(and(eq(coachings.id, pairId), eq(coachings.mode, "paired"), isNull(coachings.endedAt)));
   if (!pair) return { error: "That pair already ended." };
   const inPair = pair.coachId === user.id || pair.traineeId === user.id;
   if (!inPair && !(await isManager(user))) return { error: "That isn't your pair." };
@@ -606,16 +760,20 @@ export async function endPair(user: Who, pairId: string): Promise<{ error: strin
   return { ok: "Ended.", managed: !inPair };
 }
 
-/** End every active pair the member is in (before their account is deleted, so their trainees can find a new coach). */
+/** End every active coaching row the member is in (before their account is deleted, so their trainees can find a new coach). */
 export async function endPairsOf(userId: string, by: string) {
   await db.transaction(async (tx) => {
     await lockCoaching(tx);
     await endPairs(tx, or(eq(coachings.coachId, userId), eq(coachings.traineeId, userId))!, by);
+    await tx
+      .update(coachings)
+      .set({ endedAt: new Date(), endedBy: by })
+      .where(and(eq(coachings.traineeId, userId), eq(coachings.mode, "self"), isNull(coachings.endedAt)));
   });
 }
 
 /**
- * Active pairs the member is in that started in an earlier semester and that
+ * Active paired coachings the member is in that started in an earlier semester and that
  * they haven't answered "keep coaching together this semester?" for yet.
  */
 export async function renewalQuestions(userId: string) {
@@ -627,6 +785,7 @@ export async function renewalQuestions(userId: string) {
     .leftJoin(other, sql`${other.id} = case when ${coachings.coachId} = ${userId} then ${coachings.traineeId} else ${coachings.coachId} end`)
     .where(
       and(
+        eq(coachings.mode, "paired"),
         or(eq(coachings.coachId, userId), eq(coachings.traineeId, userId)),
         isNull(coachings.endedAt),
         sql`${coachings.startedSemesterId} <> ${semester.id}`,
@@ -643,7 +802,10 @@ export async function answerRenewal(user: Who, pairId: string, answer: "keep" | 
   let other: string | null = null;
   const r = await db.transaction(async (tx): Promise<Result> => {
     await lockCoaching(tx);
-    const [pair] = await tx.select().from(coachings).where(and(eq(coachings.id, pairId), isNull(coachings.endedAt)));
+    const [pair] = await tx
+      .select()
+      .from(coachings)
+      .where(and(eq(coachings.id, pairId), eq(coachings.mode, "paired"), isNull(coachings.endedAt)));
     if (!pair) return { error: "That pair already ended." };
     const side = pair.coachId === user.id ? "coach" : pair.traineeId === user.id ? "trainee" : null;
     if (!side) return { error: "That isn't your pair." };
@@ -660,7 +822,7 @@ export async function answerRenewal(user: Who, pairId: string, answer: "keep" | 
 }
 
 /**
- * From the cron: once per semester, DM both sides of each pair from an
+ * From the cron: once per semester, DM both sides of each paired coaching from an
  * earlier semester that the KEEP/END question is waiting on /coach.
  */
 export async function renewalDms() {
@@ -668,7 +830,7 @@ export async function renewalDms() {
   const pairs = await db
     .select({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId })
     .from(coachings)
-    .where(and(isNull(coachings.endedAt), sql`${coachings.startedSemesterId} <> ${semester.id}`));
+    .where(and(eq(coachings.mode, "paired"), isNull(coachings.endedAt), sql`${coachings.startedSemesterId} <> ${semester.id}`));
   const text = (who: string) => `New semester: keep coaching together with ${who}? Answer KEEP or END on ${SITE}/coach`;
   for (const p of pairs) {
     // Claimed before sending, so a DM is never repeated.
@@ -686,12 +848,16 @@ export async function renewalDms() {
 export async function blockDms() {
   const today = dayKey(new Date());
   const ended = await db
-    .select({ id: coachBlocks.id, name: coachBlocks.name, coachId: coachings.coachId, traineeId: coachings.traineeId })
+    .select({ id: coachBlocks.id, name: coachBlocks.name, coachId: coachings.coachId, traineeId: coachings.traineeId, mode: coachings.mode })
     .from(coachBlocks)
     .innerJoin(coachings, eq(coachings.id, coachBlocks.coachingId))
     .where(and(isNull(coachings.endedAt), sql`${coachBlocks.endsOn} < ${today}`, sql`${coachBlocks.endsOn} >= ${addDaysKey(today, -7)}`));
   for (const b of ended) {
     if (!(await claimOnce(`coaching:block-dm:${b.id}`))) continue;
+    if (b.mode === "self") {
+      await dm(b.traineeId, null, () => `Your self-coaching block "${md(cleanText(b.name))}" is over. Check your report on PXL Arena: ${SITE}/coach`);
+      continue;
+    }
     const text = (who: string) => `Your training block "${md(cleanText(b.name))}" with ${who} is over. Its report is on PXL Arena: ${SITE}/coach`;
     await dm(b.coachId, b.traineeId, text);
     await dm(b.traineeId, b.coachId, text);
@@ -705,12 +871,21 @@ export async function blockDms() {
 export async function blockStartDms() {
   const today = dayKey(new Date());
   const started = await db
-    .select({ id: coachBlocks.id, name: coachBlocks.name, endsOn: coachBlocks.endsOn, coachId: coachings.coachId, traineeId: coachings.traineeId })
+    .select({ id: coachBlocks.id, name: coachBlocks.name, endsOn: coachBlocks.endsOn, coachId: coachings.coachId, traineeId: coachings.traineeId, mode: coachings.mode })
     .from(coachBlocks)
     .innerJoin(coachings, eq(coachings.id, coachBlocks.coachingId))
     .where(and(isNull(coachings.endedAt), eq(coachBlocks.startsOn, today)));
   for (const b of started) {
     if (!(await claimOnce(`coaching:block-start:${b.id}`))) continue;
+    if (b.mode === "self") {
+      await dm(
+        b.traineeId,
+        null,
+        () => `Your self-coaching block "${md(cleanText(b.name))}" started today (runs through ${b.endsOn}). Open your plan: ${SITE}/coach`,
+        { title: `Training block started: ${cleanText(b.name)}` },
+      );
+      continue;
+    }
     const text = (who: string) =>
       `Your training block "${md(cleanText(b.name))}" with ${who} started today (runs through ${b.endsOn}). Open your plan: ${SITE}/coach`;
     await dm(b.traineeId, b.coachId, text, { title: `Training block started: ${cleanText(b.name)}` });
@@ -727,7 +902,7 @@ export async function blockStartDms() {
  */
 export async function ruleDms() {
   const pairs = await db
-    .selectDistinct({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId, syncedAt: users.cfSyncedAt })
+    .selectDistinct({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId, mode: coachings.mode, syncedAt: users.cfSyncedAt })
     .from(coachings)
     .innerJoin(coachRules, eq(coachRules.coachingId, coachings.id))
     .innerJoin(users, eq(users.id, coachings.traineeId))
@@ -747,13 +922,17 @@ export async function ruleDms() {
             : c.targetLetter
               ? `not solved up to ${c.targetLetter} within ${r.days} days: ${c.problems.filter((x) => !x.inTime).map((x) => x.key.replace("-", "")).join(", ")}`
               : `not solved within ${r.days} days: ${c.problems.filter((x) => x.rating !== null && !x.inTime).map((x) => `${x.key.replace("-", "")} (${x.rating})`).join(", ")}`;
-        await dm(p.traineeId, p.coachId, (who) => `Training rule missed (${name}, set by ${who}) in ${md(c.name)}: ${missing}. Nothing is locked; talk it over with your coach: ${SITE}/coach`);
+        if (p.mode === "self") {
+          await dm(p.traineeId, null, () => `Self-coaching rule missed (${name}) in ${md(c.name)}: ${missing}. Open your plan: ${SITE}/coach`);
+        } else {
+          await dm(p.traineeId, p.coachId, (who) => `Training rule missed (${name}, set by ${who}) in ${md(c.name)}: ${missing}. Nothing is locked; talk it over with your coach: ${SITE}/coach`);
+        }
       }
     }
   }
 }
 
-/** Every active pair with both handles (null once deleted), for the tree on the panel. */
+/** Every active paired coaching with both handles (null once deleted), for the tree on the panel. */
 export async function coachingTree() {
   const coach = alias(users, "coach");
   const trainee = alias(users, "trainee");
@@ -762,7 +941,7 @@ export async function coachingTree() {
     .from(coachings)
     .leftJoin(coach, eq(coach.id, coachings.coachId))
     .leftJoin(trainee, eq(trainee.id, coachings.traineeId))
-    .where(isNull(coachings.endedAt))
+    .where(and(eq(coachings.mode, "paired"), isNull(coachings.endedAt)))
     .orderBy(asc(coach.cfHandleLower), asc(trainee.cfHandleLower));
 }
 
@@ -780,21 +959,50 @@ export async function memberForPage(handle: string) {
 
 /**
  * Who `viewer` is to `traineeId`'s coaching, and the pairs they may see
- * (newest first). The trainee, their current coach and managers see every
- * pair; a past coach sees only the pairs they coached (and not the current
- * one). Null for anyone else: the page 404s.
+ * (newest first). Supports:
+ * - `"coach"`: active human coach
+ * - `"self_coach"`: the student operating their active self-coaching workspace (no human coach)
+ * - `"self"`: the student viewing their paired coaching workspace (can also add Self goals/items!)
+ * - `"manager"`: coaching manager viewing paired history
+ * - `"past"`: past human coach viewing only their past paired rows
  */
 export async function coachingAccess(viewer: Who, traineeId: string) {
-  const pairs = await db
+  const allRows = await db
     .select({ ...getTableColumns(coachings), coachHandle: users.cfHandle, coachRating: users.cfRating })
     .from(coachings)
     .leftJoin(users, eq(users.id, coachings.coachId))
     .where(eq(coachings.traineeId, traineeId))
     .orderBy(desc(coachings.startedAt));
-  const current = pairs.find((p) => !p.endedAt) ?? null;
-  const role = viewer.id === traineeId ? "self" : current?.coachId === viewer.id ? "coach" : (await isManager(viewer)) ? "manager" : pairs.some((p) => p.coachId === viewer.id) ? "past" : null;
-  if (!role) return null;
-  return role === "past" ? { role, current: null, pairs: pairs.filter((p) => p.coachId === viewer.id) } : { role, current, pairs };
+
+  const pairedRows = allRows.filter((p) => p.mode === "paired");
+  const activePaired = pairedRows.find((p) => !p.endedAt) ?? null;
+  const activeSelf = allRows.find((p) => p.mode === "self" && !p.endedAt) ?? null;
+
+  if (viewer.id === traineeId) {
+    if (activePaired) {
+      return { role: "self" as const, current: activePaired, pairs: pairedRows, isSelfCoached: false };
+    }
+    if (activeSelf) {
+      return { role: "self_coach" as const, current: activeSelf, pairs: allRows, isSelfCoached: true };
+    }
+    return { role: "self" as const, current: null, pairs: allRows, isSelfCoached: false };
+  }
+
+  if (activePaired?.coachId === viewer.id) {
+    return { role: "coach" as const, current: activePaired, pairs: pairedRows, isSelfCoached: false };
+  }
+  if (await isManager(viewer)) {
+    return { role: "manager" as const, current: activePaired, pairs: pairedRows, isSelfCoached: false };
+  }
+  if (pairedRows.some((p) => p.coachId === viewer.id)) {
+    return {
+      role: "past" as const,
+      current: null,
+      pairs: pairedRows.filter((p) => p.coachId === viewer.id),
+      isSelfCoached: false,
+    };
+  }
+  return null;
 }
 
 /**
@@ -804,13 +1012,31 @@ export async function coachingAccess(viewer: Who, traineeId: string) {
  */
 export async function refreshAge(viewer: Who | null, traineeId: string) {
   const role = viewer && (await coachingAccess(viewer, traineeId))?.role;
-  return role === "self" || role === "coach" ? 60_000 : 5 * 60_000;
+  return role === "self" || role === "self_coach" || role === "coach" ? 60_000 : 5 * 60_000;
 }
 
-/** The pair, if `user` is its coach and it's still active (every coach-only write goes through this). */
+/**
+ * The coaching workspace row if `user` can edit the full plan: either its active
+ * human coach (`mode === "paired"`) OR the student themselves in self-coach mode (`mode === "self"`).
+ */
 export async function pairOfCoach(user: Who, pairId: string): Promise<Pair | null> {
   const [pair] = await db.select().from(coachings).where(eq(coachings.id, pairId));
-  return pair && !pair.endedAt && pair.coachId === user.id ? pair : null;
+  if (!pair || pair.endedAt) return null;
+  if (pair.mode === "paired" && pair.coachId === user.id) return pair;
+  if (pair.mode === "self" && pair.traineeId === user.id) return pair;
+  return null;
+}
+
+/** Strictly the active human coach of a paired coaching (excludes self-coach; used for private notes, feedback, and hints). */
+export async function strictPairOfCoach(user: Who, pairId: string): Promise<Pair | null> {
+  const [pair] = await db.select().from(coachings).where(eq(coachings.id, pairId));
+  return pair && !pair.endedAt && pair.mode === "paired" && pair.coachId === user.id ? pair : null;
+}
+
+/** Active paired row where `user` is the trainee (for adding/managing personal Self goals & items alongside a coach). */
+async function pairOfTrainee(user: Who, pairId: string): Promise<Pair | null> {
+  const [pair] = await db.select().from(coachings).where(eq(coachings.id, pairId));
+  return pair && !pair.endedAt && pair.mode === "paired" && pair.traineeId === user.id ? pair : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -891,11 +1117,20 @@ export const doneWhen = sql<Date | null>`coalesce(${solves.solvedAt}, ${coachAss
  * problem also keeps its group code, for its link). The trainee marks the
  * rest done themselves (`markLink`).
  */
-export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null; topicId?: string | null }): Promise<Result> {
-  const pair = await pairOfCoach(coach, pairId);
-  if (!pair) return { error: "Only their current coach can assign problems." };
-  if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
-  if (!(await inPlan(pairId, input.topicId))) return { error: "That topic isn't in their learning plan." };
+export async function assign(
+  actor: Who,
+  pairId: string,
+  input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null; topicId?: string | null },
+): Promise<Result> {
+  const coachPair = await pairOfCoach(actor, pairId);
+  const traineePair = coachPair ? null : await pairOfTrainee(actor, pairId);
+  const pair = coachPair ?? traineePair;
+  if (!pair) return { error: "Only the coach (or trainee for self items) can add problems." };
+  const isSelfItem = pair.mode === "self" || Boolean(traineePair);
+  const blockId = traineePair ? null : (input.blockId ?? null);
+  const topicId = traineePair ? null : (input.topicId ?? null);
+  if (!(await inPair(pairId, blockId))) return { error: "That block isn't in their plan." };
+  if (!(await inPlan(pairId, topicId))) return { error: "That topic isn't in their learning plan." };
   const p = await problemFor(pairId, input);
   if (p.error !== undefined) return { error: p.error };
   await db.insert(coachAssignments).values({
@@ -903,13 +1138,15 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
     ...p.row,
     note: input.note || null,
     dueAt: input.dueAt,
-    blockId: input.blockId ?? null,
-    topicId: input.topicId ?? null,
+    blockId,
+    topicId,
+    source: isSelfItem ? "self" : "coach",
+    createdById: actor.id,
   });
-  // At most one "new problems" notification per pair per Amman day, however many are assigned (claimed before sending).
-  if (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`))
+  // Only coach-assigned items on paired coachings notify the trainee (never self-items).
+  if (!isSelfItem && pair.coachId && (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`)))
     await dm(pair.traineeId, pair.coachId, (who) => `${who} added problems to your coaching set on PXL Arena: ${SITE}/coach`);
-  return { ok: `Assigned ${p.label}.` };
+  return { ok: `${isSelfItem ? "Added" : "Assigned"} ${p.label}.` };
 }
 
 /**
@@ -952,17 +1189,28 @@ export async function editAssignment(coach: Who, assignmentId: string, input: { 
 }
 
 /**
- * The coach pastes a list of IDs or links (up to MAX_PROBLEM_LIST): each is
- * assigned as by `assign`, and the answer says what was added and what was
- * skipped and why. Nothing added is an error.
+ * The coach (or self-coach / paired trainee for Self items) pastes a list of IDs or links (up to MAX_PROBLEM_LIST).
  */
-export async function assignMany(coach: Who, pairId: string, text: string, blockId: string | null, topicId: string | null = null): Promise<Result> {
-  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can assign problems." };
-  if (!(await inPair(pairId, blockId))) return { error: "That block isn't in their plan." };
-  if (!(await inPlan(pairId, topicId))) return { error: "That topic isn't in their learning plan." };
+export async function assignMany(
+  actor: Who,
+  pairId: string,
+  text: string,
+  blockId: string | null,
+  topicId: string | null = null,
+  opts?: { note?: string; dueAt?: Date | null },
+): Promise<Result> {
+  const canCoach = await pairOfCoach(actor, pairId);
+  const canTrainee = canCoach ? null : await pairOfTrainee(actor, pairId);
+  if (!canCoach && !canTrainee) return { error: "Only the coach (or trainee for self items) can add problems." };
+  const effBlock = canTrainee ? null : blockId;
+  const effTopic = canTrainee ? null : topicId;
+  if (!(await inPair(pairId, effBlock))) return { error: "That block isn't in their plan." };
+  if (!(await inPlan(pairId, effTopic))) return { error: "That topic isn't in their learning plan." };
   const list = parseProblemList(text);
   if (!list.length) return { error: "Paste problem links or IDs." };
   if (list.length > MAX_PROBLEM_LIST) return { error: `Paste up to ${MAX_PROBLEM_LIST} at a time.` };
+  const sharedNote = opts?.note ?? "";
+  const sharedDue = opts?.dueAt ?? null;
   const added: string[] = [];
   const skipped: string[] = [];
   for (const { input, problem } of list) {
@@ -970,7 +1218,14 @@ export async function assignMany(coach: Who, pairId: string, text: string, block
       skipped.push(`${input} (not a problem link or ID)`);
       continue;
     }
-    const r = await assign(coach, pairId, { problem: input, name: problem.name ?? "", note: "", dueAt: null, blockId, topicId });
+    const r = await assign(actor, pairId, {
+      problem: input,
+      name: problem.name ?? "",
+      note: sharedNote,
+      dueAt: sharedDue,
+      blockId: effBlock,
+      topicId: effTopic,
+    });
     const id = problem.label;
     if ("ok" in r) added.push(id);
     else skipped.push(`${id} (${r.error[0].toLowerCase()}${r.error.slice(1).replace(/\.$/, "")})`);
@@ -979,10 +1234,18 @@ export async function assignMany(coach: Who, pairId: string, text: string, block
   return added.length ? { ok: `Added ${added.join(", ")}.${why}` } : { error: `Nothing added.${why}` };
 }
 
-/** The current coach takes a problem out of the set (kept in the table, marked removed). */
-export async function unassign(coach: Who, assignmentId: string): Promise<Result> {
-  const [a] = await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
-  if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can remove problems." };
+/** Coach/self-coach removes any problem; paired trainee can remove only their own `source = "self"` items. */
+export async function unassign(actor: Who, assignmentId: string): Promise<Result> {
+  const [a] = await db
+    .select({ coachingId: coachAssignments.coachingId, source: coachAssignments.source })
+    .from(coachAssignments)
+    .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
+  if (!a) return { error: "Problem not found." };
+  const isCoachOrSelfCoach = Boolean(await pairOfCoach(actor, a.coachingId));
+  const isTrainee = !isCoachOrSelfCoach && Boolean(await pairOfTrainee(actor, a.coachingId));
+  if (!canMutateSoloItem({ isCoachOrSelfCoach, isTrainee, source: a.source })) {
+    return { error: "You can only remove problems you added." };
+  }
   await db.update(coachAssignments).set({ removedAt: new Date() }).where(eq(coachAssignments.id, assignmentId));
   return { ok: "Removed." };
 }
@@ -1006,6 +1269,7 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       topicId: coachAssignments.topicId,
       startedAt: coachAssignments.startedAt,
       groupCode: coachAssignments.groupCode,
+      source: coachAssignments.source,
       solvedAt: doneWhen,
       submissionId: solves.submissionId,
     })
@@ -1099,12 +1363,11 @@ export async function unsolvedTries(traineeId: string, pairId: string) {
 export async function saveHints(coach: Who, assignmentId: string, list: { body: string; afterMin: number }[]): Promise<Result> {
   if (list.length > MAX_HINTS) return { error: `At most ${MAX_HINTS} hints.` };
   return db.transaction(async (tx) => {
-    // pairOfCoach's check, inside the transaction (a second connection would wait on this one locally).
     const [a] = await tx
       .select({ id: coachAssignments.id })
       .from(coachAssignments)
       .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
-      .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt), eq(coachings.coachId, coach.id), isNull(coachings.endedAt)))
+      .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt), eq(coachings.mode, "paired"), eq(coachings.coachId, coach.id), isNull(coachings.endedAt)))
       .for("update", { of: coachAssignments });
     if (!a) return { error: "Only their current coach can write hints." };
     const before = await tx.select().from(coachHints).where(eq(coachHints.assignmentId, assignmentId)).orderBy(asc(coachHints.position)).for("update");
@@ -1191,65 +1454,74 @@ export async function openHint(trainee: Who, hintId: string): Promise<Result> {
 }
 
 /**
- * The current coach sets a goal: a rating to reach (≤4000), a number of solves
- * from now on, a TLE CP-31 rating range to clear (or solve N from), or a custom
- * one they tick by hand. Rating, solves and TLE goals get a title if blank.
+ * Set a unified goal (#386) on a coaching workspace.
+ * - Coach (paired): creates a `"coach"` goal.
+ * - Self-coach (`mode = "self"`) or paired trainee: creates a `"self"` goal.
  */
 export async function addGoal(
-  coach: Who,
+  actor: Who,
   pairId: string,
-  input: { kind: GoalKind; title: string; target: number | null; tleFrom?: number | null; tleTo?: number | null; dueAt: Date | null; blockId?: string | null },
-): Promise<Result> {
-  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set goals." };
-  if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
-  const { kind } = input;
-  if (kind === "tle") {
-    const from = input.tleFrom ?? null;
-    const to = input.tleTo ?? null;
-    if (from === null || to === null || !isSheetRating(from) || !isSheetRating(to) || from > to) {
-      return { error: "Pick a valid TLE rating range (800–1900)." };
-    }
-    const maxProblems = tleRangeTotal(from, to);
-    const target = input.target ?? maxProblems;
-    if (target < 1 || target > maxProblems) return { error: `Pick between 1 and ${maxProblems} problems for that range.` };
-    const title = input.title || tleGoalTitle(from, to, target);
-    await db.insert(coachGoals).values({ coachingId: pairId, kind, title, target, tleFrom: from, tleTo: to, dueAt: input.dueAt, blockId: input.blockId ?? null });
-    return { ok: "Goal set." };
-  }
-  const { target } = input;
-  if (kind === "custom" ? !input.title : !target) return { error: kind === "custom" ? "Say what the goal is." : "Pick a target." };
-  if (kind === "rating" && target! > 4000) return { error: "Pick a rating up to 4000." };
-  const title = input.title || (kind === "rating" ? `Reach ${target}` : `Solve ${target} problems`);
-  await db.insert(coachGoals).values({ coachingId: pairId, kind, title, target: kind === "custom" ? null : target, dueAt: input.dueAt, blockId: input.blockId ?? null });
-  return { ok: "Goal set." };
+  input: GoalInputRaw & { dueAt: Date | null; blockId?: string | null },
+): Promise<Result & { title?: string }> {
+  const coachPair = await pairOfCoach(actor, pairId);
+  const traineePair = coachPair ? null : await pairOfTrainee(actor, pairId);
+  const pair = coachPair ?? traineePair;
+  if (!pair) return { error: "Only the coach or trainee can set goals here." };
+  const isSelf = pair.mode === "self" || Boolean(traineePair);
+  const blockId = traineePair ? null : (input.blockId ?? null);
+  if (!(await inPair(pairId, blockId))) return { error: "That block isn't in their plan." };
+
+  const resolved = await resolveGoalInputMetadata(input);
+  const validated = validateUnifiedGoalInput(resolved);
+  if (!validated.ok) return { error: validated.error };
+
+  const { kind, title, target, tleFrom, tleTo, config } = validated.data;
+  const source: SoloItemSource = isSelf ? "self" : "coach";
+  await db.insert(coachGoals).values({
+    coachingId: pairId,
+    kind,
+    title,
+    target,
+    tleFrom,
+    tleTo,
+    config,
+    source,
+    createdById: actor.id,
+    dueAt: input.dueAt,
+    blockId,
+  });
+  return { ok: "Goal set.", title };
 }
 
-/** The goal, if `coach` is its pair's current coach. */
-async function goalOfCoach(coach: Who, goalId: string) {
+/** Check whether `actor` may edit/delete `goalId` (coaches/self-coaches can edit any; paired trainees only `source = "self"`). */
+async function editableGoalFor(actor: Who, goalId: string) {
   const [g] = await db.select().from(coachGoals).where(and(eq(coachGoals.id, goalId), isNull(coachGoals.deletedAt)));
-  return g && (await pairOfCoach(coach, g.coachingId)) ? g : null;
+  if (!g) return null;
+  const isCoachOrSelfCoach = Boolean(await pairOfCoach(actor, g.coachingId));
+  const isTrainee = !isCoachOrSelfCoach && Boolean(await pairOfTrainee(actor, g.coachingId));
+  return canMutateSoloItem({ isCoachOrSelfCoach, isTrainee, source: g.source }) ? g : null;
 }
 
-/** The current coach ticks (or unticks) a custom goal; rating, solves and TLE goals tick themselves. */
-export async function tickGoal(coach: Who, goalId: string, done: boolean): Promise<Result> {
-  const g = await goalOfCoach(coach, goalId);
-  if (!g || g.kind !== "custom") return { error: "Only their current coach can tick custom goals." };
+/** Tick (or untick) a custom goal; auto-tracked goals tick themselves. */
+export async function tickGoal(actor: Who, goalId: string, done: boolean): Promise<Result> {
+  const g = await editableGoalFor(actor, goalId);
+  if (!g || g.kind !== "custom") return { error: "Only the goal owner or coach can tick custom goals." };
   await db.update(coachGoals).set({ doneAt: done ? new Date() : null }).where(eq(coachGoals.id, goalId));
   return { ok: done ? "Done!" : "Not done yet." };
 }
 
-export async function deleteGoal(coach: Who, goalId: string): Promise<Result> {
-  if (!(await goalOfCoach(coach, goalId))) return { error: "Only their current coach can delete goals." };
+export async function deleteGoal(actor: Who, goalId: string): Promise<Result> {
+  if (!(await editableGoalFor(actor, goalId))) return { error: "You can only delete goals you own." };
   await db.update(coachGoals).set({ deletedAt: new Date() }).where(eq(coachGoals.id, goalId));
   return { ok: "Moved to Trash." };
 }
 
 /**
- * A pair's goals, oldest first, with what goalProgress needs: the trainee's
- * rating when each was set (their last rating change before it) and their
- * solves since.
+ * A pair's goals, oldest first, including `config`, `source`, and optional legacy ratingThen/solvesSince fields.
+ * Pass `{ withLegacyProgress: false }` when evaluating via `evaluateSoloGoalsBatch` to avoid 2N correlated subqueries.
  */
-export async function goals(pairId: string, traineeId: string | null) {
+export async function goals(pairId: string, traineeId: string | null, opts?: { withLegacyProgress?: boolean }) {
+  const withLegacy = opts?.withLegacyProgress ?? true;
   const who = traineeId ?? sql`null`;
   return db
     .select({
@@ -1259,21 +1531,27 @@ export async function goals(pairId: string, traineeId: string | null) {
       target: coachGoals.target,
       tleFrom: coachGoals.tleFrom,
       tleTo: coachGoals.tleTo,
+      config: coachGoals.config,
+      source: coachGoals.source,
       dueAt: coachGoals.dueAt,
       createdAt: coachGoals.createdAt,
       doneAt: coachGoals.doneAt,
       blockId: coachGoals.blockId,
-      ratingThen: sql<number | null>`(select ${ratingChanges.newRating} from ${ratingChanges} where ${ratingChanges.userId} = ${who} and ${ratingChanges.at} <= ${coachGoals.createdAt} order by ${ratingChanges.at} desc limit 1)`,
-      solvesSince: sql<number>`(select count(*)::int from ${solves} where ${solves.userId} = ${who} and ${solves.solvedAt} >= ${coachGoals.createdAt})`,
+      ratingThen: withLegacy
+        ? sql<number | null>`(select ${ratingChanges.newRating} from ${ratingChanges} where ${ratingChanges.userId} = ${who} and ${ratingChanges.at} <= ${coachGoals.createdAt} order by ${ratingChanges.at} desc limit 1)`
+        : sql<number | null>`null`,
+      solvesSince: withLegacy
+        ? sql<number>`(select count(*)::int from ${solves} where ${solves.userId} = ${who} and ${solves.solvedAt} >= ${coachGoals.createdAt})`
+        : sql<number>`0`,
     })
     .from(coachGoals)
     .where(and(eq(coachGoals.coachingId, pairId), isNull(coachGoals.deletedAt)))
     .orderBy(asc(coachGoals.createdAt));
 }
 
-/** The current coach writes a private note on the pair (the trainee never sees it). */
+/** The current human coach writes a private note on the pair (the trainee never sees it). */
 export async function addNote(coach: Who, pairId: string, body: string): Promise<Result> {
-  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can write notes." };
+  if (!(await strictPairOfCoach(coach, pairId))) return { error: "Only their current coach can write private notes." };
   await db.insert(coachNotes).values({ coachingId: pairId, authorId: coach.id, body });
   return { ok: "Saved." };
 }
@@ -1283,18 +1561,17 @@ export async function deleteNote(coach: Who, noteId: string): Promise<Result> {
     .select({ coachingId: coachNotes.coachingId })
     .from(coachNotes)
     .where(and(eq(coachNotes.id, noteId), isNull(coachNotes.deletedAt)));
-  if (!n || !(await pairOfCoach(coach, n.coachingId))) return { error: "Only their current coach can delete notes." };
+  if (!n || !(await strictPairOfCoach(coach, n.coachingId))) return { error: "Only their current coach can delete private notes." };
   await db.update(coachNotes).set({ deletedAt: new Date() }).where(eq(coachNotes.id, noteId));
   return { ok: "Moved to Trash." };
 }
 
 /**
- * A pair's notes, newest first, for someone coachingAccess let in: null for
- * the trainee (never loaded for them) and for a pair outside `access.pairs`
- * (a past coach only reads the pairs they coached).
+ * A pair's private notes, newest first, for someone coachingAccess let in: null for
+ * the trainee (`self` or `self_coach` — never loaded for them) and for a pair outside `access.pairs`.
  */
 export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coachingAccess>>>, pairId: string) {
-  if (access.role === "self" || !access.pairs.some((p) => p.id === pairId)) return null;
+  if (access.role === "self" || access.role === "self_coach" || !access.pairs.some((p) => p.id === pairId)) return null;
   return db
     .select()
     .from(coachNotes)
@@ -1332,7 +1609,7 @@ export async function rules(pairId: string) {
 }
 
 /**
- * The current coach switches a rule on or off and sets its numbers or per-division
+ * The current coach (or self-coach) switches a rule on or off and sets its numbers or per-division
  * letter targets. Switching on, or changing any setting (including mode), starts
  * counting contests from now, so a contest is only ever judged by the settings it
  * was taken under (never a late FAIL).
@@ -1416,11 +1693,8 @@ export async function ruleResults(pairId: string, traineeId: string, now: Date) 
 // ---------------------------------------------------------------------------
 
 /**
- * One row per active pair with a trainee, for the panel's TRAINEES tab: one
- * query per kind of data for every pair at once, plus the rule results of the
- * pairs that have a rule on (counted as FAILs whose window closed in the last
- * 30 days, as the RULES tab shows them, and only once the trainee was synced
- * after the deadline, as ruleDms waits: a solve in time may not be stored yet).
+ * One row per active paired coaching with a trainee, for the panel's TRAINEES tab.
+ * Self-added items (`source = "self"`) never count toward coach overdue red flags.
  */
 export async function traineeTable(now: Date, preloadedTree?: Awaited<ReturnType<typeof coachingTree>>) {
   const pairs = (preloadedTree ?? (await coachingTree())).flatMap((p) => (p.traineeId ? [{ ...p, traineeId: p.traineeId }] : []));
@@ -1434,7 +1708,7 @@ export async function traineeTable(now: Date, preloadedTree?: Awaited<ReturnType
       .where(inArray(solves.userId, traineeIds))
       .groupBy(solves.userId),
     db
-      .select({ pairId: coachAssignments.coachingId, blockId: coachAssignments.blockId, dueAt: coachAssignments.dueAt, solvedAt: doneWhen })
+      .select({ pairId: coachAssignments.coachingId, blockId: coachAssignments.blockId, dueAt: coachAssignments.dueAt, source: coachAssignments.source, solvedAt: doneWhen })
       .from(coachAssignments)
       .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
       .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), eq(solves.userId, coachings.traineeId)))
@@ -1479,7 +1753,8 @@ export async function traineeTable(now: Date, preloadedTree?: Awaited<ReturnType
       coach: p.coachHandle,
       daysSince: s?.last ? Math.floor((now.getTime() - s.last.getTime()) / 86400_000) : null,
       solves14: s?.recent ?? 0,
-      overdue: mine.filter((a) => assignmentState(a, now) === "overdue").length,
+      // Only coach-assigned items trigger overdue red flags.
+      overdue: mine.filter((a) => a.source === "coach" && assignmentState(a, now) === "overdue").length,
       fails: fails.get(p.id) ?? 0,
       block: active ? { done: inBlock.filter((a) => a.solvedAt).length, total: inBlock.length } : null,
     };
@@ -1498,7 +1773,7 @@ export type PairSummary = {
 /**
  * Lightweight batched plan snapshot for a set of active pairs: open/overdue/done
  * assignment counts, active training block progress, and next upcoming deadline.
- * Used by both the coach roster dashboard and the trainee overview card.
+ * Self-added items never inflate coach overdue flags on paired coachings.
  */
 export async function pairSummaries(pairIds: string[], now: Date): Promise<Map<string, PairSummary>> {
   const out = new Map<string, PairSummary>();
@@ -1508,6 +1783,8 @@ export async function pairSummaries(pairIds: string[], now: Date): Promise<Map<s
     db
       .select({
         pairId: coachAssignments.coachingId,
+        mode: coachings.mode,
+        source: coachAssignments.source,
         problemKey: coachAssignments.problemKey,
         name: coachAssignments.name,
         blockId: coachAssignments.blockId,
@@ -1543,8 +1820,11 @@ export async function pairSummaries(pairIds: string[], now: Date): Promise<Map<s
     for (const a of mine) {
       const st = assignmentState(a, now);
       if (st === "done") done++;
-      else if (st === "overdue") overdue++;
-      else open++;
+      else if (st === "overdue") {
+        // On paired coachings, self-added items count as open rather than triggering coach overdue triage flags.
+        if (a.mode === "paired" && a.source === "self") open++;
+        else overdue++;
+      } else open++;
       if (!a.solvedAt && a.dueAt && a.dueAt > now) {
         if (!nextDue || a.dueAt.getTime() < nextDue.dueAt.getTime()) {
           nextDue = { problemKey: a.problemKey, name: a.name, dueAt: a.dueAt };

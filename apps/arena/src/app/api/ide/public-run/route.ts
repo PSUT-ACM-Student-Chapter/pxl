@@ -5,10 +5,11 @@ import { db, icpcContests, icpcTeamMembers, icpcTeams, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
 import { isIcpcContestPriorityActive, verifyTeamSessionToken } from "@/lib/icpc";
 import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
-import { LIMITS } from "@/lib/ide";
+import { LIMITS, type RunResult } from "@/lib/ide";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 import { getIdeContestFairnessGuard } from "@/lib/ide-contest-fairness";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
+import { evaluateIdePolicyForLabTeam, evaluateIdePolicyForUser, idePolicyMessage } from "@/lib/ide-policy";
 import { runBody, timedRun } from "@/lib/ide-runner";
 import { dayKey } from "@/lib/scoring";
 
@@ -112,7 +113,7 @@ export async function POST(request: Request) {
     "Access-Control-Allow-Origin" in baseCors
       ? { ...baseCors, "Access-Control-Expose-Headers": "Retry-After" }
       : baseCors;
-  const reply = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+  const reply = (data: RunResult, status = 200, extraHeaders?: Record<string, string>) =>
     Response.json(data, {
       status,
       headers: extraHeaders ? { ...headers, ...extraHeaders } : headers,
@@ -135,6 +136,7 @@ export async function POST(request: Request) {
   let authenticatedContestant = false;
   let activeContestId: string | null = null;
   let activeTeamId: string | null = null;
+  let ideUser: Awaited<ReturnType<typeof verifyIdeToken>> = null;
 
   if (teamSession) {
     if (await isActiveRunningTeam(teamSession.contestId, teamSession.teamId).catch(() => false)) {
@@ -144,7 +146,7 @@ export async function POST(request: Request) {
       activeTeamId = teamSession.teamId;
     }
   } else if (bearer) {
-    const ideUser = await verifyIdeToken(bearer).catch(() => null);
+    ideUser = await verifyIdeToken(bearer).catch(() => null);
     const activeTeam = ideUser?.id
       ? await resolveActiveRunningUserTeam(ideUser.id).catch(() => null)
       : null;
@@ -156,9 +158,28 @@ export async function POST(request: Request) {
     }
   }
 
+  // Enforce central IDE policy gate (`ide.public_run`) before parsing request body.
+  // Authenticated standalone lab-PC teams evaluate as `signedIn: true` (matching /api/ide/contest/active)
+  // while still honoring global `disabled`, closed schedule windows, and per-user overrides.
+  const idePolicy =
+    teamSession && authenticatedContestant
+      ? await evaluateIdePolicyForLabTeam()
+      : await evaluateIdePolicyForUser(ideUser);
+  const runGate = idePolicy.feature("ide.public_run");
+  if (!runGate.visible) {
+    return reply(
+      {
+        ok: false,
+        error: idePolicyMessage(runGate, "IDE code execution is temporarily paused."),
+      },
+      503,
+    );
+  }
+  const hasUnlimitedRuns = idePolicy.can("ide.unlimited_runs");
+
   // Enforce Slim LAN Profile & Contest Protection Mode BEFORE parsing the request body so
   // unauthenticated or invalid-bearer traffic is shed with near-zero CPU/RAM overhead.
-  if (!authenticatedContestant) {
+  if (!authenticatedContestant && !hasUnlimitedRuns) {
     const [{ getContestProtectionMode }, { isLanContestProfile }] = await Promise.all([
       import("@/lib/contest-lockdown"),
       import("@/lib/lan-profile"),
@@ -226,7 +247,7 @@ export async function POST(request: Request) {
     : priorityActive
       ? CONTEST_PRIORITY_GLOBAL_CAP
       : GLOBAL_PUBLIC_RUNS_PER_HOUR;
-  if (mine >= netCap) {
+  if (!hasUnlimitedRuns && mine >= netCap) {
     const retryAfterSec = 60;
     return reply(
       {

@@ -3,7 +3,7 @@ import { cache } from "react";
 import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { adminRoles, admins, db, featureActorOverrides, featurePolicies, roles, trainers, type Admin, type Trainer } from "@/db";
-import { currentAdmin, currentTrainer, requireAdmin } from "./auth";
+import { currentAdmin, currentTrainer, isTestAccount, requireAdmin } from "./auth";
 import { bustTag, cached } from "./cache";
 import {
   DEFAULT_REVIEWS_ROLES,
@@ -16,6 +16,7 @@ import {
   type ReviewsCapability,
   type ReviewsFeatureKey,
 } from "./policy-catalog";
+import { getSyncedPolicySnapshot } from "./policy-sync";
 import {
   evaluatePolicy,
   isFeatureMode,
@@ -26,15 +27,16 @@ import {
   type FeaturePolicyRecord,
   type OverrideEffect,
   type PolicyEvaluator,
+  type PolicyPrincipalRecord,
   type PolicySnapshot,
   type RoleRecord,
-} from "./policy-engine";
+} from "@pxl/policy";
 
 export type ReviewsPolicy = PolicyEvaluator<ReviewsCapability, ReviewsFeatureKey>;
 
 const POLICY_TAG = "policy";
 
-const loadGlobalPolicySnapshot = cached(
+const loadLocalPolicySnapshot = cached(
   async (): Promise<PolicySnapshot> => {
     const [roleRows, featureRows] = await Promise.all([
       db.select().from(roles).where(isNull(roles.deletedAt)).orderBy(desc(roles.priority), asc(roles.name)),
@@ -74,7 +76,21 @@ const loadGlobalPolicySnapshot = cached(
 );
 
 export async function getPolicySnapshot(): Promise<PolicySnapshot> {
-  return loadGlobalPolicySnapshot();
+  const synced = await getSyncedPolicySnapshot();
+  if (synced) return synced;
+  return loadLocalPolicySnapshot();
+}
+
+export async function findSyncedReviewsPrincipal(email: string): Promise<PolicyPrincipalRecord | null> {
+  const synced = await getSyncedPolicySnapshot();
+  if (!synced?.principals) return null;
+  const target = email.trim().toLowerCase();
+  return synced.principals.find((p) => p.email === target) ?? null;
+}
+
+export async function isCentralPolicyActive(): Promise<boolean> {
+  const synced = await getSyncedPolicySnapshot();
+  return Boolean(synced?.principals);
 }
 
 export function invalidatePolicyCache() {
@@ -83,23 +99,47 @@ export function invalidatePolicyCache() {
 
 /**
  * Strictly anonymous public policy evaluator (for /r/[code] and review intake).
- * Never reads cookies, student identity, IPs, or per-actor overrides.
+ * Never reads cookies, student identity, IPs, principals, or per-actor overrides.
  */
 export const publicPolicy = cache(async function publicPolicy(): Promise<ReviewsPolicy> {
   const snapshot = await getPolicySnapshot();
   return evaluatePolicy<ReviewsCapability, ReviewsFeatureKey>(
-    snapshot,
+    { roles: [], features: snapshot.features },
     REVIEWS_FEATURES,
     { signedIn: false, roles: [] },
     Date.now(),
   );
 });
 
-export async function policyForAdmin(admin: Pick<Admin, "id"> | null, nowMs = Date.now()): Promise<ReviewsPolicy> {
+export async function policyForAdmin(
+  admin: Pick<Admin, "id" | "email" | "testExpiresAt"> | null,
+  nowMs = Date.now(),
+): Promise<ReviewsPolicy> {
   const snapshot = await getPolicySnapshot();
   if (!admin) {
     return evaluatePolicy<ReviewsCapability, ReviewsFeatureKey>(snapshot, REVIEWS_FEATURES, { signedIn: false, roles: [] }, nowMs);
   }
+
+  // Real admins use Arena's centrally synced principals whenever central sync is active
+  // (fail-closed: revoking a role in Arena revokes Reviews access immediately).
+  // Ephemeral sandbox test accounts continue using local Reviews roles.
+  if (snapshot.principals && !isTestAccount(admin)) {
+    const email = admin.email.trim().toLowerCase();
+    const principal = snapshot.principals.find((p) => p.email === email);
+    return evaluatePolicy<ReviewsCapability, ReviewsFeatureKey>(
+      snapshot,
+      REVIEWS_FEATURES,
+      {
+        signedIn: true,
+        id: admin.id,
+        roles: principal?.roles ?? [],
+        isBootstrapSuper: Boolean(principal?.isSuper),
+        featureOverrides: principal?.featureOverrides,
+      },
+      nowMs,
+    );
+  }
+
   const [assigned, overrides] = await Promise.all([
     db.select({ slug: adminRoles.roleSlug }).from(adminRoles).where(eq(adminRoles.adminId, admin.id)),
     db
@@ -124,10 +164,28 @@ export async function policyForAdmin(admin: Pick<Admin, "id"> | null, nowMs = Da
   );
 }
 
-export async function policyForTrainer(trainer: Pick<Trainer, "id"> | null, nowMs = Date.now()): Promise<ReviewsPolicy> {
+export async function policyForTrainer(
+  trainer: Pick<Trainer, "id" | "email" | "testExpiresAt"> | null,
+  nowMs = Date.now(),
+): Promise<ReviewsPolicy> {
   const snapshot = await getPolicySnapshot();
   if (!trainer) {
     return evaluatePolicy<ReviewsCapability, ReviewsFeatureKey>(snapshot, REVIEWS_FEATURES, { signedIn: false, roles: [] }, nowMs);
+  }
+  if (snapshot.principals && !isTestAccount(trainer)) {
+    const email = trainer.email?.trim().toLowerCase();
+    const principal = email ? snapshot.principals.find((p) => p.email === email) : undefined;
+    return evaluatePolicy<ReviewsCapability, ReviewsFeatureKey>(
+      snapshot,
+      REVIEWS_FEATURES,
+      {
+        signedIn: true,
+        id: trainer.id,
+        roles: [],
+        featureOverrides: principal?.featureOverrides,
+      },
+      nowMs,
+    );
   }
   const overrides = await db
     .select({ key: featureActorOverrides.featureKey, effect: featureActorOverrides.effect })

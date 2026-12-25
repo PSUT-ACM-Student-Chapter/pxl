@@ -12,6 +12,8 @@ on:
     paths:
       - "apps/arena/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-policy/**"
+      - "packages/pxl-ide-protocol/**"
       - "packages/pxl-rating/**"
       - ".dockerignore"
       - ".github/workflows/arena.yml"
@@ -21,6 +23,8 @@ on:
     paths:
       - "apps/arena/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-policy/**"
+      - "packages/pxl-ide-protocol/**"
       - "packages/pxl-rating/**"
       - ".dockerignore"
       - ".github/workflows/arena.yml"

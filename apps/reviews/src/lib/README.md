@@ -10,6 +10,7 @@ imported by client components. `trend.ts`, `criteria.ts`, `csv.ts`, `dates.ts`, 
 | --- | --- |
 | `auth.ts` | Admin and trainer sessions (signed cookies checked against `session_version`): `currentAdmin`, `requireAdmin`, `currentTrainer`, `requireTrainer`, start/end session, first-admin setup password |
 | `access.ts` | Who may manage a trainer or lecture: `requireTrainerScope`, `requireLectureScope` (admins: anything; trainers: only their own, others get a 404) |
+| `policy.ts`, `policy-sync.ts`, `policy-sync-core.ts` | Shared `@pxl/policy` evaluation and resilient 3-tier `PolicySyncController` (in-memory → Postgres `policy_sync_cache` → local DB fallback) synced from Arena via push hints + ETag pull |
 | `password.ts` | scrypt hashing, `NewPassword` rules, `verifyLogin` (same timing for known and unknown emails) |
 | `crypto.ts` | `hmac` (keyed with `APP_SECRET`), constant-time `safeEqual`, random lecture codes and ids |
 | `cookie-options.ts` | The settings every cookie uses (httpOnly, secure in production, SameSite=Lax) |
@@ -53,8 +54,9 @@ imported by client components. `trend.ts`, `criteria.ts`, `csv.ts`, `dates.ts`, 
 
 ## Tests
 
-`npm test` runs every `*.test.ts` here with Node's test runner:
+`npm test` runs every `*.test.ts` here plus `packages/pxl-policy/src/*.test.ts` with Node's test runner:
 
+- `policy-sync.test.ts` — 3-tier policy sync cache, ETag 304, anti-rollback versioning, push invalidation, and offline fallback.
 - `moderation.test.ts` — generates thousands of disguised spellings of offensive words and checks a corpus
   of normal feedback full of "trap" words, plus two blind red-team sets in [`__fixtures__/`](__fixtures__/README.md).
 - `trend.test.ts` — the progress verdict rules.

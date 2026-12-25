@@ -98,11 +98,12 @@ Meanwhile, `apps/arena` already owned ~80% of the contest platform (contests, pr
      - `t_norm >= 1.35 * TL` → accept `TLE` immediately.
      - `0.70 * TL < t_norm < 1.35 * TL` → automatically escalated to `P0` on the **`reference` pool** (standardized canonical hardware) before publishing the official verdict.
 
-### 3.4 Anti-Zombie Worker Leases ("Worker Stuck While Still Pinging")
-- **Claim:** Postgres `SELECT ... FOR UPDATE SKIP LOCKED` updates `status = 'running'`, increments fencing token `attempt_epoch`, and releases the DB lock in <5 ms.
-- **Progress-Coupled Heartbeats + Non-Extendable Stage Caps:** Heartbeats report `(job_id, attempt_epoch, stage, progress_index)`. A Hashed Timing Wheel enforces strict per-stage ceilings (compile cap, per-testcase cap, total job cap) that **cannot be extended by empty pings**.
-- **Fencing (`attempt_epoch`):** Late result uploads from a previously stuck worker return `409 Conflict` and are discarded.
-- **Auto-Quarantine & Poison-Pill Guard:** 2 consecutive internal errors/revocations quarantine a misbehaving worker; 3 distinct healthy workers failing internally on the same submission flag it `JUDGE_ERROR` for human judges so one bad submission never loops forever.
+### 3.4 Anti-Zombie Worker Leases & Lock-Free Job Claiming
+- **Lock-free 1-row optimistic claim (`#588`):** Workers read a lock-free candidate snapshot (spread via FNV-1a worker hashing to avoid contention) and atomically claim 1 job via a fenced conditional `UPDATE` checking `(id, status = 'queued', attempt_epoch, required_pool, contest_scope)` — releasing Postgres immediately with zero multi-row `FOR UPDATE` lock pileups.
+- **Targeted wakeups & adaptive micro-batching (`#587`, `#589`):** Enqueuing a job wakes only **1–2 matching idle workers** filtered by `(pool, contestId)` instead of a thundering-herd broadcast. Under deep queues, multi-slot workers claim adaptive micro-batches of up to `4` jobs in 1 HTTP round-trip (staying at `1` when queues are light for smooth fairness).
+- **Progress-Coupled Heartbeats + Non-Extendable Stage Caps:** Heartbeats are coalesced in RAM (`icpc-worker-heartbeat-buffer.ts`) and report `(job_id, attempt_epoch, stage, progress_index)`. A Hashed Timing Wheel enforces strict per-stage ceilings (compile cap, per-testcase cap, total job cap) that **cannot be extended by empty pings**.
+- **Fencing (`attempt_epoch`) & Local Disk Spooling (`#590`):** Late result uploads from a previously stuck worker return `409 Conflict` and are discarded. If Arena briefly restarts while a worker finishes judging, completed verdicts are spooled atomically to `<cas-dir>/pending-results/` (`0600`) and retried with jittered backoff until confirmed (`200`) or fenced (`409`).
+- **Auto-Quarantine & Poison-Pill Guard:** 2 consecutive internal errors/revocations quarantine a misbehaving worker (and immediately revoke its LAN P2P CAS tokens); 3 distinct healthy workers failing internally on the same submission flag it `JUDGE_ERROR` for human judges so one bad submission never loops forever.
 
 ### 3.5 Contest-Day Superpowers
 - **Live Manual ↔ Auto Switching:** `icpc_submissions` tracks `autoVerdict`, `manualVerdict`, `verdictSource` (`auto` | `manual_locked`), and `effectiveVerdict`. Flipping a contest or single problem between `auto`, `auto_manual`, and `manual` resolves pending verdicts in-place in <100 ms with zero restarts and without clobbering `manual_locked` judge overrides.
@@ -188,9 +189,12 @@ PXL_WORKER_TOKEN="pxl_wrk_<token>" ./bin/pxl-worker join \
 | `--name` | `PXL_WORKER_NAME` | hostname | Display name in Admin Studio |
 | `--pool` | `PXL_WORKER_POOL` | `official` | `reference`, `official`, or `ide` |
 | `--slots` | `PXL_WORKER_SLOTS` | `max(1, numCPU/2)` | Concurrent judging slots (1–32) |
-| `--cas-dir` | `PXL_CAS_DIR` | `/var/lib/pxl-cas` | Local immutable CAS + compile cache dir |
+| `--cas-dir` | `PXL_CAS_DIR` | `/var/lib/pxl-cas` | Local immutable CAS + compile cache dir (safe to share across multiple workers on the same host) |
 | `--cas-max-gb` | `PXL_CAS_MAX_GB` | `4` | Local LRU disk cap (GiB) |
 | `--isolation` | `PXL_ISOLATION` | `auto` | `auto`, `isolate` (production Linux/WSL2), or `process` (local dev only) |
+| `--peer-site` | `PXL_PEER_SITE` | *(disabled)* | Optional LAN site tag (e.g. `psut-lab-a`). Omit on Cloud VPS / remote workers so they never dial unreachable campus LAN IPs; defaults to `"default"` if `--peer-listen` is set |
+| `--peer-listen` | `PXL_PEER_LISTEN` | *(disabled)* | Optional LAN listen address (`0.0.0.0:8092`) for leaderless P2P CAS blob sharing (must be paired with `--peer-advertise`) |
+| `--peer-advertise` | `PXL_PEER_ADVERTISE` | *(disabled)* | Private LAN URL advertised to same-scope, same-site peers (`http://<lan-ip>:8092`; RFC1918/ULA IPs only) |
 
 ### 5.3 Run PXL IDE (`apps/ide`) Against Local Arena + Worker
 ```bash
@@ -303,22 +307,185 @@ Point campus workers at `--arenas "http://10.0.0.10:8090,https://judge.psutacm.c
 - **Zero-trust scope enforcement:** Every `/api/cas/*` request verifies its `Authorization: Bearer ...` token against upstream `/api/judge-workers/prewarm` (15s TTL), ensuring revoked or cross-contest workers never read cached secret blobs.
 - **Automatic cloud failover:** If the LAN proxy machine restarts, `MultiArenaClient` transparently fails over to `https://judge.psutacm.com` in `< 1s`.
 
+#### Sharing CAS Across a Remote Site or Second VPS Over HTTPS (`cas-proxy` + TLS)
+Because LAN P2P (`--peer-listen`) intentionally blocks public IPs so secret testcases are never sent in plaintext over the public internet, use **`pxl-worker cas-proxy` behind TLS** whenever you want a second cloud VPS or a remote campus to cache testcases for its local or nearby workers:
+
+1. **Run `cas-proxy` bound to localhost on the second VPS / remote site:**
+   ```bash
+   pxl-worker cas-proxy \
+     --upstream "https://judge.psutacm.com" \
+     --listen "127.0.0.1:8090" \
+     --cas-dir "/var/lib/pxl-cas-proxy" \
+     --cas-max-gb 16
+   ```
+2. **Terminate HTTPS in front of `127.0.0.1:8090`** with Caddy (automatic Let's Encrypt TLS) or Nginx:
+   ```caddyfile
+   # Caddyfile (automatic HTTPS)
+   cas-vps2.example.com {
+     reverse_proxy 127.0.0.1:8090
+   }
+   ```
+   ```nginx
+   # Nginx equivalent (inside your 443 ssl server block)
+   location / {
+     proxy_pass http://127.0.0.1:8090;
+     proxy_http_version 1.1;
+     proxy_set_header Host $host;
+     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+     proxy_set_header X-Forwarded-Proto $scheme;
+     client_max_body_size 64m;
+     proxy_buffering off;
+   }
+   ```
+3. **Point workers at the HTTPS proxy first, with automatic failover to your primary VPS:**
+   ```bash
+   PXL_WORKER_TOKEN="pxl_wrk_<token>" pxl-worker join \
+     --arenas "https://cas-vps2.example.com,https://judge.psutacm.com" \
+     --pool "official" \
+     --slots 4
+   ```
+- **Why this is safe over the public internet:** All testcase traffic is encrypted over HTTPS; `cas-proxy` still verifies every worker's `Authorization: Bearer` token and contest scope against the primary VPS before serving any cached blob (so unauthenticated or other-contest requests are rejected); and if the second VPS goes down, every worker fails over to `https://judge.psutacm.com` in `< 1s`.
+
 ### 6.2 Zero-Copy 64 KiB Streaming Output Checker
 Built-in standard ICPC checkers (`wcmp`, `ncmp`, `yesno`, `rcmp4/6/9`, `lcmp`) stream both the CAS `.ans` file and host-staged contestant stdout through 64 KiB `bufio.Reader` buffers (`checker.CheckStandardReader`), validating 50 MiB outputs in a few milliseconds with `< 2 MiB` heap allocations (zero full-file `os.ReadFile` or `strings.Fields` spikes).
 
-### 6.3 Zero-Friction Lab Onboarding (`pxl-worker doctor` & Static Releases)
-Before adding a random lab PC (zero Docker, zero Node.js required), download the static `pxl-worker-linux-amd64` (or `arm64`) binary from GitHub Actions (`Worker CI`) and run:
+### 6.3 Zero-Friction Lab Onboarding (`pxl-worker doctor`, Public Releases, USB Kits & Live Linux USB)
+Before adding a random lab PC (zero Docker, zero WSL2, zero Node.js required), download `pxl-worker-usb-kit.zip` (or individual `pxl-worker-linux-amd64` / `arm64` / `windows-amd64.exe` static binaries) from **GitHub Releases** (`worker-v*` tags) or build locally via `./infra/worker/build-usb-kit.sh`:
 ```bash
-./pxl-worker doctor
+# Check host readiness (cgroups v2, ioi/isolate, g++/python3/javac/java, PCH/CDS, CAS dir)
+bash ./run-usb.sh doctor     # Linux (handles noexec USB mounts automatically)
+run-usb.bat doctor           # Windows CMD (works even if PowerShell scripts are blocked)
 ```
-This immediately checks `cgroups v2`, `ioi/isolate` setuid status, `g++`/`python3`/`javac`/`java`, C++ PCH & Java CDS fast-lane presence, and local CAS directory writability.
+- **Heavily locked-down lab PCs (AppLocker, no admin, no compilers):** Boot a Ventoy persistent **Ubuntu Live Linux USB** built with [`infra/live-usb/build-live-usb.sh`](live-usb/build-live-usb.sh) + [`infra/live-usb/provision-live-node.sh`](live-usb/provision-live-node.sh) — gives full `ioi/isolate` + cgroups v2 + PCH/CDS in ~60s without touching the lab hard drive (see [`infra/live-usb/README.md`](live-usb/README.md)).
+- **Zero-Docker offline LAN Arena:** Package standalone Next.js + embedded PGlite onto a flash drive with [`infra/lan/build-portable-lan.sh`](lan/build-portable-lan.sh), or export an offline Docker `.tar` bundle with `./infra/lan/start-lan.sh --save-bundle`.
 
-### 6.4 Optional Regional SSE Fan-Out Hub (2,000+ Simultaneous Spectators)
+### 6.4 Leaderless LAN P2P CAS Blob Sharing (`--peer-site` / `--peer-listen` / `--peer-advertise`) & Testcase Freshness
+When multiple lab PCs sit on the same campus LAN, you don't even need a dedicated `cas-proxy` box (and if you do run `cas-proxy`, P2P adds zero-single-point-of-failure redundancy):
+```bash
+PXL_WORKER_TOKEN="pxl_wrk_<token>" pxl-worker join \
+  --arenas "https://judge.psutacm.com" \
+  --pool "official" \
+  --slots 4 \
+  --peer-site "psut-lab-a" \
+  --peer-listen "0.0.0.0:8092" \
+  --peer-advertise "http://192.168.1.24:8092"
+```
+- **Clean mixing of Cloud VPS + multi-campus LAN workers (`--peer-site` / `PXL_PEER_SITE`):**
+  - **Cloud VPS / remote home workers** simply omit `--peer-site` and `--peer-listen`: Arena returns `peers: []`, the worker leaves P2P disabled, and it spends **0 ms** dialing unreachable campus `192.168.x.x` IPs.
+  - **Multiple labs or campuses** each use their own site tag (e.g. `--peer-site psut-lab-a` vs `--peer-site psut-lab-b`); peers and rotating HMAC tokens are isolated per contest scope **and** `peerSite`. (Omitting `--peer-site` while passing `--peer-listen`/`--peer-advertise` defaults to `"default"`.)
+  - **Read-only LAN laptops** (firewall blocks inbound ports) can pass `--peer-site psut-lab-a` without `--peer-listen` to pull from Lab A peers without serving.
+  - **Sharing CAS with remote workers or a second VPS:** LAN P2P deliberately restricts peers to private RFC1918/IPv6-ULA IPs (never plaintext secret testcases over the public internet or SSRF to public hosts). For a remote site or second cloud VPS, deploy `pxl-worker cas-proxy` behind TLS (Caddy/Nginx HTTPS) and configure `--arenas "https://cas-vps2.example.com,https://judge.psutacm.com"`.
+- **Zero static secrets & strict isolation:** Arena's in-process peer registry ([`icpc-worker-peers.ts`](../apps/arena/src/lib/icpc-worker-peers.ts)) enforces strict contest-scope **and** `peerSite` equality (contest-scoped workers only see peers in the same contest and LAN site; untrusted `ide` workers never receive P2P tokens or peers), restricts advertised URLs to private RFC1918/IPv6-ULA IPs, and mints rotating 1-hour domain-separated HMAC bearer tokens (`peerAuthTokens`). Quarantined or revoked workers lose P2P access immediately.
+- **Why P2P testcases are ALWAYS 100% fresh (never stale):**
+  1. Testcases are **never** requested by mutable filenames like `01.in`. Every blob is addressed by the **cryptographic SHA-256 hash of its exact bytes** (`objects/sha256/<aa>/<bb>/<hash>`).
+  2. When staff edits, adds, or deletes a testcase mid-contest, Arena creates brand-new leaf SHA-256s, a new `TestcaseGroupNode` (`treeHash`), and a new `ProblemRevisionManifest` (`manifestSha256`), and updates `icpc_problems.active_revision_id`.
+  3. Every new submission job embeds that exact latest `manifestJson`, and `/api/judge-workers/prewarm` returns the latest `activeRevisionId` hash list.
+  4. When Worker A asks LAN Peer B for the new SHA-256 hashes, Peer B either **already has the exact new bytes** or **doesn't have that hash** (returning `204 No Content` / omitting it). Peer B can **never** serve an older version because old bytes have a different SHA-256.
+  5. For any hash not yet on a LAN peer, Worker A immediately falls back to `cas-proxy` or Arena, pulls **only the changed delta blob(s)**, and cryptographically verifies SHA-256 on every byte (`store.UnpackBatch`) before writing to disk. The moment **one** LAN worker downloads the new blob, every other peer pulls that fresh blob over 1 Gbps LAN.
+  6. Old unreferenced testcase blobs stay harmlessly unused until each worker's 10-minute LRU pruner (`--cas-max-gb`) reclaims disk space automatically.
+- **Built-in worker protection:** Each worker's P2P server caps concurrent peer transfers at `4` (returning `503` when busy so callers immediately try another peer or fall back to Arena), streams via pooled `gzip.Writer` (no RAM spikes), and trips a `30s` circuit breaker on slow or unreachable peers.
+- **Campus Wi-Fi client isolation & host firewalls (what happens if P2P is blocked?):** Many university Wi-Fi networks (such as `eduroam` or guest Wi-Fi) enable **AP/client isolation** that blocks laptop-to-laptop packets, host firewalls (Windows Defender / `ufw`) may block TCP `8092`, or VLAN ACLs may isolate subnets. **Nothing breaks and zero submissions fail:** a blocked peer hits the `500ms` dial timeout (or immediate TCP reset), trips the `30s` circuit breaker so it isn't retried on every submission, and after trying at most `3` peers the worker seamlessly falls back to `cas-proxy` or your primary VPS over HTTPS and caches the blobs permanently on its local SSD.
+  - **2-second pre-contest check:** From another laptop on the same network, run `curl http://<peer-lan-ip>:8092/healthz` (PowerShell: `irm http://<peer-lan-ip>:8092/healthz`). If it returns `{"ok":true,"mode":"peercas",...}`, P2P works!
+  - **Workarounds if Wi-Fi is isolated:** Prefer **wired lab Ethernet** (almost never client-isolated), plug judging laptops into a cheap local switch/router, run `pxl-worker cas-proxy` on one reachable wired PC, or simply omit `--peer-site` so laptops fetch straight from your VPS with zero `500ms` dial delays.
+
+### 6.5 Go Public Spectator SSE Fan-Out Relay (`pxl-worker sse-relay`)
 For normal chapter & university contests (`<= 500` concurrent browsers), Arena's built-in incremental scoreboard delta engine (`scoreboard_delta` SSE, ~200 bytes per verdict) comfortably runs inside a single Node.js process on a 4 GB VPS.
 
-If hosting a **regional championship (2,000–10,000+ public spectators)**, put a thin Go SSE fan-out relay in front of `/api/icpc/[slug]/stream`:
-1. The Go relay opens **one** upstream SSE connection per active contest to `https://judge.psutacm.com/api/icpc/<slug>/stream` (plus caches the latest `GET /api/icpc/<slug>/scoreboard` JSON in memory).
-2. Each spectator browser connects to the Go relay (`~8 KB` per goroutine — 10,000 connections use `< 100 MB` RAM!).
-3. Every `scoreboard_delta` event pushed by Arena is fanned out lock-free across all 10,000 sockets in `< 1 ms`, keeping Node.js connection count pinned to `1` regardless of public spectator traffic.
+For **regional championships (2,000–10,000+ public spectators)**, launch `pxl-worker sse-relay` in front of public scoreboard traffic:
+```bash
+PXL_PROJECTOR_KEY="<contest-projector-key>" pxl-worker sse-relay \
+  --upstream "https://arena.psutacm.com" \
+  --slug "psut-regional-2026" \
+  --listen "0.0.0.0:8096" \
+  --max-clients 10000
+```
+- **1 upstream connection → 10,000+ spectators:** Arena isolates relay streams in a dedicated quota (`MAX_RELAY_LISTENERS_PER_CONTEST = 16`) so contestant logins never evict the relay. The Go relay fans out pre-encoded frames non-blockingly across 64 subscriber shards (`< 100 MB` RAM for 10k sockets) and serves `GET /api/icpc/<slug>/scoreboard` from a singleflight RAM cache (`ETag`/`304`, debounced background warmer).
+- **Double-enforced privacy boundary:** Both Arena (`x-projector-key` header-only mode) and `sse-relay` allowlist only public events (`scoreboard_delta`, `contest_update`, broadcast `clarification`) and strip any team/user-scoped events (`submission_progress`, `submission_verdict`). Rotating/revoking the projector key immediately purges the cached scoreboard.
+
+### 6.6 Cloud ↔ LAN Background Sync Daemon (`pxl-worker cluster-sync`)
+Run alongside a Slim LAN Arena (`infra/lan/docker-compose.lan.yml --profile sync`, ~15 MB Alpine container) for continuous, low-footprint bidirectional synchronization:
+```bash
+PXL_NODE_TOKEN="pxl_node_<token>" pxl-worker cluster-sync \
+  --primary "https://judge.psutacm.com" \
+  --local "http://127.0.0.1:3000" \
+  --contest-id "<contest-uuid>" \
+  --health-listen "127.0.0.1:8095"
+```
+- Adaptive cadence (`500ms` active → `3s` idle), event-first sync before CAS delta sync, zero-recompression gzip pass-through with automatic HTTP `413` batch bisection, and post-partition Bucketed Event Merkle anti-entropy.
+
+---
+
+## 7. Scaling Up: How to Add More Workers Safely (and Why It Won't Crash Anything)
+
+### 7.1 Adding More Workers Step-by-Step
+1. **Mint one unique token per worker instance** in Arena **Admin Studio → Judge Workers & Queue** (do **not** reuse the same token across two running workers — each token maps 1:1 to a `judge_workers.id` row).
+2. **Choose the right pool:**
+   - `reference`: 1–2 standardized fast machines (used as canonical hardware for gray-zone `[0.70*TL, 1.35*TL]` tie-breaking).
+   - `official`: any number of extra lab PCs, laptops, or cloud VMs (Linux bare-metal, Windows WSL2, or Docker `--privileged`).
+   - `ide`: optional dedicated pool for `ide.psutacm.com` / Arena IDE runs (never receives secret contest testcases).
+3. **Set `--slots` conservatively:** Default is `max(1, numCPU/2)` (e.g. `2` slots on a 4-core laptop, `4` slots on an 8-core lab PC) so compilation + sandboxed runs stay crisp without CPU thrashing.
+4. **Multiple workers on the same machine?** Usually you only need **1** `pxl-worker` process with `--slots N`. If you do run two worker processes on the same host (e.g., one `official` + one `ide`), you can safely point both at the **same `--cas-dir`** — CAS writes are atomic (`tmp` → `chmod 0444` → `rename`), so they never pull testcases twice or corrupt each other.
+5. **Joining extra laptops on the same LAN:** Pass `--arenas "http://<cas-proxy-ip>:8090,https://judge.psutacm.com"` and/or enable `--peer-site <lab-name> --peer-listen 0.0.0.0:8092 --peer-advertise http://<this-laptop-lan-ip>:8092`.
+
+#### Quick Recipe: Connect a Random PC or Laptop to Your VPS Contest
+No VPN, no Tailscale, no port-forwarding, and no Docker required — the laptop makes outbound HTTPS requests to your VPS (port `443`) just like a normal browser:
+
+1. **Create a token on your VPS:** Open your contest in Arena → **Admin Studio → Judge Workers & Queue → + Add Worker**, give it a name (e.g. `My-Laptop`), choose pool `official`, and copy the `pxl_wrk_...` token.
+2. **Download the worker binary** (or `pxl-worker-usb-kit.zip`) from **GitHub Releases** (`worker-v*`) onto the PC/laptop.
+3. **Run one command** (omit `--peer-site` / `--peer-listen` for a standalone home/remote laptop; only add `--peer-site` if multiple laptops share the same local Wi-Fi/LAN):
+   ```bash
+   # Linux / macOS / USB kit
+   PXL_WORKER_TOKEN="pxl_wrk_<token>" ./pxl-worker join \
+     --arenas "https://<your-vps-domain>" \
+     --name "My-Laptop" \
+     --pool "official" \
+     --slots 2
+   ```
+   ```powershell
+   # Windows PowerShell (zero WSL2, zero Docker, zero admin)
+   $env:PXL_WORKER_TOKEN="pxl_wrk_<token>"
+   .\pxl-worker-windows-amd64.exe join --arenas "https://<your-vps-domain>" --name "My-Laptop" --pool "official" --slots 2
+   ```
+   ```bash
+   # Optional: Docker on Linux
+   docker run -d --restart unless-stopped --privileged --cgroupns=private \
+     -e PXL_WORKER_TOKEN="pxl_wrk_<token>" \
+     -v pxl-worker-cas:/var/lib/pxl-cas \
+     ghcr.io/psut-acm-student-chapter/pxl-worker:latest \
+     join --arenas "https://<your-vps-domain>" --name "My-Laptop" --pool "official" --slots 2
+   ```
+4. **Verify:** Within ~5 seconds the laptop appears as **Online** in **Admin Studio → Judge Workers & Queue**, pre-warms contest testcases into its local cache, and immediately starts judging submissions. To stop it safely later, press `Ctrl+C` (it drains any in-flight submission first) or click **Drain / Revoke** in Admin Studio.
+
+### 7.2 Why Adding 10, 30, or 50+ Workers Does Not Overload Arena or Postgres
+Unlike legacy judge systems where adding judgehosts amplifies DB locks and testcase BLOB reads, PXL is engineered so adding workers increases throughput **linearly without crashing the control plane**:
+
+| Historical Failure Mode | How PXL Prevents It |
+| --- | --- |
+| **DB row-lock pileup during claims** | Lock-free candidate snapshot + 1-row conditional `UPDATE` with worker-spread hashing (`#588`) — zero multi-row `FOR UPDATE` locks held in Postgres. |
+| **Idle polling / thundering-herd storm** | Long-poll claimer (`1` claimer loop per worker, not `N` per slot) + targeted wakeups that wake only **1–2 matching workers** per enqueued job (`#587`), plus adaptive `1..4` micro-batching under burst load (`#589`). |
+| **Heartbeat write flood** | Heartbeats are coalesced in Arena RAM (`icpc-worker-heartbeat-buffer.ts`) and flushed in bulk, rather than 1 DB update per worker every 3s. |
+| **Testcase download storm at Minute 0:00** | Testcases never touch Postgres. Workers pre-warm before contest start via compact bitset packfiles (`cas-proxy` singleflight + Leaderless LAN P2P CAS `#591`), so 30 lab laptops download each testcase from the VPS **once**. |
+| **Worker laptop unplugged / Wi-Fi drop** | Non-extendable lease expires in ~15s and another healthy worker reclaims the job automatically; late results from the old laptop are fenced with `409 Conflict` (`attempt_epoch`). |
+| **Brief Arena deploy / restart** | Completed verdicts are spooled atomically to `<cas-dir>/pending-results/` (`#590`) and replayed with jittered backoff when Arena returns — zero lost verdicts and zero reconnect storms. |
+| **Public spectator or IDE spike** | `pxl-worker sse-relay` (`#592`) pins Arena to 1 upstream stream for 10k spectators, and Contest Protection Mode sheds anonymous IDE traffic (`503`) before parsing request bodies. |
+
+---
+
+## 8. Stress-Testing & Chaos Drills Before Contest Day (`tools/icpc-lab`)
+
+Never guess how your VPS or campus lab will hold up — test it with real C++/Python/Java submissions, live SSE spectators, real TCP network cuts (Shopify Toxiproxy), and extra physical laptops via [`tools/icpc-lab/`](../tools/icpc-lab/README.md):
+
+```bash
+# Local 4 GB VPS simulation + local workers + LAN CAS proxy + Light/Dark Live Web UI (http://127.0.0.1:7070)
+./tools/icpc-lab/start-lab.sh --preset 4gb --with-workers --with-cas-proxy
+
+# Add --with-lan to test Cloud <-> LAN sync cuts and verify 100% scoreboard parity on reconnect
+./tools/icpc-lab/start-lab.sh --preset 4gb --with-workers --with-cas-proxy --with-lan
+```
+
+- **Safety built in:** Hard-blocks all `*.psutacm.com` production domains and refuses non-local databases unless `--allow-staging-db` is explicitly passed.
+- **Built-in drills:** Steady Regional, Minute 0:00 Stampede, Auto-Ramp ("Push to Breaking Point"), Campus ISP Outage Drill, Frozen/Crashing Judge (`409` epoch fencing), and copy-paste **Connect Extra Laptops** commands (Linux/macOS, Windows PowerShell/CMD, Docker) with optional Chaos Proxy routing.
+- **Automated proof:** Continuously checks 5 hard correctness invariants (Zero Stuck Submissions, Zero Lost Submissions, 100% Ground-Truth Verdict Accuracy, Cloud↔LAN Scoreboard Parity, and Rogue Worker Fencing) and exports shareable Markdown/JSON benchmark reports.
+
 
 

@@ -1,12 +1,14 @@
 package runner
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/checker"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/client"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/peercas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
 )
 
@@ -26,6 +29,7 @@ type ManifestGroupRef struct {
 
 type CheckerSpec struct {
 	Kind       string `json:"kind"`
+	Protocol   string `json:"protocol"`
 	Name       string `json:"name"`
 	Flags      string `json:"flags"`
 	SourceHash string `json:"sourceHash"`
@@ -65,30 +69,139 @@ type flattenedCase struct {
 	AnsSize int64
 }
 
+const maxCachedGroupNodes = 256
+
+type groupCacheEntry struct {
+	digest cas.Digest
+	cases  []flattenedCase
+}
+
+// parsedGroupCache is a bounded O(1) LRU cache mapping immutable group treeHash digests
+// to their decoded flattenedCase slices, eliminating per-submission JSON disk reads.
+type parsedGroupCache struct {
+	mu    sync.Mutex
+	items map[cas.Digest]*list.Element
+	lru   *list.List
+	cap   int
+}
+
+func newParsedGroupCache(capacity int) *parsedGroupCache {
+	return &parsedGroupCache{
+		items: make(map[cas.Digest]*list.Element, 32),
+		lru:   list.New(),
+		cap:   capacity,
+	}
+}
+
+func (c *parsedGroupCache) Get(d cas.Digest) ([]flattenedCase, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.items[d]
+	if !ok {
+		return nil, false
+	}
+	c.lru.MoveToFront(el)
+	return el.Value.(*groupCacheEntry).cases, true
+}
+
+func (c *parsedGroupCache) Put(d cas.Digest, cases []flattenedCase) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[d]; ok {
+		el.Value.(*groupCacheEntry).cases = cases
+		c.lru.MoveToFront(el)
+		return
+	}
+	if len(c.items) >= c.cap {
+		if oldest := c.lru.Back(); oldest != nil {
+			c.lru.Remove(oldest)
+			delete(c.items, oldest.Value.(*groupCacheEntry).digest)
+		}
+	}
+	c.items[d] = c.lru.PushFront(&groupCacheEntry{digest: d, cases: cases})
+}
+
 // Runner executes claimed jobs (`submission`, `ide_run`, `shadow_testcase`) using
-// local CAS, sandbox, kill-rate ordering, and background progress heartbeats.
+// local CAS, parsed-group cache, parallel compile+download, sandbox, custom/standard
+// checkers, kill-rate ordering, background progress heartbeats, and disk result spooling.
 type Runner struct {
 	cli           *client.MultiArenaClient
 	casStore      *cas.Store
 	engine        *sandbox.Engine
 	killTracker   *checker.KillRateTracker
+	groupCache    *parsedGroupCache
+	spool         *ResultSpool
+	peerPool      *peercas.Pool
 	cpuScaleMilli int
 	slots         int
 }
 
+// SetPeerPool attaches an optional LAN P2P CAS peer pool tried before Arena/cas-proxy (#591).
+func (r *Runner) SetPeerPool(pool *peercas.Pool) {
+	if r != nil {
+		r.peerPool = pool
+	}
+}
+
 func New(cli *client.MultiArenaClient, store *cas.Store, eng *sandbox.Engine, cpuScaleMilli, slots int) *Runner {
+	var spool *ResultSpool
+	if store != nil && store.RootDir() != "" {
+		if sp, err := OpenResultSpool(filepath.Join(store.RootDir(), "pending-results")); err == nil {
+			spool = sp
+		} else {
+			log.Printf("[runner] warning: failed to open pending-results spool: %v", err)
+		}
+	}
 	return &Runner{
 		cli:           cli,
 		casStore:      store,
 		engine:        eng,
 		killTracker:   checker.NewKillRateTracker(),
+		groupCache:    newParsedGroupCache(maxCachedGroupNodes),
+		spool:         spool,
 		cpuScaleMilli: cpuScaleMilli,
 		slots:         slots,
 	}
 }
 
+// FlushSpool retries any previously spooled completed judge results persisted on local disk,
+// deleting each entry once Arena confirms (200 OK) or fences it as stale (409 Conflict).
+func (r *Runner) FlushSpool(ctx context.Context) int {
+	if r == nil || r.spool == nil || r.cli == nil {
+		return 0
+	}
+	pending := r.spool.ListPending()
+	if len(pending) == 0 {
+		return 0
+	}
+	flushed := 0
+	for _, req := range pending {
+		if ctx.Err() != nil {
+			break
+		}
+		postCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		status, err := r.cli.PostResult(postCtx, req)
+		cancel()
+		if err == nil {
+			r.spool.Delete(req.JobID, req.AttemptEpoch)
+			flushed++
+			log.Printf("[spool] flushed spooled result job=%s verdict=%s status=%s", req.JobID, req.Verdict, status)
+			continue
+		}
+		if errors.Is(err, client.ErrStaleEpoch) || errors.Is(err, client.ErrPermanentReject) {
+			r.spool.Delete(req.JobID, req.AttemptEpoch)
+			flushed++
+			log.Printf("[spool] discarded non-retryable spooled result job=%s epoch=%d: %v", req.JobID, req.AttemptEpoch, err)
+			continue
+		}
+		// Arena still unreachable; stop early this pass and retry on next background tick.
+		break
+	}
+	return flushed
+}
+
 // Execute runs a single claimed job with automatic progress-coupled heartbeats,
-// hard-deadline capping, 409 lease cancellation, and transient PostResult retries.
+// hard-deadline capping, 409 lease cancellation, local disk spooling, and jittered PostResult retries.
 func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
 	var jobCtx context.Context
 	var cancel context.CancelFunc
@@ -156,46 +269,255 @@ func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
 		resReq.InternalError = resReq.InternalError[:480]
 	}
 
-	// Retry PostResult up to 3 times on transient network/5xx errors (never retry 409 stale epoch).
+	// Mark in-flight BEFORE saving so background FlushSpool never races Execute's active upload loop.
+	if r.spool != nil {
+		r.spool.MarkInFlight(resReq.JobID, resReq.AttemptEpoch)
+		defer r.spool.UnmarkInFlight(resReq.JobID, resReq.AttemptEpoch)
+		if err := r.spool.Save(resReq); err != nil {
+			log.Printf("[job %s] warning: failed to spool result locally: %v", job.JobID, err)
+		}
+	}
+
+	// Retry PostResult up to 3 times with jitter on transient network/5xx errors (never retry 409 or permanent 4xx).
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		postCtx, postCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		status, err := r.cli.PostResult(postCtx, resReq)
 		postCancel()
 		if err == nil {
+			if r.spool != nil {
+				r.spool.Delete(resReq.JobID, resReq.AttemptEpoch)
+			}
 			log.Printf("[job %s] kind=%s verdict=%s status=%s", job.JobID, job.Kind, resReq.Verdict, status)
 			return
 		}
-		if errors.Is(err, client.ErrStaleEpoch) {
-			log.Printf("[job %s] result discarded (stale epoch %d)", job.JobID, job.AttemptEpoch)
+		if errors.Is(err, client.ErrStaleEpoch) || errors.Is(err, client.ErrPermanentReject) {
+			if r.spool != nil {
+				r.spool.Delete(resReq.JobID, resReq.AttemptEpoch)
+			}
+			log.Printf("[job %s] result discarded (%v)", job.JobID, err)
 			return
 		}
 		lastErr = err
-		time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+		if attempt < 2 {
+			time.Sleep(JitterDuration(time.Duration(attempt+1)*500*time.Millisecond, 0.30))
+		}
 	}
-	log.Printf("[job %s] failed posting result after retries: %v", job.JobID, lastErr)
+	log.Printf("[job %s] failed posting result after retries (kept in local disk spool for retry): %v", job.JobID, lastErr)
 }
 
-func resolveCheckerKind(spec CheckerSpec) (string, error) {
+func isCustomCheckerSpec(spec CheckerSpec) bool {
 	kind := strings.ToLower(strings.TrimSpace(spec.Kind))
-	if kind == "custom" || (len(spec.Files) > 0 && kind != "default" && kind != "standard") {
-		return "", errors.New("custom output validator / testlib checker is not yet enabled on this worker")
-	}
+	return kind == "custom" || (len(spec.Files) > 0 && kind != "default" && kind != "standard")
+}
+
+func resolveStandardCheckerKind(spec CheckerSpec) string {
 	if spec.Name != "" {
-		return spec.Name, nil
+		return spec.Name
 	}
 	// Honor common DOMjudge/Kattis validator_flags (e.g. "float_tolerance 1e-6").
 	flags := strings.ToLower(spec.Flags)
 	if strings.Contains(flags, "1e-9") {
-		return "rcmp9", nil
+		return "rcmp9"
 	}
 	if strings.Contains(flags, "1e-6") {
-		return "rcmp6", nil
+		return "rcmp6"
 	}
 	if strings.Contains(flags, "1e-4") {
-		return "rcmp4", nil
+		return "rcmp4"
 	}
-	return "wcmp", nil
+	return "wcmp"
+}
+
+func (r *Runner) buildCustomChecker(ctx context.Context, contestID string, spec CheckerSpec) (*sandbox.CompiledChecker, error) {
+	if len(spec.Files) == 0 {
+		return nil, errors.New("custom checker manifest contains no validator files")
+	}
+	hashes := make([]string, 0, len(spec.Files))
+	for _, f := range spec.Files {
+		hashes = append(hashes, f.Sha256)
+	}
+	if err := r.fetchMissing(ctx, contestID, hashes); err != nil {
+		return nil, fmt.Errorf("fetch custom checker files: %w", err)
+	}
+	files := make([]sandbox.CheckerFile, 0, len(spec.Files))
+	for _, f := range spec.Files {
+		data, err := r.casStore.Get(f.Sha256)
+		if err != nil {
+			// Self-heal once if a file disappeared externally between Has and Get.
+			if err := r.fetchMissing(ctx, contestID, []string{f.Sha256}); err != nil {
+				return nil, fmt.Errorf("refetch custom checker file %s: %w", f.Path, err)
+			}
+			data, err = r.casStore.Get(f.Sha256)
+			if err != nil {
+				return nil, fmt.Errorf("read custom checker file %s: %w", f.Path, err)
+			}
+		}
+		files = append(files, sandbox.CheckerFile{
+			Path:   f.Path,
+			Sha256: f.Sha256,
+			Bytes:  data,
+		})
+	}
+	return r.engine.CompileCustomChecker(ctx, sandbox.CustomCheckerSpec{
+		Protocol: spec.Protocol,
+		Flags:    spec.Flags,
+		Files:    files,
+	})
+}
+
+type casSyncStage struct {
+	samplesReady chan struct{}
+	secretsReady chan struct{}
+	done         chan struct{}
+
+	samples   []flattenedCase
+	secrets   []flattenedCase
+	sampleErr error
+	secretErr error
+}
+
+// startCasSyncAsync performs single-RTT cold manifest sync via /api/cas/manifest-pack when cold,
+// then ensures sample blobs are available first so sample execution can start while secret blobs
+// finish syncing in the background (overlapping network I/O with compilation and sample runs).
+func (r *Runner) startCasSyncAsync(
+	dlCtx context.Context,
+	contestID string,
+	manifestHash string,
+	manifest *ProblemManifest,
+) *casSyncStage {
+	st := &casSyncStage{
+		samplesReady: make(chan struct{}),
+		secretsReady: make(chan struct{}),
+		done:         make(chan struct{}),
+	}
+
+	go func() {
+		defer close(st.done)
+		samplesClosed := false
+		closeSamples := func() {
+			if !samplesClosed {
+				samplesClosed = true
+				close(st.samplesReady)
+			}
+		}
+		defer closeSamples()
+		defer close(st.secretsReady)
+
+		groupHashes := make([]string, 0, len(manifest.Groups))
+		for _, g := range manifest.Groups {
+			groupHashes = append(groupHashes, g.TreeHash)
+		}
+		checkerHashes := make([]string, 0, len(manifest.Checker.Files))
+		if isCustomCheckerSpec(manifest.Checker) {
+			for _, f := range manifest.Checker.Files {
+				checkerHashes = append(checkerHashes, f.Sha256)
+			}
+		}
+
+		// Cold fast-path: try LAN P2P peers first (#591), then attempt a single-RTT streaming manifest-pack pull
+		// from Arena/cas-proxy (which delivers manifest -> checker -> sample -> secret in one round-trip).
+		metaMissing := r.casStore.Missing(append(append([]string(nil), groupHashes...), checkerHashes...))
+		if len(metaMissing) > 0 && r.peerPool != nil {
+			_, metaMissing = r.peerPool.FetchMissing(dlCtx, r.casStore, metaMissing)
+		}
+		if len(metaMissing) > 0 && cas.ValidHash(manifestHash) && r.cli != nil {
+			// Best-effort 1-RTT cold packfile fetch; if unavailable (e.g. 403/404 on legacy Arena), fall through to fetchMissing.
+			_, _, _, _ = r.cli.StreamManifestPack(dlCtx, contestID, manifestHash, "", r.casStore.UnpackBatchReader)
+		}
+
+		if err := r.fetchMissing(dlCtx, contestID, groupHashes); err != nil {
+			st.sampleErr = err
+			st.secretErr = err
+			return
+		}
+		if len(checkerHashes) > 0 {
+			if err := r.fetchMissing(dlCtx, contestID, checkerHashes); err != nil {
+				st.sampleErr = err
+				st.secretErr = err
+				return
+			}
+		}
+
+		var sampleCases []flattenedCase
+		var secretCases []flattenedCase
+		var sampleLeafHashes []string
+		var secretLeafHashes []string
+
+		for _, g := range manifest.Groups {
+			cases, err := r.loadGroupCases(dlCtx, contestID, g)
+			if err != nil {
+				st.sampleErr = err
+				st.secretErr = err
+				return
+			}
+			if strings.EqualFold(g.Name, "sample") {
+				sampleCases = append(sampleCases, cases...)
+				for _, tc := range cases {
+					sampleLeafHashes = append(sampleLeafHashes, tc.InHash, tc.AnsHash)
+				}
+			} else {
+				secretCases = append(secretCases, cases...)
+				for _, tc := range cases {
+					secretLeafHashes = append(secretLeafHashes, tc.InHash, tc.AnsHash)
+				}
+			}
+		}
+
+		// Ensure sample blobs are ready first so judging can fail-fast on samples while secrets download.
+		if err := r.fetchMissing(dlCtx, contestID, sampleLeafHashes); err != nil {
+			st.sampleErr = err
+			st.secretErr = err
+			return
+		}
+		st.samples = sampleCases
+		st.secrets = secretCases
+		closeSamples()
+
+		if err := r.fetchMissing(dlCtx, contestID, secretLeafHashes); err != nil {
+			st.secretErr = err
+			return
+		}
+	}()
+
+	return st
+}
+
+func (r *Runner) loadGroupCases(ctx context.Context, contestID string, g ManifestGroupRef) ([]flattenedCase, error) {
+	if d, ok := cas.ParseDigest(g.TreeHash); ok {
+		if cached, hit := r.groupCache.Get(d); hit {
+			return cached, nil
+		}
+		raw, err := r.casStore.Get(g.TreeHash)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if fErr := r.fetchMissing(ctx, contestID, []string{g.TreeHash}); fErr == nil {
+					raw, err = r.casStore.Get(g.TreeHash)
+				}
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read group %s: %w", g.Name, err)
+			}
+		}
+		var node TestcaseGroupNode
+		if err := json.Unmarshal(raw, &node); err != nil {
+			return nil, fmt.Errorf("decode group %s: %w", g.Name, err)
+		}
+		cases := make([]flattenedCase, 0, len(node.Cases))
+		for _, tc := range node.Cases {
+			cases = append(cases, flattenedCase{
+				Group:   g.Name,
+				Ordinal: tc.Ordinal,
+				Name:    tc.Name,
+				InHash:  tc.InHash,
+				AnsHash: tc.AnsHash,
+				AnsSize: tc.AnsBytes,
+			})
+		}
+		r.groupCache.Put(d, cases)
+		return cases, nil
+	}
+	return nil, fmt.Errorf("invalid group treeHash %q for group %s", g.TreeHash, g.Name)
 }
 
 func (r *Runner) runSubmissionJob(
@@ -220,11 +542,10 @@ func (r *Runner) runSubmissionJob(
 		return baseReq
 	}
 
-	checkerKind, chkErr := resolveCheckerKind(manifest.Checker)
-	if chkErr != nil {
-		baseReq.Verdict = "JUDGE_ERROR"
-		baseReq.InternalError = chkErr.Error()
-		return baseReq
+	customMode := isCustomCheckerSpec(manifest.Checker)
+	checkerKind := ""
+	if !customMode {
+		checkerKind = resolveStandardCheckerKind(manifest.Checker)
 	}
 
 	timeLimitMs := manifest.TimeLimitMs
@@ -236,20 +557,15 @@ func (r *Runner) runSubmissionJob(
 		memLimitMb = intField(job.Payload, "memoryLimitMb", 256)
 	}
 
-	// Stage 1: Fetch missing Merkle group nodes + testcase blobs from Arena CAS in 1 batched round-trip.
-	stageVal.Store("downloading")
-	cases, err := r.ensureTestcasesInCas(ctx, job.ContestID, manifest)
-	if err != nil {
-		baseReq.Verdict = "JUDGE_ERROR"
-		baseReq.InternalError = "cas sync failed: " + err.Error()
-		return baseReq
-	}
-	if manifestHash != "" {
-		r.casStore.MarkWarmManifest(manifestHash)
-	}
-	totalCases.Store(int32(len(cases)))
+	// Stage 1+2 overlapped: run CAS sync (1-RTT cold pack + sample-first) and contestant compilation
+	// concurrently so cold downloads hide behind compilation and CE cancels downloads immediately.
+	dlCtx, dlCancel := context.WithCancel(ctx)
+	casSync := r.startCasSyncAsync(dlCtx, job.ContestID, manifestHash, manifest)
+	defer func() {
+		dlCancel()
+		<-casSync.done
+	}()
 
-	// Stage 2: Compile (with local CAS compile cache + PCH/CDS/py_compile fast-lane).
 	stageVal.Store("compiling")
 	art, err := r.engine.Compile(ctx, lang, job.SourceCode)
 	if err != nil {
@@ -263,32 +579,62 @@ func (r *Runner) runSubmissionJob(
 		return baseReq
 	}
 
-	if len(cases) == 0 {
+	// Wait for sample blobs + custom checker files to be ready.
+	stageVal.Store("downloading")
+	<-casSync.samplesReady
+	if casSync.sampleErr != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "cas sync failed: " + casSync.sampleErr.Error()
+		return baseReq
+	}
+
+	var customChecker *sandbox.CompiledChecker
+	if customMode {
+		stageVal.Store("compiling")
+		chk, cErr := r.buildCustomChecker(ctx, job.ContestID, manifest.Checker)
+		if cErr != nil {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = "custom checker build failed: " + cErr.Error()
+			return baseReq
+		}
+		if chk.CompileError {
+			msg := strings.TrimSpace(chk.CompileOutput)
+			if len(msg) > 320 {
+				msg = msg[:320]
+			}
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = "custom checker failed to compile: " + msg
+			return baseReq
+		}
+		customChecker = chk
+	}
+
+	totalCount := len(casSync.samples) + len(casSync.secrets)
+	totalCases.Store(int32(totalCount))
+	if totalCount == 0 {
+		<-casSync.secretsReady
+		if casSync.secretErr == nil && manifestHash != "" {
+			r.casStore.MarkWarmManifest(manifestHash)
+		}
 		baseReq.Verdict = "AC"
 		return baseReq
 	}
 
 	canonicalOrder := boolField(job.Payload, "canonicalCaseOrder")
-	ordered := r.orderCasesForFailFast(manifest.ProblemID, cases, canonicalOrder)
-	stageVal.Store("running")
-
-	// Split samples (always run sequentially first for deterministic sanity) from secret cases.
-	sampleEnd := 0
-	for sampleEnd < len(ordered) && strings.EqualFold(ordered[sampleEnd].Group, "sample") {
-		sampleEnd++
-	}
-	samples := ordered[:sampleEnd]
-	secrets := ordered[sampleEnd:]
+	samples := r.orderCasesForFailFast(manifest.ProblemID, casSync.samples, true)
 
 	var allRuns []client.RunCaseResult
 	maxCpu := 0
 	maxMem := 0
 
+	// Execute samples immediately (secrets may still be finishing download in the background).
 	if len(samples) > 0 {
+		stageVal.Store("running")
 		sRuns, sVerdict, sCpu, sMem, sErr := r.executeCases(
 			ctx,
 			manifest.ProblemID,
 			checkerKind,
+			customChecker,
 			art,
 			samples,
 			timeLimitMs,
@@ -317,13 +663,28 @@ func (r *Runner) runSubmissionJob(
 		}
 	}
 
-	if len(secrets) == 0 {
+	// Wait for secret blobs to finish downloading.
+	stageVal.Store("downloading")
+	<-casSync.secretsReady
+	if casSync.secretErr != nil {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "cas sync failed: " + casSync.secretErr.Error()
+		return baseReq
+	}
+	if manifestHash != "" {
+		r.casStore.MarkWarmManifest(manifestHash)
+	}
+
+	if len(casSync.secrets) == 0 {
 		baseReq.Verdict = "AC"
 		baseReq.RawCPUMs = maxCpu
 		baseReq.MaxMemoryKb = maxMem
 		baseReq.Runs = allRuns
 		return baseReq
 	}
+
+	secrets := r.orderCasesForFailFast(manifest.ProblemID, casSync.secrets, canonicalOrder)
+	stageVal.Store("running")
 
 	// Adaptive intra-submission fan-out on secret cases only when queue depth is 0, not canonical-order,
 	// and never on `reference` pool tie-breakers (so canonical timings stay noise-free).
@@ -336,6 +697,7 @@ func (r *Runner) runSubmissionJob(
 		ctx,
 		manifest.ProblemID,
 		checkerKind,
+		customChecker,
 		art,
 		secrets,
 		timeLimitMs,
@@ -366,6 +728,7 @@ func (r *Runner) runSubmissionJob(
 func (r *Runner) executeCases(
 	ctx context.Context,
 	problemID, checkerKind string,
+	customChecker *sandbox.CompiledChecker,
 	art *sandbox.CompiledArtifact,
 	ordered []flattenedCase,
 	timeLimitMs, memLimitMb, fanOut int,
@@ -382,7 +745,7 @@ func (r *Runner) executeCases(
 			if runCtx.Err() != nil {
 				return runs, "JUDGE_ERROR", maxCpu, maxMem, runCtx.Err()
 			}
-			cRes, err := r.runOneCase(runCtx, art, tc, checkerKind, timeLimitMs, memLimitMb)
+			cRes, err := r.runOneCase(runCtx, art, tc, checkerKind, customChecker, timeLimitMs, memLimitMb)
 			if err != nil {
 				return runs, "JUDGE_ERROR", maxCpu, maxMem, err
 			}
@@ -393,6 +756,9 @@ func (r *Runner) executeCases(
 			}
 			if cRes.MemoryKb > maxMem {
 				maxMem = cRes.MemoryKb
+			}
+			if cRes.Verdict == "JUDGE_ERROR" {
+				return runs, "JUDGE_ERROR", maxCpu, maxMem, errors.New(cRes.CheckerMessage)
 			}
 			r.killTracker.RecordOutcome(problemID, tc.Name, cRes.Verdict != "AC", cRes.CPUMs)
 			if cRes.Verdict != "AC" {
@@ -424,7 +790,7 @@ func (r *Runner) executeCases(
 					return
 				}
 				tc := ordered[idx]
-				cRes, err := r.runOneCase(runCtx, art, tc, checkerKind, timeLimitMs, memLimitMb)
+				cRes, err := r.runOneCase(runCtx, art, tc, checkerKind, customChecker, timeLimitMs, memLimitMb)
 				if err != nil {
 					// Ignore self-initiated fail-fast cancellation from a sibling goroutine!
 					if errors.Is(err, context.Canceled) && ctx.Err() == nil && failFastTriggered.Load() {
@@ -433,6 +799,19 @@ func (r *Runner) executeCases(
 					mu.Lock()
 					if firstErr == nil {
 						firstErr = err
+					}
+					mu.Unlock()
+					cancel()
+					return
+				}
+				if cRes.Verdict == "JUDGE_ERROR" {
+					mu.Lock()
+					if firstErr == nil {
+						msg := cRes.CheckerMessage
+						if msg == "" {
+							msg = "custom checker judge error"
+						}
+						firstErr = errors.New(msg)
 					}
 					mu.Unlock()
 					cancel()
@@ -492,6 +871,7 @@ func (r *Runner) runOneCase(
 	art *sandbox.CompiledArtifact,
 	tc flattenedCase,
 	checkerKind string,
+	customChecker *sandbox.CompiledChecker,
 	timeLimitMs, memLimitMb int,
 ) (client.RunCaseResult, error) {
 	inPath, err := r.casStore.ObjectPath(tc.InHash)
@@ -518,7 +898,9 @@ func (r *Runner) runOneCase(
 	// Bound OLE cap between 1 MiB and 64 MiB (2x expected answer + 64 KiB headroom).
 	ansSize := tc.AnsSize
 	if ansSize <= 0 {
-		if st, sErr := os.Stat(ansPath); sErr == nil {
+		if sz, ok := r.casStore.Size(tc.AnsHash); ok {
+			ansSize = sz
+		} else if st, sErr := os.Stat(ansPath); sErr == nil {
 			ansSize = st.Size()
 		}
 	}
@@ -541,6 +923,9 @@ func (r *Runner) runOneCase(
 		CPUScaleMilli:  r.cpuScaleMilli,
 	})
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			r.casStore.Invalidate(tc.InHash)
+		}
 		return client.RunCaseResult{}, err
 	}
 
@@ -557,8 +942,25 @@ func (r *Runner) runOneCase(
 		return caseRes, nil
 	}
 
+	if customChecker != nil {
+		chkRes, chkErr := r.engine.RunCustomChecker(ctx, customChecker, inPath, outPath, ansPath)
+		if chkErr != nil {
+			if errors.Is(chkErr, os.ErrNotExist) {
+				r.casStore.Invalidate(tc.InHash)
+				r.casStore.Invalidate(tc.AnsHash)
+			}
+			return client.RunCaseResult{}, fmt.Errorf("custom checker run failed: %w", chkErr)
+		}
+		caseRes.Verdict = chkRes.Verdict
+		caseRes.CheckerMessage = chkRes.Message
+		return caseRes, nil
+	}
+
 	ansFile, err := os.Open(ansPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			r.casStore.Invalidate(tc.AnsHash)
+		}
 		return client.RunCaseResult{}, fmt.Errorf("open expected answer: %w", err)
 	}
 	defer ansFile.Close()
@@ -696,21 +1098,38 @@ func (r *Runner) runShadowTestcaseJob(
 		source = strField(job.Payload, "sourceCode")
 	}
 
-	stageVal.Store("downloading")
-	missing := r.casStore.Missing([]string{inHash, ansHash})
-	if len(missing) > 0 {
-		body, enc, err := r.cli.FetchCasBatch(ctx, job.ContestID, missing)
-		if err != nil {
-			baseReq.Verdict = "JUDGE_ERROR"
-			baseReq.InternalError = "fetch preview testcase failed: " + err.Error()
-			return baseReq
-		}
-		if _, err := r.casStore.UnpackBatch(body, enc); err != nil {
-			baseReq.Verdict = "JUDGE_ERROR"
-			baseReq.InternalError = "unpack preview testcase failed: " + err.Error()
-			return baseReq
+	if !cas.ValidHash(inHash) || !cas.ValidHash(ansHash) {
+		baseReq.Verdict = "JUDGE_ERROR"
+		baseReq.InternalError = "invalid preview testcase sha256 hash"
+		return baseReq
+	}
+
+	var customSpec *CheckerSpec
+	if job.ManifestJSON != nil {
+		if manifest, mErr := r.loadManifest(job); mErr == nil && isCustomCheckerSpec(manifest.Checker) {
+			specCopy := manifest.Checker
+			customSpec = &specCopy
 		}
 	}
+
+	// Overlap preview blob fetch with contestant code compilation.
+	dlCtx, dlCancel := context.WithCancel(ctx)
+	dlErrCh := make(chan error, 1)
+	go func() {
+		hashes := []string{inHash, ansHash}
+		if customSpec != nil {
+			for _, f := range customSpec.Files {
+				hashes = append(hashes, f.Sha256)
+			}
+		}
+		dlErrCh <- r.fetchMissing(dlCtx, job.ContestID, hashes)
+	}()
+	defer func() {
+		dlCancel()
+		if dlErrCh != nil {
+			<-dlErrCh
+		}
+	}()
 
 	stageVal.Store("compiling")
 	art, err := r.engine.Compile(ctx, lang, source)
@@ -725,16 +1144,55 @@ func (r *Runner) runShadowTestcaseJob(
 	memKb := 0
 	chkMsg := ""
 	if !art.CompileError {
+		stageVal.Store("downloading")
+		dlErr := <-dlErrCh
+		dlErrCh = nil // already drained
+		if dlErr != nil {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = "fetch preview testcase failed: " + dlErr.Error()
+			return baseReq
+		}
+
+		var customChecker *sandbox.CompiledChecker
+		if customSpec != nil {
+			stageVal.Store("compiling")
+			chk, cErr := r.buildCustomChecker(ctx, job.ContestID, *customSpec)
+			if cErr != nil {
+				baseReq.Verdict = "JUDGE_ERROR"
+				baseReq.InternalError = "custom checker build failed: " + cErr.Error()
+				return baseReq
+			}
+			if chk.CompileError {
+				msg := strings.TrimSpace(chk.CompileOutput)
+				if len(msg) > 320 {
+					msg = msg[:320]
+				}
+				baseReq.Verdict = "JUDGE_ERROR"
+				baseReq.InternalError = "custom checker failed to compile: " + msg
+				return baseReq
+			}
+			customChecker = chk
+		} else if strings.EqualFold(strings.TrimSpace(checkerKind), "custom") {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = "custom checker requested without authorized problem manifest"
+			return baseReq
+		}
+
 		stageVal.Store("running")
 		cRes, err := r.runOneCase(ctx, art, flattenedCase{
 			Ordinal: 1,
 			Name:    "preview",
 			InHash:  inHash,
 			AnsHash: ansHash,
-		}, checkerKind, timeLimitMs, memLimitMb)
+		}, checkerKind, customChecker, timeLimitMs, memLimitMb)
 		if err != nil {
 			baseReq.Verdict = "JUDGE_ERROR"
 			baseReq.InternalError = err.Error()
+			return baseReq
+		}
+		if cRes.Verdict == "JUDGE_ERROR" {
+			baseReq.Verdict = "JUDGE_ERROR"
+			baseReq.InternalError = cRes.CheckerMessage
 			return baseReq
 		}
 		newVerdict = cRes.Verdict
@@ -768,65 +1226,56 @@ func (r *Runner) loadManifest(job *client.ClaimedJob) (*ProblemManifest, error) 
 	return &m, nil
 }
 
-func (r *Runner) ensureTestcasesInCas(ctx context.Context, contestID string, m *ProblemManifest) ([]flattenedCase, error) {
-	groupHashes := make([]string, 0, len(m.Groups))
-	for _, g := range m.Groups {
-		groupHashes = append(groupHashes, g.TreeHash)
-	}
-	if err := r.fetchMissing(ctx, contestID, groupHashes); err != nil {
-		return nil, err
-	}
-
-	var leafHashes []string
-	var cases []flattenedCase
-	for _, g := range m.Groups {
-		raw, err := r.casStore.Get(g.TreeHash)
-		if err != nil {
-			return nil, fmt.Errorf("read group %s: %w", g.Name, err)
-		}
-		var node TestcaseGroupNode
-		if err := json.Unmarshal(raw, &node); err != nil {
-			return nil, fmt.Errorf("decode group %s: %w", g.Name, err)
-		}
-		for _, tc := range node.Cases {
-			leafHashes = append(leafHashes, tc.InHash, tc.AnsHash)
-			cases = append(cases, flattenedCase{
-				Group:   g.Name,
-				Ordinal: tc.Ordinal,
-				Name:    tc.Name,
-				InHash:  tc.InHash,
-				AnsHash: tc.AnsHash,
-				AnsSize: tc.AnsBytes,
-			})
-		}
-	}
-
-	if err := r.fetchMissing(ctx, contestID, leafHashes); err != nil {
-		return nil, err
-	}
-	return cases, nil
-}
-
 func (r *Runner) fetchMissing(ctx context.Context, contestID string, hashes []string) error {
 	missing := r.casStore.Missing(hashes)
 	if len(missing) == 0 {
 		return nil
 	}
+	if r.peerPool != nil {
+		fetched, rem := r.peerPool.FetchMissing(ctx, r.casStore, missing)
+		if fetched > 0 {
+			missing = rem
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+	}
+	if r.cli == nil {
+		return fmt.Errorf("missing %d CAS blob(s) with no Arena client configured", len(missing))
+	}
 	const batchSize = 128
 	for i := 0; i < len(missing); i += batchSize {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		end := i + batchSize
 		if end > len(missing) {
 			end = len(missing)
 		}
-		body, enc, err := r.cli.FetchCasBatch(ctx, contestID, missing[i:end])
-		if err != nil {
-			return err
-		}
-		if _, err := r.casStore.UnpackBatch(body, enc); err != nil {
+		if err := r.fetchChunkAdaptive(ctx, contestID, missing[i:end]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (r *Runner) fetchChunkAdaptive(ctx context.Context, contestID string, chunk []string) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	_, err := r.cli.StreamCasBatch(ctx, contestID, chunk, r.casStore.UnpackBatchReader)
+	if err == nil {
+		return nil
+	}
+	// Arena caps each fetch-batch at 32 MiB (HTTP 413): bisect cleanly when a chunk contains large blobs.
+	if errors.Is(err, client.ErrBatchTooLarge) && len(chunk) > 1 {
+		mid := len(chunk) / 2
+		if leftErr := r.fetchChunkAdaptive(ctx, contestID, chunk[:mid]); leftErr != nil {
+			return leftErr
+		}
+		return r.fetchChunkAdaptive(ctx, contestID, chunk[mid:])
+	}
+	return err
 }
 
 func (r *Runner) orderCasesForFailFast(problemID string, cases []flattenedCase, canonicalOnly bool) []flattenedCase {

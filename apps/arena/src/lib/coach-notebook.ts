@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { coachAssignments, coachFeedback, db, solves, traineeNotes } from "@/db";
-import { claimOnce, type coachingAccess, dm, doneWhen, pairOfCoach, type Result, type Who } from "./coaching";
+import { claimOnce, type coachingAccess, dm, doneWhen, strictPairOfCoach, type Result, type Who } from "./coaching";
 import { discordConfigured, SITE } from "./discord";
 import { dayKey } from "./scoring";
 
@@ -66,7 +66,7 @@ export async function deleteTraineeNote(owner: Who, noteId: string): Promise<Res
 
 /** The current coach gives feedback on the pair, or on one of its problems or links the trainee finished (`assignmentId`). */
 export async function addFeedback(coach: Who, pairId: string, input: { assignmentId: string | null; body: string }): Promise<Result> {
-  const pair = await pairOfCoach(coach, pairId);
+  const pair = await strictPairOfCoach(coach, pairId);
   if (!pair?.traineeId) return { error: "Only their current coach can give feedback." };
   if (!input.body) return { error: "Write something first." };
   if (input.assignmentId) {
@@ -87,7 +87,7 @@ export async function addFeedback(coach: Who, pairId: string, input: { assignmen
 /** The current coach deletes feedback on their pair. */
 export async function deleteFeedback(coach: Who, feedbackId: string): Promise<Result> {
   const [f] = await db.select({ coachingId: coachFeedback.coachingId }).from(coachFeedback).where(eq(coachFeedback.id, feedbackId));
-  if (!f || !(await pairOfCoach(coach, f.coachingId))) return { error: "Only their current coach can delete feedback." };
+  if (!f || !(await strictPairOfCoach(coach, f.coachingId))) return { error: "Only their current coach can delete feedback." };
   await db.delete(coachFeedback).where(eq(coachFeedback.id, feedbackId));
   return { ok: "Deleted." };
 }

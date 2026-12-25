@@ -37,6 +37,8 @@ export function ContestModeBadge({
   user,
   syncStatus = "idle",
   lastSyncedAt,
+  workspaceAccess = "full",
+  workspaceMessage = null,
   onSyncNow,
   activeSession,
   globalContestOpen,
@@ -48,6 +50,8 @@ export function ContestModeBadge({
   user: ArenaUser | null;
   syncStatus?: CloudSyncStatus;
   lastSyncedAt?: number | null;
+  workspaceAccess?: "full" | "read_only" | "hidden";
+  workspaceMessage?: string | null;
   onSyncNow?: () => void;
   activeSession: ActiveContestSession | null;
   globalContestOpen: boolean;
@@ -82,7 +86,12 @@ export function ContestModeBadge({
   }, [open]);
 
   const launchUrl = arenaLaunchUrl(arenaOrigin, returnOrigin);
-  const syncBadge = SYNC_META[syncStatus];
+  const syncBadge =
+    workspaceAccess === "hidden"
+      ? { cls: "text-amber", title: workspaceMessage || "Cloud sync paused — files stay saved locally" }
+      : workspaceAccess === "read_only"
+        ? { cls: "text-amber", title: workspaceMessage || "Cloud sync read-only — edits stay saved locally" }
+        : SYNC_META[syncStatus];
 
   return (
     <div ref={box} className="relative flex shrink-0 items-center gap-1.5">
@@ -123,8 +132,8 @@ export function ContestModeBadge({
           {syncBadge && (
             <>
               <CloudSyncIcon
-                status={syncStatus}
-                className={`h-4 w-4 shrink-0 ${syncBadge.cls}${syncBadge.pulse ? " motion-safe:animate-pulse" : ""}`}
+                status={workspaceAccess === "full" ? syncStatus : "idle"}
+                className={`h-4 w-4 shrink-0 ${syncBadge.cls}${workspaceAccess === "full" && "pulse" in syncBadge && syncBadge.pulse ? " motion-safe:animate-pulse" : ""}`}
               />
               <span className="sr-only"> ({syncBadge.title})</span>
             </>
@@ -147,26 +156,46 @@ export function ContestModeBadge({
             <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-line/20 pb-2.5">
               <div className="min-w-0">
                 <p className="font-semibold text-title">
-                  {syncStatus === "loading" || syncStatus === "saving"
-                    ? "Syncing…"
-                    : syncStatus === "offline"
-                      ? "Sync offline"
-                      : "Cloud synced"}
+                  {workspaceAccess === "hidden"
+                    ? "Cloud sync paused"
+                    : workspaceAccess === "read_only"
+                      ? "Cloud read-only"
+                      : syncStatus === "loading" || syncStatus === "saving"
+                        ? "Syncing…"
+                        : syncStatus === "offline"
+                          ? "Sync offline"
+                          : "Cloud synced"}
                 </p>
-                <p className="text-[10px] text-ink/65">
-                  {lastSyncedAt
-                    ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
-                    : "Ctrl/⌘+S to sync anytime"}
+                <p className="text-[10px] text-ink/70">
+                  {workspaceAccess === "hidden"
+                    ? workspaceMessage || "Files stay saved locally in this browser"
+                    : workspaceAccess === "read_only"
+                      ? workspaceMessage || "Pull cloud files; edits stay local"
+                      : lastSyncedAt
+                        ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
+                        : "Ctrl/⌘+S to sync anytime"}
                 </p>
               </div>
               <button
                 type="button"
-                disabled={syncStatus === "loading" || syncStatus === "saving"}
+                disabled={workspaceAccess === "hidden" || syncStatus === "loading" || syncStatus === "saving"}
                 onClick={onSyncNow}
-                className="shrink-0 border-2 border-line bg-surface px-2 py-1 text-[11px] font-semibold hover:border-acm hover:text-acm disabled:opacity-50"
-                title="Pull & push your workspace now (Ctrl/⌘+S)"
+                className="shrink-0 border-2 border-line bg-surface px-2 py-1 text-[11px] font-semibold hover:border-acm hover:text-acm focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber disabled:cursor-not-allowed disabled:opacity-50"
+                title={
+                  workspaceAccess === "hidden"
+                    ? workspaceMessage || "Cloud sync is currently paused"
+                    : workspaceAccess === "read_only"
+                      ? "Pull the latest workspace from your Arena account"
+                      : "Pull & push your workspace now (Ctrl/⌘+S)"
+                }
               >
-                {syncStatus === "loading" || syncStatus === "saving" ? "Syncing…" : "Sync now"}
+                {workspaceAccess === "hidden"
+                  ? "Paused"
+                  : syncStatus === "loading" || syncStatus === "saving"
+                    ? "Syncing…"
+                    : workspaceAccess === "read_only"
+                      ? "Pull cloud"
+                      : "Sync now"}
               </button>
             </div>
           )}

@@ -16,6 +16,7 @@ share a layout but don't appear in the URL. `[name]` is a URL parameter.
 | `/export` | `export/route.ts` | admins, trainers | CSV download; `?portal=admin\|trainer[&trainer=<id>][&lecture=<id>][&semester=<slug>]` |
 | `/invite/<token>` | `invite/[token]/` | invited trainer | Choose a password (one-time link) |
 | `/api/health` | `api/health/route.ts` | Docker / Coolify | Container readiness check (`SELECT 1` against Postgres) |
+| `/api/policy/sync` | `api/policy/sync/route.ts` | Arena (HMAC Bearer) | Receives best-effort policy invalidation hints from Arena and refreshes the local 3-tier `@pxl/policy` cache |
 | `/trainer/…` | [`trainer/`](trainer/README.md) | trainers | Trainer portal |
 | `/admin/…` | [`admin/`](admin/README.md) | committee | Admin panel |
 

@@ -55,20 +55,24 @@ export interface DisablePrompt {
   confirmLabel: string;
 }
 
+export type SelectedPetPreference = "auto" | CatId;
+
 export const CATS_DISABLED_KEY = "pxl-cats-disabled";
 export const CATS_PREF_EVENT = "pxl:cats-pref";
+export const CATS_SELECTED_KEY = "pxl-pet-selected";
+export const CATS_SELECTED_EVENT = "pxl:pet-selected";
 export const CATS_SUMMON_EVENT = "pxl:cats-summon";
 export const CATS_WARDROBE_KEY = "pxl-cats-wardrobe";
 export const CATS_WARDROBE_EVENT = "pxl:cats-wardrobe";
 
-/** 1 minute of inactivity triggers a cat stroll. */
-export const IDLE_TRIGGER_MS = 60_000;
-/** Random pass-by interval bounds (ms). */
-export const RANDOM_MIN_MS = 95_000;
-export const RANDOM_MAX_MS = 180_000;
-/** Initial random pass-by delay so first page load stays calm. */
-export const INITIAL_RANDOM_MIN_MS = 45_000;
-export const INITIAL_RANDOM_MAX_MS = 85_000;
+/** 90 seconds of inactivity triggers a quiet pet stroll. */
+export const IDLE_TRIGGER_MS = 90_000;
+/** Calm random pass-by interval bounds (ms) so pets feel cozy, not noisy. */
+export const RANDOM_MIN_MS = 240_000;
+export const RANDOM_MAX_MS = 360_000;
+/** Initial pass-by delay so first page load stays calm. */
+export const INITIAL_RANDOM_MIN_MS = 90_000;
+export const INITIAL_RANDOM_MAX_MS = 140_000;
 
 /** Starter cat crew available to every member from day one. */
 export const CAT_IDS: readonly CatId[] = ["luna", "whiskers", "socks"];
