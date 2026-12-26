@@ -426,6 +426,81 @@
       z-index: 50;
     }
     .toast.show { opacity: 1; transform: translateY(0); }
+
+    /* Interactive Topology & Load Canvas (#626) */
+    .topo-card { margin-bottom: 16px; }
+    .topo-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+    .topo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .topo-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .topo-btn { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+    .topo-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+    .topo-stage {
+      position: relative;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+      overflow: hidden;
+    }
+    .topo-svg { display: block; width: 100%; height: 320px; user-select: none; touch-action: none; }
+    .topo-inspector {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(300px, 100%);
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      z-index: 10;
+      box-shadow: -4px 0 16px rgba(0, 0, 0, 0.14);
+    }
+    .topo-inspector[hidden] { display: none; }
+    .topo-insp-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .topo-insp-body { padding: 12px; overflow-y: auto; flex: 1; font-size: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .topo-kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; background: var(--surface-soft); padding: 8px 10px; border-radius: 8px; }
+    .topo-kv dt { font-size: 10px; text-transform: uppercase; color: var(--muted); }
+    .topo-kv dd { margin: 2px 0 0; font-family: var(--mono); font-weight: 700; font-size: 12px; }
+    .topo-insights {
+      margin-top: 10px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-soft);
+    }
+    .topo-insights[hidden] { display: none; }
+    .topo-sugg {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .topo-tip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .topo-tip.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+    .topo-tip.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+    .topo-tip.err { background: var(--err-soft); color: var(--err); border-color: transparent; }
+    @keyframes lab-topo-flow { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+    .lab-edge-flow { animation: lab-topo-flow var(--flow-dur, 1.8s) linear infinite; }
+    [data-topo-item="1"]:focus-visible { outline: 2.5px solid var(--accent); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { .lab-edge-flow { animation: none; } }
   </style>
 </head>
 <body>
@@ -464,6 +539,58 @@
 
     <!-- TAB 1: OVERVIEW & LOAD -->
     <section id="tab-overview" class="panel" role="tabpanel" aria-labelledby="tabbtn-overview">
+      <div class="card topo-card" id="topoCard">
+        <div class="topo-head">
+          <div>
+            <h2 style="margin:0;">Interactive Topology &amp; Load Canvas</h2>
+            <p class="sub" style="margin:2px 0 0;">Click any node or wire to inspect metrics or inject live Toxiproxy faults.</p>
+          </div>
+          <div class="topo-group">
+            <span class="pill" id="topoHeadroomPill">Headroom: —</span>
+            <button type="button" class="topo-btn soft" id="btnTopoToggle" aria-expanded="true">Collapse</button>
+          </div>
+        </div>
+        <div id="topoBody">
+          <div class="topo-bar">
+            <div class="topo-group" role="group" aria-label="Topology lenses">
+              <button type="button" class="topo-btn" data-topo-lens="load" aria-pressed="true">Load</button>
+              <button type="button" class="topo-btn" data-topo-lens="latency" aria-pressed="false">Latency</button>
+              <button type="button" class="topo-btn" data-topo-lens="bandwidth" aria-pressed="false">Bandwidth / Cache</button>
+            </div>
+            <div class="topo-group">
+              <button type="button" class="topo-btn" id="btnTopoInsights" aria-expanded="false">Insights</button>
+              <button type="button" class="topo-btn" id="btnTopoFreeze" aria-pressed="false">Freeze</button>
+              <button type="button" class="topo-btn" id="btnTopoExport">Export JSON</button>
+              <button type="button" class="topo-btn" id="btnTopoZoomOut" aria-label="Zoom out">−</button>
+              <button type="button" class="topo-btn" id="btnTopoZoomIn" aria-label="Zoom in">+</button>
+              <button type="button" class="topo-btn" id="btnTopoReset">Fit / Reset</button>
+            </div>
+          </div>
+
+          <div class="topo-stage">
+            <svg id="topoSvg" class="topo-svg" viewBox="0 0 980 320" role="region" aria-label="Interactive lab topology canvas"></svg>
+            <aside id="topoInspector" class="topo-inspector" aria-label="Node and link inspector" hidden>
+              <div class="topo-insp-head">
+                <div>
+                  <strong id="topoInspTitle" style="font-size:13px;">Inspector</strong>
+                  <div id="topoInspSub" style="font-size:11px;color:var(--muted);">—</div>
+                </div>
+                <button type="button" class="topo-btn soft" id="btnTopoCloseInsp" aria-label="Close inspector">✕</button>
+              </div>
+              <div class="topo-insp-body" id="topoInspBody"></div>
+            </aside>
+          </div>
+
+          <div id="topoInsights" class="topo-insights" hidden>
+            <strong style="font-size:13px;">Live Bottleneck &amp; Capacity Estimate</strong>
+            <p id="topoWhatIf" class="sub" style="margin:4px 0 8px;">Waiting for telemetry...</p>
+            <div class="grid-3" id="topoMiniCharts" style="margin-bottom:0;"></div>
+          </div>
+
+          <div class="topo-sugg" id="topoSuggestions" aria-label="Live operational suggestions"></div>
+        </div>
+      </div>
+
       <div class="grid-4">
         <div class="card">
           <div class="kpi-label">Submissions Accepted</div>
@@ -1265,9 +1392,676 @@
             log.appendChild(div);
           });
         }
+
+        if (!topoFrozen) renderTopology(s, { fromPoll: true });
       }
 
+      // ---- Interactive Topology & Load Canvas (#626) ----
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      let topoLens = "load";
+      let topoFrozen = false;
+      let topoCollapsed = false;
+      let topoZoom = 1;
+      let topoPan = { x: 10, y: 8 };
+      let topoOffsets = {};
+      let topoSelected = null; // { kind: "node"|"link", id: string }
+      let topoHoverId = null;
+      let topoDrag = null;
+      let topoLastGraph = null;
+      let topoLastState = null;
+
+      function svgEl(tag, attrs) {
+        const el = document.createElementNS(SVG_NS, tag);
+        if (attrs) {
+          Object.keys(attrs).forEach((k) => {
+            if (attrs[k] !== undefined && attrs[k] !== null) el.setAttribute(k, String(attrs[k]));
+          });
+        }
+        return el;
+      }
+
+      function toneColor(tone) {
+        if (tone === "err") return "var(--err)";
+        if (tone === "warn") return "var(--warn)";
+        return "var(--ok)";
+      }
+
+      function classifyPct(pct, inverted, offline) {
+        if (offline) return "err";
+        const v = Math.max(0, Math.min(100, Math.round(pct || 0)));
+        if (inverted) return v < 50 ? "err" : v < 75 ? "warn" : "ok";
+        return v >= 85 ? "err" : v >= 60 ? "warn" : "ok";
+      }
+
+      function proxyTone(proxy) {
+        if (!proxy) return { tone: "ok", label: "Direct", severed: false };
+        if (!proxy.enabled) return { tone: "err", label: "CUT", severed: true };
+        if (proxy.toxics && proxy.toxics.length > 0) {
+          return { tone: "warn", label: proxy.toxics.length + " fault(s)", severed: false };
+        }
+        return { tone: "ok", label: "Healthy", severed: false };
+      }
+
+      function buildLabTopology(s) {
+        const st = s.stats || {};
+        const cfg = s.config || {};
+        const toxi = s.toxiproxy || {};
+        const lastSample = (s.series && s.series.length) ? s.series[s.series.length - 1] : null;
+        const actualSubs = Math.round((lastSample && lastSample.subsPerMinActual) || 0);
+        const targetSubs = Math.max(20, cfg.subsPerMin || 60);
+        const trafficPct = Math.min(100, Math.round((actualSubs / Math.max(targetSubs, 60)) * 100));
+        const ssePct = Math.min(100, Math.round(((st.sseConnected || 0) / 400) * 100));
+        const arenaOk = Boolean(s.arenaHealth && s.arenaHealth.reachable);
+        const arenaLat = (s.arenaHealth && s.arenaHealth.latencyMs) || 0;
+        const arenaRss = (s.arenaHealth && s.arenaHealth.rssMb) || 0;
+        const arenaRamPct = Math.min(100, Math.round((arenaRss / 1024) * 100));
+        const queuePct = Math.min(100, Math.round(((st.pendingCount || 0) / 25) * 100));
+        const verdictLat = st.verdictP95Ms || 0;
+        const workerPct = Math.min(100, Math.round(((st.pendingCount || 0) * 6) + (actualSubs / 3)));
+
+        const cloudSyncP = toxi.cloud_sync;
+        const workerIngP = toxi.worker_ingress;
+        const casP = toxi.cas_proxy;
+
+        const lanCfg = Boolean(s.lanHealth && s.lanHealth.configured);
+        const lanOk = Boolean(s.lanHealth && s.lanHealth.reachable);
+        const casCfg = Boolean(s.casProxyHealth && s.casProxyHealth.configured);
+        const casOk = Boolean(s.casProxyHealth && s.casProxyHealth.reachable);
+
+        const nodes = [
+          {
+            id: "traffic",
+            title: "Lab Traffic & SSE",
+            sub: actualSubs + " subs/m · " + (st.sseConnected || 0) + " SSE",
+            metric: topoLens === "latency" ? (st.submitP95Ms || 0) + "ms" : topoLens === "bandwidth" ? (st.sseConnected || 0) + " SSE" : trafficPct + "%",
+            pct: topoLens === "bandwidth" ? ssePct : trafficPct,
+            tone: classifyPct(Math.max(trafficPct, ssePct), false, false),
+            x: 24, y: 112, w: 186, h: 72
+          },
+          {
+            id: "arena",
+            title: "Cloud Arena Core",
+            sub: arenaOk ? (arenaLat + "ms · " + Math.round(arenaRss) + "MB RSS") : "Unreachable",
+            metric: topoLens === "latency" ? arenaLat + "ms" : arenaOk ? arenaRamPct + "%" : "DOWN",
+            pct: arenaOk ? arenaRamPct : 100,
+            tone: classifyPct(arenaRamPct, false, !arenaOk),
+            x: 268, y: 48, w: 186, h: 72
+          },
+          {
+            id: "queue",
+            title: "Judge Queue & DB",
+            sub: (st.pendingCount || 0) + " queued · p95 " + verdictLat + "ms",
+            metric: topoLens === "latency" ? verdictLat + "ms" : queuePct + "%",
+            pct: topoLens === "latency" ? Math.min(100, Math.round(verdictLat / 60)) : queuePct,
+            tone: topoLens === "latency" ? (verdictLat >= 4000 ? "err" : verdictLat >= 1500 ? "warn" : "ok") : classifyPct(queuePct, false, !arenaOk),
+            x: 268, y: 184, w: 186, h: 72
+          },
+          {
+            id: "lan",
+            title: "LAN Mirror Arena",
+            sub: lanCfg ? (lanOk ? ((s.parity && s.parity.matched) ? "Parity 100%" : "Syncing") : "Offline") : "Not enabled",
+            metric: !lanCfg ? "OFF" : lanOk ? "SYNC" : "DOWN",
+            pct: !lanCfg ? 0 : lanOk ? 18 : 100,
+            tone: !lanCfg ? "warn" : lanOk ? ((s.parity && s.parity.configured && !s.parity.matched) ? "warn" : "ok") : "err",
+            x: 516, y: 48, w: 186, h: 72
+          },
+          {
+            id: "cas",
+            title: "LAN CAS Proxy",
+            sub: casCfg ? (casOk ? ((s.casProxyHealth.latencyMs || 0) + "ms local cache") : "Cache cut / down") : "Cloud direct",
+            metric: !casCfg ? "DIRECT" : casOk ? "WARM" : "CUT",
+            pct: !casCfg ? 55 : casOk ? 92 : 0,
+            tone: !casCfg ? "warn" : classifyPct(casOk ? 92 : 0, true, !casOk),
+            x: 516, y: 184, w: 186, h: 72
+          },
+          {
+            id: "workers",
+            title: "Judge Workers Fleet",
+            sub: (s.zombie && s.zombie.active) ? ("Zombie drill active") : (st.verdictsReceived || 0) + " judged · " + (st.errorRatePct || 0).toFixed(1) + "% err",
+            metric: topoLens === "latency" ? verdictLat + "ms" : workerPct + "%",
+            pct: workerPct,
+            tone: (s.zombie && s.zombie.active) ? "warn" : classifyPct(workerPct, false, (st.errorRatePct || 0) >= 5),
+            x: 760, y: 112, w: 192, h: 72
+          }
+        ];
+
+        const syncState = proxyTone(cloudSyncP);
+        const ingState = proxyTone(workerIngP);
+        const casState = proxyTone(casP);
+
+        const edges = [
+          {
+            id: "edge:traffic-arena",
+            from: "traffic", to: "arena",
+            label: actualSubs + "/m",
+            tone: classifyPct(trafficPct, false, !arenaOk),
+            active: actualSubs > 0 || (st.sseConnected || 0) > 0,
+            severed: !arenaOk,
+            proxy: null
+          },
+          {
+            id: "edge:arena-queue",
+            from: "arena", to: "queue",
+            label: (st.pendingCount || 0) + " queued",
+            tone: classifyPct(queuePct, false, !arenaOk),
+            active: (st.pendingCount || 0) > 0 || s.running,
+            severed: !arenaOk,
+            proxy: null
+          },
+          {
+            id: "wire:cloud_sync",
+            from: "arena", to: "lan",
+            label: cloudSyncP ? ("cloud_sync: " + syncState.label) : (lanCfg ? "LAN Sync" : "Cloud-only"),
+            tone: cloudSyncP ? syncState.tone : (lanCfg ? (lanOk ? "ok" : "err") : "warn"),
+            active: lanCfg && !syncState.severed,
+            severed: syncState.severed || (lanCfg && !lanOk),
+            proxy: "cloud_sync"
+          },
+          {
+            id: "wire:cas_proxy",
+            from: "queue", to: "cas",
+            label: casP ? ("cas_proxy: " + casState.label) : (casCfg ? "CAS Proxy" : "Direct CAS"),
+            tone: casP ? casState.tone : (casCfg ? (casOk ? "ok" : "err") : "warn"),
+            active: !casState.severed && (s.running || casOk),
+            severed: casState.severed || (casCfg && !casOk),
+            proxy: "cas_proxy"
+          },
+          {
+            id: "wire:worker_ingress",
+            from: "cas", to: "workers",
+            label: workerIngP ? ("worker_ingress: " + ingState.label) : "Worker Link",
+            tone: workerIngP ? ingState.tone : "ok",
+            active: !ingState.severed && (s.running || (st.pendingCount || 0) > 0),
+            severed: ingState.severed,
+            proxy: "worker_ingress"
+          }
+        ];
+
+        const headroom = Math.max(0, 100 - Math.max(workerPct, queuePct, arenaRamPct));
+        const tips = [];
+        if (syncState.severed) {
+          tips.push({ tone: "err", title: "Cloud ↔ LAN link is CUT (Toxiproxy)", target: "wire:cloud_sync", action: "restore_cloud_lan", actionLabel: "Restore" });
+        }
+        if (casState.severed) {
+          tips.push({ tone: "warn", title: "LAN CAS cache disabled — falling back to Cloud", target: "wire:cas_proxy", action: "restore_cas_proxy", actionLabel: "Restore Cache" });
+        }
+        if ((st.pendingCount || 0) >= 10 || verdictLat >= 3000) {
+          tips.push({ tone: "err", title: "Queue building (" + (st.pendingCount || 0) + " pending) — connect another laptop worker", target: "workers", action: "tab:laptops", actionLabel: "Add Laptop" });
+        }
+        if (tips.length === 0) {
+          tips.push({ tone: "ok", title: "All lab links healthy · " + headroom + "% estimated headroom", target: "arena" });
+        }
+
+        return { nodes, edges, headroom, tips: tips.slice(0, 3), actualSubs, verdictLat, queuePct };
+      }
+
+      function getTopoSvgScale() {
+        const svg = $("topoSvg");
+        if (!svg) return 1;
+        const rect = svg.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return 1;
+        return Math.min(rect.width / 980, rect.height / 320);
+      }
+
+      function renderTopology(s, opts) {
+        opts = opts || {};
+        topoLastState = s;
+        if (topoCollapsed) return;
+        // Avoid tearing down DOM while actively dragging or keyboard-focused inside SVG/inspector during background polls.
+        if (opts.fromPoll && topoDrag) return;
+        const svg = $("topoSvg");
+        const insp = $("topoInspector");
+        const sugg = $("topoSuggestions");
+        const activeEl = document.activeElement;
+        const focusInSvg = Boolean(activeEl && svg.contains(activeEl));
+        const focusInInsp = Boolean(activeEl && insp.contains(activeEl));
+        const focusInSugg = Boolean(activeEl && sugg.contains(activeEl));
+        const busyInInsp = Boolean(insp.querySelector("button:disabled"));
+
+        const g = buildLabTopology(s);
+        topoLastGraph = g;
+
+        const hp = $("topoHeadroomPill");
+        hp.textContent = (topoFrozen ? "Frozen · " : "") + "Headroom: " + g.headroom + "%";
+        hp.className = "pill " + (g.headroom >= 40 ? "ok" : g.headroom >= 15 ? "warn" : "err");
+
+        if (!(opts.fromPoll && focusInSvg)) {
+          svg.textContent = "";
+          const defs = svgEl("defs");
+          const pat = svgEl("pattern", { id: "lab-topo-dots", width: 20, height: 20, patternUnits: "userSpaceOnUse" });
+          pat.appendChild(svgEl("circle", { cx: 2, cy: 2, r: 1.15, fill: "var(--border)" }));
+          defs.appendChild(pat);
+          svg.appendChild(defs);
+          svg.appendChild(svgEl("rect", { x: 0, y: 0, width: 980, height: 320, fill: "url(#lab-topo-dots)" }));
+
+          const world = svgEl("g", { id: "topoWorld", transform: "translate(" + topoPan.x + " " + topoPan.y + ") scale(" + topoZoom + ")" });
+          svg.appendChild(world);
+
+          // Zone headers
+          [
+            { x: 24, t: "TRAFFIC" },
+            { x: 268, t: "CLOUD CORE + QUEUE" },
+            { x: 516, t: "LAN FAILOVER & CACHE" },
+            { x: 760, t: "WORKERS" }
+          ].forEach((z) => {
+            const tx = svgEl("text", { x: z.x, y: 24, fill: "var(--muted)", "font-size": 10, "font-family": "var(--mono)", "font-weight": 700 });
+            tx.textContent = z.t;
+            world.appendChild(tx);
+          });
+
+          const nodePos = (n) => {
+            const off = topoOffsets[n.id] || { dx: 0, dy: 0 };
+            return { x: n.x + off.dx, y: n.y + off.dy };
+          };
+
+          // Edges
+          g.edges.forEach((e) => {
+            const fn = g.nodes.find((n) => n.id === e.from);
+            const tn = g.nodes.find((n) => n.id === e.to);
+            if (!fn || !tn) return;
+            const p1 = nodePos(fn), p2 = nodePos(tn);
+            const sameCol = Math.abs(p1.x - p2.x) < 40;
+            let d, lblX, lblY;
+            if (sameCol) {
+              const x1 = p1.x + fn.w / 2, y1 = p1.y + fn.h;
+              const x2 = p2.x + tn.w / 2, y2 = p2.y;
+              d = "M " + x1 + " " + y1 + " L " + x2 + " " + y2;
+              lblX = (x1 + x2) / 2;
+              lblY = (y1 + y2) / 2;
+            } else {
+              const x1 = p1.x + fn.w, y1 = p1.y + fn.h / 2;
+              const x2 = p2.x, y2 = p2.y + tn.h / 2;
+              const midX = (x1 + x2) / 2;
+              d = "M " + x1 + " " + y1 + " C " + midX + " " + y1 + ", " + midX + " " + y2 + ", " + x2 + " " + y2;
+              lblX = midX;
+              lblY = (y1 + y2) / 2;
+            }
+            const col = toneColor(e.tone);
+            const sel = topoSelected && topoSelected.kind === "link" && topoSelected.id === e.id;
+            const hi = topoHoverId === e.id;
+
+            const eg = svgEl("g", {
+              role: "button",
+              tabindex: "0",
+              "aria-label": "Inspect link " + e.label,
+              style: "cursor:pointer;",
+              "data-topo-item": "1"
+            });
+            eg.appendChild(svgEl("path", { d: d, fill: "none", stroke: "transparent", "stroke-width": 16 }));
+            const line = svgEl("path", {
+              d: d,
+              fill: "none",
+              stroke: col,
+              "stroke-width": sel || hi ? 3.5 : 2.2,
+              "stroke-dasharray": e.severed ? "5 5" : (e.active ? "8 4" : null)
+            });
+            if (e.active && !e.severed && !topoFrozen) {
+              line.setAttribute("class", "lab-edge-flow");
+              line.style.setProperty("--flow-dur", "1.4s");
+            }
+            eg.appendChild(line);
+
+            const displayLbl = e.label.length > 20 ? e.label.slice(0, 19) + "…" : e.label;
+            const pillW = Math.min(136, Math.max(76, displayLbl.length * 6.2 + 14));
+            const lblG = svgEl("g", { transform: "translate(" + lblX + " " + lblY + ")" });
+            lblG.appendChild(svgEl("rect", {
+              x: -pillW / 2, y: -10, width: pillW, height: 20, rx: 5,
+              fill: "var(--surface)", stroke: sel || hi ? "var(--accent)" : col, "stroke-width": sel ? 1.8 : 1.1
+            }));
+            const lblT = svgEl("text", { "text-anchor": "middle", y: 3.5, fill: "var(--text)", "font-size": 9.5, "font-family": "var(--mono)", "font-weight": 600 });
+            lblT.textContent = displayLbl;
+            lblG.appendChild(lblT);
+            eg.appendChild(lblG);
+
+            eg.addEventListener("click", () => {
+              topoSelected = { kind: "link", id: e.id };
+              renderTopology(topoLastState);
+            });
+            eg.addEventListener("keydown", (ev) => {
+              if (ev.key === "Enter" || ev.key === " ") {
+                ev.preventDefault();
+                topoSelected = { kind: "link", id: e.id };
+                renderTopology(topoLastState);
+              }
+            });
+            world.appendChild(eg);
+          });
+
+          // Nodes
+          g.nodes.forEach((n) => {
+            const pos = nodePos(n);
+            const col = toneColor(n.tone);
+            const sel = topoSelected && topoSelected.kind === "node" && topoSelected.id === n.id;
+            const hi = topoHoverId === n.id;
+            const ng = svgEl("g", {
+              id: "topo-node-" + n.id,
+              role: "button",
+              tabindex: "0",
+              "aria-label": n.title + ", " + n.metric + ", " + n.sub,
+              transform: "translate(" + pos.x + " " + pos.y + ")",
+              style: "cursor:grab;",
+              "data-topo-item": "1"
+            });
+            if (sel || hi) {
+              ng.appendChild(svgEl("rect", { x: -4, y: -4, width: n.w + 8, height: n.h + 8, rx: 11, fill: "none", stroke: "var(--accent)", "stroke-width": 2.4 }));
+            }
+            ng.appendChild(svgEl("rect", { x: 0, y: 0, width: n.w, height: n.h, rx: 9, fill: "var(--surface)", stroke: col, "stroke-width": 1.8 }));
+
+            const titleT = svgEl("text", { x: 12, y: 22, fill: "var(--text)", "font-size": 11.5, "font-weight": 700 });
+            titleT.textContent = n.title;
+            ng.appendChild(titleT);
+
+            const metT = svgEl("text", { x: n.w - 10, y: 22, "text-anchor": "end", fill: col, "font-size": 11.5, "font-family": "var(--mono)", "font-weight": 800 });
+            metT.textContent = n.metric;
+            ng.appendChild(metT);
+
+            const subT = svgEl("text", { x: 12, y: 40, fill: "var(--muted)", "font-size": 10.5, "font-family": "var(--mono)" });
+            subT.textContent = n.sub.slice(0, 26);
+            ng.appendChild(subT);
+
+            const trackW = n.w - 24;
+            ng.appendChild(svgEl("rect", { x: 12, y: n.h - 14, width: trackW, height: 5, rx: 2.5, fill: "var(--border)" }));
+            ng.appendChild(svgEl("rect", { x: 12, y: n.h - 14, width: Math.round(trackW * Math.max(0, Math.min(100, n.pct)) / 100), height: 5, rx: 2.5, fill: col }));
+
+            ng.addEventListener("pointerdown", (ev) => {
+              if (ev.pointerType === "mouse" && ev.button !== 0) return;
+              ev.stopPropagation();
+              const cur = topoOffsets[n.id] || { dx: 0, dy: 0 };
+              topoDrag = { kind: "node", id: n.id, baseX: n.x, baseY: n.y, pointerId: ev.pointerId, sx: ev.clientX, sy: ev.clientY, ox: cur.dx, oy: cur.dy, moved: false };
+              svg.setPointerCapture(ev.pointerId);
+            });
+            ng.addEventListener("keydown", (ev) => {
+              if (ev.key === "Enter" || ev.key === " ") {
+                ev.preventDefault();
+                topoSelected = { kind: "node", id: n.id };
+                renderTopology(topoLastState);
+              }
+            });
+            world.appendChild(ng);
+          });
+        }
+
+        if (!(opts.fromPoll && (focusInInsp || busyInInsp))) {
+          renderTopoInspector(s, g);
+        }
+        renderTopoInsights(s, g);
+        if (!(opts.fromPoll && focusInSugg)) {
+          renderTopoSuggestions(g);
+        }
+      }
+
+      function renderTopoInspector(s, g) {
+        const panel = $("topoInspector");
+        const body = $("topoInspBody");
+        if (!topoSelected) {
+          panel.hidden = true;
+          return;
+        }
+        panel.hidden = false;
+        body.textContent = "";
+        const toxiReady = Boolean(s.toxiproxy && Object.keys(s.toxiproxy).length > 0);
+
+        if (topoSelected.kind === "link") {
+          const edge = g.edges.find((e) => e.id === topoSelected.id);
+          if (!edge) { panel.hidden = true; return; }
+          $("topoInspTitle").textContent = edge.proxy ? ("Wire: " + edge.proxy) : ("Link: " + edge.from + " → " + edge.to);
+          $("topoInspSub").textContent = edge.label;
+
+          const p = document.createElement("div");
+          p.textContent = edge.proxy
+            ? (toxiReady ? "Click-on-wire Toxiproxy fault controls:" : "Start Docker Lab mode to inject live TCP faults on this wire.")
+            : "Internal telemetry link (" + edge.label + ").";
+          body.appendChild(p);
+
+          if (edge.proxy) {
+            const btnWrap = document.createElement("div");
+            btnWrap.className = "topo-group";
+            const actions = edge.proxy === "cloud_sync"
+              ? [
+                  { act: "cut_cloud_lan", lbl: "Cut Link", cls: "danger" },
+                  { act: "throttle_uplink", lbl: "Throttle (5 Mbps)", cls: "" },
+                  { act: "restore_cloud_lan", lbl: "Restore", cls: "primary" }
+                ]
+              : edge.proxy === "cas_proxy"
+                ? [
+                    { act: "kill_cas_proxy", lbl: "Disable Cache", cls: "danger" },
+                    { act: "flaky_wifi", lbl: "Flaky Wi-Fi", cls: "" },
+                    { act: "restore_cas_proxy", lbl: "Restore", cls: "primary" }
+                  ]
+                : [
+                    { act: "flaky_wifi", lbl: "Flaky Wi-Fi", cls: "danger" },
+                    { act: "restore_worker_ingress", lbl: "Restore", cls: "primary" }
+                  ];
+            actions.forEach((item) => {
+              const b = document.createElement("button");
+              b.type = "button";
+              b.className = "topo-btn " + item.cls;
+              b.textContent = item.lbl;
+              b.disabled = !toxiReady;
+              b.addEventListener("click", async () => {
+                const r = await apiPost("/api/chaos", { action: item.act }, b);
+                if (r) showToast("Wire updated: " + item.lbl);
+                pollState();
+              });
+              btnWrap.appendChild(b);
+            });
+            body.appendChild(btnWrap);
+          }
+          return;
+        }
+
+        const node = g.nodes.find((n) => n.id === topoSelected.id);
+        if (!node) { panel.hidden = true; return; }
+        $("topoInspTitle").textContent = node.title;
+        $("topoInspSub").textContent = node.sub;
+
+        const dl = document.createElement("dl");
+        dl.className = "topo-kv";
+        const st = s.stats || {};
+        const pairs = node.id === "arena"
+          ? [["Status", s.arenaHealth && s.arenaHealth.reachable ? "Online" : "Down"], ["Ping", ((s.arenaHealth && s.arenaHealth.latencyMs) || 0) + "ms"], ["RSS RAM", Math.round((s.arenaHealth && s.arenaHealth.rssMb) || 0) + " MB"], ["Error %", (st.errorRatePct || 0).toFixed(2) + "%"]]
+          : node.id === "queue"
+            ? [["Pending", String(st.pendingCount || 0)], ["Verdict p50", (st.verdictP50Ms || 0) + "ms"], ["Verdict p95", (st.verdictP95Ms || 0) + "ms"], ["Submit p95", (st.submitP95Ms || 0) + "ms"]]
+            : node.id === "workers"
+              ? [["Judged", String(st.verdictsReceived || 0)], ["Matched", String(st.verdictsMatched || 0)], ["Mismatched", String(st.verdictsMismatched || 0)], ["Zombie", (s.zombie && s.zombie.active) ? "Active" : "Idle"]]
+              : [["Metric", node.metric], ["Status", node.tone.toUpperCase()]];
+        pairs.forEach(([k, v]) => {
+          const wrap = document.createElement("div");
+          const dt = document.createElement("dt"); dt.textContent = k;
+          const dd = document.createElement("dd"); dd.textContent = v;
+          wrap.appendChild(dt); wrap.appendChild(dd); dl.appendChild(wrap);
+        });
+        body.appendChild(dl);
+
+        if (node.id === "workers") {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "topo-btn primary";
+          btn.textContent = "Copy Extra Laptop Join Command";
+          btn.addEventListener("click", () => switchTab("laptops", false));
+          body.appendChild(btn);
+        }
+      }
+
+      function renderTopoInsights(s, g) {
+        const box = $("topoInsights");
+        if (box.hidden) return;
+        $("topoWhatIf").textContent =
+          "Current load: " + g.actualSubs + " subs/min · verdict p95 " + g.verdictLat + "ms · headroom " + g.headroom + "%. Adding 1 extra 4-slot laptop raises safe capacity by ~80–100 subs/min.";
+        const grid = $("topoMiniCharts");
+        grid.textContent = "";
+        const series = s.series || [];
+        [
+          { title: "Subs/min", vals: series.map((x) => x.subsPerMinActual || 0), color: "var(--accent)" },
+          { title: "Queue Depth", vals: series.map((x) => x.pendingCount || 0), color: "var(--warn)" },
+          { title: "Verdict p95 (ms)", vals: series.map((x) => x.verdictP95Ms || 0), color: "var(--err)" }
+        ].forEach((m) => {
+          const card = document.createElement("div");
+          card.className = "card";
+          card.style.padding = "10px";
+          const lbl = document.createElement("div");
+          lbl.className = "kpi-label";
+          lbl.textContent = m.title + ": " + (m.vals.length ? Math.round(m.vals[m.vals.length - 1]) : 0);
+          card.appendChild(lbl);
+          const sp = svgEl("svg", { viewBox: "0 0 180 42", style: "width:100%;height:42px;margin-top:4px;" });
+          if (m.vals.length >= 2) {
+            const mx = Math.max(1, ...m.vals);
+            const pts = m.vals.map((v, i) => ((i / (m.vals.length - 1)) * 174 + 3).toFixed(1) + "," + (39 - (v / mx) * 34).toFixed(1)).join(" ");
+            sp.appendChild(svgEl("polyline", { fill: "none", stroke: m.color, "stroke-width": 2, points: pts }));
+          }
+          card.appendChild(sp);
+          grid.appendChild(card);
+        });
+      }
+
+      function renderTopoSuggestions(g) {
+        const wrap = $("topoSuggestions");
+        wrap.textContent = "";
+        g.tips.forEach((tip) => {
+          const div = document.createElement("div");
+          div.className = "topo-tip " + tip.tone;
+          div.addEventListener("mouseenter", () => { topoHoverId = tip.target; if (topoLastState) renderTopology(topoLastState); });
+          div.addEventListener("mouseleave", () => { topoHoverId = null; if (topoLastState) renderTopology(topoLastState); });
+          const span = document.createElement("span");
+          span.textContent = tip.title;
+          div.appendChild(span);
+          if (tip.action && tip.actionLabel) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "topo-btn";
+            btn.textContent = tip.actionLabel;
+            btn.addEventListener("click", async () => {
+              if (tip.action === "tab:laptops") {
+                switchTab("laptops", false);
+                return;
+              }
+              const r = await apiPost("/api/chaos", { action: tip.action }, btn);
+              if (r) showToast("Applied: " + tip.actionLabel);
+              pollState();
+            });
+            div.appendChild(btn);
+          }
+          wrap.appendChild(div);
+        });
+      }
+
+      // Topology toolbar & canvas pointer events
+      document.querySelectorAll("[data-topo-lens]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          topoLens = btn.dataset.topoLens;
+          document.querySelectorAll("[data-topo-lens]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          if (topoLastState) renderTopology(topoLastState);
+        });
+      });
+      $("btnTopoToggle").addEventListener("click", () => {
+        topoCollapsed = !topoCollapsed;
+        $("topoBody").hidden = topoCollapsed;
+        $("btnTopoToggle").textContent = topoCollapsed ? "Expand" : "Collapse";
+        $("btnTopoToggle").setAttribute("aria-expanded", String(!topoCollapsed));
+        if (!topoCollapsed && topoLastState) renderTopology(topoLastState);
+      });
+      $("btnTopoInsights").addEventListener("click", () => {
+        const box = $("topoInsights");
+        box.hidden = !box.hidden;
+        $("btnTopoInsights").setAttribute("aria-expanded", String(!box.hidden));
+        if (!box.hidden && topoLastState) renderTopology(topoLastState);
+      });
+      $("btnTopoFreeze").addEventListener("click", () => {
+        topoFrozen = !topoFrozen;
+        $("btnTopoFreeze").textContent = topoFrozen ? "Resume" : "Freeze";
+        $("btnTopoFreeze").setAttribute("aria-pressed", String(topoFrozen));
+        if (topoFrozen) {
+          if (topoLastState) renderTopology(topoLastState);
+        } else {
+          pollState();
+        }
+      });
+      $("btnTopoExport").addEventListener("click", () => {
+        if (!topoLastState) return;
+        const blob = new Blob([JSON.stringify(topoLastState, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "icpc-lab-topology-snapshot.json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+      $("btnTopoZoomIn").addEventListener("click", () => {
+        topoZoom = Math.min(1.8, Math.round((topoZoom + 0.15) * 100) / 100);
+        if (topoLastState) renderTopology(topoLastState);
+      });
+      $("btnTopoZoomOut").addEventListener("click", () => {
+        topoZoom = Math.max(0.6, Math.round((topoZoom - 0.15) * 100) / 100);
+        if (topoLastState) renderTopology(topoLastState);
+      });
+      $("btnTopoReset").addEventListener("click", () => {
+        topoZoom = 1;
+        topoPan = { x: 10, y: 8 };
+        topoOffsets = {};
+        if (topoLastState) renderTopology(topoLastState);
+      });
+      $("btnTopoCloseInsp").addEventListener("click", () => {
+        topoSelected = null;
+        $("topoInspector").hidden = true;
+        if (topoLastState) renderTopology(topoLastState);
+      });
+      window.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          if (topoSelected) {
+            topoSelected = null;
+            $("topoInspector").hidden = true;
+            if (topoLastState) renderTopology(topoLastState);
+          } else if (!$("topoInsights").hidden) {
+            $("topoInsights").hidden = true;
+            $("btnTopoInsights").setAttribute("aria-expanded", "false");
+          }
+        }
+      });
+
+      const topoSvgEl = $("topoSvg");
+      topoSvgEl.addEventListener("pointerdown", (ev) => {
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
+        if (ev.target && ev.target.closest && ev.target.closest("[data-topo-item='1']")) return;
+        topoDrag = { kind: "pan", pointerId: ev.pointerId, sx: ev.clientX, sy: ev.clientY, ox: topoPan.x, oy: topoPan.y, moved: false };
+        topoSvgEl.setPointerCapture(ev.pointerId);
+      });
+      topoSvgEl.addEventListener("pointermove", (ev) => {
+        if (!topoDrag || topoDrag.pointerId !== ev.pointerId) return;
+        const svgScale = getTopoSvgScale();
+        const dxPx = ev.clientX - topoDrag.sx;
+        const dyPx = ev.clientY - topoDrag.sy;
+        if (Math.hypot(dxPx, dyPx) > 4) topoDrag.moved = true;
+        if (topoDrag.kind === "pan") {
+          topoPan = { x: topoDrag.ox + dxPx / svgScale, y: topoDrag.oy + dyPx / svgScale };
+          const worldEl = $("topoWorld");
+          if (worldEl) {
+            worldEl.setAttribute("transform", "translate(" + topoPan.x + " " + topoPan.y + ") scale(" + topoZoom + ")");
+          }
+        } else if (topoDrag.moved) {
+          const denom = svgScale * topoZoom;
+          const nextOff = { dx: topoDrag.ox + dxPx / denom, dy: topoDrag.oy + dyPx / denom };
+          topoOffsets[topoDrag.id] = nextOff;
+          const nodeEl = $("topo-node-" + topoDrag.id);
+          if (nodeEl) {
+            nodeEl.setAttribute("transform", "translate(" + (topoDrag.baseX + nextOff.dx) + " " + (topoDrag.baseY + nextOff.dy) + ")");
+          }
+        }
+      });
+      topoSvgEl.addEventListener("pointerup", (ev) => {
+        if (!topoDrag || topoDrag.pointerId !== ev.pointerId) return;
+        const finished = topoDrag;
+        topoDrag = null;
+        if (finished.kind === "node") {
+          if (!finished.moved) {
+            topoSelected = { kind: "node", id: finished.id };
+          }
+          if (topoLastState) renderTopology(topoLastState);
+        }
+      });
+      topoSvgEl.addEventListener("pointercancel", () => { topoDrag = null; });
+
       async function pollState() {
+        if (document.visibilityState === "hidden") return;
         const snapEpoch = configEpoch;
         try {
           const res = await fetch("/api/state", { cache: "no-store" });
@@ -1285,6 +2079,9 @@
         }
       }
 
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") pollState();
+      });
       pollState();
       refreshJoinCommands();
       setInterval(pollState, 1500);

@@ -190,3 +190,13 @@ export function publishIcpcContestantEvent(
 
   return delivered;
 }
+
+export function getIcpcContestantListenerCount(contestId: string): {
+  direct: number;
+  relay: number;
+  total: number;
+} {
+  const direct = listenersByContest.get(contestId)?.size ?? 0;
+  const relay = relayListenersByContest.get(contestId)?.size ?? 0;
+  return { direct, relay, total: direct + relay };
+}
