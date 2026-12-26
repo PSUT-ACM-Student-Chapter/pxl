@@ -19,6 +19,15 @@ import {
 import type { CasPrincipal } from "./cas-auth";
 import { invalidateBalloonQueueCache } from "./icpc-balloons";
 import { hashNodeToken, newUlid } from "./icpc-cluster-clock";
+import {
+  ackCoordinatorJob,
+  claimCoordinatorTickets,
+  heartbeatCoordinatorJob,
+  isCoordinatorCircuitOpen,
+  isCoordinatorEnabled,
+  nackCoordinatorJob,
+  pushCoordinatorTicket,
+} from "./icpc-coordinator-client";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
 import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
@@ -986,7 +995,17 @@ async function reapStaleLeasesNow(nowMs: number): Promise<number> {
   // for > 60s while official workers are available: fall back to `official` so judging never stalls.
   const strandedCutoffIso = new Date(checkMs - REFERENCE_STRANDED_GRACE_MS).toISOString();
   const strandedRef = await db
-    .select({ id: judgeJobs.id, contestId: judgeJobs.contestId })
+    .select({
+      id: judgeJobs.id,
+      kind: judgeJobs.kind,
+      contestId: judgeJobs.contestId,
+      submissionId: judgeJobs.submissionId,
+      problemId: judgeJobs.problemId,
+      teamId: judgeJobs.teamId,
+      priority: judgeJobs.priority,
+      attemptEpoch: judgeJobs.attemptEpoch,
+      payloadJson: judgeJobs.payloadJson,
+    })
     .from(judgeJobs)
     .where(
       and(
@@ -998,27 +1017,55 @@ async function reapStaleLeasesNow(nowMs: number): Promise<number> {
     .limit(32);
 
   if (strandedRef.length > 0) {
-    const byContest = new Map<string | null, string[]>();
+    const byContest = new Map<string | null, typeof strandedRef>();
     for (const s of strandedRef) {
       const list = byContest.get(s.contestId) ?? [];
-      list.push(s.id);
+      list.push(s);
       byContest.set(s.contestId, list);
     }
-    for (const [cid, ids] of byContest.entries()) {
+    for (const [cid, rows] of byContest.entries()) {
       const refOnline = await countEligibleOnlineWorkers(["reference"], cid);
       if (refOnline > 0) continue;
       const offOnline = await countEligibleOnlineWorkers(["official"], cid);
       if (offOnline <= 0) continue;
-      await db
+      const ids = rows.map((r) => r.id);
+      const updatedRef = await db
         .update(judgeJobs)
         .set({
           requiredPool: "official",
           lastError: `Fallback from reference pool (0 reference workers online at ${nowIso})`,
           updatedAt: now,
         })
-        .where(and(inArray(judgeJobs.id, ids), eq(judgeJobs.status, "queued")));
-      reaped += ids.length;
-      recordWake("official", cid, Math.min(32, ids.length * 2));
+        .where(and(inArray(judgeJobs.id, ids), eq(judgeJobs.status, "queued")))
+        .returning({ id: judgeJobs.id });
+      const updatedIdSet = new Set(updatedRef.map((u) => u.id));
+      reaped += updatedRef.length;
+      if (updatedRef.length > 0) {
+        recordWake("official", cid, Math.min(32, updatedRef.length * 2));
+      }
+      if (isCoordinatorEnabled() && updatedRef.length > 0) {
+        for (const r of rows) {
+          if (!updatedIdSet.has(r.id)) continue;
+          const p = (r.payloadJson ?? {}) as Record<string, unknown>;
+          void ackCoordinatorJob({ jobId: r.id, attemptEpoch: 0 })
+            .then(() =>
+              pushCoordinatorTicket({
+                jobId: r.id,
+                kind: r.kind,
+                contestId: r.contestId,
+                submissionId: r.submissionId,
+                problemId: r.problemId,
+                manifestSha256: typeof p.manifestSha256 === "string" ? p.manifestSha256 : null,
+                sourceSha256: typeof p.sourceSha256 === "string" ? p.sourceSha256 : null,
+                teamId: r.teamId,
+                priority: r.priority,
+                requiredPool: "official",
+                attemptEpoch: r.attemptEpoch,
+              }),
+            )
+            .catch(() => {});
+        }
+      }
     }
   }
 
@@ -1081,9 +1128,17 @@ async function revokeAndHandleStuckJob(
           eq(judgeJobs.attemptEpoch, job.attemptEpoch),
         ),
       )
-      .returning({ id: judgeJobs.id });
+      .returning({
+        id: judgeJobs.id,
+        problemId: judgeJobs.problemId,
+        teamId: judgeJobs.teamId,
+        priority: judgeJobs.priority,
+        requiredPool: judgeJobs.requiredPool,
+        attemptEpoch: judgeJobs.attemptEpoch,
+        payloadJson: judgeJobs.payloadJson,
+      });
 
-    if (updated.length === 0) return { didUpdate: false, autoQuarantined: false };
+    if (updated.length === 0) return { didUpdate: false, autoQuarantined: false, row: null };
 
     let autoQuarantined = false;
     if (job.claimedByWorkerId) {
@@ -1115,12 +1170,48 @@ async function revokeAndHandleStuckJob(
         .where(eq(icpcSubmissions.id, job.submissionId));
     }
 
-    return { didUpdate: true, autoQuarantined };
+    return { didUpdate: true, autoQuarantined, row: updated[0]! };
   });
 
   if (!txRes.didUpdate) return false;
   cancelLeaseWatch(job.id, job.attemptEpoch);
   heartbeatBuffer.untrackJob(job.id, job.attemptEpoch);
+  if (isCoordinatorEnabled()) {
+    if (isPoisonPill || job.kind === "ide_run") {
+      void ackCoordinatorJob({ jobId: job.id, attemptEpoch: 0 }).catch(() => {});
+    } else if (txRes.row) {
+      const row = txRes.row;
+      const p = (row.payloadJson ?? {}) as Record<string, unknown>;
+      const repush = () =>
+        pushCoordinatorTicket({
+          jobId: row.id,
+          kind: job.kind,
+          contestId: job.contestId,
+          submissionId: job.submissionId,
+          problemId: row.problemId,
+          manifestSha256: typeof p.manifestSha256 === "string" ? p.manifestSha256 : null,
+          sourceSha256: typeof p.sourceSha256 === "string" ? p.sourceSha256 : null,
+          teamId: row.teamId,
+          priority: row.priority,
+          requiredPool: row.requiredPool,
+          attemptEpoch: row.attemptEpoch,
+        });
+      if (job.claimedByWorkerId) {
+        void nackCoordinatorJob({
+          jobId: job.id,
+          workerId: job.claimedByWorkerId,
+          attemptEpoch: job.attemptEpoch,
+          reason: reason.slice(0, 120),
+        })
+          .then((ok) => {
+            if (!ok) return repush();
+          })
+          .catch(() => {});
+      } else {
+        void repush().catch(() => {});
+      }
+    }
+  }
   if (txRes.autoQuarantined && job.claimedByWorkerId) {
     heartbeatBuffer.setWorkerBlocked(job.claimedByWorkerId, true);
     removeWorkerPeer(job.claimedByWorkerId);
@@ -1172,6 +1263,20 @@ export type ClaimedWorkerJob = {
   queuedDepth: number;
 };
 
+const COORDINATOR_PG_PEEK_INTERVAL_MS = 10_000;
+const globalForCoordPeek = globalThis as typeof globalThis & {
+  __pxlCoordPgPeekByKey?: Map<string, number>;
+};
+
+function shouldPeekPostgresWhenCoordinatorEmpty(key: string, nowMs: number): boolean {
+  const map = (globalForCoordPeek.__pxlCoordPgPeekByKey ??= new Map<string, number>());
+  const prev = map.get(key) ?? 0;
+  if (nowMs - prev < COORDINATOR_PG_PEEK_INTERVAL_MS) return false;
+  if (map.size > 128) map.clear();
+  map.set(key, nowMs);
+  return true;
+}
+
 export async function claimNextJudgeJob(
   principal: Extract<CasPrincipal, { kind: "node" }>,
   input: {
@@ -1190,12 +1295,13 @@ export async function claimNextJudgeJob(
 
   let lastEligiblePools: JobPoolRequirement[] | undefined;
 
-  const attemptClaim = async (): Promise<{
+  const attemptClaim = async (coordWaitMs = 0): Promise<{
     job: ClaimedWorkerJob | null;
     jobs: ClaimedWorkerJob[];
     workerStatus: WorkerStatus;
     saturated?: boolean;
     hadContention?: boolean;
+    coordinatorWaitedEmpty?: boolean;
   }> => {
     const nowMs = Date.now();
     const now = new Date(nowMs);
@@ -1249,43 +1355,166 @@ export async function claimNextJudgeJob(
       ? eq(judgeJobs.contestId, principal.scopedContestId)
       : undefined;
 
-    // Pre-fetch candidate snapshot + free-worker HRW ring WITHOUT holding any row locks (#588).
-    const [freeOnlineWorkers, initialCandidates] = await Promise.all([
-      listAllFreeOnlineWorkers().catch(() => []),
-      db
-        .select({
-          id: judgeJobs.id,
-          kind: judgeJobs.kind,
-          contestId: judgeJobs.contestId,
-          submissionId: judgeJobs.submissionId,
-          problemId: judgeJobs.problemId,
-          teamId: judgeJobs.teamId,
-          priority: judgeJobs.priority,
-          requiredPool: judgeJobs.requiredPool,
-          attemptEpoch: judgeJobs.attemptEpoch,
-          failureCount: judgeJobs.failureCount,
-          payloadJson: judgeJobs.payloadJson,
-          createdAt: judgeJobs.createdAt,
-        })
-        .from(judgeJobs)
-        .where(
-          and(
-            eq(judgeJobs.status, "queued"),
-            inArray(judgeJobs.requiredPool, pools),
-            contestScopeFilter,
-          ),
-        )
-        .orderBy(asc(judgeJobs.priority), asc(judgeJobs.createdAt))
-        .limit(MAX_CLAIM_CANDIDATES),
-    ]);
+    type CandidateRow = {
+      id: string;
+      kind: typeof judgeJobs.$inferSelect.kind;
+      status: typeof judgeJobs.$inferSelect.status;
+      contestId: string | null;
+      submissionId: string | null;
+      problemId: string | null;
+      teamId: string | null;
+      priority: number;
+      requiredPool: typeof judgeJobs.$inferSelect.requiredPool;
+      attemptEpoch: number;
+      failureCount: number;
+      payloadJson: unknown;
+      createdAt: Date;
+    };
 
-    if (initialCandidates.length === 0) {
-      return { job: null, jobs: [], workerStatus: "online" };
+    const candidateCols = {
+      id: judgeJobs.id,
+      kind: judgeJobs.kind,
+      status: judgeJobs.status,
+      contestId: judgeJobs.contestId,
+      submissionId: judgeJobs.submissionId,
+      problemId: judgeJobs.problemId,
+      teamId: judgeJobs.teamId,
+      priority: judgeJobs.priority,
+      requiredPool: judgeJobs.requiredPool,
+      attemptEpoch: judgeJobs.attemptEpoch,
+      failureCount: judgeJobs.failureCount,
+      payloadJson: judgeJobs.payloadJson,
+      createdAt: judgeJobs.createdAt,
+    };
+
+    let freeOnlineWorkers: Awaited<ReturnType<typeof listAllFreeOnlineWorkers>> = [];
+    let initialCandidates: CandidateRow[] = [];
+    let fromCoordinator = false;
+    let coordReturnedEmpty = false;
+    let coordQueuedDepth: number | null = null;
+    const coordEpochById = new Map<string, number>();
+
+    const releaseUnclaimedCoordTickets = (jobIds: string[]) => {
+      for (const jid of jobIds) {
+        const ep = coordEpochById.get(jid);
+        if (ep && ep > 0) {
+          void nackCoordinatorJob({
+            jobId: jid,
+            workerId: worker.id,
+            attemptEpoch: ep,
+            release: true,
+          }).catch(() => {});
+        }
+      }
+    };
+
+    // Opt-in external Go coordinator fast-path (#593): zero overhead when unset, automatic Postgres fallback on outage.
+    if (isCoordinatorEnabled() && !isCoordinatorCircuitOpen(nowMs)) {
+      const coordMaxJobs = Math.max(1, Math.min(4, input.maxJobs ?? 1, worker.slots - worker.activeSlots));
+      const coordTickets = await claimCoordinatorTickets(
+        {
+          workerId: worker.id,
+          pool: worker.pool,
+          eligiblePools: pools,
+          scopedContestId: principal.scopedContestId,
+          warmProblems: warmList,
+          maxJobs: coordMaxJobs,
+          waitMs: coordWaitMs,
+        },
+        { signal },
+      );
+
+      if (coordTickets !== null) {
+        if (coordTickets.length === 0) {
+          coordReturnedEmpty = true;
+          // Throttled 10s safety-net peek per (pools, contest) against Postgres prevents permanent stranding
+          // if --arena is unset or a push dropped, while keeping normal idle DB load near-zero.
+          const peekKey = `${pools.join(",")}:${principal.scopedContestId ?? "*"}`;
+          if (!shouldPeekPostgresWhenCoordinatorEmpty(peekKey, Date.now())) {
+            return { job: null, jobs: [], workerStatus: "online", coordinatorWaitedEmpty: coordWaitMs > 0 };
+          }
+        } else {
+          const coordIds = coordTickets.map((t) => t.jobId);
+          // Lookup by PK without status/pool filter so we distinguish terminal/running jobs (ack) from live queued pool/contest drift (release nack).
+          const fetched = await db
+            .select(candidateCols)
+            .from(judgeJobs)
+            .where(inArray(judgeJobs.id, coordIds));
+          const byId = new Map(fetched.map((r) => [r.id, r]));
+          const poolSet = new Set(pools);
+          const ordered: CandidateRow[] = [];
+          for (const t of coordTickets) {
+            const row = byId.get(t.jobId);
+            if (
+              !row ||
+              row.status === "completed" ||
+              row.status === "failed" ||
+              row.status === "canceled" ||
+              row.status === "running"
+            ) {
+              // Confirmed terminal/missing OR already running elsewhere (PG fallback/peek) — drop duplicate queue entry
+              // so idle workers never hot-spin re-claiming a running job. Revoke/requeue re-pushes if it ever crashes.
+              void ackCoordinatorJob({ jobId: t.jobId, attemptEpoch: 0 }).catch(() => {});
+            } else if (
+              row.status === "queued" &&
+              poolSet.has(row.requiredPool) &&
+              (!principal.scopedContestId || row.contestId === principal.scopedContestId)
+            ) {
+              ordered.push(row);
+              coordEpochById.set(t.jobId, t.attemptEpoch);
+            } else {
+              // Still queued in Postgres for a different pool/contest — release lease cleanly and sync authoritative requiredPool.
+              void nackCoordinatorJob({
+                jobId: t.jobId,
+                workerId: worker.id,
+                attemptEpoch: t.attemptEpoch,
+                requeuePool: row.requiredPool,
+                release: true,
+              }).catch(() => {});
+            }
+          }
+          if (ordered.length > 0) {
+            initialCandidates = ordered;
+            fromCoordinator = true;
+            coordQueuedDepth = coordTickets[coordTickets.length - 1]?.queuedDepthAfter ?? 0;
+          }
+        }
+      }
     }
 
-    // Only compute per-team in-flight counts when choosing among >1 candidates (outside write lock).
+    if (!fromCoordinator) {
+      // Pre-fetch candidate snapshot + free-worker HRW ring WITHOUT holding any row locks (#588).
+      const [freeWorkers, pgCandidates] = await Promise.all([
+        listAllFreeOnlineWorkers().catch(() => []),
+        db
+          .select(candidateCols)
+          .from(judgeJobs)
+          .where(
+            and(
+              eq(judgeJobs.status, "queued"),
+              inArray(judgeJobs.requiredPool, pools),
+              contestScopeFilter,
+            ),
+          )
+          .orderBy(asc(judgeJobs.priority), asc(judgeJobs.createdAt))
+          .limit(MAX_CLAIM_CANDIDATES),
+      ]);
+      freeOnlineWorkers = freeWorkers;
+      initialCandidates = pgCandidates;
+    }
+
+    if (initialCandidates.length === 0) {
+      return {
+        job: null,
+        jobs: [],
+        workerStatus: "online",
+        coordinatorWaitedEmpty: coordReturnedEmpty && coordWaitMs > 0,
+      };
+    }
+
+    // Only compute per-team in-flight counts when choosing among >1 candidates on Postgres path.
     const teamInFlight = new Map<string, number>();
-    if (initialCandidates.length > 1) {
+    if (!fromCoordinator && initialCandidates.length > 1) {
       const teamIds = [...new Set(initialCandidates.map((c) => c.teamId).filter((t): t is string => Boolean(t)))];
       if (teamIds.length > 0) {
         const runningByTeam = await db
@@ -1302,155 +1531,197 @@ export async function claimNextJudgeJob(
       }
     }
 
-    // Count free slots strictly among workers eligible to serve the top queued candidate's pool/contest.
+    // Count free slots strictly among workers eligible to serve the top queued candidate's pool/contest (Postgres path).
     const topCandidate = initialCandidates[0]!;
-    const eligibleFleetFreeSlots = countEligibleFleetFreeSlots(
-      freeOnlineWorkers,
-      topCandidate.requiredPool,
-      topCandidate.contestId,
-    );
+    const eligibleFleetFreeSlots = fromCoordinator
+      ? 0
+      : countEligibleFleetFreeSlots(
+          freeOnlineWorkers,
+          topCandidate.requiredPool,
+          topCandidate.contestId,
+        );
 
-    const txOutcome = await db.transaction(async (tx) => {
-      // Lock ONLY the worker row to guarantee `active_slots < slots` under concurrent claims.
-      const [lockedWorker] = await tx
-        .select({
-          id: judgeWorkers.id,
-          slots: judgeWorkers.slots,
-          activeSlots: judgeWorkers.activeSlots,
-          status: judgeWorkers.status,
-        })
-        .from(judgeWorkers)
-        .where(eq(judgeWorkers.id, worker.id))
-        .for("update");
-
-      if (
-        !lockedWorker ||
-        lockedWorker.status !== "online" ||
-        lockedWorker.activeSlots >= lockedWorker.slots
-      ) {
-        return { claimedRows: [], saturated: lockedWorker ? lockedWorker.activeSlots >= lockedWorker.slots : false, misses: 0 };
-      }
-
-      const freeWorkerSlots = lockedWorker.slots - lockedWorker.activeSlots;
-      const targetBatch = computeEffectiveClaimBatchSize({
-        requestedMaxJobs: input.maxJobs,
-        freeWorkerSlots,
-        candidateCount: initialCandidates.length,
-        totalOnlineFreeSlots: eligibleFleetFreeSlots,
-        candidateLimit: MAX_CLAIM_CANDIDATES,
-      });
-      if (targetBatch <= 0) return { claimedRows: [], saturated: false, misses: 0 };
-
-      const remaining = [...initialCandidates];
-      const claimedRows: Array<{
-        chosen: (typeof initialCandidates)[number];
+    let txOutcome: {
+      claimedRows: Array<{
+        chosen: CandidateRow;
         nextEpoch: number;
         hardDeadlineAt: Date;
-      }> = [];
-      let misses = 0;
-      const MAX_CAS_MISSES = 8;
-      // Full FNV-1a hash over worker.id so workers sharing a suffix (e.g. lab-01-worker, lab-02-worker) spread evenly.
-      let workerSpread = 2166136261;
-      for (let i = 0; i < worker.id.length; i++) {
-        workerSpread = Math.imul(workerSpread ^ worker.id.charCodeAt(i), 16777619) >>> 0;
-      }
-
-      // Bounded CAS loop inside tx releases the DB connection quickly under heavy contention.
-      while (claimedRows.length < targetBatch && remaining.length > 0 && misses < MAX_CAS_MISSES) {
-        let chosen: (typeof initialCandidates)[number];
-        if (misses >= 2 && remaining.length > 1) {
-          const topPriority = remaining[0]!.priority;
-          let tierEnd = 1;
-          while (tierEnd < remaining.length && remaining[tierEnd]!.priority === topPriority) {
-            tierEnd++;
-          }
-          const offset = ((workerSpread + misses) >>> 0) % tierEnd;
-          chosen = remaining.splice(offset, 1)[0]!;
-        } else {
-          const best = pickBestCandidateJob(
-            remaining.map((c) => {
-              const p = c.payloadJson as Record<string, unknown>;
-              return {
-                id: c.id,
-                priority: c.priority,
-                teamId: c.teamId,
-                manifestSha256: typeof p?.manifestSha256 === "string" ? p.manifestSha256 : null,
-                createdAtMs: c.createdAt.getTime(),
-                requiredPool: c.requiredPool,
-                contestId: c.contestId,
-              };
-            }),
-            {
-              teamInFlightCounts: teamInFlight,
-              warmManifests: warmSet,
-              claimingWorkerId: worker.id,
-              freeOnlineWorkers: remaining.length > 1 ? freeOnlineWorkers : undefined,
-            },
-          );
-          if (!best) break;
-          const idx = remaining.findIndex((c) => c.id === best.id);
-          if (idx === -1) break;
-          chosen = remaining.splice(idx, 1)[0]!;
-        }
-
-        const payload = (chosen.payloadJson ?? {}) as Record<string, unknown>;
-        const timeLimitMs = typeof payload.timeLimitMs === "number" ? payload.timeLimitMs : 2_000;
-        const testcaseCount = typeof payload.testcaseCount === "number" ? payload.testcaseCount : 40;
-        const hardCapMs = computeJobHardCapMs(testcaseCount, timeLimitMs);
-        const leaseExpiresAt = new Date(nowMs + WORKER_LEASE_TTL_MS);
-        const hardDeadlineAt = new Date(nowMs + hardCapMs);
-
-        // Optimistic 1-row fenced claim (#588): verifies status, attemptEpoch, requiredPool, and contest scope!
-        const [updated] = await tx
-          .update(judgeJobs)
-          .set({
-            status: "running",
-            attemptEpoch: sql`${judgeJobs.attemptEpoch} + 1`,
-            claimedByWorkerId: worker.id,
-            stage: "downloading",
-            stageStartedAt: now,
-            progressIndex: 0,
-            leaseExpiresAt,
-            hardDeadlineAt,
-            updatedAt: now,
+      }>;
+      saturated: boolean;
+      misses: number;
+    };
+    try {
+      txOutcome = await db.transaction(async (tx) => {
+        // Lock ONLY the worker row to guarantee `active_slots < slots` under concurrent claims.
+        const [lockedWorker] = await tx
+          .select({
+            id: judgeWorkers.id,
+            slots: judgeWorkers.slots,
+            activeSlots: judgeWorkers.activeSlots,
+            status: judgeWorkers.status,
           })
-          .where(
-            and(
-              eq(judgeJobs.id, chosen.id),
-              eq(judgeJobs.status, "queued"),
-              eq(judgeJobs.attemptEpoch, chosen.attemptEpoch),
-              inArray(judgeJobs.requiredPool, pools),
-              contestScopeFilter,
-            ),
-          )
-          .returning({ attemptEpoch: judgeJobs.attemptEpoch });
+          .from(judgeWorkers)
+          .where(eq(judgeWorkers.id, worker.id))
+          .for("update");
 
-        if (!updated) {
-          misses++;
-          continue;
+        if (
+          !lockedWorker ||
+          lockedWorker.status !== "online" ||
+          lockedWorker.activeSlots >= lockedWorker.slots
+        ) {
+          return { claimedRows: [], saturated: lockedWorker ? lockedWorker.activeSlots >= lockedWorker.slots : false, misses: 0 };
         }
 
-        if (chosen.teamId) {
-          teamInFlight.set(chosen.teamId, (teamInFlight.get(chosen.teamId) ?? 0) + 1);
+        const freeWorkerSlots = lockedWorker.slots - lockedWorker.activeSlots;
+        const targetBatch = fromCoordinator
+          ? Math.min(freeWorkerSlots, initialCandidates.length)
+          : computeEffectiveClaimBatchSize({
+              requestedMaxJobs: input.maxJobs,
+              freeWorkerSlots,
+              candidateCount: initialCandidates.length,
+              totalOnlineFreeSlots: eligibleFleetFreeSlots,
+              candidateLimit: MAX_CLAIM_CANDIDATES,
+            });
+        if (targetBatch <= 0) return { claimedRows: [], saturated: false, misses: 0 };
+
+        const remaining = [...initialCandidates];
+        const claimedRows: Array<{
+          chosen: CandidateRow;
+          nextEpoch: number;
+          hardDeadlineAt: Date;
+        }> = [];
+        let misses = 0;
+        const MAX_CAS_MISSES = 8;
+        // Full FNV-1a hash over worker.id so workers sharing a suffix (e.g. lab-01-worker, lab-02-worker) spread evenly.
+        let workerSpread = 2166136261;
+        for (let i = 0; i < worker.id.length; i++) {
+          workerSpread = Math.imul(workerSpread ^ worker.id.charCodeAt(i), 16777619) >>> 0;
         }
-        claimedRows.push({
-          chosen,
-          nextEpoch: updated.attemptEpoch,
-          hardDeadlineAt,
-        });
-      }
 
-      if (claimedRows.length > 0) {
-        await tx
-          .update(judgeWorkers)
-          .set({ activeSlots: lockedWorker.activeSlots + claimedRows.length, lastSeenAt: now })
-          .where(eq(judgeWorkers.id, worker.id));
-      }
+        // Bounded CAS loop inside tx releases the DB connection quickly under heavy contention.
+        while (claimedRows.length < targetBatch && remaining.length > 0 && misses < MAX_CAS_MISSES) {
+          let chosen: CandidateRow;
+          if (fromCoordinator) {
+            chosen = remaining.shift()!;
+          } else if (misses >= 2 && remaining.length > 1) {
+            const topPriority = remaining[0]!.priority;
+            let tierEnd = 1;
+            while (tierEnd < remaining.length && remaining[tierEnd]!.priority === topPriority) {
+              tierEnd++;
+            }
+            const offset = ((workerSpread + misses) >>> 0) % tierEnd;
+            chosen = remaining.splice(offset, 1)[0]!;
+          } else {
+            const best = pickBestCandidateJob(
+              remaining.map((c) => {
+                const p = c.payloadJson as Record<string, unknown>;
+                return {
+                  id: c.id,
+                  priority: c.priority,
+                  teamId: c.teamId,
+                  manifestSha256: typeof p?.manifestSha256 === "string" ? p.manifestSha256 : null,
+                  createdAtMs: c.createdAt.getTime(),
+                  requiredPool: c.requiredPool,
+                  contestId: c.contestId,
+                };
+              }),
+              {
+                teamInFlightCounts: teamInFlight,
+                warmManifests: warmSet,
+                claimingWorkerId: worker.id,
+                freeOnlineWorkers: remaining.length > 1 ? freeOnlineWorkers : undefined,
+              },
+            );
+            if (!best) break;
+            const idx = remaining.findIndex((c) => c.id === best.id);
+            if (idx === -1) break;
+            chosen = remaining.splice(idx, 1)[0]!;
+          }
 
-      return { claimedRows, saturated: false, misses };
-    });
+          const payload = (chosen.payloadJson ?? {}) as Record<string, unknown>;
+          const timeLimitMs = typeof payload.timeLimitMs === "number" ? payload.timeLimitMs : 2_000;
+          const testcaseCount = typeof payload.testcaseCount === "number" ? payload.testcaseCount : 40;
+          const hardCapMs = computeJobHardCapMs(testcaseCount, timeLimitMs);
+          const leaseExpiresAt = new Date(nowMs + WORKER_LEASE_TTL_MS);
+          const hardDeadlineAt = new Date(nowMs + hardCapMs);
+          const coordEpoch = coordEpochById.get(chosen.id) ?? 0;
+
+          // Optimistic 1-row fenced claim (#588): verifies status, attemptEpoch, requiredPool, and contest scope!
+          const [updated] = await tx
+            .update(judgeJobs)
+            .set({
+              status: "running",
+              attemptEpoch:
+                coordEpoch > 0
+                  ? sql`GREATEST(${judgeJobs.attemptEpoch} + 1, ${coordEpoch})`
+                  : sql`${judgeJobs.attemptEpoch} + 1`,
+              claimedByWorkerId: worker.id,
+              stage: "downloading",
+              stageStartedAt: now,
+              progressIndex: 0,
+              leaseExpiresAt,
+              hardDeadlineAt,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(judgeJobs.id, chosen.id),
+                eq(judgeJobs.status, "queued"),
+                eq(judgeJobs.attemptEpoch, chosen.attemptEpoch),
+                inArray(judgeJobs.requiredPool, pools),
+                contestScopeFilter,
+              ),
+            )
+            .returning({ attemptEpoch: judgeJobs.attemptEpoch });
+
+          if (!updated) {
+            misses++;
+            continue;
+          }
+
+          if (chosen.teamId) {
+            teamInFlight.set(chosen.teamId, (teamInFlight.get(chosen.teamId) ?? 0) + 1);
+          }
+          claimedRows.push({
+            chosen,
+            nextEpoch: updated.attemptEpoch,
+            hardDeadlineAt,
+          });
+        }
+
+        if (claimedRows.length > 0) {
+          await tx
+            .update(judgeWorkers)
+            .set({ activeSlots: lockedWorker.activeSlots + claimedRows.length, lastSeenAt: now })
+            .where(eq(judgeWorkers.id, worker.id));
+        }
+
+        return { claimedRows, saturated: false, misses };
+      });
+    } catch (err) {
+      if (fromCoordinator) {
+        releaseUnclaimedCoordTickets(initialCandidates.map((c) => c.id));
+      }
+      throw err;
+    }
 
     const claimedBatch = txOutcome.claimedRows;
+    if (fromCoordinator) {
+      const committedIds = new Set(claimedBatch.map((r) => r.chosen.id));
+      const uncommitted = initialCandidates.filter((c) => !committedIds.has(c.id)).map((c) => c.id);
+      if (uncommitted.length > 0) {
+        if (txOutcome.saturated || txOutcome.misses === 0) {
+          // Worker saturated or targetBatch truncated — tickets are still genuinely queued, release cleanly.
+          releaseUnclaimedCoordTickets(uncommitted);
+        } else {
+          // CAS missed because another worker claimed/canceled the row in Postgres — drop duplicate entry to avoid spin.
+          for (const jid of uncommitted) {
+            void ackCoordinatorJob({ jobId: jid, attemptEpoch: 0 }).catch(() => {});
+          }
+        }
+      }
+    }
+
     if (claimedBatch.length === 0) {
       return {
         job: null,
@@ -1461,7 +1732,7 @@ export async function claimNextJudgeJob(
       };
     }
 
-    const queuedDepth = Math.max(0, initialCandidates.length - claimedBatch.length);
+    const queuedDepth = coordQueuedDepth ?? Math.max(0, initialCandidates.length - claimedBatch.length);
 
     // Batched, deduplicated post-claim hydration (at most 1 submissions query + 1 batched manifest query).
     const contestIdsForCanonical = [
@@ -1607,10 +1878,16 @@ export async function claimNextJudgeJob(
     };
   };
 
-  let first = await attemptClaim();
+  // Pass waitMs directly on the initial coordinator claim so idle polls do 1 worker lookup + 1 HTTP wait (no double poll).
+  const initialCoordWaitMs =
+    input.waitMs && input.waitMs > 0 && isCoordinatorEnabled() && !isCoordinatorCircuitOpen()
+      ? Math.min(input.waitMs, 4_000)
+      : 0;
+
+  let first = await attemptClaim(initialCoordWaitMs);
   // If every candidate in our snapshot was stolen concurrently, re-read fresh candidates once before sleeping.
   if (first.jobs.length === 0 && first.hadContention && first.workerStatus === "online" && !first.saturated) {
-    first = await attemptClaim();
+    first = await attemptClaim(0);
   }
   if (first.saturated && input.waitMs && input.waitMs > 0 && !signal?.aborted) {
     // Pace saturated workers without registering them in workerWakeups so dropped responses can't tight-spin.
@@ -1632,6 +1909,7 @@ export async function claimNextJudgeJob(
     first.jobs.length > 0 ||
     first.workerStatus !== "online" ||
     first.saturated ||
+    first.coordinatorWaitedEmpty ||
     !lastEligiblePools ||
     !input.waitMs ||
     input.waitMs <= 0
@@ -1644,7 +1922,7 @@ export async function claimNextJudgeJob(
     scopedContestId: principal.scopedContestId,
   });
   if (!woken || signal?.aborted) return { job: null, jobs: [], workerStatus: "online" };
-  const afterWake = await attemptClaim();
+  const afterWake = await attemptClaim(0);
   return { job: afterWake.job, jobs: afterWake.jobs, workerStatus: afterWake.workerStatus };
 }
 
@@ -1805,6 +2083,18 @@ export async function heartbeatJudgeJob(
     });
   }
 
+  if (isCoordinatorEnabled()) {
+    void heartbeatCoordinatorJob({
+      jobId: session.jobId,
+      workerId: principal.nodeId,
+      attemptEpoch: input.attemptEpoch,
+      stage: session.stage,
+      progressIndex: session.progressIndex,
+      totalCases: session.totalCases ?? input.totalCases,
+      contestId: session.contestId,
+    }).catch(() => {});
+  }
+
   return { ok: true, leaseExpiresAtIso: new Date(session.leaseExpiresAtMs).toISOString() };
 }
 
@@ -1883,6 +2173,7 @@ export async function completeJudgeJob(
   }
 
   // Handle worker-reported internal errors with strict epoch fencing + poison-pill guard.
+  // revokeAndHandleStuckJob already syncs the coordinator (poison-pill ack or nack + fallback re-push).
   if (input.internalError) {
     const revoked = await revokeAndHandleStuckJob(
       job,
@@ -1941,6 +2232,9 @@ export async function completeJudgeJob(
     cancelLeaseWatch(job.id, input.attemptEpoch);
     heartbeatBuffer.untrackJob(job.id, input.attemptEpoch);
     heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
+    if (isCoordinatorEnabled()) {
+      void ackCoordinatorJob({ jobId: job.id, workerId: worker.id, attemptEpoch: input.attemptEpoch }).catch(() => {});
+    }
     const waiter = ideWaiters.get(job.id);
     if (waiter) {
       ideWaiters.delete(job.id);
@@ -2041,6 +2335,9 @@ export async function completeJudgeJob(
     cancelLeaseWatch(job.id, input.attemptEpoch);
     heartbeatBuffer.untrackJob(job.id, input.attemptEpoch);
     heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
+    if (isCoordinatorEnabled()) {
+      void ackCoordinatorJob({ jobId: job.id, workerId: worker.id, attemptEpoch: input.attemptEpoch }).catch(() => {});
+    }
     return { ok: true, status: "committed" };
   }
 
@@ -2209,6 +2506,7 @@ export async function completeJudgeJob(
         return {
           stale: false as const,
           escalated: true as const,
+          escalatedJobId: insertedEscalation.id,
           subRow,
           probLetter: probRow.letter,
           effectiveVerdict: "PENDING",
@@ -2298,8 +2596,32 @@ export async function completeJudgeJob(
   heartbeatBuffer.untrackJob(job.id, input.attemptEpoch);
   heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
 
+  if (isCoordinatorEnabled()) {
+    void ackCoordinatorJob({
+      jobId: job.id,
+      workerId: worker.id,
+      attemptEpoch: input.attemptEpoch,
+    }).catch(() => {});
+  }
+
   if (txResult.escalated) {
     notifyWorkersOfNewJob({ requiredPool: "reference", contestId: job.contestId, count: 2 });
+    if (isCoordinatorEnabled() && txResult.escalatedJobId) {
+      const payload = (job.payloadJson ?? {}) as Record<string, unknown>;
+      void pushCoordinatorTicket({
+        jobId: txResult.escalatedJobId,
+        kind: "submission",
+        contestId: job.contestId,
+        submissionId: txResult.subRow.id,
+        problemId: job.problemId,
+        manifestSha256: typeof payload.manifestSha256 === "string" ? payload.manifestSha256 : null,
+        sourceSha256: typeof payload.sourceSha256 === "string" ? payload.sourceSha256 : null,
+        teamId: txResult.subRow.teamId,
+        priority: 0,
+        requiredPool: "reference",
+        enqueuedAtMs: now.getTime(),
+      }).catch(() => {});
+    }
     publishIcpcContestantEvent({
       type: "submission_progress",
       contestId: job.contestId,
@@ -2491,14 +2813,30 @@ export async function runIdeCodeOnNativeWorkers(params: {
   }
 
   notifyWorkersOfNewJob({ requiredPool: "ide", contestId: params.contestId ?? null, count: 2 });
+  if (isCoordinatorEnabled()) {
+    void pushCoordinatorTicket({
+      jobId,
+      kind: "ide_run",
+      contestId: params.contestId ?? null,
+      teamId: params.teamId ?? null,
+      priority,
+      requiredPool: "ide",
+      attemptEpoch: 0,
+      enqueuedAtMs: Date.now(),
+    }).catch(() => {});
+  }
 
   const payload = await waitPromise;
   if (!payload) {
     // Clean up unclaimed job if no worker picked it up in time.
-    await db
+    const canceled = await db
       .update(judgeJobs)
       .set({ status: "canceled", lastError: "IDE waiter timed out", updatedAt: new Date() })
-      .where(and(eq(judgeJobs.id, jobId), eq(judgeJobs.status, "queued")));
+      .where(and(eq(judgeJobs.id, jobId), eq(judgeJobs.status, "queued")))
+      .returning({ id: judgeJobs.id });
+    if (canceled.length > 0 && isCoordinatorEnabled()) {
+      void ackCoordinatorJob({ jobId, attemptEpoch: 0 }).catch(() => {});
+    }
     return { ok: false, error: "No judge worker completed the run in time. Try again in a moment." };
   }
 
