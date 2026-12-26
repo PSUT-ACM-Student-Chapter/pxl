@@ -11,11 +11,13 @@ import { activeQuest, allTimeGp, weekGp } from "./quests";
 import { currentSemester } from "./semesters";
 import { allTracks, nextLectures, trackRecommendations, trainingRoles } from "./tracks";
 import { hiitSpotlight } from "./hiit";
+import { formatParticipantModeLabel } from "./icpc-registration";
+import { listUpcomingIcpcContestsForUser } from "./icpc-upcoming";
 import { currentStreak } from "./scoring";
 
 // Everything the home page's "Today" shows a signed-in member: today's Daily
 // Gud, their gitgud, their week, streak and level, duels waiting on them, and
-// the next Codeforces round. One loader for all three designs.
+// the next PSUT / Codeforces round. One loader for all three designs.
 
 async function solveDays(userId: string) {
   const rows = await db
@@ -59,7 +61,14 @@ export type Today = Awaited<ReturnType<typeof todayFor>>;
 
 export async function todayFor(
   userId: string,
-  opts: { skipDuels?: boolean; skipTraining?: boolean; skipNextRound?: boolean; rating?: number | null } = {},
+  opts: {
+    skipDuels?: boolean;
+    skipTraining?: boolean;
+    skipNextRound?: boolean;
+    rating?: number | null;
+    userEmail?: string | null;
+    studentId?: string | null;
+  } = {},
 ) {
   const semesterPromise = currentSemester();
   const trainingPromise = semesterPromise.then(async (semester) => {
@@ -77,7 +86,7 @@ export async function todayFor(
     return { semester, roles, next, recommendations };
   });
 
-  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList, trainingData, coaching] = await Promise.all([
+  const [daily, quest, week, gp, days, duelList, contests, upcomingIcpc, weekBoard, steps, hiit, trackList, trainingData, coaching] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
@@ -85,6 +94,11 @@ export async function todayFor(
     solveDays(userId),
     opts.skipDuels ? Promise.resolve([]) : openDuels(userId),
     opts.skipNextRound ? Promise.resolve(null) : contestsState({ backgroundRefresh: true }).catch(() => null),
+    opts.skipNextRound
+      ? Promise.resolve([])
+      : listUpcomingIcpcContestsForUser(
+          { id: userId, email: opts.userEmail ?? "", studentId: opts.studentId ?? null },
+        ).catch(() => []),
     board("gg-week"),
     semesterPromise.then((semester) => firstSteps(userId, semester.id)),
     hiitSpotlight(userId),
@@ -108,6 +122,7 @@ export async function todayFor(
   const rank = weekBoard.findIndex((r) => r.id === userId);
   const now = Date.now();
   const nextRound = contests?.upcoming.find((c) => c.start > now) ?? null;
+  const nextPsut = upcomingIcpc[0] ?? null;
   return {
     daily: { number: daily.number, end: daily.end, tiers: daily.tiers.map((t) => ({ tier: t.tier, key: t.problemKey, name: t.problemName, solvers: t.solvers.length, mine: t.mine })) },
     quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: hidesRating(quest) ? null : quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,
@@ -117,6 +132,19 @@ export async function todayFor(
     streak,
     duels: duelList,
     nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
+    nextIcpcContest: nextPsut
+      ? {
+          title: nextPsut.title,
+          slug: nextPsut.slug,
+          start: nextPsut.startsAtMs,
+          live: nextPsut.effectiveStatus === "running",
+          formatLabel: formatParticipantModeLabel(nextPsut.participantMode),
+          registered: nextPsut.registered,
+          canRegisterNow: nextPsut.canRegisterNow,
+          registerHref: nextPsut.registerHref,
+          hubHref: nextPsut.hubHref,
+        }
+      : null,
     firstSteps: { daily: steps.daily, gitgud: steps.gitgud, track: steps.track || mine.length > 0 },
     hiit,
     coaching: { ...coaching, nudge },

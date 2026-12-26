@@ -521,6 +521,7 @@ const ContestSettingsPatchSchema = z.object({
     .optional(),
   participantMode: z.enum(["team", "solo", "both"]).optional(),
   registrationMode: z.enum(["staff_managed", "self_register"]).optional(),
+  promoteInBanner: z.boolean().optional(),
 });
 
 export async function updateIcpcContestSettingsAction(
@@ -548,6 +549,7 @@ export async function updateIcpcContestSettingsAction(
     submissionCooldownSec?: number;
     participantMode?: IcpcParticipantMode;
     registrationMode?: IcpcRegistrationMode;
+    promoteInBanner?: boolean;
   },
 ): Promise<ActionResult> {
   const user = await requireUser();
@@ -570,6 +572,15 @@ export async function updateIcpcContestSettingsAction(
     !(await hasIcpcPermission(user, "icpc.manage"))
   ) {
     return { ok: false, error: "Global icpc.manage permission is required to change the linked DOMjudge Contest ID." };
+  }
+
+  // Promoting a contest into the global site-wide top banner requires global icpc.manage.
+  if (
+    clean.promoteInBanner !== undefined &&
+    clean.promoteInBanner !== contest.promoteInBanner &&
+    !(await hasIcpcPermission(user, "icpc.manage"))
+  ) {
+    return { ok: false, error: "Global icpc.manage permission is required to promote a contest in the site-wide top banner." };
   }
 
   const now = new Date();
@@ -835,6 +846,27 @@ export async function updateIcpcContestSettingsAction(
       }
 
       const nextParticipantMode = clean.participantMode ?? contest.participantMode;
+      const effectiveStatusAfterPatch = resolveIcpcContestStatus(
+        nextStatus ?? contest.status,
+        startsAtChanged ? nextStartsAt : contest.startsAt,
+        nextEndsAt ?? contest.endsAt,
+        now.getTime(),
+      );
+      if (
+        clean.promoteInBanner === true &&
+        effectiveStatusAfterPatch !== "scheduled" &&
+        effectiveStatusAfterPatch !== "running"
+      ) {
+        throw new Error(
+          "Top banner promotion can only be enabled on a Scheduled or Live contest.",
+        );
+      }
+      const nextPromoteInBanner =
+        effectiveStatusAfterPatch === "draft" ||
+        effectiveStatusAfterPatch === "ended" ||
+        effectiveStatusAfterPatch === "archived"
+          ? false
+          : clean.promoteInBanner;
 
       await tx
         .update(icpcContests)
@@ -862,6 +894,7 @@ export async function updateIcpcContestSettingsAction(
               }
             : {}),
           ...(clean.registrationMode !== undefined ? { registrationMode: clean.registrationMode } : {}),
+          ...(nextPromoteInBanner !== undefined ? { promoteInBanner: nextPromoteInBanner } : {}),
           updatedAt: now,
         })
         .where(eq(icpcContests.id, contest.id));
@@ -1095,6 +1128,18 @@ export async function updateIcpcContestSettingsAction(
     revalidatePath(`/c/${nextShortCode}`);
   }
   revalidatePath("/icpc");
+  if (
+    clean.promoteInBanner !== undefined ||
+    nextStatus !== undefined ||
+    startsAtChanged ||
+    nextEndsAt !== undefined ||
+    clean.participantMode !== undefined ||
+    clean.registrationMode !== undefined ||
+    clean.title !== undefined
+  ) {
+    revalidatePath("/", "layout");
+    revalidatePath("/contests");
+  }
 
   const baseMsg =
     clean.shiftStartMinutes !== undefined
@@ -2458,9 +2503,11 @@ export async function createAndLinkIcpcRegistrationFormAction(
       participantMode: normalizeParticipantMode(contest.participantMode),
       actorUserId: user.id,
     });
+    revalidatePath("/", "layout");
     revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}`);
     revalidatePath("/icpc");
+    revalidatePath("/contests");
     revalidatePath("/forms");
     return {
       ok: true,
@@ -2521,9 +2568,11 @@ export async function linkIcpcRegistrationFormAction(
     .where(eq(icpcContests.id, contest.id));
 
   invalidateIcpcCache();
+  revalidatePath("/", "layout");
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
   revalidatePath("/icpc");
+  revalidatePath("/contests");
   return {
     ok: true,
     message: nextFormId

@@ -2554,6 +2554,7 @@ export const icpcContests = pgTable(
     // Team, Solo, or Mixed (Both) ICPC mode, open/staff registration, and PXL Arena Rating mascot classes (Bo / Socks / Whiskers / Luna).
     participantMode: text("participant_mode", { enum: ["team", "solo", "both"] }).notNull().default("team"),
     registrationMode: text("registration_mode", { enum: ["staff_managed", "self_register"] }).notNull().default("staff_managed"),
+    promoteInBanner: boolean("promote_in_banner").notNull().default(false),
     arenaRated: boolean("arena_rated").notNull().default(false),
     contestClass: text("contest_class", { enum: ["bo", "socks", "whiskers", "luna"] }).$type<ContestClassId>(),
     ratedMinRating: integer("rated_min_rating"),

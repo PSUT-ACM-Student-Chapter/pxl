@@ -11,8 +11,11 @@ import { Badge, ButtonLink, FilterBar, PageHeader, buttonClasses, resolveSafeHre
 import { Window } from "@/components/Window";
 import { db, minidivs } from "@/db";
 import { atcoderUpcoming } from "@/lib/atcoder";
+import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { serverNow } from "@/lib/clock";
+import { formatParticipantModeLabel } from "@/lib/icpc-registration";
+import { listUpcomingIcpcContestsForUser, type UpcomingIcpcContestForUser } from "@/lib/icpc-upcoming";
 import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
 import { currentPolicy } from "@/lib/policy";
 import { roundAnalysis } from "@/lib/rated-rounds";
@@ -30,9 +33,9 @@ const dayFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "A
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 type Tab = keyof typeof TABS;
-type SiteFilter = "all" | "codeforces" | "atcoder" | "minidivs";
+type SiteFilter = "all" | "psut" | "codeforces" | "atcoder" | "minidivs";
 
-const LEGACY_SITE_TABS = new Set<SiteFilter>(["codeforces", "atcoder", "minidivs"]);
+const LEGACY_SITE_TABS = new Set<SiteFilter>(["psut", "codeforces", "atcoder", "minidivs"]);
 
 const ATCODER_TONE: Record<string, BadgeTone> = {
   ABC: "info",
@@ -43,7 +46,7 @@ const ATCODER_TONE: Record<string, BadgeTone> = {
 };
 
 const TAB_SUBTITLE: Record<Tab, string> = {
-  upcoming: "Upcoming Codeforces rounds, AtCoder contests, and PSUT Mini Divs — never miss a start.",
+  upcoming: "Upcoming PSUT ICPC contests, Codeforces rounds, AtCoder contests, and Mini Divs — never miss a start.",
   live: "Follow every PSUT submission, live standings, and round awards in real time.",
   results: "After every rated round: who climbed, who slipped, and who ranked up.",
   analysis: "Club-wide round trends, division splits, upsolve follow-through, and problem walls.",
@@ -79,11 +82,12 @@ function When({ at, live }: { at: Date | number; live: boolean }) {
 
 type TimelineItem = {
   key: string;
-  site: "codeforces" | "atcoder" | "minidivs";
+  site: "psut" | "codeforces" | "atcoder" | "minidivs";
   startMs: number;
   live: boolean;
   badge: string;
   badgeTone: BadgeTone;
+  extraBadges?: Array<{ label: string; tone: BadgeTone }>;
   title: string;
   href: string;
   external: boolean;
@@ -141,6 +145,12 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
             .where(inArray(minidivs.status, ["lobby", "running"]))
             .orderBy(asc(minidivs.startsAt))
             .limit(50),
+          currentUser().then((u) =>
+            listUpcomingIcpcContestsForUser(
+              u ? { id: u.id, email: u.email, studentId: u.studentId } : null,
+              now,
+            ).catch(() => [] as UpcomingIcpcContestForUser[]),
+          ),
         ])
       : null,
     tab === "live"
@@ -202,6 +212,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
           cfRounds={cfRounds}
           atcoder={upcomingData[1]}
           divs={upcomingData[2]}
+          psutContests={upcomingData[3]}
         />
       )}
 
@@ -270,6 +281,7 @@ function UpcomingView({
   cfRounds,
   atcoder,
   divs,
+  psutContests,
 }: {
   now: number;
   site: SiteFilter;
@@ -277,11 +289,57 @@ function UpcomingView({
   cfRounds: Awaited<ReturnType<typeof contestsState>>["upcoming"];
   atcoder: Awaited<ReturnType<typeof atcoderUpcoming>>;
   divs: Pick<typeof minidivs.$inferSelect, "id" | "title" | "status" | "startsAt" | "problemCount" | "durationMin">[];
+  psutContests: UpcomingIcpcContestForUser[];
 }) {
   const feed = `${base}/api/contests.ics`;
   const webcal = feed.replace(/^https?:/, "webcal:");
   const google = `https://calendar.google.com/calendar/render?cid=${encodeURIComponent(webcal)}`;
   const only = (s: string) => `${webcal}?only=${s}`;
+
+  const psutItems: TimelineItem[] = psutContests.map((c) => {
+    const running = c.effectiveStatus === "running";
+    const durationSec = Math.max(60, Math.round((c.endsAtMs - c.startsAtMs) / 1000));
+    const formatLabel = formatParticipantModeLabel(c.participantMode);
+    const extraBadges: Array<{ label: string; tone: BadgeTone }> = [
+      { label: formatLabel, tone: "neutral" },
+    ];
+    if (c.registered) {
+      extraBadges.push({ label: "Registered ✓", tone: "success" });
+    }
+    return {
+      key: `psut-${c.id}`,
+      site: "psut",
+      startMs: c.startsAtMs,
+      live: running,
+      badge: "PSUT",
+      badgeTone: running ? "live" : "accent",
+      extraBadges,
+      title: c.title,
+      href: c.hubHref,
+      external: false,
+      meta: length(durationSec),
+      actions: c.registered ? (
+        <ButtonLink href={c.hubHref} variant={running ? "primary" : "secondary"} size="sm">
+          {running ? "Enter ▶" : "Contest hub"}
+        </ButtonLink>
+      ) : c.canRegisterNow ? (
+        <>
+          <ButtonLink href={c.registerHref} variant="primary" size="sm">
+            Register →
+          </ButtonLink>
+          {c.registerHref !== c.hubHref && (
+            <ButtonLink href={c.hubHref} variant="secondary" size="sm">
+              Details
+            </ButtonLink>
+          )}
+        </>
+      ) : (
+        <ButtonLink href={c.hubHref} variant="secondary" size="sm">
+          {running ? "Enter ▶" : "Details"}
+        </ButtonLink>
+      ),
+    };
+  });
 
   const cfItems: TimelineItem[] = cfRounds.map((c) => {
     const running = c.start <= now;
@@ -373,7 +431,7 @@ function UpcomingView({
     };
   });
 
-  const allItems = [...cfItems, ...acItems, ...divItems].sort((a, b) => {
+  const allItems = [...psutItems, ...cfItems, ...acItems, ...divItems].sort((a, b) => {
     if (a.live !== b.live) return a.live ? -1 : 1;
     return a.startMs - b.startMs;
   });
@@ -382,6 +440,9 @@ function UpcomingView({
 
   const filters: { id: SiteFilter; label: string; count: number; live: boolean }[] = [
     { id: "all", label: "All", count: allItems.length, live: allItems.some((i) => i.live) },
+    ...(psutItems.length > 0 || site === "psut"
+      ? [{ id: "psut" as const, label: "PSUT ICPC", count: psutItems.length, live: psutItems.some((i) => i.live) }]
+      : []),
     { id: "codeforces", label: "Codeforces", count: cfItems.length, live: cfItems.some((i) => i.live) },
     { id: "atcoder", label: "AtCoder", count: acItems.length, live: acItems.some((i) => i.live) },
     { id: "minidivs", label: "Mini Divs", count: divItems.length, live: divItems.some((i) => i.live) },
@@ -392,11 +453,13 @@ function UpcomingView({
   const windowTitle =
     site === "all"
       ? "Upcoming Schedule"
-      : site === "codeforces"
-        ? "Codeforces Rounds"
-        : site === "atcoder"
-          ? "AtCoder Contests"
-          : "PSUT Mini Divs";
+      : site === "psut"
+        ? "PSUT ICPC Contests"
+        : site === "codeforces"
+          ? "Codeforces Rounds"
+          : site === "atcoder"
+            ? "AtCoder Contests"
+            : "PSUT Mini Divs";
 
   return (
     <div className="space-y-6">
@@ -432,7 +495,11 @@ function UpcomingView({
 
         {visible.length === 0 ? (
           <p className="text-sm text-ink/75">
-            {site === "minidivs" ? "No Mini Divs scheduled right now." : "No rounds announced for the next two weeks."}
+            {site === "psut"
+              ? "No upcoming PSUT ICPC contests scheduled right now."
+              : site === "minidivs"
+                ? "No Mini Divs scheduled right now."
+                : "No rounds announced for the next two weeks."}
           </p>
         ) : (
           <ul className="divide-y divide-line-soft">
@@ -450,6 +517,11 @@ function UpcomingView({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={item.badgeTone}>{item.badge}</Badge>
+                      {item.extraBadges?.map((b) => (
+                        <Badge key={b.label} tone={b.tone}>
+                          {b.label}
+                        </Badge>
+                      ))}
                       {safe ? (
                         item.external || safe.external ? (
                           <a

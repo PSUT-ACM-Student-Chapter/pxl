@@ -8,6 +8,7 @@ import { dailySolves, db, duels, feedback, notifications, teamInvites, teams } f
 import { Avatar } from "@/components/Avatar";
 import { FallingGifts } from "@/components/FallingGifts";
 import { FormBanner } from "@/components/FormBanner";
+import { IcpcContestBanner } from "@/components/IcpcContestBanner";
 import { HelpLink } from "@/components/HelpLink";
 import { AccountMenu } from "@/components/nav/AccountMenu";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
@@ -42,6 +43,7 @@ import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { activeFormBanner } from "@/lib/forms";
+import { activeIcpcContestBanner } from "@/lib/icpc-upcoming";
 import { getNotifyConfig, listNotifications } from "@/lib/notify";
 import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
 import { isDevSite } from "@/lib/env";
@@ -268,12 +270,24 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const skipGlobalBanners = contestLockdown || isContestLockedForUser;
   const emptyCounts = { incoming: 0, replies: 0, dailyDone: 1, unreadNotifications: 0, teamInvites: 0 };
 
-  const [counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const renderNowMs = await serverNow();
+  const icpcBannerPromise = !skipGlobalBanners
+    ? activeIcpcContestBanner(
+        user ? { id: user.id, email: user.email, studentId: user.studentId } : null,
+        renderNowMs,
+      ).catch(() => null)
+    : Promise.resolve(null);
+  const [counts, live, announcement, tournamentBanner, icpcBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     user && !isContestLockedForUser ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : emptyCounts,
     !skipGlobalBanners ? cachedLiveContests() : [],
     !skipGlobalBanners ? getAnnouncement() : null,
     !skipGlobalBanners ? activeTournamentBanner().catch(() => null) : null,
-    !skipGlobalBanners ? activeFormBanner(user ? { id: user.id, email: user.email } : null).catch(() => null) : null,
+    icpcBannerPromise,
+    !skipGlobalBanners
+      ? icpcBannerPromise.then((b) =>
+          b ? null : activeFormBanner(user ? { id: user.id, email: user.email } : null).catch(() => null),
+        )
+      : null,
     user && !isContestLockedForUser ? trainingMenu(user.id) : null,
     user && !isContestLockedForUser ? coachingMenu(user.id) : null,
     !isContestLockedForUser ? hiitSpotlight(user?.id) : null,
@@ -281,12 +295,12 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user && !policy.can("tournaments.manage") && !isContestLockedForUser ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
     user && !isContestLockedForUser ? listNotifications(user.id, { limit: 5 }) : [],
     !isContestLockedForUser ? latestLiveWrappedYear().catch(() => null) : null,
-    isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
     user && !isContestLockedForUser ? activeContestCount().catch(() => 0) : 0,
     user ? findActiveContestForUser(user.id).catch(() => null) : null,
   ]);
+  const nowMs = isTest ? renderNowMs : 0;
   const { incoming, replies, dailyDone, unreadNotifications, teamInvites: pendingTeamInvites } = counts;
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
@@ -604,6 +618,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 )}
               </p>
             </aside>
+          ) : icpcBanner && !contestLockdown && !isContestLockedForUser ? (
+            <div data-print-hide="true" className="print:hidden">
+              <IcpcContestBanner banner={icpcBanner} nowMs={renderNowMs} />
+            </div>
           ) : formBanner && !contestLockdown && !isContestLockedForUser ? (
             <div data-print-hide="true" className="print:hidden">
               <FormBanner

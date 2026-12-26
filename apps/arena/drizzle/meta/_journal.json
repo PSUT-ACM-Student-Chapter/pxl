@@ -687,6 +687,13 @@
       "when": 1799606400000,
       "tag": "0097_icpc_source_form_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1799692800000,
+      "tag": "0098_icpc_promote_in_banner",
+      "breakpoints": true
     }
   ]
 }

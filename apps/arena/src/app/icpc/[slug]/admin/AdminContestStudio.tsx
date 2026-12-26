@@ -156,6 +156,7 @@ type StudioContest = {
   status: "draft" | "scheduled" | "running" | "ended" | "archived";
   participantMode: IcpcParticipantMode;
   registrationMode: IcpcRegistrationMode;
+  promoteInBanner: boolean;
   sourceFormId: string | null;
   isFrozen: boolean;
   isEffectivelyFrozen?: boolean;
@@ -6603,6 +6604,59 @@ export function AdminContestStudio({
                     </select>
                   )}
                 </div>
+              )}
+            </div>
+
+            <div className="border-t border-line-soft pt-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-term text-sm font-semibold uppercase text-ink/75">
+                    Promote in top banner
+                  </p>
+                  {contest.promoteInBanner &&
+                    (contest.status === "scheduled" || contest.status === "running") && (
+                      <Badge tone="success" className="uppercase">
+                        Active
+                      </Badge>
+                    )}
+                </div>
+                <p className="font-mono text-xs text-ink/65">
+                  {contest.status === "scheduled" || contest.status === "running"
+                    ? "Shows a slim 1-line heads-up in the single site-wide banner slot. Auto-hides once a student registers, dismisses it, or registration closes."
+                    : "Available once the contest is Scheduled or Live (always off for drafts and ended contests so internal tests never leak site-wide)."}
+                </p>
+                {!canGlobalManage && (
+                  <p className="font-mono text-[11px] text-ink/60">
+                    Requires global <code>icpc.manage</code> permission to toggle the site-wide top banner.
+                  </p>
+                )}
+              </div>
+              {canGlobalManage && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={
+                    pending ||
+                    (!contest.promoteInBanner &&
+                      contest.status !== "scheduled" &&
+                      contest.status !== "running")
+                  }
+                  aria-pressed={contest.promoteInBanner}
+                  onClick={() =>
+                    runAction(() =>
+                      updateIcpcContestSettingsAction(contest.slug, {
+                        promoteInBanner: !contest.promoteInBanner,
+                      }),
+                    )
+                  }
+                >
+                  {pending
+                    ? "Saving…"
+                    : contest.promoteInBanner
+                      ? "Remove from banner"
+                      : "Promote in top banner"}
+                </Button>
               )}
             </div>
           </section>
