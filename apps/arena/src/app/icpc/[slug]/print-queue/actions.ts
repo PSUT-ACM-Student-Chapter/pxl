@@ -56,7 +56,7 @@ export async function claimPrintJobAction(
   if (!updated) {
     return { ok: false, error: "This print job was already claimed or completed." };
   }
-  invalidateBalloonQueueCache(auth.contest.id);
+  invalidateBalloonQueueCache(auth.contest.id, { eventType: "print" });
   revalidatePath(`/icpc/${slug}/print-queue`);
   return { ok: true, message: "Print job claimed.", data: { code: updated.code } };
 }
@@ -86,7 +86,7 @@ export async function deliverPrintJobAction(slug: string, jobId: string): Promis
   if (updated.length === 0) {
     return { ok: false, error: "Cannot mark delivered (claim & print the job first, or ask a coordinator)." };
   }
-  invalidateBalloonQueueCache(auth.contest.id);
+  invalidateBalloonQueueCache(auth.contest.id, { eventType: "print" });
   revalidatePath(`/icpc/${slug}/print-queue`);
   return { ok: true, message: "Marked as delivered." };
 }
@@ -114,7 +114,7 @@ export async function releasePrintJobAction(slug: string, jobId: string): Promis
   if (updated.length === 0) {
     return { ok: false, error: "Cannot release (already delivered, cancelled, or owned by another runner)." };
   }
-  invalidateBalloonQueueCache(auth.contest.id);
+  invalidateBalloonQueueCache(auth.contest.id, { eventType: "print" });
   revalidatePath(`/icpc/${slug}/print-queue`);
   return { ok: true, message: "Returned to queue." };
 }
@@ -143,7 +143,7 @@ export async function cancelPrintJobAction(slug: string, jobId: string): Promise
       error: "Cannot cancel (claim the job first, or ask a coordinator to cancel queued jobs).",
     };
   }
-  invalidateBalloonQueueCache(auth.contest.id);
+  invalidateBalloonQueueCache(auth.contest.id, { eventType: "print" });
   revalidatePath(`/icpc/${slug}/print-queue`);
   return { ok: true, message: "Print job cancelled." };
 }

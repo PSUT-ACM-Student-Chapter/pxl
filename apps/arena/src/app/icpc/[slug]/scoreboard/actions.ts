@@ -5,6 +5,8 @@ import { revalidatePath } from "next/cache";
 import { db, icpcContests } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, invalidateIcpcCache } from "@/lib/icpc";
+import { invalidateBalloonQueueCache } from "@/lib/icpc-balloons";
+import { publishIcpcBalloonEvent } from "@/lib/icpc-balloon-events";
 import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { invalidateContestScoreboardCache } from "@/lib/icpc-control-plane";
@@ -60,6 +62,12 @@ export async function toggleScoreboardFreezeAction(
 
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
+  invalidateBalloonQueueCache(contest.id, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId: contest.id,
+    type: "freeze",
+    needsResync: true,
+  });
   revalidatePath(`/icpc/${slug}/scoreboard`);
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
@@ -98,6 +106,12 @@ export async function setBlindHourApprovalSettingAction(
 
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
+  invalidateBalloonQueueCache(contest.id, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId: contest.id,
+    type: "freeze",
+    needsResync: true,
+  });
   revalidatePath(`/icpc/${slug}/scoreboard`);
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   return {

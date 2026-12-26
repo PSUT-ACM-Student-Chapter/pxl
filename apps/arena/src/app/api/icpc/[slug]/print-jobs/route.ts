@@ -387,7 +387,7 @@ export async function POST(
     );
   }
 
-  invalidateBalloonQueueCache(contest.id);
+  invalidateBalloonQueueCache(contest.id, { eventType: "print" });
 
   const teamMeta = await db
     .select({ name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })

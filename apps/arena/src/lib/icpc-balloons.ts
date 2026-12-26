@@ -1,8 +1,15 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db, icpcBalloons, icpcContests, icpcPrintJobs, icpcProblems, icpcSubmissionReviews, icpcTeams, users } from "@/db";
 import { getIcpcContestProblemsCached } from "./icpc";
+import {
+  publishIcpcBalloonEvent,
+  shouldSyncBalloonsFromDomjudge,
+  type EnrichedBalloon,
+  type IcpcBalloonEventType,
+} from "./icpc-balloon-events";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { getEffectiveContestState } from "./icpc-control-plane";
 import { computeBalloonAward, resolveProblemJudgingMode, summarizeContestJudgingModes } from "./icpc-rules";
@@ -10,34 +17,7 @@ import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
 import { notifyIcpcRunnersNewBalloons } from "./icpc-staff-notify";
 
-export type EnrichedBalloon = {
-  id: string;
-  contestId: string;
-  teamId: string;
-  teamName: string;
-  lab: string | null;
-  seat: string | null;
-  problemId: string | null;
-  problemLetter: string | null;
-  problemTitle: string | null;
-  balloonColor: string;
-  balloonLabel: string;
-  solvedAt: string;
-  isFirstSolve: boolean;
-  isFirstEverSolve: boolean;
-  balloonCount: number;
-  prizeLabel: string | null;
-  extraItems: string | null;
-  runnerNote: string | null;
-  isManual: boolean;
-  status: "unclaimed" | "claimed" | "delivered";
-  claimedBy: string | null;
-  claimedByName: string | null;
-  claimedAt: string | null;
-  deliveredBy: string | null;
-  deliveredByName: string | null;
-  deliveredAt: string | null;
-};
+export type { EnrichedBalloon };
 
 type BalloonQueuePageData = {
   balloons: EnrichedBalloon[];
@@ -66,7 +46,12 @@ const balloonQueueCache = getGlobalTtlCache<BalloonQueuePageData>("icpc:balloon-
 
 export function invalidateBalloonQueueCache(
   contestId: string,
-  opts?: { resetSyncFingerprint?: boolean; skipLiveCache?: boolean },
+  opts?: {
+    resetSyncFingerprint?: boolean;
+    skipLiveCache?: boolean;
+    skipPublish?: boolean;
+    eventType?: IcpcBalloonEventType;
+  },
 ): void {
   const prefix = `${contestId}:`;
   balloonQueueCache.deletePrefix(prefix);
@@ -76,6 +61,13 @@ export function invalidateBalloonQueueCache(
   getGlobalTtlCache("icpc:contest-balloons-by-team", 100).deletePrefix(prefix);
   if (opts?.resetSyncFingerprint) {
     lastAcSyncFingerprint.delete(contestId);
+  }
+  if (!opts?.skipPublish) {
+    publishIcpcBalloonEvent({
+      contestId,
+      type: opts?.eventType ?? "sync",
+      needsResync: true,
+    });
   }
 }
 
@@ -103,7 +95,15 @@ export async function syncBalloonsFromDomjudge(
   const task = runBalloonSync(contestId, Boolean(opts?.force), Boolean(opts?.skipLiveCache))
     .then((res) => {
       lastSyncAt.set(contestId, Date.now());
+      if (lastSyncAt.size > 200) {
+        const oldest = lastSyncAt.keys().next().value;
+        if (oldest !== undefined) lastSyncAt.delete(oldest);
+      }
       lastHeldForFreeze.set(contestId, Boolean(res.heldForFreeze));
+      if (lastHeldForFreeze.size > 200) {
+        const oldest = lastHeldForFreeze.keys().next().value;
+        if (oldest !== undefined) lastHeldForFreeze.delete(oldest);
+      }
       return res;
     })
     .finally(() => {
@@ -131,6 +131,7 @@ async function runBalloonSync(
       endsAt: icpcContests.endsAt,
       isFrozen: icpcContests.isFrozen,
       freezeMinutesBeforeEnd: icpcContests.freezeMinutesBeforeEnd,
+      judgeBackend: icpcContests.judgeBackend,
       domjudgeContestId: icpcContests.domjudgeContestId,
       balloonRules: icpcContests.balloonRules,
       judgingMode: icpcContests.judgingMode,
@@ -138,17 +139,22 @@ async function runBalloonSync(
     .from(icpcContests)
     .where(eq(icpcContests.id, contestId))
     .limit(1);
-  if (!contest || !contest.domjudgeContestId) return { added: 0 };
+  if (!contest) return { added: 0, heldForFreeze: false };
 
-  // While the scoreboard is effectively frozen (Blind Hour or awaiting unfreeze approval),
-  // pause queueing new balloons so lab runners don't spoil the freeze.
+  // Evaluate effective Blind Hour / freeze state independently of DOMjudge so Native PXL
+  // contests accurately report `heldForFreeze` without needing a domjudgeContestId.
   const effective = await getEffectiveContestState(contest);
   if (effective.isEffectivelyFrozen) {
     return { added: 0, heldForFreeze: true };
   }
 
+  if (!shouldSyncBalloonsFromDomjudge(contest, false)) {
+    return { added: 0, heldForFreeze: false };
+  }
+
   const dj = getDomjudgeClient();
-  if (!dj) return { added: 0 };
+  if (!dj) return { added: 0, heldForFreeze: false };
+  const domjudgeContestId = contest.domjudgeContestId!;
 
   const contestProblems = await getIcpcContestProblemsCached(contestId);
   const modeSummary = summarizeContestJudgingModes(contest.judgingMode, contestProblems);
@@ -165,8 +171,8 @@ async function runBalloonSync(
   let approvedIds = new Set<string>();
   try {
     const [subsRes, judgRes, approvedRows] = await Promise.all([
-      dj.listSubmissionsCached(contest.domjudgeContestId, 4_000),
-      needAuto ? dj.listJudgementsCached(contest.domjudgeContestId, 4_000) : Promise.resolve([]),
+      dj.listSubmissionsCached(domjudgeContestId, 4_000),
+      needAuto ? dj.listJudgementsCached(domjudgeContestId, 4_000) : Promise.resolve([]),
       needManual
         ? db
             .select({ domjudgeSubmissionId: icpcSubmissionReviews.domjudgeSubmissionId })
@@ -314,7 +320,13 @@ async function runBalloonSync(
   }
 
   if (added > 0) {
-    invalidateBalloonQueueCache(contestId, { skipLiveCache });
+    invalidateBalloonQueueCache(contestId, { skipLiveCache, skipPublish: true });
+    publishIcpcBalloonEvent({
+      contestId,
+      type: "awarded",
+      addedCount: added,
+      needsResync: true,
+    });
     void notifyIcpcRunnersNewBalloons({
       contestId: contest.id,
       slug: contest.slug,
@@ -323,7 +335,94 @@ async function runBalloonSync(
     });
   }
 
-  return { added };
+  return { added, heldForFreeze: false };
+}
+
+function mapBalloonToEnriched(
+  b: typeof icpcBalloons.$inferSelect,
+  meta: {
+    teamName?: string | null;
+    teamLab?: string | null;
+    teamSeat?: string | null;
+    problemLetter?: string | null;
+    problemTitle?: string | null;
+    balloonColor?: string | null;
+    balloonLabel?: string | null;
+    claimedByName?: string | null;
+    deliveredByName?: string | null;
+  },
+): EnrichedBalloon {
+  return {
+    id: b.id,
+    contestId: b.contestId,
+    teamId: b.teamId,
+    teamName: meta.teamName ?? "Unknown Team",
+    lab: meta.teamLab?.trim() || null,
+    seat: meta.teamSeat?.trim() || null,
+    problemId: b.problemId,
+    problemLetter: meta.problemLetter ?? null,
+    problemTitle: meta.problemTitle ?? null,
+    balloonColor: meta.balloonColor ?? "#F59E0B",
+    balloonLabel: meta.balloonLabel ?? "Special Prize",
+    solvedAt: b.solvedAt.toISOString(),
+    isFirstSolve: b.isFirstSolve,
+    isFirstEverSolve: b.isFirstEverSolve,
+    balloonCount: b.balloonCount,
+    prizeLabel: b.prizeLabel,
+    extraItems: b.extraItems,
+    runnerNote: b.runnerNote,
+    isManual: b.isManual,
+    status: b.status,
+    claimedBy: b.claimedBy,
+    claimedByName: b.claimedBy ? (meta.claimedByName ?? "Runner") : null,
+    claimedAt: b.claimedAt?.toISOString() ?? null,
+    deliveredBy: b.deliveredBy,
+    deliveredByName: b.deliveredBy ? (meta.deliveredByName ?? "Runner") : null,
+    deliveredAt: b.deliveredAt?.toISOString() ?? null,
+  };
+}
+
+/**
+ * Targeted lookup of 1..N enriched balloon rows by ID for action responses and SSE deltas,
+ * avoiding a full-queue read or RSC re-render on single-card mutations.
+ */
+export async function getEnrichedBalloonsByIds(
+  contestId: string,
+  balloonIds: readonly string[],
+): Promise<EnrichedBalloon[]> {
+  const uniqueIds = Array.from(new Set(balloonIds)).slice(0, 20);
+  if (uniqueIds.length === 0) return [];
+
+  const claimer = alias(users, "balloon_claimer");
+  const deliverer = alias(users, "balloon_deliverer");
+
+  const rows = await db
+    .select({
+      balloon: icpcBalloons,
+      teamName: icpcTeams.name,
+      teamLab: icpcTeams.lab,
+      teamSeat: icpcTeams.seat,
+      problemLetter: icpcProblems.letter,
+      problemTitle: icpcProblems.title,
+      balloonColor: icpcProblems.balloonColor,
+      balloonLabel: icpcProblems.balloonLabel,
+      claimedByName: claimer.name,
+      deliveredByName: deliverer.name,
+    })
+    .from(icpcBalloons)
+    .leftJoin(
+      icpcTeams,
+      and(eq(icpcTeams.id, icpcBalloons.teamId), eq(icpcTeams.contestId, contestId)),
+    )
+    .leftJoin(
+      icpcProblems,
+      and(eq(icpcProblems.id, icpcBalloons.problemId), eq(icpcProblems.contestId, contestId)),
+    )
+    .leftJoin(claimer, eq(claimer.id, icpcBalloons.claimedBy))
+    .leftJoin(deliverer, eq(deliverer.id, icpcBalloons.deliveredBy))
+    .where(and(eq(icpcBalloons.contestId, contestId), inArray(icpcBalloons.id, uniqueIds)));
+
+  return rows.map((r) => mapBalloonToEnriched(r.balloon, r));
 }
 
 /**
@@ -334,7 +433,10 @@ export async function claimBalloonAtomic(
   contestId: string,
   balloonId: string,
   userId: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; balloon?: EnrichedBalloon }
+  | { ok: false; error: string; currentBalloon?: EnrichedBalloon }
+> {
   const updated = await db
     .update(icpcBalloons)
     .set({
@@ -352,10 +454,24 @@ export async function claimBalloonAtomic(
     .returning({ id: icpcBalloons.id });
 
   if (updated.length === 0) {
-    return { ok: false, error: "Already taken by another runner." };
+    const [currentBalloon] = await getEnrichedBalloonsByIds(contestId, [balloonId]);
+    const error =
+      currentBalloon?.status === "delivered"
+        ? `Already delivered by ${currentBalloon.deliveredByName ?? "another runner"}.`
+        : currentBalloon?.status === "claimed"
+          ? `Already taken by ${currentBalloon.claimedByName ?? "another runner"}.`
+          : "Already taken by another runner.";
+    return { ok: false, error, currentBalloon };
   }
-  invalidateBalloonQueueCache(contestId);
-  return { ok: true };
+  const [balloon] = await getEnrichedBalloonsByIds(contestId, [balloonId]);
+  invalidateBalloonQueueCache(contestId, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId,
+    type: "claimed",
+    balloons: balloon ? [balloon] : undefined,
+    needsResync: !balloon,
+  });
+  return { ok: true, balloon };
 }
 
 export async function releaseBalloon(
@@ -363,7 +479,10 @@ export async function releaseBalloon(
   balloonId: string,
   userId: string,
   isManager: boolean,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; balloon?: EnrichedBalloon }
+  | { ok: false; error: string; currentBalloon?: EnrichedBalloon }
+> {
   const cond = isManager
     ? and(eq(icpcBalloons.id, balloonId), eq(icpcBalloons.contestId, contestId), eq(icpcBalloons.status, "claimed"))
     : and(
@@ -380,10 +499,22 @@ export async function releaseBalloon(
     .returning({ id: icpcBalloons.id });
 
   if (updated.length === 0) {
-    return { ok: false, error: "Cannot release this balloon (not claimed by you)." };
+    const [currentBalloon] = await getEnrichedBalloonsByIds(contestId, [balloonId]);
+    return {
+      ok: false,
+      error: "Cannot release this balloon (not claimed by you).",
+      currentBalloon,
+    };
   }
-  invalidateBalloonQueueCache(contestId);
-  return { ok: true };
+  const [balloon] = await getEnrichedBalloonsByIds(contestId, [balloonId]);
+  invalidateBalloonQueueCache(contestId, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId,
+    type: "released",
+    balloons: balloon ? [balloon] : undefined,
+    needsResync: !balloon,
+  });
+  return { ok: true, balloon };
 }
 
 export async function deliverBalloon(
@@ -391,7 +522,10 @@ export async function deliverBalloon(
   balloonId: string,
   userId: string,
   isManager: boolean,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; balloon?: EnrichedBalloon }
+  | { ok: false; error: string; currentBalloon?: EnrichedBalloon }
+> {
   const cond = isManager
     ? and(
         eq(icpcBalloons.id, balloonId),
@@ -412,10 +546,24 @@ export async function deliverBalloon(
     .returning({ id: icpcBalloons.id });
 
   if (updated.length === 0) {
-    return { ok: false, error: isManager ? "Already delivered." : "Claim this balloon first before marking it delivered." };
+    const [currentBalloon] = await getEnrichedBalloonsByIds(contestId, [balloonId]);
+    const error =
+      currentBalloon?.status === "delivered"
+        ? `Already delivered by ${currentBalloon.deliveredByName ?? "another runner"}.`
+        : isManager
+          ? "Already delivered."
+          : "Claim this balloon first before marking it delivered.";
+    return { ok: false, error, currentBalloon };
   }
-  invalidateBalloonQueueCache(contestId);
-  return { ok: true };
+  const [balloon] = await getEnrichedBalloonsByIds(contestId, [balloonId]);
+  invalidateBalloonQueueCache(contestId, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId,
+    type: "delivered",
+    balloons: balloon ? [balloon] : undefined,
+    needsResync: !balloon,
+  });
+  return { ok: true, balloon };
 }
 
 /**
@@ -426,7 +574,10 @@ export async function claimBalloonsBatchAtomic(
   contestId: string,
   balloonIds: readonly string[],
   userId: string,
-): Promise<{ ok: true; claimedCount: number } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; claimedCount: number; balloons: EnrichedBalloon[] }
+  | { ok: false; error: string; currentBalloons?: EnrichedBalloon[] }
+> {
   const uniqueIds = Array.from(new Set(balloonIds)).slice(0, 10);
   if (uniqueIds.length === 0) {
     return { ok: false, error: "Select at least one unclaimed balloon." };
@@ -449,10 +600,25 @@ export async function claimBalloonsBatchAtomic(
     .returning({ id: icpcBalloons.id });
 
   if (updated.length === 0) {
-    return { ok: false, error: "All selected balloons were already taken by other runners." };
+    const currentBalloons = await getEnrichedBalloonsByIds(contestId, uniqueIds);
+    return {
+      ok: false,
+      error: "All selected balloons were already taken by other runners.",
+      currentBalloons,
+    };
   }
-  invalidateBalloonQueueCache(contestId);
-  return { ok: true, claimedCount: updated.length };
+  const claimedIds = updated.map((u) => u.id);
+  const enrichedAll = await getEnrichedBalloonsByIds(contestId, uniqueIds);
+  const claimedSet = new Set(claimedIds);
+  const claimedBalloons = enrichedAll.filter((b) => claimedSet.has(b.id));
+  invalidateBalloonQueueCache(contestId, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId,
+    type: "claimed",
+    balloons: claimedBalloons.length > 0 ? claimedBalloons : undefined,
+    needsResync: claimedBalloons.length !== claimedIds.length,
+  });
+  return { ok: true, claimedCount: updated.length, balloons: enrichedAll };
 }
 
 /**
@@ -463,7 +629,10 @@ export async function claimAndDeliverBalloonAtomic(
   contestId: string,
   balloonId: string,
   userId: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; balloon?: EnrichedBalloon }
+  | { ok: false; error: string; currentBalloon?: EnrichedBalloon }
+> {
   const now = new Date();
   const updated = await db
     .update(icpcBalloons)
@@ -484,10 +653,24 @@ export async function claimAndDeliverBalloonAtomic(
     .returning({ id: icpcBalloons.id });
 
   if (updated.length === 0) {
-    return { ok: false, error: "Already taken or delivered by another runner." };
+    const [currentBalloon] = await getEnrichedBalloonsByIds(contestId, [balloonId]);
+    const error =
+      currentBalloon?.status === "delivered"
+        ? `Already delivered by ${currentBalloon.deliveredByName ?? "another runner"}.`
+        : currentBalloon?.status === "claimed"
+          ? `Already taken by ${currentBalloon.claimedByName ?? "another runner"}.`
+          : "Already taken or delivered by another runner.";
+    return { ok: false, error, currentBalloon };
   }
-  invalidateBalloonQueueCache(contestId);
-  return { ok: true };
+  const [balloon] = await getEnrichedBalloonsByIds(contestId, [balloonId]);
+  invalidateBalloonQueueCache(contestId, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId,
+    type: "delivered",
+    balloons: balloon ? [balloon] : undefined,
+    needsResync: !balloon,
+  });
+  return { ok: true, balloon };
 }
 
 /**
@@ -557,34 +740,17 @@ export async function getBalloonQueuePageData(contestId: string): Promise<Balloo
     const balloons: EnrichedBalloon[] = rows.map((b) => {
       const team = teamMap.get(b.teamId);
       const prob = b.problemId ? probMap.get(b.problemId) : null;
-      return {
-        id: b.id,
-        contestId: b.contestId,
-        teamId: b.teamId,
-        teamName: team?.name ?? "Unknown Team",
-        lab: team?.lab?.trim() || null,
-        seat: team?.seat?.trim() || null,
-        problemId: b.problemId,
-        problemLetter: prob?.letter ?? null,
-        problemTitle: prob?.title ?? null,
-        balloonColor: prob?.balloonColor ?? "#F59E0B",
-        balloonLabel: prob?.balloonLabel ?? "Special Prize",
-        solvedAt: b.solvedAt.toISOString(),
-        isFirstSolve: b.isFirstSolve,
-        isFirstEverSolve: b.isFirstEverSolve,
-        balloonCount: b.balloonCount,
-        prizeLabel: b.prizeLabel,
-        extraItems: b.extraItems,
-        runnerNote: b.runnerNote,
-        isManual: b.isManual,
-        status: b.status,
-        claimedBy: b.claimedBy,
-        claimedByName: b.claimedBy ? (userMap.get(b.claimedBy) ?? "Runner") : null,
-        claimedAt: b.claimedAt?.toISOString() ?? null,
-        deliveredBy: b.deliveredBy,
-        deliveredByName: b.deliveredBy ? (userMap.get(b.deliveredBy) ?? "Runner") : null,
-        deliveredAt: b.deliveredAt?.toISOString() ?? null,
-      };
+      return mapBalloonToEnriched(b, {
+        teamName: team?.name,
+        teamLab: team?.lab,
+        teamSeat: team?.seat,
+        problemLetter: prob?.letter,
+        problemTitle: prob?.title,
+        balloonColor: prob?.balloonColor,
+        balloonLabel: prob?.balloonLabel,
+        claimedByName: b.claimedBy ? userMap.get(b.claimedBy) : null,
+        deliveredByName: b.deliveredBy ? userMap.get(b.deliveredBy) : null,
+      });
     });
 
     return {

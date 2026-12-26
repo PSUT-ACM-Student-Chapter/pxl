@@ -1,22 +1,47 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { and, eq, gte, isNull, sql } from "drizzle-orm";
 import { db, icpcBalloons, icpcProblems, icpcTeams } from "@/db";
 import { requireUser } from "@/lib/auth";
-import { getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission, UUID_RE } from "@/lib/icpc";
+import {
+  getIcpcBalloonPermissions,
+  getIcpcContestBySlug,
+  hasAnyIcpcPermission,
+  hasIcpcPermission,
+  UUID_RE,
+} from "@/lib/icpc";
+import {
+  publishIcpcBalloonEvent,
+  shouldSyncBalloonsFromDomjudge,
+  type EnrichedBalloon,
+} from "@/lib/icpc-balloon-events";
 import {
   claimAndDeliverBalloonAtomic,
   claimBalloonAtomic,
   claimBalloonsBatchAtomic,
   deliverBalloon,
+  getEnrichedBalloonsByIds,
   invalidateBalloonQueueCache,
   releaseBalloon,
   syncBalloonsFromDomjudge,
 } from "@/lib/icpc-balloons";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { notifyIcpcRunnersNewBalloons } from "@/lib/icpc-staff-notify";
 
-export type BalloonActionResult = { ok: true; message?: string } | { ok: false; error: string };
+export type BalloonActionResult =
+  | {
+      ok: true;
+      message?: string;
+      balloon?: EnrichedBalloon;
+      balloons?: EnrichedBalloon[];
+      heldForFreeze?: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      currentBalloon?: EnrichedBalloon;
+      currentBalloons?: EnrichedBalloon[];
+    };
 
 export async function syncBalloonsAction(slug: string): Promise<BalloonActionResult> {
   const user = await requireUser();
@@ -26,10 +51,27 @@ export async function syncBalloonsAction(slug: string): Promise<BalloonActionRes
     return { ok: false, error: "Permission denied." };
   }
 
+  const effective = await getEffectiveContestState(contest);
+  if (effective.isEffectivelyFrozen) {
+    return {
+      ok: true,
+      heldForFreeze: true,
+      message: "Blind Hour active — new balloons are held until the scoreboard unfreezes.",
+    };
+  }
+
+  if (!shouldSyncBalloonsFromDomjudge(contest, false)) {
+    return {
+      ok: true,
+      heldForFreeze: false,
+      message: "Queue is up to date.",
+    };
+  }
+
   const { added, heldForFreeze } = await syncBalloonsFromDomjudge(contest.id, { force: true });
-  revalidatePath(`/icpc/${contest.slug}/balloons`);
   return {
     ok: true,
+    heldForFreeze: Boolean(heldForFreeze),
     message: heldForFreeze
       ? "Blind Hour active — new balloons are held until the scoreboard unfreezes."
       : added > 0
@@ -48,8 +90,9 @@ export async function claimBalloonAction(slug: string, balloonId: string): Promi
   if (!UUID_RE.test(balloonId)) return { ok: false, error: "Invalid balloon ID." };
 
   const res = await claimBalloonAtomic(contest.id, balloonId, user.id);
-  revalidatePath(`/icpc/${contest.slug}/balloons`);
-  return res.ok ? { ok: true, message: "Taken! Moved to your active balloons." } : res;
+  return res.ok
+    ? { ok: true, message: "Taken! Moved to your active balloons.", balloon: res.balloon }
+    : res;
 }
 
 export async function claimBalloonsBatchAction(
@@ -72,10 +115,10 @@ export async function claimBalloonsBatchAction(
   if (cleanIds.length === 0) return { ok: false, error: "Select at least one balloon to take." };
 
   const res = await claimBalloonsBatchAtomic(contest.id, cleanIds, user.id);
-  revalidatePath(`/icpc/${contest.slug}/balloons`);
   if (!res.ok) return res;
   return {
     ok: true,
+    balloons: res.balloons,
     message:
       res.claimedCount === cleanIds.length
         ? `Claimed ${res.claimedCount} balloon${res.claimedCount === 1 ? "" : "s"}! Check your Claimed tab for your grab list.`
@@ -87,32 +130,24 @@ export async function releaseBalloonAction(slug: string, balloonId: string): Pro
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  const [canRun, canManage] = await Promise.all([
-    hasIcpcPermission(user, "icpc.balloons.run", contest.id),
-    hasIcpcPermission(user, "icpc.balloons.manage", contest.id),
-  ]);
-  if (!canRun && !canManage) return { ok: false, error: "Permission denied." };
+  const { canRun, canManageBalloons } = await getIcpcBalloonPermissions(user, contest.id);
+  if (!canRun && !canManageBalloons) return { ok: false, error: "Permission denied." };
   if (!UUID_RE.test(balloonId)) return { ok: false, error: "Invalid balloon ID." };
 
-  const res = await releaseBalloon(contest.id, balloonId, user.id, canManage);
-  revalidatePath(`/icpc/${contest.slug}/balloons`);
-  return res.ok ? { ok: true, message: "Returned to Queue." } : res;
+  const res = await releaseBalloon(contest.id, balloonId, user.id, canManageBalloons);
+  return res.ok ? { ok: true, message: "Returned to Queue.", balloon: res.balloon } : res;
 }
 
 export async function deliverBalloonAction(slug: string, balloonId: string): Promise<BalloonActionResult> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  const [canRun, canManage] = await Promise.all([
-    hasIcpcPermission(user, "icpc.balloons.run", contest.id),
-    hasIcpcPermission(user, "icpc.balloons.manage", contest.id),
-  ]);
-  if (!canRun && !canManage) return { ok: false, error: "Permission denied." };
+  const { canRun, canManageBalloons } = await getIcpcBalloonPermissions(user, contest.id);
+  if (!canRun && !canManageBalloons) return { ok: false, error: "Permission denied." };
   if (!UUID_RE.test(balloonId)) return { ok: false, error: "Invalid balloon ID." };
 
-  const res = await deliverBalloon(contest.id, balloonId, user.id, canManage);
-  revalidatePath(`/icpc/${contest.slug}/balloons`);
-  return res.ok ? { ok: true, message: "Marked delivered!" } : res;
+  const res = await deliverBalloon(contest.id, balloonId, user.id, canManageBalloons);
+  return res.ok ? { ok: true, message: "Marked delivered!", balloon: res.balloon } : res;
 }
 
 /**
@@ -129,8 +164,9 @@ export async function claimAndDeliverBalloonAction(slug: string, balloonId: stri
   if (!UUID_RE.test(balloonId)) return { ok: false, error: "Invalid balloon ID." };
 
   const res = await claimAndDeliverBalloonAtomic(contest.id, balloonId, user.id);
-  revalidatePath(`/icpc/${contest.slug}/balloons`);
-  return res.ok ? { ok: true, message: "Claimed and marked delivered at desk!" } : res;
+  return res.ok
+    ? { ok: true, message: "Claimed and marked delivered at desk!", balloon: res.balloon }
+    : res;
 }
 
 /**
@@ -165,7 +201,7 @@ export async function requestReplacementBalloonAction(
   const replacementExtraItems = !source.problemId ? source.extraItems : null;
   const lockKey = `${contest.id}:${source.teamId}:${source.problemId ?? replacementPrizeLabel}`;
 
-  const created = await db.transaction(async (tx) => {
+  const createdId = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(73420, hashtext(${lockKey}))`);
 
     const twoMinAgo = new Date(Date.now() - 120_000);
@@ -186,27 +222,38 @@ export async function requestReplacementBalloonAction(
       )
       .limit(1);
 
-    if (recentDup.length > 0) return false;
+    if (recentDup.length > 0) return null;
 
-    await tx.insert(icpcBalloons).values({
-      contestId: contest.id,
-      teamId: source.teamId,
-      problemId: source.problemId,
-      balloonCount: 1,
-      prizeLabel: replacementPrizeLabel,
-      extraItems: replacementExtraItems,
-      runnerNote: `Popped / damaged — requested by ${user.name || user.email}`,
-      isManual: true,
-      status: "unclaimed",
-    });
-    return true;
+    const [inserted] = await tx
+      .insert(icpcBalloons)
+      .values({
+        contestId: contest.id,
+        teamId: source.teamId,
+        problemId: source.problemId,
+        balloonCount: 1,
+        prizeLabel: replacementPrizeLabel,
+        extraItems: replacementExtraItems,
+        runnerNote: `Popped / damaged — requested by ${user.name || user.email}`,
+        isManual: true,
+        status: "unclaimed",
+      })
+      .returning({ id: icpcBalloons.id });
+    return inserted?.id ?? null;
   });
 
-  if (!created) {
+  if (!createdId) {
     return { ok: false, error: "A replacement balloon for this desk/problem is already waiting in the queue." };
   }
 
-  invalidateBalloonQueueCache(contest.id);
+  const [createdBalloon] = await getEnrichedBalloonsByIds(contest.id, [createdId]);
+  invalidateBalloonQueueCache(contest.id, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId: contest.id,
+    type: "awarded",
+    addedCount: 1,
+    balloons: createdBalloon ? [createdBalloon] : undefined,
+    needsResync: !createdBalloon,
+  });
   void notifyIcpcRunnersNewBalloons({
     contestId: contest.id,
     slug: contest.slug,
@@ -215,8 +262,7 @@ export async function requestReplacementBalloonAction(
     summary: "Replacement balloon needed (popped/damaged)",
   });
 
-  revalidatePath(`/icpc/${contest.slug}/balloons`);
-  return { ok: true, message: "Replacement balloon added to Queue!" };
+  return { ok: true, message: "Replacement balloon added to Queue!", balloon: createdBalloon };
 }
 
 export async function adminCreateManualBalloonAction(slug: string, formData: FormData): Promise<BalloonActionResult> {
@@ -254,19 +300,32 @@ export async function adminCreateManualBalloonAction(slug: string, formData: For
     problemId = prob.id;
   }
 
-  await db.insert(icpcBalloons).values({
-    contestId: contest.id,
-    teamId: team.id,
-    problemId,
-    balloonCount,
-    prizeLabel,
-    extraItems,
-    runnerNote,
-    isManual: true,
-    status: "unclaimed",
-  });
+  const [inserted] = await db
+    .insert(icpcBalloons)
+    .values({
+      contestId: contest.id,
+      teamId: team.id,
+      problemId,
+      balloonCount,
+      prizeLabel,
+      extraItems,
+      runnerNote,
+      isManual: true,
+      status: "unclaimed",
+    })
+    .returning({ id: icpcBalloons.id });
 
-  invalidateBalloonQueueCache(contest.id);
+  const createdBalloon = inserted
+    ? (await getEnrichedBalloonsByIds(contest.id, [inserted.id]))[0]
+    : undefined;
+  invalidateBalloonQueueCache(contest.id, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId: contest.id,
+    type: "awarded",
+    addedCount: 1,
+    balloons: createdBalloon ? [createdBalloon] : undefined,
+    needsResync: !createdBalloon,
+  });
   void notifyIcpcRunnersNewBalloons({
     contestId: contest.id,
     slug: contest.slug,
@@ -275,8 +334,11 @@ export async function adminCreateManualBalloonAction(slug: string, formData: For
     summary: prizeLabel ? `Manual: ${prizeLabel}` : "Manual balloon added",
   });
 
-  revalidatePath(`/icpc/${slug}/balloons`);
-  return { ok: true, message: "Added manual / special-prize delivery to the runner queue." };
+  return {
+    ok: true,
+    message: "Added manual / special-prize delivery to the runner queue.",
+    balloon: createdBalloon,
+  };
 }
 
 export async function adminUpdateBalloonAction(slug: string, formData: FormData): Promise<BalloonActionResult> {
@@ -334,7 +396,13 @@ export async function adminUpdateBalloonAction(slug: string, formData: FormData)
     })
     .where(and(eq(icpcBalloons.id, existing.id), eq(icpcBalloons.contestId, contest.id)));
 
-  invalidateBalloonQueueCache(contest.id);
-  revalidatePath(`/icpc/${slug}/balloons`);
-  return { ok: true, message: "Balloon delivery updated." };
+  const [updatedBalloon] = await getEnrichedBalloonsByIds(contest.id, [existing.id]);
+  invalidateBalloonQueueCache(contest.id, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId: contest.id,
+    type: "updated",
+    balloons: updatedBalloon ? [updatedBalloon] : undefined,
+    needsResync: !updatedBalloon,
+  });
+  return { ok: true, message: "Balloon delivery updated.", balloon: updatedBalloon };
 }

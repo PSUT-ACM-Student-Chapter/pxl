@@ -14,6 +14,8 @@ import {
   UUID_RE,
 } from "@/lib/icpc";
 import { logIcpcAudit } from "@/lib/icpc-control-plane";
+import { invalidateBalloonQueueCache } from "@/lib/icpc-balloons";
+import { closeIcpcBalloonStreams, publishIcpcBalloonEvent } from "@/lib/icpc-balloon-events";
 import { closeIcpcJudgeStreams, publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import {
   approveJudgeRequest,
@@ -378,6 +380,8 @@ export async function removeIcpcStaffRoleAction(
     }
     closeIcpcJudgeStreams(contest.id, (actorId) => actorId === input.userId);
   }
+  // Judges, admins, and balloon runners can all hold balloon permissions; close streams so reconnect re-checks auth.
+  closeIcpcBalloonStreams(contest.id, (actorId) => actorId === input.userId);
 
   await logIcpcAudit(db, {
     contestId: contest.id,
@@ -424,6 +428,7 @@ export async function saveIcpcRolePolicyAction(
   });
 
   closeIcpcJudgeStreams(contest.id);
+  closeIcpcBalloonStreams(contest.id);
   publishIcpcJudgeEvent({ type: "staff", contestId: contest.id });
   revalidateContestRolePaths(slug);
   return {
@@ -575,6 +580,12 @@ export async function upsertRunnerInviteAction(
     return { ok: false, error: txResult.error };
   }
 
+  invalidateBalloonQueueCache(contest.id, { skipPublish: true });
+  publishIcpcBalloonEvent({
+    contestId: contest.id,
+    type: "runner_invite",
+    needsResync: true,
+  });
   revalidateContestRolePaths(contest.slug);
   const { runnerInvite: config, runnerShareRef: shareRefToken } = prepareRunnerInviteForViewer(
     contest.id,

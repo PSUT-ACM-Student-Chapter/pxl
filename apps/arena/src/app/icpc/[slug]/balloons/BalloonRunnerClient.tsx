@@ -1,11 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { PushToggle } from "@/components/PushToggle";
 import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
 import { Badge, Button } from "@/components/ui";
-import type { EnrichedBalloon } from "@/lib/icpc-balloons";
+import {
+  applyBalloonDelta,
+  collectNewBalloonAlerts,
+  type EnrichedBalloon,
+  type IcpcBalloonBurstEvent,
+} from "@/lib/icpc-balloon-events";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import {
   enqueueRunnerAction,
@@ -37,9 +42,19 @@ import {
   releaseBalloonAction,
   requestReplacementBalloonAction,
   syncBalloonsAction,
+  type BalloonActionResult,
 } from "./actions";
 
 const BALLOON_SOUND_KEY = "pxl-arena:icpc-balloon-sound";
+const FALLBACK_POLL_MS = 15_000;
+const DOMJUDGE_SYNC_POLL_MS = 6_000;
+const DOMJUDGE_SYNC_HIDDEN_POLL_MS = 15_000;
+
+function getClientNowMs(): number {
+  return Date.now();
+}
+
+type ConnectionState = "sse_live" | "reconnecting" | "polling" | "offline" | "revoked";
 
 function MiniLabLocationPreview({
   lab,
@@ -183,6 +198,10 @@ export function BalloonRunnerClient({
   pushPublicKey,
   initialBalloons,
   initialHeldForFreeze = false,
+  initialNextFreezeBoundaryMs = null,
+  needsDomjudgeSync = false,
+  initialEpoch = "",
+  initialVersion = 0,
   initialServerNowMs,
   initialPendingPrintCount = 0,
   initialPendingPrintsByLab = {},
@@ -205,6 +224,10 @@ export function BalloonRunnerClient({
   pushPublicKey: string | null;
   initialBalloons: EnrichedBalloon[];
   initialHeldForFreeze?: boolean;
+  initialNextFreezeBoundaryMs?: number | null;
+  needsDomjudgeSync?: boolean;
+  initialEpoch?: string;
+  initialVersion?: number;
   initialServerNowMs: number;
   initialPendingPrintCount?: number;
   initialPendingPrintsByLab?: Record<string, number>;
@@ -218,14 +241,19 @@ export function BalloonRunnerClient({
   allLabs?: string[];
 }) {
   const [balloons, setBalloons] = useState<EnrichedBalloon[]>(initialBalloons);
+  const balloonsRef = useRef<EnrichedBalloon[]>(initialBalloons);
   const [heldForFreeze, setHeldForFreeze] = useState(initialHeldForFreeze);
+  const [nextFreezeBoundaryMs, setNextFreezeBoundaryMs] = useState<number | null>(
+    initialNextFreezeBoundaryMs,
+  );
   const [serverNowMs, setServerNowMs] = useState<number>(initialServerNowMs);
   const serverNowMsRef = useRef<number>(initialServerNowMs);
   const [pendingPrintCount, setPendingPrintCount] = useState<number>(initialPendingPrintCount);
   const [pendingPrintsByLab, setPendingPrintsByLab] = useState<Record<string, number>>(
     initialPendingPrintsByLab,
   );
-  const [liveStatus, setLiveStatus] = useState<"live" | "syncing" | "error">("live");
+  const [connState, setConnState] = useState<ConnectionState>("reconnecting");
+  const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0);
   const [tab, setTab] = useState<"queue" | "mine" | "done">("queue");
   const [claimedMineOnly, setClaimedMineOnly] = useState(false);
   const [selectedLab, setSelectedLab] = useState<string>(initialLab || "ALL");
@@ -247,13 +275,25 @@ export function BalloonRunnerClient({
   const wakeLockSentinelRef = useRef<{ release: () => Promise<void> } | null>(null);
   const soundEnabledRef = useRef(true);
   const pollSeqRef = useRef(0);
-  const seenUnclaimedIdsRef = useRef<Set<string>>(
-    new Set(initialBalloons.filter((b) => b.status === "unclaimed").map((b) => b.id)),
-  );
+  const etagRef = useRef<string | null>(null);
+  const busEpochRef = useRef<string>(initialEpoch);
+  const lastVersionRef = useRef<number>(initialVersion);
+  const accessRevokedRef = useRef(false);
+  // Append-only bounded set of balloon IDs seen this session so released balloons or
+  // stale resyncs never double-trigger chimes, screen flashes, vibration, or OS alerts.
+  const notifiedIdsRef = useRef<Set<string>>(new Set(initialBalloons.map((b) => b.id)));
   const visualFlashCleanupRef = useRef<(() => void) | null>(null);
   const baseTitleRef = useRef<string | null>(null);
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
-  const [pending, start] = useTransition();
+  const [pendingCardIds, setPendingCardIds] = useState<Set<string>>(() => new Set());
+  const pendingCardIdsRef = useRef<Set<string>>(new Set());
+  const [pendingGlobal, setPendingGlobal] = useState(false);
+
+  const scopeKey = `balloons:${contest.slug}`;
+
+  useEffect(() => {
+    balloonsRef.current = balloons;
+  }, [balloons]);
 
   const qrCaps = useMemo(
     () => getRunnerQrCapabilities(runnerInvite, { canManage: canManageQr, canRun }, serverNowMs),
@@ -264,11 +304,23 @@ export function BalloonRunnerClient({
     showRunnerQrRef.current = showRunnerQr;
   }, [showRunnerQr]);
 
+  // Keep wait-urgency timers fresh every 30s without any network request.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = serverNowMsRef.current + 30_000;
+      serverNowMsRef.current = next;
+      setServerNowMs(next);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   useEffect(() => {
     const t = setTimeout(() => {
-      if (typeof navigator !== "undefined" && "wakeLock" in navigator) {
-        setWakeLockSupported(true);
+      if (typeof navigator !== "undefined") {
+        if ("wakeLock" in navigator) setWakeLockSupported(true);
+        if (!navigator.onLine) setConnState("offline");
       }
+      setOfflineQueueCount(readRunnerQueue(scopeKey).length);
       try {
         const pref = localStorage.getItem(BALLOON_SOUND_KEY) !== "0";
         soundEnabledRef.current = pref;
@@ -282,7 +334,7 @@ export function BalloonRunnerClient({
       visualFlashCleanupRef.current?.();
       visualFlashCleanupRef.current = null;
     };
-  }, []);
+  }, [scopeKey]);
 
   // Manage Screen Wake Lock so balloon runners' phones stay awake during rush hour
   useEffect(() => {
@@ -324,126 +376,411 @@ export function BalloonRunnerClient({
     };
   }, [wakeLockEnabled]);
 
-  const fetchLive = useCallback(async () => {
-    const seq = ++pollSeqRef.current;
-    setLiveStatus("syncing");
-    try {
-      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/balloons/live`, {
-        cache: "no-store",
-      });
-      if (seq !== pollSeqRef.current) return;
-      if (!res.ok) {
-        setLiveStatus("error");
-        return;
-      }
-      const d = (await res.json()) as {
-        ok?: boolean;
-        serverNowMs?: number;
-        balloons?: EnrichedBalloon[];
-        heldForFreeze?: boolean;
-        pendingPrintCount?: number;
-        pendingPrintsByLab?: Record<string, number>;
-        runnerInvite?: IcpcRunnerInviteConfig | null;
-        runnerShareRef?: string | null;
-      };
-      if (seq !== pollSeqRef.current || !d?.ok) return;
+  const fireAlertsForNewBalloons = useCallback(
+    (items: readonly EnrichedBalloon[]) => {
+      const newlyUnclaimed = collectNewBalloonAlerts(items, notifiedIdsRef.current);
+      if (newlyUnclaimed.length === 0) return;
 
-      const next = Array.isArray(d.balloons) ? d.balloons : [];
-      const nextNowMs = typeof d.serverNowMs === "number" ? d.serverNowMs : serverNowMsRef.current;
-      if (typeof d.serverNowMs === "number") {
-        serverNowMsRef.current = d.serverNowMs;
-        setServerNowMs(d.serverNowMs);
+      visualFlashCleanupRef.current?.();
+      visualFlashCleanupRef.current = triggerHubVisualFlash("ac", newlyUnclaimed[0].balloonColor);
+      if (soundEnabledRef.current) playHubChime("ac");
+      try {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate([180, 80, 180]);
+        }
+      } catch {
+        // ignore vibration errors
       }
-      if (typeof d.pendingPrintCount === "number") setPendingPrintCount(d.pendingPrintCount);
-      if (d.pendingPrintsByLab && typeof d.pendingPrintsByLab === "object") {
-        setPendingPrintsByLab(d.pendingPrintsByLab);
-      }
-      if ("runnerInvite" in d) {
-        const nextInvite = d.runnerInvite ?? null;
-        setRunnerInvite(nextInvite);
-        const nextCaps = getRunnerQrCapabilities(
-          nextInvite,
-          { canManage: canManageQr, canRun },
-          nextNowMs,
-        );
-        if (showRunnerQrRef.current && !nextCaps.canViewCard) {
+      const first = newlyUnclaimed[0];
+      sendStaffOsNotification(
+        newlyUnclaimed.length === 1
+          ? `🎈 Balloon Ready: ${first.teamName}`
+          : `🎈 ${newlyUnclaimed.length} New Balloons Waiting`,
+        `${first.lab ?? "Unassigned"} · ${first.seat ?? "No Seat"} · ×${first.balloonCount} ${first.balloonLabel}`,
+        `icpc-balloons-${contest.slug}`,
+      );
+    },
+    [contest.slug],
+  );
+
+  const fetchLive = useCallback(
+    async (opts?: { force?: boolean }) => {
+      if (accessRevokedRef.current) return;
+      const seq = ++pollSeqRef.current;
+      try {
+        const headers: Record<string, string> = {};
+        if (!opts?.force && etagRef.current) {
+          headers["If-None-Match"] = etagRef.current;
+        }
+        const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/balloons/live`, {
+          cache: "no-store",
+          headers,
+        });
+        if (seq !== pollSeqRef.current) return;
+        if (res.status === 401 || res.status === 403) {
+          accessRevokedRef.current = true;
           setShowRunnerQr(false);
+          setConnState("revoked");
           setFlash({
             ok: false,
-            text: "Runner QR sharing was turned off or expired by an organizer.",
+            text: "Your runner session expired or access was removed. Refresh or sign in again.",
           });
+          return;
         }
-      }
-      if ("runnerShareRef" in d) {
-        setRunnerShareRef(d.runnerShareRef ?? null);
-      }
-      setHeldForFreeze(Boolean(d.heldForFreeze));
-      const nextUnclaimed = next.filter((b) => b.status === "unclaimed");
-
-      const newlyUnclaimed = nextUnclaimed.filter((b) => !seenUnclaimedIdsRef.current.has(b.id));
-      seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((b) => b.id));
-      if (newlyUnclaimed.length > 0) {
-        visualFlashCleanupRef.current?.();
-        visualFlashCleanupRef.current = triggerHubVisualFlash("ac", newlyUnclaimed[0].balloonColor);
-        if (soundEnabledRef.current) playHubChime("ac");
-        try {
-          if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-            navigator.vibrate([180, 80, 180]);
+        if (res.status === 304) {
+          const nextEtag = res.headers.get("etag");
+          if (nextEtag) etagRef.current = nextEtag;
+          return;
+        }
+        if (!res.ok) {
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            setConnState("offline");
           }
-        } catch {
-          // ignore vibration errors
+          return;
         }
-        const first = newlyUnclaimed[0];
-        sendStaffOsNotification(
-          newlyUnclaimed.length === 1
-            ? `🎈 Balloon Ready: ${first.teamName}`
-            : `🎈 ${newlyUnclaimed.length} New Balloons Waiting`,
-          `${first.lab ?? "Unassigned"} · ${first.seat ?? "No Seat"} · ×${first.balloonCount} ${first.balloonLabel}`,
-          `icpc-balloons-${contest.slug}`,
-        );
+        const nextEtag = res.headers.get("etag");
+        if (nextEtag) etagRef.current = nextEtag;
+
+        const d = (await res.json()) as {
+          ok?: boolean;
+          epoch?: string;
+          version?: number;
+          serverNowMs?: number;
+          balloons?: EnrichedBalloon[];
+          heldForFreeze?: boolean;
+          nextFreezeBoundaryMs?: number | null;
+          pendingPrintCount?: number;
+          pendingPrintsByLab?: Record<string, number>;
+          runnerInvite?: IcpcRunnerInviteConfig | null;
+          runnerShareRef?: string | null;
+        };
+        if (seq !== pollSeqRef.current || !d?.ok) return;
+
+        if (typeof d.epoch === "string" && d.epoch) {
+          if (busEpochRef.current && d.epoch !== busEpochRef.current) {
+            lastVersionRef.current = typeof d.version === "number" ? d.version : 0;
+          } else if (typeof d.version === "number" && d.version > lastVersionRef.current) {
+            lastVersionRef.current = d.version;
+          }
+          busEpochRef.current = d.epoch;
+        } else if (typeof d.version === "number" && d.version > lastVersionRef.current) {
+          lastVersionRef.current = d.version;
+        }
+        const next = Array.isArray(d.balloons) ? d.balloons : [];
+        const nextNowMs = typeof d.serverNowMs === "number" ? d.serverNowMs : serverNowMsRef.current;
+        if (typeof d.serverNowMs === "number") {
+          serverNowMsRef.current = d.serverNowMs;
+          setServerNowMs(d.serverNowMs);
+        }
+        if (typeof d.pendingPrintCount === "number") setPendingPrintCount(d.pendingPrintCount);
+        if (d.pendingPrintsByLab && typeof d.pendingPrintsByLab === "object") {
+          setPendingPrintsByLab(d.pendingPrintsByLab);
+        }
+        if ("runnerInvite" in d) {
+          const nextInvite = d.runnerInvite ?? null;
+          setRunnerInvite(nextInvite);
+          const nextCaps = getRunnerQrCapabilities(
+            nextInvite,
+            { canManage: canManageQr, canRun },
+            nextNowMs,
+          );
+          if (showRunnerQrRef.current && !nextCaps.canViewCard) {
+            setShowRunnerQr(false);
+            setFlash({
+              ok: false,
+              text: "Runner QR sharing was turned off or expired by an organizer.",
+            });
+          }
+        }
+        if ("runnerShareRef" in d) {
+          setRunnerShareRef(d.runnerShareRef ?? null);
+        }
+        setHeldForFreeze(Boolean(d.heldForFreeze));
+        if ("nextFreezeBoundaryMs" in d) {
+          setNextFreezeBoundaryMs(
+            typeof d.nextFreezeBoundaryMs === "number" ? d.nextFreezeBoundaryMs : null,
+          );
+        }
+        fireAlertsForNewBalloons(next);
+        setBalloons(next);
+      } catch {
+        if (seq === pollSeqRef.current && typeof navigator !== "undefined" && !navigator.onLine) {
+          setConnState("offline");
+        }
       }
+    },
+    [contest.slug, canManageQr, canRun, fireAlertsForNewBalloons],
+  );
 
-      setBalloons(next);
-      setLiveStatus("live");
-    } catch {
-      if (seq === pollSeqRef.current) setLiveStatus("error");
-    }
-  }, [contest.slug, canManageQr, canRun]);
+  // Schedule a single client timer at the next automatic Blind Hour / contest-end boundary
+  // so zero-poll Native SSE clients still flip the Blind Hour banner right on time.
+  useEffect(() => {
+    if (nextFreezeBoundaryMs === null || accessRevokedRef.current) return;
+    const jitteredBufferMs = 2_500 + Math.round(Math.random() * 1_500);
+    const delayMs = Math.max(2_500, nextFreezeBoundaryMs - serverNowMsRef.current + jitteredBufferMs);
+    // Avoid setTimeout 32-bit overflow (~24.8 days) for far-future scheduled contests.
+    if (delayMs > 2_000_000_000) return;
+    const id = window.setTimeout(() => {
+      void fetchLive({ force: true });
+    }, delayMs);
+    return () => window.clearTimeout(id);
+  }, [nextFreezeBoundaryMs, fetchLive]);
 
-  // Continuous live JSON polling (4s active, 12s hidden) — never loses form input!
+  // Real-time SSE stream with zero idle polling on Native PXL contests, calm 15s fallback poll
+  // only on disconnect/eviction (or 6s/15s DOMjudge sync poll on DOMjudge contests), and instant
+  // single resync on visibilitychange.
   useEffect(() => {
     const seqRef = pollSeqRef;
     let cancelled = false;
-    let loopGen = 0;
-    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let evicted = false;
+    let es: EventSource | null = null;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let domjudgeTimer: ReturnType<typeof setTimeout> | null = null;
+    let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+    let initTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const schedule = (delayMs: number, gen: number) => {
-      if (cancelled || gen !== loopGen) return;
-      if (timerId !== undefined) clearTimeout(timerId);
-      timerId = setTimeout(async () => {
-        await fetchLive();
-        if (cancelled || gen !== loopGen) return;
-        const base = document.hidden ? 12_000 : 4_000;
-        schedule(Math.round(base * (0.85 + Math.random() * 0.3)), gen);
-      }, delayMs);
-    };
-
-    const onVisChange = () => {
-      if (!document.hidden && !cancelled) {
-        schedule(Math.round(Math.random() * 350), ++loopGen);
+    const clearFallbackPoll = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
       }
     };
 
-    schedule(3_500 + Math.round(Math.random() * 1_000), ++loopGen);
+    const clearDomjudgePoll = () => {
+      if (domjudgeTimer !== null) {
+        clearTimeout(domjudgeTimer);
+        domjudgeTimer = null;
+      }
+    };
+
+    const scheduleFallbackPoll = () => {
+      if (cancelled || accessRevokedRef.current || fallbackTimer !== null) return;
+      const delay = Math.round(FALLBACK_POLL_MS * (0.85 + Math.random() * 0.3));
+      fallbackTimer = setTimeout(async () => {
+        fallbackTimer = null;
+        if (cancelled || accessRevokedRef.current) return;
+        if (typeof navigator === "undefined" || navigator.onLine) {
+          await fetchLive();
+        }
+        if (accessRevokedRef.current) {
+          if (es) {
+            es.close();
+            es = null;
+          }
+          return;
+        }
+        if (!cancelled && (evicted || !es || es.readyState !== EventSource.OPEN)) {
+          scheduleFallbackPoll();
+        }
+      }, delay);
+    };
+
+    const scheduleDomjudgePoll = () => {
+      if (!needsDomjudgeSync || cancelled || accessRevokedRef.current || domjudgeTimer !== null) return;
+      const base = document.hidden ? DOMJUDGE_SYNC_HIDDEN_POLL_MS : DOMJUDGE_SYNC_POLL_MS;
+      const delay = Math.round(base * (0.85 + Math.random() * 0.3));
+      domjudgeTimer = setTimeout(async () => {
+        domjudgeTimer = null;
+        if (cancelled || accessRevokedRef.current) return;
+        if (typeof navigator === "undefined" || navigator.onLine) {
+          await fetchLive();
+        }
+        if (!cancelled && !accessRevokedRef.current && needsDomjudgeSync) {
+          scheduleDomjudgePoll();
+        }
+      }, delay);
+    };
+
+    const scheduleJitteredResync = (opts?: { force?: boolean; minMs?: number; spreadMs?: number }) => {
+      if (cancelled || accessRevokedRef.current || resyncTimer !== null) return;
+      const minMs = opts?.minMs ?? 40;
+      const spreadMs = opts?.spreadMs ?? 180;
+      resyncTimer = setTimeout(() => {
+        resyncTimer = null;
+        if (!cancelled && !accessRevokedRef.current) {
+          void fetchLive(opts?.force ? { force: true } : undefined);
+        }
+      }, minMs + Math.round(Math.random() * spreadMs));
+    };
+
+    const connectSse = () => {
+      if (cancelled || evicted || accessRevokedRef.current) return;
+      if (typeof EventSource === "undefined") {
+        initTimer = setTimeout(() => {
+          if (!cancelled) {
+            setConnState(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "polling");
+          }
+        }, 0);
+        scheduleFallbackPoll();
+        return;
+      }
+      if (es) {
+        es.close();
+        es = null;
+      }
+      const streamUrl = `/api/icpc/${encodeURIComponent(contest.slug)}/balloons/stream`;
+      const source = new EventSource(streamUrl);
+      es = source;
+
+      source.addEventListener("ready", (rawEvent) => {
+        if (cancelled || accessRevokedRef.current) return;
+        clearFallbackPoll();
+        setConnState("sse_live");
+        try {
+          const payload = JSON.parse((rawEvent as MessageEvent<string>).data) as {
+            epoch?: string;
+            version?: number;
+            at?: number;
+          };
+          if (typeof payload.at === "number") {
+            serverNowMsRef.current = payload.at;
+            setServerNowMs(payload.at);
+          }
+          const epochChanged =
+            typeof payload.epoch === "string" &&
+            payload.epoch.length > 0 &&
+            busEpochRef.current.length > 0 &&
+            payload.epoch !== busEpochRef.current;
+          const versionRegressed =
+            typeof payload.version === "number" && payload.version < lastVersionRef.current;
+          if (typeof payload.epoch === "string" && payload.epoch.length > 0) {
+            busEpochRef.current = payload.epoch;
+          }
+          if (epochChanged || versionRegressed) {
+            // Container restarted or version reset — reset local cursor and resync authoritatively.
+            lastVersionRef.current = 0;
+            etagRef.current = null;
+            scheduleJitteredResync({ force: true });
+          } else if (typeof payload.version === "number" && payload.version > lastVersionRef.current) {
+            // Missed events while reconnecting — do one clean resync.
+            scheduleJitteredResync();
+          }
+        } catch {
+          // ignore malformed ready payload
+        }
+      });
+
+      source.addEventListener("balloon-update", (rawEvent) => {
+        if (cancelled || accessRevokedRef.current) return;
+        try {
+          const evt = JSON.parse((rawEvent as MessageEvent<string>).data) as IcpcBalloonBurstEvent;
+          if (typeof evt.at === "number") {
+            serverNowMsRef.current = evt.at;
+            setServerNowMs(evt.at);
+          }
+          if (evt.epoch && busEpochRef.current && evt.epoch !== busEpochRef.current) {
+            busEpochRef.current = evt.epoch;
+            lastVersionRef.current = 0;
+            etagRef.current = null;
+            scheduleJitteredResync({ force: true });
+            return;
+          }
+          if (evt.epoch && !busEpochRef.current) {
+            busEpochRef.current = evt.epoch;
+          }
+          // Ignore stale/duplicate SSE events that are older than our current state.
+          if (evt.version <= lastVersionRef.current) {
+            return;
+          }
+          if (!evt.needsResync && evt.heldForFreeze !== undefined) {
+            setHeldForFreeze(evt.heldForFreeze);
+          }
+
+          const hasDirectDelta =
+            !evt.needsResync &&
+            ((Array.isArray(evt.balloons) && evt.balloons.length > 0) ||
+              (Array.isArray(evt.removedIds) && evt.removedIds.length > 0));
+          const contiguous = evt.version === lastVersionRef.current + 1;
+
+          if (hasDirectDelta && contiguous) {
+            lastVersionRef.current = evt.version;
+            if (evt.balloons && evt.balloons.length > 0) {
+              fireAlertsForNewBalloons(evt.balloons);
+            }
+            setBalloons((prev) => applyBalloonDelta(prev, evt.balloons ?? [], evt.removedIds ?? []));
+            return;
+          }
+
+          scheduleJitteredResync();
+        } catch {
+          scheduleJitteredResync();
+        }
+      });
+
+      source.addEventListener("evicted", () => {
+        if (cancelled || accessRevokedRef.current) return;
+        evicted = true;
+        source.close();
+        if (es === source) es = null;
+        setConnState("polling");
+        scheduleFallbackPoll();
+      });
+
+      source.onerror = () => {
+        if (cancelled || evicted || accessRevokedRef.current) return;
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          setConnState("offline");
+        } else {
+          setConnState("reconnecting");
+        }
+        // When EventSource transitions permanently to CLOSED (e.g. HTTP 401/403 after revocation),
+        // probe immediately so revoked runners lock out right away instead of waiting 15s.
+        if (source.readyState === EventSource.CLOSED) {
+          scheduleJitteredResync({ force: true, minMs: 200, spreadMs: 400 });
+        }
+        scheduleFallbackPoll();
+      };
+    };
+
+    const onVisChange = () => {
+      if (document.hidden || cancelled || accessRevokedRef.current) return;
+      void fetchLive();
+      if (!evicted && (!es || es.readyState === EventSource.CLOSED)) {
+        setConnState(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "reconnecting");
+        connectSse();
+      }
+    };
+
+    const onOnline = () => {
+      if (cancelled || accessRevokedRef.current) return;
+      if (!evicted) {
+        setConnState("reconnecting");
+        connectSse();
+      } else {
+        setConnState("polling");
+      }
+      void fetchLive();
+    };
+
+    const onOffline = () => {
+      if (cancelled || accessRevokedRef.current) return;
+      setConnState("offline");
+    };
+
+    connectSse();
+    if (needsDomjudgeSync) {
+      scheduleDomjudgePoll();
+    }
     document.addEventListener("visibilitychange", onVisChange);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+
     return () => {
       cancelled = true;
-      loopGen++;
-      seqRef.current++;
-      if (timerId !== undefined) clearTimeout(timerId);
+      seqRef.current += 1;
+      clearFallbackPoll();
+      clearDomjudgePoll();
+      if (resyncTimer !== null) clearTimeout(resyncTimer);
+      if (initTimer !== null) clearTimeout(initTimer);
+      if (es) {
+        es.close();
+        es = null;
+      }
       document.removeEventListener("visibilitychange", onVisChange);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
     };
-  }, [fetchLive]);
+  }, [contest.slug, needsDomjudgeSync, fetchLive, fireAlertsForNewBalloons]);
 
   const labs = useMemo(
     () =>
@@ -574,10 +911,9 @@ export function BalloonRunnerClient({
   }
 
   useEffect(() => {
-    const scopeKey = `balloons:${contest.slug}`;
     let cancelled = false;
     const flush = async () => {
-      if (cancelled || readRunnerQueue(scopeKey).length === 0) return;
+      if (cancelled || accessRevokedRef.current || readRunnerQueue(scopeKey).length === 0) return;
       await withCrossTabLock(`runner:${scopeKey}`, 15_000, async () => {
         const queued = readRunnerQueue(scopeKey);
         if (queued.length === 0 || cancelled) return;
@@ -602,22 +938,25 @@ export function BalloonRunnerClient({
           }
         }
         if (cancelled) return;
+        setOfflineQueueCount(readRunnerQueue(scopeKey).length);
         if (synced > 0) {
           setFlash({
             ok: true,
             text: `Reconnected! Synced ${synced} queued balloon update${synced === 1 ? "" : "s"}${failed > 0 ? ` (${failed} already handled)` : ""}.`,
           });
-          await fetchLive();
+          await fetchLive({ force: true });
         } else if (failed > 0) {
           setFlash({
             ok: false,
             text: `${failed} queued offline balloon update${failed === 1 ? "" : "s"} could not be applied (already handled or changed).`,
           });
-          await fetchLive();
+          await fetchLive({ force: true });
         }
       });
     };
-    void flush();
+    const initTimer = window.setTimeout(() => {
+      void flush();
+    }, 0);
     const onOnline = () => {
       void flush();
     };
@@ -627,42 +966,179 @@ export function BalloonRunnerClient({
     }, 15_000);
     return () => {
       cancelled = true;
+      window.clearTimeout(initTimer);
       window.removeEventListener("online", onOnline);
       window.clearInterval(timer);
     };
-  }, [contest.slug, fetchLive]);
+  }, [contest.slug, scopeKey, fetchLive]);
 
-  function runBalloonAction(
-    fn: () => Promise<{ ok: boolean; message?: string; error?: string }>,
-    onOk?: () => void,
-    offlineMeta?: { kind: "balloon_claim" | "balloon_deliver"; targetId: string },
+  const setCardsPending = useCallback((ids: readonly string[], isPending: boolean) => {
+    for (const id of ids) {
+      if (isPending) pendingCardIdsRef.current.add(id);
+      else pendingCardIdsRef.current.delete(id);
+    }
+    setPendingCardIds(new Set(pendingCardIdsRef.current));
+  }, []);
+
+  async function runOptimisticCardAction(
+    balloon: EnrichedBalloon,
+    optimisticPatch: Partial<EnrichedBalloon>,
+    fn: () => Promise<BalloonActionResult>,
+    opts?: {
+      onOptimistic?: () => void;
+      onOk?: () => void;
+      offlineMeta?: { kind: "balloon_claim" | "balloon_deliver"; targetId: string };
+    },
   ) {
-    start(async () => {
-      try {
-        const res = await fn();
-        notify(res);
-        if (res.ok) onOk?.();
-        await fetchLive();
-      } catch (err) {
-        if (offlineMeta) {
-          const saved = enqueueRunnerAction(`balloons:${contest.slug}`, {
-            id: generateClientDedupKey(),
-            kind: offlineMeta.kind,
-            targetId: offlineMeta.targetId,
-            queuedAtMs: Date.now(),
-          });
-          if (saved.ok) {
-            if (offlineMeta.kind === "balloon_deliver") onOk?.();
-            notify({
-              ok: true,
-              message: "Offline — action saved locally and will sync automatically when Wi-Fi returns.",
-            });
-            return;
-          }
+    if (pendingCardIdsRef.current.has(balloon.id)) return;
+    const prevSnapshot = balloonsRef.current.find((b) => b.id === balloon.id) ?? balloon;
+    const optimisticRow: EnrichedBalloon = { ...prevSnapshot, ...optimisticPatch };
+
+    pollSeqRef.current += 1;
+    notifiedIdsRef.current.add(balloon.id);
+    setCardsPending([balloon.id], true);
+    setBalloons((prev) => applyBalloonDelta(prev, [optimisticRow]));
+    opts?.onOptimistic?.();
+
+    try {
+      const res = await fn();
+      notify(res);
+      if (res.ok) {
+        if (res.balloon) {
+          notifiedIdsRef.current.add(res.balloon.id);
+          setBalloons((prev) => applyBalloonDelta(prev, [res.balloon!]));
         }
-        notify({ ok: false, error: err instanceof Error ? err.message : "Network error — please retry." });
+        opts?.onOk?.();
+      } else if (res.currentBalloon) {
+        notifiedIdsRef.current.add(res.currentBalloon.id);
+        setBalloons((prev) => applyBalloonDelta(prev, [res.currentBalloon!]));
+      } else {
+        // Balloon may have been deleted/revoked or changed concurrently — resync authoritatively.
+        void fetchLive({ force: true });
       }
-    });
+    } catch (err) {
+      if (opts?.offlineMeta) {
+        const saved = enqueueRunnerAction(scopeKey, {
+          id: generateClientDedupKey(),
+          kind: opts.offlineMeta.kind,
+          targetId: opts.offlineMeta.targetId,
+          queuedAtMs: getClientNowMs(),
+        });
+        if (saved.ok) {
+          setOfflineQueueCount(readRunnerQueue(scopeKey).length);
+          setConnState("offline");
+          if (opts.offlineMeta.kind === "balloon_deliver") opts.onOk?.();
+          notify({
+            ok: true,
+            message: "Offline — action saved locally and will sync automatically when Wi-Fi returns.",
+          });
+          return;
+        }
+      }
+      setBalloons((prev) => applyBalloonDelta(prev, [prevSnapshot]));
+      void fetchLive({ force: true });
+      notify({ ok: false, error: err instanceof Error ? err.message : "Network error — please retry." });
+    } finally {
+      setCardsPending([balloon.id], false);
+    }
+  }
+
+  async function runOptimisticBatchClaim(ids: string[], onOk?: () => void) {
+    const clean = ids.filter((id) => !pendingCardIdsRef.current.has(id));
+    if (clean.length === 0) return;
+
+    const prevMap = new Map(balloonsRef.current.map((b) => [b.id, b]));
+    const nowIso = new Date().toISOString();
+    const prevSnapshots: EnrichedBalloon[] = [];
+    const optimisticRows: EnrichedBalloon[] = [];
+    for (const id of clean) {
+      const row = prevMap.get(id);
+      if (!row) continue;
+      prevSnapshots.push(row);
+      notifiedIdsRef.current.add(id);
+      optimisticRows.push({
+        ...row,
+        status: "claimed",
+        claimedBy: currentUserId,
+        claimedByName: "You",
+        claimedAt: nowIso,
+      });
+    }
+
+    pollSeqRef.current += 1;
+    setCardsPending(clean, true);
+    setPendingGlobal(true);
+    setBalloons((prev) => applyBalloonDelta(prev, optimisticRows));
+
+    try {
+      const res = await claimBalloonsBatchAction(contest.slug, clean);
+      notify(res);
+      if (res.ok) {
+        const returned = res.balloons ?? [];
+        if (returned.length > 0) {
+          for (const b of returned) notifiedIdsRef.current.add(b.id);
+          setBalloons((prev) => applyBalloonDelta(prev, returned));
+        }
+        // If any selected balloon was deleted/revoked server-side, resync cleanly.
+        if (returned.length < clean.length) {
+          void fetchLive({ force: true });
+        }
+        onOk?.();
+      } else if (res.currentBalloons && res.currentBalloons.length > 0) {
+        for (const b of res.currentBalloons) notifiedIdsRef.current.add(b.id);
+        setBalloons((prev) => applyBalloonDelta(prev, res.currentBalloons!));
+        if (res.currentBalloons.length < clean.length) {
+          void fetchLive({ force: true });
+        }
+      } else {
+        void fetchLive({ force: true });
+      }
+    } catch (err) {
+      setBalloons((prev) => applyBalloonDelta(prev, prevSnapshots));
+      void fetchLive({ force: true });
+      notify({ ok: false, error: err instanceof Error ? err.message : "Network error — please retry." });
+    } finally {
+      setCardsPending(clean, false);
+      setPendingGlobal(false);
+    }
+  }
+
+  async function runBalloonAction(
+    fn: () => Promise<BalloonActionResult>,
+    opts?: { onOk?: () => void; cardId?: string; resyncAfter?: boolean },
+  ) {
+    if (opts?.cardId) {
+      if (pendingCardIdsRef.current.has(opts.cardId)) return;
+      setCardsPending([opts.cardId], true);
+    } else {
+      setPendingGlobal(true);
+    }
+    try {
+      const res = await fn();
+      notify(res);
+      if (res.ok) {
+        if (res.heldForFreeze !== undefined) setHeldForFreeze(res.heldForFreeze);
+        if (res.balloon) {
+          notifiedIdsRef.current.add(res.balloon.id);
+          setBalloons((prev) => applyBalloonDelta(prev, [res.balloon!]));
+        } else if (res.balloons && res.balloons.length > 0) {
+          for (const b of res.balloons) notifiedIdsRef.current.add(b.id);
+          setBalloons((prev) => applyBalloonDelta(prev, res.balloons!));
+        }
+        opts?.onOk?.();
+        if (opts?.resyncAfter) {
+          await fetchLive({ force: true });
+        }
+      } else if (res.currentBalloon) {
+        notifiedIdsRef.current.add(res.currentBalloon.id);
+        setBalloons((prev) => applyBalloonDelta(prev, [res.currentBalloon!]));
+      }
+    } catch (err) {
+      notify({ ok: false, error: err instanceof Error ? err.message : "Network error — please retry." });
+    } finally {
+      if (opts?.cardId) setCardsPending([opts.cardId], false);
+      else setPendingGlobal(false);
+    }
   }
 
   function toggleSelect(id: string) {
@@ -683,6 +1159,35 @@ export function BalloonRunnerClient({
     }
   }
 
+  const connBadge =
+    connState === "revoked"
+      ? {
+          tone: "danger" as const,
+          label: "Session Expired",
+        }
+      : connState === "offline"
+        ? {
+            tone: "danger" as const,
+            label: offlineQueueCount > 0 ? `Offline (${offlineQueueCount} queued)` : "Offline",
+          }
+        : connState === "reconnecting"
+          ? {
+              tone: "warning" as const,
+              label:
+                offlineQueueCount > 0
+                  ? `Reconnecting… (${offlineQueueCount} queued)`
+                  : "Reconnecting…",
+            }
+          : connState === "polling"
+            ? {
+                tone: "neutral" as const,
+                label: offlineQueueCount > 0 ? `Syncing (${offlineQueueCount} queued)` : "Live (15s)",
+              }
+            : {
+                tone: "live" as const,
+                label: offlineQueueCount > 0 ? `Live (SSE · ${offlineQueueCount} queued)` : "Live (SSE)",
+              };
+
   return (
     <div className="mx-auto max-w-2xl space-y-4 pb-10">
       {/* Calm, Mobile-First Runner Header */}
@@ -691,9 +1196,11 @@ export function BalloonRunnerClient({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">Balloon Runner</p>
-              <Badge tone={liveStatus === "error" ? "danger" : "live"} className="uppercase">
-                {liveStatus === "error" ? "● Retrying" : "● Live"}
-              </Badge>
+              <span role="status" aria-live="polite">
+                <Badge tone={connBadge.tone} className="uppercase">
+                  <span aria-hidden="true">●</span> {connBadge.label}
+                </Badge>
+              </span>
             </div>
             <h1 className="font-pixel text-base text-title truncate">{contest.title}</h1>
           </div>
@@ -745,8 +1252,10 @@ export function BalloonRunnerClient({
             <Button
               variant="secondary"
               size="md"
-              disabled={pending}
-              onClick={() => runBalloonAction(() => syncBalloonsAction(contest.slug))}
+              disabled={pendingGlobal}
+              onClick={() =>
+                void runBalloonAction(() => syncBalloonsAction(contest.slug), { resyncAfter: true })
+              }
             >
               ⟳ Sync
             </Button>
@@ -897,12 +1406,18 @@ export function BalloonRunnerClient({
                   </div>
                   <button
                     type="button"
-                    disabled={pending}
+                    disabled={pendingCardIds.has(b.id)}
                     onClick={() =>
-                      runBalloonAction(
+                      void runOptimisticCardAction(
+                        b,
+                        {
+                          status: "delivered",
+                          deliveredBy: currentUserId,
+                          deliveredByName: "You",
+                          deliveredAt: new Date().toISOString(),
+                        },
                         () => deliverBalloonAction(contest.slug, b.id),
-                        undefined,
-                        { kind: "balloon_deliver", targetId: b.id },
+                        { offlineMeta: { kind: "balloon_deliver", targetId: b.id } },
                       )
                     }
                     className="inline-flex min-h-11 items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
@@ -933,8 +1448,23 @@ export function BalloonRunnerClient({
                   </div>
                   <button
                     type="button"
-                    disabled={pending}
-                    onClick={() => runBalloonAction(() => claimAndDeliverBalloonAction(contest.slug, b.id))}
+                    disabled={pendingCardIds.has(b.id)}
+                    onClick={() => {
+                      const nowIso = new Date().toISOString();
+                      void runOptimisticCardAction(
+                        b,
+                        {
+                          status: "delivered",
+                          claimedBy: currentUserId,
+                          claimedByName: "You",
+                          claimedAt: nowIso,
+                          deliveredBy: currentUserId,
+                          deliveredByName: "You",
+                          deliveredAt: nowIso,
+                        },
+                        () => claimAndDeliverBalloonAction(contest.slug, b.id),
+                      );
+                    }}
                     className="inline-flex min-h-11 items-center border-2 border-line bg-acm px-3.5 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
                   >
                     ✓ TAKE &amp; DELIVER
@@ -1002,13 +1532,12 @@ export function BalloonRunnerClient({
             e.preventDefault();
             const form = e.currentTarget;
             const fd = new FormData(form);
-            runBalloonAction(
-              () => adminCreateManualBalloonAction(contest.slug, fd),
-              () => {
+            void runBalloonAction(() => adminCreateManualBalloonAction(contest.slug, fd), {
+              onOk: () => {
                 form.reset();
                 setShowManualForm(false);
               },
-            );
+            });
           }}
           className="border-2 border-amber-500/80 bg-amber-500/10 p-4 space-y-3"
         >
@@ -1059,7 +1588,7 @@ export function BalloonRunnerClient({
             <button type="button" onClick={() => setShowManualForm(false)} className="btn btn-ghost text-xs">
               CANCEL
             </button>
-            <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+            <button type="submit" disabled={pendingGlobal} className="btn btn-primary text-xs">
               ADD TO QUEUE
             </button>
           </div>
@@ -1162,15 +1691,12 @@ export function BalloonRunnerClient({
                 </button>
                 <button
                   type="button"
-                  disabled={pending}
+                  disabled={pendingGlobal}
                   onClick={() =>
-                    runBalloonAction(
-                      () => claimBalloonsBatchAction(contest.slug, validSelectedIds),
-                      () => {
-                        setSelectedIds(new Set());
-                        setTab("mine");
-                      },
-                    )
+                    void runOptimisticBatchClaim(validSelectedIds, () => {
+                      setSelectedIds(new Set());
+                      setTab("mine");
+                    })
                   }
                   className="min-h-11 border-2 border-line bg-acm px-3 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50"
                 >
@@ -1180,13 +1706,10 @@ export function BalloonRunnerClient({
             ) : (
               <button
                 type="button"
-                disabled={pending}
+                disabled={pendingGlobal}
                 onClick={() => {
                   const batchIds = selectBatchClaimIds(queueItems, Math.min(3, queueItems.length));
-                  runBalloonAction(
-                    () => claimBalloonsBatchAction(contest.slug, batchIds),
-                    () => setTab("mine"),
-                  );
+                  void runOptimisticBatchClaim(batchIds, () => setTab("mine"));
                 }}
                 className="min-h-11 border-2 border-line bg-acm px-3 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:opacity-90 disabled:opacity-50"
               >
@@ -1423,12 +1946,21 @@ export function BalloonRunnerClient({
                 {b.status === "unclaimed" && (
                   <button
                     type="button"
-                    disabled={pending}
+                    disabled={pendingCardIds.has(b.id)}
                     onClick={() =>
-                      runBalloonAction(
+                      void runOptimisticCardAction(
+                        b,
+                        {
+                          status: "claimed",
+                          claimedBy: currentUserId,
+                          claimedByName: "You",
+                          claimedAt: new Date().toISOString(),
+                        },
                         () => claimBalloonAction(contest.slug, b.id),
-                        () => setTab("mine"),
-                        { kind: "balloon_claim", targetId: b.id },
+                        {
+                          onOptimistic: () => setTab("mine"),
+                          offlineMeta: { kind: "balloon_claim", targetId: b.id },
+                        },
                       )
                     }
                     className="btn btn-primary min-h-12 w-full py-3 text-base"
@@ -1438,22 +1970,25 @@ export function BalloonRunnerClient({
                 )}
 
                 {b.status === "claimed" && (
-                  <div className="space-y-2">
+                  <div className="space-y-2" aria-busy={pendingCardIds.has(b.id)}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="font-mono text-xs text-ink/75">
                         👤 Handling:{" "}
                         <strong>{isMine ? "You" : (b.claimedByName ?? "Another runner")}</strong>
+                        {pendingCardIds.has(b.id) && (
+                          <span className="ml-2 text-ink/60">· Saving…</span>
+                        )}
                       </p>
                       {confirmReplaceId === b.id ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            disabled={pending}
+                            disabled={pendingCardIds.has(b.id)}
                             onClick={() =>
-                              runBalloonAction(
-                                () => requestReplacementBalloonAction(contest.slug, b.id),
-                                () => setConfirmReplaceId(null),
-                              )
+                              void runBalloonAction(() => requestReplacementBalloonAction(contest.slug, b.id), {
+                                cardId: b.id,
+                                onOk: () => setConfirmReplaceId(null),
+                              })
                             }
                             className="min-h-11 border border-amber-600 bg-amber-400 px-3 py-1 font-mono text-[11px] font-bold text-slate-950 disabled:opacity-50"
                           >
@@ -1486,12 +2021,22 @@ export function BalloonRunnerClient({
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={pending}
+                              disabled={pendingCardIds.has(b.id)}
                               onClick={() =>
-                                runBalloonAction(
+                                void runOptimisticCardAction(
+                                  b,
+                                  {
+                                    status: "delivered",
+                                    deliveredBy: currentUserId,
+                                    deliveredByName: "You",
+                                    deliveredAt: new Date().toISOString(),
+                                  },
                                   () => deliverBalloonAction(contest.slug, b.id),
-                                  () => setConfirmDeliverId(null),
-                                  { kind: "balloon_deliver", targetId: b.id },
+                                  {
+                                    onOptimistic: () => setConfirmDeliverId(null),
+                                    onOk: () => setConfirmDeliverId(null),
+                                    offlineMeta: { kind: "balloon_deliver", targetId: b.id },
+                                  },
                                 )
                               }
                               className="min-h-11 border-2 border-line bg-emerald-700 px-3 py-2 font-bold text-white hover:brightness-110 disabled:opacity-50"
@@ -1511,7 +2056,7 @@ export function BalloonRunnerClient({
                         <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
-                            disabled={pending}
+                            disabled={pendingCardIds.has(b.id)}
                             onClick={() => setConfirmDeliverId(b.id)}
                             className="btn btn-primary min-h-12 py-2.5 text-sm"
                           >
@@ -1519,8 +2064,19 @@ export function BalloonRunnerClient({
                           </button>
                           <button
                             type="button"
-                            disabled={pending}
-                            onClick={() => runBalloonAction(() => releaseBalloonAction(contest.slug, b.id))}
+                            disabled={pendingCardIds.has(b.id)}
+                            onClick={() =>
+                              void runOptimisticCardAction(
+                                b,
+                                {
+                                  status: "unclaimed",
+                                  claimedBy: null,
+                                  claimedByName: null,
+                                  claimedAt: null,
+                                },
+                                () => releaseBalloonAction(contest.slug, b.id),
+                              )
+                            }
                             className="btn btn-ghost min-h-12 py-2.5 text-sm"
                           >
                             ↩ RELEASE
@@ -1539,12 +2095,12 @@ export function BalloonRunnerClient({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={pending}
+                          disabled={pendingCardIds.has(b.id)}
                           onClick={() =>
-                            runBalloonAction(
-                              () => requestReplacementBalloonAction(contest.slug, b.id),
-                              () => setConfirmReplaceId(null),
-                            )
+                            void runBalloonAction(() => requestReplacementBalloonAction(contest.slug, b.id), {
+                              cardId: b.id,
+                              onOk: () => setConfirmReplaceId(null),
+                            })
                           }
                           className="border border-amber-600 bg-amber-400 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-950 disabled:opacity-50"
                         >
@@ -1576,7 +2132,10 @@ export function BalloonRunnerClient({
                     onSubmit={(e) => {
                       e.preventDefault();
                       const fd = new FormData(e.currentTarget);
-                      runBalloonAction(() => adminUpdateBalloonAction(contest.slug, fd), () => setEditingId(null));
+                      void runBalloonAction(() => adminUpdateBalloonAction(contest.slug, fd), {
+                        cardId: b.id,
+                        onOk: () => setEditingId(null),
+                      });
                     }}
                     className="border-t-2 border-line/30 pt-3 grid gap-2 sm:grid-cols-2"
                   >
@@ -1612,7 +2171,7 @@ export function BalloonRunnerClient({
                       placeholder="Runner note"
                       className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm sm:col-span-2"
                     />
-                    <button type="submit" disabled={pending} className="btn btn-primary text-xs sm:col-span-2">
+                    <button type="submit" disabled={pendingCardIds.has(b.id)} className="btn btn-primary text-xs sm:col-span-2">
                       SAVE OVERRIDE
                     </button>
                   </form>

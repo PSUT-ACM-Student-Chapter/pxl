@@ -8,7 +8,14 @@ import {
   getIcpcContestBySlug,
   UUID_RE,
 } from "@/lib/icpc";
+import {
+  computeNextFreezeBoundaryMs,
+  getIcpcBalloonBusEpoch,
+  getIcpcBalloonVersion,
+  shouldSyncBalloonsFromDomjudge,
+} from "@/lib/icpc-balloon-events";
 import { getBalloonQueuePageData, syncBalloonsFromDomjudge } from "@/lib/icpc-balloons";
+import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { prepareRunnerInviteForViewer } from "@/lib/icpc-runner-invite";
 import { labBlueprintsKvKey, parseLabBlueprints } from "@/lib/icpc-seat-map";
 import { getKv } from "@/lib/kv";
@@ -50,10 +57,15 @@ export default async function IcpcBalloonsPage({
   } = await getIcpcBalloonPermissions(user, contest.id);
   if (!canRun && !canManage) notFound();
 
-  const syncRes = await syncBalloonsFromDomjudge(contest.id).catch(() => ({
-    added: 0,
-    heldForFreeze: false,
-  }));
+  const effective = await getEffectiveContestState(contest);
+  const heldForFreeze = effective.isEffectivelyFrozen;
+  const needsDomjudgeSync = shouldSyncBalloonsFromDomjudge(contest, false);
+  if (shouldSyncBalloonsFromDomjudge(contest, heldForFreeze)) {
+    await syncBalloonsFromDomjudge(contest.id).catch(() => ({
+      added: 0,
+      heldForFreeze,
+    }));
+  }
   const [data, rawBlueprints, rawRunnerInviteConfig, origin] = await Promise.all([
     getBalloonQueuePageData(contest.id),
     getKv(labBlueprintsKvKey(contest.id)),
@@ -61,6 +73,11 @@ export default async function IcpcBalloonsPage({
     baseUrl(),
   ]);
   const nowMs = currentServerMs();
+  const initialNextFreezeBoundaryMs = computeNextFreezeBoundaryMs(
+    effective.freezeStartsAtMs,
+    effective.endsAtMs,
+    nowMs,
+  );
   const labBlueprints = parseLabBlueprints(rawBlueprints);
   const allLabs = Array.from(
     new Set([
@@ -93,7 +110,11 @@ export default async function IcpcBalloonsPage({
       canAdminStudio={canAdminStudio}
       pushPublicKey={pushConfigured() ? vapidPublicKey() : null}
       initialBalloons={data.balloons}
-      initialHeldForFreeze={Boolean(syncRes.heldForFreeze)}
+      initialHeldForFreeze={heldForFreeze}
+      initialNextFreezeBoundaryMs={initialNextFreezeBoundaryMs}
+      needsDomjudgeSync={needsDomjudgeSync}
+      initialEpoch={getIcpcBalloonBusEpoch()}
+      initialVersion={getIcpcBalloonVersion(contest.id)}
       initialServerNowMs={nowMs}
       initialPendingPrintCount={data.pendingPrintCount}
       initialPendingPrintsByLab={data.pendingPrintsByLab}

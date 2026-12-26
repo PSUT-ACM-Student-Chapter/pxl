@@ -5,6 +5,8 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
+import { invalidateBalloonQueueCache } from "@/lib/icpc-balloons";
+import { closeIcpcBalloonStreams, publishIcpcBalloonEvent } from "@/lib/icpc-balloon-events";
 import { clearJudgeSeatCache, judgeInviteKvKey } from "@/lib/icpc-judge-invite";
 import {
   reindexContestPackagesToCas,
@@ -423,6 +425,8 @@ export async function deleteIcpcContestAction(
   clearJudgeAuthCache();
   after(() => syncJudgeAccessBestEffort());
 
+  closeIcpcBalloonStreams(contest.id);
+  invalidateBalloonQueueCache(contest.id, { skipPublish: true });
   invalidateIcpcCache();
   revalidatePath("/icpc");
   revalidatePath(`/icpc/${slug}`);
@@ -955,6 +959,21 @@ export async function updateIcpcContestSettingsAction(
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
   invalidateContestDomjudgeCaches(effectiveDjId);
+  if (
+    clean.isFrozen !== undefined ||
+    clean.freezeMinutesBeforeEnd !== undefined ||
+    clean.scheduledFreezeAt !== undefined ||
+    clean.extendMinutes !== undefined ||
+    clean.shiftStartMinutes !== undefined ||
+    clean.status !== undefined
+  ) {
+    invalidateBalloonQueueCache(contest.id, { skipPublish: true });
+    publishIcpcBalloonEvent({
+      contestId: contest.id,
+      type: "freeze",
+      needsResync: true,
+    });
+  }
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
@@ -1431,6 +1450,7 @@ export async function updateIcpcProblemBalloonAction(
 
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
+  invalidateBalloonQueueCache(contest.id, { eventType: "updated" });
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/judge`);
   revalidatePath(`/icpc/${slug}`);
@@ -2908,6 +2928,7 @@ export async function updateTeamSeatAction(
     .set({ lab: lab?.trim() || null, seat: seat?.trim() || null })
     .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)));
 
+  invalidateBalloonQueueCache(contest.id, { eventType: "updated" });
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/print`);
   return { ok: true, message: "Seat updated." };
@@ -2965,6 +2986,7 @@ export async function deleteIcpcTeamAction(slug: string, teamId: string): Promis
   if (deleted.length === 0) return { ok: false, error: "Team not found in this contest." };
 
   invalidateIcpcCache();
+  invalidateBalloonQueueCache(contest.id, { eventType: "removed" });
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}/print`);
   revalidatePath(`/icpc/${slug}/scoreboard`);
