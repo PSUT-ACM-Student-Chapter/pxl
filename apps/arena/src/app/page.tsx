@@ -87,6 +87,8 @@ export default async function Home() {
           skipTraining: hiddenSet.has("training"),
           skipNextRound: hiddenSet.has("next-round"),
           rating: user!.cfRating,
+          userEmail: user!.email,
+          studentId: user!.studentId,
         })
       : null,
     isVerifiedMember ? 0 : memberCount(),

@@ -713,9 +713,9 @@ export async function getLinkedFormSyncSummary(
 }
 
 /**
- * Batched lookup returning which of `contestIds` the signed-in user is already registered in.
- * Runs indexed `userId` / `studentId` match first and falls back to `lower(email)` only on
- * unlinked rows (`user_id IS NULL`) for remaining contests to keep Postgres scans minimal.
+ * Single batched indexed lookup returning which of `contestIds` the signed-in user is
+ * already registered in (matching `userId`, `studentId`, or `lower(email)` — all indexed
+ * on `icpc_team_members`).
  */
 export async function getUserRegisteredIcpcContestMap(
   user: { id: string; email: string; studentId?: string | null } | null | undefined,
@@ -728,12 +728,9 @@ export async function getUserRegisteredIcpcContestMap(
   if (!user || contestIds.length === 0) return result;
 
   const uniqueContestIds = Array.from(new Set(contestIds)).slice(0, 100);
-  const { emailLower, effectiveSid } = buildIcpcMemberIdentityMatchers(user);
+  const { matchers } = buildIcpcMemberIdentityMatchers(user);
 
-  const indexedMatchers = [eq(icpcTeamMembers.userId, user.id)];
-  if (effectiveSid) indexedMatchers.push(eq(icpcTeamMembers.studentId, effectiveSid));
-
-  const indexedRows = await db
+  const rows = await db
     .select({
       contestId: icpcTeams.contestId,
       teamId: icpcTeams.id,
@@ -742,45 +739,15 @@ export async function getUserRegisteredIcpcContestMap(
     })
     .from(icpcTeamMembers)
     .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-    .where(and(inArray(icpcTeams.contestId, uniqueContestIds), or(...indexedMatchers)));
+    .where(and(inArray(icpcTeams.contestId, uniqueContestIds), or(...matchers)));
 
-  for (const r of indexedRows) {
+  for (const r of rows) {
     if (!result.has(r.contestId)) {
       result.set(r.contestId, {
         teamId: r.teamId,
         teamName: r.teamName,
         category: r.category,
       });
-    }
-  }
-
-  // Only check unlinked email-only rows for contests not already matched by userId/studentId.
-  const unmatchedContestIds = uniqueContestIds.filter((id) => !result.has(id));
-  if (emailLower && unmatchedContestIds.length > 0) {
-    const emailRows = await db
-      .select({
-        contestId: icpcTeams.contestId,
-        teamId: icpcTeams.id,
-        teamName: icpcTeams.name,
-        category: icpcTeams.category,
-      })
-      .from(icpcTeamMembers)
-      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-      .where(
-        and(
-          inArray(icpcTeams.contestId, unmatchedContestIds),
-          isNull(icpcTeamMembers.userId),
-          sql`lower(${icpcTeamMembers.email}) = ${emailLower}`,
-        ),
-      );
-    for (const r of emailRows) {
-      if (!result.has(r.contestId)) {
-        result.set(r.contestId, {
-          teamId: r.teamId,
-          teamName: r.teamName,
-          category: r.category,
-        });
-      }
     }
   }
 

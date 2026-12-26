@@ -34,6 +34,8 @@ import {
 } from "@/lib/form-bulk-import";
 import { syncFormArenaTeams, type FormArenaTeamsSyncResult } from "@/lib/form-auto-teams-server";
 import { syncFormSubmissionToLinkedIcpcContests } from "@/lib/icpc-form-sync";
+import { bumpIcpcCacheGen } from "@/lib/icpc-runtime-cache";
+import { invalidateUserUpcomingBannerCache } from "@/lib/icpc-upcoming";
 import { createArenaTeamFromFormLock } from "@/lib/teams";
 import { setArenaUndoToast } from "@/lib/undo-toast";
 import {
@@ -339,6 +341,7 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
     await syncDeadlineNudge(existing.id);
     await logAdmin(actor, "form.update", slug, `${data.title} (${data.status})`);
     queueFormNotice(existing.id, slug);
+    bumpIcpcCacheGen();
     revalidatePath("/", "layout");
     revalidatePath("/forms");
     revalidatePath(`/forms/${existing.slug}`);
@@ -412,6 +415,8 @@ export async function setFormStatusAction(formData: FormData) {
       }
     }
     await logAdmin(actor, "form.status", updated.slug, `${updated.title} → ${status}`);
+    bumpIcpcCacheGen();
+    revalidatePath("/", "layout");
     revalidatePath("/forms");
     revalidatePath(`/forms/${updated.slug}`);
     revalidatePath(`/forms/${updated.slug}/responses`);
@@ -492,6 +497,7 @@ export async function deleteFormAction(formData: FormData) {
       kind: "form",
       id,
     });
+    bumpIcpcCacheGen();
     revalidatePath("/", "layout");
     revalidatePath("/forms");
     revalidatePath(`/forms/${trashed.slug}`);
@@ -513,6 +519,7 @@ export async function restoreFormAction(formData: FormData) {
     .returning({ slug: forms.slug, title: forms.title });
   if (restored) {
     await logAdmin(actor, "form.restore", restored.slug, restored.title);
+    bumpIcpcCacheGen();
     revalidatePath("/", "layout");
     revalidatePath("/forms");
     revalidatePath(`/forms/${restored.slug}`);
@@ -2378,6 +2385,13 @@ export async function submitFormResponseAction(
     );
   }
 
+  if (user) {
+    invalidateUserUpcomingBannerCache(user.id);
+  }
+  if (txResult.transition) {
+    bumpIcpcCacheGen();
+  }
+
   after(async () => {
     await syncFormSubmissionToLinkedIcpcContests(form.id);
   });
@@ -3163,9 +3177,13 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
   if (!txResult.ok) return txResult;
 
   const { form, team, arenaMembers, membersSnapshot, externalEmailTargets } = txResult;
+  for (const member of arenaMembers) {
+    invalidateUserUpcomingBannerCache(member.id);
+  }
   after(async () => {
     await syncFormSubmissionToLinkedIcpcContests(form.id).catch(() => {});
   });
+  revalidatePath("/", "layout");
   revalidatePath("/icpc");
   const title = buildFormedTeamTitle(form.title, team.name);
   const memberKey = arenaMembers.map((u) => u.id).sort().join(",");

@@ -275,6 +275,7 @@ export default async function IcpcAdminStudioPage({
         status: effectiveStatus,
         participantMode: normalizeParticipantMode(contest.participantMode),
         registrationMode: normalizeRegistrationMode(contest.registrationMode),
+        promoteInBanner: Boolean(contest.promoteInBanner),
         sourceFormId: contest.sourceFormId ?? null,
         isFrozen: contest.isFrozen,
         isEffectivelyFrozen,

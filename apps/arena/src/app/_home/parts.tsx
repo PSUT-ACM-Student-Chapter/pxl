@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Meter } from "@/components/Meter";
-import { ButtonLink } from "@/components/ui";
+import { Badge, ButtonLink } from "@/components/ui";
 import type { Today } from "@/lib/today";
 
 // Pieces the three home designs share (the data is the same; the layout differs).
@@ -112,14 +112,58 @@ export function LevelMeter({ t }: { t: Today }) {
 }
 
 export function NextRound({ t }: { t: Today }) {
-  if (!t.nextContest) return <p className="text-sm">No Codeforces rounds announced for the next two weeks.</p>;
+  const icpc = t.nextIcpcContest;
+  const cf = t.nextContest;
+
+  if (!icpc && !cf) {
+    return <p className="text-sm">No upcoming PSUT or Codeforces rounds announced right now.</p>;
+  }
+
   return (
-    <p className="text-sm">
-      <span className="font-semibold">{t.nextContest.name}</span>
-      <span className="block text-ink/75">starts in {until(t.nextContest.start)}</span>
-      <Link href="/contests" className="chip mt-2">
-        ALL ROUNDS ▶
-      </Link>
-    </p>
+    <div className="space-y-3 text-sm">
+      {icpc && (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone={icpc.live ? "live" : "accent"}>{icpc.live ? "● LIVE PSUT" : "PSUT"}</Badge>
+            <Badge tone="neutral">{icpc.formatLabel}</Badge>
+            {icpc.registered && <Badge tone="success">Registered ✓</Badge>}
+          </div>
+          <Link href={icpc.hubHref} className="block font-semibold text-title hover:underline">
+            {icpc.title}
+          </Link>
+          <span className="block text-xs text-ink/75">
+            {icpc.live ? "Running now" : `starts in ${until(icpc.start)}`}
+          </span>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {icpc.registered ? (
+              <ButtonLink href={icpc.hubHref} variant={icpc.live ? "primary" : "secondary"} size="sm">
+                {icpc.live ? "Enter Contest →" : "Contest hub →"}
+              </ButtonLink>
+            ) : icpc.canRegisterNow ? (
+              <ButtonLink href={icpc.registerHref} variant="primary" size="sm">
+                Register →
+              </ButtonLink>
+            ) : (
+              <ButtonLink href={icpc.hubHref} variant="secondary" size="sm">
+                View details →
+              </ButtonLink>
+            )}
+          </div>
+        </div>
+      )}
+
+      {cf && (
+        <div className={icpc ? "border-t border-line-soft pt-2.5" : undefined}>
+          <span className="font-semibold">{cf.name}</span>
+          <span className="block text-ink/75">starts in {until(cf.start)}</span>
+        </div>
+      )}
+
+      <div>
+        <ButtonLink href="/contests" variant="ghost" size="sm">
+          All rounds →
+        </ButtonLink>
+      </div>
+    </div>
   );
 }
