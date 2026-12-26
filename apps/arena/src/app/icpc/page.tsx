@@ -1,11 +1,20 @@
 import type { Metadata } from "next";
+import { and, inArray, isNull, ne } from "drizzle-orm";
 import { ContestClassBadge } from "@/components/ArenaRatingUi";
 import { dateTimeFmt } from "@/components/format";
 import { ICPC_TABS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
 import { Badge, ButtonLink, Card, PageHeader, type BadgeTone } from "@/components/ui";
+import { db, forms } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { hasIcpcPermission, listIcpcContests } from "@/lib/icpc";
+import { getUserRegisteredIcpcContestMap } from "@/lib/icpc-form-sync";
+import {
+  formatParticipantModeLabel,
+  normalizeParticipantMode,
+  normalizeRegistrationMode,
+  supportsSoloSelfRegister,
+} from "@/lib/icpc-registration";
 import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
 import { currentPolicy } from "@/lib/policy";
 import { CreateContestForm } from "./CreateContestForm";
@@ -49,11 +58,31 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
   const contests = canManage ? allContests : allContests.filter((c) => c.status !== "draft");
   const showTabs = canManage || canAccessDomjudge;
 
+  const sourceFormIds = Array.from(
+    new Set(contests.map((c) => c.sourceFormId).filter((id): id is string => Boolean(id))),
+  );
+  const [registeredMap, linkedFormRows] =
+    tab === "contests" && contests.length > 0
+      ? await Promise.all([
+          getUserRegisteredIcpcContestMap(
+            user,
+            contests.map((c) => c.id),
+          ),
+          sourceFormIds.length > 0
+            ? db
+                .select({ id: forms.id, slug: forms.slug, status: forms.status })
+                .from(forms)
+                .where(and(inArray(forms.id, sourceFormIds), isNull(forms.deletedAt), ne(forms.status, "draft")))
+            : Promise.resolve([]),
+        ])
+      : [new Map(), []];
+  const linkedFormById = new Map(linkedFormRows.map((f) => [f.id, f]));
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="ICPC Contests"
-        subtitle="Hosted ICPC team contests powered by PXL Native Judging, PXL IDE, live balloon queues, and optional DOMjudge / PC² backups."
+        subtitle="Hosted PSUT contests powered by PXL Native Judging, PXL IDE, live balloon queues, and optional DOMjudge / PC² backups."
         actions={canManage && tab === "contests" ? <CreateContestForm seatMapTemplates={seatMapTemplates} /> : undefined}
       />
 
@@ -138,61 +167,102 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
         </Card>
       ) : (
         <div className="grid gap-5 md:grid-cols-2">
-          {contests.map((c) => (
-            <Card key={c.id} padding="md" className="flex flex-col justify-between gap-4 transition-colors hover:border-control">
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge tone={STATUS_TONE[c.status] ?? "neutral"} className="uppercase">
-                      {c.status === "running" ? "● LIVE" : c.status}
-                    </Badge>
-                    {c.participantMode === "solo" && (
-                      <ContestClassBadge contestClass={c.contestClass ?? "bo"} rated={c.arenaRated} />
-                    )}
-                  </div>
-                  <span className="font-mono text-xs text-ink/65">
-                    {c.registrationMode === "self_register" ? "Online Solo" : `/c/${c.shortCode}`} ·{" "}
-                    {c.idePolicy === "strict_ide" ? "Strict IDE" : "Open IDE"}
-                    {canManage && ` · ${c.judgeBackend === "native" ? "Native" : c.judgeBackend === "shadow" ? "Shadow" : "DOMjudge"}`}
-                  </span>
-                </div>
-                <h2 className="font-pixel text-sm leading-snug text-title sm:text-base">{c.title}</h2>
-                {c.description && <p className="text-sm text-ink/80">{c.description}</p>}
-                <p className="font-mono text-xs text-ink/65">
-                  {dateTimeFmt.format(c.startsAt)} → {dateTimeFmt.format(c.endsAt)}
-                </p>
-              </div>
+          {contests.map((c) => {
+            const pMode = normalizeParticipantMode(c.participantMode);
+            const rMode = normalizeRegistrationMode(c.registrationMode);
+            const isOpenReg = rMode === "self_register";
+            const isEnded = c.status === "ended" || c.status === "archived";
+            const reg = registeredMap.get(c.id);
+            const linkedForm = c.sourceFormId ? linkedFormById.get(c.sourceFormId) : undefined;
+            const formIsOpen = Boolean(linkedForm && linkedForm.status === "open");
+            const canRegisterNow =
+              c.status !== "draft" &&
+              !isEnded &&
+              (formIsOpen || supportsSoloSelfRegister(pMode, rMode, Boolean(linkedForm)));
+            const contestHubHref = `/icpc/${encodeURIComponent(c.slug)}`;
+            const directRegisterHref =
+              !reg && canRegisterNow && pMode === "team" && formIsOpen && linkedForm
+                ? `/forms/${encodeURIComponent(linkedForm.slug)}`
+                : contestHubHref;
 
-              <div className="flex flex-wrap items-center gap-2 border-t border-line-soft pt-3">
-                {c.participantMode === "solo" && c.registrationMode === "self_register" ? (
-                  <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}`} variant="primary" size="sm">
-                    {c.status === "ended" || c.status === "archived" ? "View results" : "Register / Enter"}
-                  </ButtonLink>
-                ) : (
-                  <>
-                    <ButtonLink href={`/c/${encodeURIComponent(c.shortCode)}`} variant="primary" size="sm">
-                      Lab login
+            return (
+              <Card key={c.id} padding="md" className="flex flex-col justify-between gap-4 transition-colors hover:border-control">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone={STATUS_TONE[c.status] ?? "neutral"} className="uppercase">
+                        {c.status === "running" ? "● LIVE" : c.status}
+                      </Badge>
+                      <Badge tone="neutral">{formatParticipantModeLabel(pMode)}</Badge>
+                      {pMode === "solo" && (
+                        <ContestClassBadge contestClass={c.contestClass ?? "bo"} rated={c.arenaRated} />
+                      )}
+                      {reg && <Badge tone="success">Registered ✓</Badge>}
+                    </div>
+                    <span className="font-mono text-xs text-ink/65">
+                      {isOpenReg ? "Open Reg" : `/c/${c.shortCode}`} ·{" "}
+                      {c.idePolicy === "strict_ide" ? "Strict IDE" : "Open IDE"}
+                      {canManage && ` · ${c.judgeBackend === "native" ? "Native" : c.judgeBackend === "shadow" ? "Shadow" : "DOMjudge"}`}
+                    </span>
+                  </div>
+                  <h2 className="font-pixel text-sm leading-snug text-title sm:text-base">{c.title}</h2>
+                  {c.description && <p className="text-sm text-ink/80">{c.description}</p>}
+                  <p className="font-mono text-xs text-ink/65">
+                    {dateTimeFmt.format(c.startsAt)} → {dateTimeFmt.format(c.endsAt)}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border-t border-line-soft pt-3">
+                  {isEnded ? (
+                    <ButtonLink href={contestHubHref} variant="primary" size="sm">
+                      View results
                     </ButtonLink>
-                    <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}`} variant="secondary" size="sm">
-                      Contest hub
+                  ) : reg ? (
+                    <ButtonLink href={contestHubHref} variant="primary" size="sm">
+                      {c.status === "running" ? "Enter Contest" : "Contest hub"}
                     </ButtonLink>
-                  </>
-                )}
-                {canManage && (
-                  <>
-                    <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/admin`} variant="ghost" size="sm">
-                      Admin studio
-                    </ButtonLink>
-                    {c.registrationMode !== "self_register" && (
-                      <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/print`} variant="ghost" size="sm">
-                        Print packets
+                  ) : canRegisterNow ? (
+                    <>
+                      <ButtonLink href={directRegisterHref} variant="primary" size="sm">
+                        Register
                       </ButtonLink>
-                    )}
-                  </>
-                )}
-              </div>
-            </Card>
-          ))}
+                      {directRegisterHref !== contestHubHref && (
+                        <ButtonLink href={contestHubHref} variant="secondary" size="sm">
+                          Contest hub
+                        </ButtonLink>
+                      )}
+                      {pMode !== "solo" && (
+                        <ButtonLink href={`/c/${encodeURIComponent(c.shortCode)}`} variant="ghost" size="sm">
+                          Lab login
+                        </ButtonLink>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <ButtonLink href={`/c/${encodeURIComponent(c.shortCode)}`} variant="primary" size="sm">
+                        Lab login
+                      </ButtonLink>
+                      <ButtonLink href={contestHubHref} variant="secondary" size="sm">
+                        Contest hub
+                      </ButtonLink>
+                    </>
+                  )}
+                  {canManage && (
+                    <>
+                      <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/admin`} variant="ghost" size="sm">
+                        Admin studio
+                      </ButtonLink>
+                      {(pMode !== "solo" || !isOpenReg) && (
+                        <ButtonLink href={`/icpc/${encodeURIComponent(c.slug)}/print`} variant="ghost" size="sm">
+                          Print packets
+                        </ButtonLink>
+                      )}
+                    </>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
         </div>
       )}
     </div>

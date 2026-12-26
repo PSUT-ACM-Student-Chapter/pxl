@@ -2551,8 +2551,8 @@ export const icpcContests = pgTable(
     ideContestSessionId: uuid("ide_contest_session_id").references(() => ideContestSessions.id, { onDelete: "set null" }),
     sourceFormId: uuid("source_form_id").references(() => forms.id, { onDelete: "set null" }),
     balloonRules: jsonb("balloon_rules").$type<IcpcBalloonRules>().notNull().default(DEFAULT_ICPC_BALLOON_RULES),
-    // Solo ICPC mode, online self-registration, and PXL Arena Rating mascot classes (Bo / Socks / Whiskers / Luna).
-    participantMode: text("participant_mode", { enum: ["team", "solo"] }).notNull().default("team"),
+    // Team, Solo, or Mixed (Both) ICPC mode, open/staff registration, and PXL Arena Rating mascot classes (Bo / Socks / Whiskers / Luna).
+    participantMode: text("participant_mode", { enum: ["team", "solo", "both"] }).notNull().default("team"),
     registrationMode: text("registration_mode", { enum: ["staff_managed", "self_register"] }).notNull().default("staff_managed"),
     arenaRated: boolean("arena_rated").notNull().default(false),
     contestClass: text("contest_class", { enum: ["bo", "socks", "whiskers", "luna"] }).$type<ContestClassId>(),
@@ -2566,6 +2566,9 @@ export const icpcContests = pgTable(
   },
   (t) => [
     index("icpc_contests_status_starts_idx").on(t.status, t.startsAt),
+    index("icpc_contests_source_form_idx")
+      .on(t.sourceFormId)
+      .where(sql`${t.sourceFormId} IS NOT NULL`),
     uniqueIndex("icpc_contests_domjudge_contest_id_uidx")
       .on(t.domjudgeContestId)
       .where(sql`${t.domjudgeContestId} IS NOT NULL`),

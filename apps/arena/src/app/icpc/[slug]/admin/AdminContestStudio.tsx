@@ -8,7 +8,7 @@ import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-c
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
-import { ButtonLink } from "@/components/ui";
+import { Badge, Button, ButtonLink } from "@/components/ui";
 import {
   computeEffectiveFreezeMinutes,
   evaluateFreezeChangeImpact,
@@ -30,6 +30,7 @@ import type { ShadowVerdictDiffSummary } from "@/lib/icpc-native-ops";
 import type { TestcasePreviewSummary } from "@/lib/icpc-testcase-preview";
 import type { WorkerFleetSummary } from "@/lib/icpc-worker-scheduler";
 import {
+  createAndLinkIcpcRegistrationFormAction,
   createDomjudgeContestAction,
   createWalkInTeamAction,
   deleteIcpcContestAction,
@@ -37,6 +38,7 @@ import {
   deleteIcpcTeamAction,
   importTeamsCsvAction,
   importTeamsFromFormAction,
+  linkIcpcRegistrationFormAction,
   pinIcpcAnnouncementAction,
   previewTimeLimitImpactAction,
   registerSingleTeamAction,
@@ -50,6 +52,7 @@ import {
   setIcpcProblemJudgingModeAction,
   setJudgehostEnabledAction,
   setProjectorKeyAction,
+  syncLinkedFormRosterAction,
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
   updateIcpcCodeArchivePolicyAction,
@@ -61,6 +64,8 @@ import {
   updateTeamAdjustmentAction,
   updateTeamSeatAction,
 } from "../../actions";
+import type { LinkedFormSummary } from "@/lib/icpc-form-sync";
+import type { IcpcParticipantMode, IcpcRegistrationMode } from "@/lib/icpc-registration";
 import {
   resolveProblemJudgingMode,
   summarizeContestJudgingModes,
@@ -149,6 +154,9 @@ type StudioContest = {
   title: string;
   description: string;
   status: "draft" | "scheduled" | "running" | "ended" | "archived";
+  participantMode: IcpcParticipantMode;
+  registrationMode: IcpcRegistrationMode;
+  sourceFormId: string | null;
   isFrozen: boolean;
   isEffectivelyFrozen?: boolean;
   idePolicy: "strict_ide" | "open_ide";
@@ -270,6 +278,8 @@ export function AdminContestStudio({
   serverNowMs,
   balloonSummary,
   availableForms,
+  linkedForm = null,
+  canManageForms = false,
   domjudge,
   initialExportPolicy = DEFAULT_ICPC_EXPORT_POLICY,
   initialStaff = [],
@@ -312,6 +322,8 @@ export function AdminContestStudio({
   serverNowMs: number;
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
   availableForms: FormOption[];
+  linkedForm?: LinkedFormSummary | null;
+  canManageForms?: boolean;
   domjudge: DomjudgeStatus;
   initialExportPolicy?: IcpcExportPolicy;
   initialStaff?: ContestStaffEntry[];
@@ -770,6 +782,7 @@ export function AdminContestStudio({
   );
 
   // Settings tab editable details & schedule (resynced whenever server contest props change)
+  const [confirmUnlinkForm, setConfirmUnlinkForm] = useState(false);
   const [editTitle, setEditTitle] = useState(contest.title);
   const [editDescription, setEditDescription] = useState(contest.description);
   const [editShortCode, setEditShortCode] = useState(contest.shortCode);
@@ -6370,6 +6383,230 @@ export function AdminContestStudio({
             );
 
             return (
+          <div className="space-y-5">
+          {/* Format & Registration (Simple Team / Solo / Both + Linked Arena Form) */}
+          <section id="studio-format-registration" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-pixel text-sm text-title">FORMAT &amp; REGISTRATION</h2>
+                <p className="font-term text-base text-ink/70">
+                  Switch between Team, Solo, or Mixed (Team + Solo) format, control open registration, and link or sync an Arena Form in 1 click.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <p className="font-term text-sm uppercase text-ink/75">Format</p>
+                <div className="grid grid-cols-3 border-2 border-control bg-surface font-mono text-xs" role="group" aria-label="Contest format">
+                  {(
+                    [
+                      ["team", "Team"],
+                      ["solo", "Solo"],
+                      ["both", "Both"],
+                    ] as const
+                  ).map(([val, label], idx) => {
+                    const active = contest.participantMode === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        disabled={pending}
+                        aria-pressed={active}
+                        onClick={() => {
+                          if (active) return;
+                          runAction(() =>
+                            updateIcpcContestSettingsAction(contest.slug, { participantMode: val }),
+                          );
+                        }}
+                        className={`cursor-pointer px-2.5 py-2 font-bold uppercase transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11 ${idx > 0 ? "border-l-2 border-control" : ""} ${
+                          active
+                            ? "bg-acm text-white"
+                            : "text-ink/80 hover:bg-panel disabled:opacity-60"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="font-mono text-[11px] text-ink/65">
+                  {contest.participantMode === "team"
+                    ? "Teams of 2–3 members (ICPC standard)."
+                    : contest.participantMode === "solo"
+                      ? linkedForm
+                        ? "Individual contestants registering via the linked Solo form."
+                        : "Individual contestants (1-click Arena self-registration)."
+                      : "Allows both 1-click solo entries and 2–3 member teams."}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="font-term text-sm uppercase text-ink/75">Registration</p>
+                <div className="grid grid-cols-2 border-2 border-control bg-surface font-mono text-xs" role="group" aria-label="Registration mode">
+                  {(
+                    [
+                      ["self_register", "Open"],
+                      ["staff_managed", "Closed (Staff)"],
+                    ] as const
+                  ).map(([val, label], idx) => {
+                    const active = contest.registrationMode === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        disabled={pending}
+                        aria-pressed={active}
+                        onClick={() => {
+                          if (active) return;
+                          runAction(() =>
+                            updateIcpcContestSettingsAction(contest.slug, { registrationMode: val }),
+                          );
+                        }}
+                        className={`cursor-pointer px-2.5 py-2 font-bold uppercase transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11 ${idx > 0 ? "border-l-2 border-control" : ""} ${
+                          active
+                            ? "bg-acm text-white"
+                            : "text-ink/80 hover:bg-panel disabled:opacity-60"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="font-mono text-[11px] text-ink/65">
+                  {contest.registrationMode === "self_register"
+                    ? "Students can register directly from the contest page."
+                    : "Staff imports roster / hands out desk passcodes."}
+                </p>
+              </div>
+            </div>
+
+            <div className="border-t border-line-soft pt-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-term text-sm font-semibold uppercase text-ink/75">Linked Arena Form</p>
+                    {linkedForm && (
+                      <Badge
+                        tone={linkedForm.status === "open" ? "success" : "neutral"}
+                        className="uppercase"
+                      >
+                        {linkedForm.status}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="font-mono text-xs text-ink/65">
+                    {linkedForm
+                      ? `Linked to "${linkedForm.title}" — new form submissions auto-sync into the roster.`
+                      : contest.participantMode === "solo"
+                        ? "Optional: attach a short Solo Arena Form if you want to collect extra fields instead of 1-click self-registration."
+                        : "Attach an Arena Form so students can register teams (with Arena Team prefill & Team Finder) and auto-sync into this contest."}
+                  </p>
+                  {!canManageForms && (
+                    <p className="font-mono text-[11px] text-ink/60">
+                      Requires the <code>forms.manage</code> capability to create, link, or sync Arena Forms.
+                    </p>
+                  )}
+                </div>
+                {linkedForm && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ButtonLink href={`/forms/${encodeURIComponent(linkedForm.slug)}`} variant="ghost" size="sm">
+                      Open form ↗
+                    </ButtonLink>
+                    {canManageForms && (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        disabled={pending}
+                        onClick={() => runAction(() => syncLinkedFormRosterAction(contest.slug))}
+                      >
+                        {pending
+                          ? "Syncing…"
+                          : linkedForm.unimportedCount > 0
+                            ? `Sync ${linkedForm.unimportedCount} new`
+                            : "Sync form"}
+                      </Button>
+                    )}
+                    {canManageForms && (
+                      confirmUnlinkForm ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="danger-outline"
+                            size="sm"
+                            disabled={pending}
+                            onClick={() => {
+                              setConfirmUnlinkForm(false);
+                              runAction(() => linkIcpcRegistrationFormAction(contest.slug, null));
+                            }}
+                          >
+                            {pending ? "Unlinking…" : "Confirm unlink"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={pending}
+                            onClick={() => setConfirmUnlinkForm(false)}
+                          >
+                            Cancel
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="danger-outline"
+                          size="sm"
+                          disabled={pending}
+                          onClick={() => setConfirmUnlinkForm(true)}
+                        >
+                          Unlink
+                        </Button>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {!linkedForm && canManageForms && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={pending}
+                    onClick={() => runAction(() => createAndLinkIcpcRegistrationFormAction(contest.slug))}
+                  >
+                    {pending ? "Creating…" : "+ Create & link registration form"}
+                  </Button>
+                  {availableForms.length > 0 && (
+                    <select
+                      aria-label="Link existing Arena Form"
+                      defaultValue=""
+                      disabled={pending}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        e.currentTarget.value = "";
+                        runAction(() => linkIcpcRegistrationFormAction(contest.slug, val));
+                      }}
+                      className="cursor-pointer rounded-[2px] border-2 border-control bg-surface px-2.5 py-1.5 font-mono text-xs text-ink focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
+                    >
+                      <option value="">Or link existing form…</option>
+                      {availableForms.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.title} ({f.category})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
           <section id="studio-schedule" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">CONTEST DETAILS &amp; SCHEDULE</h2>
@@ -6630,6 +6867,7 @@ export function AdminContestStudio({
                 renderScheduleConfirmBanner("settings")}
             </div>
           </section>
+          </div>
             );
           })()}
 

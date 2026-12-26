@@ -33,6 +33,7 @@ import {
   MAX_BULK_IMPORT_ROWS,
 } from "@/lib/form-bulk-import";
 import { syncFormArenaTeams, type FormArenaTeamsSyncResult } from "@/lib/form-auto-teams-server";
+import { syncFormSubmissionToLinkedIcpcContests } from "@/lib/icpc-form-sync";
 import { createArenaTeamFromFormLock } from "@/lib/teams";
 import { setArenaUndoToast } from "@/lib/undo-toast";
 import {
@@ -2377,10 +2378,15 @@ export async function submitFormResponseAction(
     );
   }
 
+  after(async () => {
+    await syncFormSubmissionToLinkedIcpcContests(form.id);
+  });
+
   revalidatePath("/", "layout");
   revalidatePath("/forms");
   revalidatePath(`/forms/${form.slug}`);
   revalidatePath(`/forms/${form.slug}/responses`);
+  revalidatePath("/icpc");
 
   return {
     ok: true,
@@ -3157,6 +3163,10 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
   if (!txResult.ok) return txResult;
 
   const { form, team, arenaMembers, membersSnapshot, externalEmailTargets } = txResult;
+  after(async () => {
+    await syncFormSubmissionToLinkedIcpcContests(form.id).catch(() => {});
+  });
+  revalidatePath("/icpc");
   const title = buildFormedTeamTitle(form.title, team.name);
   const memberKey = arenaMembers.map((u) => u.id).sort().join(",");
   const dedupeBucket = Math.floor(Date.now() / 300_000); // 5-minute idempotency window

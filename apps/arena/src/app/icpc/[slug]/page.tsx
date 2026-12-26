@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, ne } from "drizzle-orm";
 import { checkRatedEligibility } from "@pxl/rating";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
 import { ContestClassBadge } from "@/components/ArenaRatingUi";
@@ -9,7 +9,7 @@ import { ArenaRatingChangesView } from "@/components/ArenaRatingWidgets";
 import { dateTimeFmt } from "@/components/format";
 import { Badge, ButtonLink, Card, PageHeader, type BadgeTone } from "@/components/ui";
 import { Window } from "@/components/Window";
-import { db, icpcProblems, icpcTeamMembers, icpcTeams } from "@/db";
+import { db, forms, icpcProblems, icpcTeams } from "@/db";
 import { getArenaRatingConfig, getPublishedSourceRatingChanges } from "@/lib/arena-rating";
 import { currentUser, isTestUser } from "@/lib/auth";
 import {
@@ -23,11 +23,17 @@ import {
 } from "@/lib/icpc";
 import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import type { ProblemSolveStats } from "@/lib/icpc-hub-problems";
+import {
+  formatParticipantModeLabel,
+  normalizeParticipantMode,
+  normalizeRegistrationMode,
+  supportsSoloSelfRegister,
+} from "@/lib/icpc-registration";
 import { resolveProblemJudgingMode } from "@/lib/icpc-rules";
 import { checkFeature } from "@/lib/policy";
 import { vapidPublicKey } from "@/lib/web-push";
+import { ContestRegisterCard } from "./_components/ContestRegisterCard";
 import { PublicSolutionsPanel } from "./_components/PublicSolutionsPanel";
-import { SoloSelfRegisterCard } from "./_components/SoloSelfRegisterCard";
 import { ContestHubClient } from "./ContestHubClient";
 
 export const metadata: Metadata = { title: "ICPC Contest · PXL Arena" };
@@ -49,7 +55,9 @@ export default async function IcpcContestHubPage({
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
-  const isSoloSelfRegister = contest.participantMode === "solo" && contest.registrationMode === "self_register";
+  const participantMode = normalizeParticipantMode(contest.participantMode);
+  const registrationMode = normalizeRegistrationMode(contest.registrationMode);
+  const isOpenRegistration = registrationMode === "self_register";
 
   const [user, teamSession, effective, rolePolicy, arenaRatingsGate] = await Promise.all([
     currentUser(),
@@ -68,7 +76,7 @@ export default async function IcpcContestHubPage({
     teamLookup,
     arenaRatingConfig,
     publishedRatings,
-    registeredSoloRow,
+    linkedForm,
   ] = await Promise.all([
     hasIcpcPermission(user, "icpc.manage", contest.id),
     hasIcpcPermission(user, "icpc.judge", contest.id),
@@ -76,7 +84,14 @@ export default async function IcpcContestHubPage({
     hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contest.id),
     teamSession && teamSession.contestId === contest.id
       ? db
-          .select({ id: icpcTeams.id, name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
+          .select({
+            id: icpcTeams.id,
+            name: icpcTeams.name,
+            lab: icpcTeams.lab,
+            seat: icpcTeams.seat,
+            category: icpcTeams.category,
+            loginUsername: icpcTeams.loginUsername,
+          })
           .from(icpcTeams)
           .where(eq(icpcTeams.id, teamSession.teamId))
           .limit(1)
@@ -84,25 +99,29 @@ export default async function IcpcContestHubPage({
       : user
         ? findOrLinkIcpcTeamForUser(contest.id, user).then((team) => ({ team, hasCookie: false }))
         : Promise.resolve({ team: null, hasCookie: false }),
-    contest.participantMode === "solo" ? getArenaRatingConfig() : Promise.resolve(null),
-    ratingsVisible && contest.participantMode === "solo" && contest.arenaRated
+    participantMode === "solo" ? getArenaRatingConfig() : Promise.resolve(null),
+    ratingsVisible && participantMode === "solo" && contest.arenaRated
       ? getPublishedSourceRatingChanges("icpc", contest.id)
       : Promise.resolve(null),
-    isSoloSelfRegister && user
+    contest.sourceFormId
       ? db
-          .select({ category: icpcTeams.category })
-          .from(icpcTeamMembers)
-          .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-          .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeamMembers.userId, user.id)))
+          .select({ slug: forms.slug, status: forms.status })
+          .from(forms)
+          .where(and(eq(forms.id, contest.sourceFormId), isNull(forms.deletedAt), ne(forms.status, "draft")))
           .limit(1)
           .then((rows) => rows[0] ?? null)
       : Promise.resolve(null),
   ]);
 
-  const activeTeam: { id: string; name: string; lab: string | null; seat: string | null } | null = teamLookup.team;
+  const isSoloSelfRegister = supportsSoloSelfRegister(
+    participantMode,
+    registrationMode,
+    Boolean(linkedForm),
+  );
+  const activeTeam = teamLookup.team;
   const hasTeamCookie = teamLookup.hasCookie;
 
-  const showArenaRated = contest.arenaRated && ratingsVisible;
+  const showArenaRated = participantMode === "solo" && contest.arenaRated && ratingsVisible;
   const soloEligibility =
     isSoloSelfRegister && showArenaRated && user
       ? isTestUser(user)
@@ -113,6 +132,22 @@ export default async function IcpcContestHubPage({
             allowUnrated: contest.allowUnrated,
           })
       : { eligible: true as const };
+
+  const registeredEntry =
+    activeTeam && user
+      ? {
+          teamName: activeTeam.name,
+          category: activeTeam.category,
+          isSoloSelfRegistered: activeTeam.loginUsername === `solo-${user.id}`,
+        }
+      : null;
+
+  const isEndedOrArchived = effective.status === "ended" || effective.status === "archived";
+  const isLabPasscodeOnlySession = Boolean(activeTeam && !user);
+  const showRegistrationCard =
+    !isEndedOrArchived &&
+    !isLabPasscodeOnlySession &&
+    (isOpenRegistration || Boolean(linkedForm && linkedForm.status === "open"));
 
   // When an admin signs in via /c/[shortCode] (team cookie) to test, respect the contestant view.
   const effectiveStaff = isStaff && !hasTeamCookie;
@@ -180,7 +215,8 @@ export default async function IcpcContestHubPage({
             <Badge tone={HUB_STATUS_TONE[effective.status] ?? "neutral"} className="uppercase">
               {effective.status === "running" ? "● LIVE" : effective.status}
             </Badge>
-            {contest.participantMode === "solo" && (
+            <Badge tone="neutral">{formatParticipantModeLabel(participantMode)}</Badge>
+            {participantMode === "solo" && (
               <ContestClassBadge contestClass={contest.contestClass ?? "bo"} rated={showArenaRated} />
             )}
             {effective.isEffectivelyFrozen && <Badge tone="info">❄ Frozen</Badge>}
@@ -201,7 +237,7 @@ export default async function IcpcContestHubPage({
                   {activeTeam.lab ? ` · ${activeTeam.lab}` : ""}
                   {activeTeam.seat ? ` / ${activeTeam.seat}` : ""}
                 </span>
-                {!isSoloSelfRegister && (
+                {participantMode !== "solo" && (
                   <Link
                     href={`/icpc/${encodedSlug}/seat-map`}
                     className="font-mono text-[11px] font-bold text-acm-dark underline hover:text-title focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center pointer-coarse:px-2"
@@ -221,8 +257,12 @@ export default async function IcpcContestHubPage({
                   </form>
                 )}
               </div>
-            ) : isSoloSelfRegister ? null : (
-              <ButtonLink href={`/c/${encodedShortCode}`} variant="primary" size="sm">
+            ) : participantMode === "solo" && isOpenRegistration ? null : (
+              <ButtonLink
+                href={`/c/${encodedShortCode}`}
+                variant={showRegistrationCard ? "secondary" : "primary"}
+                size="sm"
+              >
                 Team login
               </ButtonLink>
             )}
@@ -255,10 +295,12 @@ export default async function IcpcContestHubPage({
         }
       />
 
-      {isSoloSelfRegister && arenaRatingConfig && (
-        <SoloSelfRegisterCard
+      {showRegistrationCard && (
+        <ContestRegisterCard
           slug={contest.slug}
-          contestClass={contest.contestClass ?? "bo"}
+          participantMode={participantMode}
+          canSoloOneClick={isSoloSelfRegister}
+          contestClass={contest.contestClass ?? null}
           arenaRated={showArenaRated}
           contestStatus={effective.status}
           ratedMinRating={contest.ratedMinRating}
@@ -266,15 +308,10 @@ export default async function IcpcContestHubPage({
           allowUnrated={contest.allowUnrated}
           signedIn={Boolean(user)}
           userArenaRating={user?.arenaRating ?? null}
-          rankLadder={arenaRatingConfig.rankLadder}
-          registeredCategory={
-            registeredSoloRow
-              ? registeredSoloRow.category === "official"
-                ? "official"
-                : "unofficial"
-              : null
-          }
+          rankLadder={arenaRatingConfig?.rankLadder ?? null}
+          registeredEntry={registeredEntry}
           eligibilityReason={soloEligibility.eligible ? null : soloEligibility.reason}
+          linkedForm={linkedForm}
         />
       )}
 
@@ -311,7 +348,7 @@ export default async function IcpcContestHubPage({
                 : effective.ownTeamCodeAvailable
                   ? "Contest Ended · Team Code Archive Ready"
                   : contestStarted
-                    ? isSoloSelfRegister
+                    ? showRegistrationCard
                       ? "Register above to jump straight into the round"
                       : "Sign in with your team to participate"
                     : "Contest has not started yet"}
@@ -324,11 +361,11 @@ export default async function IcpcContestHubPage({
                 : effective.ownTeamCodeAvailable
                   ? "Sign in with your team credentials or linked Arena account via Team Login above to view, download (.zip), or import your team's contest code."
                   : contestStarted
-                    ? isSoloSelfRegister
-                      ? "Click Register above with your Arena account to unlock problem statements, live scoreboard, and submissions immediately."
+                    ? showRegistrationCard
+                      ? "Register above with your Arena account (or sign in via Team Login) to unlock problem statements, live scoreboard, and submissions immediately."
                       : "Use your desk credentials or linked Arena account via Team Login above to view problems, scoreboard, and clarifications."
-                    : isSoloSelfRegister
-                      ? "Register above with 1 click. Problem statements and samples will unlock automatically when the round starts."
+                    : showRegistrationCard
+                      ? "Register above before the round begins. Problem statements and samples will unlock automatically when the contest starts."
                       : "Sign in with your team credentials above. Problem statements and sample test cases will unlock automatically when the contest begins."}
             </p>
           </Card>
