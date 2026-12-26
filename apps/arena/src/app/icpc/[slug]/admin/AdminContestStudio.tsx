@@ -93,6 +93,7 @@ import {
 } from "./RolesAndNotificationsPanel";
 import { useStudioFlowPrefs } from "./use-studio-flow-prefs";
 import { StudioSidebar } from "./StudioSidebar";
+import { TopologyCanvasPanel } from "./TopologyCanvasPanel";
 
 const BALLOON_COLOR_PRESETS: ReadonlyArray<readonly [string, string]> = [
   ["#EF4444", "Red"],
@@ -3238,27 +3239,41 @@ export function AdminContestStudio({
               </div>
             )}
 
-            {workerFleet ? (
-              <WorkersPanel
-                slug={contest.slug}
-                origin={baseUrl}
-                fleet={workerFleet}
-                prewarmStatus={casPrewarmStatus}
-                serverNowMs={effectiveNowMs}
-                canManageGlobal={canGlobalManage}
-                onNotify={notify}
-              />
-            ) : (
-              nativeEngine &&
-              nativeEngine.judgeBackend !== "domjudge" && (
-                <div
-                  role="alert"
-                  className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-signal"
-                >
-                  Could not load Judge Workers &amp; Queue telemetry. Refresh the page to retry.
-                </div>
-              )
-            )}
+            <TopologyCanvasPanel
+              slug={contest.slug}
+              origin={baseUrl}
+              canManageGlobal={canGlobalManage}
+              onNotify={notify}
+              onJumpToWorkers={() => {
+                document
+                  .getElementById("studio-workers-section")
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+            />
+
+            <div id="studio-workers-section">
+              {workerFleet ? (
+                <WorkersPanel
+                  slug={contest.slug}
+                  origin={baseUrl}
+                  fleet={workerFleet}
+                  prewarmStatus={casPrewarmStatus}
+                  serverNowMs={effectiveNowMs}
+                  canManageGlobal={canGlobalManage}
+                  onNotify={notify}
+                />
+              ) : (
+                nativeEngine &&
+                nativeEngine.judgeBackend !== "domjudge" && (
+                  <div
+                    role="alert"
+                    className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-signal"
+                  >
+                    Could not load Judge Workers &amp; Queue telemetry. Refresh the page to retry.
+                  </div>
+                )
+              )}
+            </div>
 
             {nativeEngine && (
               <NativeOpsPanel

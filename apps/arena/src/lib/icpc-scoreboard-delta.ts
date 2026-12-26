@@ -14,6 +14,7 @@ import {
   type ManualScoreboardTeam,
 } from "./icpc-rules";
 import { isUnofficialCategory } from "./icpc-standings-policy";
+import { getIcpcCacheGen } from "./icpc-runtime-cache";
 
 /** Safety TTL so even out-of-band DB edits or multi-instance nodes converge within 30s. */
 export const WARM_SCOREBOARD_SAFETY_TTL_MS = 30_000;
@@ -580,4 +581,24 @@ export function invalidateIncrementalScoreboard(contestId: string): void {
   const reg = getRegistry();
   reg.delete(`${contestId}:public`);
   reg.delete(`${contestId}:staff`);
+}
+
+export function getWarmScoreboardTelemetry(
+  contestId: string,
+  nowMs = Date.now(),
+  expectedCacheGen = getIcpcCacheGen(),
+): { publicWarm: boolean; staffWarm: boolean; seq: number; ageMs: number | null } {
+  const reg = getRegistry();
+  const rawPub = reg.get(`${contestId}:public`);
+  const rawStaff = reg.get(`${contestId}:staff`);
+  const pub = rawPub && rawPub.isFresh(expectedCacheGen, nowMs) ? rawPub : undefined;
+  const staff = rawStaff && rawStaff.isFresh(expectedCacheGen, nowMs) ? rawStaff : undefined;
+  const active =
+    pub && staff ? (pub.loadedAtMs >= staff.loadedAtMs ? pub : staff) : (pub ?? staff);
+  return {
+    publicWarm: Boolean(pub),
+    staffWarm: Boolean(staff),
+    seq: active?.seq ?? 0,
+    ageMs: active ? Math.max(0, nowMs - active.loadedAtMs) : null,
+  };
 }

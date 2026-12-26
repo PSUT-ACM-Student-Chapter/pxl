@@ -221,3 +221,49 @@ func TestManifestRejectsProductionHost(t *testing.T) {
 		t.Fatal("expected production host manifest to be rejected")
 	}
 }
+
+func TestApplyChaosRestoreTargetedWires(t *testing.T) {
+	var calls []string
+	var mu sync.Mutex
+	toxiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/proxies" {
+			_, _ = w.Write([]byte(`{"cas_proxy":{"name":"cas_proxy","enabled":true,"toxics":[]},"worker_ingress":{"name":"worker_ingress","enabled":true,"toxics":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"name":"ok","enabled":true,"toxics":[]}`))
+	}))
+	defer toxiSrv.Close()
+
+	m := &Manifest{
+		ContestID:    "c-chaos",
+		ContestSlug:  "lab-chaos",
+		TargetURL:    "http://127.0.0.1:3000",
+		ToxiproxyURL: toxiSrv.URL,
+	}
+	eng, err := New(m)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer eng.Close()
+
+	if err := eng.ApplyChaos(context.Background(), "restore_cas_proxy"); err != nil {
+		t.Fatalf("restore_cas_proxy: %v", err)
+	}
+	if err := eng.ApplyChaos(context.Background(), "restore_worker_ingress"); err != nil {
+		t.Fatalf("restore_worker_ingress: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, "POST /proxies/cas_proxy") || !strings.Contains(joined, "DELETE /proxies/cas_proxy/toxics/wifi_latency") {
+		t.Fatalf("expected cas_proxy restore calls, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "POST /proxies/worker_ingress") || !strings.Contains(joined, "DELETE /proxies/worker_ingress/toxics/wifi_drops") {
+		t.Fatalf("expected worker_ingress restore calls, got:\n%s", joined)
+	}
+}

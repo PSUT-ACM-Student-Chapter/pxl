@@ -1437,6 +1437,20 @@ func (e *Engine) ApplyChaos(ctx context.Context, action string) error {
 			return err
 		}
 		e.addEvent("warn", "Chaos ON: Disabled LAN CAS proxy (testing automatic fallback to Arena)")
+	case "restore_cas_proxy":
+		if err := tc.SetEnabled(ctx, "cas_proxy", true); err != nil {
+			return err
+		}
+		_ = tc.RemoveToxic(ctx, "cas_proxy", "wifi_latency")
+		_ = tc.RemoveToxic(ctx, "cas_proxy", "wifi_drops")
+		e.addEvent("success", "Chaos OFF: Restored LAN CAS proxy link")
+	case "restore_worker_ingress":
+		if err := tc.SetEnabled(ctx, "worker_ingress", true); err != nil {
+			return err
+		}
+		_ = tc.RemoveToxic(ctx, "worker_ingress", "wifi_latency")
+		_ = tc.RemoveToxic(ctx, "worker_ingress", "wifi_drops")
+		e.addEvent("success", "Chaos OFF: Restored worker ingress link")
 	case "reset_all":
 		if err := tc.ResetAll(ctx); err != nil {
 			return err
